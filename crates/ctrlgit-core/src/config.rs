@@ -747,8 +747,11 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.conflicts.autoResolve", default = "default_false")]
     pub conflicts_auto_resolve: bool,
 
-    #[serde(rename = "ctrlgit.conflicts.hideSidebar", default = "default_true")]
-    pub conflicts_hide_sidebar: bool,
+    /// The merge tool fills the window: the left sidebar and the inspector step aside while it
+    /// is open. Before 0.32 the key only hid the sidebar: `ctrlgit.conflicts.hideSidebar` is
+    /// renamed when the file is read (`migrate_config_object`).
+    #[serde(rename = "ctrlgit.conflicts.fillWindow", default = "default_true")]
+    pub conflicts_fill_window: bool,
 
     /// The share of the merge tool's height that goes to the panes, the rest to the output.
     #[serde(
@@ -1634,7 +1637,7 @@ impl Default for AppConfig {
             worktrees_link_folders: Vec::new(),
             worktrees_copy_files: Vec::new(),
             conflicts_auto_resolve: default_false(),
-            conflicts_hide_sidebar: default_true(),
+            conflicts_fill_window: default_true(),
             conflicts_panes_share: default_conflicts_panes_share(),
             diff_hide_sidebar: default_true(),
             flow_diff_collapse_unchanged: default_true(),
@@ -1731,6 +1734,11 @@ fn migrate_config_object(file: &mut serde_json::Map<String, serde_json::Value>) 
         ("ctrlgit.zoomFactor", "ctrlgit.ui.zoomFactor"),
         ("ctrlgit.customTheme", "ctrlgit.ui.customTheme"),
         ("ctrlgit.ui.customTheme1", "ctrlgit.ui.customTheme"),
+        // 0.32: the merge tool fills the window, the sidebar and the inspector both step aside.
+        (
+            "ctrlgit.conflicts.hideSidebar",
+            "ctrlgit.conflicts.fillWindow",
+        ),
     ];
     for (old_key, new_key) in legacy_renames {
         if let Some(val) = file.remove(old_key) {
@@ -2289,6 +2297,37 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn conflict_resolve__the_old_hide_sidebar_key_is_read_and_fill_window_saved() {
+        let (config, changed) = parse_config(r#"{"ctrlgit.ui.theme":"dark-plus"}"#);
+        assert!(config.conflicts_fill_window && !changed, "on by default");
+        let (off, changed) = parse_config(r#"{"ctrlgit.conflicts.hideSidebar":false}"#);
+        assert!(
+            !off.conflicts_fill_window,
+            "the choice made before 0.32 stays"
+        );
+        assert!(!changed, "a rename, nothing lost");
+        let saved = serde_json::to_string(&off).unwrap();
+        assert!(
+            saved.contains(r#""ctrlgit.conflicts.fillWindow":false"#)
+                && !saved.contains("ctrlgit.conflicts.hideSidebar"),
+            "{saved}"
+        );
+        assert!(!parse_config(&saved).0.conflicts_fill_window);
+        // Both keys (a file 0.31 wrote back after 0.32 saved it): the new one wins, and nothing
+        // is reported lost.
+        let (both, changed) = parse_config(
+            r#"{"ctrlgit.conflicts.fillWindow":true,"ctrlgit.conflicts.hideSidebar":false}"#,
+        );
+        assert!(both.conflicts_fill_window && !changed);
+        // The old key beside a setting that cannot be read keeps its value.
+        let (repaired, changed) = parse_config(
+            r#"{"ctrlgit.conflicts.hideSidebar":false,"ctrlgit.ui.zoomFactor":"big"}"#,
+        );
+        assert!(changed && !repaired.conflicts_fill_window);
+    }
+
+    #[test]
     fn older_config_files_get_the_material_file_icons_and_keep_them_off_when_turned_off() {
         let config: AppConfig =
             serde_json::from_str(r#"{"ctrlgit.ui.theme":"dark-plus"}"#).unwrap();
@@ -2682,7 +2721,7 @@ mod tests {
         assert!(config.markdown_mermaid_diagrams);
         assert!(!config.diff_ignore_trim_whitespace);
         assert_eq!(config.git_executable_path, "");
-        assert!(config.conflicts_hide_sidebar);
+        assert!(config.conflicts_fill_window);
         assert_eq!(config.conflicts_panes_share, 0.5);
         assert!(config.diff_hide_sidebar);
         assert_eq!(config.ui_theme, "dark-plus");

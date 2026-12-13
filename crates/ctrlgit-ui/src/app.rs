@@ -1117,8 +1117,11 @@ pub struct CtrlGitApp {
     /// The repository where a stash applied in conflict is remembered (`ops::StashApplied`):
     /// forgotten there once nothing is in conflict (`forget_resolved_stash_apply`).
     stash_apply_root: Option<String>,
-    /// Manual sidebar visibility override while the conflict merge editor is open.
+    /// The sidebar shown or hidden by hand while the merge tool is open: for this time only
+    /// (`ctrlgit.conflicts.fillWindow`).
     conflict_sidebar_override: Option<bool>,
+    /// The inspector shown or hidden by hand while the merge tool is open, for this time only.
+    conflict_inspector_override: Option<bool>,
     /// The sidebar shown or hidden by hand while a file's diff or contents are open.
     code_sidebar_override: Option<bool>,
     /// A file fills the centre and no menu is open: the sidebar steps aside only then, since
@@ -1745,6 +1748,7 @@ impl CtrlGitApp {
             stop_shown_at_once: None,
             stash_apply_root: None,
             conflict_sidebar_override: None,
+            conflict_inspector_override: None,
             code_sidebar_override: None,
             code_view_settled: false,
             editor_from_files: false,
@@ -3877,18 +3881,18 @@ impl CtrlGitApp {
         self.queue_asking_git_autostash(&root, run);
     }
 
-    /// Whether the left sidebar should be shown in the current view. During conflict resolution in
-    /// the merge editor, it is hidden by default (`ctrlgit.conflicts.hideSidebar`) to give the
-    /// side-by-side panes maximum horizontal space, unless manually toggled on; likewise while a
-    /// file's diff, contents or history, or a comparison, fill the centre (`ctrlgit.diff.hideSidebar`).
+    /// Whether the left sidebar should be shown in the current view. While the merge tool is open
+    /// it fills the window (`ctrlgit.conflicts.fillWindow`, [`Self::merge_tool_open`]) unless the
+    /// sidebar is brought back by hand for this time; likewise while a file's diff, contents or
+    /// history, or a comparison, fill the centre (`ctrlgit.diff.hideSidebar`).
     pub fn is_sidebar_visible(&self) -> bool {
         if self.active_tab == AppTab::Settings {
             return true;
         }
-        if self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some() {
+        if self.merge_tool_open() {
             return self
                 .conflict_sidebar_override
-                .unwrap_or(!self.config.conflicts_hide_sidebar);
+                .unwrap_or(!self.config.conflicts_fill_window);
         }
         if self.files_view_open() {
             return self
@@ -3938,8 +3942,23 @@ impl CtrlGitApp {
         self.repo_state.is_none() && !self.is_refreshing && self.active_tab != AppTab::Settings
     }
 
-    /// Whether the inspector on the right should be shown in the current view.
+    /// Whether the merge tool holds the centre of the Graph tab (a conflicted file open in it).
+    pub(crate) fn merge_tool_open(&self) -> bool {
+        self.active_tab == AppTab::Graph
+            && self.rebase_editor.is_none()
+            && self.inspector_state.conflict_editor.is_some()
+    }
+
+    /// Whether the inspector on the right should be shown in the current view. While the merge
+    /// tool is open it steps aside as the sidebar does (`ctrlgit.conflicts.fillWindow`): the
+    /// operation's bar above the tool keeps *Abort*, and the inspector comes back when the tool
+    /// closes, after the last file, or by hand for this time.
     pub fn is_inspector_visible(&self) -> bool {
+        if self.merge_tool_open() && self.config.conflicts_fill_window {
+            return self
+                .conflict_inspector_override
+                .unwrap_or(self.config.show_inspector && !self.config.conflicts_fill_window);
+        }
         if self.files_view_open() {
             return self.files_inspector_override.unwrap_or(false);
         }
@@ -3947,7 +3966,11 @@ impl CtrlGitApp {
     }
 
     fn toggle_inspector(&mut self) {
-        if self.files_view_open() {
+        // Off, the inspector stays beside the merge tool and its button saves the choice.
+        if self.merge_tool_open() && self.config.conflicts_fill_window {
+            let visible = self.is_inspector_visible();
+            self.conflict_inspector_override = Some(!visible);
+        } else if self.files_view_open() {
             let visible = self.is_inspector_visible();
             self.files_inspector_override = Some(!visible);
         } else {
@@ -3957,7 +3980,7 @@ impl CtrlGitApp {
     }
 
     fn toggle_sidebar(&mut self) {
-        if self.active_tab == AppTab::Graph && self.inspector_state.conflict_editor.is_some() {
+        if self.merge_tool_open() {
             let visible = self.is_sidebar_visible();
             self.conflict_sidebar_override = Some(!visible);
         } else if self.code_view_open() {
@@ -5363,6 +5386,7 @@ impl eframe::App for CtrlGitApp {
         let mut next_close_tab = None;
         if self.inspector_state.conflict_editor.is_none() {
             self.conflict_sidebar_override = None;
+            self.conflict_inspector_override = None;
         }
         if !self.code_view_open() {
             self.code_sidebar_override = None;

@@ -559,3 +559,41 @@ fn operation_panel__a_stop_over_before_the_read_lets_the_next_one_show() {
         }
     );
 }
+
+/// The default, the merge tool filling the window: the stop shows the tool alone under the
+/// operation's bar, whose **Abort** stays; `Esc` brings back the panel the other tests look at
+/// (plan of the 0.32, phase 5b).
+#[test]
+fn operation_panel__a_merge_stopped_on_conflicts_fills_the_window_under_its_bar() {
+    run_isolated!(
+        "operation_panel__a_merge_stopped_on_conflicts_fills_the_window_under_its_bar",
+        |area| {
+            let repo = conflicting_branches(area, "merge");
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            d.run_until("the repository to load", |app| {
+                !app.is_refreshing && app.repo_state.is_some()
+            });
+            d.app.active_tab = AppTab::Compare;
+            d.settle();
+            let ctx = d.ctx.clone();
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::MergeBranch("main".into()));
+            d.run_until("the merge tool", |app| {
+                app.inspector_state.conflict_editor.is_some()
+            });
+            d.run_until("the repository read", jobs_and_their_refresh_done);
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+            assert!(!d.app.is_inspector_visible() && !d.app.is_sidebar_visible());
+            assert!(d.app.config.show_inspector, "the setting is not touched");
+            assert!(
+                d.has("Merge in progress") && d.has("Abort") && !d.has("Merge Conflicts"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.has("Merge Conflicts"), "{:?}", d.visible_labels());
+        }
+    );
+}

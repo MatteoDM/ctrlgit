@@ -49,8 +49,20 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   the operation panel with **Continue Rebase** (nothing opened). A stop in a repository other than the one shown
   is said in the status bar (*'api' stopped on 1 conflicted file: switch to it…*), not as a failure, and its
   merge tool opens when you show it again.
+- **The merge tool fills the window**: opening a conflicted file hides the left sidebar and the inspector,
+  so A, B and the Output get the whole width. The operation's bar above it keeps **Abort** and **Resolve
+  Conflicts (N)**; ✕ or `Esc`, the last file resolved and **Abort** bring both panels back, and their buttons
+  (`Ctrl+Shift+B`, `Ctrl+B`) or **Resolve Conflicts (N)** bring them back for that time. *Settings →
+  Appearance → Merge Tool Fills the Window* (`ctrlgit.conflicts.fillWindow`, on) replaces *Hide Left Sidebar in
+  Conflict View*, and keeps the choice made there.
+- **A file deleted on one side and changed on the other asks with buttons**: the merge tool says which side
+  deleted it and which changed it, and offers **Keep modified version**, **Delete the file** and **Keep base
+  version**, with the modified version shown below. Deleting it meant ticking a pane with no lines.
 
 ### Fixed
+- **The merge tool's title no longer draws the conflict count over its buttons**: when the file's name, its
+  place (*file 1 of 4*) and *(N conflicts)* do not fit beside the buttons, the buttons go to a line of their
+  own; the name was squeezed to "…" and the count drawn over *Open in External Merge Tool*.
 - **The merge tool no longer shows a conflict that is over**: open on a stash applied in conflict, it kept
   showing the stash's lines when a merge or a patch started since (in a terminal) stopped on the same file,
   and saving would have written them over it. It reads the file again.

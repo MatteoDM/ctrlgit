@@ -833,6 +833,7 @@ impl CtrlGitApp {
         self.last_auto_opened_conflict_key = None;
         self.stop_shown_at_once = None;
         self.conflict_sidebar_override = None;
+        self.conflict_inspector_override = None;
         // Unsaved edits were confirmed lost before leaving (`unsaved_work`).
         self.editors.clear();
         // What was found of the other repository's files and nested repositories.

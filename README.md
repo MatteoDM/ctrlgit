@@ -404,7 +404,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.fileBlame.age.enabled": true,
   "ctrlgit.fileBlame.age.oldAfterDays": 730,
   "ctrlgit.conflicts.autoResolve": false,
-  "ctrlgit.conflicts.hideSidebar": true,
+  "ctrlgit.conflicts.fillWindow": true,
   "ctrlgit.conflicts.panesShare": 0.5,
   "ctrlgit.diff.hideSidebar": true,
   "ctrlgit.cherryPick.promptConfirmation": true,

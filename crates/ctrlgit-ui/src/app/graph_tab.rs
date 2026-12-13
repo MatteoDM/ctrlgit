@@ -510,7 +510,12 @@ impl CtrlGitApp {
                         self.open_dialog(self.repo_root.clone(), PromptModal::SaveLowConfidence { path: file.path.clone(), answers, doubt });
                     }
                     Some(chosen @ (ConflictMergeAction::UseSide(_) | ConflictMergeAction::UseBase)) => {
+                        let deleted = self.inspector_state.conflict_editor.as_ref().and_then(|editor| editor.deleted_side());
                         let kept = match chosen {
+                            // *Delete the file*: git's `rm`, said as such.
+                            ConflictMergeAction::UseSide(side) if deleted == Some(side) => {
+                                KeptVersion::Deletion { use_current: side == Side::Current }
+                            }
                             ConflictMergeAction::UseSide(Side::Current) => KeptVersion::Current,
                             ConflictMergeAction::UseSide(Side::Incoming) => KeptVersion::Incoming,
                             _ => KeptVersion::Base,
