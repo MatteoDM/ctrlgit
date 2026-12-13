@@ -165,6 +165,9 @@ La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
 - 13/12/2026, Matteo (fase 8, dalla regia): la **fase 8b** come proposta dalla revisione (I1–I9 e i minori 1, 7, 25,
   26; gli altri minori in roadmap, il residuo di I1 e il minore 20 nei *Known issues*), fatta nella sessione della
   revisione, con i subagenti su Opus e non su Fable.
+- 13/12/2026, Matteo (fase 8): approvata la precisazione della **R9.8**: un controllo sotto la git minima provata
+  resta quando serve solo a dire che cosa manca (D17), invece di un errore di git (`UPDATE_REFS_GIT`, `MERGE_TREE_GIT`,
+  `MAINTENANCE_GIT`, `git init -b`, lo stash dei soli file in stage).
 
 - 12/12/2026, Matteo (durante la fase 2): entra nella 0.32 la **fase 5**, il conflitto e il rebase fermo (la
   vista che si apre da sola e lo scorrimento dell'*Output*), dal suo video; la passata sulla specifica
