@@ -480,3 +480,63 @@ fn conflict_resolve__e2e_a_stash_in_conflict_fills_the_window_and_esc_brings_the
         },
     );
 }
+
+/// The status bar's words once a version of the file `deleted_file_merge_repo` left in conflict
+/// (deleted on `main`, changed on `incoming`) is kept by `keep`, in a repository of its own
+/// under `area`; and whether the file is still there.
+fn kept_and_said(area: &Path, name: &str, keep: impl FnOnce(&mut Driver)) -> (String, bool) {
+    let repo = deleted_file_merge_repo(&area.join(name));
+    let mut d = Driver::open_with_config(&repo, fill_window_config());
+    d.run_until("the merge tool", |app| {
+        app.inspector_state.conflict_editor.is_some() && !app.is_refreshing
+    });
+    d.settle();
+    keep(&mut d);
+    d.run_until("the conflict to be resolved", |app| {
+        app.local_jobs_pending == 0
+            && !app.is_refreshing
+            && app
+                .repo_state
+                .as_ref()
+                .is_some_and(|repo| repo.working.conflicts.is_empty())
+    });
+    assert_eq!(git_stdout(&repo, &["ls-files", "--unmerged"]), "");
+    (
+        d.app
+            .status_message
+            .as_ref()
+            .map(|(text, _)| text.clone())
+            .unwrap_or_default(),
+        repo.join("conflict.txt").exists(),
+    )
+}
+
+/// A file one side deleted: *Keep modified version* and the palette's command that keeps the
+/// same side say "Kept the modified version", never "Used current version"; the palette's
+/// command for the side that deleted it says "Deleted", as *Delete the file* does (review
+/// before 0.32.0, minor 7).
+#[test]
+fn conflict_use_side__the_button_and_the_palette_say_what_was_kept_of_a_deleted_file() {
+    run_isolated!(
+        "conflict_use_side__the_button_and_the_palette_say_what_was_kept_of_a_deleted_file",
+        |area| {
+            let kept = "Kept the modified version of 'conflict.txt'";
+            let (said, there) =
+                kept_and_said(area, "button", |d| d.click_label("Keep modified version"));
+            assert!(said.starts_with(kept) && there, "the button: {said:?}");
+            let (said, there) = kept_and_said(area, "palette-kept", |d| {
+                d.app
+                    .execute_palette_command(PaletteCommand::UseIncomingVersionOfConflict)
+            });
+            assert!(said.starts_with(kept) && there, "the palette: {said:?}");
+            let (said, there) = kept_and_said(area, "palette-deleted", |d| {
+                d.app
+                    .execute_palette_command(PaletteCommand::UseCurrentVersionOfConflict)
+            });
+            assert!(
+                said.starts_with("Deleted 'conflict.txt'") && !there,
+                "the palette, on the side that deleted it: {said:?}"
+            );
+        },
+    );
+}

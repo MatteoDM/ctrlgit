@@ -510,16 +510,12 @@ impl CtrlGitApp {
                         self.open_dialog(self.repo_root.clone(), PromptModal::SaveLowConfidence { path: file.path.clone(), answers, doubt });
                     }
                     Some(chosen @ (ConflictMergeAction::UseSide(_) | ConflictMergeAction::UseBase)) => {
-                        let deleted = self.inspector_state.conflict_editor.as_ref().and_then(|editor| editor.deleted_side());
-                        let kept = match chosen {
-                            // *Delete the file*: git's `rm`, said as such.
-                            ConflictMergeAction::UseSide(side) if deleted == Some(side) => {
-                                KeptVersion::Deletion { use_current: side == Side::Current }
-                            }
-                            ConflictMergeAction::UseSide(Side::Current) => KeptVersion::Current,
-                            ConflictMergeAction::UseSide(Side::Incoming) => KeptVersion::Incoming,
-                            _ => KeptVersion::Base,
+                        // *Delete the file* (git's `rm`) and *Keep modified version*, said as such.
+                        let side = match chosen {
+                            ConflictMergeAction::UseSide(side) => Some(side),
+                            _ => None,
                         };
+                        let kept = KeptVersion::chosen(self.inspector_state.conflict_editor.as_ref(), side);
                         self.keep_conflict_version(file.path.clone(), kept);
                     }
                     // Saved while a version of a conflict is being kept: after it.

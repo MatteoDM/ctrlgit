@@ -1956,18 +1956,14 @@ impl GraphCanvasState {
     }
 
     /// Whether `ancestor` is in `descendant`'s history over `repo`'s loaded rows:
-    /// [`crate::branch_menu::is_ancestor`]'s answer, kept in [`Self::ancestry`] while the
+    /// [`crate::branch_menu::rows_tell`]'s answer, kept in [`Self::ancestry`] while the
     /// graph's map of the rows is theirs ([`Self::rows_index`]); otherwise walked with a map of
     /// the rows built for it, as before the graph lays out rows appended or read again.
     pub fn is_ancestor(&self, repo: &RepoState, ancestor: &str, descendant: &str) -> Option<bool> {
         match self.rows_index(repo) {
-            Some(index) => self.ancestry.is_ancestor(
-                &repo.rows,
-                repo.head.as_deref(),
-                index,
-                ancestor,
-                descendant,
-            ),
+            Some(index) => self
+                .ancestry
+                .is_ancestor_in(repo, index, ancestor, descendant),
             None => self.ancestry.walk_over(repo, ancestor, descendant),
         }
     }
@@ -5003,13 +4999,13 @@ mod tests {
             },
         };
         let hashes = ["a", "b", "c", "d", "x", "y"];
-        // Every pair gives what walking the rows gives.
+        // Every pair gives what the rows tell.
         let check = |state: &GraphCanvasState, repo: &RepoState, when: &str| {
             for ancestor in hashes {
                 for descendant in hashes {
                     assert_eq!(
                         state.is_ancestor(repo, ancestor, descendant),
-                        crate::branch_menu::is_ancestor(repo, ancestor, descendant),
+                        crate::branch_menu::rows_tell(repo, ancestor, descendant),
                         "{ancestor} from {descendant}, {when}"
                     );
                 }

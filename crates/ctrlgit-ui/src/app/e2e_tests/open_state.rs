@@ -254,3 +254,81 @@ fn history_files_tab__reload_keeps_the_open_folders_that_remain() {
         },
     );
 }
+
+/// Back in a repository whose Files tab was shown, after the sidebar was not drawn with the
+/// other one: the files listed, as many as were left, once a load started by the return ends.
+fn the_files_tree_is_back(d: &mut Driver, listed: usize) {
+    for _ in 0..3 {
+        d.settle();
+    }
+    if d.app.sidebar_state.files_loading.is_some() || !d.app.sidebar_state.files_loaded {
+        d.run_until("the repository files", |app| app.sidebar_state.files_loaded);
+        d.settle();
+    }
+    assert_eq!(
+        d.app.sidebar_state.repo_files.len(),
+        listed,
+        "the files listed as they were left: {:?}",
+        d.visible_labels()
+    );
+    assert!(!d.has("No files found"), "{:?}", d.visible_labels());
+    assert!(d.has("dir"), "{:?}", d.visible_labels());
+}
+
+/// The Files tab shown, the sidebar hidden (`Ctrl+Shift+B`) over a visit to another repository and
+/// back, then shown again: the tree is there (review before 0.32.0, I6: "No files found",
+/// until *Reload Files*).
+#[test]
+fn repo_switch_tab__the_files_tree_is_back_after_a_round_trip_with_the_sidebar_hidden() {
+    run_isolated!(
+        "repo_switch_tab__the_files_tree_is_back_after_a_round_trip_with_the_sidebar_hidden",
+        |area| {
+            let first = fixture_repo(area);
+            let second = second_repo(area);
+            let mut d = Driver::open(&first);
+            show_files(&mut d);
+            let listed = d.app.sidebar_state.repo_files.len();
+            assert!(listed > 0);
+            d.key(Key::B, Modifiers::COMMAND | Modifiers::SHIFT);
+            d.settle();
+            assert!(!d.app.is_sidebar_visible());
+            show_repository(&mut d, &second);
+            show_repository(&mut d, &first);
+            d.key(Key::B, Modifiers::COMMAND | Modifiers::SHIFT);
+            d.settle();
+            assert!(d.app.is_sidebar_visible());
+            the_files_tree_is_back(&mut d, listed);
+        },
+    );
+}
+
+/// The Files tab shown; another repository, stopped on a conflict, shown with its merge tool
+/// filling the window (the sidebar not drawn); back: the tree is there, each time (review
+/// before 0.32.0, I6).
+#[test]
+fn repo_switch_tab__the_files_tree_is_back_after_a_repository_whose_merge_tool_fills_the_window() {
+    run_isolated!(
+        "repo_switch_tab__the_files_tree_is_back_after_a_repository_whose_merge_tool_fills_the_window",
+        |area| {
+            let first = fixture_repo(area);
+            let stopped = merge_conflict_repo(area);
+            let mut d = Driver::open_with_config(&first, fill_window_config());
+            show_files(&mut d);
+            let listed = d.app.sidebar_state.repo_files.len();
+            assert!(listed > 0);
+            for _ in 0..2 {
+                show_repository(&mut d, &stopped);
+                d.run_until("the merge tool", |app| {
+                    app.inspector_state.conflict_editor.is_some()
+                });
+                d.settle();
+                assert!(
+                    !d.app.is_sidebar_visible(),
+                    "the merge tool fills the window"
+                );
+                show_repository(&mut d, &first);
+                the_files_tree_is_back(&mut d, listed);
+            }
+        },
+    );
+}

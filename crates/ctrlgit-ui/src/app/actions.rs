@@ -779,12 +779,17 @@ impl CtrlGitApp {
                     "Nothing was rebased",
                     true,
                     move |root| {
-                        if current.as_deref() != Some(branch.as_str()) {
-                            check_out_first(root, &branch, "rebase")?;
-                            // The rebase acts on the branch just checked out.
-                            super::hooks::acts_on_what_is_checked_out_now(root);
+                        // Another branch than the one checked out: `git rebase <onto> <branch>`,
+                        // which refuses what it can't do (a change in the working tree, the
+                        // `pre-rebase` hook) before it switches, as git does from a terminal. A
+                        // checkout first left that branch checked out when the rebase was then
+                        // refused (the review of 0.32, I9).
+                        let other = (current.as_deref() != Some(branch.as_str()))
+                            .then_some(branch.as_str());
+                        if other.is_some() {
+                            refuse_untracked_in_the_way(root, &branch)?;
                         }
-                        rebase(root, &onto, None)
+                        rebase(root, &onto, other)
                             .map(|moved| {
                                 format!(
                                     "Rebased '{branch}' onto '{onto}'.{}",
@@ -1927,17 +1932,16 @@ impl CtrlGitApp {
             PaletteCommand::UseCurrentVersionOfConflict
             | PaletteCommand::UseIncomingVersionOfConflict
             | PaletteCommand::KeepBaseVersionOfConflict => {
-                let kept = match cmd {
-                    PaletteCommand::UseCurrentVersionOfConflict => KeptVersion::Current,
-                    PaletteCommand::UseIncomingVersionOfConflict => KeptVersion::Incoming,
-                    _ => KeptVersion::Base,
+                let side = match cmd {
+                    PaletteCommand::UseCurrentVersionOfConflict => Some(Side::Current),
+                    PaletteCommand::UseIncomingVersionOfConflict => Some(Side::Incoming),
+                    _ => None,
                 };
-                if let Some(path) = self
-                    .inspector_state
-                    .conflict_editor
-                    .as_ref()
-                    .map(|editor| editor.path.clone())
-                {
+                // As the buttons: on a file a side deleted, *Delete the file* or *Keep modified
+                // version*, with their words.
+                let editor = self.inspector_state.conflict_editor.as_ref();
+                let kept = KeptVersion::chosen(editor, side);
+                if let Some(path) = editor.map(|editor| editor.path.clone()) {
                     self.keep_conflict_version(path, kept);
                 }
             }
@@ -2134,6 +2138,106 @@ pub(super) fn pull_request_checkout_run(
             .map_err(|e| failed(&format!("Failed to checkout {request}"), e))
         },
     )
+}
+
+/// Refuses, before anything runs, the rebase of `branch` (not checked out) when a path it adds
+/// to what is checked out has an untracked file in the way that is not ignored: the checkout
+/// CtrlGit ran first refused it so ("would be overwritten by checkout"), while `git rebase
+/// <onto> <branch>` replays the commit that adds it and stops there with HEAD detached, where
+/// neither `--abort` (it can't go back to the branch) nor `--skip` (the same stop again) gets
+/// out (the counter-review of 0.32's I9, with git 2.39 to 2.56). `git read-tree -n -m -u` would
+/// say it too, but stops first at a tracked change, which `rebase.autoStash` moves aside.
+///
+/// In the way of a path the branch adds: what is at it, or a file or a link at a folder above
+/// it, when `git ls-files --others --exclude-standard` lists it or a file under it (a tracked
+/// file the branch replaces, an empty folder or ignored files, git replaces). Run for every
+/// rebase of another branch, whatever the window last read (untracked files may be hidden by
+/// `status.showUntrackedFiles=no`, or made since): one `git diff --no-renames --diff-filter=A`
+/// of the two trees, a look at each path it adds and the folders above it, and `git ls-files`
+/// only for what is found. A file added by a commit of `branch` and gone by its tip is not
+/// seen, as the checkout did not see it.
+fn refuse_untracked_in_the_way(root: &str, branch: &str) -> Result<(), String> {
+    let added = ctrlgit_core::git_exec(
+        root,
+        &[
+            "diff",
+            "--no-renames",
+            "--diff-filter=A",
+            "--name-only",
+            "-z",
+            "HEAD",
+            &format!("refs/heads/{branch}"),
+            "--",
+        ],
+    )
+    .map_err(|error| format!("Rebase failed: {error}"))?;
+    let mut found: std::collections::BTreeSet<String> = Default::default();
+    for path in added.split('\0').filter(|path| !path.is_empty()) {
+        let mut above = String::new();
+        for (n, part) in path.split('/').enumerate() {
+            if n > 0 {
+                above.push('/');
+            }
+            above.push_str(part);
+            let Ok(meta) = std::fs::symlink_metadata(std::path::Path::new(root).join(&above))
+            else {
+                break;
+            };
+            if !meta.is_dir() || above.len() == path.len() {
+                found.insert(above.clone());
+                break;
+            }
+        }
+    }
+    if found.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec![
+        "--literal-pathspecs",
+        "ls-files",
+        "-z",
+        "--others",
+        "--exclude-standard",
+        "--",
+    ];
+    args.extend(found.iter().map(String::as_str));
+    let untracked =
+        ctrlgit_core::git_exec(root, &args).map_err(|error| format!("Rebase failed: {error}"))?;
+    let untracked: Vec<&str> = untracked.split('\0').filter(|p| !p.is_empty()).collect();
+    let in_the_way: Vec<String> = found
+        .iter()
+        .filter(|path| {
+            untracked.iter().any(|file| {
+                file == path
+                    || file
+                        .strip_prefix(path.as_str())
+                        .is_some_and(|rest| rest.starts_with('/'))
+            })
+        })
+        .map(|path| format!("'{path}'"))
+        .collect();
+    let (said, them) = match in_the_way.as_slice() {
+        [] => return Ok(()),
+        [one] => (format!("the untracked file {one} would be"), "it"),
+        [first, second] => (
+            format!("the untracked files {first} and {second} would be"),
+            "them",
+        ),
+        [first, second, third] => (
+            format!("the untracked files {first}, {second} and {third} would be"),
+            "them",
+        ),
+        [first, second, rest @ ..] => (
+            format!(
+                "the untracked files {first}, {second} and {} more would be",
+                rest.len()
+            ),
+            "them",
+        ),
+    };
+    Err(format!(
+        "Rebase failed: {said} overwritten by '{branch}'. Nothing was rebased: move or remove {them} first."
+    ))
 }
 
 /// Checks out `name` before `what` ("merge", "rebase") there. A checkout whose `post-checkout`

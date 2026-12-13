@@ -4,6 +4,8 @@
 //! to with a local branch of its name beside it, and a branch or tag deleted on the remote with
 //! the other of its name there.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::ops::{
@@ -307,6 +309,63 @@ fn a_branch_ahead_of_its_remote_branch_is_not_offered_as_merged() {
     assert!(
         reason.contains("merged") && !reason.ends_with(" to"),
         "{reason}"
+    );
+}
+
+/// A branch not checked out, fast-forwarded with `submodule.recurse` set and a submodule whose
+/// remote is gone: the local fetch that moves it goes into no submodule (no network for a local
+/// action, and no failure once the branch has moved).
+#[test]
+fn branch_fast_forward__does_not_fetch_submodules() {
+    let area = Area::new("ff_submodule");
+    let me = area.me();
+    let root = area.root();
+    let sub = area.0.join("sub");
+    git(&area.0, &["init", "-q", "-b", "main", "sub"]);
+    fs::write(sub.join("s.txt"), "s\n").unwrap();
+    git(&sub, &["add", "s.txt"]);
+    git(
+        &sub,
+        &[
+            "-c",
+            "user.name=CtrlGit",
+            "-c",
+            "user.email=ctrlgit@example.invalid",
+            "commit",
+            "-q",
+            "-m",
+            "sub",
+        ],
+    );
+    let base = git(&me, &["rev-parse", "HEAD"]).trim().to_string();
+    git(
+        &me,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "--quiet",
+            "add",
+            sub.to_str().unwrap(),
+            "sub",
+        ],
+    );
+    git(&me, &["commit", "-q", "-m", "add sub"]);
+    let tip = git(&me, &["rev-parse", "HEAD"]).trim().to_string();
+    git(
+        &me.join("sub"),
+        &["remote", "set-url", "origin", "/nonexistent/sub.git"],
+    );
+    git(&me, &["config", "submodule.recurse", "true"]);
+    git(&me, &["branch", "behind", &base]);
+
+    let result = fast_forward_branch(&root, "behind", "main");
+
+    assert!(result.is_ok(), "{result:?}");
+    assert_eq!(
+        git(&me, &["rev-parse", "refs/heads/behind"]).trim(),
+        tip,
+        "the branch moved"
     );
 }
 

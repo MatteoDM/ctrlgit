@@ -78,6 +78,8 @@ a hook.
   `tests/test_hooks.rs::a_conflict_is_never_put_on_a_hook`, `tests/test_hooks.rs::active_hooks_are_those_git_runs`,
   `src/hooks.rs::a_hook_is_named_only_when_it_exists_and_nothing_else_explains_the_failure`,
   `src/hooks.rs::an_error_of_gits_own_is_never_put_on_a_hook`,
+  `src/hooks.rs::the_tail_leaves_out_the_line_older_gits_add_as_a_pick_gives_up`,
+  `app/e2e_tests/hooks.rs::e2e_integrate_and_replace_stopped_by_prepare_commit_msg_is_said_in_the_panel`,
   `app/e2e_tests/hooks.rs::e2e_a_commit_cancelled_while_its_hook_runs_is_not_put_on_the_hook`.
 
 Rules of the result:
@@ -102,8 +104,9 @@ Rules of the result:
   the output wins (`husky - commit-msg script failed`); else all are named.
 - `who()`: one hook *The 'commit-msg' hook*, several *The 'pre-commit' or 'commit-msg' hook*, with the manager when
   its file says it: *(husky)*, *(lefthook)*, *(pre-commit framework)*, *(Git LFS)*.
-- The tail is the last 3 lines the stopping hook printed, without colours, git's own `error:` and `hint:` lines, or
-  the steps of a rebase before the one stopped.
+- The tail is the last 3 lines the stopping hook printed, without colours, git's own `error:` and `hint:` lines, the
+  *fatal: cherry-pick failed* / *fatal: revert failed* git before 2.56 adds as it gives up, or the steps of a rebase
+  before the one stopped.
 - `needs_all_hooks_off` is true when a named hook is not one `--no-verify` skips (`pre-commit`, `commit-msg`,
   `pre-push`).
 

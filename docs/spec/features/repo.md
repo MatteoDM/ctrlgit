@@ -341,7 +341,9 @@ Shows the next, previous or a chosen open repository.
   `e2e_tests/repos.rs::e2e_tabs_that_do_not_fit_go_to_a_menu_and_none_is_cut`,
   `e2e_tests/dialogs.rs::e2e_the_branch_drop_menu_holds_back_ctrl_tab`,
   `e2e_tests/dialogs.rs::e2e_the_palettes_pick_closes_when_another_repository_is_shown`,
-  `e2e_tests/open_state.rs::repo_switch_tab__each_repository_keeps_its_open_folders_and_sections`.
+  `e2e_tests/open_state.rs::repo_switch_tab__each_repository_keeps_its_open_folders_and_sections`,
+  `e2e_tests/open_state.rs::repo_switch_tab__the_files_tree_is_back_after_a_round_trip_with_the_sidebar_hidden`,
+  `e2e_tests/open_state.rs::repo_switch_tab__the_files_tree_is_back_after_a_repository_whose_merge_tool_fills_the_window`.
 
 Acceptance:
 
@@ -351,6 +353,9 @@ Acceptance:
 - [ ] `Ctrl+Tab` typed in the commit message does not switch.
 - [ ] With the branch folder `feature`, the Unstaged list closed and `dir` opened in Files in one repository, another
       shows them open, open and closed; back to the first, they are as they were left.
+- [ ] Back to a repository whose Files tab was shown, after the other was shown with the sidebar hidden
+      (`Ctrl+Shift+B`) or with its merge tool filling the window, the Files tab lists its files, never *No files
+      found*.
 
 ### `repo.close-tab` — Close a repository tab
 

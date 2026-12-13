@@ -334,7 +334,9 @@ fn rebase_in_a_terminal(area: &Path, repo: &Path, todo: &str) {
                 .to_string()
         };
         let line = match line.split_once(' ') {
-            Some(("pick", message)) => format!("pick {}", hash(message)),
+            Some((command @ ("pick" | "edit"), message)) => {
+                format!("{command} {}", hash(message))
+            }
             _ => line.to_string(),
         };
         lines.push_str(&line);
@@ -594,6 +596,179 @@ fn operation_panel__a_merge_stopped_on_conflicts_fills_the_window_under_its_bar(
             d.key(Key::Escape, Modifiers::NONE);
             d.settle();
             assert!(d.has("Merge Conflicts"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// `topic`'s first commit conflicts with `main` on `f.txt`, its second on `h.txt`: rebased onto
+/// `main`, it stops on `f.txt`, then, that commit skipped, on `h.txt`.
+fn two_stops_on_two_files(area: &Path, name: &str) -> PathBuf {
+    let repo = area.join(name);
+    fs::create_dir_all(&repo).expect("create repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("f.txt"), "base\n").expect("write f");
+    fs::write(repo.join("h.txt"), "base\n").expect("write h");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "topic"]);
+    fs::write(repo.join("f.txt"), "topic f\n").expect("write f");
+    git(&repo, &["commit", "-qam", "topic f"]);
+    fs::write(repo.join("h.txt"), "topic h\n").expect("write h");
+    git(&repo, &["commit", "-qam", "topic h"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("f.txt"), "main f\n").expect("write f");
+    fs::write(repo.join("h.txt"), "main h\n").expect("write h");
+    git(&repo, &["commit", "-qam", "main both"]);
+    git(&repo, &["checkout", "-q", "topic"]);
+    fs::write(
+        repo.join("untracked.txt"),
+        "a change for the driver to wait for\n",
+    )
+    .expect("write");
+    canonical_path(&repo).expect("canonicalize")
+}
+
+/// The file the merge tool is open on.
+fn merge_tool_file(app: &CtrlGitApp) -> Option<String> {
+    app.inspector_state
+        .conflict_editor
+        .as_ref()
+        .map(|editor| editor.path.clone())
+}
+
+/// *Skip commit* with the merge tool still open on the skipped commit's file: the next stop,
+/// on another file, opens that file in it, beside the panel and filling the window (review
+/// before 0.32.0, I5: the tool closed and the next stop's file was not opened).
+#[test]
+fn operation_skip__with_the_merge_tool_open_opens_the_next_stops_file() {
+    run_isolated!(
+        "operation_skip__with_the_merge_tool_open_opens_the_next_stops_file",
+        |area| {
+            for fill in [true, false] {
+                let repo = two_stops_on_two_files(area, if fill { "fill" } else { "beside" });
+                let config = if fill {
+                    fill_window_config()
+                } else {
+                    test_config()
+                };
+                let mut d = Driver::open_with_config(&repo, config);
+                d.run_until("the repository to load", |app| {
+                    !app.is_refreshing && app.repo_state.is_some()
+                });
+                d.settle();
+                let ctx = d.ctx.clone();
+                d.app
+                    .handle_branch_action(&ctx, BranchAction::RebaseCurrentOnto("main".into()));
+                d.run_until("the merge tool", |app| {
+                    app.inspector_state.conflict_editor.is_some()
+                });
+                d.run_until("the repository read", jobs_and_their_refresh_done);
+                d.settle();
+                assert_eq!(merge_tool_file(&d.app).as_deref(), Some("f.txt"));
+
+                d.app.execute_palette_command(PaletteCommand::SkipCommit);
+                d.settle();
+                d.click_label("Skip commit");
+                d.run_until("the next stop read", |app| {
+                    jobs_and_their_refresh_done(app)
+                        && app.repo_state.as_ref().is_some_and(|repo| {
+                            repo.working
+                                .conflicts
+                                .iter()
+                                .any(|file| file.path == "h.txt")
+                        })
+                });
+                d.settle();
+                d.settle();
+                assert_eq!(
+                    merge_tool_file(&d.app).as_deref(),
+                    Some("h.txt"),
+                    "fillWindow {fill}: the next stop's file, in the merge tool; status {:?}",
+                    status_text(&d.app)
+                );
+                assert_eq!(d.app.is_inspector_visible(), !fill, "fillWindow {fill}");
+            }
+        }
+    );
+}
+
+/// Whether a text in view has `needle` in it.
+fn shows_text_containing(d: &Driver, needle: &str) -> bool {
+    d.texts
+        .iter()
+        .any(|hit| hit.text.contains(needle) && hit.clip.contains(hit.center))
+}
+
+/// Every text of the window, its widgets' and its painted ones, that speaks of conflicts.
+fn conflict_words(d: &Driver) -> Vec<String> {
+    d.widgets
+        .iter()
+        .map(|widget| widget.label.clone())
+        .chain(d.texts.iter().map(|hit| hit.text.clone()))
+        .filter(|text| text.to_lowercase().contains("conflict"))
+        .collect()
+}
+
+/// A rebase stopped at an `edit`, then at a `break`, with nothing in conflict: neither the
+/// panel nor the bar above the graph speaks of conflicts (review before 0.32.0, minor 1: *Rebase
+/// Conflicts*, *Conflicted Files (0)*, "All conflicts resolved"); the panel names the commit
+/// to edit.
+#[test]
+fn operation_panel__a_rebase_stopped_at_an_edit_or_a_break_says_no_conflict() {
+    run_isolated!(
+        "operation_panel__a_rebase_stopped_at_an_edit_or_a_break_says_no_conflict",
+        |area| {
+            let repo = two_commits_to_replay(area);
+            let mut d = opened_elsewhere(&repo, AppTab::Graph);
+            rebase_in_a_terminal(area, &repo, "edit g one\nbreak\npick g two");
+            let stopped_at = |app: &CtrlGitApp| {
+                app.repo_state
+                    .as_ref()
+                    .and_then(|repo| repo.operation_detail.as_ref())
+                    .map(|detail| (detail.waits_for_user, detail.commit.clone()))
+            };
+            d.app.refresh_incremental();
+            d.run_until("the edit read", |app| {
+                !app.is_refreshing && stopped_at(app).is_some_and(|(waits, _)| waits)
+            });
+            d.settle();
+            let commit = stopped_at(&d.app)
+                .and_then(|(_, commit)| commit)
+                .expect("the commit to edit");
+            assert!(
+                d.has(&format!("Rebase Stopped at {commit}")) && d.has("Continue Rebase"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                shows_text_containing(&d, &format!("stopped at {commit}")),
+                "the bar: {:?}",
+                d.visible_labels()
+            );
+            assert_eq!(conflict_words(&d), Vec::<String>::new(), "at the edit");
+
+            // On to the `break`.
+            git(&repo, &["rebase", "--continue"]);
+            d.app.refresh_incremental();
+            d.run_until("the break read", |app| {
+                !app.is_refreshing
+                    && stopped_at(app).is_some_and(|(waits, commit)| waits && commit.is_none())
+            });
+            d.settle();
+            assert!(
+                d.has("Rebase Stopped") && d.has("Continue Rebase"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                shows_text_containing(&d, "nothing to resolve"),
+                "the bar: {:?}",
+                d.visible_labels()
+            );
+            assert_eq!(conflict_words(&d), Vec::<String>::new(), "at the break");
         }
     );
 }

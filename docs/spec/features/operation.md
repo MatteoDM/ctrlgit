@@ -25,7 +25,8 @@ go on or abort.
 - **After**: the title is **Drop in progress**, **Merge in progress**, **Rebase in progress**, **Patch in progress
   (am)**, **Revert in progress**, **Cherry-pick in progress**, or **Conflicts in the working tree** (no operation, as
   after a stash apply); the detail is *<subtitle> · <step> · <status>*, the status *1 conflicted file*, *N conflicted
-  files*, *all conflicts resolved* or *stopped by a hook*. Buttons: **Resolve Conflicts (N)** (opens the next
+  files*, *all conflicts resolved* or *stopped by a hook*; a rebase stopped at an `edit` *stopped at <hash>*, at a
+  `break` *nothing to resolve*. Buttons: **Resolve Conflicts (N)** (opens the next
   conflicted file), or, with none left, **<finish>…** (*Commit and Merge…*, *Continue Rebase…*, …), which continues
   with the panel's message (`operation.continue-operation`) or says *Enter a commit summary in the panel to continue*
   when it is empty; **Undo Stash Apply…** (no operation, `stash.apply`); **Restart Conflicts**; **Abort** (hover *Stop
@@ -33,7 +34,8 @@ go on or abort.
   you were dropping included*).
 - **Uses**: `operation.panel`, `operation.continue-operation`, `operation.abort`, `conflict.resolve`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it`,
-  `app/e2e_tests/rewrite.rs::e2e_a_drop_stopped_by_a_conflict_says_so_in_the_operation_panel`.
+  `app/e2e_tests/rewrite.rs::e2e_a_drop_stopped_by_a_conflict_says_so_in_the_operation_panel`,
+  `app/e2e_tests/stop_view.rs::operation_panel__a_rebase_stopped_at_an_edit_or_a_break_says_no_conflict`.
 
 Acceptance:
 
@@ -42,6 +44,8 @@ Acceptance:
 - [ ] Once the file is marked resolved, the button reads **Continue Rebase…**.
 - [ ] A drop stopped on a conflict reads **Drop in progress**, and **Abort**'s hover speaks of the drop.
 - [ ] With no operation and no conflict, no banner is drawn.
+- [ ] A rebase stopped at an `edit` reads *… · stopped at <hash>*, at a `break` *… · nothing to resolve*, never
+      *all conflicts resolved*.
 
 ### `operation.panel` — Operation panel
 
@@ -69,7 +73,9 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   (`ctrlgit_core::ops::get_rerere_info`), cached per repository, message, number of conflicts and of staged files.
 - **Thread**: *window*: drawing, plus the rerere read when its key changes.
 - **After**: title **Merge Conflicts**, **Rebase Conflicts**, **Drop Conflicts**, **Patch Conflicts (am)**, **Revert
-  Conflicts**, **Cherry-pick Conflicts** (*… Stopped by a Hook* when a hook stopped it); subtitle *Merging <source>
+  Conflicts**, **Cherry-pick Conflicts** (*… Stopped by a Hook* when a hook stopped it; a rebase stopped at an `edit`
+  **Rebase Stopped at <hash>**, at a `break` **Rebase Stopped**, with no **Conflicted Files** list and the staged
+  files under **Staged Files**, as for a hook); subtitle *Merging <source>
   into <target>*, *Rebasing <source> onto <target>*, *Dropping commits from <source>: replaying the ones after them
   onto <target>*, *Applying patch: <source>*, *Reverting <source> on <target>*, *Picking <source> onto <target>*; step
   *Commit i of n* / *Patch i of n*; the message boxes under **Message of commit <hash>** (rebase, cherry-pick, revert),
@@ -97,7 +103,8 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   `app/e2e_tests/stop_view.rs::operation_panel__the_merge_tool_closed_before_the_read_stays_closed`,
   `app/e2e_tests/stop_view.rs::operation_panel__a_rebase_a_terminal_stopped_at_a_break_shows_its_panel`,
   `app/e2e_tests/stop_view.rs::operation_panel__a_terminal_rebase_between_its_steps_leaves_the_window_alone`,
-  `app/e2e_tests/stop_view.rs::operation_panel__a_stop_over_before_the_read_lets_the_next_one_show`.
+  `app/e2e_tests/stop_view.rs::operation_panel__a_stop_over_before_the_read_lets_the_next_one_show`,
+  `app/e2e_tests/stop_view.rs::operation_panel__a_rebase_stopped_at_an_edit_or_a_break_says_no_conflict`.
 - **Differs**: the rerere state is read on the window's thread (`crates/ctrlgit-ui/src/inspector/operation_panel.rs:253`):
   `get_rerere_info` lists `rr-cache` and checks each entry with a `stat`, reads `MERGE_RR` and the configuration,
   each time the key changes (every resolved or staged file), where the promise is that reads of many files run on a
@@ -118,6 +125,8 @@ Acceptance:
       conflicted file before the repository is read again.
 - [ ] An interactive rebase stopped at an **Edit** shows the working changes and **Continue Rebase**, with no merge
       tool open.
+- [ ] A rebase stopped at an `edit` is titled **Rebase Stopped at <hash>**, at a `break` **Rebase Stopped**; neither
+      the panel nor the bar above the graph says "conflict".
 - [ ] The merge tool closed before the repository is read again after the stop stays closed once it is read.
 - [ ] A rebase run in a terminal, read between two of its steps, leaves the selected commit selected.
 - [ ] A rebase that stops on a conflict in a repository not shown says *'<name>' stopped on 1 conflicted file…* in
@@ -142,13 +151,20 @@ message typed in the panel.
 - **Asks**: nothing.
 - **Plan**: a merge: `git commit --cleanup=whitespace -F -` with the typed message on standard input, or `git commit
   --no-edit` (git's `MERGE_MSG`) without one. A rebase or drop: the typed message written to `rebase-merge/message`,
-  then `git rebase --continue` (`GIT_EDITOR=true`); a step a hook refused, which git before 2.56 puts back at the top
-  of the todo list with its changes staged, is first made the stop git 2.56 makes of it (its line taken off the todo,
-  `message` and `stopped-sha` written where git did not write them: 2.39 does, and still puts it back), only when every
-  file that commit changes is staged, those it adds as it has them (a pick git could not start is put back too, with
-  the user's own changes staged)
-  and, before 2.43, when the step is both in `done` and on the todo list (a conflict stop before a pick of the same
-  commit is not). A cherry-pick
+  then `git rebase --continue` (`GIT_EDITOR=true`); a step a hook or a failed signature refused, which git before
+  2.56 puts back at the top of the todo list with its changes staged, is first made the stop git 2.56 makes of it (its
+  line taken off the todo, `message` and `stopped-sha` written where git did not write them: 2.39 does, and still puts
+  it back), with something staged. One rule for every git: the step is the last line of `done` (or the one before it:
+  2.39 adds the step before it after it) and the first of the todo list, a pick of `REBASE_HEAD` (read from the files: a conflict stop starts no git process for it); then either
+  `CHERRY_PICK_HEAD` is `REBASE_HEAD` (git writes it only when the pick's merge ran, and removes it at a conflict
+  stop), and `stopped-sha` is missing or the lines of `done` and of the todo list outnumber `end` (a stop of 2.56
+  before a second pick of the same commit is not taken) — whatever is staged is then the step's fix, even on a file
+  it adds; or the lines outnumber `end` and every file that commit changes is staged, those it adds as it has them (a
+  pick git could not start is put back too, without `CHERRY_PICK_HEAD`, with the user's own changes staged). Left to
+  git: with Git 2.39, after a `git rebase --continue` refused in a terminal (git then counts the step twice in `end`
+  and keeps `stopped-sha`), a fix staged on a file the step adds is committed by git, which picks the commit again and
+  stops on its conflict with the fix, and `operation.skip` picks the step again (as `git rebase --skip` does then). A
+  cherry-pick
   or revert with a typed message: `git commit
   --no-edit --cleanup=whitespace`, then `git cherry-pick --continue` / `git revert --continue` if it is still in
   progress. A patch: `git am --continue`.
@@ -171,6 +187,11 @@ message typed in the panel.
   `conflict.resolve`.
 - **Tested by**: `tests/rebase_rescheduled_step.rs::operation_continue_operation__keeps_a_second_pick_of_the_commit_stopped_on`,
   `tests/rebase_rescheduled_step.rs::operation_continue_operation__never_takes_a_pick_git_could_not_start_for_one_a_hook_refused`,
+  `tests/rebase_rescheduled_step.rs::operation_continue_operation__finishes_a_step_after_a_failed_continue_in_a_terminal`,
+  `tests/rebase_rescheduled_step.rs::operation_continue_operation__finishes_a_step_a_hook_refused_twice`,
+  `tests/rebase_rescheduled_step.rs::operation_continue_operation__commits_the_fix_staged_on_a_file_the_step_adds`,
+  `tests/rebase_rescheduled_step.rs::operation_continue_operation__commits_the_fix_staged_on_a_file_a_second_step_adds`,
+  `tests/rebase_rescheduled_step.rs::operation_continue_operation__finishes_a_second_step_a_hook_refused_in_an_interactive_rebase`,
   `app/e2e_tests/palette.rs::e2e_the_palette_continues_or_aborts_a_merge_stopped_at_conflicts`,
   `app/e2e_tests/conflicts.rs::e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel`,
   `tests/test_conflict_ops.rs::merge_detail_names_both_branches_and_continue_commits_the_given_message`,
@@ -188,6 +209,9 @@ Acceptance:
 - [ ] The palette shows *Git: Commit and Merge* during a merge, *Git: Continue Rebase* during a rebase, and is
       dimmed with *Resolve the conflicts first, then mark them resolved* while a file is in conflict.
 - [ ] A second Continue while the first runs says *A Git operation is already running*.
+- [ ] With every Git from 2.39, a rebase step a `prepare-commit-msg` hook refused is committed once by Continue after
+      the hook is gone, also after a `git rebase --continue` refused in a terminal, and with a fix staged on a file
+      the step adds (with Git 2.39 not after that terminal continue).
 
 ### `operation.continue-without-hooks` — Continue without hooks
 
@@ -244,18 +268,31 @@ goes on with the next one.
   and how you resolved its conflicts, are dropped.* (*Skip this commit …* without a hash); **Keep commit** (or `Esc`)
   and **Skip commit**.
 - **Plan**: `git rebase --skip`, `git cherry-pick --skip`, `git revert --skip` or `git am --skip` (`GIT_EDITOR=true`;
-  a drop keeps `GIT_REFLOG_ACTION=ctrlgit-drop`).
+  a drop keeps `GIT_REFLOG_ACTION=ctrlgit-drop`). A rebase step a hook or a failed signature refused, which git before
+  2.56 puts back at the top of the todo list (where `--skip` alone picks it again, and the hook stops it again), has
+  its line taken off the todo list first: only that step, recognized as `operation.continue-operation` does (nothing
+  staged needed), never a second pick of the same commit next. Left to git: with Git 2.39, after a `git rebase
+  --continue` refused in a terminal, the step is not recognized and `--skip` picks it again.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
 - **Danger**: Confirm, because the commit's changes and their resolution are dropped; always asked.
 - **Undo**: none: the skipped commit is left out of the result (it is still reachable from the reflog of the original
   tip).
-- **After**: **Skipped commit <hash>** (*Skipped this commit*); the next stop, if any, is shown.
+- **After**: **Skipped commit <hash>** (*Skipped this commit*); the next stop, if any, is shown: with the merge tool
+  open on the skipped commit's file, the tool goes to the next stop's first conflicted file (it stays on that file
+  when it is in conflict again, with the new conflict), beside the panel or filling the window.
 - **Refuses**: palette: *No rebase, cherry-pick or revert stopped at a commit*. Core: *A <kind> has no commit to
   skip.*; a failure: **Could not skip commit <hash>: <error>**.
 - **Uses**: `operation.panel`.
 - **Tested by**: `tests/interrupted_ops.rs::skipping_drops_the_conflicting_commit_of_a_rebase_and_refuses_a_merge`,
+  `tests/rebase_rescheduled_step.rs::operation_skip__goes_on_with_the_commit_after_the_one_a_hook_refused`,
+  `tests/rebase_rescheduled_step.rs::operation_skip__keeps_a_second_pick_of_the_commit_a_hook_refused`,
+  `tests/rebase_rescheduled_step.rs::operation_skip__goes_on_after_a_second_commit_a_hook_refused`,
+  `tests/rebase_rescheduled_step.rs::operation_skip__keeps_a_second_pick_of_the_commit_skipped`,
+  `app/e2e_tests/hooks.rs::e2e_a_skipped_commit_takes_its_hook_note_along`,
   `tests/interrupted_ops.rs::a_cherry_pick_emptied_by_its_resolution_is_skipped_and_the_rest_applied`,
-  `app/e2e_tests/rewrite.rs::e2e_a_cherry_pick_left_empty_by_its_resolution_is_skipped`.
+  `app/e2e_tests/rewrite.rs::e2e_a_cherry_pick_left_empty_by_its_resolution_is_skipped`,
+  `app/e2e_tests/stop_view.rs::operation_skip__with_the_merge_tool_open_opens_the_next_stops_file`,
+  `app/e2e_tests/hooks.rs::e2e_a_skip_that_stops_on_the_same_file_shows_its_new_conflict`.
 
 Acceptance:
 
@@ -265,6 +302,10 @@ Acceptance:
 - [ ] During a merge the palette command is dimmed with *No rebase, cherry-pick or revert stopped at a commit*, and
       the core refuses *A merge has no commit to skip.*
 - [ ] A cherry-pick left empty by its resolution is skipped and the rest applied.
+- [ ] A rebase stopped on `f.txt`, skipped with the merge tool open on it, stops on `h.txt`: the merge tool shows
+      `h.txt`, with `ctrlgit.conflicts.fillWindow` on and off.
+- [ ] With every Git from 2.39, **Skip commit** on a rebase step a hook refused, the first or a later one, goes on
+      with the next commit.
 
 ### `operation.abort` — Abort the operation
 

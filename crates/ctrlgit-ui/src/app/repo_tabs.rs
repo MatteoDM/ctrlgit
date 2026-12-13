@@ -867,7 +867,12 @@ impl CtrlGitApp {
         self.editor_blame_result = None;
         self.diff_blame_result = None;
         self.sidebar_state.cached_tree = None;
+        // The files listed are this repository's, loaded again when the Files tab is next drawn:
+        // left "loaded", an empty list said "No files found" when the sidebar was not drawn with
+        // the repository visited (review before 0.32.0, I6).
         self.sidebar_state.repo_files.clear();
+        self.sidebar_state.files_loaded = false;
+        self.sidebar_state.files_loading = None;
         self.forget_pull_requests();
         self.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::None;
         self.graph_state.invalidate_cache();

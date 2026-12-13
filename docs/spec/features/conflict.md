@@ -229,7 +229,8 @@ deletes the file stages the deletion.
 - **Function**: `ctrlgit_core::ops::resolve_conflict_with_side(root, path, use_current) -> AppResult<Vec<String>>`
   (the files the bin took).
 - **Implemented in**: `CtrlGitApp::keep_conflict_version(path, KeptVersion::Current | KeptVersion::Incoming |
-  KeptVersion::Deletion { .. })` (`crates/ctrlgit-ui/src/app/conflicts.rs`).
+  KeptVersion::Deletion { .. } | KeptVersion::Modified { .. })`, the side chosen mapped by `KeptVersion::chosen` for
+  the buttons and the palette alike (`crates/ctrlgit-ui/src/app/conflicts.rs`).
 - **Entry points**: in the merge tool, *Choose which version to keep; this stages and resolves the conflict
   immediately:* with *Use current version (<label>)* and *Use incoming version (<label>)* (a binary file, a link, a
   submodule, a file too large); for a file one side deleted and the other changed, **Keep modified version** (the
@@ -246,8 +247,10 @@ deletes the file stages the deletion.
   asks nothing either, Matteo's decision of 2026-12-05 in the `git-semantics` skill); with `ctrlgit.discard.moveToTrash`
   on, the file goes to the bin first when it is not already the side kept.
 - **Undo**: not by `undo.undo`; `conflict.restart` puts the conflict back, and the bin has the file as it was.
-- **After**: *Used current version for '<path>'* (or *incoming*; **Delete the file**: *Deleted '<path>'*), with
-  *; '<path>' as it was is in the <bin>* when the bin took it; the next conflicted file opens.
+- **After**: *Used current version for '<path>'* (or *incoming*); for a file one side deleted, from the buttons or the
+  palette alike, **Keep modified version**: *Kept the modified version of '<path>'*, **Delete the file** (or the
+  palette's side that deleted it): *Deleted '<path>'*; with *; '<path>' as it was is in the <bin>* when the bin took
+  it; the next conflicted file opens.
 - **Refuses**: palette: "The merge tool offers the current and incoming versions for a binary file, a link, a
   submodule or a file one side deleted: open one first"; "A conflict is being resolved or restarted: wait until it is written". "Could
   not use selected conflict version: …"; a Git repository where the file goes, and, with the bin off, anything else in
@@ -262,7 +265,8 @@ deletes the file stages the deletion.
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_a_side_runs_once_in_the_queue_and_opens_the_next_conflict`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__e2e_a_file_one_side_deleted_says_who_and_keeps_the_modified_version`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__e2e_delete_the_file_deletes_it_as_the_side_that_did`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__e2e_a_file_the_incoming_side_deleted_is_kept_as_changed_here`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__e2e_a_file_the_incoming_side_deleted_is_kept_as_changed_here`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__the_button_and_the_palette_say_what_was_kept_of_a_deleted_file`.
 
 Acceptance:
 
@@ -274,6 +278,9 @@ Acceptance:
 - [ ] A file deleted by A and changed by B shows *This file was deleted on one side and changed on the other*, A *deleted
       it*, B *changed it*, **Keep modified version**, **Delete the file** and **Keep base version**, and no pane to
       tick: **Keep modified version** leaves B's file staged, **Delete the file** stages its deletion.
+- [ ] On that file, **Keep modified version** and *Git: Use Incoming Version of the Open Conflict* both say *Kept the
+      modified version of '<path>'*; *Git: Use Current Version of the Open Conflict* deletes it and says *Deleted
+      '<path>'*.
 - [ ] *Git: Use Current Version of the Open Conflict* with a text conflict open is dimmed with "The merge tool offers
       the current and incoming versions for a binary file, a link, a submodule or a file one side deleted: open one
       first".

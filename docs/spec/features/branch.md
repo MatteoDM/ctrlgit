@@ -515,7 +515,8 @@ Moves a branch forward to a commit or another branch it is behind, without a mer
   only).
 - **Plan**: checked out: `git merge --ff-only <target>`. Another branch: `git rev-parse --verify <to>^{commit}`,
   `git rev-parse --verify refs/heads/<b>`, `git merge-base --is-ancestor <old> <new>`,
-  `git fetch --no-write-fetch-head . <new>:refs/heads/<b>`.
+  `git fetch --no-write-fetch-head --no-recurse-submodules . <new>:refs/heads/<b>` (into no submodule, whatever
+  `submodule.recurse` or `fetch.recurseSubmodules` say: no network for a local move).
 - **Thread**: background.
 - **Danger**: None.
 - **Undo**: not undone (it moved the branch like a merge); `reset.to-commit` moves it back.
@@ -525,6 +526,7 @@ Moves a branch forward to a commit or another branch it is behind, without a mer
 - **Uses**: `branch.drag-and-drop`.
 - **Tested by**: `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::fast_forward_branch_moves_a_branch_that_is_not_checked_out`,
   `crates/ctrlgit-core/tests/branch_ops.rs::merge_and_fast_forward_take_the_branch_not_a_tag_of_its_name`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::branch_fast_forward__does_not_fetch_submodules`,
   `e2e_tests/branches.rs::e2e_branch_menu_fast_forwards_and_rebases_the_current_branch`,
   `branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`.
 
@@ -534,6 +536,8 @@ Acceptance:
       `git merge --ff-only <sha>`.
 - [ ] A commit not ahead of the branch does not offer it.
 - [ ] A branch not checked out is moved with `git fetch --no-write-fetch-head .` and its files are not touched.
+- [ ] With `submodule.recurse=true` and a submodule whose remote is gone, a branch not checked out is moved and
+      *Fast-forwarded '<b>' to '<to>'* is said: no submodule is fetched.
 - [ ] A diverged target is refused with *'<b>' has commits that '<to>' does not contain.*
 
 ### `branch.clean-up` — Clean up merged and gone branches
@@ -613,9 +617,14 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
 - **Entry points**: a drag from a chip or a row of LOCAL or REMOTE onto a chip, a row, a remote's row or the LOCAL
   header. The target says whether it is a section or a branch, so a local branch named `LOCAL` or like a remote is a
   branch.
-- **Offered when**: as the two branches stand in the loaded history; what would do nothing (a merge or a rebase that
-  is the same fast-forward, a push with nothing to send, an empty pull request) and what git refuses (a plain push of
-  diverged branches) is not offered:
+- **Offered when**: as the two branches stand in the loaded history (`branch_menu::rows_tell`, kept by the graph's
+  `Ancestry`: no git); what would do nothing (a merge or a rebase that is the same fast-forward, a push with nothing
+  to send, an empty pull request) and what git refuses (a plain push of diverged branches) is not offered. Two
+  branches diverged within the loaded rows are diverged even when the history goes on past them: one is not in the
+  other's history when the walk from the other does not meet it and every commit past the rows that walk reaches,
+  its own walk reaches too (a commit is never in the history of one of its ancestors). Not over a history filtered
+  by path, whose rows have the parents git rewrites (`--parents`, and the side of a merge that took nothing for the
+  path dropped): there only the walk answers (`rows_hold_the_parents`):
   - local onto local: the one behind gets *Fast-forward '<behind>' to '<ahead>'*, whichever was dragged, and the
     other's own commits *Interactive Rebase…*; diverged ones get *Merge '<s>' into '<t>'*, *Rebase* and *Interactive
     Rebase…* both ways;
@@ -635,12 +644,24 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   - local `b` onto a remote's row: as onto `origin/b` when the remote has it, else *Push* and *Push … and set
     upstream* to publish it;
   - remote onto the LOCAL header: *Check out '<b>' (tracking '<origin/b>')*;
-  - history not loaded: every action of the pair, both fast-forwards included; git refuses what cannot run.
+  - history the loaded rows can't tell (a tip past them, a base past them, one of the two having merged since
+    their base a history that the other's rows do not reach, forked past them, or a history filtered by path
+    whose walks reach commits past the rows): every action of the pair, both fast-forwards included; git refuses
+    what cannot run.
 
   Actions on a branch checked out in another worktree are left out and the menu says why. *Create Pull Request…* is
   left out with `ctrlgit.forge.pullRequests` off.
-- **Plan**: per action: `branch.fast-forward`; a merge or rebase checks the target branch out first
-  (`check_out_first`, the entry's tooltip *Checks out '<b>' first*), then `merge.into-current` / `rebase.onto`;
+- **Plan**: per action: `branch.fast-forward`; a merge or a rebase of a branch not checked out says *Checks out
+  '<b>' first* in its tooltip: a merge checks it out first (`check_out_first`), then `merge.into-current`; a rebase
+  of the branch checked out is `rebase.onto`, of another one `git rebase [--update-refs] <onto> <b>` (`ops::rebase`
+  with the branch), which switches to `<b>` itself and refuses before it does what it can't run (a change in the
+  working tree, the `pre-rebase` hook). It is refused first, as a checkout of `<b>` refuses, when a path `<b>` adds
+  has in the way an untracked file that is not ignored: what is at it, or a file or a link at a folder above it,
+  when `git ls-files --others --exclude-standard` lists it or a file under it (`git diff --no-renames
+  --diff-filter=A HEAD refs/heads/<b>`, a look at each path, then that `git ls-files` of what is found; whatever
+  the window lists, `status.showUntrackedFiles=no` included; a tracked file or folder `<b>` replaces, an empty
+  folder or ignored files are not in the way): git would replay the commit that adds it and stop with HEAD detached, where neither *Abort* nor
+  *Skip* gets out;
   `git push [--set-upstream] <remote> refs/heads/<b>:refs/heads/<x>` (`ops::push_branch_to`, through `start_push` with
   the submodule check); *Force Push (with lease)* opens **Confirm Force Push**, whose *Force with Lease* runs the
   same push with `--force-with-lease=<ref>:<sha>` (refused for commits the branch never had, saying to merge or rebase
@@ -665,6 +686,14 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   `branch_menu.rs::branch_drag_and_drop__a_branch_named_like_a_section_is_a_branch`,
   `branch_menu.rs::branch_drag_and_drop__a_remote_branch_contained_in_the_target_offers_no_pull_request`,
   `branch_menu.rs::branch_drag_and_drop__an_unknown_history_offers_both_fast_forwards_and_the_merge`,
+  `branch_menu.rs::branch_drag_and_drop__branches_diverged_atop_a_page_of_the_history_are_said_diverged`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__branches_diverged_atop_a_history_longer_than_the_page_are_said_diverged`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_refused_rebase_of_another_branch_leaves_the_branch_checked_out`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_history_filtered_by_path_never_proves_two_branches_diverged`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_rebase_of_another_branch_that_would_overwrite_an_untracked_file_is_refused`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_rebase_of_another_branch_adding_under_an_untracked_file_is_refused`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_rebase_of_another_branch_looks_for_untracked_files_git_does_not_list`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_rebase_of_another_branch_replacing_tracked_files_by_folders_runs`,
   `e2e_tests/branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`,
   `branches.rs::e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches`,
   `branches.rs::e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`,
@@ -685,4 +714,16 @@ Acceptance:
       `git push origin refs/heads/<b>:refs/heads/x`; on a diverged `origin/x` it offers no plain push.
 - [ ] *Force Push (with lease)* opens **Confirm Force Push** and pushes nothing until *Force with Lease* is clicked.
 - [ ] Two branches on the same commit show *'<s>' and '<t>' point at the same commit.* and no merge.
+- [ ] With a page of 100 commits of a longer history, `b` and `origin/b` diverged in the first rows offer no
+      *Fast-forward* and no plain *Push*, and show the note *'b' and 'origin/b' have diverged…*.
+- [ ] With the graph filtered by a path and a page of 100 commits, a branch merged into `main` with `-s ours`
+      dropped on `main` still offers *Fast-forward '<b>' to 'main'*: the rewritten parents prove nothing diverged.
+- [ ] *Rebase '<b>' onto '<o>'*, `<b>` not checked out and a tracked file changed, is refused as
+      `git rebase <o> <b>` refuses it: the branch checked out stays the same, with its change; with
+      `rebase.autoStash` `<b>` is rebased and checked out, with the change.
+- [ ] *Rebase '<b>' onto '<o>'*, `<b>` not checked out and adding a file that is untracked here, is refused with
+      *the untracked file '<f>' would be overwritten by '<b>'*, `rebase.autoStash` or not: the branch checked out
+      stays the same, no rebase is in progress, the file and any change are untouched. The same for an untracked
+      file `d` where `<b>` adds `d/x`, and with `status.showUntrackedFiles=no`; an empty folder where `<b>` adds a
+      file is not in the way, nor a tracked file or folder `<b>` replaces with a folder or a file.
 - [ ] `Esc` closes the menu and nothing runs.

@@ -333,3 +333,528 @@ fn branch_drag_and_drop__a_refused_force_push_says_to_merge_or_rebase_first() {
         },
     );
 }
+
+/// `count` commits more on `repo`'s `main`, one a second (`git fast-import`), each writing its
+/// number in `touching` when given, else changing no file.
+fn main_longer_by(repo: &Path, count: usize, touching: Option<&str>) {
+    use std::io::Write as _;
+    let mut stream = String::new();
+    for n in 0..count {
+        let message = format!("main {n}");
+        let from = if n == 0 {
+            "from refs/heads/main^0\n"
+        } else {
+            ""
+        };
+        let change = touching.map_or(String::new(), |file| {
+            let content = format!("{n}\n");
+            format!("M 100644 inline {file}\ndata {}\n{content}", content.len())
+        });
+        stream.push_str(&format!(
+            "commit refs/heads/main\ncommitter E2E <e2e@example.invalid> {} +0000\ndata {}\n{message}\n{from}{change}\n",
+            1_700_000_000 + n,
+            message.len()
+        ));
+    }
+    let mut import = Command::new("git")
+        .arg("-C")
+        .arg(repo)
+        .args(["fast-import", "--quiet"])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("start git fast-import");
+    import
+        .stdin
+        .take()
+        .expect("fast-import's input")
+        .write_all(stream.as_bytes())
+        .expect("write the history");
+    assert!(import.wait().expect("git fast-import").success());
+    git(repo, &["reset", "-q", "--hard", "main"]);
+}
+
+/// A commit of `file` on `branch` of `repo`, which is left checked out on `main`.
+fn commit_on(repo: &Path, branch: &str, file: &str) {
+    git(repo, &["checkout", "-q", branch]);
+    fs::write(repo.join(file), format!("{file}\n")).expect("write the file");
+    git(repo, &["add", "--", file]);
+    git(repo, &["commit", "-qm", file]);
+    git(repo, &["checkout", "-q", "main"]);
+}
+
+/// The review of 0.32, I1: two branches that diverged in the first rows of a history longer than
+/// the page loaded (their base one commit below) are said diverged, as over the whole history:
+/// no fast-forward or plain push that git refuses, the note says so. Before, the walk that
+/// could not reach the roots answered "not known", and the menu offered both.
+#[test]
+fn branch_drag_and_drop__branches_diverged_atop_a_history_longer_than_the_page_are_said_diverged() {
+    run_isolated!(
+        "branch_drag_and_drop__branches_diverged_atop_a_history_longer_than_the_page_are_said_diverged",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            main_longer_by(&me, 300, None);
+            git(&me, &["push", "-q", "origin", "main"]);
+            git(&me, &["branch", "div", "main"]);
+            git(&me, &["push", "-q", "-u", "origin", "div"]);
+            let other = clone_of(area, &origin, "other");
+            commit_on(&other, "div", "theirs.txt");
+            git(&other, &["push", "-q", "origin", "div"]);
+            commit_on(&me, "div", "mine.txt");
+            git(&me, &["branch", "aaa", "main"]);
+            git(&me, &["branch", "bbb", "main"]);
+            commit_on(&me, "aaa", "aaa.txt");
+            commit_on(&me, "bbb", "bbb.txt");
+            git(&me, &["fetch", "-q"]);
+            fs::write(me.join("scratch.txt"), "scratch\n").expect("write scratch.txt");
+            let mut d = Driver::open_with_config(
+                &me,
+                CtrlGitConfig {
+                    initial_load_commits: 100,
+                    ..test_config()
+                },
+            );
+            let rows = d.app.repo_state.as_ref().map_or(0, |repo| repo.rows.len());
+            assert!(rows < 300, "a page of the history: {rows} rows");
+            let note = |d: &Driver| {
+                d.app
+                    .branch_drop_menu
+                    .as_ref()
+                    .and_then(|menu| menu.note.clone())
+            };
+
+            d.drag_label_onto("Local branch div", "Remote branch origin/div");
+            let labels = drop_menu_labels(&d);
+            assert!(!offers(&labels, FAST_FORWARD), "{labels:?}");
+            assert!(!labels.iter().any(|l| l.starts_with(PUSH)), "{labels:?}");
+            assert!(
+                offers(&labels, MERGE) && offers(&labels, REBASE) && offers(&labels, FORCE_PUSH),
+                "{labels:?}"
+            );
+            assert_eq!(
+                note(&d).as_deref(),
+                Some("'div' and 'origin/div' have diverged: merge or rebase first, or force push.")
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+
+            d.drag_label_onto("Remote branch origin/div", "Local branch div");
+            let labels = drop_menu_labels(&d);
+            assert!(!offers(&labels, FAST_FORWARD), "{labels:?}");
+            assert!(!labels.iter().any(|l| l.starts_with(PUSH)), "{labels:?}");
+            assert!(offers(&labels, MERGE), "{labels:?}");
+            d.key(Key::Escape, Modifiers::NONE);
+
+            d.drag_label_onto("Local branch aaa", "Local branch bbb");
+            let labels = drop_menu_labels(&d);
+            assert!(!offers(&labels, FAST_FORWARD), "{labels:?}");
+            assert!(
+                offers(&labels, MERGE) && offers(&labels, REBASE),
+                "{labels:?}"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+
+            // A branch ahead is still known as such.
+            d.drag_label_onto("Local branch aaa", "Local branch main");
+            let labels = drop_menu_labels(&d);
+            assert_eq!(
+                labels.first().map(String::as_str),
+                Some("\u{E6A6} Fast-forward 'main' to 'aaa'"),
+                "{labels:?}"
+            );
+        },
+    );
+}
+
+/// The review of 0.32, I9: *Rebase 'topic' onto 'other'*, `topic` not checked out and a file
+/// changed in the working tree, is refused as `git rebase other topic` refuses it, before it
+/// switches: `main` stays checked out with its change, `topic` does not move. Before, CtrlGit
+/// checked `topic` out first and then the rebase was refused, leaving `topic` checked out.
+#[test]
+fn branch_drag_and_drop__a_refused_rebase_of_another_branch_leaves_the_branch_checked_out() {
+    run_isolated!(
+        "branch_drag_and_drop__a_refused_rebase_of_another_branch_leaves_the_branch_checked_out",
+        |area| {
+            let repo = fixture_repo(area); // dir/b.txt changed
+            let topic = commit_on_branch(&repo, "topic", "topic.txt");
+            commit_on_branch(&repo, "other", "other.txt");
+            let mut d = open(&repo);
+            d.drag_label_onto("Local branch topic", "Local branch other");
+            d.click_label("\u{E026} Rebase 'topic' onto 'other'");
+            d.run_until("the rebase refused", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && status_text(app).contains("Rebase failed")
+            });
+            let said = status_text(&d.app);
+            assert!(said.contains("unstaged changes"), "{said}");
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "main"
+            );
+            assert_eq!(git_stdout(&repo, &["rev-parse", "topic"]).trim(), topic);
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read dir/b.txt"),
+                "bee changed\n"
+            );
+            assert!(!repo.join("topic.txt").exists());
+
+            // With `rebase.autoStash` git stashes the change, rebases `topic` and puts the change
+            // back there: `topic` is checked out, with it.
+            git(&repo, &["config", "rebase.autoStash", "true"]);
+            d.drag_label_onto("Local branch topic", "Local branch other");
+            d.click_label("\u{E026} Rebase 'topic' onto 'other'");
+            d.run_until("the rebase", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && status_text(app).starts_with("Rebased 'topic' onto 'other'")
+            });
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "topic"
+            );
+            assert!(git_output_ok(
+                &repo,
+                &["merge-base", "--is-ancestor", "other", "topic"]
+            ));
+            assert_eq!(
+                fs::read_to_string(repo.join("dir/b.txt")).expect("read dir/b.txt"),
+                "bee changed\n"
+            );
+        },
+    );
+}
+
+/// A history filtered by path is read with `--parents`: each row's parents are the nearest
+/// commits shown, and git's simplification drops the side of a merge that took nothing of it for
+/// the path. `side`, merged into `main` with `-s ours`, is then reached by no row of `main`,
+/// whose rows and `side`'s leave the page at the same commit: the rows must not prove them
+/// diverged (they can't tell), and *Fast-forward 'side' to 'main'* stays offered.
+#[test]
+fn branch_drag_and_drop__a_history_filtered_by_path_never_proves_two_branches_diverged() {
+    run_isolated!(
+        "branch_drag_and_drop__a_history_filtered_by_path_never_proves_two_branches_diverged",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(&repo).expect("create the repository");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("f.txt"), "base\n").expect("write f.txt");
+            git(&repo, &["add", "f.txt"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            main_longer_by(&repo, 300, Some("f.txt"));
+            git(&repo, &["checkout", "-q", "-b", "side"]);
+            fs::write(repo.join("f.txt"), "side\n").expect("write f.txt");
+            git(&repo, &["commit", "-qam", "side"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("f.txt"), "main\n").expect("write f.txt");
+            git(&repo, &["commit", "-qam", "main"]);
+            git(
+                &repo,
+                &[
+                    "merge", "-q", "-s", "ours", "--no-ff", "side", "-m", "merge",
+                ],
+            );
+            fs::write(repo.join("f.txt"), "after\n").expect("write f.txt");
+            git(&repo, &["commit", "-qam", "after"]);
+            let repo = canonical_path(&repo).expect("canonical repository");
+            fs::write(repo.join("scratch.txt"), "scratch\n").expect("write scratch.txt");
+            let mut d = Driver::open_with_config(
+                &repo,
+                CtrlGitConfig {
+                    initial_load_commits: 100,
+                    ..test_config()
+                },
+            );
+            d.app.set_graph_path_filter(Some("f.txt".to_string()));
+            d.run_until("the history filtered by f.txt", |app| {
+                !app.is_refreshing
+                    && app.repo_state.as_ref().is_some_and(|repo| {
+                        matches!(repo.filter, Some(ctrlgit_core::types::Filter::Path { .. }))
+                            && repo.rows.first().is_some_and(|row| row.subject == "after")
+                    })
+            });
+            d.settle();
+            let state = d.app.repo_state.as_ref().expect("the repository read");
+            assert!(state.rows.len() < 300, "a page: {} rows", state.rows.len());
+            assert!(
+                !state.rows.iter().any(|row| row.subject == "merge"),
+                "the merge is simplified away"
+            );
+
+            d.drag_label_onto("Local branch side", "Local branch main");
+            let labels = drop_menu_labels(&d);
+            assert!(
+                labels
+                    .iter()
+                    .any(|l| l == "\u{E6A6} Fast-forward 'side' to 'main'"),
+                "{labels:?}"
+            );
+        },
+    );
+}
+
+/// The counter-review of 0.32's I9: *Rebase 'topic' onto 'other'*, `topic` not checked out and
+/// adding `t`, which the working tree has untracked. `git rebase other topic` would replay the
+/// commit onto `other`, stop on `t` with HEAD detached, and neither *Abort* nor *Skip* would get
+/// out; the checkout CtrlGit ran first refused instead. Refused as that checkout refused, before
+/// anything runs: `main` stays checked out, no rebase in progress, `t` untouched. With a tracked
+/// change too and `rebase.autoStash`, the same refusal, before git stashes anything.
+#[test]
+fn branch_drag_and_drop__a_rebase_of_another_branch_that_would_overwrite_an_untracked_file_is_refused()
+ {
+    run_isolated!(
+        "branch_drag_and_drop__a_rebase_of_another_branch_that_would_overwrite_an_untracked_file_is_refused",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(&repo).expect("create the repository");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("f.txt"), "base\n").expect("write f.txt");
+            git(&repo, &["add", "f.txt"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            git(&repo, &["checkout", "-q", "-b", "topic"]);
+            fs::write(repo.join("t.txt"), "topic\n").expect("write t.txt");
+            git(&repo, &["add", "t.txt"]);
+            git(&repo, &["commit", "-qm", "T"]);
+            git(&repo, &["checkout", "-q", "-b", "other", "main"]);
+            fs::write(repo.join("o.txt"), "other\n").expect("write o.txt");
+            git(&repo, &["add", "o.txt"]);
+            git(&repo, &["commit", "-qm", "O"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            let repo = canonical_path(&repo).expect("canonical repository");
+            fs::write(repo.join("t.txt"), "mine\n").expect("write t.txt");
+            let topic = git_stdout(&repo, &["rev-parse", "topic"])
+                .trim()
+                .to_string();
+            let mut d = open(&repo);
+            let refused = |d: &mut Driver, what: &str| {
+                d.drag_label_onto("Local branch topic", "Local branch other");
+                d.click_label("\u{E026} Rebase 'topic' onto 'other'");
+                d.run_until(what, |app| {
+                    app.local_jobs_pending == 0
+                        && !app.is_refreshing
+                        && app.prompt_modal.is_none()
+                        && status_text(app).contains("Rebase failed")
+                });
+                let said = status_text(&d.app);
+                assert!(said.contains("'t.txt'"), "{said}");
+                assert!(said.contains("would be overwritten"), "{said}");
+                assert_eq!(
+                    git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                    "main"
+                );
+                assert!(
+                    !repo.join(".git/rebase-merge").exists(),
+                    "no rebase in progress"
+                );
+                assert!(
+                    !repo.join(".git/rebase-apply").exists(),
+                    "no rebase in progress"
+                );
+                assert_eq!(git_stdout(&repo, &["rev-parse", "topic"]).trim(), topic);
+                assert_eq!(
+                    fs::read_to_string(repo.join("t.txt")).expect("read t.txt"),
+                    "mine\n"
+                );
+            };
+            refused(&mut d, "the rebase refused");
+
+            git(&repo, &["config", "rebase.autoStash", "true"]);
+            fs::write(repo.join("f.txt"), "changed\n").expect("write f.txt");
+            d.key(Key::F5, Modifiers::NONE);
+            d.run_until("the change read", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "f.txt"))
+            });
+            refused(&mut d, "the rebase with autostash refused");
+            assert_eq!(
+                fs::read_to_string(repo.join("f.txt")).expect("read f.txt"),
+                "changed\n"
+            );
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).trim(), "");
+        },
+    );
+}
+
+/// `main` (checked out), `topic` adding `added` (paths) and `other` adding `o.txt`, each off
+/// `base`.
+fn topic_adding(area: &Path, added: &[&str]) -> PathBuf {
+    let repo = area.join("repo");
+    fs::create_dir_all(&repo).expect("create the repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("f.txt"), "base\n").expect("write f.txt");
+    git(&repo, &["add", "f.txt"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "topic"]);
+    for path in added {
+        let file = repo.join(path);
+        fs::create_dir_all(file.parent().expect("a folder")).expect("create its folder");
+        fs::write(&file, "topic\n").expect("write the file");
+        git(&repo, &["add", path]);
+    }
+    git(&repo, &["commit", "-qm", "T"]);
+    git(&repo, &["checkout", "-q", "-b", "other", "main"]);
+    fs::write(repo.join("o.txt"), "other\n").expect("write o.txt");
+    git(&repo, &["add", "o.txt"]);
+    git(&repo, &["commit", "-qm", "O"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    canonical_path(&repo).expect("canonical repository")
+}
+
+/// *Rebase 'topic' onto 'other'* from the drop menu, until it is done or refused: what the
+/// status line says.
+fn rebase_topic_onto_other(d: &mut Driver) -> String {
+    d.drag_label_onto("Local branch topic", "Local branch other");
+    d.click_label("\u{E026} Rebase 'topic' onto 'other'");
+    d.run_until("the rebase done or refused", |app| {
+        app.local_jobs_pending == 0
+            && !app.is_refreshing
+            && app.prompt_modal.is_none()
+            && (status_text(app).contains("Rebase failed")
+                || status_text(app).starts_with("Rebased"))
+    });
+    status_text(&d.app)
+}
+
+/// Refused before anything ran: `main` checked out, no rebase in progress, `topic` where it was.
+fn nothing_rebased(repo: &Path, topic: &str) {
+    assert_eq!(
+        git_stdout(repo, &["branch", "--show-current"]).trim(),
+        "main"
+    );
+    assert!(
+        !repo.join(".git/rebase-merge").exists(),
+        "no rebase in progress"
+    );
+    assert!(
+        !repo.join(".git/rebase-apply").exists(),
+        "no rebase in progress"
+    );
+    assert_eq!(git_stdout(repo, &["rev-parse", "topic"]).trim(), topic);
+}
+
+/// The counter-review of 0.32's I9, again: `topic` adds `d/x.txt` where the working tree has an
+/// untracked file `d`. git would stop at the commit, with HEAD detached and no way back; refused
+/// first, naming `d`. An empty folder where `topic` adds a file, which git replaces, is not.
+#[test]
+fn branch_drag_and_drop__a_rebase_of_another_branch_adding_under_an_untracked_file_is_refused() {
+    run_isolated!(
+        "branch_drag_and_drop__a_rebase_of_another_branch_adding_under_an_untracked_file_is_refused",
+        |area| {
+            let repo = topic_adding(area, &["d/x.txt", "e"]);
+            fs::write(repo.join("d"), "mine\n").expect("write d");
+            fs::create_dir(repo.join("e")).expect("create e");
+            let topic = git_stdout(&repo, &["rev-parse", "topic"])
+                .trim()
+                .to_string();
+            let mut d = open(&repo);
+            let said = rebase_topic_onto_other(&mut d);
+            assert!(
+                said.contains("the untracked file 'd' would be overwritten by 'topic'"),
+                "{said}"
+            );
+            nothing_rebased(&repo, &topic);
+            assert_eq!(
+                fs::read_to_string(repo.join("d")).expect("read d"),
+                "mine\n"
+            );
+
+            fs::remove_file(repo.join("d")).expect("remove d");
+            let said = rebase_topic_onto_other(&mut d);
+            assert!(said.starts_with("Rebased 'topic' onto 'other'"), "{said}");
+            assert!(repo.join("e").is_file(), "the empty folder replaced");
+        },
+    );
+}
+
+/// With `status.showUntrackedFiles=no` the window lists no untracked file, and the file `topic`
+/// adds is there all the same: refused first as with them listed.
+#[test]
+fn branch_drag_and_drop__a_rebase_of_another_branch_looks_for_untracked_files_git_does_not_list() {
+    run_isolated!(
+        "branch_drag_and_drop__a_rebase_of_another_branch_looks_for_untracked_files_git_does_not_list",
+        |area| {
+            let repo = topic_adding(area, &["t.txt"]);
+            git(&repo, &["config", "status.showUntrackedFiles", "no"]);
+            fs::write(repo.join("t.txt"), "mine\n").expect("write t.txt");
+            // A tracked change the driver waits for, the untracked files being hidden.
+            fs::write(repo.join("f.txt"), "changed\n").expect("write f.txt");
+            git(&repo, &["config", "rebase.autoStash", "true"]);
+            let topic = git_stdout(&repo, &["rev-parse", "topic"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+            assert!(
+                !d.app.repo_state.as_ref().is_some_and(|r| r
+                    .working
+                    .unstaged
+                    .iter()
+                    .any(|f| f.status == "?")),
+                "no untracked file listed"
+            );
+            let said = rebase_topic_onto_other(&mut d);
+            assert!(
+                said.contains("the untracked file 't.txt' would be overwritten by 'topic'"),
+                "{said}"
+            );
+            nothing_rebased(&repo, &topic);
+            assert_eq!(
+                fs::read_to_string(repo.join("t.txt")).expect("read t.txt"),
+                "mine\n"
+            );
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).trim(), "");
+        },
+    );
+}
+
+/// Paths that change kind with tracked files are not untracked files in the way: `topic`
+/// replaces the tracked file `t` with `t/x` and the tracked folder `d/` (`d/y`) with a file `d`,
+/// and the rebase runs as with git.
+#[test]
+fn branch_drag_and_drop__a_rebase_of_another_branch_replacing_tracked_files_by_folders_runs() {
+    run_isolated!(
+        "branch_drag_and_drop__a_rebase_of_another_branch_replacing_tracked_files_by_folders_runs",
+        |area| {
+            let repo = area.join("repo");
+            fs::create_dir_all(repo.join("d")).expect("create the repository");
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(repo.join("t"), "file\n").expect("write t");
+            fs::write(repo.join("d/y"), "y\n").expect("write d/y");
+            git(&repo, &["add", "t", "d/y"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            git(&repo, &["checkout", "-q", "-b", "topic"]);
+            git(&repo, &["rm", "-q", "t", "d/y"]);
+            fs::create_dir(repo.join("t")).expect("create t/");
+            fs::write(repo.join("t/x"), "x\n").expect("write t/x");
+            fs::write(repo.join("d"), "file\n").expect("write d");
+            git(&repo, &["add", "t/x", "d"]);
+            git(&repo, &["commit", "-qm", "T"]);
+            git(&repo, &["checkout", "-q", "-b", "other", "main"]);
+            fs::write(repo.join("o.txt"), "other\n").expect("write o.txt");
+            git(&repo, &["add", "o.txt"]);
+            git(&repo, &["commit", "-qm", "O"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            let repo = canonical_path(&repo).expect("canonical repository");
+            let mut d = open(&repo);
+            let said = rebase_topic_onto_other(&mut d);
+            assert!(said.starts_with("Rebased 'topic' onto 'other'"), "{said}");
+            assert_eq!(
+                git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                "topic"
+            );
+            assert!(repo.join("t/x").is_file() && repo.join("d").is_file());
+        },
+    );
+}

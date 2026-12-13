@@ -118,6 +118,25 @@ pub fn stopped_by_hook_without_conflicts(state: &InspectorState, repo: &RepoStat
             .is_some_and(|detail| detail.staged_are_resolutions)
 }
 
+/// Whether the rebase in `repo` stopped for the user at an `edit` or a `break`
+/// (`OperationDetail::waits_for_user`) with nothing in conflict and nothing resolved: no word of
+/// conflicts is said there (review before 0.32.0, minor 1: *Rebase Conflicts*, *Conflicted Files
+/// (0)*, "All conflicts resolved").
+pub fn stopped_without_conflicts(repo: &RepoState) -> bool {
+    repo.working.conflicts.is_empty()
+        && repo
+            .operation_detail
+            .as_ref()
+            .is_some_and(|detail| detail.waits_for_user && !detail.staged_are_resolutions)
+}
+
+/// Whether the step the operation in `repo` stopped at has nothing to resolve and never had: a
+/// hook stopped it ([`stopped_by_hook_without_conflicts`]), or a rebase stopped at an `edit` or
+/// a `break` ([`stopped_without_conflicts`]). Its staged files are the commit's changes.
+pub fn nothing_to_resolve(state: &InspectorState, repo: &RepoState) -> bool {
+    stopped_by_hook_without_conflicts(state, repo) || stopped_without_conflicts(repo)
+}
+
 /// One file row: badge, path, selection highlight. Returns the row's response.
 fn file_row(ui: &mut Ui, file: &FileChange, badge: &str, selected: bool) -> egui::Response {
     let (row, response) = ui.allocate_exact_size(
@@ -189,7 +208,8 @@ pub fn render_operation_panel(
     // ... at a step never in conflict: its staged files are the commit's changes, not
     // resolutions (manual check 2026-11-25: a drop stopped by a hook listed them as "Resolved
     // Files", with *Restart conflicts*).
-    let never_conflicted = stopped_by_hook_without_conflicts(state, repo);
+    // ... or at an `edit` or a `break` of a rebase.
+    let never_conflicted = nothing_to_resolve(state, repo);
     // Stopped by a hook, with nothing in conflict: the title says so, not "Conflicts" (user
     // report 2026-11-25: nothing said a hook was the reason). "Abort Drop" keeps its first word.
     if stopped_by_hook {
@@ -198,6 +218,18 @@ pub fn render_operation_panel(
         } else if let Some(what) = title.strip_suffix(" Conflicts (am)") {
             title = format!("{what} Stopped by a Hook (am)");
         }
+    } else if stopped_without_conflicts(repo)
+        && let Some(what) = title.strip_suffix(" Conflicts")
+    {
+        // At an `edit`, the commit to edit; a `break` has none (git leaves no `REBASE_HEAD`).
+        title = match repo
+            .operation_detail
+            .as_ref()
+            .and_then(|d| d.commit.as_deref())
+        {
+            Some(commit) => format!("{what} Stopped at {commit}"),
+            None => format!("{what} Stopped"),
+        };
     }
     let selected_path = state.selected_file.as_ref().map(|f| f.path.clone());
 
