@@ -6,9 +6,11 @@ changes it, person or agent, and for whoever reviews the change. The user's docu
 [README](../../README.md) and the [user guide](../USER_GUIDE.md); the product's plans, in Italian, in
 [ROADMAP.md](../ROADMAP.md).
 
-**State**: written on 2026-12-11 from the code of 0.31, as it is. 330 cards describe 330 features; 87 of them say
-where the code breaks a promise (*Differs*), and the [roadmap](roadmap.md) takes those in milestones M1 to M6.
-Milestone [M0](roadmap.md#m0--the-workshop) is in progress.
+**State**: written on 2026-12-11 from the code of 0.31, as it is; the cards that differ, the rules marked *Target* and
+the risks checked again against the code of 2026-12-13 (phase 6 of the 0.32 plan,
+[`PASSATA_SPECIFICA_0.32.md`](../reviews/PASSATA_SPECIFICA_0.32.md), in Italian). 330 cards describe 330 features; 89
+of them say where the code breaks a promise (*Differs*), and the [roadmap](roadmap.md) takes those in milestones M1 to
+M6. Milestone [M0](roadmap.md#m0--the-workshop) is done.
 
 ## The documents, in the order to read them
 
@@ -23,7 +25,7 @@ Milestone [M0](roadmap.md#m0--the-workshop) is in progress.
 | [code-rules.md](code-rules.md) | The numbered rules of the code, each with its source and whether a tool enforces it. |
 | [platform.md](platform.md) | What is asked of Windows, Linux and macOS, and how. |
 | [testing.md](testing.md) | The kinds of tests, throwaway repositories, what a change runs before it is committed, what no test reaches. |
-| [decisions.md](decisions.md) | The decisions (D1–D25), reconstructed from the history, and the open questions (Q1–Q12). |
+| [decisions.md](decisions.md) | The decisions (D1–D27), reconstructed from the history, and the open questions (Q1–Q10). |
 | [security.md](security.md) | The threat model: boundaries, threats, mitigations, secrets, what is not defended. |
 | [data.md](data.md) | What CtrlGit keeps between runs, where, in which format, and what happens to a damaged or newer file. |
 | [quality.md](quality.md) | The qualities that matter most and their scenarios (QA1–QA65), each with its test or "no test". |

@@ -6,7 +6,14 @@ the documentation found, so that each milestone ends with fewer of them: the car
 the product roadmap: new features stay in [`docs/ROADMAP.md`](../ROADMAP.md) (in Italian), and a new feature gets its
 card, here or in the catalog, when its work starts.
 
-**In progress**: [M0](#m0--the-workshop). How to take a milestone: read its section, then each card it lists, in order;
+**One list of decisions** (Matteo, 2026-12-12): what to do next is decided from [`docs/ROADMAP.md`](../ROADMAP.md)
+only, which has one item per milestone below (*Le milestone della specifica*) pointing here. Each defect lives in one
+place: a defect on a card is its **Differs** line, and `docs/ROADMAP.md` has no item of its own for it; a defect with no
+card (a risk's scenario, a limit measured on Windows) is an item of `docs/ROADMAP.md`, and [risks.md](risks.md) points
+to it.
+
+**In progress**: none; [M0](#m0--the-workshop) is done, and what comes next is decided from
+[`docs/ROADMAP.md`](../ROADMAP.md). How to take a milestone: read its section, then each card it lists, in order;
 change the code until the card's **Differs** line can be removed (or change the card, when the decision is that the
 code is right), with the tests of its acceptance lines; then set the card *Documented* in the
 [index](features/README.md). The index shows each card's status and milestone.
@@ -15,7 +22,8 @@ code is right), with the tests of its acceptance lines; then set the card *Docum
 
 **Goal**: the documents are checked on every change, so they stay true.
 **Depends on**: nothing.
-**Status**: in progress (the documents written on 2026-12-11).
+**Status**: done (the documents written on 2026-12-11; checked again and Q11–Q12 answered on 2026-12-13, phase 6 of
+the 0.32 plan).
 
 ### Beyond the cards
 
@@ -28,13 +36,13 @@ code is right), with the tests of its acceptance lines; then set the card *Docum
 
 - [x] The `verify` skill runs `docs/spec/check.sh` (the options of R2.6 and R8.6), and it says *no problems*.
 - [x] `AGENTS.md` says that a visible change updates its card, the user guide and the CHANGELOG in the same commit.
-- [ ] Matteo has read the [open questions](decisions.md#open-questions) Q11–Q12, which M1 needs (Q13 is D25).
+- [x] Matteo has read the open questions Q11–Q12, which M1 needs: they are D26 and D27 (Q13 is D25).
 
 ## M1 — Nothing lost without asking
 
 **Goal**: no action loses work, or acts on another remote than the one it names, without saying so first; Undo does
 exactly what it says.
-**Depends on**: [M0](#m0--the-workshop); Q12 answered (Q13 is D25).
+**Depends on**: [M0](#m0--the-workshop) (done); D27 settles the cherry-pick (Q12), D25 the force push (Q13).
 **Status**: planned
 
 ### Features
@@ -49,13 +57,13 @@ exactly what it says.
 8. [`stash.apply`](features/stash.md#stashapply--apply-a-stash-and-keep-it) — Apply a stash and keep it.
 9. [`stash.pop`](features/stash.md#stashpop--pop-a-stash) — Pop a stash.
 10. [`reflog.lost-commits`](features/reflog.md#refloglost-commits--lost-commits-and-dropped-stashes) — Lost commits and dropped stashes.
-11. [`branch.drag-and-drop`](features/branch.md#branchdrag-and-drop--drag-a-branch-onto-another) — Drag a branch onto another.
-12. [`pick.cherry-pick`](features/pick.md#pickcherry-pick--cherry-pick-commits-onto-the-current-branch) — Cherry-pick commits onto the current branch.
+11. [`pick.cherry-pick`](features/pick.md#pickcherry-pick--cherry-pick-commits-onto-the-current-branch) — Cherry-pick commits onto the current branch.
 
 ### Beyond the cards
 
 - **Risks**: RS1, RS2, RS9.
-- **Decisions**: settles Q12 (cherry-pick) with a new decision; Q13 (force push from the drop menu) is D25.
+- **Decisions**: D27 (the cherry-pick stays a rebase, and the window calls it a cherry-pick); D25 (a force push from
+  the drop menu asks first) is done since phase 3 of the 0.32 plan.
 
 ### Exit criteria
 
@@ -229,11 +237,17 @@ toggle, and runs the same code as the button.
 17. [`reflog.show`](features/reflog.md#reflogshow--reflog-explorer) — Reflog Explorer.
 18. [`reflog.ref-picker`](features/reflog.md#reflogref-picker--choose-the-reflog-shown) — Choose the reflog shown.
 19. [`worktree.graph-badge`](features/worktree.md#worktreegraph-badge--worktree-badge-on-a-commit) — Worktree badge on a commit.
+20. [`patch.apply`](features/patch.md#patchapply--apply-a-patch-from-a-file) — Apply a patch from a file.
+21. [`patch.export-working`](features/patch.md#patchexport-working--export-the-working-changes-as-a-patch) — Export the working changes as a patch.
+22. [`stash.export-patch`](features/stash.md#stashexport-patch--export-a-stash-as-a-patch) — Export a stash as a patch.
 
 ### Beyond the cards
 
 - **Risks**: RS11.
 - **Documents**: the user guide and the README changed in the same commits as the code.
+- **Decisions**: D26: the interface says *working tree*, never "Working Copy" (`patch.apply`, `patch.export-working`,
+  `stash.export-patch`; the merge-commit note of `patch.export` in M4). Once no interface text says it, "working copy"
+  joins the **Avoid** column of the [glossary](glossary.md).
 
 ### Exit criteria
 

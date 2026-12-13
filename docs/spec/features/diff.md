@@ -524,7 +524,8 @@ image.
   (`app/diffs.rs:733`, `ops/history.rs:202` reads up to `u64::MAX`), and a file missing from disk runs
   `git show HEAD:<path>` there (`ops/history.rs:204`): git and a read of any size on the window's thread (`performance`
   skill, rule 1; product promise "The window never waits for git"). The guide says long Markdown files "are read in
-  the background": only their parse is.
+  the background": only their parse is. Done when the file is read on a thread, with a bound and the message the other
+  views give for a file too large (review 2026-11-26, B25).
 
 Acceptance:
 

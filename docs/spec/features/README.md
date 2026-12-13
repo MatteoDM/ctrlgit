@@ -118,7 +118,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`branch.fast-forward`](branch.md#branchfast-forward--fast-forward-a-branch) | Fast-forward a branch | Operation | — | Documented |
 | [`branch.clean-up`](branch.md#branchclean-up--clean-up-merged-and-gone-branches) | Clean up merged and gone branches | Operation | — | Documented |
 | [`branch.tracking-status`](branch.md#branchtracking-status--ahead-and-behind-of-each-branch) | Ahead and behind of each branch | View | — | Documented |
-| [`branch.drag-and-drop`](branch.md#branchdrag-and-drop--drag-a-branch-onto-another) | Drag a branch onto another | View | M1 | Documented |
+| [`branch.drag-and-drop`](branch.md#branchdrag-and-drop--drag-a-branch-onto-another) | Drag a branch onto another | View | — | Documented |
 
 ## Working changes
 
@@ -332,10 +332,10 @@ earns it, and run the script again after adding or renaming a card; the statuses
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
-| [`patch.apply`](patch.md#patchapply--apply-a-patch-from-a-file) | Apply a patch from a file | Operation | — | Documented |
+| [`patch.apply`](patch.md#patchapply--apply-a-patch-from-a-file) | Apply a patch from a file | Operation | M6 | Differs |
 | [`patch.check`](patch.md#patchcheck--test-whether-a-patch-applies) | Test whether a patch applies | Read | — | Documented |
 | [`patch.export`](patch.md#patchexport--export-a-commit-as-a-patch) | Export a commit as a patch | Operation | M4 | Differs |
-| [`patch.export-working`](patch.md#patchexport-working--export-the-working-changes-as-a-patch) | Export the working changes as a patch | Operation | — | Documented |
+| [`patch.export-working`](patch.md#patchexport-working--export-the-working-changes-as-a-patch) | Export the working changes as a patch | Operation | M6 | Differs |
 | [`patch.export-archive`](patch.md#patchexport-archive--export-a-commit-as-an-archive) | Export a commit as an archive | Operation | M1 | Differs |
 
 ## Cherry-pick and revert
@@ -473,7 +473,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`stash.drop`](stash.md#stashdrop--drop-one-or-several-stashes) | Drop one or several stashes | Operation | M4 | Differs |
 | [`stash.clear`](stash.md#stashclear--clear-all-stashes) | Clear all stashes | Operation | — | Documented |
 | [`stash.branch`](stash.md#stashbranch--create-a-branch-from-a-stash) | Create a branch from a stash | Operation | M4 | Differs |
-| [`stash.export-patch`](stash.md#stashexport-patch--export-a-stash-as-a-patch) | Export a stash as a patch | Operation | — | Documented |
+| [`stash.export-patch`](stash.md#stashexport-patch--export-a-stash-as-a-patch) | Export a stash as a patch | Operation | M6 | Differs |
 | [`stash.undo-apply`](stash.md#stashundo-apply--undo-a-stash-apply-left-in-conflict) | Undo a stash apply left in conflict | Operation | — | Documented |
 
 ## Submodules

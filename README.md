@@ -28,7 +28,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
 - **16-Lane Color Palette**: Sixteen high-contrast lane colours, adjusted to each theme, for crystal-clear branch tracking.
 - **Topological Merge Routing**: Automatic convergence detection, curved cubic Bézier connectors, pass-through routing, and trailing empty lane trimming.
 - **Dedicated Stash Lanes**: Stashes visually branch off their parent base commit via distinct dashed purple curves and hollow purple commit dots.
-- **Top WIP (Working Copy) Node**: Direct real-time visual connection from actual staged, unstaged, and conflict entries to `HEAD`, drawn as a dashed node and line in the checked-out branch's colour; Git's synthetic stash snapshot commits are filtered out of normal graph history.
+- **Top WIP (Working Tree) Node**: Direct real-time visual connection from actual staged, unstaged, and conflict entries to `HEAD`, drawn as a dashed node and line in the checked-out branch's colour; Git's synthetic stash snapshot commits are filtered out of normal graph history.
 - **Branch / Tag Column**: each commit's branches and tags have their own column left of the graph, joined to the commit's node by a line in its lane's colour, instead of crowding the commit message. A commit with several labels shows the checked-out branch first (then local branches, remote branches, tags) with a `+N` counter; hovering opens the whole list, every label with its own menu, double-click and drag and drop. Narrowed, the first name is shortened, then only its icon shows; collapsed (double-click the column's edge), only the number of labels.
 - **Full-Height Column Splitters**: Drag interactive column dividers to customize widths for Branch / Tag, Commit Graph, Author, Date, and SHA with automatic persistent layout.
 - **Smooth Animated Scrolling**: Click any reference or search result to trigger smooth animated navigation to the target commit.
@@ -66,7 +66,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
   - **Branch from Stash...**: Opens a modal to create and checkout a new branch directly from the stash state (`git stash branch <name> <ref>`).
   - **Drop Stash**: Discards the stash entry safely (`git stash drop`).
   - **View Stash Diff in Stage**: Loads the full patch into the inspector.
-- **Working Copy & Commit Context Stashing**:
+- **Working Tree & Commit Context Stashing**:
   - Quick Stash all changes (including untracked files).
   - Stash Staged changes only (`--staged`).
   - Custom Stash Modal: Prompt for custom stash messages and flag toggles.

@@ -168,7 +168,7 @@ Each acceptance line of a card (see [the feature contract](feature-contract.md#t
 4. **The card.** Its **Tested by** line lists the test as `path::test_name`.
 
 Existing tests keep their names until their card is touched; then a test that covers it is renamed, or a new one
-added. `docs/spec/check.sh --tests` lists the cards no test names (284 of 330 on 2026-12-11): that list is
+added. `docs/spec/check.sh --tests` lists the cards no test names (284 of 330 on 2026-12-11, 275 on 2026-12-13): that list is
 this page's debt, and it only shrinks.
 
 ## What no test reaches

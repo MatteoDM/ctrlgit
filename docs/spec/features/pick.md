@@ -67,9 +67,13 @@ can be reordered, reworded, squashed or dropped.
   `app/e2e_tests/diffs.rs::e2e_rebase_editor_cherry_picks_selected_commits_dropping_one`,
   `app/e2e_tests/rewrite.rs::e2e_cherry_pick_without_prompt_applies_right_away`,
   `tests/replay_git_versions.rs::pick_cherry_pick__keeps_the_graph_order_with_each_git`.
-- **Differs**: the plan is `git rebase -i --autostash HEAD`, not the `git cherry-pick <commits>` a user would type
-  (`crates/ctrlgit-core/src/interactive_rebase.rs:1158-1160`); a stop is therefore a rebase for git and for the
-  window (banner, panel, **Abort Rebase**), and `git cherry-pick --continue` in a terminal does not apply.
+- **Differs**: the plan is `git rebase -i --autostash HEAD` (`crates/ctrlgit-core/src/interactive_rebase.rs`), which
+  decision D27 keeps, but the window calls a stop a rebase: the panel says *Rebase Conflicts* and *Rebasing <branch>
+  onto <branch>*, with **Continue Rebase** and **Abort Rebase**, where D27 wants *Cherry-pick Conflicts*, *Picking
+  <source> onto <target>* and buttons that name the cherry-pick; and the guide does not say that a terminal goes on with `git rebase --continue`, not
+  `git cherry-pick --continue`. Done when a cherry-pick from the graph or the Reflog stopped on a conflict shows the
+  cherry-pick's title, subtitle and buttons, with an e2e test named after this card (found in phase 5 of the 0.32
+  plan).
 
 Acceptance:
 

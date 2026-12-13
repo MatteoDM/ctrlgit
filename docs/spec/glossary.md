@@ -11,7 +11,7 @@ in these documents; `catalog.py` reports them.
 | repository window | The dialog to open, clone or create a repository, with the hosting accounts. | Settings | repository manager | `modals/open_dialog.rs`, `clone_repo.rs`, `init_repo.rs` |
 | Repositories view | The list of the repositories opened before, grouped in categories. | recent repositories (the same list in a menu) | | `ToggleRepositoriesView` |
 | category | A named group of the Repositories view. | folder of branches in the sidebar | | `category` |
-| working tree | The files checked out, as they are on disk. | working changes (what differs from `HEAD`); "Working Copy" still appears in some UI texts (Q11 of the decisions) | | `WorkingState` |
+| working tree | The files checked out, as they are on disk. | working changes (what differs from `HEAD`); "Working Copy" still appears in some UI texts, to be changed (D26 of the decisions) | | `WorkingState` |
 | working changes | The changes of the working tree and the index against `HEAD`: the WIP row of the graph and the Unstaged, Staged and Conflicts lists. | a commit | | `WorkingState`, `FileChange` |
 | WIP row | The row on top of the graph that stands for the working changes. | a commit | | `WIP` row of the graph |
 | staged | In the index, ready to be committed. | committed | | `staged` |

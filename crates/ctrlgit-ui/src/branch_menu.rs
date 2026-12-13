@@ -1829,7 +1829,7 @@ fn upstream_items(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<Bran
 }
 
 #[cfg(test)]
-#[allow(non_snake_case)]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod tests {
     use super::*;
     use ctrlgit_core::types::{GraphRow, Row};

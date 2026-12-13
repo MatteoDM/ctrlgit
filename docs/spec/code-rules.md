@@ -265,8 +265,9 @@ node. A rule marked *Enforced* fails one of those commands; the workflows run th
 - **R10.6** Colors and sizes come from the theme (`theme.rs`: `text_muted()`, `danger()`, `RADIUS*`, `list_row_h()`,
   `icon_px()`); buttons from `buttons.rs`, icons from `icons.rs`. *Source: the `add-git-operation` and
   `feature-completeness` skills.* *Target: `Color32::from_rgb`/`from_rgba_unmultiplied` still appear outside
-  `theme.rs` in about 14 files (the avatar, syntax and terminal palettes, which are data, and literal tints in
-  `reflog_view.rs`, `blame_view.rs`, `file_tree.rs`, `prompt_modal.rs`, `graph/canvas.rs`, `inspector/mod.rs`); a file
+  `theme.rs` in 15 files (checked 2026-12-13: the avatar, syntax, terminal and splash palettes, which are data, one
+  e2e test, and literal tints in `reflog_view.rs`, `blame_view.rs`, `file_tree.rs`, `prompt_modal.rs`,
+  `graph/canvas.rs`, `inspector/mod.rs`, `code_view.rs`, `hex_diff.rs`, `image_diff.rs`, `markdown/images.rs`); a file
   changed anyway moves its literals to theme tokens.*
 - **R10.7** Labels use the icon font, never emoji. *Source: project choice.* *Enforced:
   `labels_use_the_icon_font_not_emoji` (`crates/ctrlgit-ui/src/icons.rs`).*
@@ -292,7 +293,10 @@ node. A rule marked *Enforced* fails one of those commands; the workflows run th
 - **R11.1** Every card has at least one test whose name holds its identifier, with `_` for `.` and `-`, followed by
   `__`: `branch_create__refuses_a_taken_name` tests the card branch.create. The identifier starts the name, for an
   e2e test too (`branch_create__e2e_refuses_a_taken_name`): the check does not find it after a prefix such as
-  `e2e_`. A test of several cards names each of them, or there is one test per card. *Source: ISO/IEC/IEEE 29148
+  `e2e_`. A test of several cards names each of them, or there is one test per card. The `__` trips the lint
+  `non_snake_case` under clippy `-D warnings`: it is turned off once per test file (`#![allow(non_snake_case)]` at the
+  top of a file of `tests/` or of a test module's file) or on the `mod tests` (`#[allow(non_snake_case)]`), never on a
+  single test and never in code that is not a test (Matteo, 2026-12-12). *Source: ISO/IEC/IEEE 29148
   (verifiable, traceable requirements); project choice for the form.* *Target: new and changed tests follow it;
   `python docs/spec/catalog.py docs/spec --tests crates` lists the cards with no test, which is the debt of
   [testing.md](testing.md), and the list only shrinks. The check counts a card as tested when its identifier, dotted or

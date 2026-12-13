@@ -420,6 +420,43 @@ Cost: one more click for a force push started by a drag.
 
 *Matteo, 12/12/2026 (0.32, phase 3; was Q13).*
 
+## D26 — The interface says *working tree*, never "Working Copy"
+
+The files checked out are the *working tree* in every text of the window, the README, the guide and these documents: the radio
+*Apply to Working Copy (git apply)* of **Apply Patch from File** and the notes of the patch exports become *working
+tree* (`patch.apply`, `patch.export`, `patch.export-working`, `stash.export-patch`). Once no text of the interface says
+it, "working copy" joins the **Avoid** column of the [glossary](glossary.md).
+
+Why: it is git's word (`git help glossary`, `git worktree`), the glossary's and the rest of the window's; two words for
+one thing make a reader look for two things.
+
+Rejected: "working copy" everywhere (the word of Subversion and of some clients; it would change the glossary, the
+guide and most of the window).
+
+Cost: a handful of texts and their tests change (milestone M6, M4 for `patch.export`).
+
+*Matteo, 13/12/2026 (0.32, phase 6; was Q11).*
+
+## D27 — A cherry-pick stays a rebase, and the window calls it a cherry-pick
+
+A cherry-pick of ordinary commits keeps running `git rebase -i --autostash HEAD` with the commits as `pick` lines:
+the editor can reorder, reword, squash or drop them before anything is applied, and the working changes are stashed
+and put back. What the user sees calls it a cherry-pick: a stop on a conflict shows *Cherry-pick Conflicts*,
+*Picking <source> onto <target>*, and buttons that name the cherry-pick; the guide says that git sees a rebase, so a
+terminal goes on with `git rebase --continue`. A selection with a merge commit keeps `git cherry-pick -m <parent>`.
+
+Why: the interactive editor is the feature, and the rebase is the engine that gives it, with one way to stop,
+continue and abort; the only part that misleads is the name on screen. It is a deliberate exception to D15 (the
+command a user would type): a change that "fixes" it back to `git cherry-pick` needs a new decision.
+
+Rejected: `git cherry-pick` when the editor's plan is unchanged and the rebase otherwise (two engines for one action,
+size M); `git cherry-pick` always (it loses the editor's reword and squash).
+
+Cost: a stop is a rebase for git and in the reflog (*rebase (pick)*), so `git cherry-pick --continue` and
+`--abort` in a terminal do not apply; the guide says so (`pick.cherry-pick`, milestone M1).
+
+*Matteo, 13/12/2026 (0.32, phase 6; was Q12).*
+
 ## Open questions
 
 - **Q1** — Why is every HTTP request a `curl` process rather than a Rust HTTP client in the process? Each request pays
@@ -449,10 +486,3 @@ Cost: one more click for a force push started by a drag.
   area `changes.`).
 - **Q10** — The 1.0 measures the antivirus's cost only through the *Performance Report* of one work computer. Is one
   machine enough to call criterion 3 met (D4)?
-- **Q11** — Some UI texts say "Working Copy" (*Apply to Working Copy (git apply)*, the export notes), where the
-  [glossary](glossary.md) and the rest of the window say *working tree*. Which word wins? Until it is answered, the
-  glossary does not list "working copy" to avoid (cards `patch.apply`, `patch.export-working`, `stash.export-patch`).
-- **Q12** — A cherry-pick of ordinary commits runs `git rebase -i --autostash HEAD`, not `git cherry-pick`, so a stop
-  is a rebase for git and for the window (`pick.cherry-pick`). Is that the wanted behavior (one engine for picks,
-  autostash, `--update-refs`), with the banner and the guide saying so, or should it run `git cherry-pick` as a user
-  would (D15)?
