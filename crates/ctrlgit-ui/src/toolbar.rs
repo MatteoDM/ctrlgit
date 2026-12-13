@@ -20,7 +20,7 @@ use crate::theme::*;
 use egui::{Response, Ui, vec2};
 
 /// The icons of a bar, at the 13 px interface text.
-const ICON: f32 = 14.0;
+pub(crate) const ICON: f32 = 14.0;
 const BAR_HEIGHT: f32 = 28.0;
 /// The room the file's name keeps before a bar splits in two rows.
 const MIN_LEADING: f32 = 200.0;

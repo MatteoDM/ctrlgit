@@ -583,7 +583,7 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.confirm.dropStash` | `true` | Confirmations | Ask before dropping a stash | `stash.drop` |
 | `ctrlgit.confirm.hardReset` | `true` | Confirmations | Ask before a hard reset; off, a reset that would lose uncommitted work is refused | `reset.hard`, `reflog.reset` |
 | `ctrlgit.conflicts.autoResolve` | `false` | Diff & Blame | The merge tool picks a side when both sides agree or only one changed | `conflict.resolve` |
-| `ctrlgit.conflicts.hideSidebar` | `true` | Appearance, Diff & Blame | Hide the sidebar while the merge tool is open | `conflict.resolve`, `app.toggle-sidebar` |
+| `ctrlgit.conflicts.fillWindow` | `true` | Appearance (*Merge Tool Fills the Window*), Diff & Blame | The merge tool fills the window: the sidebar and the inspector step aside while it is open; read from `ctrlgit.conflicts.hideSidebar` in files saved before 0.32 | `conflict.resolve`, `app.toggle-sidebar`, `app.toggle-inspector` |
 | `ctrlgit.conflicts.panesShare` | `0.5` (0.1–0.9) | *not shown* (the merge tool's splitter) | The share of the merge tool's height for its panes | `conflict.resolve` |
 | `ctrlgit.diff.hideSidebar` | `true` | Appearance, Diff & Blame | Hide the sidebar while a diff, a file, its history or Compare fills the centre | `diff.show`, `app.toggle-sidebar` |
 | `ctrlgit.diff.ignoreTrimWhitespace` | `false` | Diff & Blame (*Show leading/trailing whitespace differences*, the other way round) | Hide changes that are only whitespace at the start or end of lines | `diff.show`, `compare.show`, `history.file-history` |

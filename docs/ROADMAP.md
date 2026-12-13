@@ -147,17 +147,6 @@ Tra parentesi, i client che ce l'hanno.
   lettura, sul nodo Windows; il comportamento rispetta la skill `git-semantics` (un `git status`
   da terminale fa lo stesso). **S–M.**
 
-- [ ] **Lo strumento a tre vie a tutta finestra** (chiesto da Matteo il 13/12/2026; piano della 0.32,
-  fase 5b; decisioni in [`RICERCA_CONFLITTI_0.32.md`](reviews/RICERCA_CONFLITTI_0.32.md), sezione G).
-  Aprendo un file in conflitto spariscono la sidebar e il pannello destro; restano la barra *… in
-  progress* con **Abort**, ✕/`Esc`, ▲▼ fra i file; il pannello torna dopo l'ultimo file salvato e con il
-  comando del pannello destro, per questa volta. *Hide Left Sidebar in Conflict View*
-  (`ctrlgit.conflicts.hideSidebar`) diventa *Merge tool fills the window*, attiva. Nello stesso lavoro: il
-  file cancellato da un lato e modificato dall'altro con pulsanti espliciti che dicono chi l'ha cancellato
-  (oggi si spunta il lato vuoto), e l'intestazione dello strumento che, stretta, mette *(1 conflict)* sopra
-  *Open in External Merge Tool*. **Fatto quando** un test e2e per ogni via d'uscita (✕, `Esc`, l'ultimo
-  file, il comando del pannello, **Abort**) e per i pulsanti del cancellato/modificato, e la prova nella
-  finestra vera di merge, rebase, patch e stash in conflitto. **M.**
 - [ ] **Minori dello strumento a tre vie** (fase 5 della 0.32). Trascinando dal margine fermo (numeri di
   riga) di A o B, scorsi di lato, si seleziona il testo nascosto sotto, fuori dai blocchi in conflitto
   (l'*Output* non lo fa più); per uno stash applicato in conflitto B si chiama *Incoming (theirs)*, non lo
@@ -165,8 +154,13 @@ Tra parentesi, i client che ce l'hanno.
   un commit rifiutato da un hook non mostra il suo pannello da solo (`waits_for_user` guarda solo `amend`
   e `break`; `failed_reword` c'è già); con uno strumento di merge rimasto aperto, una fermata su `edit`
   lo lascia al centro; **Continue…** con il sommario vuoto chiude anche il diff aperto dei *Changes*.
-  **Fatto quando** il trascinamento dal margine non seleziona niente, B dice lo stash e i tre casi della
-  contro-revisione hanno ciascuno il suo test. **S.**
+  Dalla prova della fase 5b nella finestra vera: *Skip this patch* di una patch (`git am`) apre un dialogo
+  che si chiama *Skip Commit* e dice "go on with the am" (dovrebbe dire la patch); dopo **Keep modified
+  version** la barra di stato dice "Used incoming version for 'gone.txt'" (meglio "Kept the modified
+  version"; *Delete the file* ora dice "Deleted"); dopo un lato tenuto si apre il primo file rimasto, non quello dopo.
+  **Fatto quando** il trascinamento dal margine non seleziona niente, B dice lo stash, i tre casi della
+  contro-revisione hanno ciascuno il suo test e il dialogo e il messaggio della patch e del file tenuto
+  dicono quello che fanno. **S.**
 - [ ] **La vista dei conflitti che non si apriva nel video di Matteo** (12/12/2026, rebase di 312 commit
   fermo su un `.po` con 111 conflitti; piano della 0.32, fase 5). La fase 5 non l'ha riprodotto: sul codice
   di prima una fermata su conflitti nel repository sullo schermo apriva già subito la vista, da qualunque

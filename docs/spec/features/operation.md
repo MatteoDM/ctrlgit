@@ -56,7 +56,8 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
 - **Entry points**: the inspector while an operation is in progress (the WIP row), **Resolve Conflicts (N)** of the
   banner. It shows by itself when an operation stops, from any view (the graph with a commit selected, *Compare*,
   *Reflog*, a file open): the graph, the working changes selected, the right panel shown, with the first conflicted
-  file in the merge tool (`conflict.resolve`), as soon as git stops, before the repository is read again; for a rebase
+  file in the merge tool (`conflict.resolve`), which fills the window by default (`ctrlgit.conflicts.fillWindow`: the
+  panel steps aside under the operation's bar until the tool closes), as soon as git stops, before the repository is read again; for a rebase
   stopped at an `edit` or a `break` (CtrlGit's or a terminal's), the panel without the merge tool; a rebase read between
   two of its steps in a terminal (an `exec`, a `reword` in its editor) leaves the window alone. Once per stop: closed,
   it stays closed until the next stop, or until the repository is shown again. A stop in another repository opens nothing: the status bar says *'<name>' stopped on

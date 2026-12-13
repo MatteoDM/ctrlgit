@@ -141,7 +141,7 @@ Gives the graph more room by hiding the left panel, or brings it back.
 - **Undo**: run it again; not a git action, `undo.undo` does not see it.
 - **After**: while the merge tool is open, or a diff or file view that hides the sidebar, only that view's choice
   changes (`conflict_sidebar_override`, `code_sidebar_override`), not the setting.
-- **Settings**: `ctrlgit.showSidebar`, `ctrlgit.conflicts.hideSidebar`, `ctrlgit.diff.hideSidebar`.
+- **Settings**: `ctrlgit.showSidebar`, `ctrlgit.conflicts.fillWindow`, `ctrlgit.diff.hideSidebar`.
 - **Tested by**: `e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`,
   `e2e_tests/settings.rs::e2e_status_bar_zoom_controls_adjust_and_persist_zoom`.
 - **Differs**: the palette shows no *On* / *Off* beside this toggle, which the `feature-completeness` skill asks of every
@@ -169,15 +169,21 @@ Hides the right panel to give the graph its width, or brings it back.
 - **Thread**: window; writes `config.json` when the saved choice changes.
 - **Danger**: None.
 - **Undo**: run it again.
-- **After**: while the Files tab's file view is open, only that view's choice changes (`files_inspector_override`).
-- **Settings**: `ctrlgit.showInspector`.
-- **Tested by**: `e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`.
+- **After**: while the Files tab's file view is open, only that view's choice changes (`files_inspector_override`);
+  while the merge tool fills the window, the inspector comes back or goes for that time only
+  (`conflict_inspector_override`), not the setting.
+- **Settings**: `ctrlgit.showInspector`, `ctrlgit.conflicts.fillWindow`.
+- **Tested by**: `e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_the_panel_buttons_bring_them_back_for_this_time`.
 - **Differs**: no *On* / *Off* in the palette for this toggle (`command_palette.rs:1248`), as for `app.toggle-sidebar`.
 
 Acceptance:
 
 - [ ] `Ctrl+B` hides the inspector and saves `ctrlgit.showInspector: false`; again shows it.
 - [ ] *View: Toggle Inspector Panel* in the palette does what `Ctrl+B` does.
+- [ ] With the merge tool filling the window, `Ctrl+B` shows the inspector for that time: `ctrlgit.showInspector` is
+      unchanged, the next conflicted file keeps it, and once the tool is closed and a file opened again the inspector
+      steps aside again. With `ctrlgit.conflicts.fillWindow` off, `Ctrl+B` saves the choice as anywhere else.
 
 ### `app.show-graph` — Show the graph
 

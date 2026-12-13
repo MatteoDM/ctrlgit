@@ -23,11 +23,23 @@ const TOOLBAR_HEIGHT: f32 = 40.0;
 /// sets one of its own.
 const NO_EDITOR: &str = "no-such-editor-for-ctrlgit-tests";
 
-/// The settings a test opens the app with: the defaults, with [`NO_EDITOR`].
+/// The settings a test opens the app with: the defaults, with [`NO_EDITOR`], and the merge tool
+/// beside the sidebar and the inspector (`ctrlgit.conflicts.fillWindow` off), since the tests of
+/// the conflicts panel click in it while a file is open; `merge_tool_window.rs` tests the default,
+/// the tool filling the window, with [`fill_window_config`].
 fn test_config() -> CtrlGitConfig {
     CtrlGitConfig {
         editor_command: NO_EDITOR.into(),
+        conflicts_fill_window: false,
         ..CtrlGitConfig::default()
+    }
+}
+
+/// [`test_config`] with the merge tool filling the window, as it does by default.
+fn fill_window_config() -> CtrlGitConfig {
+    CtrlGitConfig {
+        conflicts_fill_window: CtrlGitConfig::default().conflicts_fill_window,
+        ..test_config()
     }
 }
 
@@ -1531,6 +1543,30 @@ fn held_ai_endpoint() -> (String, std::sync::Arc<std::sync::atomic::AtomicBool>)
     (address, released)
 }
 
+/// A merge of `incoming` into `main` stopped on conflicts in `a.txt` and `b.txt`.
+fn two_file_merge_conflict_repo(area: &Path) -> PathBuf {
+    let repo = area.join("two-files");
+    fs::create_dir_all(&repo).expect("create repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("a.txt"), "base\n").unwrap();
+    fs::write(repo.join("b.txt"), "base\n").unwrap();
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    fs::write(repo.join("a.txt"), "incoming\n").unwrap();
+    fs::write(repo.join("b.txt"), "incoming\n").unwrap();
+    git(&repo, &["commit", "-qam", "incoming"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    fs::write(repo.join("a.txt"), "current\n").unwrap();
+    fs::write(repo.join("b.txt"), "current\n").unwrap();
+    git(&repo, &["commit", "-qam", "current"]);
+    assert!(!git_output_ok(&repo, &["merge", "incoming"]));
+    canonical_path(&repo).expect("canonicalize")
+}
+
 /// `main` deleted `conflict.txt` and `incoming` changed it; `git merge incoming` stopped there.
 fn deleted_file_merge_repo(area: &Path) -> PathBuf {
     let repo = area.join("merge");
@@ -2238,6 +2274,7 @@ mod large_repos;
 mod layout;
 mod markdown;
 mod markdown_limits;
+mod merge_tool_window;
 mod open_state;
 mod palette;
 mod perf_report;

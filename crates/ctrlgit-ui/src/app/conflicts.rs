@@ -321,7 +321,7 @@ impl CtrlGitApp {
                                         let idx = conflicts.iter().position(|f| f.path == editor.path)?;
                                         conflicts.get((idx + 1) % conflicts.len()).cloned()
                                     });
-                                self.show_operation_panel();
+                                self.show_operation_panel_from_the_bar();
                                 if let Some(next_file) = next_conflict {
                                     self.open_conflict_file(next_file);
                                 }
@@ -336,11 +336,11 @@ impl CtrlGitApp {
                                     };
                                     self.continue_operation(kind, Some(message), false);
                                 } else {
-                                    self.show_operation_panel();
+                                    self.show_operation_panel_from_the_bar();
                                     self.set_status("Enter a commit summary in the panel to continue");
                                 }
                             } else {
-                                self.show_operation_panel();
+                                self.show_operation_panel_from_the_bar();
                             }
                         }
                         if operation.is_none()
@@ -672,14 +672,14 @@ impl CtrlGitApp {
     pub(crate) fn keep_conflict_version(&mut self, path: String, kept: KeptVersion) {
         let root = self.repo_root.clone();
         let what = match kept {
-            KeptVersion::Deletion { .. } => "Save",
+            KeptVersion::Deletion { .. } => "Delete the file",
             _ => "Use this version",
         };
         if self.conflict_job_waits(&root, what) {
             return;
         }
         let label = match kept {
-            KeptVersion::Deletion { .. } => format!("Resolving '{path}'"),
+            KeptVersion::Deletion { .. } => format!("Deleting '{path}'"),
             KeptVersion::Base => format!("Keeping the base version of '{path}'"),
             _ => format!("Using the {} version of '{path}'", kept.name()),
         };
@@ -699,12 +699,12 @@ impl CtrlGitApp {
                     }
                 });
             let binned = kept_it.map_err(|error| match kept {
-                KeptVersion::Deletion { .. } => failed("Could not save conflict resolution", error),
+                KeptVersion::Deletion { .. } => failed("Could not delete the file", error),
                 _ => failed("Could not use selected conflict version", error),
             })?;
             let note = ctrlgit_core::ops::conflict_bin_note(&binned);
             Ok(match kept {
-                KeptVersion::Deletion { .. } => format!("Resolved '{path}'{note}"),
+                KeptVersion::Deletion { .. } => format!("Deleted '{path}'{note}"),
                 _ => format!("Used {} version for '{path}'{note}", kept.name()),
             })
         });
@@ -917,6 +917,16 @@ impl CtrlGitApp {
 
     /// Brings the conflicts panel into view (the inspector, on the working changes) and opens the
     /// next conflicted file in the merge tool.
+    /// [`Self::show_operation_panel`] asked for by a button of the operation's bar: with the merge
+    /// tool filling the window, the panel the button names comes back for this time, as with
+    /// its own button (a stop seen at a refresh leaves the tool the window).
+    fn show_operation_panel_from_the_bar(&mut self) {
+        self.show_operation_panel();
+        if self.merge_tool_open() {
+            self.conflict_inspector_override = Some(true);
+        }
+    }
+
     fn show_operation_panel(&mut self) {
         self.show_stopped_operation();
         let already_open_valid =

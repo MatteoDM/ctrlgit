@@ -30,8 +30,17 @@ impl CtrlGitApp {
     /// From state the app holds, as the palette asks it every frame it is open.
     pub(super) fn find_in_view_target(&self) -> Option<FindTarget> {
         let graph = self.active_tab == AppTab::Graph;
-        if graph && self.inspector_state.conflict_editor.is_some() {
-            return Some(FindTarget::MergeTool);
+        if let Some(editor) = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .filter(|_| graph)
+        {
+            // A file one side deleted shows buttons, not text: nothing to search.
+            return editor
+                .deleted_side()
+                .is_none()
+                .then_some(FindTarget::MergeTool);
         }
         if let Some(path) = self
             .shown_editor

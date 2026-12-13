@@ -1154,7 +1154,7 @@ impl PaletteCommand {
                 if !c.open_conflict_sides =>
             {
                 Some(
-                    "The merge tool offers the current and incoming versions for a binary file, a link or a submodule in conflict: open one first",
+                    "The merge tool offers the current and incoming versions for a binary file, a link, a submodule or a file one side deleted: open one first",
                 )
             }
             KeepBaseVersionOfConflict if !c.open_conflict_base => Some(

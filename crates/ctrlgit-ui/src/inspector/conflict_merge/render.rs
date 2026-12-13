@@ -81,6 +81,10 @@ pub fn render_conflict_merge(
         state.refresh_layout();
         render_header(ui, state, &mut action);
         ui.separator();
+        if let Some(deleted) = state.deleted_side() {
+            render_deleted_choice(ui, state, deleted, &mut action);
+            return;
+        }
         if state.conflict_count() == 0 {
             if let Some(error) = state.versions.working_error.as_deref() {
                 ui.colored_label(Color32::YELLOW, error);
@@ -205,6 +209,115 @@ pub fn render_conflict_merge(
     action
 }
 
+/// A file one side deleted and the other changed: what each side did, and a button for each
+/// way out (as the established GUIs do), instead of a pane with no lines to tick. Each resolves
+/// the file at once, as the binary file's sides do; the changed version is shown below.
+fn render_deleted_choice(
+    ui: &mut Ui,
+    state: &ConflictEditorState,
+    deleted: Side,
+    action: &mut Option<ConflictMergeAction>,
+) {
+    let side = |side: Side| match side {
+        Side::Current => ("A", state.current_label.as_str(), current_color()),
+        Side::Incoming => ("B", state.incoming_label.as_str(), incoming_color()),
+    };
+    let kept = match deleted {
+        Side::Current => Side::Incoming,
+        Side::Incoming => Side::Current,
+    };
+    let (deleted_letter, deleted_label, deleted_color) = side(deleted);
+    let (kept_letter, kept_label, kept_color) = side(kept);
+    ui.add_space(6.0);
+    ui.label(
+        egui::RichText::new("This file was deleted on one side and changed on the other").strong(),
+    );
+    ui.add_space(4.0);
+    for (letter, label, color, what) in [
+        (deleted_letter, deleted_label, deleted_color, "deleted it"),
+        (kept_letter, kept_label, kept_color, "changed it"),
+    ] {
+        ui.horizontal(|ui| {
+            side_letter(ui, letter, color);
+            ui.add(egui::Label::new(egui::RichText::new(label).color(color)).truncate());
+            ui.label(what);
+        });
+    }
+    ui.add_space(6.0);
+    ui.label("Choose what to keep; this stages and resolves the conflict at once:");
+    ui.horizontal_wrapped(|ui| {
+        let free = !state.version_running;
+        if ui
+            .add_enabled(free, egui::Button::new("Keep modified version"))
+            .on_hover_text(format!(
+                "Keep the file as {kept_letter} ({kept_label}) changed it, and stage it"
+            ))
+            .on_disabled_hover_text(KEEPING)
+            .clicked()
+        {
+            *action = Some(ConflictMergeAction::UseSide(kept));
+        }
+        if ui
+            .add_enabled(free, egui::Button::new("Delete the file"))
+            .on_hover_text(format!(
+                "Delete the file as {deleted_letter} ({deleted_label}) did, and stage the deletion"
+            ))
+            .on_disabled_hover_text(KEEPING)
+            .clicked()
+        {
+            *action = Some(ConflictMergeAction::UseSide(deleted));
+        }
+        if state.offers_base()
+            && ui
+                .add_enabled(free, egui::Button::new("Keep base version"))
+                .on_hover_text(
+                    "Keep the file as it was before either side changed it, and stage it",
+                )
+                .on_disabled_hover_text(KEEPING)
+                .clicked()
+        {
+            *action = Some(ConflictMergeAction::UseBase);
+        }
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        side_letter(ui, kept_letter, kept_color);
+        ui.label(egui::RichText::new("The modified version").strong());
+    });
+    // The lines are already split (`pieces`): the rows on screen alone are drawn.
+    let lines: &[String] = match state.pieces.first() {
+        Some(ConflictPiece::Conflict {
+            current, incoming, ..
+        }) => match kept {
+            Side::Current => current,
+            Side::Incoming => incoming,
+        },
+        _ => &[],
+    };
+    let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+    Frame::new()
+        .fill(diff_code_bg())
+        .stroke(Stroke::new(1.0, border()))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(FRAME_MARGIN))
+        .show(ui, |ui| {
+            egui::ScrollArea::both()
+                .id_salt("merge_tool_deleted_preview")
+                .auto_shrink([false, false])
+                .show_rows(ui, row_height, lines.len(), |ui, rows| {
+                    for line in &lines[rows] {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(line.trim_end_matches(['\n', '\r']))
+                                    .monospace(),
+                            )
+                            .extend(),
+                        );
+                    }
+                });
+        });
+}
+
 /// The height of the panes out of the `room` they share with the output. Both keep enough to
 /// work in, and the panes come first in a small window.
 pub(super) fn panes_height_for(room: f32, share: f32) -> f32 {
@@ -253,10 +366,33 @@ fn render_header(
     action: &mut Option<ConflictMergeAction>,
 ) {
     let count = state.conflict_count();
+    let count_text = if state.deleted_side().is_some() {
+        Some("(deleted on one side)".to_string())
+    } else {
+        (count > 0).then(|| format!("({} conflict{})", count, if count == 1 { "" } else { "s" }))
+    };
+    let files = state.file_position.filter(|(_, files)| *files > 1);
+    // What the file's side needs beside the buttons: the arrows and "file 1 of 4", the badge,
+    // the count and some of the path. Narrower, the buttons go to a line of their own instead
+    // of the count being drawn over them (fase 5b of 0.32).
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let gap = ui.spacing().item_spacing.x;
+    let count_width = count_text.as_deref().map_or(0.0, |text| {
+        crate::fit::text_width(ui, text, body.clone()) + gap
+    });
+    let steps_width = files.map_or(0.0, |(position, files)| {
+        let text = format!("file {} of {files}", position + 1);
+        2.0 * (crate::toolbar::ICON + 2.0 * ui.spacing().button_padding.x + gap)
+            + crate::fit::text_width(ui, &text, body.clone())
+            + 8.0
+            + gap
+    });
+    const LEAST_PATH: f32 = 90.0;
+    let min_leading = steps_width + 16.0 + gap + count_width + LEAST_PATH;
     let step = crate::fit::row_with_trailing(
         ui,
         "merge_tool_header",
-        180.0,
+        min_leading,
         |ui| {
             if ui
                 .add(egui::Button::new("\u{E4F6}").frame(false))
@@ -265,7 +401,9 @@ fn render_header(
             {
                 *action = Some(ConflictMergeAction::Close);
             }
+            let deleted = state.deleted_side().is_some();
             if state.offers_base()
+                && !deleted
                 && ui
                     .add_enabled(
                         !state.version_running,
@@ -279,7 +417,7 @@ fn render_header(
             {
                 *action = Some(ConflictMergeAction::UseBase);
             }
-            if count > 0 {
+            if count > 0 && !deleted {
                 let save = tool_button(ui, "Save and mark resolved", diff_add(), state.can_save() && !state.version_running, 0.0)
                     .on_hover_text("Write the output to the file and stage it as resolved")
                     .on_disabled_hover_text(if state.version_running {
@@ -323,7 +461,7 @@ fn render_header(
         },
         |ui| {
             let mut step = None;
-            if let Some((position, files)) = state.file_position.filter(|(_, files)| *files > 1) {
+            if let Some((position, files)) = files {
                 step = crate::toolbar::conflict_file_steps(ui, !state.has_unsaved_work());
                 ui.label(
                     egui::RichText::new(format!("file {} of {files}", position + 1))
@@ -338,13 +476,7 @@ fn render_header(
             }
             let (badge, _) = ui.allocate_exact_size(vec2(16.0, 16.0), egui::Sense::hover());
             crate::icons::paint_file_status(ui.painter(), badge, "C");
-            let count_text = (count > 0)
-                .then(|| format!("({} conflict{})", count, if count == 1 { "" } else { "s" }));
             // The path is shortened with "…" to leave room for the conflict count.
-            let body = egui::TextStyle::Body.resolve(ui.style());
-            let count_width = count_text.as_deref().map_or(0.0, |text| {
-                crate::fit::text_width(ui, text, body.clone()) + ui.spacing().item_spacing.x
-            });
             let path_width = (ui.available_width() - count_width).max(0.0);
             ui.allocate_ui_with_layout(
                 vec2(path_width, ui.available_height()),

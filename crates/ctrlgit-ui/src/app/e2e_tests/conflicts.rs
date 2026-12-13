@@ -1118,9 +1118,9 @@ fn e2e_a_merge_tool_closed_after_switching_resolves_its_own_repository() {
 }
 
 #[test]
-fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts() {
+fn e2e_conflict_resolution_auto_opens_counts_commits_and_restarts() {
     run_isolated!(
-        "e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts",
+        "e2e_conflict_resolution_auto_opens_counts_commits_and_restarts",
         |area| {
             let repo = area.join("rebase-multi");
             fs::create_dir_all(&repo).expect("create repository");
@@ -1166,10 +1166,11 @@ fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts(
                 d.app.inspector_state.conflict_editor.is_some(),
                 "conflict editor auto-opened immediately"
             );
-            // 2. Left sidebar is hidden while in conflict editor by default.
+            // 2. With `ctrlgit.conflicts.fillWindow` off the left sidebar stays beside it (on,
+            // the default, it steps aside: `merge_tool_window.rs`).
             assert!(
-                !d.app.is_sidebar_visible(),
-                "left sidebar is hidden during conflict resolution"
+                d.app.is_sidebar_visible(),
+                "left sidebar stays during conflict resolution"
             );
             // 3. Step counter shows "Commit 1 of 2".
             assert!(
@@ -1234,7 +1235,10 @@ fn e2e_conflict_resolution_auto_opens_hides_sidebar_counts_commits_and_restarts(
                 d.app.inspector_state.conflict_editor.is_some(),
                 "conflict editor reopened after Restart Conflicts"
             );
-            assert!(!d.app.is_sidebar_visible());
+            assert!(
+                d.app.is_sidebar_visible(),
+                "fillWindow off: the sidebar stays"
+            );
 
             // Resolve commit 1 again and continue to commit 2 using the top banner button.
             d.click_label("Take all of B");
@@ -1644,30 +1648,6 @@ fn e2e_the_merge_tool_steps_through_the_conflicted_files() {
             assert!(d.has("file 2 of 2"), "{:?}", d.visible_labels());
         },
     );
-}
-
-/// A merge of `incoming` into `main` stopped on conflicts in `a.txt` and `b.txt`.
-fn two_file_merge_conflict_repo(area: &Path) -> PathBuf {
-    let repo = area.join("two-files");
-    fs::create_dir_all(&repo).expect("create repository");
-    git(&repo, &["init", "-q", "-b", "main"]);
-    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
-    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
-    git(&repo, &["config", "core.autocrlf", "false"]);
-    fs::write(repo.join("a.txt"), "base\n").unwrap();
-    fs::write(repo.join("b.txt"), "base\n").unwrap();
-    git(&repo, &["add", "-A"]);
-    git(&repo, &["commit", "-qm", "base"]);
-    git(&repo, &["checkout", "-q", "-b", "incoming"]);
-    fs::write(repo.join("a.txt"), "incoming\n").unwrap();
-    fs::write(repo.join("b.txt"), "incoming\n").unwrap();
-    git(&repo, &["commit", "-qam", "incoming"]);
-    git(&repo, &["checkout", "-q", "main"]);
-    fs::write(repo.join("a.txt"), "current\n").unwrap();
-    fs::write(repo.join("b.txt"), "current\n").unwrap();
-    git(&repo, &["commit", "-qam", "current"]);
-    assert!(!git_output_ok(&repo, &["merge", "incoming"]));
-    canonical_path(&repo).expect("canonicalize")
 }
 
 #[test]
@@ -2153,10 +2133,11 @@ fn e2e_the_conflict_arrows_keep_their_place_with_and_without_combine() {
                 "first\n\nfn a() {\n    one();\n}\nmid 1\nmid 2\nmid 3\nmid 4\nmine\nlast\n",
                 "first\n\nfn b() {\n    two();\n}\nmid 1\nmid 2\nmid 3\nmid 4\ntheirs\nlast\n",
             );
-            let mut d = Driver::open(&repo);
-            d.run_until("the merge to be detected", in_merge_with_conflicts);
-            d.settle();
-            d.click_label("C conflict.txt");
+            // The widths below are the merge tool's own, filling the window as by default.
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            d.run_until("the merge tool", |app| {
+                app.inspector_state.conflict_editor.is_some() && !app.is_refreshing
+            });
             d.settle();
             let editor = |d: &Driver| {
                 d.app

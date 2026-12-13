@@ -127,6 +127,8 @@ pub(super) fn render_appearance_section(
             "scale",
             "font",
             "text",
+            "conflict",
+            "fills the window",
         ],
     ) {
         card_frame(
@@ -195,9 +197,9 @@ pub(super) fn render_appearance_section(
                 );
                 changed |= setting_toggle_row(
                     ui,
-                    "Hide Left Sidebar in Conflict View",
-                    "Automatically hide the left sidebar while resolving conflicts in the merge editor to maximize horizontal space",
-                    &mut config.conflicts_hide_sidebar,
+                    "Merge Tool Fills the Window",
+                    "While a conflicted file is open in the merge tool, the left sidebar and the inspector step aside; they come back when it closes (Esc) or after the last file, and their buttons bring them back for this time",
+                    &mut config.conflicts_fill_window,
                 );
                 changed |= setting_toggle_row(
                     ui,
@@ -490,6 +492,7 @@ pub(super) fn render_diff_blame_section(
             "flat",
             "file list",
             "changed files",
+            "conflict",
         ],
     ) {
         let mut show_trim_whitespace = !config.diff_ignore_trim_whitespace;
@@ -561,9 +564,9 @@ pub(super) fn render_diff_blame_section(
                 );
                 changed |= setting_toggle_row(
                     ui,
-                    "Hide left sidebar during conflict resolution",
-                    "Automatically collapse the left navigation sidebar while the conflict merge editor is open",
-                    &mut config.conflicts_hide_sidebar,
+                    "Merge tool fills the window",
+                    "Hide the left sidebar and the inspector while a conflicted file is open in the merge tool",
+                    &mut config.conflicts_fill_window,
                 );
                 changed |= setting_toggle_row(
                     ui,

@@ -434,6 +434,7 @@ impl CtrlGitApp {
             stop_shown_at_once: _,
             stash_apply_root: _,
             conflict_sidebar_override: _,
+            conflict_inspector_override: _,
             code_sidebar_override: _,
             code_view_settled: _,
             editor_from_files: _,

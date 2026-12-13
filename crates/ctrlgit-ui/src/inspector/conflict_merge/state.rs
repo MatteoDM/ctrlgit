@@ -181,10 +181,26 @@ impl ConflictEditorState {
     }
 
     /// The merge tool offers *Use current version* and *Use incoming version*: a file it cannot
-    /// merge by its lines (binary, a link, a submodule, not a regular file). The buttons and the
-    /// palette's commands alike.
+    /// merge by its lines (binary, a link, a submodule, not a regular file), or one a side
+    /// deleted (*Keep modified version* and *Delete the file*, [`Self::deleted_side`]). The
+    /// buttons and the palette's commands alike.
     pub fn offers_sides(&self) -> bool {
-        self.conflict_count() == 0 && self.versions.working_error.is_some()
+        (self.conflict_count() == 0 && self.versions.working_error.is_some())
+            || self.deleted_side().is_some()
+    }
+
+    /// The side that deleted the file when the other changed it (git's "deleted by us/them"):
+    /// the merge tool asks which to keep with buttons that say so, instead of a pane with no
+    /// lines to tick.
+    pub fn deleted_side(&self) -> Option<Side> {
+        if !self.synthetic_conflict {
+            return None;
+        }
+        match (&self.versions.current, &self.versions.incoming) {
+            (None, Some(_)) => Some(Side::Current),
+            (Some(_), None) => Some(Side::Incoming),
+            _ => None,
+        }
     }
 
     /// The merge tool offers *Keep base version*: a file one side deleted or both added (no
