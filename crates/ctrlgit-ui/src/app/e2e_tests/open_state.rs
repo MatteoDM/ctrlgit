@@ -1,0 +1,256 @@
+//! Which folders and sections are open: the Files tree starts closed, every other tree and
+//! section starts open, and each repository keeps what the user opened and closed while CtrlGit
+//! runs, whatever tab or repository was shown meanwhile (research of the 0.32, phase 4).
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
+use super::*;
+
+/// A second repository beside `fixture_repo`'s, with the same folder, a change in it and a
+/// branch folder `feature/`.
+fn second_repo(area: &Path) -> PathBuf {
+    let repo = area.join("other");
+    fs::create_dir_all(repo.join("dir")).expect("create second repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("dir/b.txt"), "bee\n").expect("write dir/b.txt");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "other base"]);
+    git(&repo, &["branch", "feature/one"]);
+    fs::write(repo.join("dir/b.txt"), "bee changed\n").expect("edit dir/b.txt");
+    canonical_path(&repo).expect("canonicalize second repository")
+}
+
+/// Where the Files tab draws folder `name`: the leftmost text of that name, as the inspector
+/// may list the same folder further right.
+fn files_row(d: &Driver, name: &str) -> Pos2 {
+    d.texts
+        .iter()
+        .filter(|hit| hit.text == name && hit.clip.contains(hit.center))
+        .map(|hit| hit.center)
+        .min_by(|a, b| a.x.total_cmp(&b.x))
+        .unwrap_or_else(|| panic!("no `{name}`; visible: {:?}", d.visible_labels()))
+}
+
+/// Shows the Files tab and waits for its tree.
+fn show_files(d: &mut Driver) {
+    d.click_label("Files");
+    d.run_until("the repository files", |app| {
+        app.sidebar_state.files_loaded && app.sidebar_state.cached_tree.is_some()
+    });
+    d.settle();
+}
+
+/// Whether the changes panel's Unstaged section of the repository shown is open.
+fn unstaged_open(d: &Driver) -> bool {
+    let id = crate::inspector::section_id(crate::inspector::UNSTAGED_SECTION, &d.app.repo_root);
+    d.ctx
+        .data_mut(|data| data.get_persisted::<bool>(id))
+        .unwrap_or(true)
+}
+
+/// Clicks the title of the changes panel's Unstaged section, whatever its width left of it.
+fn click_unstaged_title(d: &mut Driver) {
+    let at = d
+        .widgets
+        .iter()
+        .find(|w| w.label.starts_with("Unstaged"))
+        .unwrap_or_else(|| panic!("no Unstaged title; visible: {:?}", d.visible_labels()))
+        .center;
+    d.click(at);
+    d.settle();
+}
+
+/// Opens `path` and waits until it is shown with its working changes read.
+fn show_repository(d: &mut Driver, path: &Path) {
+    let root = path.to_string_lossy().into_owned();
+    d.app.open_repository(root.clone());
+    d.run_until("the repository shown", |app| {
+        app.repo_root == root && app.repo_state.as_ref().is_some_and(|r| r.root == root)
+    });
+    d.settle();
+}
+
+/// The Files tree starts with every folder closed; a folder opened stays open across a visit
+/// to Git Refs.
+#[test]
+fn history_files_tab__folders_start_closed_and_stay_on_return_from_git_refs() {
+    run_isolated!(
+        "history_files_tab__folders_start_closed_and_stay_on_return_from_git_refs",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            show_files(&mut d);
+            assert!(
+                d.app.sidebar_state.expanded_folders.is_empty(),
+                "every folder starts closed"
+            );
+            assert!(!d.has("c.txt"), "the files of `dir` not shown");
+
+            let at = files_row(&d, "dir");
+            d.click(at);
+            d.settle();
+            assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
+
+            d.click_label("Git Refs");
+            d.settle();
+            assert!(d.has("Local branch main"), "{:?}", d.visible_labels());
+            d.click_label("Files");
+            d.settle();
+            assert!(
+                d.app.sidebar_state.expanded_folders.contains("dir"),
+                "still open on the return"
+            );
+            assert!(d.has("c.txt"), "its files shown: {:?}", d.visible_labels());
+        },
+    );
+}
+
+/// What was opened and closed in one repository stays there: another repository starts from
+/// the defaults, and the return finds the folders of Files, the changes panel's sections and
+/// the branch folders as they were left.
+#[test]
+fn repo_switch_tab__each_repository_keeps_its_open_folders_and_sections() {
+    run_isolated!(
+        "repo_switch_tab__each_repository_keeps_its_open_folders_and_sections",
+        |area| {
+            let first = fixture_repo(area);
+            git(&first, &["branch", "feature/one"]);
+            let second = second_repo(area);
+            let mut d = Driver::open(&first);
+            d.settle();
+
+            // The first repository: the branch folder closed, the Unstaged list closed, `dir`
+            // opened in Files.
+            assert!(
+                d.has("Local branch feature/one"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Branch folder feature");
+            d.settle();
+            assert!(!d.has("Local branch feature/one"), "the folder closed");
+            d.click_label("Changes");
+            d.settle();
+            assert!(unstaged_open(&d), "Unstaged starts open");
+            click_unstaged_title(&mut d);
+            assert!(!unstaged_open(&d));
+            show_files(&mut d);
+            let at = files_row(&d, "dir");
+            d.click(at);
+            d.settle();
+            assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
+
+            // The second repository starts from the defaults.
+            show_repository(&mut d, &second);
+            show_files(&mut d);
+            assert!(
+                d.app.sidebar_state.expanded_folders.is_empty(),
+                "its folders start closed"
+            );
+            assert!(unstaged_open(&d), "its Unstaged starts open");
+            d.click_label("Git Refs");
+            d.settle();
+            assert!(
+                d.has("Local branch feature/one"),
+                "its branch folder starts open: {:?}",
+                d.visible_labels()
+            );
+
+            // The return finds the first as it was left.
+            show_repository(&mut d, &first);
+            d.click_label("Git Refs");
+            d.settle();
+            assert!(d.has("Branch folder feature"), "{:?}", d.visible_labels());
+            assert!(
+                !d.has("Local branch feature/one"),
+                "the branch folder still closed"
+            );
+            assert!(!unstaged_open(&d), "Unstaged still closed");
+            show_files(&mut d);
+            assert!(
+                d.app.sidebar_state.expanded_folders.contains("dir"),
+                "`dir` still open"
+            );
+            assert!(d.has("c.txt"), "{:?}", d.visible_labels());
+        },
+    );
+}
+
+/// A filter opens the folders with a match only while it filters: emptied, the tree is as the
+/// A filter opens the folders with a match only while it filters: emptied, the tree is as the
+/// user left it.
+#[test]
+fn history_files_tab__the_filter_leaves_the_open_folders_as_they_were() {
+    run_isolated!(
+        "history_files_tab__the_filter_leaves_the_open_folders_as_they_were",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::create_dir_all(repo.join("other")).expect("create other/");
+            fs::write(repo.join("other/o.txt"), "o\n").expect("write other/o.txt");
+            git(&repo, &["add", "other/o.txt"]);
+            git(&repo, &["commit", "-qm", "other"]);
+            let mut d = Driver::open(&repo);
+            show_files(&mut d);
+            let at = files_row(&d, "dir");
+            d.click(at);
+            d.settle();
+            assert!(d.has("c.txt"), "`dir` open: {:?}", d.visible_labels());
+
+            d.click_label("Filter files...");
+            d.type_text("o.txt");
+            d.settle();
+            assert!(d.has("o.txt"), "the match shown: {:?}", d.visible_labels());
+            assert!(!d.has("c.txt"), "`dir` has no match");
+            assert_eq!(
+                d.app.sidebar_state.expanded_folders,
+                HashSet::from(["dir".to_string()]),
+                "the user's folders untouched"
+            );
+
+            d.click_label("Clear filter");
+            d.settle();
+            assert!(d.app.sidebar_state.files_filter.is_empty());
+            assert!(d.has("c.txt"), "`dir` open again: {:?}", d.visible_labels());
+            assert!(
+                !d.has("o.txt"),
+                "`other` closed again: {:?}",
+                d.visible_labels()
+            );
+        },
+    );
+}
+
+/// Reading the files again keeps the open folders that are still there and forgets those gone.
+#[test]
+fn history_files_tab__reload_keeps_the_open_folders_that_remain() {
+    run_isolated!(
+        "history_files_tab__reload_keeps_the_open_folders_that_remain",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::create_dir_all(repo.join("gone")).expect("create gone/");
+            fs::write(repo.join("gone/g.txt"), "g\n").expect("write gone/g.txt");
+            // A first-level folder never opened: it stays closed.
+            fs::create_dir_all(repo.join("kept")).expect("create kept/");
+            fs::write(repo.join("kept/k.txt"), "k\n").expect("write kept/k.txt");
+            git(&repo, &["add", "gone/g.txt", "kept/k.txt"]);
+            git(&repo, &["commit", "-qm", "gone"]);
+            let mut d = Driver::open(&repo);
+            show_files(&mut d);
+            d.app.sidebar_state.expanded_folders = ["dir", "gone"].map(String::from).into();
+
+            git(&repo, &["rm", "-q", "-r", "gone"]);
+            git(&repo, &["commit", "-qm", "remove gone"]);
+            d.click_label("Reload Files");
+            d.run_until("the files read again", |app| {
+                app.sidebar_state.files_loaded && app.sidebar_state.cached_tree.is_some()
+            });
+            d.settle();
+            assert_eq!(
+                d.app.sidebar_state.expanded_folders,
+                HashSet::from(["dir".to_string()])
+            );
+        },
+    );
+}

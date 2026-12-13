@@ -1196,7 +1196,7 @@ fn e2e_files_folder_menu_expands_and_collapses_it() {
         let mut d = Driver::open(&repo);
         d.click_label("Files");
         d.run_until("the repository files", |app| {
-            app.sidebar_state.expanded_folders.contains("dir")
+            app.sidebar_state.files_loaded && app.sidebar_state.cached_tree.is_some()
         });
         d.settle();
         // The inspector lists a `dir` folder too: the sidebar's is the leftmost.
@@ -1209,21 +1209,21 @@ fn e2e_files_folder_menu_expands_and_collapses_it() {
                 .expect("the dir folder")
         };
         assert!(
-            d.app.sidebar_state.expanded_folders.contains("dir"),
-            "folders start open"
+            !d.app.sidebar_state.expanded_folders.contains("dir"),
+            "folders start closed"
         );
-
-        let pos = folder(&d);
-        d.click_with(pos, PointerButton::Secondary);
-        d.click_label("Collapse Folder");
-        d.settle();
-        assert!(!d.app.sidebar_state.expanded_folders.contains("dir"));
 
         let pos = folder(&d);
         d.click_with(pos, PointerButton::Secondary);
         d.click_label("Expand Folder");
         d.settle();
         assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
+
+        let pos = folder(&d);
+        d.click_with(pos, PointerButton::Secondary);
+        d.click_label("Collapse Folder");
+        d.settle();
+        assert!(!d.app.sidebar_state.expanded_folders.contains("dir"));
     });
 }
 
@@ -1238,7 +1238,7 @@ fn e2e_a_file_from_the_files_tree_keeps_the_tree_and_hides_the_inspector() {
             let mut d = Driver::open(&repo);
             d.click_label("Files");
             d.run_until("the repository files", |app| {
-                app.sidebar_state.expanded_folders.contains("dir")
+                app.sidebar_state.files_loaded && app.sidebar_state.cached_tree.is_some()
             });
             d.settle();
             // The inspector may list the file too: the sidebar's is the leftmost.
@@ -1785,7 +1785,7 @@ fn e2e_the_files_filter_row_keeps_its_buttons_in_place() {
             let mut d = Driver::open(&repo);
             d.click_label("Files");
             d.run_until("the repository files", |app| {
-                app.sidebar_state.expanded_folders.contains("dir")
+                app.sidebar_state.files_loaded && app.sidebar_state.cached_tree.is_some()
             });
             d.settle();
             // The inspector's own tree has one as well: the sidebar's is the leftmost.
@@ -1795,7 +1795,7 @@ fn e2e_the_files_filter_row_keeps_its_buttons_in_place() {
                     .map(|w| w.center.x)
                     .min_by(f32::total_cmp)
             };
-            let fold = leftmost(&d, "Collapse All Folders").expect("the fold button");
+            let fold = leftmost(&d, "Expand All Folders").expect("the fold button");
             let reload = leftmost(&d, "Reload Files").expect("the reload button");
             assert!(fold < reload);
             assert!(reload < d.app.config.sidebar_width, "inside the sidebar");
@@ -1824,15 +1824,15 @@ fn e2e_the_files_filter_row_keeps_its_buttons_in_place() {
                 .y;
             d.click(pos2(fold, y));
             d.settle();
-            assert!(d.app.sidebar_state.expanded_folders.is_empty());
+            assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
             assert_eq!(
-                leftmost(&d, "Expand All Folders"),
+                leftmost(&d, "Collapse All Folders"),
                 Some(fold),
                 "in the same place"
             );
             d.click(pos2(fold, y));
             d.settle();
-            assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
+            assert!(d.app.sidebar_state.expanded_folders.is_empty());
         },
     );
 }
@@ -2594,8 +2594,10 @@ fn e2e_files_and_folders_show_the_icon_of_their_type() {
             let mut d = Driver::open_with(&repo, |app| app.config.files_tree_view = false);
             d.click_label("Files");
             d.run_until("the repository files", |app| {
-                app.sidebar_state.expanded_folders.contains("src")
+                app.sidebar_state.files_loaded && app.sidebar_state.cached_tree.is_some()
             });
+            // Folders start closed: these are opened to show their files.
+            d.app.sidebar_state.expanded_folders = ["src", "docs", "dir"].map(String::from).into();
             d.settle();
             for (label, icon) in [
                 ("src", "folder-src-open"),

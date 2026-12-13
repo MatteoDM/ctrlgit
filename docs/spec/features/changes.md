@@ -27,7 +27,8 @@ ignored or in conflict, each list with its own buttons, so the user sees what th
   `crates/ctrlgit-ui/src/app/working_changes.rs` (`select_working_file`, `stage_selection_and_move_on`,
   `move_working_files`), `crates/ctrlgit-ui/src/app/shortcuts.rs` (`Space`, `↑` / `↓`).
 - **Entry points**: the **WIP** row of the graph, or *Changes*; the lists **Unstaged (N)**, **Staged (N)**,
-  **Locally Ignored Files (N)** and **Conflicts (N)**, each opened and closed by its arrow or title; **Tree View** /
+  **Locally Ignored Files (N)** and **Conflicts (N)**, each opened and closed by its arrow or title (open at first;
+  each repository keeps its own while CtrlGit runs, as it does the tree's folders, all open at first); **Tree View** /
   flat list in the lists' header; per row ↺ and + in Unstaged, − in Staged, ✕ in Locally Ignored Files; a row's
   right-click menu (*Discard Changes...*, *Local Ignore (update-index)*, *Add to .gitignore*, *Take File from Branch…*);
   a folder's right-click menu in the tree (*Stage Folder*, *Unstage Folder*, *Discard Changes in Folder...*);

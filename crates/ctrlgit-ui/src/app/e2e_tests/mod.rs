@@ -2238,6 +2238,7 @@ mod large_repos;
 mod layout;
 mod markdown;
 mod markdown_limits;
+mod open_state;
 mod palette;
 mod perf_report;
 mod pull_request_window;

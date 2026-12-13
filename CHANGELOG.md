@@ -35,7 +35,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A force push from the drop menu asks first**: *Force Push (with lease)* opens **Confirm Force Push**, which
   says which remote branch it replaces, as every other force push does.
 
+- **The trees and sections open and close as other apps do, and each repository keeps its own**: the
+  sidebar's Files tree starts with every folder closed (its first level was open); everything else, the
+  folders of branches, the changes panel's lists and their folders, starts open as before. What is opened or
+  closed is kept for each repository while CtrlGit runs: the folders of branches, the Unstaged, Staged and
+  Conflicts lists and the folders of the changes were one choice for every repository. The sidebar's
+  sections (LOCAL, REMOTE, TAGS…) stay one choice for every repository, kept across restarts.
+
 ### Fixed
+- **Coming back to a repository finds its Files tree as it was left**: it opened its first level again,
+  whatever had been opened or closed. A filter no longer leaves open every folder it matched once it is
+  cleared, and **Reload Files** keeps the folders open that are still there.
 - **Dropping a remote branch on a local branch ahead of it offers to push the local one there**: the push was
   offered when the local branch was behind, where it had nothing to send.
 - **A local branch named `LOCAL`, or like a remote, is a branch when another is dropped on it**: it was taken for

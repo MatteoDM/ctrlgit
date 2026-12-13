@@ -27,8 +27,10 @@ pub struct SectionHeader {
 /// A section's header: its title on the left, opened and closed by a click on it or on its
 /// arrow as the sidebar's sections are (`disclosure::section_title`), and the section's button,
 /// if any, on the right; a click on it never closes the section.
+/// Open until closed, each repository (`root`) keeping its own.
 pub fn section_header(
     ui: &mut Ui,
+    root: &str,
     title: &str,
     count: usize,
     color: Color32,
@@ -47,7 +49,7 @@ pub fn section_header(
                 |ui| {
                     crate::disclosure::section_title(
                         ui,
-                        egui::Id::unique(("panel-section", title)),
+                        egui::Id::unique(("panel-section", root, title)),
                         egui::RichText::new(format!("{title} ({count})"))
                             .font(font_body())
                             .strong(),

@@ -866,7 +866,6 @@ impl CtrlGitApp {
         self.diff_blame_result = None;
         self.sidebar_state.cached_tree = None;
         self.sidebar_state.repo_files.clear();
-        self.sidebar_state.expanded_folders.clear();
         self.forget_pull_requests();
         self.sidebar_state.forge_provider = ctrlgit_core::ForgeProvider::None;
         self.graph_state.invalidate_cache();

@@ -331,13 +331,17 @@ Shows the next, previous or a chosen open repository.
 - **Thread**: as `repo.open`; the tab shown again is drawn from what it kept, then read again in the background.
 - **Danger**: None.
 - **Undo**: switch back.
-- **After**: the order wraps around (after the last comes the first).
+- **After**: the order wraps around (after the last comes the first). The tab shown again has the folders and sections
+  open and closed as it was left: the Files tree, the folders of branches, the changes panel's lists and their
+  folders, *Compare*'s; a repository not shown before starts from their defaults (Files closed, the rest open). The
+  sidebar's sections (LOCAL, REMOTE, TAGS…) are one choice for every repository (`ctrlgit.sidebar.openSections`).
 - **Refuses**: "Only one repository is open".
 - **Uses**: `repo.open`, `repo.tab-bar`.
 - **Tested by**: `e2e_tests/repos.rs::e2e_multi_repo_tabs_switching_and_management`,
   `e2e_tests/repos.rs::e2e_tabs_that_do_not_fit_go_to_a_menu_and_none_is_cut`,
   `e2e_tests/dialogs.rs::e2e_the_branch_drop_menu_holds_back_ctrl_tab`,
-  `e2e_tests/dialogs.rs::e2e_the_palettes_pick_closes_when_another_repository_is_shown`.
+  `e2e_tests/dialogs.rs::e2e_the_palettes_pick_closes_when_another_repository_is_shown`,
+  `e2e_tests/open_state.rs::repo_switch_tab__each_repository_keeps_its_open_folders_and_sections`.
 
 Acceptance:
 
@@ -345,6 +349,8 @@ Acceptance:
       *Tabs: Next Repository Tab* and *Tabs: Previous Repository Tab* do the same.
 - [ ] With one tab, the three commands say "Only one repository is open".
 - [ ] `Ctrl+Tab` typed in the commit message does not switch.
+- [ ] With the branch folder `feature`, the Unstaged list closed and `dir` opened in Files in one repository, another
+      shows them open, open and closed; back to the first, they are as they were left.
 
 ### `repo.close-tab` — Close a repository tab
 

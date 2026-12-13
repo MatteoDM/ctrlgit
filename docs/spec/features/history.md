@@ -238,7 +238,7 @@ The sidebar's **Files** tab: the tree of the files git tracks, to open one, filt
   Folders* / *Expand All Folders*; **Reload Files**; a file's menu: *Open in CtrlGit*, *Edit in CtrlGit*
   (`diff.edit-file`), *Open in <editor>* (`diff.open-in-editor`), *Open Markdown Preview*, *Open in Folder*, *Take
   File from Branch…* (`changes.restore-file`), *Filter Graph by '<path>'* (`graph.path-filter`), LFS *Lock* / *Unlock*
-  (`lfs.` area), *Copy File Path*; a folder's menu: *Collapse Folder*, *Open in Folder*, *Filter Graph by Folder
+  (`lfs.` area), *Copy File Path*; a click on a folder, or its menu's *Expand Folder* / *Collapse Folder*; a folder's menu: *Open in Folder*, *Filter Graph by Folder
   '<path>'*, *Copy Folder Path*; `Ctrl+P` opens a file by name (`app.quick-open`).
 - **Plan**: `git ls-files --stage -t -z`, leaving out skip-worktree entries and submodules (the files of the index, not
   untracked files).
@@ -247,16 +247,23 @@ The sidebar's **Files** tab: the tree of the files git tracks, to open one, filt
   Opening a file reads it on the window's thread (once per click).
 - **After**: the file opens in the file view, read-only, the working tree's copy (a file deleted on disk: as `HEAD` has
   it); the tree stays and the inspector steps aside. With a sparse checkout: *Sparse checkout: some folders only* and
-  *Choose Folders…* (`large-repo.sparse-folders`).
+  *Choose Folders…* (`large-repo.sparse-folders`). Every folder starts closed; the folders opened are kept for
+  each repository while CtrlGit runs (`RepoView`), across the Git Refs tab, the other tabs and other repositories,
+  and start closed again after a restart. While the filter has text every folder with a match shows open, from a
+  set of its own (`filter_folders`) that leaves the folders the user opened unchanged; emptied, the tree is as it was. A list read again (**Reload
+  Files**, a sparse-checkout change, the return to the repository) keeps the open folders that are still there.
 - **Refuses**: *Loading files…*, *No files found*.
 - **Uses**: `diff.edit-file`, `graph.path-filter`, `history.file-history`, `history.blame`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_a_file_from_the_files_tree_keeps_the_tree_and_hides_the_inspector`,
   `e2e_tests/changes.rs::e2e_files_folder_menu_expands_and_collapses_it`,
   `e2e_tests/changes.rs::e2e_the_files_filter_row_keeps_its_buttons_in_place`,
   `e2e_tests/branches.rs::e2e_the_refs_and_files_filters_keep_their_own_text`,
-  `e2e_tests/large_repos.rs::e2e_sparse_checkout_folders_are_chosen_from_the_tree`.
+  `e2e_tests/large_repos.rs::e2e_sparse_checkout_folders_are_chosen_from_the_tree`,
+  `e2e_tests/open_state.rs::history_files_tab__folders_start_closed_and_stay_on_return_from_git_refs`,
+  `open_state.rs::history_files_tab__the_filter_leaves_the_open_folders_as_they_were`,
+  `open_state.rs::history_files_tab__reload_keeps_the_open_folders_that_remain`.
 - **Differs**: the list is not read again after a commit, checkout or pull adds or removes files: only **Reload
-  Files** or a repository switch reads it (`sidebar/mod.rs:1868-1877`, `2073`). The guide calls the tab **File
+  Files** or a repository switch reads it (`sidebar/mod.rs:1907-1916`, `2156`). The guide calls the tab **File
   Explorer**; the window says **Files**.
 
 Acceptance:
@@ -264,6 +271,11 @@ Acceptance:
 - [ ] A click on a file in **Files** opens it in the file view, keeps the tree and hides the inspector.
 - [ ] The filter of **Files** keeps its own text apart from the filter of **Refs**.
 - [ ] A folder's menu collapses and expands it.
+- [ ] Every folder starts closed; `dir` opened, then Git Refs and Files again, `dir` is still open.
+- [ ] With `dir` open, filtering by `o.txt` shows `other/o.txt` and not `dir`'s files; the filter cleared, `dir` is
+      open and `other` closed.
+- [ ] With `dir` and `gone` open, `gone` removed and **Reload Files**, only `dir` stays open (`kept`, never opened,
+      stays closed).
 - [ ] A skip-worktree file and a submodule are not listed.
 
 ### `history.search-code` — Search code at a commit
