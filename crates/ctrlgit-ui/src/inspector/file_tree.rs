@@ -411,7 +411,7 @@ pub fn render_repo_tree_node_actions(
 
             // Context menu on folder
             let p_clone = path.clone();
-            crate::popup::context_menu(&resp, ("repository-folder", path), |ui| {
+            crate::popup::window_sized_context_menu(&resp, ("repository-folder", path), |ui| {
                 if is_open {
                     if ui.button("Collapse Folder").clicked() {
                         expanded_folders.remove(&p_clone);
@@ -559,7 +559,7 @@ pub fn render_repo_tree_node_actions(
             }
 
             let f_path = file.path.clone();
-            crate::popup::context_menu(&resp, ("repository-file", &file.path), |ui| {
+            crate::popup::window_sized_context_menu(&resp, ("repository-file", &file.path), |ui| {
                 if ui.button("Open in CtrlGit").clicked() {
                     selected = Some(RepoTreeAction::OpenFile(f_path.clone()));
                     crate::popup::close(ui);
@@ -936,7 +936,7 @@ pub fn render_commit_tree_node(
                         clicked = true;
                     }
                     let p = path.clone();
-                    crate::popup::context_menu(&resp, ("commit-folder", path), |ui| {
+                    crate::popup::window_sized_context_menu(&resp, ("commit-folder", path), |ui| {
                         if ui.button("Open in Folder").clicked() {
                             selected = Some(FileRowAction::RevealInFolder(p.clone()));
                             crate::popup::close(ui);
@@ -1048,7 +1048,7 @@ pub fn render_commit_tree_node(
             if resp.clicked() {
                 selected = Some(FileRowAction::Open(file.clone()));
             }
-            crate::popup::context_menu(&resp, ("commit-file", &file.path), |ui| {
+            crate::popup::window_sized_context_menu(&resp, ("commit-file", &file.path), |ui| {
                 commit_file_menu(ui, file, of, &mut selected)
             });
         }
@@ -1145,7 +1145,7 @@ pub fn render_working_tree_node(
                         clicked = true;
                     }
                     let p = path.clone();
-                    crate::popup::context_menu(&resp, ("working-folder", is_staged, path), |ui| {
+                    crate::popup::window_sized_context_menu(&resp, ("working-folder", is_staged, path), |ui| {
                         // The changes under the folder, at any depth: made only while the menu
                         // shows, a pass over the section's files.
                         let under: Vec<String> = all_files
@@ -1335,201 +1335,211 @@ pub fn render_working_tree_node(
 
             // Context menu: kept by the file, which a refresh may move to another row.
             let f_path = file.path.clone();
-            crate::popup::context_menu(&resp, ("working-file", is_staged, &file.path), |ui| {
-                if submodules.inside_only(&f_path) {
-                    if let Some(picked) = crate::inspector::work_inside_submodule_menu(ui, &f_path)
-                    {
-                        action = Some(picked);
+            crate::popup::window_sized_context_menu(
+                &resp,
+                ("working-file", is_staged, &file.path),
+                |ui| {
+                    if submodules.inside_only(&f_path) {
+                        if let Some(picked) =
+                            crate::inspector::work_inside_submodule_menu(ui, &f_path)
+                        {
+                            action = Some(picked);
+                        }
+                        return;
                     }
-                    return;
-                }
-                // A repository of its own, alone: its own menu. In a selection of several, the
-                // files' menu (Stage asks first, Discard keeps it).
-                if submodules.nested(&f_path)
-                    && !(selected_files.len() > 1 && selected_files.contains(&f_path))
-                {
-                    let blocked = submodules.nested_blocked(&f_path);
-                    if let Some(picked) =
-                        crate::inspector::nested_repository_menu(ui, &f_path, blocked)
+                    // A repository of its own, alone: its own menu. In a selection of several, the
+                    // files' menu (Stage asks first, Discard keeps it).
+                    if submodules.nested(&f_path)
+                        && !(selected_files.len() > 1 && selected_files.contains(&f_path))
                     {
-                        action = Some(picked);
+                        let blocked = submodules.nested_blocked(&f_path);
+                        if let Some(picked) =
+                            crate::inspector::nested_repository_menu(ui, &f_path, blocked)
+                        {
+                            action = Some(picked);
+                        }
+                        return;
                     }
-                    return;
-                }
-                // Made only while the menu shows: every row drawn made it, a pass over all the
-                // files per row.
-                let relevant_selected: Vec<String> = all_files
-                    .iter()
-                    .filter(|f| selected_files.contains(&f.path))
-                    .map(|f| f.path.clone())
-                    .collect();
-                let multi = relevant_selected.len() > 1 && selected_files.contains(&f_path);
-                let stash_targets = if multi {
-                    relevant_selected.clone()
-                } else {
-                    vec![f_path.clone()]
-                };
-                // A gitlink's row is a repository's commit, no file: the file entries are off (review
-                // 2026-11-26, B23).
-                // In a selection, one gitlink among the files turns them off too.
-                let gitlink = if multi {
-                    relevant_selected
+                    // Made only while the menu shows: every row drawn made it, a pass over all the
+                    // files per row.
+                    let relevant_selected: Vec<String> = all_files
                         .iter()
-                        .any(|path| submodules.gitlink(path))
-                } else {
-                    submodules.gitlink(&f_path)
-                };
-                if is_staged {
-                    if multi {
+                        .filter(|f| selected_files.contains(&f.path))
+                        .map(|f| f.path.clone())
+                        .collect();
+                    let multi = relevant_selected.len() > 1 && selected_files.contains(&f_path);
+                    let stash_targets = if multi {
+                        relevant_selected.clone()
+                    } else {
+                        vec![f_path.clone()]
+                    };
+                    // A gitlink's row is a repository's commit, no file: the file entries are off (review
+                    // 2026-11-26, B23).
+                    // In a selection, one gitlink among the files turns them off too.
+                    let gitlink = if multi {
+                        relevant_selected
+                            .iter()
+                            .any(|path| submodules.gitlink(path))
+                    } else {
+                        submodules.gitlink(&f_path)
+                    };
+                    if is_staged {
+                        if multi {
+                            if ui
+                                .button(format!(
+                                    "Unstage {} Selected Files",
+                                    relevant_selected.len()
+                                ))
+                                .clicked()
+                            {
+                                action =
+                                    Some(InspectorAction::UnstageFiles(relevant_selected.clone()));
+                                crate::popup::close(ui);
+                            }
+                        } else if ui.button("Unstage File").clicked() {
+                            action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
+                            crate::popup::close(ui);
+                        }
+                    } else if multi {
+                        if ui
+                            .button(format!("Stage {} Selected Files", relevant_selected.len()))
+                            .clicked()
+                        {
+                            action = Some(InspectorAction::StageFiles(relevant_selected.clone()));
+                            crate::popup::close(ui);
+                        }
                         if ui
                             .button(format!(
-                                "Unstage {} Selected Files",
+                                "Discard Changes in {} Selected Files...",
                                 relevant_selected.len()
                             ))
                             .clicked()
                         {
-                            action = Some(InspectorAction::UnstageFiles(relevant_selected.clone()));
+                            action = Some(InspectorAction::DiscardFiles(relevant_selected.clone()));
                             crate::popup::close(ui);
                         }
-                    } else if ui.button("Unstage File").clicked() {
-                        action = Some(InspectorAction::UnstageFiles(vec![f_path.clone()]));
-                        crate::popup::close(ui);
-                    }
-                } else if multi {
-                    if ui
-                        .button(format!("Stage {} Selected Files", relevant_selected.len()))
-                        .clicked()
-                    {
-                        action = Some(InspectorAction::StageFiles(relevant_selected.clone()));
-                        crate::popup::close(ui);
-                    }
-                    if ui
-                        .button(format!(
-                            "Discard Changes in {} Selected Files...",
-                            relevant_selected.len()
-                        ))
-                        .clicked()
-                    {
-                        action = Some(InspectorAction::DiscardFiles(relevant_selected.clone()));
-                        crate::popup::close(ui);
-                    }
-                } else {
-                    if ui.button("Stage File").clicked() {
-                        action = Some(InspectorAction::StageFiles(vec![f_path.clone()]));
-                        crate::popup::close(ui);
-                    }
-                    if ui.button("Discard Changes...").clicked() {
-                        action = Some(InspectorAction::DiscardFiles(vec![f_path.clone()]));
-                        crate::popup::close(ui);
-                    }
-                }
-                ui.separator();
-                if gitlink
-                    && let Some(picked) = crate::inspector::gitlink_row_entries(ui, &f_path, multi)
-                {
-                    action = Some(picked);
-                }
-                ui.add_enabled_ui(!gitlink, |ui| {
-                    let stash_prompt_label = if multi {
-                        format!("Stash {} Selected Files...", stash_targets.len())
                     } else {
-                        "Stash File...".to_string()
-                    };
-                    if ui.button(stash_prompt_label).clicked() {
-                        action = Some(InspectorAction::StashFilesPrompt(stash_targets.clone()));
-                        crate::popup::close(ui);
-                    }
-                    let quick_stash_label = if multi {
-                        format!("Quick Stash {} Selected Files", stash_targets.len())
-                    } else {
-                        "Quick Stash File".to_string()
-                    };
-                    if ui.button(quick_stash_label).clicked() {
-                        action = Some(InspectorAction::QuickStashFiles(stash_targets));
-                        crate::popup::close(ui);
-                    }
-                    if !multi && take_from_branch_entry(ui) {
-                        action = Some(InspectorAction::TakeFileFromBranch(f_path.clone()));
+                        if ui.button("Stage File").clicked() {
+                            action = Some(InspectorAction::StageFiles(vec![f_path.clone()]));
+                            crate::popup::close(ui);
+                        }
+                        if ui.button("Discard Changes...").clicked() {
+                            action = Some(InspectorAction::DiscardFiles(vec![f_path.clone()]));
+                            crate::popup::close(ui);
+                        }
                     }
                     ui.separator();
-                    match crate::external_editor::file_menu_entries(ui) {
-                        Some(EditorChoice::BuiltIn) => {
-                            action = Some(InspectorAction::OpenInEditor(f_path.clone()));
-                        }
-                        Some(EditorChoice::External) => {
-                            action = Some(InspectorAction::OpenInExternalEditor(f_path.clone()));
-                        }
-                        None => {}
-                    }
-                    if !multi && crate::markdown::preview_entry(ui, &f_path) {
-                        action = Some(InspectorAction::PreviewMarkdown {
-                            file: file.clone(),
-                            working_tree: true,
-                            staged: is_staged,
-                        });
-                    }
-                    if !multi
-                        && crate::external_editor::diff_tool_entry(
-                            ui,
-                            crate::external_editor::OPEN_IN_DIFF_TOOL,
-                            super::diff_tool_blocked(file, is_staged),
-                        )
+                    if gitlink
+                        && let Some(picked) =
+                            crate::inspector::gitlink_row_entries(ui, &f_path, multi)
                     {
-                        action = Some(InspectorAction::OpenInDiffTool {
-                            file: file.clone(),
-                            staged: Some(is_staged),
-                        });
+                        action = Some(picked);
                     }
-                });
-                if ui.button("Open in Folder").clicked() {
-                    action = Some(InspectorAction::RevealInFolder(f_path.clone()));
-                    crate::popup::close(ui);
-                }
-                if ui
-                    .button(format!("Filter Graph by '{}'", f_path))
-                    .on_hover_text("Show only commits modifying this file in the commit graph")
-                    .clicked()
-                {
-                    action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
-                    crate::popup::close(ui);
-                }
-                let active_root = ui
-                    .ctx()
-                    .data(|d| d.get_temp::<String>(egui::Id::unique("ctrlgit_active_repo_root")))
-                    .unwrap_or_default();
-                ui.separator();
-                ui.add_enabled_ui(!gitlink, |ui| {
-                    if !is_staged {
-                        crate::inspector::render_gitignore_menu(
+                    ui.add_enabled_ui(!gitlink, |ui| {
+                        let stash_prompt_label = if multi {
+                            format!("Stash {} Selected Files...", stash_targets.len())
+                        } else {
+                            "Stash File...".to_string()
+                        };
+                        if ui.button(stash_prompt_label).clicked() {
+                            action = Some(InspectorAction::StashFilesPrompt(stash_targets.clone()));
+                            crate::popup::close(ui);
+                        }
+                        let quick_stash_label = if multi {
+                            format!("Quick Stash {} Selected Files", stash_targets.len())
+                        } else {
+                            "Quick Stash File".to_string()
+                        };
+                        if ui.button(quick_stash_label).clicked() {
+                            action = Some(InspectorAction::QuickStashFiles(stash_targets));
+                            crate::popup::close(ui);
+                        }
+                        if !multi && take_from_branch_entry(ui) {
+                            action = Some(InspectorAction::TakeFileFromBranch(f_path.clone()));
+                        }
+                        ui.separator();
+                        match crate::external_editor::file_menu_entries(ui) {
+                            Some(EditorChoice::BuiltIn) => {
+                                action = Some(InspectorAction::OpenInEditor(f_path.clone()));
+                            }
+                            Some(EditorChoice::External) => {
+                                action =
+                                    Some(InspectorAction::OpenInExternalEditor(f_path.clone()));
+                            }
+                            None => {}
+                        }
+                        if !multi && crate::markdown::preview_entry(ui, &f_path) {
+                            action = Some(InspectorAction::PreviewMarkdown {
+                                file: file.clone(),
+                                working_tree: true,
+                                staged: is_staged,
+                            });
+                        }
+                        if !multi
+                            && crate::external_editor::diff_tool_entry(
+                                ui,
+                                crate::external_editor::OPEN_IN_DIFF_TOOL,
+                                super::diff_tool_blocked(file, is_staged),
+                            )
+                        {
+                            action = Some(InspectorAction::OpenInDiffTool {
+                                file: file.clone(),
+                                staged: Some(is_staged),
+                            });
+                        }
+                    });
+                    if ui.button("Open in Folder").clicked() {
+                        action = Some(InspectorAction::RevealInFolder(f_path.clone()));
+                        crate::popup::close(ui);
+                    }
+                    if ui
+                        .button(format!("Filter Graph by '{}'", f_path))
+                        .on_hover_text("Show only commits modifying this file in the commit graph")
+                        .clicked()
+                    {
+                        action = Some(InspectorAction::FilterGraphByPath(f_path.clone()));
+                        crate::popup::close(ui);
+                    }
+                    let active_root = ui
+                        .ctx()
+                        .data(|d| {
+                            d.get_temp::<String>(egui::Id::unique("ctrlgit_active_repo_root"))
+                        })
+                        .unwrap_or_default();
+                    ui.separator();
+                    ui.add_enabled_ui(!gitlink, |ui| {
+                        if !is_staged {
+                            crate::inspector::render_gitignore_menu(
+                                ui,
+                                &f_path,
+                                &relevant_selected,
+                                &mut action,
+                            );
+                        }
+                        crate::inspector::render_local_ignore_menu(
                             ui,
                             &f_path,
-                            &relevant_selected,
+                            assume_unchanged,
+                            skip_worktree,
                             &mut action,
                         );
+                        crate::inspector::render_lfs_menu(ui, &active_root, &f_path, &mut action);
+                    });
+                    ui.separator();
+                    if ui.button("Copy Relative Path").clicked() {
+                        ui.ctx().copy_text(f_path.clone());
+                        crate::popup::close(ui);
                     }
-                    crate::inspector::render_local_ignore_menu(
-                        ui,
-                        &f_path,
-                        assume_unchanged,
-                        skip_worktree,
-                        &mut action,
-                    );
-                    crate::inspector::render_lfs_menu(ui, &active_root, &f_path, &mut action);
-                });
-                ui.separator();
-                if ui.button("Copy Relative Path").clicked() {
-                    ui.ctx().copy_text(f_path.clone());
-                    crate::popup::close(ui);
-                }
-                if !active_root.is_empty() && ui.button("Copy Full Path").clicked() {
-                    let full = std::path::Path::new(&active_root)
-                        .join(&f_path)
-                        .to_string_lossy()
-                        .to_string();
-                    ui.ctx().copy_text(full);
-                    crate::popup::close(ui);
-                }
-            });
+                    if !active_root.is_empty() && ui.button("Copy Full Path").clicked() {
+                        let full = std::path::Path::new(&active_root)
+                            .join(&f_path)
+                            .to_string_lossy()
+                            .to_string();
+                        ui.ctx().copy_text(full);
+                        crate::popup::close(ui);
+                    }
+                },
+            );
 
             // Status badge
             let s_rect = Rect::from_min_size(

@@ -59,10 +59,18 @@ pub fn context_menu<R>(
         .show(add_contents)
 }
 
+/// The widest a menu that names what it acts on gets, in points at the default interface font
+/// size (it grows with the font), less on a narrow window: its entries are cut with "…" past it and
+/// shown whole on hover. Before, such a menu was as wide as the window, a remote branch's or a
+/// file's *Filter Graph by '…'* with a long path too (review of 0.31, minor 18).
+pub const MENU_MAX_WIDTH: f32 = 420.0;
+
 /// [`context_menu`] for a menu whose entries name what it acts on (a branch's: *Rebase 'x'
-/// onto 'y'*, *Delete Branch 'x'*), which a long name makes wider or taller than the window:
-/// its entries are cut with "…" at the window's width (the name whole on the heading's hover),
-/// and its body scrolls inside the window, so its last entries stay reachable at a large font.
+/// onto 'y'*, *Delete Branch 'x'*; a file's *Filter Graph by 'path'*), which a long name made
+/// wider or taller than the window: it is as wide as its longest entry up to [`MENU_MAX_WIDTH`]
+/// (less on a narrow window), measured when it opens; its entries are cut with "…" past it and
+/// shown whole in a tooltip on hover, and its body scrolls inside the window, so its last
+/// entries stay reachable at a large font.
 pub fn window_sized_context_menu<R>(
     response: &Response,
     key: impl std::hash::Hash + std::fmt::Debug,
@@ -71,17 +79,39 @@ pub fn window_sized_context_menu<R>(
     context_menu(response, key, |ui| within_window(ui, add_contents))
 }
 
-/// The body of a menu kept inside the window: see [`window_sized_context_menu`].
-fn within_window<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
-    let screen = ui.ctx().content_rect();
-    // The menu's frame and a margin from the window's edges.
-    ui.set_max_width((screen.width() - 40.0).max(160.0));
+/// The widest a window-sized menu gets in this window: [`MENU_MAX_WIDTH`] at this font size,
+/// less the room the window lacks (the menu's frame and a margin from its edges).
+pub fn menu_width(ctx: &egui::Context) -> f32 {
+    let screen = ctx.content_rect();
+    (MENU_MAX_WIDTH * crate::theme::ui_font_scale_from_default())
+        .min(screen.width() - 40.0)
+        .max(160.0)
+}
+
+/// The body of a menu kept inside the window: see [`window_sized_context_menu`]. A menu opened
+/// from a button (`egui::Popup::menu`) puts its body in it the same way.
+///
+/// As wide as its longest entry up to [`menu_width`]: the frame that measures the menu offers
+/// that much, and the frames after it the width measured. Offering the cap on every frame
+/// made every menu that wide, since its entries and separators fill the width offered.
+pub fn within_window<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
+    let cap = menu_width(ui.ctx());
+    if ui.is_sizing_pass() {
+        ui.set_max_width(cap);
+    } else {
+        ui.set_max_width(ui.available_width().min(cap));
+    }
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+    let screen = ui.ctx().content_rect();
     let max_height = (screen.height() - 40.0).max(120.0);
+    let layer = ui.layer_id();
+    let first_shape = ui
+        .ctx()
+        .graphics(|g| g.get(layer).map_or(0, |list| list.next_idx().0));
     // As tall as its entries up to the window's height, even when opened low in the window:
     // egui then moves it up whole, as it did before it scrolled, instead of it scrolling in
     // the room below the pointer.
-    from_the_top_when_opened(
+    let inner = from_the_top_when_opened(
         ui,
         egui::ScrollArea::vertical()
             .max_height(max_height)
@@ -89,7 +119,86 @@ fn within_window<R>(ui: &mut Ui, add_contents: impl FnOnce(&mut Ui) -> R) -> R {
             .auto_shrink([true, true]),
     )
     .show(ui, add_contents)
-    .inner
+    .inner;
+    whole_on_hover(ui.ctx(), layer, &cut_texts(ui.ctx(), layer, first_shape));
+    inner
+}
+
+/// The texts cut with "…" among the shapes `layer` got from `first_shape` on: where each is
+/// drawn and its whole text.
+fn cut_texts(
+    ctx: &egui::Context,
+    layer: egui::LayerId,
+    first_shape: usize,
+) -> Vec<(egui::Rect, String)> {
+    fn collect(shape: &egui::Shape, out: &mut Vec<(egui::Rect, String)>) {
+        match shape {
+            egui::Shape::Text(text) if text.galley.elided => {
+                out.push((text.visual_bounding_rect(), text.galley.job.text.clone()));
+            }
+            egui::Shape::Vec(shapes) => shapes.iter().for_each(|shape| collect(shape, out)),
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    ctx.graphics_mut(|g| {
+        if let Some(list) = g.get_mut(layer) {
+            for idx in first_shape..list.next_idx().0 {
+                list.mutate_shape(egui::layers::ShapeIdx(idx), |clipped| {
+                    collect(&clipped.shape, &mut out);
+                });
+            }
+        }
+    });
+    out
+}
+
+/// Shows the whole text of the entry under the pointer when it was cut with "…" (`cut`, in the
+/// menu's `layer`), in a tooltip after the one the entry may have of its own. A label cut
+/// shows its own (egui's `show_tooltip_when_elided`): only an entry that is clicked, not
+/// dragged, gets one here.
+fn whole_on_hover(ctx: &egui::Context, layer: egui::LayerId, cut: &[(egui::Rect, String)]) {
+    if cut.is_empty() {
+        return;
+    }
+    // The menu's own area senses clicks too, over the whole menu: the pointer on a separator,
+    // on a label or on a disabled entry hovers it. Only the smallest widget around a cut text
+    // is that text's entry.
+    let menu_area = layer.id.with("move");
+    let hovered: Vec<egui::WidgetRect> = ctx.viewport(|vp| {
+        vp.interact_widgets
+            .hovered
+            .iter()
+            .filter_map(|id| vp.this_pass.widgets.get(*id).copied())
+            .filter(|w| {
+                w.layer_id == layer
+                    && w.id != menu_area
+                    && w.sense.senses_click()
+                    && !w.sense.senses_drag()
+            })
+            .collect()
+    });
+    let entry = cut.iter().find_map(|(rect, text)| {
+        hovered
+            .iter()
+            .filter(|w| w.rect.contains(rect.center()))
+            .min_by(|a, b| a.rect.area().total_cmp(&b.rect.area()))
+            .map(|w| (*w, text))
+    });
+    if let Some((widget, text)) = entry {
+        let Some(response) = ctx.read_response(widget.id) else {
+            return;
+        };
+        // The icon of the icon font the entry starts with says nothing more here.
+        let text = text
+            .trim_start_matches(|c: char| ('\u{E000}'..='\u{F8FF}').contains(&c))
+            .trim_start();
+        if widget.enabled {
+            response.on_hover_text(text);
+        } else {
+            response.on_disabled_hover_text(text);
+        }
+    }
 }
 
 /// `area`, the body of a menu or a dialog kept under a fixed id, scrolled back to its top on the

@@ -3247,7 +3247,7 @@ impl CtrlGitApp {
                         } else {
                             "No stashes saved"
                         });
-                    crate::popup::context_menu(&pop_button, "toolbar-pop", |ui| {
+                    crate::popup::window_sized_context_menu(&pop_button, "toolbar-pop", |ui| {
                         ui.label(
                             egui::RichText::new("Pop specific stash:")
                                 .font(font_small())

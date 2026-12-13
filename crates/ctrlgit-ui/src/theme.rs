@@ -1306,6 +1306,12 @@ pub fn ui_font_scale() -> f32 {
     f32::from_bits(UI_FONT_SIZE_BITS.load(Ordering::Relaxed)) / DESIGN_UI_FONT_SIZE
 }
 
+/// The interface font size relative to its default (16 px): 1 at the default size, for a
+/// length set in points at that size (the widest a menu gets, `popup::MENU_MAX_WIDTH`).
+pub fn ui_font_scale_from_default() -> f32 {
+    ui_font_scale() * DESIGN_UI_FONT_SIZE / ctrlgit_core::config::default_ui_font_size()
+}
+
 /// A length drawn for the 13 px interface text (a row, a column, a badge that holds text),
 /// grown or shrunk with the interface font size so the text keeps fitting in it.
 pub fn ui_px(px: f32) -> f32 {

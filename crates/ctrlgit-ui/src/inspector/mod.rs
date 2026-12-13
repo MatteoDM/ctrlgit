@@ -912,7 +912,7 @@ pub fn render_inspector(
                                 );
 
                                 let f_path = file.path.clone();
-                                crate::popup::context_menu(
+                                crate::popup::window_sized_context_menu(
                                     &resp,
                                     ("range-file", &file.path),
                                     |ui| {
@@ -1477,7 +1477,7 @@ pub fn render_inspector(
                                 requested_action =
                                     Some(InspectorAction::SelectConflictFile(file.clone()));
                             }
-                            crate::popup::context_menu(&response, ("conflict-file", &file.path), |ui| {
+                            crate::popup::window_sized_context_menu(&response, ("conflict-file", &file.path), |ui| {
                                 if ui
                                     .button("Open in Merge Editor")
                                     .on_hover_text("Resolve it in CtrlGit's 3-way merge editor")
@@ -1811,7 +1811,7 @@ pub fn render_inspector(
                             }
 
                             let f_path = file.path.clone();
-                            crate::popup::context_menu(&resp, ("working-file", false, &file.path), |ui| {
+                            crate::popup::window_sized_context_menu(&resp, ("working-file", false, &file.path), |ui| {
                                 if repo.working.is_work_inside_submodule(&f_path) {
                                     if let Some(action) = work_inside_submodule_menu(ui, &f_path) {
                                         requested_action = Some(action);
@@ -2289,7 +2289,7 @@ pub fn render_inspector(
                             }
 
                             let f_path = file.path.clone();
-                            crate::popup::context_menu(&resp, ("working-file", true, &file.path), |ui| {
+                            crate::popup::window_sized_context_menu(&resp, ("working-file", true, &file.path), |ui| {
                                 // Made only while the menu shows: every row drawn made it, a pass
                                 // over the whole list per row.
                                 let staged_selected: Vec<String> = repo
@@ -3835,7 +3835,7 @@ fn commit_file_row(
 
     paint_row_path(ui, &resp, row_rect, 24.0, 0.0, file, is_selected, None);
     let mut action = resp.clicked().then(|| FileRowAction::Open(file.clone()));
-    crate::popup::context_menu(&resp, ("commit-file", &file.path), |ui| {
+    crate::popup::window_sized_context_menu(&resp, ("commit-file", &file.path), |ui| {
         file_tree::commit_file_menu(ui, file, of, &mut action)
     });
     action
