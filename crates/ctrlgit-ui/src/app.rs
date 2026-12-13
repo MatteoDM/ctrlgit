@@ -1111,6 +1111,9 @@ pub struct CtrlGitApp {
     /// Key of the conflict step that was already auto-opened, so background refreshes do not
     /// reopen the conflict editor after the user closes it on the same commit.
     last_auto_opened_conflict_key: Option<String>,
+    /// The repository whose stop was shown as soon as git stopped (`show_stop_at_once`): its
+    /// next read records the stop as shown instead of showing it again.
+    stop_shown_at_once: Option<String>,
     /// The repository where a stash applied in conflict is remembered (`ops::StashApplied`):
     /// forgotten there once nothing is in conflict (`forget_resolved_stash_apply`).
     stash_apply_root: Option<String>,
@@ -1739,6 +1742,7 @@ impl CtrlGitApp {
             trust_check: None,
             trust_at_startup: false,
             last_auto_opened_conflict_key: None,
+            stop_shown_at_once: None,
             stash_apply_root: None,
             conflict_sidebar_override: None,
             code_sidebar_override: None,

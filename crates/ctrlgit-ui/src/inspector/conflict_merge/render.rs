@@ -562,11 +562,15 @@ fn render_panes(
             .or(state.needs_pane_sync.take()),
     };
     let led_x = state.output_sync.pane_target_x.is_some();
+    // Never further than the panes can scroll: egui would draw one frame there and then pull
+    // them back, a jump.
+    let pane_range_x = state.output_sync.pane_range_x;
     let apply_x = state
         .output_sync
         .pane_target_x
         .take()
-        .or(state.needs_pane_sync_x.take());
+        .or(state.needs_pane_sync_x.take())
+        .map(|x| x.clamp(0.0, pane_range_x));
     let active = state.active_conflict;
     let labels = (state.current_label.clone(), state.incoming_label.clone());
     let strip = state.find.pane_strip(ui.ctx());
@@ -574,7 +578,7 @@ fn render_panes(
     let previous = state.pane_scroll_y;
     let previous_x = state.pane_scroll_x;
     let mut offsets = (Vec2::ZERO, Vec2::ZERO);
-    let mut range = 0.0;
+    let mut range = Vec2::ZERO;
     let mut views = (egui::Rect::NOTHING, egui::Rect::NOTHING);
     let mut ruler_y = None;
     ui.horizontal_top(|ui| {
@@ -628,7 +632,8 @@ fn render_panes(
         ui.ctx().request_repaint();
     }
     state.pane_scroll_y = driver;
-    state.output_sync.pane_range = range;
+    state.output_sync.pane_range = range.y;
+    state.output_sync.pane_range_x = range.x;
     state.output_sync.pane_view = views.0.size();
     // With the strip the find bar has above them while it is open over one of them.
     let with_strip = |view: egui::Rect| view.with_min_y(view.top() - strip);
@@ -695,9 +700,9 @@ fn render_pane(
     rows: &[AlignedRow],
     spec: &PaneSpec<'_>,
     events: &mut PaneEvents,
-) -> (Vec2, f32, egui::Rect) {
+) -> (Vec2, Vec2, egui::Rect) {
     let mut offset = Vec2::ZERO;
-    let mut range = 0.0;
+    let mut range = Vec2::ZERO;
     let mut view = egui::Rect::NOTHING;
     let frame = Frame::new()
         .fill(diff_code_bg())
@@ -775,7 +780,7 @@ fn render_pane(
                     }
                 });
                 offset = output.state.clamped_offset();
-                range = (output.content_size.y - output.inner_rect.height()).max(0.0);
+                range = (output.content_size - output.inner_rect.size()).max(Vec2::ZERO);
                 view = output.inner_rect;
             });
         },
@@ -930,6 +935,43 @@ fn paint_block_row(ui: &Ui, rect: egui::Rect, color: Color32, strength: f32) {
     ui.painter().rect_filled(bar, CornerRadius::same(0), color);
 }
 
+/// The gutter of a row (`width` wide) at the left edge of the scroll area's view: the line
+/// numbers, ticks and origins stay there while the text scrolls sideways under them.
+fn pinned_gutter(ui: &Ui, row: egui::Rect, width: f32) -> egui::Rect {
+    // The scroll area clips its content to its view; rounded as egui rounds the content, or
+    // the gutter would move by a pixel between the first column and the others.
+    let left = view_left(ui).max(row.left());
+    egui::Rect::from_min_max(
+        egui::pos2(left, row.top()),
+        egui::pos2(left + width, row.bottom()),
+    )
+}
+
+/// A row's band, to the right edge of the view: a line wider than its count of characters
+/// says (a tab, a wide letter) lets the pane scroll past the row's width.
+fn band_rect(ui: &Ui, row: egui::Rect) -> egui::Rect {
+    row.with_max_x(row.right().max(ui.clip_rect().right()))
+}
+
+/// The left edge of the scroll area's view, rounded to pixels as egui rounds its content.
+fn view_left(ui: &Ui) -> f32 {
+    use egui::emath::GuiRounding as _;
+    ui.clip_rect()
+        .round_to_pixels(ui.pixels_per_point())
+        .round_ui()
+        .left()
+}
+
+/// Covers the text scrolled under `gutter` with the pane's background, and the row's band when
+/// it is part of a conflict.
+fn paint_gutter(ui: &Ui, gutter: egui::Rect, band: Option<(Color32, f32)>) {
+    ui.painter()
+        .rect_filled(gutter, CornerRadius::same(0), diff_code_bg());
+    if let Some((color, strength)) = band {
+        paint_block_row(ui, gutter, color, strength);
+    }
+}
+
 /// The row above a conflict's lines: the tick of the whole side for this conflict alone. Ticking
 /// both sides keeps both, in the order they were ticked.
 fn block_header_cell(
@@ -943,7 +985,7 @@ fn block_header_cell(
     let row_rect = ui.max_rect();
     paint_block_row(
         ui,
-        row_rect,
+        band_rect(ui, row_rect),
         spec.color,
         if conflict == spec.active { 0.34 } else { 0.18 },
     );
@@ -957,12 +999,26 @@ fn block_header_cell(
             egui::Sense::click()
         },
     );
-    ui.add_space(ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH);
-    let (cell, _) =
-        ui.allocate_exact_size(vec2(SELECT_WIDTH, spec.row_height), egui::Sense::hover());
+    // The tick and the words stay at the left of the view while the lines scroll sideways.
+    let pin = pinned_gutter(ui, row_rect, 0.0).left();
+    // The accent bar too, as the lines' own (`paint_gutter`): the band's scrolls away with it.
+    ui.painter().rect_filled(
+        egui::Rect::from_min_size(
+            egui::pos2(pin, row_rect.top()),
+            vec2(ACCENT_BAR_WIDTH, row_rect.height()),
+        ),
+        CornerRadius::same(0),
+        spec.color,
+    );
+    let cell = egui::Rect::from_min_size(
+        egui::pos2(
+            pin + ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH,
+            row_rect.top(),
+        ),
+        vec2(SELECT_WIDTH, spec.row_height),
+    );
     let taken = state.taken(conflict, spec.side);
     paint_check(ui, cell, taken, spec.color, response.hovered());
-    ui.add_space(4.0);
 
     let letter = side_name(spec.side);
     let lines = state.side_lines(conflict, spec.side).len();
@@ -984,10 +1040,21 @@ fn block_header_cell(
         Some(false) => text.push_str("  ·  2nd in the output"),
         None => {}
     }
-    ui.add(
+    let words = egui::Rect::from_min_max(
+        egui::pos2(cell.right() + 4.0, row_rect.top()),
+        egui::pos2(
+            row_rect
+                .right()
+                .min(ui.clip_rect().right())
+                .max(cell.right() + 4.0),
+            row_rect.bottom(),
+        ),
+    );
+    ui.put(
+        words,
         egui::Label::new(egui::RichText::new(text).size(12.0).color(text_primary()))
             .selectable(false)
-            .extend(),
+            .truncate(),
     );
 
     if response.hovered() && !locked {
@@ -1035,8 +1102,8 @@ fn pane_cell(
     // Every column has an exact width, so the default gap would shift text sideways.
     ui.spacing_mut().item_spacing.x = 0.0;
     let row_rect = ui.max_rect();
-    if let Some(conflict) = conflict {
-        let strength = match (
+    let strength = conflict.map(|conflict| {
+        match (
             conflict == spec.active,
             line.is_some_and(|line| line.shared),
         ) {
@@ -1044,11 +1111,14 @@ fn pane_cell(
             (false, false) => 0.09,
             (true, true) => 0.08,
             (false, true) => 0.04,
-        };
-        paint_block_row(ui, row_rect, spec.color, strength);
+        }
+    });
+    if let Some(strength) = strength {
+        paint_block_row(ui, band_rect(ui, row_rect), spec.color, strength);
     }
-    ui.add_space(ACCENT_BAR_WIDTH + 2.0);
+    let gutter = pinned_gutter(ui, row_rect, PANE_TEXT_LEFT);
     let Some(line) = line else {
+        paint_gutter(ui, gutter, strength.map(|strength| (spec.color, strength)));
         return;
     };
 
@@ -1057,28 +1127,12 @@ fn pane_cell(
         index: line.index_in_conflict,
     };
     let selected = conflict.is_some_and(|conflict| state.is_selected(conflict, line_ref));
-
-    fixed_cell(
-        ui,
-        LINE_NUMBER_WIDTH,
-        spec.row_height,
-        egui::Layout::right_to_left(egui::Align::Center),
-        |ui| {
-            let number = if line.placeholder {
-                String::new()
-            } else {
-                format!("{:>4}", line.number)
-            };
-            ui.label(egui::RichText::new(number).monospace().color(Color32::GRAY));
-        },
-    );
-
-    // The tick: the whole row of a conflict's line answers, not only the box.
+    // The text starts after the gutter; the gutter itself is drawn over it once it is laid
+    // out, at the left edge of what is in view: the line numbers and ticks stay there while
+    // the text scrolls sideways under them.
+    ui.add_space(PANE_TEXT_LEFT);
     let locked =
         conflict.is_some_and(|conflict| spec.locked.get(conflict).copied().unwrap_or(false));
-    let (cell, _) =
-        ui.allocate_exact_size(vec2(SELECT_WIDTH, spec.row_height), egui::Sense::hover());
-    ui.add_space(4.0);
 
     if line.placeholder {
         ui.label(
@@ -1121,6 +1175,29 @@ fn pane_cell(
         let job = crate::syntax::line_job(text, tokens, font, color, strength);
         ui.add(egui::Label::new(job).extend());
     }
+
+    paint_gutter(ui, gutter, strength.map(|strength| (spec.color, strength)));
+    if !line.placeholder {
+        let font = egui::TextStyle::Monospace.resolve(ui.style());
+        ui.painter().text(
+            egui::pos2(
+                gutter.left() + ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH,
+                row_rect.center().y,
+            ),
+            egui::Align2::RIGHT_CENTER,
+            line.number.to_string(),
+            font,
+            Color32::GRAY,
+        );
+    }
+    // The tick: the whole row of a conflict's line answers, not only the box.
+    let cell = egui::Rect::from_min_size(
+        egui::pos2(
+            gutter.left() + ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH,
+            row_rect.top(),
+        ),
+        vec2(SELECT_WIDTH, spec.row_height),
+    );
 
     if let Some(conflict) = conflict {
         let response = ui.interact(
@@ -1227,8 +1304,14 @@ fn render_output_editor(
         .max_height(height);
     let panes_moved = state.output_sync.panes_moved;
     let followed_x = std::mem::take(&mut state.output_sync.panes_moved_x);
+    // The output has room to scroll as far as the panes (`min_size` below): never further than
+    // it can, though, or egui draws one frame there before pulling it back, a jump to the left.
+    let range_x = state
+        .output_sync
+        .output_range_x
+        .max(state.output_sync.pane_range_x);
     if followed_x {
-        scroll = scroll.horizontal_scroll_offset(output_x_for(state.pane_scroll_x));
+        scroll = scroll.horizontal_scroll_offset(state.pane_scroll_x.clamp(0.0, range_x));
     }
     if let Some((first, count, _)) = focus_lines {
         // The active conflict's lines (or where an unresolved one would go) in the middle.
@@ -1240,7 +1323,7 @@ fn render_output_editor(
             scroll = scroll.vertical_scroll_offset(y);
         }
         if let Some(x) = x {
-            scroll = scroll.horizontal_scroll_offset(x);
+            scroll = scroll.horizontal_scroll_offset(x.clamp(0.0, range_x));
         }
     } else if panes_moved > 0.0 {
         let sync = &mut state.output_sync;
@@ -1257,6 +1340,8 @@ fn render_output_editor(
         ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
         let backgrounds = ui.painter().add(egui::Shape::Noop);
         let available = ui.available_width();
+        // As wide as the panes can scroll, so that it shows the same columns as they do.
+        let pane_range_x = state.output_sync.pane_range_x;
         ui.horizontal_top(|ui| {
             let line_count = layout.origins.len().max(1);
             let (gutter, _) = ui.allocate_exact_size(
@@ -1286,7 +1371,10 @@ fn render_output_editor(
                 .code_editor()
                 .frame(Frame::NONE)
                 .desired_width(f32::INFINITY)
-                .min_size(vec2((available - gutter_width).max(100.0), height - 4.0))
+                .min_size(vec2(
+                    (available - gutter_width + pane_range_x).max(100.0),
+                    height - 4.0,
+                ))
                 .layouter(&mut layouter)
                 .show(ui);
             let _ = crate::icons::accessible(
@@ -1319,15 +1407,50 @@ fn render_output_editor(
                 state.output_sync.line_height = galley.rect.height() / galley.rows.len() as f32;
             }
             let mut shapes = Vec::new();
-            let full_right = output.text_clip_rect.right().max(ui.max_rect().right());
+            // Only the rows in view: a long output has tens of thousands.
+            let visible = ui.clip_rect();
+            // The bands reach the right edge of the view however far it is scrolled; the
+            // gutter stays at its left edge while the text scrolls under it.
+            let full_right = visible.right();
+            let pin = view_left(ui).max(gutter.left());
+            let pinned = egui::Rect::from_min_max(
+                egui::pos2(pin, visible.top()),
+                egui::pos2(pin + gutter_width, visible.bottom()),
+            );
+            // A caret moved under the gutter (Home, the left arrow, a click at a line's start):
+            // egui brought it to the view's left edge, which the gutter covers. The next frame
+            // scrolls it clear; never when only the view scrolled, which leaves the caret alone.
+            let caret = output
+                .cursor_range
+                .filter(|_| output.response.response.has_focus())
+                .map(|range| range.primary);
+            let caret_index = caret.map(|caret| caret.index.0);
+            if caret_index != state.output_sync.last_caret {
+                state.output_sync.last_caret = caret_index;
+                if let Some(caret) = caret {
+                    let x = output.galley_pos.x + output.galley.pos_from_cursor(caret).min.x;
+                    let clear = pin + gutter_width + 4.0;
+                    let offset = pin - gutter.left();
+                    if offset > 0.0 && x < clear {
+                        state.output_sync.output_reveal.1 = Some((offset - (clear - x)).max(0.0));
+                        ui.ctx().request_repaint();
+                    }
+                }
+            }
+            ui.painter()
+                .rect_filled(pinned, CornerRadius::same(0), diff_code_bg());
+            // A click or a drag there is not one in the text under it (no hidden selection).
+            let _ = ui.interact(
+                pinned,
+                ui.scope_id().with("pinned-gutter"),
+                egui::Sense::click_and_drag(),
+            );
             let row_y = |index: usize| -> Option<(f32, f32)> {
                 galley.rows.get(index).map(|row| {
                     let rect = row.rect();
                     (output.galley_pos.y + rect.min.y, output.galley_pos.y + rect.max.y)
                 })
             };
-            // Only the rows in view: a long output has tens of thousands.
-            let visible = ui.clip_rect();
             let first = galley
                 .rows
                 .partition_point(|row| output.galley_pos.y + row.rect().max.y < visible.top());
@@ -1350,6 +1473,11 @@ fn render_output_editor(
                         CornerRadius::same(0),
                         fill.linear_multiply(0.16),
                     ));
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_max(egui::pos2(pin, top), egui::pos2(pin + gutter_width, bottom)),
+                        CornerRadius::same(0),
+                        fill.linear_multiply(0.16),
+                    );
                 }
                 if let Some(found) = state.find.shown(FindZone::Output)
                     && let Some(line) = state.find.lines.get(index).and_then(|line| state.find.text.get(line.clone()))
@@ -1363,7 +1491,7 @@ fn render_output_editor(
                 let mid = (top + bottom) / 2.0;
                 if !letter.is_empty() {
                     ui.painter().text(
-                        egui::pos2(gutter.left() + ORIGIN_WIDTH / 2.0, mid),
+                        egui::pos2(pin + ORIGIN_WIDTH / 2.0, mid),
                         egui::Align2::CENTER_CENTER,
                         letter,
                         FontId::monospace(12.0),
@@ -1371,7 +1499,7 @@ fn render_output_editor(
                     );
                 }
                 ui.painter().text(
-                    egui::pos2(gutter.left() + ORIGIN_WIDTH + LINE_NUMBER_WIDTH, mid),
+                    egui::pos2(pin + ORIGIN_WIDTH + LINE_NUMBER_WIDTH, mid),
                     egui::Align2::RIGHT_CENTER,
                     format!("{}", index + 1),
                     font.clone(),
@@ -1384,14 +1512,14 @@ fn render_output_editor(
                     continue;
                 }
                 let badge = ui.painter().text(
-                    egui::pos2(gutter.left() + ORIGIN_WIDTH / 2.0, (top + bottom) / 2.0),
+                    egui::pos2(pin + ORIGIN_WIDTH / 2.0, (top + bottom) / 2.0),
                     egui::Align2::CENTER_CENTER,
                     "!",
                     FontId::monospace(12.0),
                     unresolved_color(),
                 );
                 let hint = egui::Rect::from_min_size(
-                    egui::pos2(gutter.left(), top),
+                    egui::pos2(pin, top),
                     vec2(gutter_width, (bottom - top).max(badge.height())),
                 );
                 ui.interact(hint, ui.scope_id().with(("unresolved", conflict)), egui::Sense::hover())
@@ -1414,7 +1542,8 @@ fn render_output_editor(
     // Pushed back by a shorter text: nobody scrolled, and the panes stay where they are.
     let narrowed = range_x < sync.output_range_x - 0.5 && output_x >= range_x - 0.5;
     if !followed_x && !narrowed && (output_x - sync.output_x).abs() > 0.5 {
-        sync.pane_target_x = Some(pane_x_for(output_x));
+        // The panes as far as they can go: never further, or they jump back the frame after.
+        sync.pane_target_x = Some(output_x.clamp(0.0, sync.pane_range_x));
         ui.ctx().request_repaint();
     }
     sync.output_x = output_x;

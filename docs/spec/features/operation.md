@@ -54,7 +54,14 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
 - **Implemented in**: `crates/ctrlgit-ui/src/inspector/operation_panel.rs`, `crates/ctrlgit-ui/src/app/conflicts.rs`
   (the actions it returns).
 - **Entry points**: the inspector while an operation is in progress (the WIP row), **Resolve Conflicts (N)** of the
-  banner.
+  banner. It shows by itself when an operation stops, from any view (the graph with a commit selected, *Compare*,
+  *Reflog*, a file open): the graph, the working changes selected, the right panel shown, with the first conflicted
+  file in the merge tool (`conflict.resolve`), as soon as git stops, before the repository is read again; for a rebase
+  stopped at an `edit` or a `break` (CtrlGit's or a terminal's), the panel without the merge tool; a rebase read between
+  two of its steps in a terminal (an `exec`, a `reword` in its editor) leaves the window alone. Once per stop: closed,
+  it stays closed until the next stop, or until the repository is shown again. A stop in another repository opens nothing: the status bar says *'<name>' stopped on
+  N conflicted file(s): switch to it to resolve them, then continue, or abort* (*Stopped at … (in <name>)* for an
+  `edit`), and the view opens when that repository is shown again.
 - **Offered when**: `RepoState::operation` is set.
 - **Reads**: the operation's detail read by the refresh (the sides, the step, the stopped commit and its message from
   `rebase-merge/message` or `MERGE_MSG`, without git's `# Conflicts:` block); the rerere state
@@ -78,7 +85,18 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   `app/e2e_tests/rewrite.rs::e2e_rebase_stop_lets_the_replayed_commit_message_be_edited`,
   `app/e2e_tests/rewrite.rs::e2e_a_drop_stopped_by_a_conflict_says_so_in_the_operation_panel`,
   `tests/test_conflict_ops.rs::merge_detail_names_both_branches_and_continue_commits_the_given_message`,
-  `tests/test_conflict_ops.rs::rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted`.
+  `tests/test_conflict_ops.rs::rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted`,
+  `app/e2e_tests/stop_view.rs::operation_panel__a_merge_stopped_on_conflicts_shows_at_once_from_compare`,
+  `app/e2e_tests/stop_view.rs::operation_panel__a_rebase_stopped_on_conflicts_shows_at_once_from_a_selected_commit`,
+  `app/e2e_tests/stop_view.rs::operation_panel__an_interactive_rebase_stopped_on_conflicts_shows_at_once`,
+  `app/e2e_tests/stop_view.rs::operation_panel__a_cherry_pick_stopped_on_conflicts_shows_at_once_from_reflog`,
+  `app/e2e_tests/stop_view.rs::operation_panel__a_revert_stopped_on_conflicts_shows_at_once_from_compare`,
+  `app/e2e_tests/stop_view.rs::operation_panel__an_interactive_rebase_stopped_at_an_edit_shows_its_panel`,
+  `app/e2e_tests/stop_view.rs::operation_panel__a_rebase_stopped_in_another_repository_is_said_and_opens_on_return`,
+  `app/e2e_tests/stop_view.rs::operation_panel__the_merge_tool_closed_before_the_read_stays_closed`,
+  `app/e2e_tests/stop_view.rs::operation_panel__a_rebase_a_terminal_stopped_at_a_break_shows_its_panel`,
+  `app/e2e_tests/stop_view.rs::operation_panel__a_terminal_rebase_between_its_steps_leaves_the_window_alone`,
+  `app/e2e_tests/stop_view.rs::operation_panel__a_stop_over_before_the_read_lets_the_next_one_show`.
 - **Differs**: the rerere state is read on the window's thread (`crates/ctrlgit-ui/src/inspector/operation_panel.rs:253`):
   `get_rerere_info` lists `rr-cache` and checks each entry with a `stat`, reads `MERGE_RR` and the configuration,
   each time the key changes (every resolved or staged file), where the promise is that reads of many files run on a
@@ -94,6 +112,15 @@ Acceptance:
 - [ ] A rebase of three commits stopped at the second shows *Commit 2 of 3*.
 - [ ] A merge shows no Skip link; a rebase shows **Skip commit <hash>**.
 - [ ] A drop stopped on a conflict is titled **Drop Conflicts** with **Continue Drop** and **Abort Drop**.
+- [ ] A merge, rebase, interactive rebase, cherry-pick or revert started from *Compare*, *Reflog* or a selected commit
+      that stops on a conflict shows the graph with the working changes selected and the merge tool on the first
+      conflicted file before the repository is read again.
+- [ ] An interactive rebase stopped at an **Edit** shows the working changes and **Continue Rebase**, with no merge
+      tool open.
+- [ ] The merge tool closed before the repository is read again after the stop stays closed once it is read.
+- [ ] A rebase run in a terminal, read between two of its steps, leaves the selected commit selected.
+- [ ] A rebase that stops on a conflict in a repository not shown says *'<name>' stopped on 1 conflicted file…* in
+      the status bar, not a failure; showing that repository again opens the merge tool.
 
 ### `operation.continue-operation` — Continue the operation
 

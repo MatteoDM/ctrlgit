@@ -244,10 +244,10 @@ fn scrolling_any_of_the_three_sideways_moves_the_text_of_the_other_two() {
             "{name}: {before} -> {}",
             state.pane_scroll_x
         );
-        let shift = OUTPUT_TEXT_LEFT - PANE_TEXT_LEFT;
+        // The gutters stay put: the same offset shows the same columns in all three.
         let sync = &state.output_sync;
         assert!(
-            (sync.output_x - state.pane_scroll_x - shift).abs() < 1.0,
+            (sync.output_x - state.pane_scroll_x).abs() < 1.0,
             "{name}: panes {}, output {}",
             state.pane_scroll_x,
             sync.output_x
@@ -269,7 +269,7 @@ fn scrolling_any_of_the_three_sideways_moves_the_text_of_the_other_two() {
 }
 
 #[test]
-fn an_output_narrower_than_the_panes_never_pushes_them_back() {
+fn an_output_narrower_than_the_panes_follows_them_and_never_pushes_them_back() {
     let ctx = egui::Context::default();
     let mut time = 0.0;
     let mut state = wide_file(800);
@@ -287,7 +287,10 @@ fn an_output_narrower_than_the_panes_never_pushes_them_back() {
     settle(&ctx, &mut state, &mut time);
     let reached = state.pane_scroll_x;
     assert!(reached > 10.0, "{reached}");
-    assert_eq!(state.output_sync.output_x, 0.0, "nothing to scroll there");
+    assert_eq!(
+        state.output_sync.output_x, reached,
+        "it has room to show the columns A and B show"
+    );
     settle(&ctx, &mut state, &mut time);
     assert_eq!(state.pane_scroll_x, reached, "the panes stay");
 }
@@ -313,7 +316,10 @@ fn a_pick_that_narrows_the_output_leaves_the_panes_where_they_are() {
 
     only(&mut state, 0, Side::Incoming);
     settle(&ctx, &mut state, &mut time);
-    assert_eq!(state.output_sync.output_x, 0.0, "the wide line is gone");
+    assert_eq!(
+        state.output_sync.output_x, reached,
+        "the wide line is gone, the output keeps the panes' columns"
+    );
     assert_eq!(state.pane_scroll_x, reached, "the panes stay");
 }
 

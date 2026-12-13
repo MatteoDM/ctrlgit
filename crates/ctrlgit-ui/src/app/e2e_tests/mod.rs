@@ -2252,6 +2252,7 @@ mod sections;
 mod settings;
 mod ssh;
 mod stash;
+mod stop_view;
 mod submodules;
 mod tools;
 mod updates;

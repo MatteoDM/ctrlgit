@@ -911,22 +911,14 @@ impl CtrlGitApp {
         {
             editor.external_tool = Some(outcome.tool);
             self.inspector_state.conflict_editor = Some(editor);
-            self.inspector_state.conflict_editor_step = self.operation_step();
+            self.inspector_state.conflict_editor_step = self.editor_step_now();
         }
     }
 
     /// Brings the conflicts panel into view (the inspector, on the working changes) and opens the
     /// next conflicted file in the merge tool.
     fn show_operation_panel(&mut self) {
-        self.active_tab = AppTab::Graph;
-        if !self.config.show_inspector {
-            self.config.show_inspector = true;
-            let _ = ctrlgit_core::config::save_config(&self.config);
-        }
-        self.selected_hashes.clear();
-        self.selected_hashes.insert("WORKTREE".to_string());
-        self.commit_detail = None;
-        self.multi_commit_detail = None;
+        self.show_stopped_operation();
         let already_open_valid =
             self.inspector_state
                 .conflict_editor
@@ -944,6 +936,41 @@ impl CtrlGitApp {
         {
             self.open_conflict_file(file);
         }
+    }
+
+    /// The view of an operation that stopped, from wherever the window was (the graph with a
+    /// commit selected, *Compare*, *Reflog*): the working changes in the graph, with the
+    /// operation panel on the right (decision of Matteo of 13/12/2026, plan of the 0.32, phase
+    /// 5). A dialog open stays on top.
+    pub(super) fn show_stopped_operation(&mut self) {
+        self.active_tab = AppTab::Graph;
+        if !self.config.show_inspector {
+            self.config.show_inspector = true;
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+        self.selected_hashes.clear();
+        self.selected_hashes.insert("WORKTREE".to_string());
+        self.commit_detail = None;
+        self.multi_commit_detail = None;
+        // What the centre showed (a commit's file, the file editor) goes, as for *Changes*;
+        // the merge tool open stays, `show_operation_panel` keeps it.
+        if self.inspector_state.conflict_editor.is_none() {
+            self.bisect_open = false;
+            self.editor_file_path = None;
+            self.inspector_state.selected_file = None;
+            self.inspector_state.diff_content = None;
+            self.inspector_state.clear_file_selection();
+            self.inspector_state.diff_selection.clear();
+            self.inspector_state.is_working_tree = true;
+            self.inspector_state.is_staged = false;
+        }
+    }
+
+    /// [`show_stopped_operation`](Self::show_stopped_operation) as soon as git stopped, before
+    /// the repository is read again: that read does not show it a second time.
+    pub(super) fn show_stop_at_once(&mut self) {
+        self.show_stopped_operation();
+        self.stop_shown_at_once = Some(self.repo_root.clone());
     }
 
     /// Goes to the first conflicted file as soon as git stops on it, not once the whole
@@ -993,16 +1020,16 @@ impl CtrlGitApp {
     }
 
     /// `conflicts` are the files git left in conflict, read on the thread that ran it.
+    /// The panel around it comes at once too: on a large repository the refresh that would
+    /// bring it takes seconds, and the window stayed on what it showed (Matteo's video of
+    /// 12/12/2026).
     pub(super) fn open_first_conflict_now(&mut self, conflicts: &[String]) {
-        if self.inspector_state.conflict_editor.is_some() {
-            return;
-        }
         let Some(path) = conflicts.first().cloned() else {
             return;
         };
-        if !self.config.show_inspector {
-            self.config.show_inspector = true;
-            let _ = ctrlgit_core::config::save_config(&self.config);
+        self.show_stop_at_once();
+        if self.inspector_state.conflict_editor.is_some() {
+            return;
         }
         self.open_conflict_file(FileChange {
             status: "C".to_string(),
@@ -1013,12 +1040,32 @@ impl CtrlGitApp {
 
     /// Automatically opens the conflict resolution view as soon as a conflict is detected on a
     /// commit or working tree, without reopening it on periodic refreshes if the user closed it.
+    /// A rebase stopped with nothing in conflict (an `edit` or a `break`, from CtrlGit or a
+    /// terminal) shows its panel the same way, once per stop.
     pub(super) fn maybe_auto_open_conflict_view(&mut self) {
         let Some(repo) = self.repo_state.as_ref() else {
             return;
         };
-        if repo.working.conflicts.is_empty() {
+        // Not a rebase between two steps, in a terminal (a `reword` in its editor, an `exec`):
+        // the window is left alone while it runs.
+        let rebase_stopped = repo.operation.as_deref() == Some("rebase")
+            && repo
+                .operation_detail
+                .as_ref()
+                .is_some_and(|detail| detail.waits_for_user);
+        if repo.working.conflicts.is_empty() && !rebase_stopped {
             self.last_auto_opened_conflict_key = None;
+            // The stop shown at once is over (aborted, or its one file resolved, before this
+            // read): nothing left to record, and a later stop is shown.
+            if self.stop_shown_at_once.as_deref() == Some(self.repo_root.as_str()) {
+                self.stop_shown_at_once = None;
+            }
+            return;
+        }
+        // Read between two steps of a rebase CtrlGit is still running: not a stop.
+        if repo.working.conflicts.is_empty()
+            && (self.git_action_running() || self.repo_work.pending_in(&self.repo_root) > 0)
+        {
             return;
         }
         let key = format!(
@@ -1031,6 +1078,12 @@ impl CtrlGitApp {
                 .unwrap_or(""),
             repo.operation_detail.as_ref().and_then(|d| d.current_step),
         );
+        // Already shown when git stopped, before this read: what the user did since (closed
+        // the merge tool, picked a commit) stays.
+        if self.stop_shown_at_once.take().as_deref() == Some(self.repo_root.as_str()) {
+            self.last_auto_opened_conflict_key = Some(key);
+            return;
+        }
         if self.last_auto_opened_conflict_key.as_deref() != Some(key.as_str()) {
             self.last_auto_opened_conflict_key = Some(key);
             self.show_operation_panel();
@@ -1085,6 +1138,16 @@ impl CtrlGitApp {
 
     /// The step of the operation in progress as last read (`operation_message_key`): what the
     /// conflict editor's file was read at.
+    /// The step of a merge tool opened now: until the repository is read after a stop shown at
+    /// once, the state in memory is the one before it, so the step is read with it next
+    /// (`refresh_selected_working_diff`), not taken from there; else [`operation_step`].
+    pub(super) fn editor_step_now(&self) -> Option<String> {
+        if self.stop_shown_at_once.as_deref() == Some(self.repo_root.as_str()) {
+            return Some(STEP_READ_NEXT.to_string());
+        }
+        self.operation_step()
+    }
+
     pub(super) fn operation_step(&self) -> Option<String> {
         operation_step_of(self.repo_state.as_ref()?)
     }
@@ -1105,7 +1168,7 @@ impl CtrlGitApp {
                 self.inspector_state.diff_content = None;
                 self.inspector_state.diff_selection.clear();
                 self.inspector_state.conflict_editor = Some(editor);
-                self.inspector_state.conflict_editor_step = self.operation_step();
+                self.inspector_state.conflict_editor_step = self.editor_step_now();
                 self.inspector_state.clear_file_selection();
                 self.inspector_state.selected_files.insert(file.path);
                 self.selected_hashes.clear();
@@ -1173,6 +1236,41 @@ impl CtrlGitApp {
         })
     }
 
+    /// What to say when an operation stopped on conflicts in `root`, a repository other than the
+    /// one shown: no error, and nothing opens here; the conflicts open when that repository is
+    /// shown again (decision of Matteo of 13/12/2026, plan of the 0.32, phase 5). `None` when
+    /// `error` is no stop on conflicts.
+    pub(super) fn conflict_stop_elsewhere(
+        &self,
+        root: &str,
+        error: &str,
+        conflicts: Option<&[String]>,
+    ) -> Option<String> {
+        // Done in part (the stashed changes conflicted on the way back): git's words.
+        if ctrlgit_core::ops::is_partly_done(error) {
+            return None;
+        }
+        let stop = self.conflict_stop_message(error, conflicts)?;
+        let name = super::repo_display_name(root);
+        let count = conflicts.map_or(0, <[String]>::len);
+        // A refusal to start, or the push's own words: said as they are, naming the repository.
+        if count == 0 || !stop.starts_with("Stopped on ") {
+            return Some(format!("{stop} (in {name})"));
+        }
+        // An operation left in progress there, or no stop (an autostash that conflicted, an
+        // action that failed while files were in conflict): one look at its Git directory,
+        // once, when the job ends.
+        ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(root))?;
+        let files = if count == 1 {
+            "1 conflicted file".to_string()
+        } else {
+            format!("{count} conflicted files")
+        };
+        Some(format!(
+            "'{name}' stopped on {files}: switch to it to resolve them, then continue, or abort"
+        ))
+    }
+
     /// Why committing now would record a submodule in the middle of an operation (its HEAD is
     /// a half-replayed commit), if a staged submodule is.
     pub(super) fn unfinished_submodule_staged(&self) -> Option<String> {
@@ -1217,6 +1315,16 @@ impl CtrlGitApp {
                 state.operation_description.clone(),
             )
     }
+}
+
+/// The step of a merge tool opened as git stopped, before the repository was read again: the
+/// read that follows gives it its step (no operation step is ever this).
+pub(super) const STEP_READ_NEXT: &str = "\0read next";
+
+/// Whether `message` says an interactive rebase stopped at an `edit` to amend the commit
+/// (`app.rs`, the interactive rebase's job).
+pub(super) fn is_edit_stop(message: &str) -> bool {
+    message.starts_with("Stopped at ") && message.contains(" to edit it: ")
 }
 
 /// The step of the operation in progress in `repo`, if one is: its kind, the commit it stopped

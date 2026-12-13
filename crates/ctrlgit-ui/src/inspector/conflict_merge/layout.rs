@@ -485,8 +485,12 @@ pub(super) struct OutputSync {
     /// How tall the panes and the output were: a new size moves them with nobody scrolling.
     pub(super) pane_height: f32,
     pub(super) output_height: f32,
-    /// How far the output can scroll sideways.
+    /// How far the output and the panes can scroll sideways.
     pub(super) output_range_x: f32,
+    pub(super) pane_range_x: f32,
+    /// Where the Output's caret was last frame (its character index), while it has the focus:
+    /// a caret moved under the fixed gutter is scrolled clear of it.
+    pub(super) last_caret: Option<usize>,
     /// Where the output wants the panes sideways.
     pub(super) pane_target_x: Option<f32>,
     /// The panes were scrolled sideways by hand in this frame.
@@ -549,21 +553,6 @@ pub(super) fn output_anchors(
         .into_iter()
         .map(|(row, line)| (line, row))
         .collect()
-}
-
-/// Where the output goes sideways for the panes at `pane_x`: the same column of the text at the
-/// left edge, past a line number column of another width. At the start both show their numbers.
-pub(super) fn output_x_for(pane_x: f32) -> f32 {
-    if pane_x > 0.5 {
-        pane_x + OUTPUT_TEXT_LEFT - PANE_TEXT_LEFT
-    } else {
-        0.0
-    }
-}
-
-/// Where the panes go sideways for the output at `output_x`.
-pub(super) fn pane_x_for(output_x: f32) -> f32 {
-    (output_x + PANE_TEXT_LEFT - OUTPUT_TEXT_LEFT).max(0.0)
 }
 
 /// How far through its range a scroll offset is.

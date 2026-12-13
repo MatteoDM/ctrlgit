@@ -42,7 +42,23 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Conflicts lists and the folders of the changes were one choice for every repository. The sidebar's
   sections (LOCAL, REMOTE, TAGS…) stay one choice for every repository, kept across restarts.
 
+- **An operation that stops shows where to go on, from any view**: a merge, rebase, interactive rebase,
+  cherry-pick or revert that stops on conflicts brings back the graph with the working changes selected and
+  opens the first conflicted file in the merge tool, from *Compare*, *Reflog* or a selected commit too. An
+  interactive rebase stopped at an **Edit** (or a rebase a terminal stopped at an `edit` or a `break`) shows
+  the operation panel with **Continue Rebase** (nothing opened). A stop in a repository other than the one shown
+  is said in the status bar (*'api' stopped on 1 conflicted file: switch to it…*), not as a failure, and its
+  merge tool opens when you show it again.
+
 ### Fixed
+- **The merge tool no longer shows a conflict that is over**: open on a stash applied in conflict, it kept
+  showing the stash's lines when a merge or a patch started since (in a terminal) stopped on the same file,
+  and saving would have written them over it. It reads the file again.
+- **Scrolling the merge tool sideways keeps it in place**: the Output moves with A and B to the same column
+  (it went back towards the left for a frame, or stopped, when its own lines were shorter); the line
+  numbers, the conflicts' accent bars and ticks stay at the left of each pane, and the caret moved to a
+  line's start is never hidden under them; the bands of the conflicts reach the right edge however far the
+  text is scrolled.
 - **Coming back to a repository finds its Files tree as it was left**: it opened its first level again,
   whatever had been opened or closed. A filter no longer leaves open every folder it matched once it is
   cleared, and **Reload Files** keeps the folders open that are still there.

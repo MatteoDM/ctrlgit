@@ -265,7 +265,28 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         total_steps,
         dropping: kind == "rebase" && crate::interactive_rebase::is_drop_in_progress(&git_dir),
         staged_are_resolutions: false,
+        waits_for_user: kind == "rebase" && rebase_waits_for_user(&git_dir),
     })
+}
+
+/// Whether the rebase whose Git directory is `git_dir` stopped for the user with nothing to
+/// resolve: at an `edit` (git writes `rebase-merge/amend` there, `error_with_patch`) or at a
+/// `break` (the last line of `rebase-merge/done`). Two small reads, no git process.
+fn rebase_waits_for_user(git_dir: &Path) -> bool {
+    let merge = git_dir.join("rebase-merge");
+    if merge.join("amend").is_file() {
+        return true;
+    }
+    std::fs::read_to_string(merge.join("done"))
+        .ok()
+        .and_then(|done| {
+            done.lines()
+                .rev()
+                .map(str::trim)
+                .find(|line| !line.is_empty() && !line.starts_with('#'))
+                .map(|line| matches!(line.split_whitespace().next(), Some("break" | "b")))
+        })
+        .unwrap_or(false)
 }
 
 /// [`operation_detail`] of the operation `kind` in progress, if any, with whether the staged
