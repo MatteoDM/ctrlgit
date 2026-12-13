@@ -259,8 +259,8 @@ Acceptance:
 Changes a submodule's URL, the branch it follows and its path, and gathers the actions on it in one dialog.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::move_submodule(root, from, to)`, `ops::set_submodule_url(root, path, url)`,
-  `ops::set_submodule_branch(root, path, branch: Option<&str>)`, each `-> AppResult<()>`; the dialog's
+- **Function**: `ctrlgit_core::ops::move_submodule(root, from, to)`, `ops::set_submodule_url(root, path, name,
+  url)`, `ops::set_submodule_branch(root, name, branch: Option<&str>)`, each `-> AppResult<()>`; the dialog's
   `SubmoduleEditor::save_job`.
 - **Implemented in**: `CtrlGitApp::open_edit_submodule`, `render_edit_submodule`, `SubmoduleEditor`
   (`crates/ctrlgit-ui/src/app/submodules.rs`).
@@ -274,8 +274,11 @@ Changes a submodule's URL, the branch it follows and its path, and gathers the a
 - **Reads**: whether something is at the path typed (once per text typed, never per frame), whether `.gitmodules` has
   unstaged changes (once per refresh).
 - **Plan**: in order, only what changed: `git mv -- <from> <to>` (the missing folders above `<to>` made first, removed
-  again if git refuses), `git submodule set-url -- <path> <url>`, `git submodule set-branch --branch <branch> --
-  <path>` or `git submodule set-branch --default -- <path>`.
+  again if git refuses), `git config --file .gitmodules submodule.<name>.url <url>` then `git submodule sync --
+  :(literal)<path>` (what `git submodule set-url` does), `git config --file .gitmodules submodule.<name>.branch
+  <branch>` or `git config --file .gitmodules --unset submodule.<name>.branch` (nothing to unset is no error). By the
+  submodule's name, which `git mv` keeps: `set-url` and `set-branch` before Git 2.43 take the path for the name, and
+  wrote a new section without a path for a submodule moved or added with `--name`.
 - **Thread**: background (the repository's job queue); the dialog only gathers the answer.
 - **Danger**: None.
 - **Undo**: not by Undo: the changes are in `.gitmodules` (and the move staged), to commit or discard.
@@ -288,6 +291,7 @@ Changes a submodule's URL, the branch it follows and its path, and gathers the a
 - **Uses**: `submodule.update`, `submodule.update-from-remote`, `submodule.sync`, `submodule.discard`,
   `submodule.open`, `submodule.delete`.
 - **Tested by**: `crates/ctrlgit-core/tests/submodule_management.rs::a_new_url_and_branch_are_written_and_followed`,
+  `submodule_management.rs::submodule_edit__writes_the_section_of_a_moved_submodule`,
   `submodule_management.rs::a_submodule_moves_to_a_new_folder_and_keeps_working`,
   `submodule_management.rs::a_move_git_refuses_leaves_no_folder_it_made`,
   `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_edit_submodule_saves_its_url_branch_and_path`,
@@ -299,7 +303,10 @@ Acceptance:
 - [ ] Changing the path from `deps/lib` to `third/lib` runs `git mv -- deps/lib third/lib` and creates `third` first.
 - [ ] A path `../outside` shows *The path must be inside the repository* and **Save Changes** stays off.
 - [ ] A path where a file already is shows *'<path>' already exists*.
-- [ ] A blank branch runs `git submodule set-branch --default -- <path>`.
+- [ ] A blank branch runs `git config --file .gitmodules --unset submodule.<name>.branch`.
+- [ ] A submodule moved from `deps/lib` to `third_party` with `git mv`, given a new URL and branch, keeps one section
+      `[submodule "deps/lib"]` in `.gitmodules` with both, and the parent's configuration and the submodule's remote
+      follow the URL, with every Git from 2.39.
 - [ ] A move git refuses leaves no folder made for it.
 
 ### `submodule.open` — Open a submodule

@@ -4,7 +4,7 @@
 
 use crate::icons::*;
 use crate::theme::*;
-use ctrlgit_core::types::{Branch, HeldBy, RepoState, Row, Scope};
+use ctrlgit_core::types::{Branch, Filter, HeldBy, RepoState, Row, Scope};
 use egui::{CornerRadius, Pos2, Response, Stroke, Ui, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -298,6 +298,12 @@ impl AncestryWalk {
         self.ancestor == ancestor && self.descendant == descendant
     }
 
+    /// The commits the walk reached that the rows walked do not hold, sorted, while it has no
+    /// answer: those [`not_ancestor_past`] compares.
+    pub fn past(&self) -> &[String] {
+        &self.missing
+    }
+
     /// Goes on over `rows`, the rows walked with others appended, from the commits it could
     /// not find. Only the rows it had not reached are walked.
     pub fn go_on(&mut self, rows: &[Row], find: impl Fn(&str) -> Option<usize>) {
@@ -380,6 +386,11 @@ impl Reachable {
         self.from == from
     }
 
+    /// The commits reached that the rows walked do not hold, sorted.
+    pub fn past(&self) -> &[String] {
+        &self.missing
+    }
+
     /// How many rows the walk has gone over.
     pub fn rows_walked(&self) -> usize {
         self.reached.len()
@@ -443,7 +454,56 @@ impl Reachable {
     }
 }
 
-/// [`is_ancestor`]'s answers over the rows the graph holds, kept beside its map of them
+/// Whether the rows prove that `ancestor` is not in the history of a commit whose walk over them
+/// did not meet it and reached `past_of_descendant` past them (sorted), `past_of_ancestor`
+/// being the commits past the rows that the walk from `ancestor` reaches (sorted): it is not
+/// when every commit past the rows the first walk reaches, the second reaches too. A path from
+/// the descendant to `ancestor` would leave the rows at one of those commits, which is in the
+/// history of `ancestor`: `ancestor` would be in its own history. A history loaded in part
+/// cannot reach the roots, so the walk alone never says "no" there: two branches that diverged
+/// in the first rows were "not known" (the review of 0.32, I1).
+pub fn not_ancestor_past(
+    ancestor: &str,
+    past_of_descendant: &[String],
+    past_of_ancestor: &[String],
+) -> bool {
+    past_of_descendant
+        .binary_search_by(|hash| hash.as_str().cmp(ancestor))
+        .is_err()
+        && past_of_descendant
+            .iter()
+            .all(|hash| past_of_ancestor.binary_search(hash).is_ok())
+}
+
+/// Whether each row's parents are its parents, the edges [`not_ancestor_past`] needs: not in
+/// a history filtered by path, read with `--parents`, where git gives the nearest commits shown
+/// and its simplification drops the side of a merge that took nothing of it for the path (a
+/// commit merged with `-s ours` is then reached by no row of the branch that merged it). The
+/// other filters, `--first-parent` included, list the parents themselves.
+pub fn rows_hold_the_parents(repo: &RepoState) -> bool {
+    !matches!(repo.filter, Some(Filter::Path { .. }))
+}
+
+/// What the loaded rows tell of whether `ancestor` is in `descendant`'s history: [`is_ancestor`]'s
+/// walk and, where it reaches commits past the rows, "no" when [`not_ancestor_past`] proves it
+/// ([`rows_hold_the_parents`]: not over a history filtered by path). `None` when they can't
+/// tell: a commit not in the rows, or one of the two having reached through the rows a commit
+/// past them that the other does not (their base past the rows, or a history merged into one
+/// of them that forked there).
+pub fn rows_tell(repo: &RepoState, ancestor: &str, descendant: &str) -> Option<bool> {
+    let index = index_of(&repo.rows);
+    let find = |hash: &str| index.get(hash).copied();
+    let walk = AncestryWalk::new(&repo.rows, ancestor, descendant, find);
+    if !rows_hold_the_parents(repo) {
+        return walk.answer();
+    }
+    walk.answer().or_else(|| {
+        let from_ancestor = Reachable::new(&repo.rows, ancestor, find);
+        not_ancestor_past(ancestor, walk.past(), from_ancestor.past()).then_some(false)
+    })
+}
+
+/// [`rows_tell`]'s answers over the rows the graph holds, kept beside its map of them
 /// (`GraphCanvasState::is_ancestor`, which asks only while that map is the rows'): the menus
 /// that ask them are drawn every frame they are open, some once per branch, and the details
 /// panel asks it of each commit selected, while a walk with a map of the rows built for it
@@ -451,19 +511,30 @@ impl Reachable {
 /// lookup in the rows reachable from HEAD ([`Reachable`]: found by the refresh's thread beside
 /// the layout, or here once, and gone on over the pages appended); any other pair is walked
 /// with the graph's map once for the rows held, at most [`Self::MAX_ANSWERS`] answers kept.
+/// Where the walk reaches commits past the rows, the commits past them that the ancestor's walk
+/// reaches are found once per commit for the rows held ([`Self::MAX_PASTS`] kept), and compared
+/// ([`not_ancestor_past`]).
 #[derive(Debug, Default)]
 pub struct Ancestry {
     head: RefCell<Option<Reachable>>,
     /// By descendant, then ancestor.
     answers: RefCell<HashMap<String, HashMap<String, Option<bool>>>>,
     kept: Cell<usize>,
+    /// By commit, the commits past the rows its walk reaches, sorted.
+    pasts: RefCell<HashMap<String, Vec<String>>>,
     /// How many walks started from scratch over the rows on this thread (not counting a
-    /// [`Reachable`] going on over rows appended): what the tests watch.
+    /// [`Reachable`] going on over rows appended, nor the walks of [`Self::pasts`]): what the
+    /// tests watch.
     walks: Cell<usize>,
+    /// How many walks found what a commit reaches past the rows ([`Self::pasts`]).
+    past_walks: Cell<usize>,
 }
 
 impl Ancestry {
     pub const MAX_ANSWERS: usize = 10_000;
+    /// What the walks of this many commits reach past the rows: a few hundred commits each at
+    /// most (the lanes open where the rows end: 500-700 in the Linux kernel).
+    pub const MAX_PASTS: usize = 256;
 
     /// For rows read again, `head` being the rows reachable from their HEAD when the
     /// refresh's thread found them.
@@ -480,22 +551,47 @@ impl Ancestry {
     pub fn rows_appended(&mut self) {
         self.answers.get_mut().clear();
         self.kept.set(0);
+        self.pasts.get_mut().clear();
     }
 
     pub fn walks(&self) -> usize {
         self.walks.get()
     }
 
-    /// [`is_ancestor`] itself, with a map of the rows built for it, counted with the walks:
-    /// for rows the graph has no map of yet.
+    pub fn past_walks(&self) -> usize {
+        self.past_walks.get()
+    }
+
+    /// [`rows_tell`] itself, with a map of the rows built for it, counted with the walks: for
+    /// rows the graph has no map of yet.
     pub fn walk_over(&self, repo: &RepoState, ancestor: &str, descendant: &str) -> Option<bool> {
         if ancestor != descendant {
             self.walks.set(self.walks.get() + 1);
         }
-        is_ancestor(repo, ancestor, descendant)
+        rows_tell(repo, ancestor, descendant)
     }
 
-    /// [`is_ancestor`] over `rows`, `index` holding each of their row, `head` their HEAD.
+    /// [`rows_tell`] over `repo`'s rows, `index` holding each of their row: the proof past the
+    /// rows only where they hold the parents ([`rows_hold_the_parents`]).
+    pub fn is_ancestor_in(
+        &self,
+        repo: &RepoState,
+        index: &HashMap<String, usize>,
+        ancestor: &str,
+        descendant: &str,
+    ) -> Option<bool> {
+        self.answer(
+            &repo.rows,
+            repo.head.as_deref(),
+            index,
+            ancestor,
+            descendant,
+            rows_hold_the_parents(repo),
+        )
+    }
+
+    /// [`rows_tell`] over `rows` that hold the parents, `index` holding each of their row,
+    /// `head` their HEAD.
     pub fn is_ancestor(
         &self,
         rows: &[Row],
@@ -504,10 +600,25 @@ impl Ancestry {
         ancestor: &str,
         descendant: &str,
     ) -> Option<bool> {
+        self.answer(rows, head, index, ancestor, descendant, true)
+    }
+
+    /// [`Self::is_ancestor`], proving "no" past the rows only with `prove`.
+    fn answer(
+        &self,
+        rows: &[Row],
+        head: Option<&str>,
+        index: &HashMap<String, usize>,
+        ancestor: &str,
+        descendant: &str,
+        prove: bool,
+    ) -> Option<bool> {
         if ancestor == descendant {
             return Some(true);
         }
         let find = |hash: &str| index.get(hash).copied();
+        // What HEAD's walk reaches past the rows, when it does not tell.
+        let mut past_of_head: Option<Vec<String>> = None;
         if head == Some(descendant) {
             let mut kept = self.head.borrow_mut();
             let reachable = match kept
@@ -523,8 +634,10 @@ impl Ancestry {
             if reachable.rows_walked() < rows.len() {
                 reachable.go_on(rows, find);
             }
-            if let Some(answer) = reachable.is_ancestor(rows, ancestor, find) {
-                return answer;
+            match reachable.is_ancestor(rows, ancestor, find) {
+                Some(Some(answer)) => return Some(answer),
+                Some(None) => past_of_head = Some(reachable.past().to_vec()),
+                None => {}
             }
         }
         if let Some(answer) = self
@@ -535,8 +648,27 @@ impl Ancestry {
         {
             return *answer;
         }
-        self.walks.set(self.walks.get() + 1);
-        let answer = AncestryWalk::new(rows, ancestor, descendant, find).answer();
+        let answer = match past_of_head {
+            Some(_) if !prove => None,
+            Some(past) => self.proven_not(rows, find, ancestor, descendant, &past),
+            None => {
+                self.walks.set(self.walks.get() + 1);
+                let walk = AncestryWalk::new(rows, ancestor, descendant, find);
+                match walk.answer() {
+                    Some(answer) => Some(answer),
+                    None if !prove => None,
+                    None => {
+                        self.keep_past(descendant, walk.past().to_vec());
+                        self.proven_not(rows, find, ancestor, descendant, walk.past())
+                    }
+                }
+            }
+        };
+        self.keep_answer(ancestor, descendant, answer);
+        answer
+    }
+
+    fn keep_answer(&self, ancestor: &str, descendant: &str, answer: Option<bool>) {
         let mut answers = self.answers.borrow_mut();
         if self.kept.get() >= Self::MAX_ANSWERS {
             answers.clear();
@@ -547,7 +679,54 @@ impl Ancestry {
             .or_default()
             .insert(ancestor.to_string(), answer);
         self.kept.set(self.kept.get() + 1);
-        answer
+    }
+
+    fn keep_past(&self, commit: &str, past: Vec<String>) {
+        let mut pasts = self.pasts.borrow_mut();
+        if pasts.len() >= Self::MAX_PASTS && !pasts.contains_key(commit) {
+            pasts.clear();
+        }
+        pasts.insert(commit.to_string(), past);
+    }
+
+    /// `Some(false)` when [`not_ancestor_past`] proves that `ancestor` is not in the history
+    /// of `descendant`, whose walk did not meet it and reached `past_of_descendant` past the
+    /// rows; `None` when it can't. What `ancestor` reaches past the rows is walked once for the
+    /// rows held (HEAD's is the rows reachable from it, already walked); that walk also answers
+    /// whether `descendant` is in the history of `ancestor`, which a drop asks next, kept.
+    fn proven_not(
+        &self,
+        rows: &[Row],
+        find: impl Fn(&str) -> Option<usize> + Copy,
+        ancestor: &str,
+        descendant: &str,
+        past_of_descendant: &[String],
+    ) -> Option<bool> {
+        if !self.pasts.borrow().contains_key(ancestor) {
+            let head = self.head.borrow();
+            let past = match head
+                .as_ref()
+                .filter(|r| r.is_from(ancestor) && r.rows_walked() == rows.len())
+            {
+                Some(reachable) => reachable.past().to_vec(),
+                None => {
+                    self.past_walks.set(self.past_walks.get() + 1);
+                    let reachable = Reachable::new(rows, ancestor, find);
+                    let reverse = match reachable.is_ancestor(rows, descendant, find) {
+                        Some(Some(answer)) => Some(answer),
+                        _ => not_ancestor_past(descendant, reachable.past(), past_of_descendant)
+                            .then_some(false),
+                    };
+                    self.keep_answer(descendant, ancestor, reverse);
+                    reachable.past().to_vec()
+                }
+            };
+            drop(head);
+            self.keep_past(ancestor, past);
+        }
+        let pasts = self.pasts.borrow();
+        let past_of_ancestor = pasts.get(ancestor).map_or(&[][..], Vec::as_slice);
+        not_ancestor_past(ancestor, past_of_descendant, past_of_ancestor).then_some(false)
     }
 }
 
@@ -2194,10 +2373,11 @@ mod tests {
     }
 
     #[test]
-    fn the_graphs_answers_are_is_ancestors_and_each_pair_is_walked_once_for_the_rows() {
+    fn the_graphs_answers_are_the_rows_and_each_pair_is_walked_once_for_the_rows() {
         // HEAD at random, rows loaded in pages: whatever pair is asked, in any order and again,
-        // the answer is `is_ancestor`'s over the rows so far. A pair asked again over the same
-        // rows is not walked again, nor is HEAD's history once found, over the pages appended.
+        // the answer is `rows_tell`'s over the rows so far. A pair asked again over the same
+        // rows is not walked again, nor is HEAD's history once found, over the pages appended,
+        // nor what a commit reaches past the rows.
         let mut next = xorshift(0x1405_7b7e_f767_814f);
         for _ in 0..30 {
             let (rows, hashes) = generated_history(&mut next, 90, false);
@@ -2225,7 +2405,7 @@ mod tests {
                 for ancestor in &hashes {
                     assert_eq!(
                         ancestry.is_ancestor(&repo.rows, Some(&head), &index, ancestor, &head),
-                        is_ancestor(&repo, ancestor, &head),
+                        rows_tell(&repo, ancestor, &head),
                         "{ancestor} from HEAD {head} over {end} rows"
                     );
                 }
@@ -2243,22 +2423,27 @@ mod tests {
                 for (ancestor, descendant) in &pairs {
                     assert_eq!(
                         ancestry.is_ancestor(&repo.rows, Some(&head), &index, ancestor, descendant),
-                        is_ancestor(&repo, ancestor, descendant),
+                        rows_tell(&repo, ancestor, descendant),
                         "{ancestor} from {descendant} over {end} rows, HEAD {head}"
                     );
                 }
-                let walks = ancestry.walks();
+                let (walks, past_walks) = (ancestry.walks(), ancestry.past_walks());
                 for (ancestor, descendant) in &pairs {
                     assert_eq!(
                         ancestry.is_ancestor(&repo.rows, Some(&head), &index, ancestor, descendant),
-                        is_ancestor(&repo, ancestor, descendant),
+                        rows_tell(&repo, ancestor, descendant),
                         "{ancestor} from {descendant} asked again"
                     );
                 }
                 assert_eq!(ancestry.walks(), walks, "answered without walking again");
                 assert_eq!(
+                    ancestry.past_walks(),
+                    past_walks,
+                    "nor walking past the rows"
+                );
+                assert_eq!(
                     ancestry.walk_over(&repo, pairs[0].0, pairs[0].1),
-                    is_ancestor(&repo, pairs[0].0, pairs[0].1)
+                    rows_tell(&repo, pairs[0].0, pairs[0].1)
                 );
             }
         }
@@ -3153,5 +3338,156 @@ mod tests {
                 menu.actions
             );
         }
+    }
+
+    /// Histories of `count` commits with merges, each commit's parents older than it (none past
+    /// the history) and listed in rows by age with some neighbours swapped (clock skew): the
+    /// whole history and the order of its rows.
+    fn whole_history(next: &mut impl FnMut(usize) -> usize, count: usize) -> Vec<Row> {
+        let mut rows: Vec<Row> = (0..count)
+            .map(|i| {
+                let parents: Vec<String> = match count - 1 - i {
+                    0 => Vec::new(),
+                    older => (0..1 + usize::from(next(4) == 0))
+                        .map(|_| format!("c{}", i + 1 + next(older.min(12))))
+                        .collect(),
+                };
+                let mut row = row("", &[]);
+                row.hash = format!("c{i}");
+                row.parents = parents;
+                row
+            })
+            .collect();
+        for _ in 0..count / 10 {
+            let i = next(count - 1);
+            rows.swap(i, i + 1);
+        }
+        rows
+    }
+
+    #[test]
+    fn the_rows_say_no_only_where_the_whole_history_does() {
+        // Pages of a whole history: what the rows so far tell (`rows_tell`, the walk and the
+        // proof past the rows) is what the whole history tells, every pair; and the proof says
+        // "no" where the walk alone could not.
+        let mut next = xorshift(0x6c62_272e_07bb_0142);
+        let mut proven = 0;
+        for _ in 0..30 {
+            let count = 70;
+            let rows = whole_history(&mut next, count);
+            let whole = RepoState {
+                rows: rows.clone(),
+                ..RepoState::default()
+            };
+            let hashes: Vec<String> = (0..count).map(|i| format!("c{i}")).collect();
+            for _ in 0..3 {
+                let end = 1 + next(count);
+                let page = RepoState {
+                    rows: rows[..end].to_vec(),
+                    ..RepoState::default()
+                };
+                for ancestor in &hashes {
+                    for descendant in &hashes {
+                        let told = rows_tell(&page, ancestor, descendant);
+                        if let Some(told) = told {
+                            assert_eq!(
+                                Some(told),
+                                is_ancestor(&whole, ancestor, descendant),
+                                "{ancestor} from {descendant} over {end} rows"
+                            );
+                        }
+                        if told == Some(false) && is_ancestor(&page, ancestor, descendant).is_none()
+                        {
+                            proven += 1;
+                        }
+                    }
+                }
+            }
+        }
+        assert!(proven > 1000, "the proof said no {proven} times");
+    }
+
+    /// Two branches whose tips are the first rows, diverged from a commit below, `main` going
+    /// on past the rows: `x` and `y` with base `m0`, `m19` the last row and `m20` not loaded.
+    /// `far` forked from `p`, a commit past the rows that `main`'s rows do not reach.
+    fn diverged_atop_a_page() -> RepoState {
+        let mut rows = vec![row("far", &["p"]), row("x", &["m0"]), row("y", &["m0"])];
+        rows.extend((0..20).map(|i| row(&format!("m{i}"), &[&format!("m{}", i + 1)])));
+        RepoState {
+            branch: Some("main".into()),
+            head: Some("m0".into()),
+            branches: vec![
+                branch("main", "m0", true),
+                branch("x", "x", false),
+                branch("y", "y", false),
+                branch("far", "far", false),
+            ],
+            rows,
+            ..RepoState::default()
+        }
+    }
+
+    #[test]
+    fn branch_drag_and_drop__branches_diverged_atop_a_page_of_the_history_are_said_diverged() {
+        // The graph's answers (its map of the rows): `x` and `y` diverged, as over the whole
+        // history; `main` behind `x`. `far`, forked past the rows, is not known (the
+        // remainder: git would have to say it).
+        let repo = diverged_atop_a_page();
+        let index = crate::graph::full_layout::FullLayout::index_of(&repo.rows);
+        let ancestry = Ancestry::default();
+        let graph =
+            |a: &str, d: &str| ancestry.is_ancestor(&repo.rows, repo.head.as_deref(), &index, a, d);
+        assert_eq!(graph("x", "y"), Some(false));
+        assert_eq!(graph("y", "x"), Some(false));
+        assert_eq!(graph("m0", "x"), Some(true));
+        assert_eq!(graph("x", "m0"), Some(false));
+        assert_eq!(graph("far", "x"), None);
+        assert_eq!(graph("x", "far"), None);
+        let menu = drop_menu_for(&repo, &graph, &local("x"), &local("y"), Pos2::ZERO);
+        assert!(
+            !menu
+                .actions
+                .iter()
+                .any(|action| matches!(action, DropAction::FastForward { .. })),
+            "{:?}",
+            menu.actions
+        );
+        assert!(menu.actions.contains(&DropAction::Merge {
+            source: "x".into(),
+            into: "y".into(),
+        }));
+        let menu = drop_menu_for(&repo, &graph, &local("x"), &local("main"), Pos2::ZERO);
+        assert_eq!(
+            menu.actions.first(),
+            Some(&DropAction::FastForward {
+                branch: "main".into(),
+                to: "x".into(),
+            })
+        );
+        // A walk past the rows for the ancestor of the first pair asked each way (`x`, `far`),
+        // which answers the other way too: none for HEAD (its history) or for a commit walked
+        // from already.
+        assert_eq!(ancestry.past_walks(), 2);
+        // Without the graph's map, the same answers.
+        assert_eq!(ancestry.walk_over(&repo, "x", "y"), Some(false));
+        assert_eq!(ancestry.walk_over(&repo, "far", "x"), None);
+        // Rows filtered by path have rewritten parents: nothing proven past them, with the
+        // graph's map or without.
+        let filtered = RepoState {
+            filter: Some(Filter::Path {
+                path: "f.txt".into(),
+                renamed_from: Vec::new(),
+            }),
+            ..repo.clone()
+        };
+        let ancestry = Ancestry::default();
+        assert_eq!(ancestry.is_ancestor_in(&filtered, &index, "x", "y"), None);
+        assert_eq!(ancestry.is_ancestor_in(&filtered, &index, "x", "m0"), None);
+        assert_eq!(
+            ancestry.is_ancestor_in(&filtered, &index, "m0", "x"),
+            Some(true)
+        );
+        assert_eq!(ancestry.walk_over(&filtered, "x", "y"), None);
+        assert_eq!(ancestry.past_walks(), 0);
     }
 }

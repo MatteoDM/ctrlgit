@@ -50,7 +50,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   cherry-pick or revert that stops on conflicts brings back the graph with the working changes selected and
   opens the first conflicted file in the merge tool, from *Compare*, *Reflog* or a selected commit too. An
   interactive rebase stopped at an **Edit** (or a rebase a terminal stopped at an `edit` or a `break`) shows
-  the operation panel with **Continue Rebase** (nothing opened). A stop in a repository other than the one shown
+  the operation panel with **Continue Rebase** (nothing opened), titled *Rebase Stopped at <commit>*, with no
+  word about conflicts (it read *Rebase Conflicts* and *Conflicted Files (0)*). A stop in a repository other than the one shown
   is said in the status bar (*'api' stopped on 1 conflicted file: switch to it…*), not as a failure, and its
   merge tool opens when you show it again.
 - **The merge tool fills the window**: opening a conflicted file hides the left sidebar and the inspector,
@@ -61,7 +62,9 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   Conflict View*, and keeps the choice made there.
 - **A file deleted on one side and changed on the other asks with buttons**: the merge tool says which side
   deleted it and which changed it, and offers **Keep modified version**, **Delete the file** and **Keep base
-  version**, with the modified version shown below. Deleting it meant ticking a pane with no lines.
+  version**, with the modified version shown below, and the status bar says *Kept the modified version of …*
+  or *Deleted …*, from the buttons and the palette's *Use Current/Incoming Version of Conflict* alike. Deleting
+  it meant ticking a pane with no lines.
 
 ### Fixed
 - **With a Git older than 2.43, a force push with lease works and a refused push is explained
@@ -72,7 +75,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   opens the submodule**, as with newer gits, instead of the repository above it.
 - **A drop of commits stopped by a hook and continued without hooks ends with a Git older than
   2.43** too: such a git put the stopped commit back on the list as well, and continuing picked it
-  a second time and stopped on it as empty.
+  a second time and stopped on it as empty. With a Git from 2.39 to 2.55, a rebase step a hook or a failed
+  signature refused is finished by *Continue* also after a `git rebase --continue` typed in a terminal, or with a
+  fix staged on a file the step adds (with 2.39, not both together), and **Skip commit** goes on with the next
+  commit instead of picking the refused one again and stopping on it forever.
+- **Fast-forwarding a branch that is not checked out no longer fetches every submodule**: with
+  `submodule.recurse` or `fetch.recurseSubmodules` set, the local `git fetch` behind it went to each submodule's
+  remote, and said it failed when one did not answer, although the branch had moved.
+- **Edit Submodule writes a moved submodule's URL and branch into its own section with Git 2.39–2.42**:
+  `git submodule set-url` and `set-branch` of those gits took the path for the name, and added a second section to
+  `.gitmodules` that nothing used. CtrlGit now writes `submodule.<name>.url` and `.branch` itself, then syncs the
+  URL as `set-url` does.
 - **Restoring a lost stash refuses a commit that is not a stash with a Git older than 2.43**, as
   newer gits do: it was stored, and every apply of it failed.
 - **Range-Diff's *Show in Graph* finds the commit with Git 2.39**: that git gave short ids
@@ -96,11 +109,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   text is scrolled.
 - **Coming back to a repository finds its Files tree as it was left**: it opened its first level again,
   whatever had been opened or closed. A filter no longer leaves open every folder it matched once it is
-  cleared, and **Reload Files** keeps the folders open that are still there.
+  cleared, and **Reload Files** keeps the folders open that are still there. Coming back from a repository
+  shown with the sidebar hidden, or with its merge tool filling the window, no longer finds "No files found".
 - **Dropping a remote branch on a local branch ahead of it offers to push the local one there**: the push was
   offered when the local branch was behind, where it had nothing to send.
 - **A local branch named `LOCAL`, or like a remote, is a branch when another is dropped on it**: it was taken for
   the LOCAL header or the remote's row.
+- **Rebasing a branch that is not checked out, from the drop menu, no longer checks it out first**: *Rebase
+  'topic' onto 'other'* runs `git rebase other topic` as git does, so with changes in the working tree it is
+  refused and the branch you were on stays checked out (it was left on `topic`); with `rebase.autoStash` it goes
+  on, as git does. A rebase that would overwrite an untracked file the branch adds is refused before it starts,
+  as the checkout was.
+- **With a Git older than 2.56, a hook that stops a cherry-pick or a revert shows its own words only**: git's
+  extra line `fatal: cherry-pick failed` is left out of the panel's tail of the hook's output.
 - **The Performance Report never writes a value over its limit as the limit**: 100.4 ms against 100 ms
   was written "100 ms" with *FAIL*; it is now "100.4 ms".
 - **The Performance Report names no folder of a linked worktree**: an error about a linked worktree's
@@ -110,6 +131,16 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **Leaving the repository while the Performance Report runs says so in a sentence of its own**: "Performance
   Report stopped: its repository is no longer shown", read whole in the status bar, instead of "Closed the
   Performance Report unanswered".
+
+### Known issues
+- **Dragging a branch onto another on a long history can still offer what git refuses.** When the
+  commits loaded (*Settings → Graph View → Initial Commits to Load*, 1 000 by default) can't tell how two
+  branches relate (one's last commit, or their common base, is beyond them, or one merged history from beyond
+  them, or the graph is filtered by a path), the drop menu offers every entry, among them a *Fast-forward* and a plain *Push* that fail on diverged
+  branches. Branches that diverged within the commits loaded get the diverged menu. Loading more commits, or
+  *Fetch* then the toolbar's *Pull*/*Push*, avoids it.
+- **A plain push from the drop menu that the remote refuses shows only git's message** (`! [rejected] main ->
+  main (fetch first)`), not the explanation and *Pull* the toolbar's *Push* offers. Fetch, then drop again.
 
 ## [0.31.0] - 2026-12-12
 

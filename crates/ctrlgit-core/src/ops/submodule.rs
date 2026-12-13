@@ -429,32 +429,47 @@ pub fn update_submodule_from_remote(root: &str, path: &str, recursive: bool) -> 
     Ok(())
 }
 
-/// Points the submodule at `path` to another URL: `git submodule set-url -- <path> <url>`,
-/// which writes `.gitmodules` and synchronizes the submodule's own remote when it is checked
-/// out. The `.gitmodules` change is left to commit.
-pub fn set_submodule_url(root: &str, path: &str, url: &str) -> AppResult<()> {
+/// Points the submodule `name` at `path` to another URL: `git config --file .gitmodules
+/// submodule.<name>.url <url>`, then `git submodule sync -- <path>`, which writes it into the
+/// parent's configuration and the submodule's own remote when it is checked out (what `git
+/// submodule set-url` does). Not `set-url` itself: git before 2.43 takes the path for the name
+/// there, and wrote a new section without a path for a submodule moved with `git mv` or added
+/// with `--name` (review of 0.32, I8). The `.gitmodules` change is left to commit.
+pub fn set_submodule_url(root: &str, path: &str, name: &str, url: &str) -> AppResult<()> {
     let url = url.trim();
     if url.is_empty() {
         return Err(AppError::General("The submodule URL can't be empty".into()));
     }
-    git_exec(root, &["submodule", "set-url", "--", path, url])?;
-    Ok(())
+    git_exec(
+        root,
+        &[
+            "config",
+            "--file",
+            ".gitmodules",
+            &format!("submodule.{name}.url"),
+            url,
+        ],
+    )?;
+    sync_submodules(root, Some(&[path.to_string()]), false)
 }
 
-/// The branch `git submodule update --remote` follows for the submodule at `path`:
-/// `git submodule set-branch --branch <branch> -- <path>`, or `--default` (the remote's HEAD)
-/// with none.
-pub fn set_submodule_branch(root: &str, path: &str, branch: Option<&str>) -> AppResult<()> {
+/// The branch `git submodule update --remote` follows for the submodule `name`: `git config
+/// --file .gitmodules submodule.<name>.branch <branch>`, or with none `--unset` it (the remote's
+/// HEAD; nothing to unset, exit 5, is no error), as `git submodule set-branch` does, which git
+/// before 2.43 gives the path for the name ([`set_submodule_url`]).
+pub fn set_submodule_branch(root: &str, name: &str, branch: Option<&str>) -> AppResult<()> {
+    let key = format!("submodule.{name}.branch");
     match branch.map(str::trim).filter(|b| !b.is_empty()) {
         Some(branch) => {
             not_an_option(branch, "branch")?;
-            git_exec(
-                root,
-                &["submodule", "set-branch", "--branch", branch, "--", path],
-            )?;
+            git_exec(root, &["config", "--file", ".gitmodules", &key, branch])?;
         }
         None => {
-            git_exec(root, &["submodule", "set-branch", "--default", "--", path])?;
+            if let Err(e) = git_exec(root, &["config", "--file", ".gitmodules", "--unset", &key])
+                && !e.to_string().ends_with("git config exited with status 5")
+            {
+                return Err(e);
+            }
         }
     }
     Ok(())

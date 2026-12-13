@@ -126,7 +126,8 @@ onto it, would leave in conflict, and at which commit the rebase would stop.
 Acceptance:
 
 - [ ] Previewing `feature` (which changes `a.txt` as `main` does) from `main` shows *1 file in conflict:* `a.txt`
-      under the merge, and *Stops at commit 1 of 1* under the rebase.
+      under the merge, and *Stops at commit 1 of 1* under the rebase; with Git 2.39 to 2.44, *1 commit(s) to replay.
+      This Git is older than 2.45…* under the rebase.
 - [ ] After the preview, `git status` is unchanged, `HEAD` and every ref are where they were, and no file changed.
 - [ ] With a tag named like the branch, the preview merges the branch, not the tag.
 - [ ] With Git 2.37, the menu entry is greyed out and the palette command dimmed with *Previewing conflicts needs Git

@@ -5,6 +5,8 @@
 //! The bin is left off here (`trash::set_discard_to_trash` is global): the discard reuses
 //! `discard_all`'s, whose files going to the bin `tests/discard_to_trash.rs` checks.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::config::AppConfig;
@@ -872,7 +874,7 @@ fn a_new_url_and_branch_are_written_and_followed() {
     commit_file(&mirror, "stable.txt", "s\n", "stable");
     let stable = head(&mirror);
 
-    set_submodule_url(root(&f.parent), "deps/lib", root(&mirror)).expect("set url");
+    set_submodule_url(root(&f.parent), "deps/lib", "deps/lib", root(&mirror)).expect("set url");
     let s = f.state();
     assert_eq!(s.url, root(&mirror));
     assert_eq!(
@@ -918,7 +920,74 @@ fn a_new_url_and_branch_are_written_and_followed() {
 
     set_submodule_branch(root(&f.parent), "deps/lib", None).expect("default branch");
     assert_eq!(f.state().branch, None);
-    assert!(set_submodule_url(root(&f.parent), "deps/lib", "  ").is_err());
+    assert!(set_submodule_url(root(&f.parent), "deps/lib", "deps/lib", "  ").is_err());
+}
+
+/// A submodule moved with `git mv` keeps its name (`deps/lib`) at another path: its URL and
+/// branch go into its own section of `.gitmodules`, never into a new one named after the path
+/// (git before 2.43 takes the path for the name in `set-url` and `set-branch`), and the URL is
+/// followed by the parent's configuration and the submodule's remote. Run with every git of
+/// `scripts/test-guard-with-git.sh`.
+#[test]
+fn submodule_edit__writes_the_section_of_a_moved_submodule() {
+    let f = Fixture::new("edit_moved");
+    let mirror = f.area.0.join("mirror");
+    git(&f.area.0, &["clone", "-q", root(&f.source), "mirror"]);
+    git(&f.parent, &["mv", "--", "deps/lib", "third_party"]);
+    git(&f.parent, &["commit", "-qm", "moved"]);
+    let parent = root(&f.parent);
+    let s = f.state();
+    assert_eq!(
+        (s.name.as_str(), s.path.as_str()),
+        ("deps/lib", "third_party")
+    );
+    let sections = || {
+        git(
+            &f.parent,
+            &["config", "-f", ".gitmodules", "--name-only", "--list"],
+        )
+    };
+
+    set_submodule_url(parent, "third_party", "deps/lib", root(&mirror)).expect("set url");
+    set_submodule_branch(parent, "deps/lib", Some("stable")).expect("set branch");
+
+    assert!(
+        sections()
+            .lines()
+            .all(|key| key.starts_with("submodule.deps/lib.")),
+        "one section, the submodule's: {}",
+        sections()
+    );
+    let s = f.state();
+    assert_eq!(s.url, root(&mirror));
+    assert_eq!(s.branch.as_deref(), Some("stable"));
+    assert_eq!(
+        git(&f.parent, &["config", "--get", "submodule.deps/lib.url"]).trim(),
+        root(&mirror),
+        "the parent's own configuration follows"
+    );
+    assert_eq!(
+        git(
+            &f.parent.join("third_party"),
+            &["remote", "get-url", "origin"]
+        )
+        .trim(),
+        root(&mirror),
+        "the submodule's remote follows"
+    );
+
+    // The remote's default branch, twice: nothing to unset the second time is no error.
+    for _ in 0..2 {
+        set_submodule_branch(parent, "deps/lib", None).expect("default branch");
+        assert_eq!(f.state().branch, None);
+    }
+    assert!(
+        sections()
+            .lines()
+            .all(|key| key.starts_with("submodule.deps/lib.")),
+        "{}",
+        sections()
+    );
 }
 
 #[test]

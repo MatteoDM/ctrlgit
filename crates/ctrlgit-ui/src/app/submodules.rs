@@ -145,6 +145,8 @@ impl SubmoduleEditor {
     /// changes not staged), then the URL and the branch at the new path.
     fn save_job(&self) -> Option<QueuedJob> {
         let from = self.path.clone();
+        // `git mv` keeps it: the name the URL and the branch are written under.
+        let name = self.name.clone();
         let to = normalized_path(&self.new_path);
         let moved = self.path_changed();
         let url = self.url_changed().then(|| self.new_url.trim().to_string());
@@ -171,7 +173,7 @@ impl SubmoduleEditor {
                 _ => format!("Submodule '{at}': {}", done.join(", ")),
             };
             if let Some(url) = &url {
-                ctrlgit_core::ops::set_submodule_url(root, &at, url).map_err(|e| {
+                ctrlgit_core::ops::set_submodule_url(root, &at, &name, url).map_err(|e| {
                     format!(
                         "Could not set the URL of submodule '{at}'{}: {e}",
                         already(&done)
@@ -181,7 +183,7 @@ impl SubmoduleEditor {
             }
             if let Some(branch) = &branch {
                 let branch = Some(branch.as_str()).filter(|b| !b.is_empty());
-                ctrlgit_core::ops::set_submodule_branch(root, &at, branch).map_err(|e| {
+                ctrlgit_core::ops::set_submodule_branch(root, &name, branch).map_err(|e| {
                     format!(
                         "Could not set the branch of submodule '{at}'{}: {e}",
                         already(&done)

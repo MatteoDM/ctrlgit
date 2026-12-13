@@ -709,69 +709,21 @@ fn continue_operation_with(
     Ok(())
 }
 
-/// Git before 2.56 reschedules a rebase step whose commit a hook refused: the step goes back to
-/// the top of the todo list with its changes still staged, and `git rebase --continue` then
-/// refuses the staged changes (2.43–2.55: no `message` nor `stopped-sha` there), or commits them
-/// and picks the commit again, which stops as empty (before 2.43, which writes both files). Such a
-/// step becomes the stop git 2.56 makes of it, so continuing commits those changes with the
-/// replayed commit's message and goes on with the next step. A squash or fixup is left to git:
-/// its message depends on the rest of the chain.
-///
-/// One way for every git (rule R9.8), no version read: the rescheduled step is both the last line
-/// of `done` and the first of the todo list, so their lines outnumber `end`, the steps of the
-/// rebase, which a conflict or an `edit` stop (even before a pick of the same commit) never does;
-/// an `amend` file is an `edit` stop. And the step is taken for one a commit refused only when
-/// every file the commit changes is staged: git also reschedules a pick it could not start
-/// (untracked files in the way), and then what is staged is the user's, not the step's (a hook
-/// may be gone by then: the user removes the one that refused). Counter-review of 0.32 phase 7.
-/// Only what git did not write is written. Left as it is: a pick of the stopped commit the user
-/// puts back by hand at the top of the todo list during the stop (`--edit-todo` does not update
-/// `end` until the next continue) is taken for git's.
+/// Git before 2.56 reschedules a rebase step whose commit a hook (or a failed signature) refused:
+/// the step goes back to the top of the todo list with its changes still staged, and `git rebase
+/// --continue` then refuses the staged changes (2.42–2.55: no `message` nor `stopped-sha` there),
+/// or commits them and picks the commit again, which stops as empty (2.39, which writes both
+/// files). Such a step ([`rescheduled_rebase_step`]) becomes the stop git 2.56 makes of it, so
+/// continuing commits those changes with the replayed commit's message and goes on with the next
+/// step. Only what git did not write is written. A squash or fixup is left to git: its message
+/// depends on the rest of the chain.
 fn stop_rescheduled_rebase_step(root: &str, rebase_dir: &Path) {
-    if !rebase_dir.join("author-script").is_file()
-        || rebase_dir.join("amend").exists()
-        || !step_both_done_and_to_do(rebase_dir)
-    {
-        return;
-    }
-    let Ok(stopped) = git_exec(root, &["rev-parse", "--verify", "-q", "REBASE_HEAD"]) else {
+    let Some(step) = rescheduled_rebase_step(root, rebase_dir, true) else {
         return;
     };
-    let stopped = stopped.trim();
-    let todo_path = rebase_dir.join("git-rebase-todo");
-    let Ok(todo) = std::fs::read_to_string(&todo_path) else {
-        return;
-    };
-    let Some((offset, line)) = todo
-        .split_inclusive('\n')
-        .scan(0, |offset, line| {
-            let start = *offset;
-            *offset += line.len();
-            Some((start, line))
-        })
-        .find(|(_, line)| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
-    else {
-        return;
-    };
-    let mut words = line.split_whitespace();
-    let is_pick = matches!(
-        words.next(),
-        Some("pick" | "p" | "reword" | "r" | "edit" | "e")
-    );
-    let is_stopped = words
-        .next()
-        .is_some_and(|hash| hash.len() >= 4 && stopped.starts_with(hash));
-    if !is_pick
-        || !is_stopped
-        || !has_staged_changes(root)
-        || !its_changes_are_staged(root, stopped)
-    {
-        return;
-    }
-    let rest = format!("{}{}", &todo[..offset], &todo[offset + line.len()..]);
     let message_file = rebase_dir.join("message");
     if !message_file.exists() {
-        let Ok(message) = git_exec(root, &["log", "-1", "--format=%B", stopped]) else {
+        let Ok(message) = git_exec(root, &["log", "-1", "--format=%B", &step.stopped]) else {
             return;
         };
         if std::fs::write(&message_file, format!("{}\n", message.trim_end())).is_err() {
@@ -779,10 +731,138 @@ fn stop_rescheduled_rebase_step(root: &str, rebase_dir: &Path) {
         }
     }
     let stopped_sha = rebase_dir.join("stopped-sha");
-    if !stopped_sha.exists() && std::fs::write(&stopped_sha, format!("{stopped}\n")).is_err() {
+    if !stopped_sha.exists() && std::fs::write(&stopped_sha, format!("{}\n", step.stopped)).is_err()
+    {
         return;
     }
-    let _ = std::fs::write(&todo_path, rest);
+    step.take_off_the_todo_list(rebase_dir);
+}
+
+/// A rebase step git put back at the top of its todo list after the commit of its pick was
+/// refused ([`stop_rescheduled_rebase_step`]).
+struct RescheduledStep {
+    /// The commit of the step (`REBASE_HEAD`).
+    stopped: String,
+    /// The todo list, and where the step's line is in it.
+    todo: String,
+    line: std::ops::Range<usize>,
+}
+
+impl RescheduledStep {
+    fn take_off_the_todo_list(&self, rebase_dir: &Path) {
+        let rest = format!(
+            "{}{}",
+            &self.todo[..self.line.start],
+            &self.todo[self.line.end..]
+        );
+        let _ = std::fs::write(rebase_dir.join("git-rebase-todo"), rest);
+    }
+}
+
+/// The step git put back at the top of the todo list after the commit of its pick (`pick`,
+/// `reword`, `edit`) was refused, if the rebase stopped on one; `continuing` for a continue,
+/// which takes it only with something staged (otherwise git picks the commit again, as before).
+///
+/// One way for every git (rule R9.8), no version read. Such a step is both the last line of
+/// `done` (or the one before it: git 2.39 adds the step before it after it) and the first of the
+/// todo list, a pick of `REBASE_HEAD` (read from the files first: a conflict stop, the common
+/// one, starts no git process). Then:
+/// - `CHERRY_PICK_HEAD` is `REBASE_HEAD`: git writes it only when the merge of the pick ran ("if
+///   the merge did not even start, then we don't want to write it at all", `sequencer.c`), and
+///   removes it at a conflict stop. The step is taken unless git wrote `stopped-sha` (2.39, and
+///   2.56, which stops without putting the step back) and the lines of `done` and of the todo
+///   list do not outnumber `end`: 2.56 then has a second pick of the same commit next, kept.
+///   Whatever the user staged is the fix of the step (a file it adds changed to please a hook).
+/// - Otherwise the lines of `done` and of the todo list outnumber `end` (the step is counted
+///   once; a conflict stop before a second pick of the same commit never does), and every file
+///   the commit changes is staged, those it adds as it has them ([`its_changes_are_staged`]):
+///   git also reschedules a pick it could not start (untracked files in the way), and then what
+///   is staged is the user's, not the step's.
+///
+/// Left as they are (counter-review of 0.32 phases 7 and 8): with git 2.39, a `git rebase
+/// --continue` refused in a terminal counts the step twice in `end` and keeps `stopped-sha`, so
+/// a fix staged after it on a file the commit adds is not taken (git commits it, and the commit
+/// picked again conflicts with it), and Skip after it picks the step again (the hook stops it
+/// again: git's own `--skip` does the same); a pick of the stopped commit the user puts back by
+/// hand at the top of the todo list during the stop (`--edit-todo` does not update `end` until
+/// the next continue) is taken for git's.
+fn rescheduled_rebase_step(
+    root: &str,
+    rebase_dir: &Path,
+    continuing: bool,
+) -> Option<RescheduledStep> {
+    if !rebase_dir.join("author-script").is_file() || rebase_dir.join("amend").exists() {
+        return None;
+    }
+    let todo = std::fs::read_to_string(rebase_dir.join("git-rebase-todo")).ok()?;
+    let done = std::fs::read_to_string(rebase_dir.join("done")).ok()?;
+    let (line, first) = todo_commands(&todo).next()?;
+    let (command, hash) = pick_of(first)?;
+    // The last line of `done`; git 2.39 adds the step before it there once more when it puts a
+    // step back (`done` A, B, A for B refused), so the line before the last one too.
+    let done: Vec<&str> = todo_commands(&done).map(|(_, line)| line).collect();
+    if !done.iter().rev().take(2).any(|line| {
+        pick_of(line).is_some_and(|(done_command, done_hash)| {
+            done_command == command && same_commit(done_hash, hash)
+        })
+    }) {
+        return None;
+    }
+    // `--revs-only` leaves out a name that is not there (no `CHERRY_PICK_HEAD`) instead of
+    // failing; `REBASE_HEAD` is there at every stop of a pick.
+    let heads = git_exec(
+        root,
+        &[
+            "rev-parse",
+            "--revs-only",
+            "REBASE_HEAD",
+            "CHERRY_PICK_HEAD",
+        ],
+    )
+    .ok()?;
+    let mut heads = heads.lines().map(str::trim);
+    let stopped = heads.next()?.to_string();
+    if !same_commit(&stopped, hash) {
+        return None;
+    }
+    let merged = heads.next() == Some(stopped.as_str());
+    let counted_twice = step_both_done_and_to_do(rebase_dir);
+    let taken = if merged {
+        (!rebase_dir.join("stopped-sha").exists() || counted_twice)
+            && (!continuing || has_staged_changes(root))
+    } else {
+        counted_twice && has_staged_changes(root) && its_changes_are_staged(root, &stopped)
+    };
+    taken.then_some(RescheduledStep {
+        stopped,
+        todo,
+        line,
+    })
+}
+
+/// The commands of a todo list (or of `done`), each with where its line is.
+fn todo_commands(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &str)> {
+    text.split_inclusive('\n')
+        .scan(0, |offset, line| {
+            let start = *offset;
+            *offset += line.len();
+            Some((start..*offset, line))
+        })
+        .filter(|(_, line)| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+}
+
+/// A todo line's command and commit (as git abbreviates it there), if it picks one (`pick`,
+/// `reword`, `edit`).
+fn pick_of(line: &str) -> Option<(&str, &str)> {
+    let mut words = line.split_whitespace();
+    let command = words.next()?;
+    let hash = words.next()?;
+    matches!(command, "pick" | "p" | "reword" | "r" | "edit" | "e").then_some((command, hash))
+}
+
+/// Whether two ids, each of at least 4 digits and either abbreviated, name the same commit.
+fn same_commit(a: &str, b: &str) -> bool {
+    a.len() >= 4 && b.len() >= 4 && (a.starts_with(b) || b.starts_with(a))
 }
 
 /// Whether every file the commit `stopped` changes is staged, and every file it adds is staged
@@ -1116,6 +1196,16 @@ pub fn skip_operation(root: &str, kind: &str) -> AppResult<()> {
             if actual_kind == "rebase" {
                 // A drop skipped to its end is still a drop, for Undo.
                 env.extend(crate::interactive_rebase::drop_reflog_action(root));
+            }
+            // A step git put back on the todo list after a hook refused its commit: `--skip`
+            // alone picks it again (git before 2.56), and the hook stops it again.
+            if actual_kind == "rebase"
+                && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+            {
+                let rebase_dir = dirs.git_dir.join("rebase-merge");
+                if let Some(step) = rescheduled_rebase_step(root, &rebase_dir, false) {
+                    step.take_off_the_todo_list(&rebase_dir);
+                }
             }
             let res = git_exec_env(root, &[actual_kind, "--skip"], &env);
             if let Err(ref e) = res

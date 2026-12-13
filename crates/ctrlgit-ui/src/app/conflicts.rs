@@ -265,8 +265,21 @@ impl CtrlGitApp {
         // A hook stopped it: said so, as the panel does, never "conflicts resolved" for a step
         // that may never have had one.
         let hook_stopped = conflict_count == 0 && self.inspector_state.hook_stop.is_some();
+        // Nor for a rebase stopped at an `edit` (the commit to edit named) or a `break`.
+        let stopped_for_the_user =
+            crate::inspector::operation_panel::stopped_without_conflicts(repo);
         let status = match conflict_count {
             0 if hook_stopped => "stopped by a hook".to_string(),
+            0 if stopped_for_the_user => {
+                match repo
+                    .operation_detail
+                    .as_ref()
+                    .and_then(|d| d.commit.as_deref())
+                {
+                    Some(commit) => format!("stopped at {commit}"),
+                    None => "nothing to resolve".to_string(),
+                }
+            }
             0 => "all conflicts resolved".to_string(),
             1 => "1 conflicted file".to_string(),
             n => format!("{n} conflicted files"),
@@ -561,10 +574,8 @@ impl CtrlGitApp {
         if repo.conflict_files.is_empty() && repo.operation.is_none() {
             return false;
         }
-        let never_conflicted = crate::inspector::operation_panel::stopped_by_hook_without_conflicts(
-            &self.inspector_state,
-            repo,
-        );
+        let never_conflicted =
+            crate::inspector::operation_panel::nothing_to_resolve(&self.inspector_state, repo);
         !never_conflicted
             && (!repo.working.staged.is_empty()
                 || self
@@ -673,6 +684,7 @@ impl CtrlGitApp {
         let root = self.repo_root.clone();
         let what = match kept {
             KeptVersion::Deletion { .. } => "Delete the file",
+            KeptVersion::Modified { .. } => "Keep modified version",
             _ => "Use this version",
         };
         if self.conflict_job_waits(&root, what) {
@@ -681,6 +693,7 @@ impl CtrlGitApp {
         let label = match kept {
             KeptVersion::Deletion { .. } => format!("Deleting '{path}'"),
             KeptVersion::Base => format!("Keeping the base version of '{path}'"),
+            KeptVersion::Modified { .. } => format!("Keeping the modified version of '{path}'"),
             _ => format!("Using the {} version of '{path}'", kept.name()),
         };
         let follow_up = JobFollowUp::ConflictKept { path: path.clone() };
@@ -694,17 +707,24 @@ impl CtrlGitApp {
                     KeptVersion::Current => resolve_conflict_with_side(root, &path, true),
                     KeptVersion::Incoming => resolve_conflict_with_side(root, &path, false),
                     KeptVersion::Base => resolve_conflict_with_base(root, &path),
-                    KeptVersion::Deletion { use_current } => {
+                    KeptVersion::Deletion { use_current }
+                    | KeptVersion::Modified { use_current } => {
                         resolve_conflict_with_side(root, &path, use_current)
                     }
                 });
             let binned = kept_it.map_err(|error| match kept {
                 KeptVersion::Deletion { .. } => failed("Could not delete the file", error),
+                KeptVersion::Modified { .. } => {
+                    failed("Could not keep the modified version", error)
+                }
                 _ => failed("Could not use selected conflict version", error),
             })?;
             let note = ctrlgit_core::ops::conflict_bin_note(&binned);
             Ok(match kept {
                 KeptVersion::Deletion { .. } => format!("Deleted '{path}'{note}"),
+                KeptVersion::Modified { .. } => {
+                    format!("Kept the modified version of '{path}'{note}")
+                }
                 _ => format!("Used {} version for '{path}'{note}", kept.name()),
             })
         });
@@ -1038,7 +1058,15 @@ impl CtrlGitApp {
             return;
         };
         self.show_stop_at_once();
-        if self.inspector_state.conflict_editor.is_some() {
+        // The merge tool open on a file still in conflict stays (the read to come shows this
+        // stop's conflict in it, `refresh_selected_working_diff`); open on one that no longer is
+        // (the commit skipped had it, this one does not), it goes to this stop's first file.
+        if self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| conflicts.contains(&editor.path))
+        {
             return;
         }
         self.open_conflict_file(FileChange {
@@ -1360,12 +1388,34 @@ pub(crate) enum KeptVersion {
     Incoming,
     /// The common ancestor (stage 1).
     Base,
-    /// Save of a resolution that deletes the file: the side that deleted it (`use_current`: the
-    /// current one).
+    /// Save of a resolution that deletes the file, or *Delete the file* of one a side deleted:
+    /// the side that deleted it (`use_current`: the current one).
     Deletion { use_current: bool },
+    /// *Keep modified version* of a file a side deleted: the side that changed it
+    /// (`use_current`: the current one).
+    Modified { use_current: bool },
 }
 
 impl KeptVersion {
+    /// What keeping `side` (`None`: the base) keeps of the file open in `editor`, for the merge
+    /// tool's buttons and the palette's commands alike: on a file one side deleted, the
+    /// deletion or the modified version, said with the buttons' words (*Delete the file*, *Keep
+    /// modified version*), never as "current" or "incoming" (review before 0.32.0, minor 7).
+    pub(crate) fn chosen(editor: Option<&ConflictEditorState>, side: Option<Side>) -> Self {
+        let deleted = editor.and_then(|editor| editor.deleted_side());
+        match side {
+            Some(side) if deleted == Some(side) => KeptVersion::Deletion {
+                use_current: side == Side::Current,
+            },
+            Some(side) if deleted.is_some() => KeptVersion::Modified {
+                use_current: side == Side::Current,
+            },
+            Some(Side::Current) => KeptVersion::Current,
+            Some(Side::Incoming) => KeptVersion::Incoming,
+            None => KeptVersion::Base,
+        }
+    }
+
     /// The version's name in the status bar ("Used incoming version for …").
     fn name(self) -> &'static str {
         match self {
@@ -1373,6 +1423,7 @@ impl KeptVersion {
             KeptVersion::Incoming => "incoming",
             KeptVersion::Base => "base",
             KeptVersion::Deletion { .. } => "deleting",
+            KeptVersion::Modified { .. } => "modified",
         }
     }
 }

@@ -181,3 +181,231 @@ fn operation_continue_operation__never_takes_a_pick_git_could_not_start_for_one_
         );
     }
 }
+
+/// `topic` with A (adds `a`) and B (adds `b`) on `base`, `main` one commit ahead (adds `m`); on
+/// `topic`, with `prepare-commit-msg` running `hook`, rebased onto `main` by CtrlGit: the hook
+/// stops a step.
+fn stopped_by_a_hook(name: &str, hook: &str) -> Repo {
+    let repo = Repo::new(name);
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    for file in ["a", "b"] {
+        repo.write(file, &format!("{file}\n"));
+        repo.git(&["add", file]);
+        repo.git(&["commit", "-q", "-m", &file.to_uppercase()]);
+    }
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("m", "m\n");
+    repo.git(&["add", "m"]);
+    repo.git(&["commit", "-q", "-m", "M"]);
+    repo.git(&["switch", "-q", "topic"]);
+    repo.hook("prepare-commit-msg", hook);
+    ctrlgit_core::ops::rebase(repo.root(), "main", None).expect_err("the hook stops the rebase");
+    assert!(repo.in_rebase());
+    repo
+}
+
+impl Repo {
+    /// The subjects from the tip of `topic` down to `main`'s commit.
+    fn subjects(&self) -> String {
+        self.git(&["log", "--format=%s", "main~1..HEAD"])
+            .replace('\n', " ")
+    }
+
+    fn no_hook(&self) {
+        std::fs::remove_file(self.0.join(".git/hooks/prepare-commit-msg")).unwrap();
+    }
+}
+
+/// A step a hook refused, then `git rebase --continue` in a terminal, which git refuses too
+/// ("you have staged changes"; git 2.43–2.55 count the step twice in `end` from then on): once the
+/// hook is gone, Continue commits the step and finishes the rebase.
+#[test]
+fn operation_continue_operation__finishes_a_step_after_a_failed_continue_in_a_terminal() {
+    let repo = stopped_by_a_hook("terminal", "exit 1");
+    let _ = repo.try_git(&["-c", "core.editor=true", "rebase", "--continue"]);
+    repo.no_hook();
+
+    let result = ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None);
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!repo.in_rebase(), "todo: {:?}", repo.todo());
+    assert_eq!(repo.subjects(), "B A M");
+}
+
+/// A step the hook refuses at every Continue, then accepts: each refusal leaves the step where
+/// it was, and the last Continue commits it once.
+#[test]
+fn operation_continue_operation__finishes_a_step_a_hook_refused_twice() {
+    let repo = stopped_by_a_hook("twice", "exit 1");
+    for _ in 0..2 {
+        ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None)
+            .expect_err("the hook refuses again");
+        assert!(repo.in_rebase());
+    }
+    repo.no_hook();
+
+    let result = ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None);
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!repo.in_rebase(), "todo: {:?}", repo.todo());
+    assert_eq!(repo.subjects(), "B A M");
+}
+
+/// The hook refuses A until the file A adds is fixed: the user fixes and stages it, and Continue
+/// commits A with the fix (not git's "you have staged changes", nor A picked again over it).
+#[test]
+fn operation_continue_operation__commits_the_fix_staged_on_a_file_the_step_adds() {
+    let repo = stopped_by_a_hook("fixed", "grep -q fixed a 2>/dev/null || exit 1");
+    repo.write("a", "a fixed\n");
+    repo.git(&["add", "a"]);
+
+    let result = ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None);
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!repo.in_rebase(), "todo: {:?}", repo.todo());
+    assert_eq!(repo.subjects(), "B A M");
+    assert_eq!(repo.git(&["show", "HEAD~1:a"]), "a fixed");
+}
+
+/// Skip on the step a hook refused goes on with the next commit, with every git: before 2.56 git
+/// put the step back on the todo list, and `git rebase --skip` alone picked it again; 2.56 does
+/// not, and then nothing else is taken off the todo list.
+#[test]
+fn operation_skip__goes_on_with_the_commit_after_the_one_a_hook_refused() {
+    let repo = stopped_by_a_hook("skip", "grep -q '^A$' \"$1\" && exit 1; exit 0");
+
+    let result = ctrlgit_core::ops::skip_operation(repo.root(), "rebase");
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!repo.in_rebase(), "todo: {:?}", repo.todo());
+    assert_eq!(repo.subjects(), "B M");
+}
+
+/// `pick A` twice, the first stopped by a conflict and skipped: the second pick still runs (a
+/// commit hook in the repository, as when a hook refused a step).
+#[test]
+fn operation_skip__keeps_a_second_pick_of_the_commit_skipped() {
+    let repo = Repo::new("skip_dup");
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    repo.write("f", "topic\n");
+    repo.git(&["commit", "-q", "-am", "A"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("f", "main\n");
+    repo.git(&["commit", "-q", "-am", "M"]);
+    repo.git(&["switch", "-q", "topic"]);
+    let a = repo.git(&["rev-parse", "topic"]);
+    repo.hook("prepare-commit-msg", "exit 0");
+    repo.rebase_with_todo(&format!("pick {a} A\npick {a} A\n"))
+        .expect_err("the first pick conflicts");
+
+    let _ = ctrlgit_core::ops::skip_operation(repo.root(), "rebase");
+
+    // The second pick ran: it conflicts as the first did, and the rebase waits there.
+    assert!(
+        repo.in_rebase(),
+        "the second pick was taken off the todo list"
+    );
+    assert!(
+        repo.git(&["diff", "--name-only", "--diff-filter=U"])
+            .contains('f'),
+        "the second pick of A stops on its conflict"
+    );
+}
+
+/// `pick A` twice, the first refused by a hook and skipped: the second pick still runs, with every
+/// git (2.56 stops on the first pick without putting it back, and the second one is next).
+#[test]
+fn operation_skip__keeps_a_second_pick_of_the_commit_a_hook_refused() {
+    let repo = Repo::new("skip_dup_hook");
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    repo.write("a", "a\n");
+    repo.git(&["add", "a"]);
+    repo.git(&["commit", "-q", "-m", "A"]);
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("m", "m\n");
+    repo.git(&["add", "m"]);
+    repo.git(&["commit", "-q", "-m", "M"]);
+    repo.git(&["switch", "-q", "topic"]);
+    let a = repo.git(&["rev-parse", "topic"]);
+    // Refuses the first commit only.
+    repo.hook(
+        "prepare-commit-msg",
+        "[ -f .git/refused ] && exit 0\ntouch .git/refused\nexit 1",
+    );
+    repo.rebase_with_todo(&format!("pick {a} A\npick {a} A\n"))
+        .expect_err("the hook refuses the first pick");
+
+    let result = ctrlgit_core::ops::skip_operation(repo.root(), "rebase");
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!repo.in_rebase(), "todo: {:?}", repo.todo());
+    assert_eq!(repo.subjects(), "A M", "the second pick of A was lost");
+}
+
+/// The hook refuses B, the second commit (git 2.39 then also adds the step before it to `done`
+/// once more): Skip goes on without B.
+#[test]
+fn operation_skip__goes_on_after_a_second_commit_a_hook_refused() {
+    let repo = stopped_by_a_hook("skip_second", "grep -q '^B$' \"$1\" && exit 1; exit 0");
+
+    let result = ctrlgit_core::ops::skip_operation(repo.root(), "rebase");
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!repo.in_rebase(), "todo: {:?}", repo.todo());
+    assert_eq!(repo.subjects(), "A M");
+}
+
+/// The hook refuses B until the file B adds is fixed: the fix staged, Continue commits B with it.
+#[test]
+fn operation_continue_operation__commits_the_fix_staged_on_a_file_a_second_step_adds() {
+    let repo = stopped_by_a_hook(
+        "fixed_second",
+        "grep -q '^B$' \"$1\" || exit 0\ngrep -q fixed b 2>/dev/null || exit 1",
+    );
+    repo.write("b", "b fixed\n");
+    repo.git(&["add", "b"]);
+
+    let result = ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None);
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!repo.in_rebase(), "todo: {:?}", repo.todo());
+    assert_eq!(repo.subjects(), "B A M");
+    assert_eq!(repo.git(&["show", "HEAD:b"]), "b fixed");
+}
+
+/// An interactive rebase of A, B and C whose hook refuses B: once the hook is gone, Continue
+/// commits B and finishes the rebase (not git's "The previous cherry-pick is now empty").
+#[test]
+fn operation_continue_operation__finishes_a_second_step_a_hook_refused_in_an_interactive_rebase() {
+    let repo = Repo::new("interactive_second");
+    repo.git(&["switch", "-q", "-c", "topic"]);
+    let mut todo = String::new();
+    for file in ["a", "b", "c"] {
+        repo.write(file, &format!("{file}\n"));
+        repo.git(&["add", file]);
+        let subject = file.to_uppercase();
+        repo.git(&["commit", "-q", "-m", &subject]);
+        todo.push_str(&format!(
+            "pick {} {subject}\n",
+            repo.git(&["rev-parse", "HEAD"])
+        ));
+    }
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("m", "m\n");
+    repo.git(&["add", "m"]);
+    repo.git(&["commit", "-q", "-m", "M"]);
+    repo.git(&["switch", "-q", "topic"]);
+    repo.hook(
+        "prepare-commit-msg",
+        "grep -q '^B$' \"$1\" && exit 1; exit 0",
+    );
+    repo.rebase_with_todo(&todo)
+        .expect_err("the hook refuses B");
+    repo.no_hook();
+
+    let result = ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None);
+
+    assert!(result.is_ok(), "{result:?}");
+    assert!(!repo.in_rebase(), "todo: {:?}", repo.todo());
+    assert_eq!(repo.subjects(), "C B A M");
+}

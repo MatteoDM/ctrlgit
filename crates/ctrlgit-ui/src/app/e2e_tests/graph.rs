@@ -2002,17 +2002,31 @@ fn e2e_a_history_read_again_comes_with_whether_the_commit_shown_is_on_head() {
 }
 
 /// While a commit that is not in HEAD's history is shown and HEAD's history goes past the rows
-/// loaded, whether it is on HEAD's branch is unknown: each page appended goes on with the walk
-/// of HEAD's history from where it left the rows, with the graph's map of the rows, instead of
-/// walking them all again. After each frame the answer is the one walking all the rows gives.
+/// loaded, whether it is on HEAD's branch is unknown until the rows tell (the commit forked past
+/// them): each page appended goes on with the walk of HEAD's history from where it left the
+/// rows, with the graph's map of the rows, instead of walking them all again. After each frame
+/// the answer is the one the rows so far give.
 #[test]
 fn e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walking_all_again() {
     run_isolated!(
         "e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walking_all_again",
         |area| {
-            // Main's 1200 commits and `skewed`, off the 20th newest and dated after them all:
-            // the first row, then pages of 500 appended without reading the history again.
+            // Main's 1200 commits and `far`, off the 100th newest (past the first page) and
+            // dated after them all: the first row, then pages of 500 appended without reading
+            // the history again. Off a commit of the first page, the rows would tell at once
+            // that it is not on HEAD's branch (the review of 0.32, I1).
             let repo = repo_with_a_commit_dated_before_its_parent(area, 1200, 1200);
+            let tree = git_stdout(&repo, &["rev-parse", "main~100^{tree}"]);
+            let output = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["commit-tree", tree.trim(), "-p", "main~100", "-m", "far"])
+                .env("GIT_COMMITTER_DATE", "1900080000 +0000")
+                .output()
+                .expect("git commit-tree");
+            assert!(output.status.success());
+            let far = String::from_utf8_lossy(&output.stdout).trim().to_string();
+            git(&repo, &["branch", "far", &far]);
             let config = CtrlGitConfig {
                 initial_load_commits: 50,
                 repository_refresh_interval_seconds: 3600,
@@ -2025,9 +2039,9 @@ fn e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walki
                 .repo_state
                 .as_ref()
                 .and_then(|r| r.rows.first())
-                .filter(|row| row.subject == "skewed")
+                .filter(|row| row.subject == "far")
                 .map(|row| row.hash.clone())
-                .expect("skewed is the first row");
+                .expect("far is the first row");
             d.app.select_commit(shown.clone());
             d.run_until("the commit's details", |app| {
                 app.commit_detail.as_ref().is_some_and(|c| c.hash == shown)
@@ -2061,7 +2075,7 @@ fn e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walki
                 assert_eq!(epoch, d.app.graph_rows_epoch, "for these rows");
                 assert_eq!(
                     answer,
-                    crate::branch_menu::is_ancestor(state, &shown, &head),
+                    crate::branch_menu::rows_tell(state, &shown, &head),
                     "over {} rows",
                     state.rows.len()
                 );
@@ -2074,11 +2088,11 @@ fn e2e_whether_a_commit_off_head_is_on_head_goes_on_over_each_page_without_walki
                 "gone on over each page with the graph's map"
             );
             let state = d.app.repo_state.as_ref().unwrap();
-            assert_eq!(state.rows.len(), 1203);
+            assert_eq!(state.rows.len(), 1204);
             assert_eq!(
                 d.app.inspector_state.cached_on_head.as_ref().map(|c| c.3),
                 Some(Some(false)),
-                "known once HEAD's history is all loaded"
+                "known once the rows reach where it forked"
             );
         }
     );

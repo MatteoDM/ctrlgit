@@ -2857,11 +2857,22 @@ fn e2e_conflicts_are_previewed_before_a_merge_and_the_merge_runs_from_there() {
                 matches!(app.prompt_modal, Some(PromptModal::ConflictPreview(_)))
             });
             assert!(d.has("1 file in conflict:"), "{:?}", d.visible_labels());
+            // The rebase replayed commit by commit needs `merge-tree` onto a tree (git 2.45,
+            // `MERGE_TREE_TREES_GIT`); an older git says why it shows the merge alone.
+            let replays =
+                ctrlgit_core::ops::git_version(&d.app.repo_root).is_none_or(|(major, minor, _)| {
+                    (major, minor) >= ctrlgit_core::ops::MERGE_TREE_TREES_GIT
+                });
+            let rebase_said = if replays {
+                "Stops at commit 1 of 1"
+            } else {
+                "1 commit(s) to replay. This Git is older than"
+            };
             assert!(
                 d.visible_labels()
                     .iter()
-                    .any(|label| label.starts_with("Stops at commit 1 of 1")),
-                "the rebase too: {:?}",
+                    .any(|label| label.starts_with(rebase_said)),
+                "the rebase too, {rebase_said:?}: {:?}",
                 d.visible_labels()
             );
             assert_eq!(head_hash(&repo), head, "nothing ran");

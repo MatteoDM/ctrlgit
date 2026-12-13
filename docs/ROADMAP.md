@@ -27,6 +27,8 @@ Revisione della release del 10/12/2026: [`reviews/REVISIONE_RELEASE_0.31.0.md`](
 3, 6, 11 e 20 corretti prima della release (fase 5b di [`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md)); gli
 altri 21 minori (4, 5, 7–10, 12–19, 21–27) sono nelle voci qui sotto che la citano, il 4 anche nei *Limiti noti*.
 
+Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md) (diff `v0.31.0..a254e7ae`). I1–I9 e i minori 1, 7, 25 e 26 corretti prima della release (fase 8b di [`reviews/PIANO_0_32.md`](reviews/PIANO_0_32.md)); gli altri 25 minori (2–6, 8–24, 27–29) e le domande D3–D7 sono nella voce *Dalla revisione mirata della 0.32* qui sotto; il residuo di I1 e il minore 20 anche nei *Known issues* della 0.32.0.
+
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
 (filoni A–D, in `main` dal 15/11).
@@ -145,6 +147,83 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   problems*; con una contro-revisione. Lettori in parallelo per area (skill `project-spec`). **L.**
 
 ### Media priorità
+
+- [ ] **Dalla revisione mirata della 0.32** ([`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md),
+  dove ogni punto ha dove, percorso e correzione proposta). Nessuno è una regressione dalla 0.31.0, salvo il 15. **S**
+  ciascuno dove non è detto altro.
+  - *La fermata e lo strumento di merge*:
+    - **minore 2**, "added by us/them" detto come cancellato/modificato. **Fatto quando** per `AU`/`UA` lo
+      strumento dice "added on one side only" con *Keep the file* e *Delete the file*, con un test;
+    - **minore 3**, un file binario cancellato/modificato senza i pulsanti espliciti. **Fatto quando** mostra chi ha
+      cancellato e *Delete the file*, o la scheda e il `CHANGELOG` dicono "text file";
+    - **minore 4**, processi in più nei pulsanti del cancellato/modificato. **Fatto quando** *Delete the file* lancia
+      1 processo e *Keep modified version* al più 2;
+    - **minore 5**, con lo scorrimento laterale il testo dell'*Output* tocca il numero di riga. **Fatto quando** c'è
+      un margine o una linea fra numeri e testo;
+    - **minore 6**, a 1000x700 l'intestazione dell'*Output* su due righe lascia una fascia vuota. **Fatto quando**
+      la fascia non c'è.
+  - *Lo stato aperto/chiuso*:
+    - **minore 8**, la scheda attiva chiusa tiene la sua vista e la ritrova alla riapertura (domanda D5). **Fatto
+      quando** scheda attiva e non attiva chiuse si comportano allo stesso modo, con un test;
+    - **minore 9**, un click su una cartella di rami mentre il filtro dei ref è attivo cambia lo stato senza
+      vedersi. **Fatto quando** mentre si filtra il click non salva, o chiude davvero per la durata del filtro;
+    - **minore 10**, il tooltip della riga sopra il menu del trascinamento. **Fatto quando** uno screenshot subito
+      dopo il rilascio mostra il menu senza tooltip.
+  - *Il Performance Report*:
+    - **minore 11**, l'altezza della finestra: a 1080p il contesto si legge solo scorrendo, senza barra; alla
+      finestra minima con lo zoom al 180 % esce dallo schermo. **Fatto quando** a 1080p si legge intero o la barra
+      si vede, e un test con 404×252 punti tiene la finestra nello schermo;
+    - **minore 12**, su Windows `scrub` può non togliere un percorso tra virgolette con le barre raddoppiate (solo
+      sospetto). **Fatto quando** un test unitario con `"C:\\\\Users\\\\x\\\\repo"` dà `<repository>`;
+    - **minore 13**, ai bordi del *near* il valore scritto e l'esito non concordano. **Fatto quando** è deciso se
+      importa e, se sì, c'è un test del bordo del 90 %;
+    - **minore 14**, `Verdict::of(NaN, …)` dà *pass*. **Fatto quando** NaN dà nessun esito o *FAIL*, con un test.
+  - *La lettura dello stato*:
+    - **minore 15**, con molti sottomoduli piccoli ogni lettura parte un thread di ricerca per processore
+      (regressione nel numero di thread). **Fatto quando** uno stato su un indice sotto la soglia di divisione non
+      parte thread di ricerca (test che li conta) e la misura a macchina scarica o sul nodo Windows non mostra
+      differenza con la 0.31.0;
+    - **minore 16**, il commento di `untracked_walk.rs` dice una priorità che il codice non imposta. **Fatto quando**
+      dice priorità normale e il suo costo;
+    - **minore 17**, il log del ripiego su git perde la causa. **Fatto quando** con una cartella illeggibile il log
+      la nomina.
+  - *Il trascinamento*:
+    - **minore 18**, il rifiuto del force push con lease tagliato nella barra di stato, con "Git error:". **Fatto
+      quando** a 1280 px la barra, o un avviso, dice che c'è un commit di qualcun altro e che niente è stato mandato;
+    - **minore 19**, con un'operazione ferma il menu offre *Merge* e *Rebase*. **Fatto quando** non sono offerti e
+      la nota dice perché, con un test su `drop_menu_for`;
+    - **minore 20**, il push semplice dal menu rifiutato mostra solo l'errore di git (anche nei *Known issues*).
+      **Fatto quando** apre la spiegazione del push della barra, o dice di fare fetch e riprovare, con un e2e. **M**;
+    - **minore 21**, *Push … and set upstream* offerto per un ramo che traccia già l'upstream sparito. **Fatto
+      quando** la voce manca se `branch.<b>.merge` è già quel ramo, con un test;
+    - **minore 22**, nessun comando di palette per il fast-forward di un ramo non attivo. **Fatto quando** c'è
+      *Git: Fast-forward Branch to Its Upstream…* o una decisione scritta che non serve. **M**;
+    - **minore 23**, il *Merge* di un ramo non attivo rifiutato lascia attivo l'altro ramo senza dirlo. **Fatto
+      quando** il messaggio dice quale ramo è ora attivo;
+    - il **residuo di I1**: rami divergenti con un tip oltre la pagina caricata, o con una storia vecchia fusa,
+      ricevono ancora il menu "storia non caricata" (anche nei *Known issues*). **Fatto quando** il menu chiede a
+      git (`rev-list --left-right --count`) su un thread quando le righe non sanno rispondere, con un e2e. **M**.
+  - *Le git dalla 2.39*:
+    - **minore 24**, i dettagli di un tag di un tag con git sotto la 2.44 mostrano il tag interno. **Fatto quando**
+      `read_tag_detail` dà il commit con ogni git, con un test nella matrice;
+    - **minore 27**, i test UI non sono nella matrice delle git vecchie. **Fatto quando** `test-guard-with-git.sh`
+      fa girare anche `ctrlgit-ui` con la git minima, o Matteo decide che non serve;
+    - **minore 28**, il ramo `== (2, 54)` di `git/exec.rs` senza costante. **Fatto quando** ha la sua costante
+      commentata come chiede R9.8;
+    - **minore 29**, con la 2.39 un `--continue` dal terminale seguito dalla correzione di un file che il commit
+      aggiunge fallisce ancora, e *Skip* dopo un `git rebase --continue` rifiutato nel terminale ripesca il passo,
+      come `git rebase --skip` (dalla contro-revisione della 8b; scritti nella scheda `operation`). **Fatto quando** è corretto o resta come limite
+      deciso.
+  - *Domande per Matteo* (la revisione, sezione *Domande*; finché non risponde resta com'è):
+    - **D3**, lo strumento si riapre a tutta finestra a ogni ritorno su una scheda ferma, anche se chiuso con `Esc`;
+    - **D4**, il *Force Push* dal trascinamento quando il locale è solo indietro (dopo un `reset --hard` di un ramo
+      pubblicato il lease passerebbe);
+    - **D5**, un repository chiuso e riaperto nella stessa sessione riparte dai valori di partenza o ritrova lo
+      stato (minore 8);
+    - **D6**, un `exec` fallito in un rebase avviato dal terminale non apre la vista;
+    - **D7**, un ramo che traccia un remoto con un altro nome, lasciato sulla riga del remoto, offre di pubblicare il
+      ramo col suo nome.
+    **Fatto quando** Matteo ha risposto e la risposta è nelle *Decisioni prese* o è un difetto con la sua voce.
 
 - [ ] **La lettura in processo dello stato è più lenta nella 0.31.0 che nella 0.30.1 sul nodo
   Windows** (trovato nella fase 1 della 0.32, [`reviews/MISURA_FASE1_0.32.md`](reviews/MISURA_FASE1_0.32.md)):

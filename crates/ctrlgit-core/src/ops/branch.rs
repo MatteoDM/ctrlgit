@@ -341,7 +341,8 @@ pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
 /// Fast-forwards local `branch` to `to` (a branch, remote branch or commit, named as
 /// [`fast_forward`] takes it) without checking it out. The checked-out branch goes through
 /// `merge --ff-only`; any other branch is moved with a fetch from the repository itself, which
-/// refuses non-fast-forward updates and branches checked out in another worktree.
+/// refuses non-fast-forward updates and branches checked out in another worktree, and goes into
+/// no submodule.
 pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> {
     not_an_option(branch, "branch")?;
     not_an_option(to, "reference")?;
@@ -367,11 +368,15 @@ pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> 
             "Cannot fast-forward '{branch}' to '{to}': '{branch}' has commits that '{to}' does not contain."
         )));
     }
+    // `--no-recurse-submodules`: with `submodule.recurse` or `fetch.recurseSubmodules` set, git
+    // also fetches every submodule from its remote, over the network, and fails when one does
+    // not answer, after the branch has moved.
     git_exec(
         root,
         &[
             "fetch",
             "--no-write-fetch-head",
+            "--no-recurse-submodules",
             ".",
             &format!("{target}:refs/heads/{branch}"),
         ],

@@ -502,6 +502,15 @@ fn is_gits_own_line(line: &str) -> bool {
     if line.starts_with("hint:") || line.starts_with("error: '") && line.ends_with("hook failed") {
         return true;
     }
+    // What `git cherry-pick` and `git revert` add as they give up (`die("%s failed")`; 2.39 to
+    // 2.45 at least, not 2.56), after the hook's own lines: the panel's title says it already,
+    // and it took one of the hook's three lines (review before 0.32.0, minor 26).
+    if matches!(
+        line.trim_end(),
+        "fatal: cherry-pick failed" | "fatal: revert failed"
+    ) {
+        return true;
+    }
     // A hook's own `error: Missing JIRA issue key` stays; git's lines around it go.
     [
         "error: failed to push some refs",
@@ -1027,6 +1036,19 @@ mod tests {
         );
         let long = "x".repeat(300);
         assert_eq!(output_tail(&long, 3)[0].chars().count(), 200);
+    }
+
+    #[test]
+    fn the_tail_leaves_out_the_line_older_gits_add_as_a_pick_gives_up() {
+        let error = "Git error: JIRA: no ticket key\nerror: 'prepare-commit-msg' hook failed\nfatal: cherry-pick failed";
+        assert_eq!(output_tail(error, 3), ["JIRA: no ticket key"]);
+        let error = "Git error: JIRA: no ticket key\nfatal: revert failed";
+        assert_eq!(output_tail(error, 3), ["JIRA: no ticket key"]);
+        // A hook's own `fatal:` stays.
+        assert_eq!(
+            output_tail("fatal: ticket service down", 3),
+            ["fatal: ticket service down"]
+        );
     }
 
     #[test]
