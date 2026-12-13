@@ -244,11 +244,13 @@ node. A rule marked *Enforced* fails one of those commands; the workflows run th
   it reads the version already cached (`ops::git_version`, never a process more to learn it), has its constant
   (`<WHAT>_GIT: (u32, u32)`) with a comment saying why it is needed and when it can go, and is tested by the old
   gits (`scripts/test-guard-with-git.sh`, R9.7). When the LTS distributions move to a newer git, the oldest tested
-  git goes up and the branches below it go. *Source: Matteo, 2026-12-13 (0.32 phase 7), against a client split by
-  git version; decision D17.* *Followed (review): 0.32 adds two branches, `FOR_EACH_REF_PEELS_GIT` (2.44) and
+  git goes up and the branches below it go, except a check below the oldest tested git that only says what that
+  git lacks (D17), instead of a git error: that one stays. *Source: Matteo, 2026-12-13 (0.32 phase 7), against a
+  client split by git version; decision D17; the exception approved by Matteo on 2026-12-13 (0.32 phase 8).* *Followed (review): 0.32 adds two branches, `FOR_EACH_REF_PEELS_GIT` (2.44) and
   `MERGE_TREE_TREES_GIT` (2.45); `PULL_AUTOSTASH_GIT` (2.51) follows what that git does. `UPDATE_REFS_GIT`,
-  `MERGE_TREE_GIT` (2.38) and `MAINTENANCE_GIT` (2.30) are below the oldest tested git and stay for now: they make a
-  git below it say what it lacks (D17) instead of failing (`docs/ROADMAP.md`, "Le git più vecchie della 2.39").*
+  `MERGE_TREE_GIT` (2.38) and `MAINTENANCE_GIT` (2.30) are below the oldest tested git and stay by the exception:
+  they make a git below it say what it lacks (D17) instead of failing, as do `git init -b` (2.28, recognised from
+  git's message) and the stash of staged files only (2.35, from git's error).*
 
 ## 10. User interface
 
