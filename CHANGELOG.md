@@ -12,6 +12,8 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-13
+
 ### Changed
 - **CtrlGit is tested with Git 2.39 and later**, the git of Debian 12 and of macOS, down from 2.45:
   every test of the core passes with 2.39.5, 2.43.7 (Ubuntu 24.04), 2.45.4 and 2.56.1. The banner
@@ -4732,7 +4734,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.31.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.32.0...HEAD
+[0.32.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.0...v0.30.1
 [0.30.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.29.1...v0.30.0
