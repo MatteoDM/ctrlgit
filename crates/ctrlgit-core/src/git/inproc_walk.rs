@@ -425,10 +425,14 @@ mod tests {
             let tips = pick(&mut random, tips_n);
             let hidden_n = random.below(5);
             let hidden = pick(&mut random, hidden_n);
+            // `^<commit>`, which every git reads on `--stdin` (a `--not` line, before 2.43, not).
             let mut input = tips.join("\n");
-            input.push_str("\n--not\n");
-            input.push_str(&hidden.join("\n"));
             input.push('\n');
+            for commit in &hidden {
+                input.push('^');
+                input.push_str(commit);
+                input.push('\n');
+            }
             let by_git: Vec<String> = git(area, &["rev-list", "--stdin"], Some(&input))
                 .lines()
                 .map(str::to_string)

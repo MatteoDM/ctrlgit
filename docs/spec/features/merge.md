@@ -98,7 +98,7 @@ onto it, would leave in conflict, and at which commit the rebase would stop.
 - **Reads**: the merge: `git merge-tree --write-tree --name-only --no-messages -z <current> <branch>`. The rebase:
   `git rev-list --reverse --cherry-pick --right-only --no-merges --format=%H%x00%s <branch>...<current>`, then for
   each commit to replay, at most 20 (`REBASE_PREVIEW_COMMITS`), `git merge-tree --write-tree --name-only
-  --no-messages -z --merge-base=<commit>^ <tree so far> <commit>` (Git 2.44 or newer), until the first that conflicts.
+  --no-messages -z --merge-base=<commit>^ <tree so far> <commit>` (Git 2.45 or newer), until the first that conflicts.
   The git version comes from the window's git check: no process.
 - **Thread**: *background* (`read_then`); the dialog opens with its result. Nothing is written to the repository,
   the index or the working tree.
@@ -106,7 +106,7 @@ onto it, would leave in conflict, and at which commit the rebase would stop.
   '<branch>'**, each with *No conflicts* or *N file(s) in conflict:* and the files; for the rebase *Stops at commit i
   of n, <short hash> "<subject>", on N files:*, *N commits replay without conflicts* (*1 commit replays without
   conflicts*), *The first 20 of N commits replay without conflicts (later ones are not checked)*, *'<current>' has no
-  commit to replay*, or with Git older than 2.44 *N commit(s) to replay. This Git is older than 2.44 and can't replay
+  commit to replay*, or with Git older than 2.45 *N commit(s) to replay. This Git is older than 2.45 and can't replay
   them one by one here: the merge above is a guide*. A footnote says *Computed from the commits with git merge-tree:
   uncommitted changes are not counted, and nothing was changed.* Buttons: **Close (Esc)**, **Merge '<branch>'**
   (`merge.into-current`) and **Rebase onto '<branch>'** (`rebase.onto`), shortened to **Merge** / **Rebase** when

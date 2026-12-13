@@ -326,64 +326,46 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     tracciati, uno scatto sul grafo e uno sulla lista): se la lista scorre meno di 100 punti per
     scatto si corregge, altrimenti si scrive che è solo Xvfb. **S**.
 
-- [ ] **Le git più vecchie della 2.45** (piano della 0.31, fase 1; decisione di Matteo dell'08/12/2026:
-  minimo provato 2.45 e questa voce). CtrlGit è provato da Git 2.45 (`RECOMMENDED_GIT`): tutti i test
-  di `ctrlgit-core` passano con 2.45.4 e 2.56.1 (`scripts/test-guard-with-git.sh`). Con una git più
-  vecchia gira, con l'avviso sopra il grafo (mai un blocco), ma i test trovano cose sbagliate. Test
-  falliti su 1672: 2.44.4: 4; 2.43.7: 4; 2.42.4: 35; 2.39.5: 44; 2.35.8: 81. Le git delle LTS:
-  **Debian 12 ha la 2.39** (provata con la 2.39.5; la git di Apple su macOS è la stessa), **Ubuntu
-  24.04 la 2.43** (provata con la 2.43.7); l'avviso lì compare a ogni avvio (*Dismiss* non si ricorda
-  fra un avvio e l'altro). **Matteo, 08/12/2026: è la prima fase della candidata alla 1.0**, con i
-  punti che toccano la 2.39 e la 2.43 (1, 4, e quelli di 5 e 6 che toccano Debian 12): il minimo provato
-  scende allora a 2.39; i punti 2 e 3 (sotto la 2.38) restano qui. Ogni punto è chiuso quando il suo **Fatto quando** è vero; **la voce** è chiusa quando lo
-  script passa con la git più vecchia scelta e `RECOMMENDED_GIT`, README, guida e avviso scendono a
-  quella versione. Un fallimento si riproduce con `scripts/test-guard-with-git.sh --build <versione>`
-  e poi `scripts/test-guard-with-git.sh <versione>`. (Dalla fase 5b della 0.31: l'ordine del
-  cherry-pick, `in_graph_order`, esclude già i commit con `^`, provato con 2.39.5, 2.42.4, 2.45.4 e
-  2.56.1; l'avviso dice "older than 2.37" per le conferme, come mostrano i test del guard, minori 11 e
-  20 della revisione mirata.)
-  1. **Push con lease sotto la 2.43** — **Debian 12 sì**, Ubuntu 24.04 no. Il controllo del *force
-     with lease* e la spiegazione di un push rifiutato (`ops::remote`, `ops::explain_push_refusal`)
-     passano a `git rev-list --stdin` un `--not`: la 2.35 e la 2.39 lo rifiutano ("options not
-     supported in --stdin mode": il push con lease fallisce), la 2.42 lo legge diversamente (un push
-     lecito rifiutato, una riscrittura presa per *OwnUnverified*). Circa 35 test di `test_push_ops.rs`
-     e `ops_workflows_e2e.rs`, più `the_commits_and_their_order_are_git_revlists_whatever_the_dates`
-     (`inproc_walk.rs`, che usa la stessa forma). **Fatto quando** i commit da escludere sono scritti
-     come `^<commit>`, che ogni git legge, e quei test passano con 2.35.8, 2.39.5 e 2.42.4.
-  2. **`safe.bareRepository` sotto la 2.38: sicurezza** — nessuna delle due LTS (la 2.39 l'ha).
-     CtrlGit passa `safe.bareRepository=explicit` per non aprire un repository bare nascosto in una
-     cartella senza `.git`; una git più vecchia ignora la chiave e le impostazioni di quel repository
-     girano (`repo_trust_what_git_takes.rs`, 3 test con la 2.35.8). **Fatto quando** con una git sotto
-     la 2.38 CtrlGit non lancia git in una cartella così (o la rifiuta prima), e i 3 test passano con
-     2.35.8.
-  3. **Il guard negli sparse checkout sotto la 2.37** — nessuna delle due LTS. Prima della 2.37 git
-     non tratta come normale un file *Skip Worktree* presente su disco: l'elenco di ciò che va perso
-     sbaglia (`working_tree_preview.rs`, 4 test con la 2.35.8). **Fatto quando** il guard segue la
-     regola della git che gira (`ops::git_version`) e i 4 test passano con 2.35.8 e 2.56.1.
-  4. **Letture che danno un risultato diverso da git sotto la 2.45** — **Debian 12 e Ubuntu 24.04**:
-     `a_folder_in_a_git_folder_gives_its_working_tree` (una cartella dentro `.git` apre la cartella
-     sopra invece del working tree, `hidden_bare_repository.rs`), `refresh_reads_match_git_test` (un
-     tag annidato letto in processo diversamente da git), `whole_conflicts_agree_with_git_on_random_merges`
-     (`git merge-file` fallisce su un caso casuale). Solo con la 2.44: l'anteprima dei conflitti del
-     rebase, dove `git merge-tree` rifiuta un albero come base ("expected commit type":
-     `a_rebase_preview_says_which_commit_stops_on_which_files`,
-     `the_conflict_preview_reads_the_branch_and_an_unambiguous_name_is_kept`). **Fatto quando** questi
-     test passano con 2.39.5, 2.43.7 e 2.44.4.
-  5. **I casi minori** — **Debian 12**: `git stash store` che accetta un commit che non è uno stash
-     (`lost_commits.rs`), gli id accorciati di `range-diff` (`range_diff.rs`), un drop continuato fino
-     in fondo che l'Undo non riconosce più come drop (`a_drop_continued_or_skipped_to_its_end_is_undone_as_a_drop`).
-     Solo sotto la 2.39: il drop e il suo Undo con i rami impilati senza `--update-refs` (prima della
-     2.38; 7 test di `drop_commits.rs` non controllano la versione), il fetch in background che scrive
-     `FETCH_HEAD` (il watcher si sveglia a ogni fetch, `refresh_ops.rs`), il clone sparse parziale
-     (`large_repos.rs`), un drop fermato da un hook (`test_hooks.rs`). **Fatto quando** ognuno fa con
-     la git vecchia ciò che la guida dice, o lo dice, e il suo test passa con 2.35.8.
-  6. **I test che danno per scontata una git nuova** — tutte le git sotto la 2.46:
-     `status_follows_show_untracked_files_in_process_and_with_git` scrive `status.showUntrackedFiles
-     =false`, che git accetta dalla 2.46 (va scritto `no`). Solo sotto la 2.39: il protocollo `file`
-     nei sottomoduli annidati delle fixture (`submodule_management.rs`, `submodule_push.rs`: 18 test),
-     le premesse sulla cache degli untracked (`refresh_git_view.rs`, `status_choice.rs`). **Fatto
+- [ ] **Le git più vecchie della 2.39** (piano della 0.31, fase 1; decisione di Matteo dell'08/12/2026;
+  fase 7 della 0.32, 13/12/2026). CtrlGit è provato dalla Git 2.39 (`RECOMMENDED_GIT`, la git di Debian 12
+  e di macOS): tutti i test di `ctrlgit-core` passano con 2.39.5, 2.42.4, 2.43.7 (Ubuntu 24.04), 2.44.4,
+  2.45.4 e 2.56.1 (`scripts/test-guard-with-git.sh`). Con una git più vecchia
+  gira, con l'avviso sopra il grafo (mai un blocco), ma i test trovano cose sbagliate: con la 2.35.8
+  falliscono 40 test su 1682 (erano 81 prima della fase 7). Nessuna LTS che CtrlGit vuole servire ha
+  una git così. La voce è chiusa quando lo script passa con la git più vecchia scelta e
+  `RECOMMENDED_GIT`, README, guida e avviso scendono a quella versione. Un fallimento si riproduce con
+  `scripts/test-guard-with-git.sh --build <versione>` e poi `scripts/test-guard-with-git.sh <versione>`.
+  (Fatti nella fase 7: il push con lease e la spiegazione di un push rifiutato scrivono `^<commit>` invece
+  di `--not` su `rev-list --stdin`; una cartella in `.git/modules/<nome>` apre il sottomodulo con
+  `--git-dir=.`; il tag di un tag letto con git; `stash store` controlla il commit come la 2.43;
+  `range-diff` con `-c core.abbrev=no`; il passo rimesso nel todo da un hook con la 2.39 (e solo
+  quello: mai un pick che git non ha potuto avviare, `rebase_rescheduled_step.rs`);
+  `MERGE_TREE_TREES_GIT` è 2.45, non 2.44; i test di `status.showUntrackedFiles=false` e di `git
+  merge-file --diff-algorithm` saltano dicendo perché.)
+  1. **`safe.bareRepository` sotto la 2.38: sicurezza.** CtrlGit passa `safe.bareRepository=explicit`
+     per non aprire un repository bare nascosto in una cartella senza `.git`; una git più vecchia ignora
+     la chiave e le impostazioni di quel repository girano (`repo_trust_what_git_takes.rs`, 3 test con
+     la 2.35.8). **Fatto quando** con una git sotto la 2.38 CtrlGit non lancia git in una cartella così (o
+     la rifiuta prima), e i 3 test passano con 2.35.8.
+  2. **Il guard negli sparse checkout sotto la 2.37.** Prima della 2.37 git non tratta come normale un
+     file *Skip Worktree* presente su disco: l'elenco di ciò che va perso sbaglia
+     (`working_tree_preview.rs`, 4 test con la 2.35.8). **Fatto quando** il guard segue la regola della
+     git che gira (`ops::git_version`) e i 4 test passano con 2.35.8 e 2.56.1.
+  3. **I casi minori sotto la 2.39** — il drop e il suo Undo con i rami impilati senza `--update-refs`
+     (prima della 2.38; 8 test di `drop_commits.rs` non controllano la versione), il fetch in background
+     che scrive `FETCH_HEAD` (il watcher si sveglia a ogni fetch, `refresh_ops.rs`), il clone sparse
+     parziale (`large_repos.rs`), un drop fermato da un hook (`test_hooks.rs`), l'autostash di un merge
+     in un `includeIf "onbranch:"` (`git_autostash.rs`), un caso del generatore (`autostash-lost` in
+     `CheckoutWithAutostash`, seme `0x630f358bb779859`). **Fatto quando** ognuno fa con la git vecchia
+     ciò che la guida dice, o lo dice, e il suo test passa con 2.35.8.
+  4. **I test che danno per scontata una git nuova, sotto la 2.39**: il protocollo `file` nei
+     sottomoduli annidati delle fixture (`submodule_management.rs`, `submodule_push.rs`: 17 test, "transport 'file' not allowed"), le
+     premesse sulla cache degli untracked (`refresh_git_view.rs`, `status_choice.rs`: 3 test). **Fatto
      quando** ogni test prova il comportamento della git che gira, o salta dicendo perché, e lo script
      passa con la git più vecchia scelta.
+  5. **Le git fra 2.39 e 2.45 solo su Linux.** Il nodo Windows prova la sua Git for Windows (recente);
+     le git vecchie girano solo sul nodo Linux (`docs/DEVELOPMENT.md`, *Old gits on Linux only*, scelta
+     della fase 7). Si rivede se un utente Windows segnala una Git for Windows vecchia.
 
 - [ ] **La riga delle estensioni sconosciute nelle domande dei sottomoduli** (contro-revisione della
   fase 1 della 0.31, 08/12/2026). Le conferme che elencano ciò che va perso dicono, con

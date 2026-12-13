@@ -103,8 +103,10 @@ pub(super) fn render_conflict_preview(
                 ui,
                 true,
                 &format!(
-                    "{} commit(s) to replay. This Git is older than 2.44 and can't replay them one by one here: the merge above is a guide",
-                    rebase.commits
+                    "{} commit(s) to replay. This Git is older than {}.{} and can't replay them one by one here: the merge above is a guide",
+                    rebase.commits,
+                    ctrlgit_core::ops::MERGE_TREE_TREES_GIT.0,
+                    ctrlgit_core::ops::MERGE_TREE_TREES_GIT.1
                 ),
             ),
             Ok(RebasePreview {

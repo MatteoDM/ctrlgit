@@ -149,14 +149,23 @@ fn working_tree_of_git_folder(path: &Path, top: &Path) -> Option<PathBuf> {
     let Some(inner) = inner else {
         return Some(top.to_path_buf());
     };
-    let found = crate::git::exec::git_exec_bytes_within(
-        inner,
-        &["rev-parse", "--show-toplevel"],
-        ROOT_QUERY_TIMEOUT,
-    )
-    .ok()
-    .map(|out| PathBuf::from(String::from_utf8_lossy(&out).trim()))
-    .filter(|root| !root.as_os_str().is_empty() && has_dot_git(root));
+    // Git 2.45 takes by itself, under `safe.bareRepository=explicit` (set for a folder with no
+    // `.git`), the Git folders below `.git/modules/` and `.git/worktrees/`, and refuses any other
+    // (`is_implicit_bare_repo`); 2.38–2.44 refuse them all. `--git-dir=.` names those two kinds as
+    // the Git folder, which every git takes: what 2.45 does, with any git. With no
+    // `core.worktree` git gives the folder itself, which has no `.git` and falls back to `top`,
+    // as git's refusal.
+    let git_owns = inner
+        .strip_prefix(&dot_git)
+        .is_ok_and(|below| below.starts_with("modules") || below.starts_with("worktrees"));
+    let mut args = vec!["rev-parse", "--show-toplevel"];
+    if git_owns {
+        args.insert(0, "--git-dir=.");
+    }
+    let found = crate::git::exec::git_exec_bytes_within(inner, &args, ROOT_QUERY_TIMEOUT)
+        .ok()
+        .map(|out| PathBuf::from(String::from_utf8_lossy(&out).trim()))
+        .filter(|root| !root.as_os_str().is_empty() && has_dot_git(root));
     Some(found.unwrap_or_else(|| top.to_path_buf()))
 }
 

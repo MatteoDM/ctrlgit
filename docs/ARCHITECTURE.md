@@ -741,7 +741,7 @@ is the third; the code is the fourth.
 flowchart LR
   user([Person: a developer<br/>uses git every day, large repositories])
   app[System: CtrlGit<br/>Rust desktop app, egui and wgpu]
-  git[External: git<br/>installed, 2.45 or newer]
+  git[External: git<br/>installed, 2.39 or newer]
   helpers[External: what git starts<br/>ssh, git-lfs, Git Credential Manager,<br/>credential helpers, hooks, filters]
   curl[External: curl<br/>installed]
   cli[External: gh and glab<br/>when installed]

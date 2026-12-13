@@ -290,13 +290,15 @@ Puts a dropped or cleared stash back at the top of the stash list, with its mess
 - **Entry points**: *Restore to Stash List* (*Put this stash back at the top of the stash list (git stash store)*) in
   a lost stash's menu.
 - **Offered when**: the lost commits are shown and the row's kind is *stash*.
-- **Plan**: `git stash store -m <message> <hash>`.
+- **Plan**: `git rev-parse --end-of-options <hash>^1 <hash>: <hash>^1: <hash>^2: --` (the check of git 2.43's `stash
+  store`, which an older git lacks), then `git stash store -m <message> <hash>`.
 - **Thread**: *background*, queued in the repository (*Restoring stash '<message>'*).
 - **Danger**: None.
 - **Undo**: none (`undo.undo` follows `HEAD`'s reflog, not `refs/stash`); `stash.drop` drops it again.
 - **After**: the row leaves the list at once (it does not come back when git refuses); *Restored stash '<message>' as
   stash@{0}*.
-- **Refuses**: *Could not restore the stash: <git's message>* (git refuses a commit that is not a stash); a value that
+- **Refuses**: *Could not restore the stash: '<hash>' is not a stash-like commit* (with every git, as git 2.43 refuses
+  it), or git's own message; a value that
   starts with `-`: *'<value>' is not a valid commit: git would read it as an option.*
 - **Uses**: `reflog.lost-commits`, `stash.drop`.
 - **Tested by**: `crates/ctrlgit-core/tests/lost_commits.rs::a_dropped_stash_is_found_as_a_stash_and_put_back_in_the_list`,

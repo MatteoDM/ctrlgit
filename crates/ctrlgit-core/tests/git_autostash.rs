@@ -912,7 +912,7 @@ fn a_merge_autostashes_as_the_branch_options_and_merge_ff_say() {
 
 /// The gits a pull's autostash is checked with: the one on PATH, and those of
 /// `~/.cache/ctrlgit-gits/<version>/bin` when this machine has them (the Linux node keeps 2.35.8,
-/// the oldest tested 2.45.4, 2.56.0 and 2.56.1 there, built from their sources), each by its
+/// 2.39.5, the oldest tested, 2.45.4, 2.56.0 and 2.56.1 there, among others, built from their sources), each by its
 /// path.
 fn gits_to_check() -> Vec<Option<PathBuf>> {
     let mut gits = vec![None];

@@ -1118,9 +1118,12 @@ fn lease_on_integrated_tip(
     history.push(local.clone());
     history.sort();
     history.dedup();
-    // `<tip> --not <history>`: prints the tip when no state of the branch contained it.
-    let mut input = format!("{tip}\n--not\n");
+    // `<tip> ^<history>…`: prints the tip when no state of the branch contained it. Each
+    // commit to leave out is written `^<commit>`, which every git reads on `--stdin`: before 2.43
+    // git refuses a `--not` there (2.39) or reads it differently (2.42).
+    let mut input = format!("{tip}\n");
     for rev in &history {
+        input.push('^');
         input.push_str(rev);
         input.push('\n');
     }
@@ -1159,6 +1162,7 @@ const REAPPLIED_SCAN: usize = 1_000;
 
 /// The commits `tips` reach and none of `hidden` does (`git rev-list --stdin`, the revisions on
 /// its standard input: a reflog can hold more than a command line), at most `limit` of them.
+/// `hidden` are revisions (commits or names), each written `^<revision>`.
 fn commits_not_reached(
     root: &str,
     tips: &[&str],
@@ -1170,8 +1174,10 @@ fn commits_not_reached(
         input.push_str(tip);
         input.push('\n');
     }
-    input.push_str("--not\n");
+    // `^<commit>`, never a `--not` line: git before 2.43 refuses it on `--stdin` or reads it
+    // differently.
     for rev in hidden {
+        input.push('^');
         input.push_str(rev);
         input.push('\n');
     }

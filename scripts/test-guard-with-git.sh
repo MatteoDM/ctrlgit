@@ -3,8 +3,9 @@
 # of the 1.0: the guard foresees by itself what git throws away, so it must not depend on a git
 # version nobody tried). See docs/DEVELOPMENT.md, "Testing with other git versions".
 #
-#   scripts/test-guard-with-git.sh                 the oldest tested git (2.45.4, RECOMMENDED_GIT)
-#                                                  and the newest one in the cache
+#   scripts/test-guard-with-git.sh                 the oldest tested git (2.39.5, RECOMMENDED_GIT,
+#                                                  Debian 12's), Ubuntu 24.04's (2.43.7) and the
+#                                                  newest one in the cache
 #   scripts/test-guard-with-git.sh 2.56.1 ...      those versions of the cache
 #   scripts/test-guard-with-git.sh /opt/git/bin    the git of that folder
 #   scripts/test-guard-with-git.sh --build 2.57.0  download git 2.57.0 from kernel.org, check its
@@ -22,7 +23,8 @@
 set -euo pipefail
 
 cache="${CTRLGIT_GITS:-$HOME/.cache/ctrlgit-gits}"
-oldest="2.45.4"
+oldest="2.39.5"
+ubuntu="2.43.7"
 cd "$(dirname "$0")/.."
 
 if [[ "${1:-}" == "--build" ]]; then
@@ -54,8 +56,8 @@ versions=("$@")
 if [[ ${#versions[@]} -eq 0 ]]; then
     newest="$( (ls -1 "$cache" 2>/dev/null || true) | (grep -E '^[0-9]+\.[0-9]+\.[0-9]+$' || true) |
         sort -V | tail -n 1)"
-    versions=("$oldest")
-    [[ -n "$newest" && "$newest" != "$oldest" ]] && versions+=("$newest")
+    versions=("$oldest" "$ubuntu")
+    [[ -n "$newest" && "$newest" != "$oldest" && "$newest" != "$ubuntu" ]] && versions+=("$newest")
 fi
 
 out="${CARGO_TARGET_DIR:-target}/git-versions"

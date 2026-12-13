@@ -138,8 +138,8 @@ every platform; it keeps those that add settings (`GIT_CONFIG_PARAMETERS`, `GIT_
 (`GIT_SSH_COMMAND`, `GIT_EXEC_PATH`).
 
 **git.** CtrlGit runs the `git` on `PATH` (resolved once) or the executable chosen in Settings. It is tested from git
-2.45 on (`RECOMMENDED_GIT`): every test of `ctrlgit-core` passes from 2.45; with 2.43 and 2.44, 4 fail, with 2.35, 81
-(`scripts/test-guard-with-git.sh`, 2026-12-08). An older git runs, with a warning above the graph, never a block. What
+2.39 on (`RECOMMENDED_GIT`, Debian 12's git): every test of `ctrlgit-core` passes with 2.39.5, 2.43.7 (Ubuntu 24.04),
+2.45.4 and 2.56.1 (`scripts/test-guard-with-git.sh`, 0.32 phase 7); `docs/ROADMAP.md` says what fails below. An older git runs, with a warning above the graph, never a block. What
 an older git lacks:
 
 | git | What depends on it |
@@ -149,8 +149,7 @@ an older git lacks:
 | 2.35 | *Stash staged* (`git stash push --staged`) |
 | 2.37 | Below it, what a confirmation says a discard or a Hard Reset throws away may be wrong (the guard's tests pass with 2.39 and 2.42, not with 2.35; README) |
 | 2.38 | `rebase --update-refs` for stacked branches (`UPDATE_REFS_GIT`); `merge-tree --write-tree` for the conflict preview (`MERGE_TREE_GIT`) |
-| 2.43 | Below it, what CtrlGit says about a refused or forced push may be wrong (README) |
-| 2.44 | `merge-tree --merge-base` with trees, which replaying a rebase commit by commit needs (`MERGE_TREE_TREES_GIT`) |
+| 2.45 | `merge-tree --merge-base` with trees, which replaying a rebase commit by commit needs (`MERGE_TREE_TREES_GIT`; 2.44 wants a commit there) |
 | 2.47 | Commits, merges, rebases and fetches end with `git maintenance run --auto --detach`, which outlives them (the tests turn it off) |
 | 2.51 | `pull.autoStash` is read, and decides a pull's autostash alone (`PULL_AUTOSTASH_GIT`) |
 | 2.54 | Hooks set in the settings are switched off by name, one by one, for *Continue without hooks* (`config_hooks_off_by_name`) |
@@ -168,7 +167,7 @@ an older git lacks:
 | macOS | 11.0, arm64 and x86_64 | `LSMinimumSystemVersion` in `scripts/package.sh` |
 | Linux | The glibc of Ubuntu 22.04, x86_64 and aarch64; Wayland or X11 | `scripts/release_linux.sh`, the build images |
 | GPU | DirectX 12 or OpenGL (Windows), Vulkan or OpenGL (Linux), Metal (macOS), textures of 8192 pixels | `apps/ctrlgit/src/main.rs` |
-| git | 2.45 tested; older runs with a warning | `RECOMMENDED_GIT`, `crates/ctrlgit-core/src/ops/tools.rs` |
+| git | 2.39 tested; older runs with a warning | `RECOMMENDED_GIT`, `crates/ctrlgit-core/src/ops/tools.rs` |
 | OpenSSH | 8.4 for the questions in CtrlGit's dialog (8.1 on Windows 10, with `DISPLAY`) | `askpass.rs` |
 
 ## What is wanted and not yet true

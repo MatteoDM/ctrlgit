@@ -7,8 +7,11 @@ use super::*;
 pub const MERGE_TREE_GIT: (u32, u32) = (2, 38);
 
 /// The git whose `merge-tree --merge-base` takes trees, which replaying a rebase commit by
-/// commit needs.
-pub const MERGE_TREE_TREES_GIT: (u32, u32) = (2, 44);
+/// commit needs: 2.45 (`repo_get_oid_treeish`); 2.44 takes `--merge-base` but wants a commit
+/// there ("expected commit type"), and the preview failed with it (0.32 phase 7). A version
+/// branch (rule R9.8): before 2.45 git has no way to merge onto a tree; the rebase is then
+/// previewed as its merge. It goes once the oldest tested git (`RECOMMENDED_GIT`) is 2.45.
+pub const MERGE_TREE_TREES_GIT: (u32, u32) = (2, 45);
 
 /// How many commits a rebase preview replays at most, one git process each.
 pub const REBASE_PREVIEW_COMMITS: usize = 20;
@@ -79,7 +82,7 @@ pub struct RebasePreview {
     pub checked: usize,
     /// The first commit that conflicts, with its paths.
     pub stop: Option<RebaseStop>,
-    /// This git can't replay trees (older than 2.44): only the merge was previewed.
+    /// This git can't replay trees (older than 2.45): only the merge was previewed.
     pub not_replayed: bool,
 }
 

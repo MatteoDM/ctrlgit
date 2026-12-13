@@ -1183,6 +1183,24 @@ pub fn stash_drop(root: &str, ref_name: &str) -> AppResult<()> {
 /// stash.
 pub fn stash_store(root: &str, commit: &str, message: &str) -> AppResult<()> {
     not_an_option(commit, "commit")?;
+    // What git 2.43 checks before storing (`assert_stash_like`): a commit with a first and a
+    // second parent, the working tree and the index of a stash. An older git stored any commit,
+    // which then failed at every apply.
+    // One `rev-parse` of the four, which fails when one is not there (`--`: revisions only).
+    let stash_like = [
+        format!("{commit}^1"),
+        format!("{commit}:"),
+        format!("{commit}^1:"),
+        format!("{commit}^2:"),
+    ];
+    let mut check = vec!["rev-parse", "--end-of-options"];
+    check.extend(stash_like.iter().map(String::as_str));
+    check.push("--");
+    if git_exec(root, &check).is_err() {
+        return Err(AppError::Refused(format!(
+            "'{commit}' is not a stash-like commit"
+        )));
+    }
     git_exec(root, &["stash", "store", "-m", message, commit])?;
     Ok(())
 }

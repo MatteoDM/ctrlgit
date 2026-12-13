@@ -752,7 +752,7 @@ too old, with the way to fix it.
 - **Kind**: Read
 - **Function**: `ctrlgit_core::ops::check_git_installation() -> GitInstallation` (`Ready`, `Old`, `Missing`);
   `CtrlGitApp::keep_git_checked`, `render_git_check_banner`.
-- **Implemented in**: `crates/ctrlgit-core/src/ops/tools.rs` (`RECOMMENDED_GIT = (2, 45)`, `parse_git_version`);
+- **Implemented in**: `crates/ctrlgit-core/src/ops/tools.rs` (`RECOMMENDED_GIT = (2, 39)`, `parse_git_version`);
   `crates/ctrlgit-ui/src/app/git_check.rs`.
 - **Entry points**: by itself; **Check Again** on the banner.
 - **Offered when**: always, with or without a repository (the banner is above the graph and above the first screen).
@@ -760,8 +760,8 @@ too old, with the way to fix it.
   Git Console.
 - **Thread**: background (`ctrlgit-git-check`); each frame only compares the executable wanted with the one checked.
 - **After**: missing: *Git was not found* (red) with "CtrlGit runs git for everything. Install Git, or choose its
-  executable in Settings → General. (<reason>)"; older than 2.45: "<git version …> is older than Git 2.45" (yellow)
-  with "CtrlGit is tested with Git 2.45 and later. …". Buttons: **Choose Git Executable…** (*Settings → General*),
+  executable in Settings → General. (<reason>)"; older than 2.39: "<git version …> is older than Git 2.39" (yellow)
+  with "CtrlGit is tested with Git 2.39 and later. …". Buttons: **Choose Git Executable…** (*Settings → General*),
   **Download Git** (opens `https://git-scm.com/downloads`), **Check Again**, and **Dismiss** for an old git only (until
   the executable changes). The menus grey out what this git cannot do (the conflict preview).
 - **Settings**: `ctrlgit.git.useCustomExecutable`, `ctrlgit.git.executablePath`.
@@ -775,7 +775,7 @@ Acceptance:
 
 - [ ] With a custom executable `no-such-git.exe`, *Git was not found* and **Choose Git Executable…** appear above the
       graph; the custom executable turned off, the banner goes once git is found.
-- [ ] `git version 2.44.0` gives the old git's banner with **Dismiss**; `git version 2.45.0` gives none.
+- [ ] `git version 2.38.5` gives the old git's banner with **Dismiss**; `git version 2.39.0` gives none.
 - [ ] `git version 2.47.1.windows.1` is read as 2.47.1.
 - [ ] The check adds no entry to the Git Console.
 

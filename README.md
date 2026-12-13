@@ -282,7 +282,7 @@ SmartScreen may show *Windows protected your PC*: click **More info → Run anyw
 
 ### Prerequisites
 - **Rust Toolchain**: Rust 1.95 or newer, edition 2024 (`rust-version` in `Cargo.toml`: egui 0.37 needs it).
-- **Git CLI**: Git 2.45+ installed and accessible in `$PATH`. CtrlGit is tested from 2.45 on; older versions run, with a warning, but some of what it shows may be wrong (with a git older than 2.43 also what CtrlGit says about a refused or forced push, and with one older than 2.37 what a confirmation says a discard or a Hard Reset throws away), *Stash staged* needs 2.35 and remembering a password for the session needs 2.31.
+- **Git CLI**: Git 2.39+ installed and accessible in `$PATH`. CtrlGit is tested from 2.39 on (the git of Debian 12; Ubuntu 24.04 has 2.43); older versions run, with a warning, but some of what it shows may be wrong (with one older than 2.37 what a confirmation says a discard or a Hard Reset throws away), *Stash staged* needs 2.35 and remembering a password for the session needs 2.31.
 - **Linux GPU / Windowing Dependencies** (Ubuntu / Debian):
   ```bash
   sudo apt install -y pkg-config libx11-dev libxcb1-dev libxcursor-dev libxrandr-dev libxi-dev libwayland-dev libxkbcommon-dev
