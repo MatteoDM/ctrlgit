@@ -463,9 +463,15 @@ impl CtrlGitApp {
             // Still in conflict, at another step (a commit skipped, or continued, that stops on
             // this file again): the conflict shown was the step before's, its picks with it.
             let step = super::conflicts::operation_step_of(repo);
+            // Opened as git stopped, before this read: the conflict shown is this one. Opened
+            // with no operation (a stash applied in conflict), one begun since on the same file
+            // (a merge, a patch, after a reset in a terminal) is another conflict.
+            let opened_at_the_stop = self.inspector_state.conflict_editor_step.as_deref()
+                == Some(super::conflicts::STEP_READ_NEXT);
             match &self.inspector_state.conflict_editor_step {
-                None => self.inspector_state.conflict_editor_step = step,
-                Some(shown) if step.as_ref() != Some(shown) => {
+                _ if opened_at_the_stop => self.inspector_state.conflict_editor_step = step,
+                None if step.is_none() => {}
+                shown if step.as_ref() != shown.as_ref() => {
                     self.inspector_state.conflict_editor_step = step;
                     match new_conflict_editor(
                         &self.repo_root,
@@ -490,7 +496,7 @@ impl CtrlGitApp {
                         }
                     }
                 }
-                Some(_) => {}
+                _ => {}
             }
             return None;
         }

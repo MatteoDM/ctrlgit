@@ -687,6 +687,11 @@ pub struct OperationDetail {
     /// conflicted. Read by the refresh only when that can matter.
     #[serde(default)]
     pub staged_are_resolutions: bool,
+    /// A rebase that waits for the user with nothing in conflict: stopped at an `edit` (git left
+    /// `rebase-merge/amend`) or at a `break` (the last command done). Not between two steps of a
+    /// rebase still running in a terminal (a `reword` in its editor, an `exec`).
+    #[serde(default)]
+    pub waits_for_user: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

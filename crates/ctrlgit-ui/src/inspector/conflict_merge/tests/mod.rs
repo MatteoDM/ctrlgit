@@ -5,6 +5,7 @@ mod find;
 mod output;
 mod picks;
 mod scroll;
+mod sideways;
 
 fn versions(working: &str) -> ConflictVersions {
     ConflictVersions {

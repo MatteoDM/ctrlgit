@@ -51,7 +51,7 @@ resolution by picking lines and conflicts or by typing, then save it.
 - **Implemented in**: `crates/ctrlgit-ui/src/inspector/conflict_merge/` (`render.rs`, the picks, the Output, the find
   bar, the AI's answers), opened from `app/graph_tab.rs`; the keys in `app/shortcuts.rs`.
 - **Entry points**: a click on a conflicted file (`conflict.list`); it opens by itself on the first conflicted file as
-  soon as git stops. In it: the tick of each pane title (that side for every conflict) and of each *Conflict N: …* row,
+  soon as git stops, from any view (`operation.panel`). In it: the tick of each pane title (that side for every conflict) and of each *Conflict N: …* row,
   a click on a line, **Clear Selections**, **Combine**, *Take all of A* / *Take all of B*, **Discard edits**, ▲/▼ or
   `F7` / `Shift+F7` (*Next conflict, after the last the first (F7)*), `Alt+Up` / `Alt+Down` between conflicted files,
   `Ctrl+F` for find, `Esc` (*Close the merge tool (Esc)*, after the find bar), **Save and mark resolved**
@@ -75,7 +75,14 @@ resolution by picking lines and conflicts or by typing, then save it.
   `ctrlgit-ui/src/inspector/conflict_merge/tests/output.rs::an_unresolved_conflict_keeps_both_sides_between_markers`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_the_merge_tool_steps_through_the_conflicted_files`,
-  `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first`.
+  `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__line_numbers_stay_while_the_text_scrolls_sideways`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__bands_reach_the_right_edge_when_scrolled_sideways`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__output_keeps_the_columns_of_a_and_b_without_jumping_back`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__pane_bands_reach_the_right_edge_past_wide_letters`,
+  `ctrlgit-ui/src/app/e2e_tests/stop_view.rs::conflict_resolve__a_new_stop_on_the_same_file_is_read_again`,
+  `ctrlgit-ui/src/app/e2e_tests/stop_view.rs::conflict_resolve__a_file_opened_before_the_read_keeps_its_picks`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__the_caret_moved_home_is_not_hidden_under_the_line_numbers`.
 - **Differs**: `Ctrl+S` does not save the Output, though the README's shortcuts table (`README.md:207`, *File being
   edited / Compare / Merge tool's Output*) and the Shortcuts page (`crates/ctrlgit-ui/src/settings/shortcuts.rs:212`,
   "Save the file being edited, or the merge tool's Output") promise it: only the file editor takes the key
@@ -93,6 +100,15 @@ Acceptance:
 - [ ] With three conflicted files, `Alt+Down` opens the second and the title says *file 2 of 3*.
 - [ ] With `ctrlgit.conflicts.hideSidebar` on, opening the merge tool hides the left sidebar; off, it stays.
 - [ ] Leaving the repository with picks not saved asks first.
+- [ ] The merge tool open on a stash applied in conflict, then a merge started in a terminal that stops on the same file:
+      once read, the tool shows the merge's conflict.
+- [ ] Scrolling A, B or the Output sideways moves the three to the same column, every frame, the Output too when its
+      lines are shorter than theirs; the line numbers, the bands' accent bars and the ticks stay at the left of each
+      pane, and the bands of the conflicts reach the right edge of the view.
+- [ ] In the Output scrolled sideways, the caret moved to a line's start brings that start into view, clear of the
+      line numbers.
+- [ ] A file opened in the merge tool before the repository is read after the stop keeps what was typed in it once
+      the repository is read.
 - [ ] `Ctrl+S` with every conflict resolved in the Output saves and stages the file (fails today).
 
 ### `conflict.save` — Save the Output and mark the file resolved

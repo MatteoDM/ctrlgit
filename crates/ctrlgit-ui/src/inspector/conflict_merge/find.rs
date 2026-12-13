@@ -305,9 +305,11 @@ pub(super) fn render_find(ui: &mut Ui, state: &mut ConflictEditorState) {
     let column =
         |at: usize| line_text.get(..at).map_or(0, |text| text.chars().count()) as f32 * char_width;
     let (from, to) = (column(range.start), column(range.end));
+    // The gutter stays at the left of the view: the text under it, `offset` from its start, is
+    // hidden.
     let sideways = |offset: f32, view: f32, left: f32| {
-        if left + from < offset {
-            Some((left + from - 40.0).max(0.0))
+        if from < offset {
+            Some((from - 40.0).max(0.0))
         } else if left + to > offset + view - 20.0 {
             Some(left + to - view + 60.0)
         } else {

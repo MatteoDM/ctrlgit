@@ -316,11 +316,35 @@ impl CtrlGitApp {
                     _ => {}
                 }
                 let said = match result {
+                    // Stopped there on conflicts: no error, and nothing opens here; the
+                    // conflicts open when that repository is shown again.
+                    // Never for an action that stops on no conflict (Stage, Discard, Restore,
+                    // a conflict's version kept or put back), as in the repository shown.
+                    Err(message)
+                        if !matches!(
+                            follow_up,
+                            Some(
+                                JobFollowUp::Expect { .. }
+                                    | JobFollowUp::ConflictKept { .. }
+                                    | JobFollowUp::ConflictsRestarted { .. }
+                            )
+                        ) && !label.starts_with("Restore file")
+                            && let Some(stop) = self.conflict_stop_elsewhere(
+                                &root,
+                                &message,
+                                conflicts.as_deref(),
+                            ) =>
+                    {
+                        Some(stop)
+                    }
                     Err(message) => Some(format!(
                         "{} (in {})",
                         super::submodule_push::readable(&message),
                         repo_display_name(&root)
                     )),
+                    Ok(message) if super::conflicts::is_edit_stop(&message) => {
+                        Some(format!("{message} (in {})", repo_display_name(&root)))
+                    }
                     // A conflict's version kept there says so, and what the bin took: nothing
                     // opens here, in the repository shown.
                     Ok(message)
@@ -374,6 +398,10 @@ impl CtrlGitApp {
                 }
                 (Ok(message), follow_up) => {
                     self.expect_after_job(&root, &message, follow_up.as_ref());
+                    // An interactive rebase stopped at an `edit`: its panel, to amend and go on.
+                    if super::conflicts::is_edit_stop(&message) {
+                        self.show_stop_at_once();
+                    }
                     self.set_status(message);
                     if let Some(follow_up) = follow_up {
                         self.after_local_job(follow_up);
@@ -422,6 +450,9 @@ impl CtrlGitApp {
                 // are, never a conflict stop or a hook's refusal.
                 (Err(message), _) if ctrlgit_core::ops::is_partly_done(&message) => {
                     self.note_post_checkout_failure(&root, &message);
+                    if super::conflicts::is_edit_stop(&message) {
+                        self.show_stop_at_once();
+                    }
                     self.set_status(message)
                 }
                 // A submodule's push failed before this one: said as it is, never this
@@ -1035,6 +1066,12 @@ impl CtrlGitApp {
                 }
                 match result {
                     Ok(()) => self.set_status(format!("{label} completed in {name}")),
+                    Err(error)
+                        if let Some(stop) =
+                            self.conflict_stop_elsewhere(&root, &error, conflicts.as_deref()) =>
+                    {
+                        self.set_status(stop)
+                    }
                     Err(error) => self.set_status(format!(
                         "{label} failed in {name}: {}",
                         super::push_refusal::readable(super::submodule_push::readable(&error))

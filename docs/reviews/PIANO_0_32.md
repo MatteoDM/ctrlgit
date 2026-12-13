@@ -34,7 +34,8 @@ La 0.32 è il terzo passo del percorso verso la 1.0 in
 | 2 | Il *Performance Report* come un rapporto: tabella, colori del tema, testo copiato allineato | S–M | fatta: la finestra è una tabella (misura, valore, soglia, esito *pass*/*near*/*FAIL* nei colori del tema) con il contesto in un blocco suo; il testo copiato ha le colonne allineate; entrano i minori 15, 16, 25 e 26 della revisione della 0.31; i `#[allow(non_snake_case)]` sono per file o modulo di test |
 | 3 | Il trascinamento dei rami: ricerca sui client di riferimento e revisione di ogni combinazione | M | fatta: ricerca con le fonti in [`RICERCA_TRASCINAMENTO_0.32.md`](RICERCA_TRASCINAMENTO_0.32.md); il ramo indietro si porta avanti in tutti e due i versi (`main` su `origin/main` offre *Fast-forward 'main' to 'origin/main'*), il menu non offre ciò che non fa niente né i push che git rifiuta, il *Push* di un remoto su un locale avanti (era offerto quando il locale era indietro), la riga di un remoto come il ramo remoto del suo nome; Q13 → D25, il *Force Push* del menu apre **Confirm Force Push**; entra la voce del ramo chiamato `LOCAL`; restano in roadmap il ramo su un commit o un tag e `merge.ff=false` |
 | 4 | Lo stato aperto/chiuso degli alberi e delle sezioni (*Files*, *Git refs*, *Changes*) | M | fatta: ricerca con le fonti in [`RICERCA_ALBERI_0.32.md`](RICERCA_ALBERI_0.32.md); l'albero di *Files* parte tutto chiuso, il resto aperto; ogni repository tiene ciò che si apre e si chiude finché CtrlGit è aperto (cartelle di *Files*, dei rami, dei *Changes*, sezioni dei *Changes* e del pannello dell'operazione); il filtro e *Reload Files* non cambiano più lo stato; le sezioni della sidebar restano una scelta sola salvata; resta in roadmap l'apertura della cartella su ciò che si è appena creato o raggiunto |
-| 5 | Il conflitto e il rebase fermo: la vista che si apre da sola e lo scorrimento dell'*Output* | M | da fare |
+| 5 | Il conflitto e il rebase fermo: la vista che si apre da sola e lo scorrimento dell'*Output* | M | fatta: ricerca con le fonti in [`RICERCA_CONFLITTI_0.32.md`](RICERCA_CONFLITTI_0.32.md); ogni fermata su conflitti porta subito al grafo con la riga WIP, il pannello e il primo file nello strumento di merge, da qualunque vista; il rebase fermo su `edit`/`break` mostra il pannello con *Continue Rebase*; una fermata in un altro repository è detta nella barra di stato (non più come errore) e si apre al ritorno; nello strumento di merge numeri di riga, barre e spunte fermi a sinistra nei tre pannelli, fasce fino al bordo destro, l'*Output* segue A e B senza il salto indietro (scorrimento chiesto oltre i limiti, disegnato per un fotogramma); lo strumento di merge non mostra più un conflitto finito (aperto su uno stash, poi un merge o una patch sullo stesso file); un rebase da terminale fra un passo e l'altro non sposta la finestra; la tutta finestra come Client A va nella 5b; restano in roadmap il caso del video non riprodotto, il titolo del cherry-pick e i minori dello strumento |
+| 5b | Lo strumento a tre vie a tutta finestra, il file cancellato/modificato con pulsanti espliciti, l'intestazione che si sovrappone | M | da fare |
 | 6 | La passata profonda sulla specifica e una sola lista di decisioni | L | da fare |
 | 7 | Le git di Debian 12 (2.39) e Ubuntu 24.04 (2.43) (criterio 2, prima fase della candidata) | M | da fare |
 | 8 | La revisione mirata `v0.31.0..main`, poi `/release` lanciata da Matteo | M | da fare |
@@ -211,5 +212,17 @@ La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
   lo stato. **Q1**: solo per la sessione, al riavvio si riparte dai valori di partenza (niente stato
   nuovo in `config.json`). **Q2**: le sezioni della sidebar restano una scelta sola per tutti i
   repository, salvata fra i riavvii.
+- 13/12/2026, Matteo (fase 5): approvate le regole di
+  [`RICERCA_CONFLITTI_0.32.md`](RICERCA_CONFLITTI_0.32.md): una fermata su conflitti apre la vista da
+  qualunque vista, un dialogo aperto resta sopra; `edit`/`break` mostra la riga WIP e il pannello
+  dell'operazione senza strumento di merge; una fermata in un altro repository non cambia repository, la
+  dice la barra di stato e la vista si apre al ritorno; la fermata vista al refresh (da terminale) apre la
+  vista una volta per fermata. Lo scorrimento: l'*Output* segue sempre A e B, i numeri di riga e le barre
+  restano fermi; il salto verso sinistra che Matteo vedeva nel terzo editor era lo scorrimento chiesto
+  oltre i limiti e disegnato per un fotogramma.
+- 13/12/2026, Matteo (fase 5, dalla richiesta passata dalla regia): lo strumento a tre vie a **tutta
+  finestra** come Client A, con **una sola impostazione** (*Merge tool fills the window*, attiva) e il
+  cancellato/modificato con **pulsanti espliciti**; diventa la **fase 5b**, la 5 si chiude com'è
+  ([`RICERCA_CONFLITTI_0.32.md`](RICERCA_CONFLITTI_0.32.md), sezione G).
 - 12/12/2026, regia: il test del minore 11 della revisione della 0.31 copre le git sotto la 2.45 solo sul
   nodo Linux; si guarda nella fase 7.
