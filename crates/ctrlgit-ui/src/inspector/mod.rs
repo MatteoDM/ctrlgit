@@ -168,12 +168,19 @@ pub enum InspectorAction {
     RevealInFolder(String),
 }
 
-/// The ids under which the changes panel keeps whether its sections are open
-/// (`disclosure::section_title`): one for every repository, like the sidebar's sections.
+/// The names under which the changes panel keeps whether its sections are open
+/// (`disclosure::section_title`), with the repository ([`section_id`]): each repository keeps
+/// its own while CtrlGit runs.
 pub(crate) const CONFLICTS_SECTION: &str = "inspector-conflicts-section";
 pub(crate) const UNSTAGED_SECTION: &str = "inspector-unstaged-section";
 pub(crate) const STAGED_SECTION: &str = "inspector-staged-section";
 pub(crate) const IGNORED_SECTION: &str = "inspector-locally-ignored-section";
+
+/// The id of section `name` of the changes panel in repository `root`: open until the user
+/// closes it in that repository; another repository's choice never reaches it.
+pub(crate) fn section_id(name: &str, root: &str) -> egui::Id {
+    egui::Id::unique((name, root))
+}
 
 pub struct InspectorState {
     pub tree_mode: bool,
@@ -1431,7 +1438,7 @@ pub fn render_inspector(
                             .horizontal(|ui| {
                                 crate::disclosure::section_title(
                                     ui,
-                                    egui::Id::unique(CONFLICTS_SECTION),
+                                    section_id(CONFLICTS_SECTION, &repo.root),
                                     egui::RichText::new(format!(
                                         "Conflicts ({})",
                                         repo.working.conflicts.len()
@@ -1600,7 +1607,7 @@ pub fn render_inspector(
                                 );
                                 crate::disclosure::section_title(
                                     ui,
-                                    egui::Id::unique(UNSTAGED_SECTION),
+                                    section_id(UNSTAGED_SECTION, &repo.root),
                                     egui::RichText::new(title).font(font_body()).strong(),
                                     warning(),
                                     true,
@@ -2103,7 +2110,7 @@ pub fn render_inspector(
                                 );
                                 crate::disclosure::section_title(
                                     ui,
-                                    egui::Id::unique(STAGED_SECTION),
+                                    section_id(STAGED_SECTION, &repo.root),
                                     egui::RichText::new(title).font(font_body()).strong(),
                                     success(),
                                     true,
@@ -2464,7 +2471,7 @@ pub fn render_inspector(
                                 let title = format!("Locally Ignored Files ({})", ignored_count);
                                 crate::disclosure::section_title(
                                     ui,
-                                    egui::Id::unique(IGNORED_SECTION),
+                                    section_id(IGNORED_SECTION, &repo.root),
                                     egui::RichText::new(title).font(font_body()).strong(),
                                     purple(),
                                     true,

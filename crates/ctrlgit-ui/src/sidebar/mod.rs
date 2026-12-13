@@ -518,8 +518,16 @@ pub struct SidebarState {
     /// Background `git ls-files` for the Files tab, started only when that tab is shown.
     pub files_loading: Option<crossbeam_channel::Receiver<Vec<String>>>,
     pub selected_file: Option<String>,
+    /// The folders of the Files tab the user opened: all closed at first, kept for each
+    /// repository while CtrlGit runs (`RepoView`), and never changed by the filter.
     pub expanded_folders: HashSet<String>,
-    pub explorer_initialized: bool,
+    /// The folders open while the Files tab is filtered: every folder with a match when the
+    /// filter changes, then as the user opens and closes them. Emptying the filter shows
+    /// `expanded_folders` again, as they were.
+    pub filter_folders: HashSet<String>,
+    /// The files were read again: the open folders that are gone are forgotten once the list
+    /// is in.
+    pub prune_folders: bool,
     pub cached_tree: Option<crate::inspector::file_tree::FileTree>,
     pub cached_filter: String,
     pub cached_files_len: usize,
@@ -585,7 +593,8 @@ impl Default for SidebarState {
             files_loading: None,
             selected_file: None,
             expanded_folders: HashSet::new(),
-            explorer_initialized: false,
+            filter_folders: HashSet::new(),
+            prune_folders: false,
             cached_tree: None,
             cached_filter: String::new(),
             cached_files_len: 0,
@@ -664,6 +673,34 @@ fn remember_sections(state: &SidebarState, config: &mut CtrlGitConfig) -> bool {
     changed
 }
 
+/// The folders the Files tab shows open: those of the filter while it filters, else the user's.
+fn shown_folders(state: &mut SidebarState, filtering: bool) -> &mut HashSet<String> {
+    if filtering {
+        &mut state.filter_folders
+    } else {
+        &mut state.expanded_folders
+    }
+}
+
+/// Forgets the open folders no file of `files` is in any more: once per reading of the list,
+/// each folder looked up once (a path's parents are in the set when the path is).
+fn retain_existing_folders(open: &mut HashSet<String>, files: &[String]) {
+    if open.is_empty() {
+        return;
+    }
+    let mut folders: HashSet<&str> = HashSet::new();
+    for file in files {
+        let mut end = file.len();
+        while let Some(slash) = file[..end].rfind('/') {
+            if !folders.insert(&file[..slash]) {
+                break;
+            }
+            end = slash;
+        }
+    }
+    open.retain(|path| folders.contains(path.as_str()));
+}
+
 fn toggle_repo_group(state: &mut SidebarState, group_name: &str) {
     if !state.collapsed_repo_groups.remove(group_name) {
         state.collapsed_repo_groups.insert(group_name.to_string());
@@ -734,7 +771,7 @@ fn name_in_remote<'a>(remote: &str, name: &'a str) -> &'a str {
 const TREE_INDENT: f32 = 14.0;
 
 /// Draws a branch tree, `branch` drawing each branch's row with its label and indent. Folders
-/// are rows of their own, open until clicked, with how many branches they hold and an eye that
+/// are rows of their own, open until clicked (each repository, `root`, keeping its own), with how many branches they hold and an eye that
 /// hides or shows all of them in the graph. `open` opens or closes every folder (expand or
 /// collapse all); while `filtering` every folder with a match shows open. Returns the path of
 /// the folder whose eye was clicked, with its branches' full names.
@@ -743,6 +780,7 @@ fn show_branch_tree<'a, T>(
     ui: &mut Ui,
     nodes: &[branch_tree::Node<'a, T>],
     depth: usize,
+    root: &str,
     id_scope: &str,
     open: Option<bool>,
     filtering: bool,
@@ -776,7 +814,7 @@ fn show_branch_tree<'a, T>(
                 children,
             } => (name, path, children),
         };
-        let id = ui.make_persistent_id(("sidebar_branch_folder", id_scope, path.as_str()));
+        let id = ui.make_persistent_id(("sidebar_branch_folder", root, id_scope, path.as_str()));
         let mut is_open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
         if let Some(open) = open {
             is_open = open;
@@ -928,6 +966,7 @@ fn show_branch_tree<'a, T>(
                 ui,
                 children,
                 depth + 1,
+                root,
                 id_scope,
                 open,
                 filtering,
@@ -1872,8 +1911,9 @@ pub fn render_sidebar(
         state.files_loaded = false;
         state.files_loading = None;
         state.last_repo_root = repo.root.clone();
-        state.expanded_folders.clear();
-        state.explorer_initialized = false;
+        // The folders opened stay: the app gives each repository its own on the switch; those
+        // gone since it was left are forgotten once its files are in.
+        state.prune_folders = true;
         state.cached_tree = None;
     }
     ui.horizontal(|ui| {
@@ -2014,6 +2054,9 @@ pub fn render_sidebar(
             state.files_loaded = true;
             state.files_loading = None;
             state.cached_tree = None;
+            if std::mem::take(&mut state.prune_folders) {
+                retain_existing_folders(&mut state.expanded_folders, &state.repo_files);
+            }
         }
         if !state.files_loaded && state.files_loading.is_none() {
             let (tx, rx) = crossbeam_channel::bounded(1);
@@ -2048,23 +2091,25 @@ pub fn render_sidebar(
             state.cached_files_len = state.repo_files.len();
         }
 
-        // Auto-initialize top-level folders on first load
-        if !state.explorer_initialized && state.files_loaded {
-            if let Some(ref tree) = state.cached_tree {
-                for node in tree.values() {
-                    if let TreeNode::Folder { path, .. } = node {
-                        state.expanded_folders.insert(path.clone());
-                    }
-                }
-            }
-            state.explorer_initialized = true;
+        let is_filtering = !filter_lower.is_empty();
+        if is_filtering && needs_rebuild {
+            // Every folder with a match shows open; the user's own stay as they are.
+            state.filter_folders = state
+                .cached_tree
+                .as_ref()
+                .map(|tree| {
+                    TreeNode::collect_all_folder_paths(tree)
+                        .into_iter()
+                        .collect()
+                })
+                .unwrap_or_default();
         }
 
         let mut toggle_folders = false;
         let mut reload_clicked = false;
 
         // Laid out right to left: the reload at the end of the row, as in the other lists.
-        let folders_open = !state.expanded_folders.is_empty();
+        let folders_open = !shown_folders(state, is_filtering).is_empty();
         let has_folders = state
             .cached_tree
             .as_ref()
@@ -2079,12 +2124,13 @@ pub fn render_sidebar(
         });
 
         if toggle_folders {
-            state.expanded_folders.clear();
-            if !folders_open && let Some(ref tree) = state.cached_tree {
-                state.expanded_folders = TreeNode::collect_all_folder_paths(tree)
+            let all = match &state.cached_tree {
+                Some(tree) if !folders_open => TreeNode::collect_all_folder_paths(tree)
                     .into_iter()
-                    .collect();
-            }
+                    .collect(),
+                _ => HashSet::new(),
+            };
+            *shown_folders(state, is_filtering) = all;
         }
         if state.sparse_checkout {
             // Wrapped: in a narrow sidebar the button goes under the words, never out of sight.
@@ -2110,8 +2156,7 @@ pub fn render_sidebar(
         if reload_clicked {
             state.files_loaded = false;
             state.files_loading = None;
-            state.expanded_folders.clear();
-            state.explorer_initialized = false;
+            state.prune_folders = true;
             state.cached_tree = None;
         }
         if !state.files_loaded {
@@ -2130,14 +2175,6 @@ pub fn render_sidebar(
         ui.separator();
 
         if let Some(ref tree) = state.cached_tree {
-            let is_filtering = !filter_lower.is_empty();
-            if is_filtering && needs_rebuild {
-                let all_matching_folders = TreeNode::collect_all_folder_paths(tree);
-                for f in all_matching_folders {
-                    state.expanded_folders.insert(f);
-                }
-            }
-
             let is_empty = tree.is_empty();
             egui::ScrollArea::vertical()
                 .id_salt("sidebar_explorer_scroll")
@@ -2158,17 +2195,20 @@ pub fn render_sidebar(
                                 &state.last_repo_root,
                             )
                             .has_lfs_attributes;
-                        state.tree_heights.shape(
-                            ui,
-                            expanded_shape(&state.expanded_folders),
-                            false,
-                        );
+                        let open_folders = if is_filtering {
+                            &mut state.filter_folders
+                        } else {
+                            &mut state.expanded_folders
+                        };
+                        state
+                            .tree_heights
+                            .shape(ui, expanded_shape(open_folders), false);
                         for node in tree.values() {
                             if let Some(action) = render_repo_tree_node_actions(
                                 ui,
                                 node,
                                 state.selected_file.as_deref(),
-                                &mut state.expanded_folders,
+                                open_folders,
                                 &mut state.tree_heights,
                                 0,
                                 lfs,
@@ -2329,7 +2369,7 @@ pub fn render_sidebar(
         let (arrow, _, body_opt) = branches_header.body(|ui| {
             let shown = repo.branches.iter().filter(|b| filter_lower.is_empty() || b.name.to_lowercase().contains(&filter_lower));
             let tree = branch_tree::build(shown, |b| b.name.as_str());
-            let folder_eye = show_branch_tree(ui, &tree, 0, "local", toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|b| b.name.clone(), &mut |ui, b, label, indent| {
+            let folder_eye = show_branch_tree(ui, &tree, 0, &repo.root, "local", toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|b| b.name.clone(), &mut |ui, b, label, indent| {
                 let is_current = b.current;
                 let is_muted = state.muted_branches.contains(&b.name);
                 let text_color = if is_muted {
@@ -2626,7 +2666,7 @@ Push:  {push}"));
                             None => format!("Remote '{}'", r_name),
                         };
 
-                        let group_id = ui.make_persistent_id(format!("sidebar_remote_group_{r_name}"));
+                        let group_id = ui.make_persistent_id(("sidebar_remote_group", repo.root.as_str(), r_name.as_str()));
                         let mut group_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), group_id, true);
                         if let Some(open) = toggle_all {
                             group_collapsing.set_open(open);
@@ -2801,7 +2841,7 @@ Push:  {push}"));
                                     .filter(|rb| filter_lower.is_empty() || rb.name.to_lowercase().contains(&filter_lower));
                                 let tree = branch_tree::build(shown, |rb| name_in_remote(r_name, &rb.name));
                                 let scope = format!("remote/{r_name}");
-                                let folder_eye = show_branch_tree(ui, &tree, 0, &scope, toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|rb| rb.name.clone(), &mut |ui, rb, label, indent| {
+                                let folder_eye = show_branch_tree(ui, &tree, 0, &repo.root, &scope, toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|rb| rb.name.clone(), &mut |ui, rb, label, indent| {
                                     let rb_name = rb.name.clone();
 
                                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click_and_drag());

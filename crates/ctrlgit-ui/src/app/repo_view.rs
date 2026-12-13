@@ -1,6 +1,6 @@
 //! What belongs to one repository rather than to the window: its searches and filters, the
-//! commit being written (and the refusal of the last one), the comparison, what its hooks
-//! stopped. Each repository keeps its own for as long as CtrlGit
+//! folders open in its trees, the commit being written (and the refusal of the last one), the
+//! comparison, what its hooks stopped. Each repository keeps its own for as long as CtrlGit
 //! runs, as its terminals do (`terminal.rs`), so what was typed in one never shows in another.
 //!
 //! The rest stays shared on purpose: the repository list's filter (it lists all of them), the
@@ -8,6 +8,7 @@
 
 use super::{AppTab, CtrlGitApp};
 use crate::inspector::code_view::{CodeViewState, FindState};
+use crate::inspector::file_tree::FolderFold;
 use crate::sidebar::SidebarTab;
 use std::collections::{HashMap, HashSet};
 
@@ -41,6 +42,11 @@ pub(super) struct RepoView {
     template_offered: Option<String>,
     template_prefill: Option<(String, String)>,
     sidebar_tab: SidebarTab,
+    /// The folders opened in the Files tab (`SidebarState::expanded_folders`).
+    files_open_folders: HashSet<String>,
+    /// The folders opened and closed in the changes panel and in a commit's files
+    /// (`InspectorState`): each repository keeps its own.
+    folds: [FolderFold; 4],
     files_filter: String,
     refs_filter: String,
     compare_base: String,
@@ -93,6 +99,8 @@ impl Default for RepoView {
             template_offered: None,
             template_prefill: None,
             sidebar_tab: SidebarTab::Refs,
+            files_open_folders: HashSet::new(),
+            folds: Default::default(),
             files_filter: String::new(),
             refs_filter: String::new(),
             compare_base: DEFAULT_COMPARE_BASE.to_string(),
@@ -235,6 +243,14 @@ impl CtrlGitApp {
             template_offered: inspector.template_offered.take(),
             template_prefill: inspector.template_prefill.take(),
             sidebar_tab: sidebar.tab,
+            files_open_folders: std::mem::take(&mut sidebar.expanded_folders),
+            folds: [
+                &mut inspector.commit_folders,
+                &mut inspector.untracked_folders,
+                &mut inspector.unstaged_folders,
+                &mut inspector.staged_folders,
+            ]
+            .map(|fold| std::mem::take(fold).without_heights()),
             files_filter: std::mem::take(&mut sidebar.files_filter),
             refs_filter: std::mem::take(&mut sidebar.refs_filter),
             compare_base: std::mem::take(&mut self.compare_base),
@@ -310,6 +326,13 @@ impl CtrlGitApp {
         self.hook_unread = view.hook_unread;
 
         self.sidebar_state.tab = view.sidebar_tab;
+        self.sidebar_state.expanded_folders = view.files_open_folders;
+        let [commit, untracked, unstaged, staged] = view.folds;
+        let inspector = &mut self.inspector_state;
+        inspector.commit_folders = commit;
+        inspector.untracked_folders = untracked;
+        inspector.unstaged_folders = unstaged;
+        inspector.staged_folders = staged;
         self.sidebar_state.files_filter = view.files_filter;
         self.sidebar_state.refs_filter = view.refs_filter;
 

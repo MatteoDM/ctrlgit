@@ -259,6 +259,15 @@ impl FolderFold {
         }
     }
 
+    /// The same folds without what their folders measured: kept for a repository left, whose
+    /// tree is built again on the return, they would only hold memory.
+    pub fn without_heights(self) -> Self {
+        Self {
+            heights: FolderHeights::default(),
+            ..self
+        }
+    }
+
     /// Opens (expand all) or closes (collapse all) every folder.
     pub fn set_all(&mut self, open: bool) {
         self.collapsed_by_default = !open;

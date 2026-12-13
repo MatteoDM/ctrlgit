@@ -320,6 +320,7 @@ impl CtrlGitApp {
         self.sidebar_state.files_loaded = false;
         self.sidebar_state.files_loading = None;
         self.sidebar_state.cached_tree = None;
-        self.sidebar_state.explorer_initialized = false;
+        // The open folders stay, but for those the new layout no longer has.
+        self.sidebar_state.prune_folders = true;
     }
 }

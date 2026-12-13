@@ -186,13 +186,6 @@ Tra parentesi, i client che ce l'hanno.
     quello di un file con un percorso di 150 caratteri non superano circa 420 punti, con il testo
     tagliato e intero al passaggio del mouse).
 
-  - **lo stato aperto/chiuso degli alberi e delle sezioni** (chiesto da Matteo il 12/12/2026; piano della
-    0.32, fase 4): al primo ingresso in *Files* l'albero è mezzo aperto; passando da un repository a un
-    altro, o da *Files* a *Git refs* e ritorno, lo stato a volte cambia; non è chiaro se il pannello dei
-    *Changes* a destra debba partire aperto. **Fatto quando** una ricerca sulle app di riferimento (gli
-    explorer degli editor, Client A, Client B, Client K) dà la regola per ogni albero e sezione (di
-    partenza aperto o chiuso, ricordato per repository e per scheda o no, che cosa succede al ritorno),
-    CtrlGit la segue ovunque, con un test e2e per il ritorno da un'altra scheda e da un altro repository.
   (I due errori di *File* trovati dalla regia, *New Repository Tab…* doppione di *Open Repository…* e
   *Check for Updates* fuori da *Help*, li ha corretti la fase 2b della 0.31.)
 
@@ -801,6 +794,13 @@ Pull request e CI (dallo stesso piano):
 
 ### Bassa priorità
 
+- [ ] **Una cartella chiusa si apre su ciò che si è appena creato o raggiunto** (dalla ricerca della fase 4
+  della 0.32, [`reviews/RICERCA_ALBERI_0.32.md`](reviews/RICERCA_ALBERI_0.32.md); letto nel codice, non
+  provato). Ora che ogni repository tiene le sue cartelle chiuse, un ramo creato in una cartella di rami
+  chiusa (`feature/nuovo` con `feature` chiusa), o un file aperto con *Quick Open* in una cartella chiusa di
+  *Files*, non si vede dove sta. Client D apre il gruppo del ramo appena creato (8.1), Client K rivela il file
+  attivo nell'albero (`explorer.autoReveal`). **Fatto quando** il ramo creato, il ramo raggiunto con la
+  tastiera e il file aperto da *Quick Open* hanno la loro cartella aperta, con e2e. **S.**
 - [ ] **Un ramo trascinato su un commit o su un tag** (dalla ricerca della fase 3 della 0.32,
   [`reviews/RICERCA_TRASCINAMENTO_0.32.md`](reviews/RICERCA_TRASCINAMENTO_0.32.md)). Oggi un ramo si lascia
   solo su un altro ramo, sulla riga di un remoto o sull'intestazione LOCAL; Client A offre *Reset X to

@@ -33,7 +33,7 @@ La 0.32 è il terzo passo del percorso verso la 1.0 in
 | 1 | La rilettura dello stato su Windows entro 1,2 × `git status` (criterio 3) | M–L | fatta: la ricerca dei non tracciati su più thread (`git::untracked_walk`); nodo Windows da 1,64–1,71 × a 1,04–1,16 ×, Linux da 1,03–1,12 × a 0,88–0,91 × ([`MISURA_FASE1_0.32.md`](MISURA_FASE1_0.32.md)); resta in roadmap la misura del PC di lavoro |
 | 2 | Il *Performance Report* come un rapporto: tabella, colori del tema, testo copiato allineato | S–M | fatta: la finestra è una tabella (misura, valore, soglia, esito *pass*/*near*/*FAIL* nei colori del tema) con il contesto in un blocco suo; il testo copiato ha le colonne allineate; entrano i minori 15, 16, 25 e 26 della revisione della 0.31; i `#[allow(non_snake_case)]` sono per file o modulo di test |
 | 3 | Il trascinamento dei rami: ricerca sui client di riferimento e revisione di ogni combinazione | M | fatta: ricerca con le fonti in [`RICERCA_TRASCINAMENTO_0.32.md`](RICERCA_TRASCINAMENTO_0.32.md); il ramo indietro si porta avanti in tutti e due i versi (`main` su `origin/main` offre *Fast-forward 'main' to 'origin/main'*), il menu non offre ciò che non fa niente né i push che git rifiuta, il *Push* di un remoto su un locale avanti (era offerto quando il locale era indietro), la riga di un remoto come il ramo remoto del suo nome; Q13 → D25, il *Force Push* del menu apre **Confirm Force Push**; entra la voce del ramo chiamato `LOCAL`; restano in roadmap il ramo su un commit o un tag e `merge.ff=false` |
-| 4 | Lo stato aperto/chiuso degli alberi e delle sezioni (*Files*, *Git refs*, *Changes*) | M | da fare |
+| 4 | Lo stato aperto/chiuso degli alberi e delle sezioni (*Files*, *Git refs*, *Changes*) | M | fatta: ricerca con le fonti in [`RICERCA_ALBERI_0.32.md`](RICERCA_ALBERI_0.32.md); l'albero di *Files* parte tutto chiuso, il resto aperto; ogni repository tiene ciò che si apre e si chiude finché CtrlGit è aperto (cartelle di *Files*, dei rami, dei *Changes*, sezioni dei *Changes* e del pannello dell'operazione); il filtro e *Reload Files* non cambiano più lo stato; le sezioni della sidebar restano una scelta sola salvata; resta in roadmap l'apertura della cartella su ciò che si è appena creato o raggiunto |
 | 5 | Il conflitto e il rebase fermo: la vista che si apre da sola e lo scorrimento dell'*Output* | M | da fare |
 | 6 | La passata profonda sulla specifica e una sola lista di decisioni | L | da fare |
 | 7 | Le git di Debian 12 (2.39) e Ubuntu 24.04 (2.43) (criterio 2, prima fase della candidata) | M | da fare |
@@ -204,5 +204,12 @@ La revisione mirata `v0.31.0..main` con i percorsi della finestra vera (memoria
   indietro rispetto al remoto (il lease lo rifiuterebbe sempre: il ramo non ha mai avuto quei commit);
   il rifiuto del lease dal menu dice di fare merge o rebase, non di usare il `--force` che il dialogo
   lì non offre.
+- 13/12/2026, Matteo (fase 4): approvata la regola di
+  [`RICERCA_ALBERI_0.32.md`](RICERCA_ALBERI_0.32.md): l'albero di *Files* parte con tutte le cartelle
+  chiuse, ogni altro albero e sezione aperto (TAGS e STASHES chiuse come prima); ciò che l'utente apre e
+  chiude si ricorda **per repository**, e cambiare scheda o repository non lo cambia; il filtro non tocca
+  lo stato. **Q1**: solo per la sessione, al riavvio si riparte dai valori di partenza (niente stato
+  nuovo in `config.json`). **Q2**: le sezioni della sidebar restano una scelta sola per tutti i
+  repository, salvata fra i riavvii.
 - 12/12/2026, regia: il test del minore 11 della revisione della 0.31 copre le git sotto la 2.45 solo sul
   nodo Linux; si guarda nella fase 7.

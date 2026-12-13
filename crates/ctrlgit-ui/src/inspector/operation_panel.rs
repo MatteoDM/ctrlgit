@@ -596,7 +596,7 @@ pub fn render_operation_panel(
                     // A step a hook stopped that was never in conflict has no conflicts to list,
                     // resolve or restart: only its changes, staged for the commit.
                     if !never_conflicted {
-                    let header = section_header(ui, "Conflicted Files", conflicts.len(), conflict(), Some(SectionAction {
+                    let header = section_header(ui, &repo.root, "Conflicted Files", conflicts.len(), conflict(), Some(SectionAction {
                         label: "Mark all resolved",
                         color: warning(),
                         enabled: !conflicts.is_empty(),
@@ -651,7 +651,7 @@ pub fn render_operation_panel(
                     ui.add_space(8.0);
                     }
                     let staged_open = if never_conflicted {
-                        let open = section_header(ui, "Staged Files", repo.working.staged.len(), success(), None).open;
+                        let open = section_header(ui, &repo.root, "Staged Files", repo.working.staged.len(), success(), None).open;
                         // A merge, a patch or a replayed commit alike: what finishing commits.
                         let said = if repo.working.staged.is_empty() {
                             "(none)".to_string()
@@ -665,7 +665,7 @@ pub fn render_operation_panel(
                     } else {
                         let can_restart = !repo.working.staged.is_empty()
                             || state.conflict_editor.as_ref().is_some_and(|e| e.has_unsaved_work());
-                        let header = section_header(ui, "Resolved Files", repo.working.staged.len(), success(), Some(SectionAction {
+                        let header = section_header(ui, &repo.root, "Resolved Files", repo.working.staged.len(), success(), Some(SectionAction {
                             label: "Restart conflicts",
                             color: warning(),
                             enabled: can_restart,
@@ -708,7 +708,7 @@ pub fn render_operation_panel(
 
                     if !repo.working.unstaged.is_empty() {
                         ui.add_space(8.0);
-                        let header = section_header(ui, "Unstaged Files", repo.working.unstaged.len(), warning(), Some(SectionAction {
+                        let header = section_header(ui, &repo.root, "Unstaged Files", repo.working.unstaged.len(), warning(), Some(SectionAction {
                             label: "Stage all",
                             color: success(),
                             enabled: true,
