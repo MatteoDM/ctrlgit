@@ -1,4 +1,5 @@
 //! The terminal, the Git Console, the command palette and AI.
+#![allow(non_snake_case)] // Tests named after their card (R11.1).
 
 use super::*;
 
@@ -777,7 +778,10 @@ fn e2e_ai_commit_assistant_config_and_actions() {
         d.click_label("Anthropic Claude");
         d.settle();
         assert_eq!(d.app.config.ai.provider, ctrlgit_core::AiProvider::Claude);
-        assert_eq!(d.app.config.ai.model, "claude-haiku-5-5");
+        assert_eq!(
+            d.app.config.ai.model, "",
+            "the CLI's own, or one of its list"
+        );
         assert_eq!(d.app.config.ai.endpoint, "https://api.anthropic.com/v1");
 
         // 3. Return to graph and verify Inspector button
@@ -946,6 +950,178 @@ fn e2e_ai_switches_hide_the_buttons_and_every_send_is_confirmed_first() {
             });
             assert!(d.app.prompt_modal.is_none());
             assert_eq!(asked.load(Ordering::SeqCst), 1);
+        }
+    );
+}
+
+/// A stand-in for Ollama on this computer that lists two models and answers a commit message,
+/// writing down the path and body of each request.
+fn ollama_listing_stub() -> (
+    String,
+    std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>,
+) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = asked.clone();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("a port");
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { return };
+            let mut reader = BufReader::new(stream.try_clone().expect("stream"));
+            let mut length = 0usize;
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap_or(0);
+            let path = line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            line.clear();
+            while reader.read_line(&mut line).unwrap_or(0) > 0 && !line.trim().is_empty() {
+                if let Some(value) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = value.trim().parse().unwrap_or(0);
+                }
+                line.clear();
+            }
+            let mut body = vec![0; length];
+            let _ = reader.read_exact(&mut body);
+            let answer = if path == "/api/tags" {
+                r#"{"models":[{"name":"qwen3:8b","model":"qwen3:8b"},{"name":"gemma4:e2b","model":"gemma4:e2b"}]}"#
+            } else {
+                r#"{"response":"feat: answer of the stub\n\nWritten by the test's Ollama."}"#
+            };
+            log.lock()
+                .expect("the log")
+                .push((path, String::from_utf8_lossy(&body).into_owned()));
+            let _ = write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{answer}",
+                answer.len()
+            );
+        }
+    });
+    (base, asked)
+}
+
+/// No model for an API that wants one is said before anything goes; the list of the models is
+/// asked of the provider when it is opened, not when the page is, and kept for the session; a
+/// model chosen from it or typed goes to the provider as it is.
+#[test]
+fn ai_models__e2e_the_list_comes_from_the_provider_and_the_name_goes_as_it_is() {
+    run_isolated!(
+        "ai_models__e2e_the_list_comes_from_the_provider_and_the_name_goes_as_it_is",
+        |area| {
+            use crate::modals::command_palette::PaletteCommand;
+            let (endpoint, asked) = ollama_listing_stub();
+            let paths = || {
+                asked
+                    .lock()
+                    .expect("the log")
+                    .iter()
+                    .map(|(path, _)| path.clone())
+                    .collect::<Vec<_>>()
+            };
+            let repo = fixture_repo(area);
+            git(&repo, &["add", "dir/b.txt"]);
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::AiProvider::Ollama;
+                app.config.ai.endpoint = endpoint.clone();
+                app.config.ai.model = String::new();
+                app.config.ai.ask_before_sending = false;
+            });
+            d.settle();
+
+            // No model: said on the button and in the palette, and nothing goes.
+            assert_eq!(d.enabled("\u{E6A2} AI Generate"), Some(false));
+            assert!(
+                PaletteCommand::AiGenerateCommitMessage
+                    .unavailable(&d.app.palette_context())
+                    .is_some_and(|why| why.starts_with("No model is chosen for Ollama")),
+            );
+
+            // Opening the page asks nobody. The whole page in the window: what scrolled away is
+            // not drawn.
+            d.viewport.y = 2400.0;
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("AI Assistant");
+            d.settle();
+            assert!(
+                d.has_text_starting_with("No model is chosen for Ollama"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(paths().is_empty(), "{:?}", paths());
+
+            // Opening the list asks the provider, once for the session.
+            d.click_label("Models for Model Identifier");
+            d.run_until("the stub's list", |app| {
+                app.settings_state
+                    .ai_models
+                    .values()
+                    .any(|list| list.is_ok())
+            });
+            d.settle();
+            assert_eq!(paths(), ["/api/tags"]);
+            assert!(d.has("qwen3:8b"), "{:?}", d.visible_labels());
+            d.click_label("gemma4:e2b");
+            d.settle();
+            assert_eq!(d.app.config.ai.model, "gemma4:e2b");
+            assert!(!d.has("qwen3:8b"), "a choice closes the list");
+            assert!(
+                d.has_text_starting_with("2 models listed"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has_text_starting_with("Goes to Ollama (gemma4:e2b)"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Models for Model for Conflicts");
+            d.settle();
+            assert!(d.has("qwen3:8b"), "the same list, kept");
+            d.click_label("qwen3:8b");
+            d.settle();
+            assert_eq!(d.app.config.ai.conflict_model, "qwen3:8b");
+            assert_eq!(paths(), ["/api/tags"], "kept for the session");
+
+            // Refresh Models asks again.
+            d.click_label("\u{E094} Refresh Models");
+            d.run_until("the list asked again", |app| {
+                app.settings_state.ai_models_rx.is_none()
+            });
+            assert_eq!(paths(), ["/api/tags", "/api/tags"]);
+
+            // A name typed by hand goes as it is.
+            d.click_label("Model Identifier");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("My-Own Model:7b");
+            assert_eq!(d.app.config.ai.model, "My-Own Model:7b");
+            for _ in 0..3 {
+                if d.app.active_tab == AppTab::Graph {
+                    break;
+                }
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+            }
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+            assert_eq!(d.enabled("\u{E6A2} AI Generate"), Some(true));
+            d.click_label("\u{E6A2} AI Generate");
+            d.run_until("the message of the stub", |app| {
+                app.inspector_state
+                    .commit_message
+                    .contains("answer of the stub")
+            });
+            let (path, body) = asked
+                .lock()
+                .expect("the log")
+                .last()
+                .cloned()
+                .expect("a request");
+            assert_eq!(path, "/api/generate");
+            let body: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+            assert_eq!(body["model"], "My-Own Model:7b");
         }
     );
 }

@@ -1,6 +1,7 @@
 # AI assistant
 
-The AI assistant: turning it on or off, the AI provider and its key, the commit message it writes from the changes,
+The AI assistant: turning it on or off, the AI provider, its key and its model (listed by the provider itself), the
+commit message it writes from the changes,
 what is sent and to whom, the confirmation before anything leaves the computer, what is never sent, and the connection
 test. Resolving conflicts with AI is `conflict.resolve-with-ai`. The guide describes it in
 [§13](../../USER_GUIDE.md#13-ai-assistant--cli-bridges).
@@ -45,15 +46,15 @@ Acceptance:
 ### `ai.provider` — Choose the AI provider
 
 Chooses who gets what the AI is sent: a cloud API with a key, the CLI of a provider installed on the computer, a local
-Ollama, or a custom endpoint, and the model.
+Ollama, or a custom endpoint, and the model, whose name goes to it as it is.
 
 - **Kind**: Derivation
 - **Function**: `ctrlgit_core::ai::ai_recipient(config) -> Result<AiRecipient, String>`,
-  `AiRecipient::describe(config)`, `recipient_note`, `AiConfig::stays_on_this_computer()`,
-  `detect_best_default_provider()`.
+  `AiRecipient::describe(config)`, `recipient_note`, `AiConfig::chosen_model()`, `AiConfig::missing_model()`,
+  `AiConfig::stays_on_this_computer()`, `detect_best_default_provider()`.
 - **Implemented in**: `crates/ctrlgit-core/src/ai.rs`; `crates/ctrlgit-ui/src/settings/ai.rs` (card **AI Provider &
-  Model**: provider, **Model Identifier**, **API Endpoint URL**, **API Key / Secret Token** with *Using detected
-  {VAR} from environment*).
+  Model**: provider, **Model Identifier** with the list of `ai.models`, **API Endpoint URL**, **API Key / Secret
+  Token** with *Using detected {VAR} from environment*).
 - Rules of its result:
   - Providers: **Anthropic Claude**, **Google Gemini**, **GitHub Copilot**, **OpenAI / Codex**, **Ollama (Local
     Offline)**, **Custom Endpoint / BYOK**, **Antigravity (Gemini Pro / Claude)**. Default endpoints:
@@ -64,20 +65,39 @@ Ollama, or a custom endpoint, and the model.
     always to `copilot`, Antigravity always to `agy`, a custom endpoint `cli://agy` to `agy`. The recipient is the one
     named, never another vendor.
   - Antigravity is never the default, and a saved choice stays as it is.
+  - **The model goes as it is**, trimmed: in the request's `model` (OpenAI, Custom, Anthropic, Ollama) or its address
+    (`/models/{model}:generateContent`, Gemini), and to a CLI with its own option: `--model` (`agy`, `claude`,
+    `copilot`), `-m` (`gemini`, `codex exec`). No name is rewritten, and none is written in CtrlGit: a name the
+    provider does not know is refused in its words, followed by *To use another model, choose it in Settings → AI
+    Assistant.* when they speak of a model.
+  - **An empty model** (the default; `default`, which versions before 0.33 wrote, counts as empty): a CLI gets no
+    option and uses its own default; Gemini's API gets `gemini-flash-latest`, Google's alias for its latest Flash; a
+    custom endpoint gets no `model` and its server decides. OpenAI, Anthropic and Ollama want a name and have no such
+    alias: nothing is read or sent, and the palette, **AI Generate** (dimmed, its tooltip) and Settings say why.
+  - `sanitize` repairs the endpoint and the numbers, never a model; a saved configuration is never moved to another
+    provider.
   - Only Ollama at a loopback address with a local model *stays on this computer*.
   - Switching provider loads that provider's key from the keychain.
   - Refusals: "The Antigravity CLI ('agy') is not installed: nothing was sent.", "The GitHub Copilot CLI ('copilot') is
     not installed: nothing was sent.", "No API key for {provider} and its CLI is not installed: nothing was sent.
-    Configure it in Settings > AI Assistant or set {VAR}."
+    Configure it in Settings > AI Assistant or set {VAR}.", "No model is chosen for {OpenAI|Anthropic|Ollama}:
+    choose one in Settings → AI Assistant. Nothing was sent."
   - Example: OpenAI, no key, `codex` missing, `copilot` installed → `copilot`; with `OPENAI_API_KEY` set → the endpoint,
-    described *OpenAI ({model}) at api.openai.com*.
-- **Settings**: `ctrlgit.ai` → `provider`, `model`, `endpoint`, `max_tokens` (300), `temperature` (0.2); the key in
-  the keychain.
+    described *OpenAI ({model}) at api.openai.com*; Claude without a key and no model, *Claude Code CLI (Anthropic), its
+    own default model*.
+- **Settings**: `ctrlgit.ai` → `provider`, `model` (empty), `endpoint`, `max_tokens` (300), `temperature` (0.2); the
+  key in the keychain.
 - **Uses**: `account.secret-storage`.
 - **Tested by**: `crates/ctrlgit-core/src/ai.rs::the_recipient_is_the_one_named_and_never_another_vendor`,
   `ai.rs::every_provider_has_one_recipient_with_and_without_a_key`,
   `ai.rs::antigravity_is_never_the_default_and_a_saved_choice_stays_as_it_is`,
-  `ai.rs::a_key_in_the_settings_counts_for_the_route`, `ai.rs::test_ai_provider_defaults_and_env_keys`,
+  `ai.rs::a_key_in_the_settings_counts_for_the_route`,
+  `ai.rs::ai_provider__no_model_is_a_default_and_each_api_says_when_it_needs_one`,
+  `ai.rs::ai_provider__a_model_typed_reaches_every_api_as_it_is`,
+  `ai.rs::ai_provider__a_model_typed_reaches_every_cli_as_it_is_and_none_leaves_it_its_own`,
+  `ai.rs::ai_provider__sanitize_repairs_the_numbers_and_never_a_model`,
+  `ai.rs::ai_provider__a_refusal_that_speaks_of_the_model_says_where_to_choose_another`,
+  `crates/ctrlgit-core/tests/ai_recipient.rs::ai_provider__a_model_typed_reaches_each_cli_as_it_is_and_their_lists_come_from_them`,
   `crates/ctrlgit-core/src/secrets.rs::each_ai_provider_keeps_its_own_key`.
 
 Acceptance:
@@ -88,6 +108,73 @@ Acceptance:
 - [ ] Copilot without `copilot` installed refuses and names `copilot`.
 - [ ] The key typed for OpenAI is not shown when switching to Claude.
 - [ ] `config.json` never contains the key.
+- [ ] A model typed by hand, `My-Own Model:7b`, reaches Ollama's `/api/generate` as it is, and `agy` after `--model`.
+- [ ] OpenAI with a key and no model: *AI: Generate Commit Message* is dimmed with "No model is chosen for OpenAI:
+      choose one in Settings → AI Assistant. Nothing was sent.", and no request goes.
+- [ ] A saved `claude-3-haiku-20240307` stays in `config.json` after a restart.
+
+### `ai.models` — List the provider's models
+
+Asks the provider, or its CLI, for the models it offers, and shows them beside the model fields to choose from. A name
+not in the list can still be typed.
+
+- **Kind**: Read
+- **Function**: `ctrlgit_core::ai::list_ai_models(config) -> Result<Vec<AiModel>, String>`,
+  `AiRecipient::lists_models()`, `AiRecipient::unlisted_models()`.
+- **Implemented in**: `crates/ctrlgit-core/src/ai/models.rs`; `crates/ctrlgit-ui/src/settings/ai.rs` (the list button
+  beside **Model Identifier** and **Model for Conflicts**, named *Models for {field}*, **Refresh Models**, thread
+  `ctrlgit-ai-models`; `SettingsState::ai_models`).
+- **Entry points**: the list button beside **Model Identifier** or **Model for Conflicts**; **Refresh Models** under
+  **Model Identifier**.
+- **Offered when**: the recipient (`ai.provider`) is an API, Antigravity or Codex. The CLIs of Claude, Gemini and
+  Copilot have no command that lists their models: the page says "{CLI} has no command that lists its models: type the
+  name of one, or leave the field empty for its own default." and shows no button.
+- **Reads**: one request, or one per page, to the recipient of the settings, the key in a header:
+  - OpenAI and a custom endpoint: `GET {base}/models` (`Authorization: Bearer`, none without a key), the endpoint
+    without a final `/chat/completions`. Models whose name has a word of a kind that writes no text (`embedding`,
+    `embed`, `tts`, `whisper`, `transcribe`, `image`, `dall`, `moderation`, `realtime`, `audio`, `live`, `sora`,
+    `video`) are left out, as the list has no field that says it; the newest first by `created`.
+  - Anthropic: `GET {base}/models?limit=1000`, then `&after_id={last_id}` while `has_more` (`x-api-key`,
+    `anthropic-version: 2023-06-01`), the endpoint without a final `/messages`; in its order, the most recent first.
+  - Gemini: `GET {endpoint}/models?pageSize=1000`, then `&pageToken=` while `nextPageToken` (`x-goog-api-key`); only
+    the models whose `supportedGenerationMethods` has `generateContent`, without the `models/` of their names.
+  - Ollama: `GET {base}/api/tags`, the endpoint without a final `/api/generate`: the models pulled to this computer,
+    and those of Ollama's cloud signed in to.
+  - Antigravity: `agy models` (a line per model: its name, then its description after two spaces or more); Codex:
+    `codex debug models` (the JSON catalog, only those of `visibility` `list` (or of none), in its `priority` order). Each in an
+    empty folder of its own, with no prompt.
+  - At most 20 pages; 30 seconds for each request or program.
+- **Plan**: nothing changes; the list is kept for the session, by provider, endpoint and recipient.
+- **Thread**: background (`ctrlgit-ai-models`): *Asking for the models…* in the list and under the field.
+- **After**: the list, with a filter, each model by its name and its provider's description on hover; a click fills
+  the field. Under **Model Identifier**: *{n} models listed: open the list beside the field. A name not in it can be
+  typed*. Opening Settings asks nobody: the list is asked the first time it is opened, and again by **Refresh
+  Models**. What leaves the computer: the key, to the provider of the settings only.
+- **Refuses**: "The provider refused the list of models: {its words}", "The provider answered HTTP {status} to the list
+  of models.", "The provider's list of models is not JSON.", "{CLI} could not list its models: {reason}", "{CLI}
+  listed no models in 30 seconds."; the refusals of `ai.provider` (no key and no CLI).
+- **Settings**: `ctrlgit.ai` → `provider`, `endpoint`, `model`, `conflict_model`; the key in the keychain.
+- **Uses**: `ai.provider`.
+- **Tested by**: `crates/ctrlgit-core/src/ai/models_tests.rs` (`ai_models__openai_lists_what_writes_text_newest_first_with_its_key`,
+  `ai_models__a_custom_endpoint_is_asked_without_a_key_when_it_has_none`,
+  `ai_models__anthropic_is_read_page_after_page_in_its_order`,
+  `ai_models__gemini_keeps_what_answers_generate_content_without_the_models_prefix`,
+  `ai_models__ollama_lists_its_models_beside_the_generate_address`, `ai_models__a_refusal_is_said_in_the_providers_words`,
+  `ai_models__antigravity_lists_each_name_of_agy_models_as_it_is`,
+  `ai_models__codex_lists_its_catalog_without_the_hidden_ones_in_its_order`,
+  `ai_models__only_the_clis_with_a_command_that_lists_them_are_asked`),
+  `crates/ctrlgit-core/tests/ai_recipient.rs::ai_provider__a_model_typed_reaches_each_cli_as_it_is_and_their_lists_come_from_them`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/tools.rs::ai_models__e2e_the_list_comes_from_the_provider_and_the_name_goes_as_it_is`.
+
+Acceptance:
+
+- [ ] Opening *Settings → AI Assistant* sends no request; opening the list beside **Model Identifier** sends one, and
+      opening it again sends none.
+- [ ] With Ollama, the list shows the models of `/api/tags`; a click on one fills **Model Identifier** with its name.
+- [ ] **Refresh Models** asks again.
+- [ ] OpenAI's list has no `text-embedding-3-small`, `tts-1` or `gpt-image-2`.
+- [ ] Gemini's list has `gemini-flash-latest`, not `models/gemini-flash-latest`.
+- [ ] With the Claude CLI, the page says it has no command that lists its models, and shows no list button.
 
 ### `ai.commit-message` — Generate a commit message with AI
 
@@ -178,7 +265,8 @@ turns the question off except when something may be a secret.
 - **Tested by**: `diffs.rs::e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to`,
   `tools.rs::e2e_ai_switches_hide_the_buttons_and_every_send_is_confirmed_first`,
   `tools.rs::e2e_antigravity_is_named_with_the_tools_it_keeps_before_anything_goes`,
-  `diffs.rs::e2e_a_commit_message_names_who_gets_the_diff`.
+  `diffs.rs::e2e_a_commit_message_names_who_gets_the_diff`,
+  `crates/ctrlgit-core/src/ai.rs::ai_confirm_send__names_the_program_or_the_address_and_the_model_really_asked`.
 
 Acceptance:
 
@@ -243,7 +331,7 @@ Sends a one-word question to the recipient chosen, to check the key, the endpoin
 
 Acceptance:
 
-- [ ] **Test Connection** with the Claude CLI shows *Connected to Claude Code CLI (Anthropic), model haiku. It replied:
-      "{answer}"*.
+- [ ] **Test Connection** with the Claude CLI and no model shows *Connected to Claude Code CLI (Anthropic), its own
+      default model. It replied: "{answer}"*.
 - [ ] Without a key or a CLI it shows the refusal of `ai.provider` and sends nothing.
 - [ ] No file of the repository is sent.

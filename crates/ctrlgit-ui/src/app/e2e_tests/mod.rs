@@ -85,7 +85,18 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
     // configuration of the child's `HOME`, for the test's git commands and the app's alike.
     fs::write(area.join(".gitconfig"), "[maintenance]\n\tauto = false\n")
         .expect("write the test's global git configuration");
-    let output = Command::new(std::env::current_exe().expect("test executable"))
+    let mut child = Command::new(std::env::current_exe().expect("test executable"));
+    // No AI key of the machine: a test that reaches an AI's API sets its own, for a stand-in.
+    for key in [
+        "OPENAI_API_KEY",
+        "ANTHROPIC_API_KEY",
+        "GEMINI_API_KEY",
+        "GOOGLE_API_KEY",
+        "AI_API_KEY",
+    ] {
+        child.env_remove(key);
+    }
+    let output = child
         .args(["--exact", &test_path, "--nocapture"])
         .env("XDG_CONFIG_HOME", &area)
         .env("HOME", &area)

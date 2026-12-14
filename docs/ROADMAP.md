@@ -1494,6 +1494,22 @@ Pull request e CI (dallo stesso piano):
   poco bella da usare. Nessuna funzione AI nuova finché non è deciso. Gli interruttori (AI accesa o
   spenta, per funzione) e l'avviso prima di ogni invio sono nel piano UI del 17/11/2026, punto 15:
   sono solo il controllo, la revisione resta qui.
+  Dalla fase 2 della 0.33 (i modelli chiesti al servizio, 14/12/2026), da guardare in questa revisione:
+  - **OpenAI**: la guida dei modelli dice che sono "disponibili con la Responses API", e non nomina più Chat
+    Completions, che CtrlGit usa. Un modello della lista potrebbe non rispondere a `/chat/completions`: va
+    provato con una chiave vera, e nel caso si passa a `/responses` per l'API di OpenAI (non per i servizi
+    compatibili).
+  - **Anthropic**: la documentazione chiama `x-api-key` un "legacy fallback" di `Authorization: Bearer`, e
+    la versione corrente è `2026-10-21`; CtrlGit manda `x-api-key` e `anthropic-version: 2023-06-01`, che
+    oggi funzionano ancora.
+  - **Ollama**: `/api/tags` elenca anche modelli remoti (`remote_model`, `remote_host`). *Stays on this
+    computer* riconosce solo i nomi `:cloud`/`-cloud`: un modello remoto con un altro nome conterebbe come
+    locale e salterebbe il controllo dei segreti. Va letto `remote_host` (dalla lista, o da `/api/show`)
+    prima di dire "resta su questo computer".
+  - **Codex**: la lista viene da `codex debug models`, che è sotto `debug` e può cambiare forma senza
+    avviso. Se cambia, la lista dà l'errore "in a form CtrlGit does not read" e resta il campo libero.
+  - **Copilot**: nessun comando non interattivo elenca i modelli (solo il testo di `copilot help config`),
+    quindi resta il campo libero (decisione di Matteo, 14/12/2026). Se la CLI ne aggiunge uno, si usa.
 - [ ] **Anteprima Markdown** (piano UI del 17/11/2026): un file di diversi MB compare dopo circa
   430 ms (5 MB, letto in background): mostrare subito l'inizio e colorare i blocchi di codice solo
   quando entrano in vista; `Ctrl+A` nell'anteprima; la voce in

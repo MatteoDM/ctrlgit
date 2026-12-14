@@ -41,7 +41,7 @@ La 0.33 è la **candidata alla 1.0** del percorso in [`PROPOSTA_CRITERI_1_0.md`]
 | Fase | Che cosa | Taglia | Stato |
 | :--- | :--- | :--- | :--- |
 | 1 | Il menu del commit che sfarfalla sulle etichette tagliate, e i menu larghi quanto la finestra | S–M | fatta: una sola lista di etichette aperta; i menu che nominano qualcosa larghi al massimo 420 punti, le voci intere al passaggio |
-| 2 | I modelli dell'AI chiesti al servizio, mai scritti nel codice; il nome scritto a mano passa com'è | M | da fare |
+| 2 | I modelli dell'AI chiesti al servizio, mai scritti nel codice; il nome scritto a mano passa com'è | M | fatta: ogni nome va com'è a ogni API e CLI (Codex e Copilot compresi); l'elenco accanto al campo lo chiede al servizio (API, `agy models`, `codex debug models`) alla prima apertura; nessun nome nel codice tranne l'alias `gemini-flash-latest`; campo vuoto = modello della CLI, OpenAI/Anthropic/Ollama lo chiedono prima di inviare; i modelli che la 0.32 aveva scelto al posto dell'utente si svuotano una volta (schema 4) |
 | 3 | Lo strumento di merge e la fermata: i minori della 0.32, il *Clear* del file intero (prima la ricerca) | M | da fare |
 | 4 | Il trascinamento e lo stato aperto/chiuso: i minori della 0.32, il residuo di I1, le domande D3–D7 | M | da fare |
 | 5 | I minori tecnici e le misure della 0.32: *Performance Report*, lettura dello stato, git dalla 2.39, tre misure sul nodo Windows | M | da fare |
@@ -411,3 +411,30 @@ Cose che una sessione non può fare da sola. Ognuna dice la fase che l'aspetta:
     proporzione con *Interface Font Size*, meno sulla finestra stretta): un menu di voci corte resta
     stretto. La prima versione li faceva tutti larghi 420; la contro-revisione l'ha notato e la fase
     l'ha corretto. Anche i menu del pulsante "…" di submodule e worktree seguono la regola.
+- 14/12/2026, fase 2 (Matteo, sulle domande della fase):
+  - **la ricerca** (documentazione ufficiale dei provider) conferma la strada. La corregge in due punti:
+    - Anthropic non ha un alias che segua l'ultima versione: dalla 4.6 i nomi sono versioni fisse.
+      Gemini sì: `gemini-flash-latest`, documentato;
+    - Codex (`codex debug models`, JSON) e Antigravity (`agy models`, testo) hanno un comando non
+      interattivo che elenca i modelli. `claude`, `gemini` e `copilot` non ne hanno.
+  - **Codex e Copilot** prendono un modello come le altre CLI: campo vuoto vuol dire il loro modello di
+    partenza (nessun `--model`); un nome scritto passa com'è, con `-m` (Codex) o `--model` (Copilot).
+    La lista di Codex viene da `codex debug models` (solo quelli con `visibility` `list`); Copilot ha
+    solo il campo libero, perché l'elenco di `copilot help config` è testo d'aiuto fisso del programma.
+  - **`agy models`**: Matteo ha mandato l'output dal portatile (una riga per modello, il nome e poi la
+    descrizione, per esempio `gemini-4-neon-high  Gemini 4 Neon (High)`). Nessuno dei nomi che
+    CtrlGit aveva nel codice c'è più. Sul nodo Linux `agy` 1.5.30 c'è (lo shim di mise l'ha scaricato),
+    senza login.
+  - **Il campo vuoto**: per le CLI, il loro modello; per Gemini API, `gemini-flash-latest`; per
+    *Custom*, il campo `model` non si manda e decide il server. OpenAI, Anthropic e Ollama via API
+    vogliono un nome: **CtrlGit lo dice prima di inviare** (Impostazioni, palette, *AI Generate*), e non
+    parte niente.
+  - **La lista si legge la prima volta che si apre l'elenco** accanto al modello, e con *Refresh
+    Models*, non all'apertura della pagina: aprire le Impostazioni non contatta nessuno.
+  - **La migrazione dei vecchi valori di partenza** (`gpt-4o-mini`, `llama3`) si toglie: una
+    configurazione vecchia resta com'è.
+  - **Chi aggiorna dalla 0.32** (domanda nata dalla contro-revisione): al primo avvio, una volta sola e solo
+    per un `config.json` scritto prima della 0.33 (schema 3 → 4), il modello si svuota per Copilot,
+    Antigravity e OpenAI senza chiave (che va a Codex o Copilot). Lì il nome salvato non l'aveva scelto
+    l'utente: per Codex e Copilot il campo era nascosto, e i nomi di Antigravity non esistono più. Nessun
+    confronto con nomi di modello; ogni altra configurazione resta com'è.

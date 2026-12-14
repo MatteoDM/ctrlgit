@@ -404,6 +404,16 @@ pub struct SettingsState {
     pub ai_test_status: Option<Result<String, String>>,
     pub ai_test_loading: bool,
     pub ai_test_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
+    /// The models asked of each provider this session, by [`ai_models_key`]: what the list
+    /// beside the model shows. Asked the first time that list opens, and by *Refresh Models*.
+    pub ai_models: std::collections::HashMap<String, Result<Vec<ctrlgit_core::AiModel>, String>>,
+    /// The list being asked for, on a thread: its key and where it arrives.
+    pub ai_models_rx: Option<(
+        String,
+        crossbeam_channel::Receiver<Result<Vec<ctrlgit_core::AiModel>, String>>,
+    )>,
+    /// What is typed in the list of the models, to find one among many.
+    pub ai_models_filter: String,
     pub lfs_pattern_input: String,
     pub cached_lfs_state: Option<(String, ctrlgit_core::ops::LfsState)>,
     /// The full LFS state with the server's locks (`git lfs locks` asks the server), read on a
@@ -521,6 +531,9 @@ impl Default for SettingsState {
             ai_test_status: None,
             ai_test_loading: false,
             ai_test_rx: None,
+            ai_models: std::collections::HashMap::new(),
+            ai_models_rx: None,
+            ai_models_filter: String::new(),
             lfs_pattern_input: String::new(),
             cached_lfs_state: None,
             lfs_state_rx: None,
@@ -622,6 +635,9 @@ impl SettingsState {
             ai_test_status: _,
             ai_test_loading: _,
             ai_test_rx: _,
+            ai_models: _,
+            ai_models_rx: _,
+            ai_models_filter: _,
             lfs_pattern_input: _,
             cached_lfs_state: _,
             lfs_state_rx: _,

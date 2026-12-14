@@ -889,6 +889,8 @@ mod tests {
             let (mut migrated, _) = parse_config(&content);
             assert_eq!(migrated.ui_theme, "nord");
             assert_eq!(migrated.ai.provider, AiProvider::OpenAi);
+            // Its model too: without its key here, it waits for the keychain to say whether the
+            // API (with a key) or a CLI took the requests.
             assert_eq!(migrated.ai.model, "gpt-4o");
             assert_eq!(migrated.integrations.github.username, "me");
             store.fill(&mut migrated);

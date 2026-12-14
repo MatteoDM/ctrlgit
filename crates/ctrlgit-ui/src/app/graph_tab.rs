@@ -105,11 +105,15 @@ impl CtrlGitApp {
                                 .autolink_rules
                                 .clone_from(&self.config.forge_autolinks);
                         }
-                        self.inspector_state.ai_commit_off = self
+                        let ai_off = self
                             .config
                             .ai
                             .feature_off(ctrlgit_core::ai::AiFeature::CommitMessages)
                             .is_some();
+                        self.inspector_state.ai_commit_off = ai_off;
+                        // With the AI off, nothing looks for the CLIs.
+                        self.inspector_state.ai_commit_missing =
+                            if ai_off { None } else { self.config.ai.missing_model() };
                         self.inspector_state.keys_free = !self.something_on_top(ui.ctx());
                         let graph = &self.graph_state;
                         let action = render_inspector(

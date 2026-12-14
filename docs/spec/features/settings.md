@@ -31,12 +31,14 @@ Reads `config.json` when CtrlGit starts, keeping every value it can and saying w
   4. the migrations, on the JSON object before it is read: `ctrlgit.theme`, `ctrlgit.zoomFactor`,
      `ctrlgit.customTheme` and `ctrlgit.ui.customTheme1` renamed to their `ctrlgit.ui.` keys, a
      `ctrlgit.ui.customThemeSlots` array split into the three slots, `custom-1` becoming `custom`; below version 3, a
-     file on the old defaults (zoom 1.2, fonts 13 and 12) takes the new ones, any other zoom is divided by 1.1;
+     file on the old defaults (zoom 1.2, fonts 13 and 12) takes the new ones, any other zoom is divided by 1.1; below
+     version 4, the AI model of Copilot and Antigravity (a custom `cli://agy` too) is emptied, and that of OpenAI once a
+     keychain that answered and the environment have no key (CtrlGit had chosen it, the field hidden);
   5. the whole object read at once; when that fails, key by key, and each key that cannot be read takes its default
      and is named;
   6. `sanitize`: numbers clamped to their bounds (the table below), an unknown value of a choice set to its default,
      Windows `\\?\` repository paths written plainly, recent repositories without a category put in *Repositories*,
-     `ctrlgit.configVersion` raised to 3 (a newer number kept);
+     `ctrlgit.configVersion` raised to 4 (a newer number kept);
   7. keys this version does not know are kept to be written back (`unknown_settings`);
   8. the secrets from the keychain; the window's first load does not wait for it (`secrets_pending`), and the tokens
      and the AI key come a moment later; secrets an older version wrote in the file move to the keychain and are
@@ -52,6 +54,7 @@ Reads `config.json` when CtrlGit starts, keeping every value it can and saying w
 - **Settings**: `ctrlgit.configVersion`, `ctrlgit.appVersion`, and every key of the table below.
 - **Uses**: `settings.save`, `app.status-message`.
 - **Tested by**: `crates/ctrlgit-core/src/config.rs::one_unreadable_value_keeps_the_other_settings`,
+  `config.rs::settings_read__a_file_of_before_0_33_forgets_the_ai_models_the_user_never_chose`,
   `config.rs::a_file_cut_short_is_kept_and_said_to_be_unreadable`, `config.rs::a_setting_of_the_wrong_type_is_named`,
   `config.rs::a_file_not_utf8_costs_only_its_wrong_character_and_is_kept_byte_for_byte`,
   `config.rs::version_2_files_on_the_old_sizes_take_the_new_defaults`,
@@ -135,7 +138,7 @@ Acceptance:
 
 - [ ] Flipping a switch in Settings writes `config.json` in that frame and shows **Saved**.
 - [ ] With `config.json` read-only, flipping a switch shows **Settings not saved**, whose tooltip names the file.
-- [ ] A saved file has `"ctrlgit.configVersion": 3`, the running `ctrlgit.appVersion`, and no `token` or `api_key`.
+- [ ] A saved file has `"ctrlgit.configVersion": 4`, the running `ctrlgit.appVersion`, and no `token` or `api_key`.
 - [ ] A file read with `"ctrlgit.configVersion": 99` and a key `ctrlgit.future.thing` is saved with `99` and that key.
 - [ ] Dragging the sidebar's edge writes `config.json` once, when the button is released.
 - [ ] No `config.json.tmp` is left after a save.
@@ -279,7 +282,7 @@ Acceptance:
 
 - [ ] **Export…** opens the system's save dialog once.
 - [ ] Exporting with the theme `custom-3` named *Solar Custom* and `ctrlgit.pull.mode` `rebase` writes a file that
-      imports back with both, and `ctrlgit.configVersion` 3.
+      imports back with both, and `ctrlgit.configVersion` 4.
 - [ ] The file has no `token` and no `api_key`.
 - [ ] An unknown key read from `config.json` is in the exported file.
 
@@ -563,7 +566,7 @@ yet, or that do not name the key yet, are the ones that should.
 
 | Setting | Default | Section | What it does | Cards |
 | --- | --- | --- | --- | --- |
-| `ctrlgit.ai` | the first installed of Claude, Gemini, OpenAI (Codex), Copilot, else Ollama, with its model and endpoint; Conventional Commits, 300 tokens, temperature 0.2; on, commit messages and conflicts on, ask before sending | AI Assistant | The AI assistant: provider, models, endpoint, limits, what it may do and the confirmation before sending; its key is in the keychain (`ai:<provider>`) | `ai.toggle`, `ai.provider`, `ai.commit-message`, `ai.confirm-send`, `ai.test-connection`, `conflict.resolve-with-ai` |
+| `ctrlgit.ai` | the first installed of Claude, Gemini, OpenAI (Codex), Copilot, else Ollama, with its endpoint and no model (`model` and `conflict_model` empty: a CLI's own default, Gemini's `gemini-flash-latest`, a custom server's own; OpenAI, Anthropic and Ollama ask for one); Conventional Commits, 300 tokens, temperature 0.2; on, commit messages and conflicts on, ask before sending | AI Assistant | The AI assistant: provider, models (sent as they are, chosen from the provider's list or typed), endpoint, limits, what it may do and the confirmation before sending; its key is in the keychain (`ai:<provider>`) | `ai.toggle`, `ai.provider`, `ai.models`, `ai.commit-message`, `ai.confirm-send`, `ai.test-connection`, `conflict.resolve-with-ai` |
 | `ctrlgit.ai.repositoryInstructions` | `{}`, left out when empty | AI Assistant | What the AI keeps in mind on the conflicts of a repository, by its path | `conflict.resolve-with-ai` |
 | `ctrlgit.appVersion` | the running version | *not shown* (the footer shows the running one) | The CtrlGit that last saved or exported the file | `settings.read`, `settings.save`, `settings.export` |
 | `ctrlgit.avatars.download` | `true` | Graph View | Download the authors' pictures (Gravatar, GitHub); off, initials and no email leaves the computer | `graph.avatars`, `forge.avatars` |
@@ -575,7 +578,7 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.clone.defaultFolder` | empty | General | The folder the Clone dialog proposes, and where *Open* starts with no repository | `repo.clone`, `repo.open` |
 | `ctrlgit.clone.recurseSubmodules` | `true` | General | Clone the submodules with the repository | `repo.clone`, `submodule.recurse-on-clone` |
 | `ctrlgit.commit.pushAfterCommit` | `false` | *not shown* (chosen beside the commit button) | Push after each commit | `commit.commit-and-push` |
-| `ctrlgit.configVersion` | `3` | *not shown* (the footer shows *Schema v3*) | The file's schema version: older ones are migrated when read, a newer one is kept | `settings.read`, `settings.save` |
+| `ctrlgit.configVersion` | `4` | *not shown* (the footer shows *Schema v4*) | The file's schema version: older ones are migrated when read, a newer one is kept | `settings.read`, `settings.save` |
 | `ctrlgit.confirm.clearStashes` | `true` | Confirmations | Ask before clearing every stash | `stash.clear` |
 | `ctrlgit.confirm.discardAll` | `true` | Confirmations | Ask before discarding all the working changes | `changes.discard-all`, `changes.discard` |
 | `ctrlgit.confirm.discardFiles` | `true` | Confirmations | Ask before discarding files | `changes.discard`, `changes.restore-file` |

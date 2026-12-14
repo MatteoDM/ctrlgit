@@ -25,6 +25,9 @@ pub(super) fn render_ai_assistant_section(
             "byok",
             "llm",
             "model",
+            "models",
+            "refresh",
+            "list",
             "token",
             "key",
             "conflict",
@@ -121,7 +124,9 @@ fn render_ai_provider_cards(
                         config.ai.provider = *p;
                         // Each provider has its own key: a key is never sent to another.
                         config.ai.api_key = ctrlgit_core::secrets::ai_key(*p);
-                        config.ai.model = p.default_model().to_string();
+                        // A model's name means nothing to another provider: empty is its
+                        // own default, or a choice from its list.
+                        config.ai.model = String::new();
                         // A model's name means nothing to another provider.
                         config.ai.conflict_model = String::new();
                         config.ai.endpoint = p.default_endpoint().to_string();
@@ -137,49 +142,16 @@ fn render_ai_provider_cards(
             }
             ui.add_space(8.0);
 
-            if config.ai.takes_model() {
-                // Model name
-                changed |= setting_text_row(
-                    ui,
-                    "Model Identifier",
-                    "The model of commit messages, and of conflicts unless they have their own (e.g. gemini-2.5-flash, sonnet, haiku, gpt-4o-mini, llama3)",
-                    &mut config.ai.model,
-                    config.ai.provider.default_model(),
-                );
-                let presets = config.ai.provider.preset_models();
-                if presets.len() > 1 {
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(
-                            egui::RichText::new("Quick Presets:")
-                                .font(font_small())
-                                .color(text_dim()),
-                        );
-                        for &preset in presets {
-                            let is_curr = config.ai.model.trim() == preset;
-                            if ui
-                                .selectable_label(
-                                    is_curr,
-                                    egui::RichText::new(preset).font(font_small()).monospace(),
-                                )
-                                .clicked()
-                                && !is_curr
-                            {
-                                config.ai.model = preset.to_string();
-                                state.ai_test_status = None;
-                                changed = true;
-                            }
-                        }
-                    });
-                    ui.add_space(4.0);
-                }
-            } else {
-                ui.label(
-                    egui::RichText::new("This CLI uses its own default model")
-                        .font(font_small())
-                        .color(text_dim()),
-                );
-                ui.add_space(4.0);
-            }
+            changed |= model_row(
+                ui,
+                config,
+                state,
+                ModelField::Messages,
+                "Model Identifier",
+                "The model of commit messages, and of conflicts unless they have their own. Its name goes to the provider as it is: choose it from the list the provider gives, or type it",
+            );
+            render_model_list_status(ui, config, state);
+            ui.add_space(4.0);
 
             // Endpoint URL: a CLI has none. Custom keeps it, as `cli://agy` is written there.
             if config.ai.provider == ctrlgit_core::AiProvider::Custom || config.ai.uses_endpoint() {
@@ -359,17 +331,15 @@ fn render_ai_provider_cards(
         "Merge Conflicts",
         "What Auto-resolve with AI sends and keeps in mind. The confirmation shows it all before anything goes",
         |ui| {
-            if config.ai.takes_model() {
-                let conflict_model = config.ai.conflict_model_name();
-                changed |= setting_text_row(
-                    ui,
-                    "Model for Conflicts",
-                    "Conflicts are harder than commit messages. Empty: the Model Identifier, or a stronger one if that is the provider's small default",
-                    &mut config.ai.conflict_model,
-                    &conflict_model,
-                );
-                ui.add_space(4.0);
-            }
+            changed |= model_row(
+                ui,
+                config,
+                state,
+                ModelField::Conflicts,
+                "Model for Conflicts",
+                "Conflicts are harder than commit messages: a stronger model may do better. Empty: the Model Identifier",
+            );
+            ui.add_space(4.0);
             changed |= setting_u32_slider_row_scaled(
                 ui,
                 "Text Sent, at Most",
@@ -437,4 +407,338 @@ fn render_ai_provider_cards(
     );
 
     changed
+}
+
+/// Which of the two models a row edits.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum ModelField {
+    Messages,
+    Conflicts,
+}
+
+/// What the list of the models of these settings is kept under: the provider, its endpoint,
+/// who answers there (the API, or which CLI) and a hash of the key, since another key may be
+/// another account with other models. The key itself is not kept here.
+pub(crate) fn ai_models_key(ai: &ctrlgit_core::AiConfig) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut key = std::collections::hash_map::DefaultHasher::new();
+    ai.effective_api_key().hash(&mut key);
+    format!(
+        "{:?}\n{}\n{:?}\n{:x}",
+        ai.provider,
+        ai.endpoint.trim(),
+        ai.route(),
+        key.finish()
+    )
+}
+
+/// What an empty Model Identifier means with these settings, the field's hint.
+fn empty_model_hint(ai: &ctrlgit_core::AiConfig) -> String {
+    match ai.route() {
+        Ok(ctrlgit_core::AiRecipient::Cli(_)) => "Empty: the CLI's own default".to_string(),
+        Ok(ctrlgit_core::AiRecipient::Endpoint) => match ai.provider {
+            ctrlgit_core::AiProvider::Gemini => {
+                format!("Empty: {}", ctrlgit_core::ai::GEMINI_LATEST)
+            }
+            ctrlgit_core::AiProvider::Custom => "Empty: the server's own model".to_string(),
+            _ => "Choose a model".to_string(),
+        },
+        Err(_) => String::new(),
+    }
+}
+
+/// Asks the recipient of these settings for its models, on a thread: the list arrives in
+/// [`take_arrived_models`]. One asked before for other settings is dropped when it comes.
+fn ask_for_models(ctx: &egui::Context, ai: &ctrlgit_core::AiConfig, state: &mut SettingsState) {
+    let key = ai_models_key(ai);
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let ai = ai.clone();
+    let repaint = ctx.clone();
+    let spawned = std::thread::Builder::new()
+        .name("ctrlgit-ai-models".into())
+        .spawn(move || {
+            let _ = tx.send(ctrlgit_core::list_ai_models(&ai));
+            repaint.request_repaint();
+        });
+    match spawned {
+        Ok(_) => state.ai_models_rx = Some((key, rx)),
+        Err(error) => {
+            state
+                .ai_models
+                .insert(key, Err(format!("Could not ask for the models: {error}")));
+        }
+    }
+}
+
+/// Keeps a list of the models that arrived, for the rest of the session.
+fn take_arrived_models(state: &mut SettingsState) {
+    let Some((key, rx)) = &state.ai_models_rx else {
+        return;
+    };
+    let arrived = match rx.try_recv() {
+        Ok(list) => list,
+        Err(crossbeam_channel::TryRecvError::Empty) => return,
+        Err(crossbeam_channel::TryRecvError::Disconnected) => {
+            Err("The list of the models could not be read.".to_string())
+        }
+    };
+    state.ai_models.insert(key.clone(), arrived);
+    state.ai_models_rx = None;
+}
+
+/// Whether the list of `key` is being asked for.
+fn asking_for(state: &SettingsState, key: &str) -> bool {
+    state
+        .ai_models_rx
+        .as_ref()
+        .is_some_and(|(asked, _)| asked == key)
+}
+
+/// A model's field, with beside it the button that opens the list the provider gives (asked the
+/// first time it opens). Returns whether the model changed.
+fn model_row(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+    which: ModelField,
+    title: &str,
+    desc: &str,
+) -> bool {
+    if !row_shown(title, desc) {
+        return false;
+    }
+    take_arrived_models(state);
+    let key = ai_models_key(&config.ai);
+    let lists = config
+        .ai
+        .route()
+        .is_ok_and(ctrlgit_core::AiRecipient::lists_models);
+    let hint = match which {
+        ModelField::Messages => empty_model_hint(&config.ai),
+        ModelField::Conflicts => match config.ai.model.trim() {
+            "" => empty_model_hint(&config.ai),
+            model => model.to_string(),
+        },
+    };
+    let mut changed = false;
+    let button_w = if lists { ui_px(24.0) } else { 0.0 };
+    let field_w = 260.0_f32.min(ui.available_width() - button_w).max(80.0);
+    labeled_row(ui, title, desc, field_w + button_w + 20.0, |ui| {
+        if lists {
+            // Named for what it lists ("Models for Model Identifier"), the tooltip too.
+            let arrow = codicon_icon_button(
+                ui,
+                Codicon::ChevronDown,
+                16.0,
+                &format!("Models for {title}"),
+            );
+            let popup_id = egui::Id::unique(("ctrlgit-ai-models", which));
+            // A click that closes the list asks nothing.
+            let opening = arrow.clicked() && !egui::Popup::is_id_open(ui.ctx(), popup_id);
+            if opening {
+                state.ai_models_filter.clear();
+                // A list is kept; a refusal is asked again, the key or the server fixed.
+                let listed = matches!(state.ai_models.get(&key), Some(Ok(_)));
+                if !listed && !asking_for(state, &key) {
+                    ask_for_models(ui.ctx(), &config.ai, state);
+                }
+            }
+            egui::Popup::menu(&arrow)
+                .id(popup_id)
+                // A model closes it when chosen; the filter and the scroll bar do not.
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                .show(|ui| {
+                    let current = match which {
+                        ModelField::Messages => config.ai.model.trim().to_string(),
+                        ModelField::Conflicts => config.ai.conflict_model.trim().to_string(),
+                    };
+                    if let Some(chosen) = models_list(ui, state, &key, &current) {
+                        match which {
+                            ModelField::Messages => config.ai.model = chosen,
+                            ModelField::Conflicts => config.ai.conflict_model = chosen,
+                        }
+                        changed = true;
+                        crate::popup::close(ui);
+                    }
+                });
+        }
+        let value = match which {
+            ModelField::Messages => &mut config.ai.model,
+            ModelField::Conflicts => &mut config.ai.conflict_model,
+        };
+        let field = ui.add(
+            egui::TextEdit::singleline(value)
+                .hint_text(hint)
+                .desired_width(field_w),
+        );
+        crate::icons::name_field(ui, &field, title);
+        changed |= field.changed();
+    });
+    if changed {
+        state.ai_test_status = None;
+        // Chosen here: the user's, whatever a file of an older version said of it.
+        config.ai.model_of_an_older_version = false;
+    }
+    changed
+}
+
+/// The body of the list of the models: what is being asked, why there is none, or the models,
+/// found by what is typed above them. Returns the one clicked.
+fn models_list(ui: &mut Ui, state: &mut SettingsState, key: &str, current: &str) -> Option<String> {
+    let width = crate::popup::menu_width(ui.ctx()).min(ui_px(360.0));
+    ui.set_width(width);
+    // Asked again after a refusal: the question, not the old answer.
+    let asking = asking_for(state, key);
+    let models = match state.ai_models.get(key) {
+        _ if asking => {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(
+                    egui::RichText::new("Asking for the models…")
+                        .font(font_small())
+                        .color(text_muted()),
+                );
+            });
+            return None;
+        }
+        None => return None,
+        Some(Err(error)) => {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(error)
+                        .font(font_small())
+                        .color(warning()),
+                )
+                .wrap(),
+            );
+            return None;
+        }
+        Some(Ok(models)) if models.is_empty() => {
+            ui.label(
+                egui::RichText::new("The provider listed no models.")
+                    .font(font_small())
+                    .color(text_muted()),
+            );
+            return None;
+        }
+        Some(Ok(models)) => models,
+    };
+    let field = ui.add(
+        egui::TextEdit::singleline(&mut state.ai_models_filter)
+            .hint_text("Filter")
+            .desired_width(f32::INFINITY),
+    );
+    crate::icons::name_field(ui, &field, "Filter Models");
+    let filter = state.ai_models_filter.trim().to_lowercase();
+    let shown: Vec<&ctrlgit_core::AiModel> = models
+        .iter()
+        .filter(|model| {
+            filter.is_empty()
+                || model.id.to_lowercase().contains(&filter)
+                || model.label.to_lowercase().contains(&filter)
+        })
+        .collect();
+    let max_height = (ui.ctx().content_rect().height() * 0.5).max(4.0 * list_row_h());
+    let mut chosen = None;
+    // As tall as its models up to half the window even when opened low in it: egui then moves
+    // the list up whole, instead of the list shrinking to the room below the arrow and its
+    // last models falling out of the window (as `popup::within_window` does).
+    crate::popup::from_the_top_when_opened(
+        ui,
+        egui::ScrollArea::vertical()
+            .max_height(max_height)
+            .min_scrolled_height(max_height)
+            .auto_shrink([false, true]),
+    )
+    .show_rows(ui, list_row_h(), shown.len(), |ui, rows| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
+        for model in &shown[rows] {
+            // From the left, as names in a list are read.
+            let row = ui.add(
+                egui::Button::selectable(
+                    model.id == current,
+                    egui::RichText::new(&model.id).monospace(),
+                )
+                .min_size(vec2(ui.available_width(), list_row_h())),
+            );
+            let row = if model.label.is_empty() {
+                row.on_hover_text(&model.id)
+            } else {
+                row.on_hover_text(format!("{}\n{}", model.label, model.id))
+            };
+            if row.clicked() {
+                chosen = Some(model.id.clone());
+            }
+        }
+    });
+    chosen
+}
+
+/// Under the model: *Refresh Models* and what the list says, or why this CLI has none.
+fn render_model_list_status(ui: &mut Ui, config: &CtrlGitConfig, state: &mut SettingsState) {
+    // Also here: a search may hide both model rows and leave *Refresh Models*.
+    take_arrived_models(state);
+    let route = config.ai.route();
+    if let Ok(recipient) = route
+        && let Some(note) = recipient.unlisted_models()
+    {
+        ui.label(
+            egui::RichText::new(note)
+                .font(font_small())
+                .color(text_dim()),
+        );
+        return;
+    }
+    if route.is_err() {
+        return;
+    }
+    let key = ai_models_key(&config.ai);
+    ui.horizontal_wrapped(|ui| {
+        let asking = asking_for(state, &key);
+        let refresh = ui
+            .add_enabled(
+                !asking,
+                egui::Button::new("\u{E094} Refresh Models").small(),
+            )
+            .on_hover_text(
+                "Ask the provider again for the models it offers to this key or program",
+            );
+        if refresh.clicked() {
+            ask_for_models(ui.ctx(), &config.ai, state);
+        }
+        if asking {
+            ui.spinner();
+            ui.label(
+                egui::RichText::new("Asking for the models…")
+                    .font(font_small())
+                    .color(text_dim()),
+            );
+        } else {
+            match state.ai_models.get(&key) {
+                Some(Ok(models)) => {
+                    let count = match models.len() {
+                        1 => "1 model listed".to_string(),
+                        n => format!("{n} models listed"),
+                    };
+                    ui.label(
+                        egui::RichText::new(format!(
+                            "{count}: open the list beside the field. A name not in it can be typed"
+                        ))
+                        .font(font_small())
+                        .color(text_dim()),
+                    );
+                }
+                Some(Err(error)) => setting_status(ui, false, error),
+                None => {
+                    ui.label(
+                        egui::RichText::new(
+                            "The list beside the field asks the provider for its models",
+                        )
+                        .font(font_small())
+                        .color(text_dim()),
+                    );
+                }
+            }
+        }
+    });
 }
