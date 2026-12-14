@@ -72,6 +72,17 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (`config.v<N>.json.bak`).
 
 ### Fixed
+- **The Performance Report's window fits the screen**: its table takes the height the screen leaves (on a
+  1080p screen a small repository's report is read whole, it stopped at 440 points), shows a scroll bar
+  whenever it is cut off, and in a small window at a high zoom no longer goes past the top of the screen.
+  A value just under 90 % of its limit is written with the decimal that shows it (*89.96 ms … pass*, not
+  *90 ms … pass*), and a path an error quotes with doubled backslashes is no longer left in the text.
+- **The details of a tag of a tag show the commit** with every git: before Git 2.44 they showed the
+  inner tag's id as the target commit.
+- **A refresh starts no extra threads for a small repository or submodule**: the search for untracked
+  files runs on several threads only when the index has a folder big enough to share; with 60 small
+  submodules each refresh started a thread per processor for each of them. When that search cannot read
+  a folder, the log of the fallback to `git status` names it.
 - **A tag deleted here stays listed as the remote's after a clone, a pull, or a background fetch where one
   remote failed**: the remotes' tag lists were read only after a fetch that fully succeeded, so a tag
   deleted in a fresh clone, or in a repository with one remote offline, vanished as if no remote had it.

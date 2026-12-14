@@ -16,10 +16,18 @@
 //! status lists them. Each walk that starts below the root costs a dozen looks at the disk of its
 //! own (gitoxide's check for links on its path, whether the working tree is a repository), which an
 //! antivirus makes slow: a folder is handed over only when it holds [`MIN_SPLIT_ENTRIES`] tracked
-//! files or more, at most [`MAX_SPLITS`] times. A thread per processor walks; on Windows below the
-//! normal priority, so that the window, which draws meanwhile, is not kept waiting (with them at
-//! the normal priority it stopped up to 28 ms during a refresh, against 10 ms before, on the
-//! Windows node; with half as many threads the status was 1.1-1.2 times `git status`).
+//! files or more, at most [`MAX_SPLITS`] times. An index with no such folder (a small repository,
+//! a submodule of a few files) is walked on the status's own thread: a thread per processor for
+//! each of 60 small submodules took the refresh from about 500 threads to 700 (the targeted
+//! review of 0.32, minor 15).
+//!
+//! A thread per processor walks, at the normal priority. That costs the window a few
+//! milliseconds: on the Windows node, during the refresh of 100 000 files, it stopped up to 14 ms
+//! against 10 ms with gitoxide's one thread. Below the normal priority it stopped 7-12 ms, but
+//! the status, whose comparison of the tracked files then got the processors first, took up to
+//! 1.23 times `git status`, over the 1.2 of criterion 3; with half as many threads 1.12 times.
+//! Matteo kept the normal priority (12/12/2026); what is left is in `docs/ROADMAP.md`, "Durante un
+//! refresh di 100 000 file la finestra si ferma un po' di più su Windows".
 
 use gix::bstr::{BString, ByteSlice};
 use gix::dir::{Entry, EntryRef, entry, walk};
@@ -46,6 +54,8 @@ struct Work {
     queued: AtomicUsize,
     splits: AtomicUsize,
     failed: AtomicBool,
+    /// Why the walk stopped: the first failure, not the "Interrupted" of the walks it stopped.
+    cause: Mutex<Option<String>>,
 }
 
 #[derive(Default)]
@@ -89,6 +99,21 @@ impl Work {
             && self.splits.load(Ordering::Relaxed) < MAX_SPLITS
     }
 
+    /// Stops the walk because of `cause`, kept unless another failure came first (the walks it
+    /// stops end with an "Interrupted" of their own).
+    fn fail_with(&self, cause: String) {
+        self.cause
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(cause);
+        self.fail();
+    }
+
+    /// The first failure the walk stopped for.
+    fn cause(&self) -> Option<String> {
+        self.cause.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
     /// Stops the walk: the threads waiting for a folder return, the others at their next one.
     fn fail(&self) {
         self.failed.store(true, Ordering::Relaxed);
@@ -106,15 +131,31 @@ impl Work {
     }
 }
 
-/// Stops the walk if its thread panics, so the others don't wait for it forever.
+/// What the walk fails with when one of its threads panics.
+const PANICKED: &str = "a thread of the walk for untracked files panicked";
+
+/// Stops the walk if its thread panics, so the others don't wait for it forever, and names the
+/// panic as its cause, rather than the "Interrupted" of the walks it stops.
 struct StopOnPanic<'a>(&'a Work);
 
 impl Drop for StopOnPanic<'_> {
     fn drop(&mut self) {
         if std::thread::panicking() {
-            self.0.fail();
+            self.0.fail_with(PANICKED.into());
         }
     }
+}
+
+/// An untracked file of this name makes the walk's thread panic: the tests' way to a panic in
+/// gitoxide.
+#[cfg(test)]
+const PANIC_ON: &str = "panic-in-the-walk-for-the-test";
+
+#[cfg(test)]
+thread_local! {
+    /// The walk's threads started by this thread (each walk starts its threads from the thread
+    /// that asks for it).
+    static THREADS_STARTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// What one thread's walks emit, as gitoxide's status collects it.
@@ -142,6 +183,11 @@ impl Collect<'_> {
 impl walk::Delegate for Collect<'_> {
     fn emit(&mut self, entry: EntryRef<'_>, _collapsed: Option<entry::Status>) -> walk::Action {
         // As gitoxide's status: an untracked entry git can't track (a socket, a fifo) is not one.
+        #[cfg(test)]
+        assert!(
+            !entry.rela_path.ends_with(PANIC_ON.as_bytes()),
+            "the test's panic"
+        );
         if entry.disk_kind != Some(entry::Kind::Untrackable) {
             self.entries.push(entry.to_owned());
         }
@@ -178,6 +224,35 @@ impl walk::Delegate for Collect<'_> {
     }
 }
 
+/// Whether `index` has a folder [`Collect`] would hand over: one with [`MIN_SPLIT_ENTRIES`]
+/// tracked files or more. The index is sorted, so a folder's files are one run of it, and such a
+/// folder is where two entries that far apart share a folder (stopping at the first).
+fn has_folder_to_hand_over(index: &gix::index::State) -> bool {
+    let entries = index.entries();
+    let span = MIN_SPLIT_ENTRIES - 1;
+    (span..entries.len()).any(|last| {
+        let first = entries[last - span].path(index);
+        let last = entries[last].path(index);
+        let shared = first
+            .iter()
+            .zip(last.iter())
+            .take_while(|(a, b)| a == b)
+            .count();
+        first[..shared].contains(&b'/')
+    })
+}
+
+/// How many threads walk `index`: one when nothing would be handed over (`split` off, or no
+/// folder big enough), else one per processor, at most [`MAX_THREADS`].
+fn walk_threads(index: &gix::index::State, split: bool) -> usize {
+    if split && has_folder_to_hand_over(index) {
+        let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
+        processors.min(MAX_THREADS)
+    } else {
+        1
+    }
+}
+
 /// The entries gitoxide's walk emits for the status of the working tree of `repo` against
 /// `index`, with `options` (the status's own), walked on several threads. In no order.
 pub(crate) fn untracked_entries(
@@ -192,12 +267,7 @@ pub(crate) fn untracked_entries(
         && opts.for_deletion.is_none()
         && opts.emit_untracked != walk::EmissionMode::CollapseDirectory
         && opts.emit_ignored != Some(walk::EmissionMode::CollapseDirectory);
-    let threads = if split {
-        let processors = std::thread::available_parallelism().map_or(1, |n| n.get());
-        processors.min(MAX_THREADS)
-    } else {
-        1
-    };
+    let threads = walk_threads(index, split);
     let git_dir_realpath = gix::path::realpath_opts(
         repo.git_dir(),
         repo.current_dir(),
@@ -239,6 +309,7 @@ pub(crate) fn untracked_entries(
         queued: AtomicUsize::new(1),
         splits: AtomicUsize::new(0),
         failed: AtomicBool::new(false),
+        cause: Mutex::new(None),
     };
     let one_thread = |work: &Work| -> InprocResult<Vec<Entry>> {
         let _stop_on_panic = StopOnPanic(work);
@@ -255,7 +326,7 @@ pub(crate) fn untracked_entries(
                 match gix::path::to_native_path_on_windows(folder.as_bstr()) {
                     Ok(path) => workdir.join(path),
                     Err(e) => {
-                        work.fail();
+                        work.fail_with(err(&e));
                         return Err(err(e));
                     }
                 }
@@ -288,7 +359,7 @@ pub(crate) fn untracked_entries(
             );
             entries = collect.entries;
             if let Err(e) = walked {
-                work.fail();
+                work.fail_with(err(&e));
                 return Err(err(e));
             }
         }
@@ -307,10 +378,13 @@ pub(crate) fn untracked_entries(
                 .name("ctrlgit-untracked-walk".into())
                 .spawn_scoped(scope, || one_thread(&work))
             {
-                Ok(handle) => handles.push(handle),
+                Ok(handle) => {
+                    #[cfg(test)]
+                    THREADS_STARTED.with(|started| started.set(started.get() + 1));
+                    handles.push(handle);
+                }
                 Err(e) => {
-                    work.fail();
-                    failure = Some(format!("could not start a thread of the walk: {e}"));
+                    work.fail_with(format!("could not start a thread of the walk: {e}"));
                     break;
                 }
             }
@@ -320,14 +394,155 @@ pub(crate) fn untracked_entries(
             match handle.join() {
                 Ok(Ok(entries)) => all.extend(entries),
                 Ok(Err(e)) => failure = Some(e),
-                Err(_) => {
-                    failure = Some("a thread of the walk for untracked files panicked".into())
-                }
+                Err(_) => failure = Some(PANICKED.into()),
             }
         }
-        match failure {
+        // The failure that stopped the walk, named in the log of the fallback to git (an
+        // unreadable folder), rather than the "Interrupted" of a thread it stopped (the targeted
+        // review of 0.32, minor 17).
+        match work.cause().or(failure) {
             Some(e) => Err(e),
             None => Ok(all),
         }
     })
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+mod tests {
+    use super::*;
+
+    /// A repository under the system's temporary folder with `files` committed, opened by gix.
+    fn repo_with(name: &str, files: &[String]) -> (std::path::PathBuf, gix::Repository) {
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_untracked_walk_{name}_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("the repository's folder");
+        crate::git::exec::git_exec(&dir, &["init", "-q"]).expect("git init");
+        for file in files {
+            let path = dir.join(file);
+            std::fs::create_dir_all(path.parent().expect("a parent")).expect("its folder");
+            std::fs::write(&path, "t\n").expect("a file");
+        }
+        crate::git::exec::git_exec(&dir, &["add", "-A"]).expect("git add");
+        let repo = gix::open(&dir).expect("gix opens it");
+        (dir, repo)
+    }
+
+    fn names(folder: &str, count: usize) -> Vec<String> {
+        (0..count).map(|n| format!("{folder}f{n}.txt")).collect()
+    }
+
+    /// The targeted review of 0.32, minor 15: a status of a small index (a submodule of a few
+    /// files, 60 of them in a refresh) starts no thread to walk for untracked files; one with a
+    /// folder of [`MIN_SPLIT_ENTRIES`] tracked files does.
+    #[test]
+    fn repo_refresh__a_small_index_starts_no_thread_to_walk_for_untracked_files() {
+        let processors = std::thread::available_parallelism()
+            .map_or(1, |n| n.get())
+            .min(MAX_THREADS);
+        let cases = [
+            ("ten", names("", 10), 1),
+            // Many files, none in a folder of 64: the root is never handed over.
+            ("flat", names("", 200), 1),
+            ("folders", [names("a/", 63), names("b/", 63)].concat(), 1),
+            (
+                "one_folder",
+                [names("", 5), names("a/b/", 64)].concat(),
+                processors,
+            ),
+        ];
+        for (name, files, threads) in cases {
+            let (dir, repo) = repo_with(name, &files);
+            let index = repo.index_or_empty().expect("its index");
+            let options = repo
+                .dirwalk_options()
+                .expect("the options")
+                .emit_untracked(gix::dir::walk::EmissionMode::Matching);
+            THREADS_STARTED.with(|started| started.set(0));
+            untracked_entries(&repo, &index, options).expect("the walk");
+            // One thread walks on the caller's own: none is started for it.
+            let started = THREADS_STARTED.with(|started| started.get());
+            assert_eq!(started, if threads == 1 { 0 } else { threads }, "{name}");
+            assert_eq!(walk_threads(&index, false), 1, "{name}");
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    /// The targeted review of 0.32, minor 17: the walks a failure stops end with an
+    /// "Interrupted" of their own; the walk's error is the failure.
+    #[test]
+    fn repo_refresh__the_walk_says_the_failure_it_stopped_for() {
+        let work = Work {
+            queue: Mutex::new(Queue::default()),
+            wakeup: Condvar::new(),
+            threads: 2,
+            idle: AtomicUsize::new(0),
+            queued: AtomicUsize::new(0),
+            splits: AtomicUsize::new(0),
+            failed: AtomicBool::new(false),
+            cause: Mutex::new(None),
+        };
+        work.fail_with("Failed to read the directory at \"big/locked\"".to_string());
+        work.fail_with("Interrupted".to_string());
+        assert_eq!(
+            work.cause().as_deref(),
+            Some("Failed to read the directory at \"big/locked\"")
+        );
+    }
+
+    /// The same with the real walk: a folder that can't be read, among folders big enough to
+    /// be walked on several threads, is the one the error names, each time.
+    #[cfg(unix)]
+    #[test]
+    fn repo_refresh__an_unreadable_folder_is_named_by_the_walk() {
+        use std::os::unix::fs::PermissionsExt;
+        let files: Vec<String> = (0..16).flat_map(|n| names(&format!("d{n}/"), 80)).collect();
+        let (dir, repo) = repo_with("unreadable", &files);
+        let locked = dir.join("d7/locked");
+        std::fs::create_dir_all(locked.join("inner")).expect("the folder");
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
+            .expect("unreadable");
+        let readable = std::fs::read_dir(&locked).is_ok();
+        let index = repo.index_or_empty().expect("its index");
+        let options = repo
+            .dirwalk_options()
+            .expect("the options")
+            .emit_untracked(gix::dir::walk::EmissionMode::Matching);
+        let outcomes: Vec<_> = (0..20)
+            .map(|_| untracked_entries(&repo, &index, options).map(|e| e.len()))
+            .collect();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
+            .expect("readable again");
+        let _ = std::fs::remove_dir_all(&dir);
+        if readable {
+            // Run as root: every folder can be read.
+            return;
+        }
+        for outcome in outcomes {
+            let error = outcome.expect_err("an unreadable folder fails the walk");
+            assert!(error.contains("locked"), "{error}");
+        }
+    }
+
+    #[test]
+    fn repo_refresh__a_panic_in_the_walk_is_named_by_the_walk() {
+        let files: Vec<String> = (0..16).flat_map(|n| names(&format!("d{n}/"), 80)).collect();
+        let (dir, repo) = repo_with("panic", &files);
+        std::fs::write(dir.join("d7").join(PANIC_ON), "x").expect("the file");
+        let index = repo.index_or_empty().expect("its index");
+        let options = repo
+            .dirwalk_options()
+            .expect("the options")
+            .emit_untracked(gix::dir::walk::EmissionMode::Matching);
+        let outcomes: Vec<_> = (0..20)
+            .map(|_| untracked_entries(&repo, &index, options).map(|e| e.len()))
+            .collect();
+        let _ = std::fs::remove_dir_all(&dir);
+        for outcome in outcomes {
+            assert_eq!(outcome, Err(PANICKED.to_string()));
+        }
+    }
 }

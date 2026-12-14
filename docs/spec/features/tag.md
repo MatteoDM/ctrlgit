@@ -275,14 +275,18 @@ Shows what a tag is: its kind, its commit, and for an annotated or signed tag it
   (`app/prompt_modal.rs`).
 - **Entry points**: **View Tag Details...** in a tag's sidebar or graph menu.
 - **Reads**: the tag with `git for-each-ref`, and `git verify-tag -v <t>` for a signed one, on a thread (gpg can be
-  slow); the dialog opens once read.
+  slow); the dialog opens once read. A tag of a tag, which `for-each-ref` peels only once before Git 2.44 (its peeled
+  type is `tag`), is peeled to the end by `git rev-parse <t>^{}`: one process more, only for such a tag and only with
+  a git older than 2.44 (a newer one gives its commit already).
 - **After**: **Tag Details**: the name and *(Lightweight Tag)*, *(Annotated Tag)* or *(Signed Tag)*, *Target Commit:*,
   for an annotated tag *Tagger:*, its date and message, for a signed one the signature's state and signer.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_annotated_and_signed_tag_creation_and_details`,
-  `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`.
+  `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`,
+  `crates/ctrlgit-core/tests/refresh_ops.rs::tag_details__a_tag_of_a_tag_gives_the_commit_with_every_git`.
 
 Acceptance:
 
 - [ ] For a lightweight tag the dialog says *(Lightweight Tag)* and the commit's first 8 characters.
+- [ ] For a tag of a tag, *Target Commit:* is the commit both point to, with Git 2.39 as with the newest.
 - [ ] For an annotated tag it shows *Tagger:* and the message.
 - [ ] `git verify-tag` runs only for a signed tag, never on the window's thread.

@@ -173,6 +173,11 @@ pub(crate) struct PerfReportWindow {
     pub(crate) shown: Shown,
     pub(crate) text: String,
     just_opened: bool,
+    /// The window's height outside its table (title, its own lines, buttons, margins) and the
+    /// table's whole height, measured on the frame before: the table takes what the screen
+    /// leaves, and no more than it needs.
+    outside_table: Option<f32>,
+    table_content: Option<f32>,
 }
 
 impl PerfReportWindow {
@@ -185,6 +190,8 @@ impl PerfReportWindow {
             shown,
             text,
             just_opened: true,
+            outside_table: None,
+            table_content: None,
         }
     }
 }
@@ -1175,6 +1182,29 @@ impl CtrlGitApp {
         let width = (screen.width() - 60.0).clamp(200.0, ui_px(860.0));
         let mut open = true;
         let mut copy = false;
+        // The table scrolls within what the screen leaves once the rest of the window (measured
+        // on the frame before; a guess on the first) is counted, so the window stays on screen
+        // with Close in it at any size and zoom, and is no taller than the report: on a 1080p
+        // screen a small repository's report is read whole (the targeted review of 0.32, minor
+        // 11). Its height is set, not shrunk to its contents: a scroll area shrunk to them left
+        // the window shorter than them.
+        let room = screen.height() - window.outside_table.unwrap_or(ui_px(180.0)) - 8.0;
+        let table_height = window
+            .table_content
+            .map_or(room, |content| content.ceil().min(room))
+            .max(0.0);
+        // A solid bar whenever the report is cut off, not only under the pointer: what is below
+        // the table must be seen to be there. Shown from the first frame (before the report is
+        // measured), so that the columns don't slide while it would grow in.
+        let cut_off = window
+            .table_content
+            .is_none_or(|content| content.ceil() > room);
+        let bar = if cut_off {
+            egui::scroll_area::ScrollBarVisibility::AlwaysVisible
+        } else {
+            egui::scroll_area::ScrollBarVisibility::AlwaysHidden
+        };
+        let mut table_content = None;
         let shown = egui::Window::new("Performance Report")
             .id(id)
             .collapsible(false)
@@ -1197,19 +1227,20 @@ impl CtrlGitApp {
                     .color(text_muted()),
                 );
                 ui.add_space(8.0);
-                // The table scrolls within what the screen leaves once the window's title, its
-                // own lines and its buttons are counted, so Close stays on screen. Its height is
-                // fixed: a scroll area shrunk to its contents left the window shorter than them.
-                let height = (screen.height() - ui_px(180.0)).clamp(80.0, ui_px(440.0));
                 let mut table = egui::ScrollArea::vertical()
-                    .min_scrolled_height(height)
-                    .max_height(height)
-                    .auto_shrink([false, false]);
+                    .min_scrolled_height(table_height)
+                    .max_height(table_height)
+                    .auto_shrink([false, false])
+                    .scroll_bar_visibility(bar);
                 if just_opened {
                     // A new report starts at its top, not where the last one was left.
                     table = table.vertical_scroll_offset(0.0);
                 }
-                table.show(ui, |ui| draw_report(ui, &window.shown));
+                let output = ui.scope(|ui| {
+                    ui.spacing_mut().scroll = egui::style::ScrollStyle::solid();
+                    table.show(ui, |ui| draw_report(ui, &window.shown))
+                });
+                table_content = Some(output.inner.content_size.y);
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     if ui.button("Copy").clicked() {
@@ -1222,6 +1253,10 @@ impl CtrlGitApp {
             });
         if let Some(shown) = shown {
             crate::theme::modal_layer(ctx, shown.response.layer_id, just_opened);
+            if table_content.is_some() {
+                window.outside_table = Some(shown.response.rect.height() - table_height);
+                window.table_content = table_content;
+            }
         }
         if copy {
             ctx.copy_text(window.text.clone());

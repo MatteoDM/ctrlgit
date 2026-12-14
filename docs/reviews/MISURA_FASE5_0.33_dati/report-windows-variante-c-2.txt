@@ -1,0 +1,37 @@
+CtrlGit Performance Report
+Criterion 3 of CtrlGit 1.0, set for 100,000 tracked files
+
+Measure                           Value   Limit   Result
+--------------------------------  ------  ------  ------
+1. Open until the graph is drawn  0.23 s  3.00 s  pass
+     median of 3, max 0.26 s
+2. Status read again              1.17 ×  1.2 ×   near
+     in process 169 ms against git status 145 ms: medians of 9, max 194 ms and 157 ms
+3. Scrolling, the longest frame
+   graph (241 frames)             13 ms   50 ms   pass
+   lists (182 frames)             5.5 ms  50 ms   pass
+4. Clicks, the window stopped at most
+   stage                          4.0 ms  100 ms  pass
+   discard                        5.0 ms  100 ms  pass
+   diff                           7.0 ms  100 ms  pass
+   the refresh after them         6.1 ms  100 ms  pass
+
+Context
+  CtrlGit         0.32.0, release build
+  Git             git version 2.56.1.windows.2
+  System          Microsoft Windows 11 Pro 10.0.26300
+  Processor       Intel(R) Core(TM) i5-10400T CPU @ 2.00GHz, 12 threads
+  Antivirus       Windows Defender (on); Defender real-time protection off, Normal mode
+  Repository      100,001 tracked files; 1,000 commits loaded, 22 changes
+  Git settings    core.fscache=true core.untrackedCache=- core.fsmonitor=- index.sparse=- feature.manyFiles=-
+  Status read by  in process
+
+How it was measured
+  - stage: on a changed file, from the click to the job queue, not run
+  - discard: on a changed file, its question included (the guard's read on a thread: 184 ms median), answered Discard and stopped at the job queue, not run
+  - diff: a changed file, 11 diff lines, drawn 18 ms after the click
+  - the refresh after them: the refresh a stage or a discard ends with, run alone, read and shown in 220 ms (median)
+  - git status run as CtrlGit runs it (core.fsmonitor=false, no optional locks), after one untimed read of each
+  - longest gap between frames while scrolling the graph 18 ms, p90 frame 5.7 ms
+
+Nothing in the repository was changed: stage and discard were timed up to the job queue and not run.

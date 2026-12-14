@@ -262,10 +262,14 @@ fn as_written(path: &std::path::Path) -> String {
 fn scrub_places<'a>(text: &str, places: impl Iterator<Item = (String, &'a str)>) -> String {
     let mut out = text.to_string();
     let mut both = Vec::new();
-    // Git for Windows prints `D:/src/proj`, the window holds `D:\src\proj`: both forms.
+    // Git for Windows prints `D:/src/proj`, the window holds `D:\src\proj`, and an error that
+    // quotes a path in Rust's debug form (gix's, `"D:\\src\\proj"`) doubles each backslash: the
+    // three forms (the targeted review of 0.32, minor 12).
     for (place, said) in places {
         both.push((place.replace('\\', "/"), said));
-        both.push((place.replace('/', "\\"), said));
+        let backslashed = place.replace('/', "\\");
+        both.push((backslashed.replace('\\', "\\\\"), said));
+        both.push((backslashed, said));
     }
     // The longest first: the repository inside the home is said as `<repository>`, not `~/…`,
     // and a linked worktree's git folder before the main one's that holds it.
@@ -576,16 +580,18 @@ pub fn ms(duration: Duration) -> String {
     }
 }
 
-/// `value` with `decimals` decimals, or more when that many would write a value over `limit`
-/// as the limit or under it: "100.4 ms" against 100 ms, never "100 ms" and *FAIL* (the release
-/// review of 0.31, minor 25).
+/// `value` with `decimals` decimals, or more when that many would write a value whose verdict
+/// against `limit` is not the value's own: "100.4 ms" against 100 ms, never "100 ms" and *FAIL*
+/// (the release review of 0.31, minor 25), and "44.96 ms" against 50 ms, never "45 ms" and
+/// *pass* where 45 ms is *near* (the targeted review of 0.32, minor 13).
 fn beside_limit(value: f64, limit: f64, decimals: usize) -> String {
     let mut decimals = decimals;
     let rounded = |decimals: usize| {
         let scale = 10f64.powi(decimals as i32);
         (value * scale).round() / scale
     };
-    while value > limit && rounded(decimals) <= limit && decimals < 6 {
+    let verdict = Verdict::of(value, limit);
+    while Verdict::of(rounded(decimals), limit) != verdict && decimals < 6 {
         decimals += 1;
     }
     format!("{value:.decimals$}")
@@ -633,11 +639,13 @@ pub enum Verdict {
 }
 
 impl Verdict {
-    /// `value` against `limit`, both in the same unit.
+    /// `value` against `limit`, both in the same unit. A value that is not a number fails: no
+    /// measure can be one today, and one that could would pass every comparison below
+    /// (the targeted review of 0.32, minor 14).
     pub fn of(value: f64, limit: f64) -> Self {
         // 90 % of 50 ms is 0.045000000000000005 s in floating point: a tolerance far below
         // any digit the report writes keeps 45 ms *near*, as 90 % says.
-        if value > limit {
+        if value > limit || value.is_nan() || limit.is_nan() {
             Verdict::Fail
         } else if value >= limit * NEAR_SHARE - limit.abs() * 1e-9 {
             Verdict::Near
@@ -1285,6 +1293,46 @@ mod tests {
         assert_eq!(beside_limit(1.19, 1.2, 2), "1.19");
     }
 
+    /// The targeted review of 0.32, minor 13: at 90 % of the limit, where *pass* turns *near*,
+    /// the value written says which side it is on.
+    #[test]
+    fn large_repo_performance_report__no_value_under_the_near_edge_is_written_as_the_edge() {
+        let mut report = full_report();
+        report.stage = Some(Click {
+            handler: Duration::from_micros(89_960),
+            ..Click::default()
+        });
+        report.discard = Some(Click {
+            handler: Duration::from_millis(90),
+            ..Click::default()
+        });
+        report.list_frames = Frames::of(&[Duration::from_micros(44_960)], &[]);
+        report.open = Some(Samples(vec![Duration::from_micros(2_699_600)]));
+        let rows = report.shown().rows;
+        let said = |measure: &str| {
+            let row = rows
+                .iter()
+                .find(|row| row.measure.starts_with(measure))
+                .expect("its row");
+            (row.value.clone(), row.result())
+        };
+        assert_eq!(said("stage"), ("89.96 ms".to_string(), "pass"));
+        assert_eq!(said("discard"), ("90 ms".to_string(), "near"));
+        assert_eq!(said("lists"), ("44.96 ms".to_string(), "pass"));
+        assert_eq!(said("1. Open"), ("2.6996 s".to_string(), "pass"));
+        assert_eq!(beside_limit(1.0799, 1.2, 2), "1.0799");
+        assert_eq!(beside_limit(1.08, 1.2, 2), "1.08");
+        assert_eq!(beside_limit(1.07, 1.2, 2), "1.07");
+    }
+
+    /// The targeted review of 0.32, minor 14.
+    #[test]
+    fn large_repo_performance_report__a_measure_that_is_not_a_number_fails() {
+        assert_eq!(Verdict::of(f64::NAN, 100.0), Verdict::Fail);
+        assert_eq!(Verdict::of(50.0, f64::NAN), Verdict::Fail);
+        assert_eq!(Verdict::of(f64::INFINITY, 100.0), Verdict::Fail);
+    }
+
     /// The release review of 0.31, minor 16.
     #[test]
     fn large_repo_performance_report__with_a_sparse_index_the_status_verdict_says_what_it_compares()
@@ -1418,6 +1466,19 @@ mod tests {
         assert!(said.contains("at '<repository>'"), "{said}");
         let said = scrub("could not read /srv/work/repo/.git/index", "/srv/work/repo");
         assert_eq!(said, "could not read <repository>/.git/index");
+    }
+
+    /// The targeted review of 0.32, minor 12: gix quotes a path in Rust's debug form, each
+    /// backslash doubled.
+    #[test]
+    fn large_repo_performance_report__a_windows_path_quoted_by_gix_is_scrubbed() {
+        let said = scrub(
+            "Could not open \"C:\\\\Users\\\\x\\\\repo\\\\.git\\\\index\"",
+            "C:\\Users\\x\\repo",
+        );
+        assert_eq!(said, "Could not open \"<repository>\\\\.git\\\\index\"");
+        let said = scrub("at \"C:\\\\Users\\\\x\\\\repo\"", "C:/Users/x/repo");
+        assert_eq!(said, "at \"<repository>\"");
     }
 
     #[test]

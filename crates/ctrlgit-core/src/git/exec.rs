@@ -1716,6 +1716,12 @@ fn has_no_hooks_folder(args: &[&str]) -> bool {
         .any(|pair| pair[0] == "-c" && pair[1] == setting)
 }
 
+/// The only git whose `hook.<x>.enabled=false` turns off the hook named `x` and not the event `x`
+/// (`config_hooks_off_by_name`). A version branch (rule R9.8): git offers no setting that
+/// turns a hook off by its event in 2.54, and no way to ask which names a hook is known by short of
+/// reading the settings. It goes once the oldest tested git (`RECOMMENDED_GIT`) is 2.55 or newer.
+pub const HOOK_ENABLED_BY_NAME_ONLY_GIT: (u32, u32) = (2, 54);
+
 /// Git 2.54 has the hooks set in the settings (`hook.<name>.command` run on each
 /// `hook.<name>.event`) but reads `hook.<x>.enabled=false` as the switch of the hook *named*
 /// `x` only; 2.55 made it the switch of the event `x` too (`hook.c`). So with 2.54 such a hook
@@ -1747,7 +1753,9 @@ fn config_hooks_off_by_name(repo_path: &Path, command: Option<&str>) -> Vec<Stri
         static READ: std::cell::RefCell<Option<Read>> = const { std::cell::RefCell::new(None) };
     }
     let root = repo_path.to_string_lossy();
-    if !crate::ops::git_version(&root).is_some_and(|(major, minor, _)| (major, minor) == (2, 54)) {
+    if !crate::ops::git_version(&root)
+        .is_some_and(|(major, minor, _)| (major, minor) == HOOK_ENABLED_BY_NAME_ONLY_GIT)
+    {
         return Vec::new();
     }
     let kept = READ.with(|read| {

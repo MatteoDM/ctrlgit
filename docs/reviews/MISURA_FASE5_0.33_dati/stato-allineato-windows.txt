@@ -1,0 +1,15 @@
+M5 0.30.1 in-process 232.3 ms, git status 122.8 ms, ratio 1.89
+M5 0.31.0 in-process 237.8 ms, git status 122.9 ms, ratio 1.93
+M5 0.32.0 in-process 143.9 ms, git status 123.0 ms, ratio 1.17
+M5 0.30.1 in-process 234.9 ms, git status 122.5 ms, ratio 1.92
+M5 0.31.0 in-process 236.7 ms, git status 122.3 ms, ratio 1.94
+M5 0.32.0 in-process 139.1 ms, git status 122.0 ms, ratio 1.14
+M5 0.30.1 in-process 231.0 ms, git status 123.0 ms, ratio 1.88
+M5 0.31.0 in-process 237.1 ms, git status 122.5 ms, ratio 1.94
+M5 0.32.0 in-process 136.3 ms, git status 122.4 ms, ratio 1.11
+M5 0.30.1 in-process 230.8 ms, git status 122.1 ms, ratio 1.89
+M5 0.31.0 in-process 236.1 ms, git status 123.3 ms, ratio 1.92
+M5 0.32.0 in-process 148.0 ms, git status 122.8 ms, ratio 1.21
+M5 0.30.1 in-process 232.8 ms, git status 122.4 ms, ratio 1.90
+M5 0.31.0 in-process 235.4 ms, git status 122.6 ms, ratio 1.92
+M5 0.32.0 in-process 150.1 ms, git status 122.2 ms, ratio 1.23

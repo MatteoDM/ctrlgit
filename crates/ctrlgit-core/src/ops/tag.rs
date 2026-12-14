@@ -34,7 +34,7 @@ pub fn create_tag(
 /// Reads detailed information for a local tag, including annotation and cryptographic signature.
 pub fn read_tag_detail(root: &str, tag_name: &str) -> AppResult<TagDetail> {
     not_an_option(tag_name, "tag name")?;
-    let format = "%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(taggername)%00%(taggeremail)%00%(taggerdate:iso)%00%(contents:subject)%00%(contents:body)%00%(contents:signature)";
+    let format = "%(refname:short)%00%(objecttype)%00%(objectname)%00%(*objectname)%00%(taggername)%00%(taggeremail)%00%(taggerdate:iso)%00%(contents:subject)%00%(contents:body)%00%(contents:signature)%00%(*objecttype)";
     let ref_spec = format!("refs/tags/{tag_name}");
     let output = git_exec(
         root,
@@ -45,7 +45,7 @@ pub fn read_tag_detail(root: &str, tag_name: &str) -> AppResult<TagDetail> {
         return Err(AppError::GitError(format!("Tag '{tag_name}' not found")));
     }
     let parts: Vec<&str> = line.split('\0').collect();
-    if parts.len() < 10 {
+    if parts.len() < 11 {
         return Err(AppError::GitError(format!(
             "Unexpected tag format for '{tag_name}'"
         )));
@@ -54,7 +54,23 @@ pub fn read_tag_detail(root: &str, tag_name: &str) -> AppResult<TagDetail> {
     let name = parts[0].to_string();
     let obj_type = parts[1];
     let obj_hash = parts[2].to_string();
-    let peeled = parts[3].to_string();
+    let mut peeled = parts[3].to_string();
+    // Before Git 2.44 `%(*objectname)` peels a tag once: a tag of a tag gave the inner tag (the
+    // targeted review of 0.32, minor 24). Its type says so with every git, and only then one
+    // process more peels it to the end, so there is no branch by version.
+    if parts[10].trim_end() == "tag" {
+        peeled = git_exec(
+            root,
+            &[
+                "rev-parse",
+                "--verify",
+                "--quiet",
+                &format!("{ref_spec}^{{}}"),
+            ],
+        )?
+        .trim()
+        .to_string();
+    }
     let tagger_name = if parts[4].is_empty() {
         None
     } else {

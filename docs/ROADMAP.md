@@ -27,7 +27,7 @@ Revisione della release del 10/12/2026: [`reviews/REVISIONE_RELEASE_0.31.0.md`](
 3, 6, 11 e 20 corretti prima della release (fase 5b di [`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md)); gli
 altri 21 minori (4, 5, 7–10, 12–19, 21–27) sono nelle voci qui sotto che la citano, il 4 anche nei *Limiti noti*.
 
-Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md) (diff `v0.31.0..a254e7ae`). I1–I9 e i minori 1, 7, 25 e 26 corretti prima della release (fase 8b di [`reviews/PIANO_0_32.md`](reviews/PIANO_0_32.md)); gli altri 25 minori (2–6, 8–24, 27–29) e le domande D3–D7 sono nella voce *Dalla revisione mirata della 0.32* qui sotto (i minori 2–6 e le domande D3 e D6 chiusi nella fase 3 della 0.33, i minori 8–10 e 18–23, il residuo di I1 e le domande D4, D5 e D7 nella fase 4, [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)); il residuo di I1 e il minore 20, nei *Known issues* della 0.32.0, sono corretti nella fase 4.
+Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md) (diff `v0.31.0..a254e7ae`). I1–I9 e i minori 1, 7, 25 e 26 corretti prima della release (fase 8b di [`reviews/PIANO_0_32.md`](reviews/PIANO_0_32.md)); gli altri 25 minori (2–6, 8–24, 27–29) e le domande D3–D7 sono chiusi nella 0.33 ([`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)): i minori 2–6 e le domande D3 e D6 nella fase 3, i minori 8–10 e 18–23, il residuo di I1 e le domande D4, D5 e D7 nella fase 4 (il residuo di I1 e il minore 20 erano nei *Known issues* della 0.32.0), i minori 11–17, 24, 27 e 28 nella fase 5, il 29 come limite (*Limiti noti*). Le misure della fase 5 sono in [`reviews/MISURA_FASE5_0.33.md`](reviews/MISURA_FASE5_0.33.md): la lettura dello stato più lenta nella 0.31.0 che nella 0.30.1 era disposizione del codice (allineati, 2–6 ms, non 25), e la voce è chiusa.
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
@@ -164,57 +164,19 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   refresh a metà del rebase e fallisce senza la correzione, e 5 suite complete sul nodo Windows senza il fallimento.
   **S–M.**
 
-- [ ] **Dalla revisione mirata della 0.32** ([`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md),
-  dove ogni punto ha dove, percorso e correzione proposta). Nessuno è una regressione dalla 0.31.0, salvo il 15. **S**
-  ciascuno dove non è detto altro.
-  - *Il Performance Report*:
-    - **minore 11**, l'altezza della finestra: a 1080p il contesto si legge solo scorrendo, senza barra; alla
-      finestra minima con lo zoom al 180 % esce dallo schermo. **Fatto quando** a 1080p si legge intero o la barra
-      si vede, e un test con 404×252 punti tiene la finestra nello schermo;
-    - **minore 12**, su Windows `scrub` può non togliere un percorso tra virgolette con le barre raddoppiate (solo
-      sospetto). **Fatto quando** un test unitario con `"C:\\\\Users\\\\x\\\\repo"` dà `<repository>`;
-    - **minore 13**, ai bordi del *near* il valore scritto e l'esito non concordano. **Fatto quando** è deciso se
-      importa e, se sì, c'è un test del bordo del 90 %;
-    - **minore 14**, `Verdict::of(NaN, …)` dà *pass*. **Fatto quando** NaN dà nessun esito o *FAIL*, con un test.
-  - *La lettura dello stato*:
-    - **minore 15**, con molti sottomoduli piccoli ogni lettura parte un thread di ricerca per processore
-      (regressione nel numero di thread). **Fatto quando** uno stato su un indice sotto la soglia di divisione non
-      parte thread di ricerca (test che li conta) e la misura a macchina scarica o sul nodo Windows non mostra
-      differenza con la 0.31.0;
-    - **minore 16**, il commento di `untracked_walk.rs` dice una priorità che il codice non imposta. **Fatto quando**
-      dice priorità normale e il suo costo;
-    - **minore 17**, il log del ripiego su git perde la causa. **Fatto quando** con una cartella illeggibile il log
-      la nomina.
-  - *Le git dalla 2.39*:
-    - **minore 24**, i dettagli di un tag di un tag con git sotto la 2.44 mostrano il tag interno. **Fatto quando**
-      `read_tag_detail` dà il commit con ogni git, con un test nella matrice;
-    - **minore 27**, i test UI non sono nella matrice delle git vecchie. **Fatto quando** `test-guard-with-git.sh`
-      fa girare anche `ctrlgit-ui` con la git minima, o Matteo decide che non serve;
-    - **minore 28**, il ramo `== (2, 54)` di `git/exec.rs` senza costante. **Fatto quando** ha la sua costante
-      commentata come chiede R9.8;
-    - **minore 29**, con la 2.39 un `--continue` dal terminale seguito dalla correzione di un file che il commit
-      aggiunge fallisce ancora, e *Skip* dopo un `git rebase --continue` rifiutato nel terminale ripesca il passo,
-      come `git rebase --skip` (dalla contro-revisione della 8b; scritti nella scheda `operation`). **Fatto quando** è corretto o resta come limite
-      deciso.
-
-- [ ] **La lettura in processo dello stato è più lenta nella 0.31.0 che nella 0.30.1 sul nodo
-  Windows** (trovato nella fase 1 della 0.32, [`reviews/MISURA_FASE1_0.32.md`](reviews/MISURA_FASE1_0.32.md)):
-  *Performance Report*, stesso repository di 100 001 file, stesso `git status` (150–155 ms): 225–230 ms
-  con la 0.30.1 (fase 3 della 0.31), 251–257 ms con la 0.31.0. La causa non è cercata; può essere la
-  disposizione del codice (skill `performance`, ±10 %) o un cambiamento della 0.31. La fase 1 ha
-  tolto la parte più grande del costo, ma questi 25 ms, se reali, restano dentro. **Fatto quando** un
-  confronto dei due binari allineati (`-align-all-functions=6`) dice se è disposizione o codice, e
-  nel secondo caso il costo è tolto o spiegato.
-
 - [ ] **Durante un refresh di 100 000 file la finestra si ferma un po' di più su Windows**
   (fase 1 della 0.32): la ricerca dei non tracciati occupa tutti i processori insieme al confronto
   dei file tracciati di gitoxide, e nel *Performance Report* "the refresh after them" va da
   4,9–9,8 ms a 5,9–14 ms (fino a 28 ms in una prima versione; soglia 100 ms). Con i thread della ricerca a priorità *below normal* la
   finestra torna a 7–12 ms, ma la rilettura sale a 1,10–1,23 × `git status` (un report oltre la
   soglia); con metà dei thread 1,12 ×. La priorità normale dei thread è confermata da Matteo il
-  12/12/2026. **Fatto quando** la finestra non si ferma più di prima senza
-  che la rilettura superi 1,2 ×; per esempio dando meno thread al confronto dei file tracciati
-  (`thread_limit` di gitoxide) o leggendo ogni cartella una volta sola per i due.
+  12/12/2026. **Misurato nella fase 5 della 0.33** ([`reviews/MISURA_FASE5_0.33.md`](reviews/MISURA_FASE5_0.33.md),
+  sezione 2, cinque report per variante): oggi 5,7–26 ms, rilettura 1,06–1,14 ×; con il confronto di gix su
+  metà dei processori (`thread_limit`) 7,4–31 ms e 0,91–1,03 ×; con il thread della finestra *above normal*
+  5,0–18 ms e 1,04–1,17 ×; con le due insieme 4,5–25 ms (quattro report su cinque entro 6,9 ms) e 0,92–0,99 ×.
+  Matteo ha scelto di lasciare com'è (14/12/2026). **Fatto quando** la finestra non si ferma più di prima
+  senza che la rilettura superi 1,2 ×; le due strade misurate sono la base per riprenderla, o leggere ogni
+  cartella una volta sola per i due.
 
 - [ ] **La documentazione per la 1.0** (chiesta da Matteo il 07/12/2026;
   [`reviews/PROPOSTA_CRITERI_1_0.md`](reviews/PROPOSTA_CRITERI_1_0.md), criterio 10). La guida per
@@ -624,7 +586,16 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   più di 1 000 file *Skip Worktree* non fa `lstat` che non usa, e una misura con Defender acceso
   resta sotto il doppio di v0.28.0; numeri prima/dopo nel commit (`bench_hard_reset`, e la prima
   lettura di un albero toccato con `bench_cancel_diff_lock`, che sta entro 2 × un `git status`
-  normale sullo stesso albero). **S–M.**
+  normale sullo stesso albero). **Misurato di nuovo nella fase 5 della 0.33**
+  ([`reviews/MISURA_FASE5_0.33.md`](reviews/MISURA_FASE5_0.33.md), sezione 3): la domanda 191 ms, il guard
+  circa 0,15 s per lettura, come prima; il `git reset --hard` da solo 5,6 s (era 3,5: è git, con ogni
+  probabilità il disco del nodo). La prima lettura di un albero toccato dura **65,6 s** contro 5,9 s di `git
+  status`, e la causa è trovata: un `git diff` del disco su 100 000 file toccati rilegge ogni file su un thread
+  solo (28 s), `git update-index -q --refresh` lo fa su più thread (6,0 s) e dopo il `git diff` dura 0,1 s; il
+  guard ne lancia due in parallelo. Rinfrescare l'indice prima porterebbe la prima lettura a circa 6 s, ma
+  aggiunge un processo che scrive l'indice a ogni Hard Reset, anche su un albero non toccato: va deciso come
+  farlo solo quando serve (per esempio se la lettura in processo dello stato ha trovato file solo toccati).
+  Restano anche le sonde per cartella, il ramo *Skip Worktree* e la misura con Defender acceso. **S–M.**
 
 - [ ] **Hard Reset su Windows con un file tenuto aperto** (stessa revisione, minore 8; percorso W5):
   il Cestino prende parte dei file e si ferma, il reset non parte e il working tree resta a metà
@@ -1717,6 +1688,15 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   `REBASE_HEAD` né `amend`, gli stessi file di un `exec` ancora in corso; aprire la vista lì toglierebbe la
   finestra a ogni passo a chi lavora nel terminale. La barra sopra il grafo dice comunque che il rebase è in
   corso. Scritto nella scheda `operation.panel`.
+
+- **Con la Git 2.39, dopo un `git rebase --continue` rifiutato nel terminale, CtrlGit lascia il passo a git**
+  (minore 29 della revisione mirata della 0.32, scritto nella scheda `operation` dalla fase 8b della 0.32, chiuso
+  come limite nella fase 5 della 0.33): quella git conta il passo due volte in `end` e tiene `stopped-sha`, quindi
+  il passo rimesso nel todo non si riconosce. Una correzione messa in stage su un file che il passo aggiunge la
+  committa git, che poi ripesca il commit e si ferma sul suo conflitto con la correzione; *Skip* ripesca il passo,
+  come `git rebase --skip`. Solo con la 2.39 (Debian 12, macOS) e solo dopo un `--continue` del terminale
+  rifiutato; da *Continue* di CtrlGit il passo si riconosce con ogni git. Distinguerlo vorrebbe indovinare da
+  `end` quale delle due righe è il passo, con il rischio di saltarne uno vero.
 
 - **Uno stash applicato dal terminale e fermo in conflitto chiama B *Incoming (theirs)***: CtrlGit sa quale
   stash ha applicato solo quando lo applica lui (`stash_applied_with`); git non scrive da nessuna parte quale
