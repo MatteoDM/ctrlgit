@@ -202,7 +202,8 @@ then opens it.
 - **Danger**: None (it writes only into a folder that does not exist or is empty).
 - **Undo**: none (`undo.undo` does not see it); delete the folder.
 - **After**: "Cloned into <folder>", and the repository opens (`repo.open`); after a sparse clone the folders are chosen
-  next (`large-repo.sparse-folders`).
+  next (`large-repo.sparse-folders`). The remote's tag list is read on the clone's thread (`git ls-remote --tags
+  origin`, `tag.remote-tags`): a tag deleted here later stays listed as the remote's until a fetch brings it back.
 - **Refuses**: **Clone** is disabled until a URL, a folder name and a usable destination are there: "The folder <parent>
   does not exist", "<folder> is a file", "<folder> already exists and is not empty: choose another folder name". The core
   refuses "Repository URL cannot be empty", "Destination directory cannot be empty", "Destination directory '<folder>'
@@ -213,7 +214,8 @@ then opens it.
   `clone_repo.rs::a_non_empty_destination_is_refused_before_cloning`,
   `clone_repo.rs::the_destination_is_looked_at_when_it_changes_not_every_frame`,
   `clone_repo.rs::a_clone_in_progress_survives_reopening_and_closing`,
-  `e2e_tests/repo_management.rs::e2e_repository_management_clones_from_an_account`.
+  `e2e_tests/repo_management.rs::e2e_repository_management_clones_from_an_account`,
+  `crates/ctrlgit-core/tests/refresh_ops.rs::tag_remote_tags__a_clone_lists_the_remotes_tags`.
 
 Acceptance:
 
@@ -335,6 +337,8 @@ Shows the next, previous or a chosen open repository.
   open and closed as it was left: the Files tree, the folders of branches, the changes panel's lists and their
   folders, *Compare*'s; a repository not shown before starts from their defaults (Files closed, the rest open). The
   sidebar's sections (LOCAL, REMOTE, TAGS…) are one choice for every repository (`ctrlgit.sidebar.openSections`).
+  While the refs filter is on, every branch folder with a match shows open, and a click on one closes or opens it
+  for that filter only: cleared, the folders are as they were before it.
 - **Refuses**: "Only one repository is open".
 - **Uses**: `repo.open`, `repo.tab-bar`.
 - **Tested by**: `e2e_tests/repos.rs::e2e_multi_repo_tabs_switching_and_management`,
@@ -343,7 +347,8 @@ Shows the next, previous or a chosen open repository.
   `e2e_tests/dialogs.rs::e2e_the_palettes_pick_closes_when_another_repository_is_shown`,
   `e2e_tests/open_state.rs::repo_switch_tab__each_repository_keeps_its_open_folders_and_sections`,
   `e2e_tests/open_state.rs::repo_switch_tab__the_files_tree_is_back_after_a_round_trip_with_the_sidebar_hidden`,
-  `e2e_tests/open_state.rs::repo_switch_tab__the_files_tree_is_back_after_a_repository_whose_merge_tool_fills_the_window`.
+  `e2e_tests/open_state.rs::repo_switch_tab__the_files_tree_is_back_after_a_repository_whose_merge_tool_fills_the_window`,
+  `e2e_tests/open_state.rs::repo_switch_tab__a_branch_folder_clicked_while_filtering_closes_for_the_filter_only`.
 
 Acceptance:
 
@@ -356,6 +361,8 @@ Acceptance:
 - [ ] Back to a repository whose Files tab was shown, after the other was shown with the sidebar hidden
       (`Ctrl+Shift+B`) or with its merge tool filling the window, the Files tab lists its files, never *No files
       found*.
+- [ ] With the refs filter `fix`, a click on the folder `fix` closes it; the filter cleared, `fix` is open as before;
+      the filter typed again, it is open.
 
 ### `repo.close-tab` — Close a repository tab
 
@@ -375,13 +382,17 @@ Closes the tab of a repository; the repository stays in the recent list.
 - **Danger**: Confirm, because picks in the merge tool, a rebase plan being edited or files edited in CtrlGit are lost.
 - **Undo**: reopen it (`repo.open-recent`); the work not saved is not back.
 - **After**: the next tab (or the one before, for the last) is shown; the tabs are saved in `ctrlgit.openRepoTabs`; what
-  was asking about the closed repository closes and the status bar names it. On the only tab, `Ctrl+W` and `×` open the
-  folder dialog instead of closing it.
+  was asking about the closed repository closes and the status bar names it. What the session kept of its view is
+  forgotten, whether the tab was shown or not (Matteo's decision D5, 14/12/2026): opened again, it starts as a
+  repository not shown before (`repo.switch-tab`), its branch folders, the changes panel's sections and the Files
+  tree included (`crate::view_state`). On the only tab, `Ctrl+W` and `×` open the folder dialog instead of closing
+  it.
 - **Refuses**: palette: "Only one repository is open".
 - **Settings**: `ctrlgit.openRepoTabs`.
 - **Tested by**: `e2e_tests/repos.rs::e2e_multi_repo_tabs_switching_and_management`,
   `e2e_tests/dialogs.rs::e2e_closing_a_tab_names_the_questions_it_drops`,
-  `e2e_tests/repos.rs::fd_many_tabs_in_a_small_window_menu_switch_close_narrow`.
+  `e2e_tests/repos.rs::fd_many_tabs_in_a_small_window_menu_switch_close_narrow`,
+  `e2e_tests/open_state.rs::repo_close_tab__a_repository_opened_again_starts_from_the_defaults`.
 
 Acceptance:
 
@@ -389,6 +400,8 @@ Acceptance:
       `ctrlgit.openRepoTabs` is `[repo1]`.
 - [ ] With picks not saved in the merge tool, `Ctrl+W` asks *Close Repository Tab?*; **Stay (Esc)** keeps the tab.
 - [ ] A dialog open about the closed repository is closed and named in the status bar.
+- [ ] A repository with a branch folder and the Unstaged list closed and `dir` open in Files, its tab closed (shown
+      or not) and opened again, shows them open, open and closed.
 
 ### `repo.reopen-tabs` — Tabs reopened at startup
 

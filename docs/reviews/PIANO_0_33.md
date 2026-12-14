@@ -43,7 +43,7 @@ La 0.33 è la **candidata alla 1.0** del percorso in [`PROPOSTA_CRITERI_1_0.md`]
 | 1 | Il menu del commit che sfarfalla sulle etichette tagliate, e i menu larghi quanto la finestra | S–M | fatta: una sola lista di etichette aperta; i menu che nominano qualcosa larghi al massimo 420 punti, le voci intere al passaggio |
 | 2 | I modelli dell'AI chiesti al servizio, mai scritti nel codice; il nome scritto a mano passa com'è | M | fatta: ogni nome va com'è a ogni API e CLI (Codex e Copilot compresi); l'elenco accanto al campo lo chiede al servizio (API, `agy models`, `codex debug models`) alla prima apertura; nessun nome nel codice tranne l'alias `gemini-flash-latest`; campo vuoto = modello della CLI, OpenAI/Anthropic/Ollama lo chiedono prima di inviare; i modelli che la 0.32 aveva scelto al posto dell'utente si svuotano una volta (schema 4) |
 | 3 | Lo strumento di merge e la fermata: i minori della 0.32, il *Clear* del file intero (prima la ricerca) | M | fatta: *Reset Output* (pulsante e palette, chiede prima); il file aggiunto da un lato solo e il binario cancellato con i loro pulsanti; *Delete the file* 1 processo, *Keep modified version* al più 2; una linea fra numeri e testo dell'*Output*; l'intestazione dell'*Output* senza fascia vuota; il trascinamento dal margine non seleziona; B dice lo stash; la fermata del `--continue` rifiutato da un hook nel terminale; *Continue* senza sommario tiene il diff; *Skip Patch*; il file dopo quello risolto; D3 (la scheda torna com'era) e D6 (limite scritto); lo scorrimento verticale provato da un test |
-| 4 | Il trascinamento e lo stato aperto/chiuso: i minori della 0.32, il residuo di I1, le domande D3–D7 | M | da fare |
+| 4 | Il trascinamento e lo stato aperto/chiuso: i minori della 0.32, il residuo di I1, le domande D3–D7 | M | fatta: i tag con il remoto (nuvoletta sul tag pubblicato, avviso su quello che il remoto ha su un altro commit, liste lette dopo clone, pull e fetch anche con un remoto che fallisce; *Delete Tag* dice che cosa hanno i remoti); il residuo di I1 (git chiesto su un thread oltre i commit caricati); `merge.ff=false`; il menu senza merge/rebase durante un'operazione; il push e il lease rifiutati dicono *Nothing pushed…* in rosso; il merge rifiutato dopo il checkout lo dice; il tooltip non copre più il menu; *Fast-forward Branch to Its Upstream* (palette e menu); *Force (--force)* legato al repository chiesto; la cartella cliccata col filtro vale per il filtro; D4 resta, D5 la scheda chiusa riparte da capo, D7 la riga del remoto vale per l'upstream (decisioni del 14/12/2026) |
 | 5 | I minori tecnici e le misure della 0.32: *Performance Report*, lettura dello stato, git dalla 2.39, tre misure sul nodo Windows | M | da fare |
 | 6 | La revisione dell'interfaccia: il documento con le proposte (sola lettura) | L | da fare |
 | 6b | Le correzioni della revisione dell'interfaccia che Matteo sceglie | M–L | da fare |
@@ -486,3 +486,20 @@ Cose che una sessione non può fare da sola. Ognuna dice la fase che l'aspetta:
     scritto nei *Limiti noti*; lo scorrimento verticale oltre i limiti non salta già (il test lo prova, niente
     da correggere); con uno strumento aperto una fermata su `edit` lo chiudeva già dalla fase 8b della 0.32
     (il test lo prova).
+- 14/12/2026, fase 4 (Matteo, sulle domande della fase):
+  - **la ricerca sui tag pubblicati**: né Client A né Client K dicono se un tag locale è sul remoto (Client A ha una
+    richiesta aperta dal 2021, "si capisce dal menu"; Client K legge `ls-remote --tags` solo per cancellare un tag dal
+    remoto); nemmeno Client B, C, D ed E. Solo Client F segna con una freccia il tag non mandato. Nessuno
+    documenta il tag che il remoto ha su un altro commit;
+  - **il tag che il remoto ha su un altro commit**: un'icona d'avviso al posto della nuvoletta, sull'etichetta del
+    grafo e sulla riga di TAGS, con il commit del remoto nel tooltip;
+  - **D4, resta così**: dal trascinamento nessun force push per un ramo solo indietro (il gesto vuol dire
+    "aggiornalo"); il force push resta nella barra per il ramo attivo. Client A lo offre solo dopo un push rifiutato;
+  - **D5, riparte da capo**: chiudere una scheda, attiva o no, dimentica tutto ciò che vive solo nella sessione
+    (messaggio, filtri, selezione, cartelle e sezioni aperte/chiuse), come dopo un riavvio, coerente con D3;
+  - **D7, come sul suo upstream**: un ramo lasciato sulla riga di un remoto da cui traccia un ramo con un altro nome
+    agisce come lasciato su quel ramo (Client H manda all'upstream così); pubblicare col suo nome resta per i remoti
+    che non traccia;
+  - **minore 22, palette e menu**: *Git: Fast-forward Branch to Its Upstream…* e la voce *Fast-forward 'b' to
+    'origin/b'* nel menu di un ramo indietro senza commit propri (come il *Pull* di Client H sulle righe dei rami;
+    Client A ha solo il menu).

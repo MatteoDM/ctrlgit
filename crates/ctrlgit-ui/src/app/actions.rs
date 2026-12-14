@@ -230,7 +230,7 @@ impl CtrlGitApp {
             }
             SidebarAction::CleanUpBranches => self.open_branch_cleanup(),
             SidebarAction::DeleteTags(names) => {
-                self.request_destructive(DestructiveAction::DeleteTags { names });
+                self.request_destructive(self.delete_tags(names));
             }
             SidebarAction::PushTags(names) => self.push_tags(names, false),
             SidebarAction::CheckoutTag(tag_name) => {
@@ -248,7 +248,7 @@ impl CtrlGitApp {
                 self.confirm_delete_remote_tag(tag);
             }
             SidebarAction::DeleteTag(name) => {
-                self.request_destructive(DestructiveAction::DeleteTags { names: vec![name] });
+                self.request_destructive(self.delete_tags(vec![name]));
             }
             SidebarAction::PushTag(name) => self.push_tags(vec![name], false),
             SidebarAction::UpdateSubmodule { path, recursive } => {
@@ -587,6 +587,21 @@ impl CtrlGitApp {
                 let root = self.repo_root.clone();
                 self.queue_asking_git_autostash(&root, fast_forward_run(name));
             }
+            // As the drop of the branch on its upstream does: the branch checked out with
+            // `git merge --ff-only`, another with a fetch that touches no file.
+            BranchAction::FastForwardToUpstream(name) => {
+                let upstream = self.repo_state.as_ref().and_then(|repo| {
+                    let (_, upstream) = crate::branch_menu::behind_their_upstream(repo)
+                        .find(|(branch, _)| branch.name == name)?;
+                    Some(crate::branch_menu::upstream_revision(repo, upstream))
+                });
+                match upstream {
+                    Some(to) => self.run_drop_action(DropAction::FastForward { branch: name, to }),
+                    None => self.set_status(format!(
+                        "Nothing was fast-forwarded: '{name}' is not behind its upstream, or has commits of its own"
+                    )),
+                }
+            }
             BranchAction::RebaseCurrentOnto(name) => {
                 let root = self.repo_root.clone();
                 self.rebase_current_onto(&root, name);
@@ -689,21 +704,139 @@ impl CtrlGitApp {
             BranchAction::UnsetUpstream(branch) => self.unset_upstream_of(branch),
             BranchAction::PreviewConflicts(branch) => self.open_conflict_preview(branch),
             BranchAction::Dropped { source, target } => {
-                if let Some(repo) = self.repo_state.as_ref() {
-                    let pos = ctx.pointer_latest_pos().unwrap_or_default();
-                    let ancestry = |a: &str, d: &str| self.graph_state.is_ancestor(repo, a, d);
-                    let mut menu = drop_menu_for(repo, &ancestry, &source, &target, pos);
-                    // About the repository shown, whatever its state says.
-                    menu.root = self.repo_root.clone();
-                    // Settings → Pull requests off: no request of the drop menu goes there.
-                    if !self.config.pull_requests_enabled {
-                        menu.actions.retain(|action| {
-                            !matches!(action, DropAction::CreatePullRequest { .. })
-                        });
-                    }
+                let pos = ctx.pointer_latest_pos().unwrap_or_default();
+                if let Some(menu) = self.drop_menu(&source, &target, pos, Err(ctx)) {
                     self.branch_drop_menu = Some(menu);
                 }
             }
+        }
+    }
+
+    /// The drop menu of `source` dropped on `target`, from the loaded history. With `Err(ctx)` it
+    /// is the first one: what the rows can't tell (how the two stand, whether a merge into a
+    /// branch behind always commits) is asked of git on a thread, the menu saying it reads
+    /// meanwhile when it needs the history ([`crate::branch_menu::DropMenuRead`]). With
+    /// `Ok(answer)` it is made again with what git answered. No git on the window's thread.
+    pub(super) fn drop_menu(
+        &self,
+        source: &crate::branch_menu::BranchDragPayload,
+        target: &crate::branch_menu::BranchDragPayload,
+        pos: egui::Pos2,
+        answer: Result<&crate::branch_menu::DropReadAnswer, &egui::Context>,
+    ) -> Option<BranchDropMenu> {
+        use crate::branch_menu::{
+            DropMenuRead, DropReadAnswer, answered_ancestry, branches_fast_forwarded,
+            offer_merge_commits, tips_to_ask,
+        };
+        let repo = self.repo_state.as_ref()?;
+        let rows = |a: &str, d: &str| self.graph_state.is_ancestor(repo, a, d);
+        let mut menu = match answer {
+            Ok(answer) => {
+                let ancestry = answered_ancestry(answer, &rows);
+                drop_menu_for(repo, &ancestry, source, target, pos)
+            }
+            Err(_) => drop_menu_for(repo, &rows, source, target, pos),
+        };
+        // About the repository shown, whatever its state says.
+        menu.root = self.repo_root.clone();
+        // Settings → Pull requests off: no request of the drop menu goes there.
+        if !self.config.pull_requests_enabled {
+            menu.actions
+                .retain(|action| !matches!(action, DropAction::CreatePullRequest { .. }));
+        }
+        let ctx = match answer {
+            Ok(answer) => {
+                offer_merge_commits(&mut menu, repo, &answer.merge_commits);
+                return Some(menu);
+            }
+            Err(ctx) => ctx,
+        };
+        let tips = tips_to_ask(repo, &rows, source, target);
+        let mut branches = branches_fast_forwarded(&menu);
+        if tips.is_some() {
+            branches = [source, target]
+                .into_iter()
+                .filter(|payload| !payload.remote && !payload.section)
+                .map(|payload| payload.name.clone())
+                .collect();
+        }
+        if tips.is_none() && (branches.is_empty() || repo.operation.is_some()) {
+            return Some(menu);
+        }
+        let reading = tips.is_some();
+        let answer = std::sync::Arc::new(std::sync::OnceLock::new());
+        let (given, root, ctx) = (answer.clone(), self.repo_root.clone(), ctx.clone());
+        let started = std::thread::Builder::new()
+            .name("ctrlgit-drop-menu".into())
+            .spawn(move || {
+                let counts = tips.and_then(|(s, t)| {
+                    ctrlgit_core::ops::commits_apart(&root, &s, &t)
+                        .inspect_err(|e| log::warn!("reading how two branches stand: {e}"))
+                        .ok()
+                        .map(|(only_s, only_t)| (s, t, only_s, only_t))
+                });
+                let merge_commits = branches
+                    .into_iter()
+                    .filter(|branch| ctrlgit_core::ops::merge_always_commits(&root, branch))
+                    .collect();
+                let _ = given.set(DropReadAnswer {
+                    counts,
+                    merge_commits,
+                });
+                ctx.request_repaint();
+            });
+        // Without the thread, the menu stays as the rows say: every action where they can't tell.
+        if started.is_ok() {
+            if reading {
+                // On a remote's row: the remote branch it stands for, which git is asked about.
+                let target_name = if target.section {
+                    crate::branch_menu::remote_row_drop(repo, source, target)
+                        .remote_branch
+                        .map_or_else(|| target.name.clone(), |branch| branch.name)
+                } else {
+                    target.name.clone()
+                };
+                menu.actions.clear();
+                menu.note = Some(format!(
+                    "Reading how '{}' and '{target_name}' stand in the history…",
+                    source.name
+                ));
+            }
+            menu.read = Some(DropMenuRead {
+                source: source.clone(),
+                target: target.clone(),
+                answer,
+            });
+        }
+        Some(menu)
+    }
+
+    /// The drop menu on screen, made again once git answered what it asked when it opened.
+    pub(super) fn answer_drop_menu(&mut self) {
+        let Some(menu) = self.branch_drop_menu.as_ref() else {
+            return;
+        };
+        let Some(read) = menu.read.as_ref() else {
+            return;
+        };
+        let Some(answer) = read.answer.get().cloned() else {
+            return;
+        };
+        // About another repository (a switch closes it first): nothing is made again.
+        if menu.root != self.repo_root {
+            return;
+        }
+        let (source, target, pos) = (read.source.clone(), read.target.clone(), menu.pos);
+        self.branch_drop_menu = self.drop_menu(&source, &target, pos, Ok(&answer));
+    }
+
+    /// Deleting tags `names` here, with what the remotes' lists say of them for the question.
+    pub(super) fn delete_tags(&self, names: Vec<String>) -> DestructiveAction {
+        let remotes_said =
+            super::prompt_modal::tags_on_remotes_said(self.repo_state.as_ref(), &names);
+        DestructiveAction::DeleteTags {
+            names,
+            remotes_said,
         }
     }
 
@@ -760,12 +893,27 @@ impl CtrlGitApp {
                     "Nothing was merged",
                     false,
                     move |root| {
-                        if current.as_deref() != Some(into.as_str()) {
+                        let switched = current.as_deref() != Some(into.as_str());
+                        if switched {
                             check_out_first(root, &into, "merge")?;
                         }
                         merge(root, &source)
                             .map(|_| format!("Merged '{source}' into '{into}'"))
-                            .map_err(|e| format!("Merge into '{into}' failed: {e}"))
+                            .map_err(|e| {
+                                // The checkout stays: said first, as the graph shows it (the
+                                // targeted review of 0.32, minor 23).
+                                if switched {
+                                    let was = current.as_deref().map_or_else(
+                                        || "the detached HEAD".to_string(),
+                                        |branch| format!("'{branch}'"),
+                                    );
+                                    format!(
+                                        "Merge into '{into}' failed: '{into}' is checked out now, no longer {was}. {e}"
+                                    )
+                                } else {
+                                    format!("Merge into '{into}' failed: {e}")
+                                }
+                            })
                     },
                 );
                 let root = self.repo_root.clone();
@@ -903,6 +1051,11 @@ impl CtrlGitApp {
             has_remotes: repo.is_some_and(|r| !r.remotes.is_empty()),
             forge_remote,
             local_branches: repo.map_or(0, |r| r.branches.len()),
+            behind_upstream: repo.is_some_and(|r| {
+                crate::branch_menu::behind_their_upstream(r)
+                    .next()
+                    .is_some()
+            }),
             has_staged: repo.is_some_and(|r| !r.working.staged.is_empty()),
             // A submodule listed for the work inside it has nothing to stage, stash or discard
             // here (its own Discard Submodule Changes is `changed_submodules`).
@@ -1203,6 +1356,9 @@ impl CtrlGitApp {
                 }
             }
             PickKind::SetUpstream => self.set_upstream_to(value),
+            PickKind::FastForwardToUpstream => {
+                self.handle_branch_action(ctx, BranchAction::FastForwardToUpstream(value))
+            }
             PickKind::PreviewConflicts => self.open_conflict_preview(value),
             PickKind::PreviousCommitMessage => self.use_previous_message(&value),
             PickKind::CoAuthor => self.add_coauthor(&value),
@@ -1299,6 +1455,26 @@ impl CtrlGitApp {
             PaletteCommand::UnsetUpstream => {
                 let branch = self.current_branch_name();
                 self.unset_upstream_of(branch);
+            }
+            PaletteCommand::FastForwardToUpstream => {
+                let items = self
+                    .repo_state
+                    .as_ref()
+                    .map(|repo| {
+                        crate::branch_menu::behind_their_upstream(repo)
+                            .map(|(branch, upstream)| PickItem {
+                                label: branch.name.clone(),
+                                detail: format!("{} behind '{}'", upstream.behind, upstream.name),
+                                value: branch.name.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.command_palette.open_pick(
+                    PickKind::FastForwardToUpstream,
+                    "Fast-forward branch to its upstream (no checkout)",
+                    items,
+                );
             }
             PaletteCommand::CleanUpBranches => self.open_branch_cleanup(),
             PaletteCommand::OpenCommitOnService => {

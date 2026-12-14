@@ -213,7 +213,12 @@ fn force_with_lease_refuses_after_a_background_fetch() {
     push(team.me.to_str().unwrap(), None).expect_err("a plain push is rejected");
     let error = push(team.me.to_str().unwrap(), Some("forceWithLease"))
         .expect_err("the safe force push refuses");
-    assert!(error.to_string().contains("never contained"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("never had, which a force push would delete"),
+        "{error}"
+    );
     assert_eq!(
         remote_log(&team),
         "colleague work\nbase",
@@ -277,7 +282,12 @@ fn force_with_lease_protects_a_branch_without_an_upstream() {
 
     push(me, None).expect_err("a plain push is rejected");
     let error = push(me, Some("forceWithLease")).expect_err("the safe force push refuses");
-    assert!(error.to_string().contains("never contained"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("never had, which a force push would delete"),
+        "{error}"
+    );
     let feat = || git(&team.origin, &["log", "--format=%s", "feat"]);
     assert_eq!(feat(), "colleague feat\nbase");
 
@@ -418,7 +428,12 @@ fn a_branch_dragged_onto_a_remote_branch_is_force_pushed_only_over_what_it_conta
         Some("forceWithLease"),
     )
     .expect_err("the safe force push refuses");
-    assert!(error.to_string().contains("never contained"), "{error}");
+    assert!(
+        error
+            .to_string()
+            .contains("never had, which a force push would delete"),
+        "{error}"
+    );
     assert_eq!(
         remote_log(&team),
         "colleague work\nbase",
@@ -1535,7 +1550,7 @@ fn force_with_lease_counts_only_the_commits_the_branch_never_had() {
     assert!(
         error
             .to_string()
-            .contains("'origin/main' has 1 commit(s) that 'main' never contained"),
+            .starts_with("Nothing pushed: 'origin/main' has 1 commit(s) 'main' never had"),
         "{error}"
     );
 }

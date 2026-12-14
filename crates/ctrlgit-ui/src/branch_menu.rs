@@ -4,7 +4,7 @@
 
 use crate::icons::*;
 use crate::theme::*;
-use ctrlgit_core::types::{Branch, Filter, HeldBy, RepoState, Row, Scope};
+use ctrlgit_core::types::{Branch, Filter, HeldBy, RepoState, Row, Scope, Upstream};
 use egui::{CornerRadius, Pos2, Response, Stroke, Ui, pos2, vec2};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
@@ -29,6 +29,9 @@ pub enum BranchAction {
     MergeIntoCurrent(String),
     /// Fast-forward the checked-out branch to the branch.
     FastForwardCurrent(String),
+    /// Fast-forward local branch `name` to its upstream, checked out or not
+    /// ([`behind_their_upstream`]).
+    FastForwardToUpstream(String),
     /// Rebase the checked-out branch onto the branch.
     RebaseCurrentOnto(String),
     /// Rebase the checked-out branch onto the branch in the interactive rebase editor.
@@ -193,6 +196,119 @@ pub struct BranchDropMenu {
     pub actions: Vec<DropAction>,
     /// Why some or all actions are missing.
     pub note: Option<String>,
+    /// What it asked git when it opened, on a thread: once answered, the menu is made again
+    /// with the answer ([`DropMenuRead`]).
+    pub read: Option<DropMenuRead>,
+}
+
+/// What a drop menu asks git when it opens, on a thread, never the window's: how the two
+/// branches stand when the loaded rows can't tell (a tip past them, a history merged from past
+/// them: the residue of I1 of the review of 0.32), and into which of its local branches a merge
+/// always makes a commit (`merge.ff=false`, `--no-ff` in `branch.<b>.mergeOptions`).
+#[derive(Clone, Debug)]
+pub struct DropMenuRead {
+    pub source: BranchDragPayload,
+    pub target: BranchDragPayload,
+    pub answer: std::sync::Arc<std::sync::OnceLock<DropReadAnswer>>,
+}
+
+/// The answer of a [`DropMenuRead`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct DropReadAnswer {
+    /// The source's tip, the target's, and how many commits only each has
+    /// (`git rev-list --left-right --count <source>...<target>`); `None` when it was not asked,
+    /// or git could not say.
+    pub counts: Option<(String, String, usize, usize)>,
+    /// The local branches a merge into always commits.
+    pub merge_commits: Vec<String>,
+}
+
+/// The tips of the two branches of a drop when the loaded history can't tell how they stand:
+/// to be asked of git ([`DropMenuRead`]). A local branch dropped on a remote's row is asked with
+/// the remote branch it stands for there (decision D7). `None` for a header, a branch gone, one
+/// commit, or what the rows answer.
+pub fn tips_to_ask(
+    repo: &RepoState,
+    ancestry: &dyn Fn(&str, &str) -> Option<bool>,
+    source: &BranchDragPayload,
+    target: &BranchDragPayload,
+) -> Option<(String, String)> {
+    if source.section || (target.section && (source.remote || !target.remote)) {
+        return None;
+    }
+    // A local branch on a remote's row: the remote branch it stands for, if any.
+    let on_row = target
+        .section
+        .then(|| remote_row_drop(repo, source, target).remote_branch)
+        .flatten();
+    let target = match &on_row {
+        Some(remote_branch) => remote_branch,
+        None if target.section => return None,
+        None => target,
+    };
+    let (s, t) = (branch_hash(repo, source)?, branch_hash(repo, target)?);
+    if s == t {
+        return None;
+    }
+    let (target_behind, source_behind) = (ancestry(t, s), ancestry(s, t));
+    let known = target_behind == Some(true)
+        || source_behind == Some(true)
+        || (target_behind == Some(false) && source_behind == Some(false));
+    (!known).then(|| (s.to_string(), t.to_string()))
+}
+
+/// The ancestry of a drop with git's answer for its two tips, and `rows` for the rest.
+pub fn answered_ancestry<'a>(
+    answer: &'a DropReadAnswer,
+    rows: &'a dyn Fn(&str, &str) -> Option<bool>,
+) -> impl Fn(&str, &str) -> Option<bool> + 'a {
+    move |ancestor: &str, descendant: &str| match &answer.counts {
+        // `ancestor` is in `descendant`'s history when it has no commit of its own.
+        Some((s, t, only_s, only_t)) if ancestor == s && descendant == t => Some(*only_s == 0),
+        Some((s, t, only_s, only_t)) if ancestor == t && descendant == s => Some(*only_t == 0),
+        _ => rows(ancestor, descendant),
+    }
+}
+
+/// The local branches of a drop that its fast-forwards may move: whether a merge into them
+/// always commits is asked with the rest ([`DropMenuRead`]).
+pub fn branches_fast_forwarded(menu: &BranchDropMenu) -> Vec<String> {
+    let mut branches: Vec<String> = menu
+        .actions
+        .iter()
+        .filter_map(|action| match action {
+            DropAction::FastForward { branch, .. } => Some(branch.clone()),
+            _ => None,
+        })
+        .collect();
+    branches.dedup();
+    branches
+}
+
+/// Offers *Merge '<to>' into '<b>'* after each *Fast-forward '<b>' to '<to>'* when a merge into
+/// `<b>` always commits (`always`): what `git merge` does there, a merge commit, which the
+/// fast-forward does not give (the roadmap's *Il trascinamento con `merge.ff=false`*). Not while
+/// an operation is in progress (git refuses a merge then).
+pub fn offer_merge_commits(menu: &mut BranchDropMenu, repo: &RepoState, always: &[String]) {
+    if repo.operation.is_some() || always.is_empty() {
+        return;
+    }
+    let mut at = 0;
+    while at < menu.actions.len() {
+        if let DropAction::FastForward { branch, to } = &menu.actions[at]
+            && always.contains(branch)
+        {
+            let merge = DropAction::Merge {
+                source: to.clone(),
+                into: branch.clone(),
+            };
+            if !menu.actions.contains(&merge) {
+                menu.actions.insert(at + 1, merge);
+                at += 1;
+            }
+        }
+        at += 1;
+    }
 }
 
 pub enum DropMenuOutcome {
@@ -1014,6 +1130,37 @@ fn branch_hash<'a>(repo: &'a RepoState, payload: &BranchDragPayload) -> Option<&
     }
 }
 
+/// What git calls `branch`'s upstream, for a fast-forward to it ([`behind_their_upstream`]):
+/// the remote branch, or the local branch of a branch that tracks one here
+/// (`branch.<b>.remote = .`, whose upstream is named `main`, not `origin/main`).
+pub fn upstream_revision(repo: &RepoState, upstream: &Upstream) -> String {
+    BranchRevisions::new(repo).revision(&upstream.name, upstream.remote != ".")
+}
+
+/// The local branches a fast-forward brings up to their upstream: behind it with no commit of
+/// their own, as the last refresh counted them, the upstream still there. Left out: a branch
+/// checked out in another worktree, which git refuses to move from here, and, during an
+/// operation, the branch checked out and the branch being rebased (as the drop menu leaves
+/// them out). Read from the refresh's state: nothing runs.
+pub fn behind_their_upstream(repo: &RepoState) -> impl Iterator<Item = (&Branch, &Upstream)> {
+    let rebased = repo
+        .operation_detail
+        .as_ref()
+        .filter(|detail| detail.kind == "rebase")
+        .map(|detail| detail.source.as_str());
+    repo.branches
+        .iter()
+        .filter_map(|branch| Some((branch, branch.upstream.as_ref()?)))
+        .filter(move |(branch, upstream)| {
+            let here = repo.branch.as_deref() == Some(branch.name.as_str());
+            !upstream.gone
+                && upstream.behind > 0
+                && upstream.ahead == 0
+                && (here || checked_out_elsewhere(repo, &branch.name).is_none())
+                && !(repo.operation.is_some() && (here || rebased == Some(branch.name.as_str())))
+        })
+}
+
 /// The folder of the other worktree where local branch `branch` is checked out, if it is, with
 /// what holds it there when that worktree's HEAD is detached: a rebase or a bisect of it, which
 /// git counts as checked out there too (`None` for a branch simply checked out). git refuses to
@@ -1151,7 +1298,90 @@ pub fn drop_menu_for(
 ) -> BranchDropMenu {
     let mut menu = drop_menu_offers(repo, ancestry, source, target, pos);
     leave_out_branches_checked_out_elsewhere(&mut menu, repo);
+    leave_out_during_an_operation(&mut menu, repo);
     menu
+}
+
+/// With a merge, rebase, cherry-pick or revert in progress here, what checks out, merges or
+/// rebases is left out (git refuses it until the operation ends), with the fast-forward of the
+/// branch checked out (a merge) or of the branch being rebased (its tip would be replaced when the
+/// rebase ends), and the note says why (minor 19 of the review of 0.32). A push, a comparison, a
+/// pull request and the fast-forward of another branch stay.
+fn leave_out_during_an_operation(menu: &mut BranchDropMenu, repo: &RepoState) {
+    let Some(kind) = repo.operation.as_deref() else {
+        return;
+    };
+    let rebased = repo
+        .operation_detail
+        .as_ref()
+        .filter(|detail| detail.kind == "rebase")
+        .map(|detail| detail.source.as_str());
+    let offered = menu.actions.len();
+    menu.actions.retain(|action| match action {
+        DropAction::Merge { .. }
+        | DropAction::Rebase { .. }
+        | DropAction::InteractiveRebase { .. }
+        | DropAction::CheckoutRemote { .. } => false,
+        DropAction::FastForward { branch, .. } => {
+            repo.branch.as_deref() != Some(branch.as_str()) && rebased != Some(branch.as_str())
+        }
+        _ => true,
+    });
+    if menu.actions.len() < offered {
+        // `am` is said as the command: "An am" reads as nothing.
+        let kind = if kind == "am" { "git am" } else { kind };
+        let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+            "An"
+        } else {
+            "A"
+        };
+        add_note(
+            menu,
+            format!(
+                "{article} {kind} is in progress: finish or abort it first to merge, rebase or check out."
+            ),
+        );
+    }
+}
+
+/// What a local branch dropped on a remote's row stands for there ([`drop_menu_offers`]).
+pub(crate) struct RemoteRowDrop<'a> {
+    /// Whether the branch tracks a branch of that remote.
+    pub tracked: bool,
+    /// The name of the branch there: the one it tracks, else its own.
+    pub name_there: &'a str,
+    /// That remote branch, when the remote has it.
+    pub remote_branch: Option<BranchDragPayload>,
+}
+
+/// [`RemoteRowDrop`] of local branch `source` dropped on the row of remote `target`.
+pub(crate) fn remote_row_drop<'a>(
+    repo: &'a RepoState,
+    source: &'a BranchDragPayload,
+    target: &BranchDragPayload,
+) -> RemoteRowDrop<'a> {
+    let tracked = repo
+        .branches
+        .iter()
+        .find(|b| b.name == source.name)
+        .and_then(|b| b.upstream.as_ref())
+        .filter(|upstream| upstream.remote == target.name);
+    let name_there = tracked.map_or(source.name.as_str(), |upstream| upstream.branch.as_str());
+    let on_remote = format!("{}/{}", target.name, name_there);
+    let remote_branch = repo
+        .remote_branches
+        .iter()
+        .any(|rb| rb.name == on_remote)
+        .then_some(BranchDragPayload {
+            name: on_remote,
+            remote: true,
+            section: false,
+        });
+    RemoteRowDrop {
+        tracked: tracked.is_some(),
+        name_there,
+        remote_branch,
+    }
 }
 
 /// [`drop_menu_for`] before the actions on a branch checked out elsewhere are left out.
@@ -1170,6 +1400,7 @@ fn drop_menu_offers(
         pos,
         actions: Vec::new(),
         note: None,
+        read: None,
     };
 
     // A remote branch dropped on the LOCAL header: a local branch tracking it.
@@ -1184,25 +1415,28 @@ fn drop_menu_offers(
         return menu;
     }
 
-    // A local branch dropped on a remote's row: as if on the remote branch of its name there, or
-    // published there when the remote has none.
+    // A local branch dropped on a remote's row: as if on the branch it tracks there, whatever
+    // its name (decision D7 of Matteo, 14/12/2026), else on the remote branch of its name there;
+    // pushed to the one it tracks when that is gone (without *set upstream*: it tracks it
+    // already, minor 21 of the review of 0.32), or published with its name.
     if target.section {
         if source.remote {
             return menu;
         }
-        let on_remote = format!("{}/{}", target.name, source.name);
-        if repo.remote_branches.iter().any(|rb| rb.name == on_remote) {
-            let remote_branch = BranchDragPayload {
-                name: on_remote,
-                remote: true,
-                section: false,
-            };
+        let RemoteRowDrop {
+            tracked,
+            name_there,
+            remote_branch,
+        } = remote_row_drop(repo, source, target);
+        if let Some(remote_branch) = remote_branch {
             let mut onto = drop_menu_offers(repo, ancestry, source, &remote_branch, pos);
             onto.target = menu.target;
             return onto;
         }
-        offer_push(&mut menu, &source.name, &target.name, &source.name, false);
-        offer_push(&mut menu, &source.name, &target.name, &source.name, true);
+        offer_push(&mut menu, &source.name, &target.name, name_there, false);
+        if !tracked {
+            offer_push(&mut menu, &source.name, &target.name, name_there, true);
+        }
         return menu;
     }
 
@@ -1434,57 +1668,66 @@ fn offer_push(
 /// Draws the drop menu as a popup at its position.
 pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuOutcome {
     let mut outcome = DropMenuOutcome::Open;
-    let area = egui::Area::new(egui::Id::unique("branch_drop_menu"))
-        .order(egui::Order::Foreground)
-        .fixed_pos(menu.pos)
-        .constrain(true)
-        .show(ctx, |ui| {
-            egui::Frame::menu(ui.style()).show(ui, |ui| {
-                ui.set_min_width(240.0);
-                ui.horizontal(|ui| {
-                    let (icon, _) =
-                        ui.allocate_exact_size(crate::theme::icon_size(), egui::Sense::hover());
-                    paint_codicon(ui.painter(), icon, Codicon::GitMerge, accent());
-                    ui.label(
-                        egui::RichText::new(format!("'{}' → '{}'", menu.source, menu.target))
-                            .font(font_heading()),
-                    );
-                });
+    // A popup of the panels' layer, not a free area: egui then shows none of their tooltips
+    // while it is open, as for a context menu. The row dropped on kept the pointer, and its
+    // tooltip came up over the menu after the release (the targeted review of 0.32, minor 10).
+    let area = egui::Popup::new(
+        egui::Id::unique("branch_drop_menu"),
+        ctx.clone(),
+        egui::PopupAnchor::Position(menu.pos),
+        egui::LayerId::background(),
+    )
+    .kind(egui::PopupKind::Menu)
+    .open(true)
+    .gap(0.0)
+    .frame(egui::Frame::NONE)
+    .show(|ui| {
+        egui::Frame::menu(ui.style()).show(ui, |ui| {
+            ui.set_min_width(240.0);
+            ui.horizontal(|ui| {
+                let (icon, _) =
+                    ui.allocate_exact_size(crate::theme::icon_size(), egui::Sense::hover());
+                paint_codicon(ui.painter(), icon, Codicon::GitMerge, accent());
+                ui.label(
+                    egui::RichText::new(format!("'{}' → '{}'", menu.source, menu.target))
+                        .font(font_heading()),
+                );
+            });
+            ui.separator();
+            // Same look as egui's context menus: frameless rows highlighted on hover,
+            // spanning the menu's width.
+            egui::containers::menu::menu_style(ui.style_mut());
+            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+                for action in &menu.actions {
+                    let mut button = ui.button(action.label());
+                    if let Some(branch) = action.checks_out(menu.current.as_deref()) {
+                        button = button.on_hover_text(format!("Checks out '{branch}' first"));
+                    }
+                    if button.clicked() {
+                        outcome = DropMenuOutcome::Run(action.clone());
+                    }
+                }
+                if let Some(note) = &menu.note {
+                    // Out of the justified layout: egui spreads every wrapped line of a
+                    // label there across the width, and a line broken before a long
+                    // worktree path came out letter-spaced (seen in the real window).
+                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.label(
+                            egui::RichText::new(note)
+                                .font(font_small())
+                                .color(text_dim()),
+                        );
+                    });
+                }
                 ui.separator();
-                // Same look as egui's context menus: frameless rows highlighted on hover,
-                // spanning the menu's width.
-                egui::containers::menu::menu_style(ui.style_mut());
-                ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-                    for action in &menu.actions {
-                        let mut button = ui.button(action.label());
-                        if let Some(branch) = action.checks_out(menu.current.as_deref()) {
-                            button = button.on_hover_text(format!("Checks out '{branch}' first"));
-                        }
-                        if button.clicked() {
-                            outcome = DropMenuOutcome::Run(action.clone());
-                        }
-                    }
-                    if let Some(note) = &menu.note {
-                        // Out of the justified layout: egui spreads every wrapped line of a
-                        // label there across the width, and a line broken before a long
-                        // worktree path came out letter-spaced (seen in the real window).
-                        ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                            ui.label(
-                                egui::RichText::new(note)
-                                    .font(font_small())
-                                    .color(text_dim()),
-                            );
-                        });
-                    }
-                    ui.separator();
-                    if ui.button("Cancel").clicked() {
-                        outcome = DropMenuOutcome::Close;
-                    }
-                });
+                if ui.button("Cancel").clicked() {
+                    outcome = DropMenuOutcome::Close;
+                }
             });
         });
-    let pressed_outside =
-        ctx.input(|i| i.pointer.any_pressed()) && !area.response.contains_pointer();
+    });
+    let pressed_outside = ctx.input(|i| i.pointer.any_pressed())
+        && !area.is_some_and(|area| area.response.contains_pointer());
     if matches!(outcome, DropMenuOutcome::Open)
         && (pressed_outside || ctx.input(|i| i.key_pressed(egui::Key::Escape)))
     {
@@ -1770,6 +2013,17 @@ pub fn local_branch_menu(
             "\u{E182} Checkout Branch".into(),
             BranchAction::Checkout(name.clone()),
         );
+        // Behind its upstream with nothing of its own: brought up to date without a checkout
+        // (the targeted review of 0.32, minor 22).
+        if let Some((_, upstream)) =
+            behind_their_upstream(repo).find(|(behind, _)| behind.name == *name)
+        {
+            item(
+                ui,
+                format!("\u{E6A6} Fast-forward '{name}' to '{}'", upstream.name).into(),
+                BranchAction::FastForwardToUpstream(name.clone()),
+            );
+        }
         if let (Some(current), Some(head)) = (repo.branch.as_deref(), repo.head.as_deref()) {
             let current_behind = ancestry(head, &branch.hash);
             let merged = ancestry(&branch.hash, head);
@@ -3489,5 +3743,328 @@ mod tests {
         );
         assert_eq!(ancestry.walk_over(&filtered, "x", "y"), None);
         assert_eq!(ancestry.past_walks(), 0);
+    }
+
+    /// D7 (Matteo, 14/12/2026): a branch tracking a branch of another name, dropped on its
+    /// remote's row, acts as dropped on that branch; not published with its own name.
+    #[test]
+    fn branch_drag_and_drop__a_remote_row_acts_on_the_branch_tracked_there_whatever_its_name() {
+        let mut repo = repo();
+        repo.remotes = vec!["origin".into(), "fork".into()];
+        repo.remote_branches = vec![remote_ref("origin/trunk", "b")];
+        repo.branches[1] = tracking(branch("feature", "c", false), "origin", "origin/trunk");
+        let on_row = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            &remote_row("origin"),
+            Pos2::ZERO,
+        );
+        let on_branch = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            &remote("origin/trunk"),
+            Pos2::ZERO,
+        );
+        assert_eq!(on_row.actions, on_branch.actions);
+        assert_eq!(on_row.target, "origin");
+        assert!(on_row.actions.iter().any(|a| matches!(
+            a,
+            DropAction::Push { remote_branch, set_upstream: false, force: false, .. }
+                if remote_branch == "trunk"
+        )));
+        // Another remote, which it tracks nothing on: published there with its own name.
+        let on_fork = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            &remote_row("fork"),
+            Pos2::ZERO,
+        );
+        let targets: Vec<(&str, bool)> = on_fork
+            .actions
+            .iter()
+            .filter_map(|a| match a {
+                DropAction::Push {
+                    remote_branch,
+                    set_upstream,
+                    ..
+                } => Some((remote_branch.as_str(), *set_upstream)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(targets, [("feature", false), ("feature", true)]);
+    }
+
+    /// Minor 21 of the review of 0.32: a branch whose upstream is gone from the remote, dropped on
+    /// that remote's row, is pushed back there without *… and set upstream* (it tracks it).
+    #[test]
+    fn branch_drag_and_drop__a_branch_whose_upstream_is_gone_is_pushed_there_without_set_upstream()
+    {
+        let mut repo = repo();
+        repo.remotes = vec!["origin".into()];
+        let mut feature = tracking(branch("feature", "c", false), "origin", "origin/feature");
+        if let Some(upstream) = feature.upstream.as_mut() {
+            upstream.gone = true;
+        }
+        repo.branches[1] = feature;
+        let menu = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            &remote_row("origin"),
+            Pos2::ZERO,
+        );
+        assert_eq!(
+            menu.actions,
+            [DropAction::Push {
+                local: "feature".into(),
+                remote: "origin".into(),
+                remote_branch: "feature".into(),
+                set_upstream: false,
+                force: false,
+            }]
+        );
+    }
+
+    /// Minor 22 of the review of 0.32: the branches *Fast-forward Branch to Its Upstream…* lists
+    /// are behind with nothing of their own, the upstream still there, not checked out in another
+    /// worktree; during an operation, not the branch checked out nor the one being rebased.
+    #[test]
+    fn branch_fast_forward__behind_their_upstream_leaves_out_what_git_would_refuse() {
+        let mut repo = repo();
+        let behind = |name: &str, hash: &str, current: bool, ahead: i32, gone: bool| {
+            let mut b = tracking(
+                branch(name, hash, current),
+                "origin",
+                &format!("origin/{name}"),
+            );
+            if let Some(upstream) = b.upstream.as_mut() {
+                upstream.behind = 2;
+                upstream.ahead = ahead;
+                upstream.gone = gone;
+            }
+            b
+        };
+        repo.branches = vec![
+            behind("main", "b", true, 0, false),
+            behind("feature", "c", false, 0, false),
+            behind("other", "d", false, 0, false),
+            behind("own", "a", false, 1, false),
+            behind("gone", "a", false, 0, true),
+            branch("untracked", "a", false),
+            behind("rebased", "a", false, 0, false),
+        ];
+        repo.worktrees = vec![ctrlgit_core::types::Worktree {
+            path: "/work/other-worktree".into(),
+            hash: "d".into(),
+            branch: Some("other".into()),
+            current: false,
+            main: false,
+            prunable: false,
+            changes: None,
+            locked: None,
+            operation: None,
+            held_branch: None,
+        }];
+        let names = |repo: &RepoState| -> Vec<String> {
+            behind_their_upstream(repo)
+                .map(|(b, _)| b.name.clone())
+                .collect()
+        };
+        assert_eq!(names(&repo), ["main", "feature", "rebased"]);
+        repo.operation = Some("rebase".into());
+        repo.operation_detail = Some(ctrlgit_core::types::OperationDetail {
+            kind: "rebase".into(),
+            source: "rebased".into(),
+            target: "main".into(),
+            ..Default::default()
+        });
+        assert_eq!(names(&repo), ["feature"]);
+    }
+
+    /// Minor 19 of the review of 0.32: with a rebase stopped, the drop menu offers no merge,
+    /// rebase or checkout (git would refuse them) and says why; a push stays.
+    #[test]
+    fn branch_drag_and_drop__an_operation_in_progress_leaves_out_merge_rebase_and_checkout() {
+        let mut repo = repo();
+        repo.operation = Some("rebase".into());
+        let diverged = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("other"),
+            &local("main"),
+            Pos2::ZERO,
+        );
+        assert!(diverged.actions.is_empty(), "{:?}", diverged.actions);
+        assert_eq!(
+            diverged.note.as_deref(),
+            Some(
+                "A rebase is in progress: finish or abort it first to merge, rebase or check out."
+            )
+        );
+        // `main` (checked out) is behind `feature`: its fast-forward is a merge, left out.
+        let behind = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("feature"),
+            &local("main"),
+            Pos2::ZERO,
+        );
+        assert!(
+            !behind
+                .actions
+                .iter()
+                .any(|a| matches!(a, DropAction::FastForward { branch, .. } if branch == "main")),
+            "{:?}",
+            behind.actions
+        );
+        // `old` (not checked out) behind `main`: moved with a fetch, still offered.
+        let other = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("main"),
+            &local("old"),
+            Pos2::ZERO,
+        );
+        assert!(
+            other
+                .actions
+                .iter()
+                .any(|a| matches!(a, DropAction::FastForward { branch, .. } if branch == "old"))
+        );
+        let header = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &remote("origin/x"),
+            &local_header(),
+            Pos2::ZERO,
+        );
+        assert!(header.actions.is_empty());
+        assert!(header.note.is_some());
+
+        repo.operation = None;
+        let free = drop_menu_for(
+            &repo,
+            &|a, d| is_ancestor(&repo, a, d),
+            &local("other"),
+            &local("main"),
+            Pos2::ZERO,
+        );
+        assert!(
+            free.actions
+                .iter()
+                .any(|a| matches!(a, DropAction::Merge { .. }))
+        );
+    }
+
+    /// The residue of I1 of the review of 0.32: what the rows can't tell is asked of git, and
+    /// its answer makes the menu of branches one behind the other, or diverged.
+    #[test]
+    fn branch_drag_and_drop__tips_the_rows_cannot_place_are_asked_and_answered() {
+        let repo = repo();
+        let unknown = |_: &str, _: &str| None;
+        assert_eq!(
+            tips_to_ask(&repo, &unknown, &local("old"), &local("main")),
+            Some(("a".to_string(), "b".to_string()))
+        );
+        let rows = |a: &str, d: &str| is_ancestor(&repo, a, d);
+        assert_eq!(
+            tips_to_ask(&repo, &rows, &local("old"), &local("main")),
+            None
+        );
+        // Dropped on a remote's row, the branch is asked with the remote branch it tracks there
+        // (decision D7), not left to the rows (the counter-review of phase 4).
+        let mut tracking_repo = repo.clone();
+        tracking_repo.remote_branches = vec![remote_ref("origin/trunk", "b")];
+        tracking_repo.branches[3] = tracking(branch("old", "a", false), "origin", "origin/trunk");
+        assert_eq!(
+            tips_to_ask(
+                &tracking_repo,
+                &unknown,
+                &local("old"),
+                &remote_row("origin")
+            ),
+            Some(("a".to_string(), "b".to_string()))
+        );
+        assert_eq!(
+            tips_to_ask(
+                &tracking_repo,
+                &unknown,
+                &local("old"),
+                &remote_row("upstream")
+            ),
+            None,
+            "a remote without that branch: a push, nothing to ask"
+        );
+        // `old` (a) is behind `main` (b): git counts 0 commits only `old` has.
+        let answer = DropReadAnswer {
+            counts: Some(("a".into(), "b".into(), 0, 1)),
+            merge_commits: Vec::new(),
+        };
+        let ancestry = answered_ancestry(&answer, &unknown);
+        let menu = drop_menu_for(&repo, &ancestry, &local("old"), &local("main"), Pos2::ZERO);
+        let answered_by_rows =
+            drop_menu_for(&repo, &rows, &local("old"), &local("main"), Pos2::ZERO);
+        assert_eq!(menu.actions, answered_by_rows.actions);
+        // Diverged: one commit each.
+        let answer = DropReadAnswer {
+            counts: Some(("d".into(), "b".into(), 1, 1)),
+            merge_commits: Vec::new(),
+        };
+        let ancestry = answered_ancestry(&answer, &unknown);
+        let menu = drop_menu_for(
+            &repo,
+            &ancestry,
+            &local("other"),
+            &local("main"),
+            Pos2::ZERO,
+        );
+        assert!(
+            !menu
+                .actions
+                .iter()
+                .any(|a| matches!(a, DropAction::FastForward { .. })),
+            "{:?}",
+            menu.actions
+        );
+        assert!(
+            menu.actions
+                .iter()
+                .any(|a| matches!(a, DropAction::Merge { .. }))
+        );
+    }
+
+    /// `merge.ff=false` (or `--no-ff` in the branch's options): next to the fast-forward of a
+    /// branch behind, the merge that commits, as `git merge` would do there.
+    #[test]
+    fn branch_drag_and_drop__a_merge_that_always_commits_is_offered_beside_the_fast_forward() {
+        let repo = repo();
+        let rows = |a: &str, d: &str| is_ancestor(&repo, a, d);
+        let mut menu = drop_menu_for(&repo, &rows, &local("main"), &local("old"), Pos2::ZERO);
+        assert_eq!(branches_fast_forwarded(&menu), ["old"]);
+        offer_merge_commits(&mut menu, &repo, &["old".to_string()]);
+        assert_eq!(
+            &menu.actions[..2],
+            [
+                DropAction::FastForward {
+                    branch: "old".into(),
+                    to: "main".into(),
+                },
+                DropAction::Merge {
+                    source: "main".into(),
+                    into: "old".into(),
+                },
+            ]
+        );
+        let mut plain = drop_menu_for(&repo, &rows, &local("main"), &local("old"), Pos2::ZERO);
+        offer_merge_commits(&mut plain, &repo, &[]);
+        assert!(
+            !plain
+                .actions
+                .iter()
+                .any(|a| matches!(a, DropAction::Merge { .. }))
+        );
     }
 }

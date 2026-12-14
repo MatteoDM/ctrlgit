@@ -372,6 +372,8 @@ fn may_be_a_hook_stop(label: &str, error: &str) -> bool {
         || ctrlgit_core::ops::is_partly_done(error)
         || lfs_locked_push_message(error).is_some()
         || (label == "Push" && is_push_rejection(error))
+        // Refused before git ran (a lease), or by the remote after the hook passed.
+        || error.starts_with(ctrlgit_core::ops::NOTHING_PUSHED)
         || is_lock_file_error(error)
         || is_retry_refusal(error))
 }

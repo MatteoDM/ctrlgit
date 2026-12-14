@@ -385,6 +385,7 @@ impl CtrlGitApp {
                 started = self.queue_local_job_in(root, "Force pushing", None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
+                    let pushed_before = first_pushed.clone();
                     let refs = [format!("refs/heads/{branch}")];
                     hooks_as_asked(&off, root, None, &refs, || {
                         ctrlgit_core::ops::push_replacing(root, &branch, &tip)
@@ -399,7 +400,10 @@ impl CtrlGitApp {
                         )
                     })
                     .map_err(|e| {
-                        super::push_refusal::replace_failed(root, &branch, &remote_branch, &e)
+                        failed_after(
+                            pushed_before,
+                            super::push_refusal::replace_failed(root, &branch, &remote_branch, &e),
+                        )
                     })
                 });
             }
@@ -420,6 +424,7 @@ impl CtrlGitApp {
                 started = self.queue_local_job_in(root, "Force pushing", None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
+                    let pushed_before = first_pushed.clone();
                     let refs = [format!("refs/heads/{branch}")];
                     // The branch the confirmation named, never one checked out since (code review
                     // of 2026-11-25, C2): refused as such, not as a failure of git's.
@@ -435,10 +440,11 @@ impl CtrlGitApp {
                         )
                     })
                     .map_err(|e| {
-                        if e == refused {
-                            e
+                        // A refusal said as it is (the lease's says nothing was pushed).
+                        if e == refused || e.starts_with(ctrlgit_core::ops::NOTHING_PUSHED) {
+                            failed_after(pushed_before, e)
                         } else {
-                            format!("Force push failed: {e}")
+                            failed_after(pushed_before, format!("Force push failed: {e}"))
                         }
                     })
                 });
@@ -452,11 +458,17 @@ impl CtrlGitApp {
                 started = self.queue_local_job_in(root, &label, None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
+                    let pushed_before = first_pushed.clone();
                     hooks_as_asked(&off, root, Some(&remote), &[], || {
                         push_to(root, &remote, &target, set_upstream).map_err(|e| e.to_string())
                     })
                     .map(|()| with_first(first_pushed, format!("Pushed to {remote}/{target}")))
-                    .map_err(|e| format!("Push to {remote}/{target} failed: {e}"))
+                    .map_err(|e| {
+                        failed_after(
+                            pushed_before,
+                            format!("Push to {remote}/{target} failed: {e}"),
+                        )
+                    })
                 });
             }
             PushRequest::Branch {
@@ -471,6 +483,7 @@ impl CtrlGitApp {
                 started = self.queue_local_job_in(root, &label, None, move |root| {
                     still_on_branch(on_branch.as_deref(), root)?;
                     let first_pushed = before_push(root, &request, first)?;
+                    let pushed_before = first_pushed.clone();
                     let refs = [format!("refs/heads/{local}")];
                     hooks_as_asked(&off, root, Some(&remote), &refs, || {
                         ctrlgit_core::ops::push_branch_to(
@@ -485,12 +498,25 @@ impl CtrlGitApp {
                         .map_err(|e| {
                             e.to_string().replace(
                                 ctrlgit_core::ops::UNLEASED_FORCE_HINT,
-                                " Merge or rebase them first: nothing was pushed.",
+                                " Merge or rebase them first.",
                             )
                         })
                     })
                     .map(|message| with_first(first_pushed, message))
-                    .map_err(|e| format!("Push of '{local}' to {remote}/{target} failed: {e}"))
+                    .map_err(|e| {
+                        if e.starts_with(ctrlgit_core::ops::NOTHING_PUSHED) {
+                            failed_after(pushed_before, e)
+                        } else if force.is_none() && crate::app::is_push_rejection(&e) {
+                            // The remote moved since it was last fetched (the targeted review
+                            // of 0.32, minor 20); git's words are in the Git Console.
+                            failed_after(pushed_before, push_rejected(&remote, &target, &local))
+                        } else {
+                            failed_after(
+                                pushed_before,
+                                format!("Push of '{local}' to {remote}/{target} failed: {e}"),
+                            )
+                        }
+                    })
                 });
             }
             PushRequest::PullRequestHead {
@@ -550,6 +576,28 @@ fn recorded_by<'a>(submodules: &'a [UnpushedSubmodule], path: &str) -> Option<&'
                 .is_some_and(|rest| rest.starts_with('/'))
         })
         .max_by_key(|above| above.len())
+}
+
+/// What a plain push the remote refused because `<remote>/<target>` moved says: one sentence on
+/// what to do, as a failure ("Nothing pushed" starts it, [`ctrlgit_core::ops::NOTHING_PUSHED`]).
+fn push_rejected(remote: &str, target: &str, local: &str) -> String {
+    format!(
+        "{}'{remote}/{target}' has commits '{local}' lacks. Fetch, then merge or rebase '{local}' and push again.",
+        ctrlgit_core::ops::NOTHING_PUSHED
+    )
+}
+
+/// A failure of the branch's push, after *Push Submodules First* pushed `first`: said after
+/// what was pushed, since "Nothing pushed" would no longer be true (red all the same:
+/// `is_failure_status` reads "; not done: " and " failed:").
+fn failed_after(first: Option<String>, failure: String) -> String {
+    match first {
+        Some(first) => match failure.strip_prefix(ctrlgit_core::ops::NOTHING_PUSHED) {
+            Some(refusal) => format!("{first}; not done: {refusal}"),
+            None => format!("{first}; {failure}"),
+        },
+        None => failure,
+    }
 }
 
 /// `message`, after what was pushed first when something was.
@@ -743,6 +791,29 @@ pub(super) fn render_question(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The counter-review of phase 4: after *Push Submodules First*, a refused push of the branch
+    /// does not say "Nothing pushed", and is still a failure.
+    #[test]
+    #[allow(non_snake_case)] // Named after its card (R11.1).
+    fn sync_push__a_refusal_after_the_submodules_were_pushed_says_what_was() {
+        let refusal = push_rejected("origin", "main", "main");
+        assert_eq!(failed_after(None, refusal.clone()), refusal);
+        let first = || Some("Pushed submodule 'deps/lib'".to_string());
+        let failed = failed_after(first(), "Push to origin/main failed: boom".into());
+        assert_eq!(
+            failed,
+            "Pushed submodule 'deps/lib'; Push to origin/main failed: boom"
+        );
+        assert!(crate::app::is_failure_status(&failed));
+        let said = failed_after(first(), refusal);
+        assert_eq!(
+            said,
+            "Pushed submodule 'deps/lib'; not done: 'origin/main' has commits 'main' lacks. \
+             Fetch, then merge or rebase 'main' and push again."
+        );
+        assert!(crate::app::is_failure_status(&said));
+    }
 
     #[test]
     fn the_question_carries_what_it_needs_and_reads_as_a_sentence() {

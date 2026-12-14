@@ -506,11 +506,19 @@ Moves a branch forward to a commit or another branch it is behind, without a mer
 - **Function**: `ctrlgit_core::ops::fast_forward(root, target)` for the branch checked out,
   `ops::fast_forward_branch(root, branch, to)` for any other.
 - **Implemented in**: `fast_forward_run` and `run_drop_action` (`DropAction::FastForward`) in `app/actions.rs`,
-  `GraphAction::FastForward` (`app/graph_tab.rs`).
+  `GraphAction::FastForward` (`app/graph_tab.rs`); `BranchAction::FastForwardToUpstream` with
+  `branch_menu::behind_their_upstream` for a branch's upstream.
 - **Entry points**: **Fast-forward '<current>' to this commit** and **Fast-forward '<current>' to '<origin/b>'** in a
-  commit's menu; **Fast-forward '<current>' to '<b>'** in a branch's menu; *Fast-forward '<b>' to '<to>'* in the drop
-  menu.
-- **Offered when**: the branch is behind the target (an ancestor of it); hidden otherwise.
+  commit's menu; **Fast-forward '<current>' to '<b>'** in a branch's menu; **Fast-forward '<b>' to '<origin/b>'** in
+  the menu of a branch not checked out that is behind its upstream; *Fast-forward '<b>' to '<to>'* in the drop menu;
+  the palette (a branch behind its upstream, checked out or not).
+- **Commands**: `PaletteCommand::FastForwardToUpstream` (*Git: Fast-forward Branch to Its Upstream…*, second step
+  *Fast-forward branch to its upstream (no checkout)*: the local branches behind their upstream, each with *<n> behind
+  '<origin/b>'*).
+- **Offered when**: the branch is behind the target (an ancestor of it); hidden otherwise. To its upstream: behind it
+  with no commit of its own, as the last refresh counted (no git), the upstream not gone, the branch not checked out
+  in another worktree, and during an operation neither the branch checked out nor the branch being rebased; else the
+  command is dimmed with *No branch is behind its upstream without commits of its own: Fetch first*.
 - **Asks**: the autostash question when `merge.autoStash` would make git stash and delete files (branch checked out
   only).
 - **Plan**: checked out: `git merge --ff-only <target>`. Another branch: `git rev-parse --verify <to>^{commit}`,
@@ -528,7 +536,9 @@ Moves a branch forward to a commit or another branch it is behind, without a mer
   `crates/ctrlgit-core/tests/branch_ops.rs::merge_and_fast_forward_take_the_branch_not_a_tag_of_its_name`,
   `crates/ctrlgit-core/tests/branch_ops.rs::branch_fast_forward__does_not_fetch_submodules`,
   `e2e_tests/branches.rs::e2e_branch_menu_fast_forwards_and_rebases_the_current_branch`,
-  `branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`.
+  `branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`,
+  `e2e_tests/branch_drag_and_drop.rs::branch_fast_forward__a_branch_behind_its_upstream_from_the_palette_and_its_menu`,
+  `crates/ctrlgit-ui/src/branch_menu.rs::branch_fast_forward__behind_their_upstream_leaves_out_what_git_would_refuse`.
 
 Acceptance:
 
@@ -539,6 +549,9 @@ Acceptance:
 - [ ] With `submodule.recurse=true` and a submodule whose remote is gone, a branch not checked out is moved and
       *Fast-forwarded '<b>' to '<to>'* is said: no submodule is fetched.
 - [ ] A diverged target is refused with *'<b>' has commits that '<to>' does not contain.*
+- [ ] With `one` and `two` behind their upstream and `own` with a commit of its own, *Git: Fast-forward Branch to Its
+      Upstream…* lists `one` and `two`; picking `one` moves it to `origin/one` and `main` stays checked out. The menu
+      of `two` offers *Fast-forward 'two' to 'origin/two'*, that of `own` does not.
 
 ### `branch.clean-up` — Clean up merged and gone branches
 
@@ -641,16 +654,24 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
     which the note says);
   - two branches on one commit: the note *'<s>' and '<t>' point at the same commit.*, and *Push … and set upstream*
     for a local branch that does not track that remote branch;
-  - local `b` onto a remote's row: as onto `origin/b` when the remote has it, else *Push* and *Push … and set
-    upstream* to publish it;
+  - local `b` onto a remote's row: as onto the remote branch `b` tracks there, whatever its name (Matteo's decision
+    D7, 14/12/2026); with no upstream there, as onto `origin/b` when the remote has it, else *Push* and *Push … and
+    set upstream* to publish it; with its upstream there gone, *Push* to it only (it already tracks it);
   - remote onto the LOCAL header: *Check out '<b>' (tracking '<origin/b>')*;
   - history the loaded rows can't tell (a tip past them, a base past them, one of the two having merged since
     their base a history that the other's rows do not reach, forked past them, or a history filtered by path
-    whose walks reach commits past the rows): every action of the pair, both fast-forwards included; git refuses
-    what cannot run.
+    whose walks reach commits past the rows): git is asked on a thread (`branch_menu::tips_to_ask`,
+    `ops::commits_apart`: `git rev-list --left-right --count <s>...<t>`); meanwhile the menu offers nothing but
+    *Cancel* and says *Reading how '<s>' and '<t>' stand in the history…*, then shows the actions of git's answer.
+    Should git fail, every action of the pair, both fast-forwards included; git refuses what cannot run.
 
-  Actions on a branch checked out in another worktree are left out and the menu says why. *Create Pull Request…* is
-  left out with `ctrlgit.forge.pullRequests` off.
+  A fast-forward of a branch whose merge always commits (`merge.ff=false`, or `--no-ff` last in
+  `branch.<b>.mergeOptions`, read on the same thread, `ops::merge_always_commits`) is followed by *Merge '<to>' into
+  '<b>'*, which makes the merge commit `git merge` makes there. During a merge, rebase, cherry-pick or revert the
+  entries that merge, rebase or check out are left out, as is the fast-forward of the branch checked out or of the
+  branch being rebased, and the note says *A <kind> is in progress: finish or abort it first to merge, rebase or
+  check out.* Actions on a branch checked out in another worktree are left out and the menu says why. *Create Pull
+  Request…* is left out with `ctrlgit.forge.pullRequests` off.
 - **Plan**: per action: `branch.fast-forward`; a merge or a rebase of a branch not checked out says *Checks out
   '<b>' first* in its tooltip: a merge checks it out first (`check_out_first`), then `merge.into-current`; a rebase
   of the branch checked out is `rebase.onto`, of another one `git rebase [--update-refs] <onto> <b>` (`ops::rebase`
@@ -664,14 +685,19 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   *Skip* gets out;
   `git push [--set-upstream] <remote> refs/heads/<b>:refs/heads/<x>` (`ops::push_branch_to`, through `start_push` with
   the submodule check); *Force Push (with lease)* opens **Confirm Force Push**, whose *Force with Lease* runs the
-  same push with `--force-with-lease=<ref>:<sha>` (refused for commits the branch never had, saying to merge or rebase
-  them first); `compare.show`; `pr.create`.
+  same push with `--force-with-lease=<ref>:<sha>` (refused for commits the branch never had: *Nothing pushed:
+  '<origin/x>' has N commit(s) '<b>' never had, which a force push would delete. Merge or rebase
+  them first.*); a plain push the remote refuses because it moved since it was last fetched says *Nothing pushed:
+  '<origin/x>' has commits '<b>' lacks. Fetch, then merge or rebase '<b>' and push again.* (git's words are in the Git
+  Console); `compare.show`; `pr.create`.
 - **Thread**: every action runs in the background.
 - **Danger**: the force push asks first (decision D25) and is leased on a tip the branch contained
   (`lease_on_integrated_tip`): commits the branch never had are refused. The dialog has no plain `--force` for it.
 - **Undo**: as each action's card.
 - **After**: `Esc`, a click elsewhere or *Cancel* closes the menu without running anything; it acts only on the
-  repository it was opened in.
+  repository it was opened in. The menu is a popup of the window's panels: no tooltip of theirs (the row dropped on,
+  under the pointer) is drawn over it. A merge into a branch not checked out that git refuses after the checkout says
+  so first: *Merge into '<b>' failed: '<b>' is checked out now, no longer '<was>'. <git's message>*.
 - **Uses**: `branch.fast-forward`, `merge.into-current`, `rebase.onto`, `rebase.interactive`, `sync.push`,
   `sync.force-push`, `compare.show`, `pr.create`, `branch.track-remote`, `submodule.push-first`.
 - **Tested by**: `e2e_tests/branch_drag_and_drop.rs::branch_drag_and_drop__main_behind_dropped_on_origin_main_is_fast_forwarded`,
@@ -699,7 +725,17 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   `branches.rs::e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`,
   `branches.rs::e2e_the_drop_menu_says_a_branch_is_in_another_worktree_in_plain_rows`,
   `e2e_tests/remotes.rs::e2e_dragging_local_branch_onto_remote_branch_pushes_changes`,
-  `crates/ctrlgit-core/tests/test_push_ops.rs::a_branch_dragged_onto_a_remote_branch_is_force_pushed_only_over_what_it_contained`.
+  `crates/ctrlgit-core/tests/test_push_ops.rs::a_branch_dragged_onto_a_remote_branch_is_force_pushed_only_over_what_it_contained`,
+  `branch_menu.rs::branch_drag_and_drop__a_remote_row_acts_on_the_branch_tracked_there_whatever_its_name`,
+  `branch_menu.rs::branch_drag_and_drop__a_branch_whose_upstream_is_gone_is_pushed_there_without_set_upstream`,
+  `branch_menu.rs::branch_drag_and_drop__an_operation_in_progress_leaves_out_merge_rebase_and_checkout`,
+  `branch_menu.rs::branch_drag_and_drop__tips_the_rows_cannot_place_are_asked_and_answered`,
+  `branch_menu.rs::branch_drag_and_drop__a_merge_that_always_commits_is_offered_beside_the_fast_forward`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__tips_past_the_page_are_placed_by_git_on_a_thread`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__with_merge_ff_false_the_merge_commit_is_offered_too`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_push_the_remote_refuses_says_to_fetch_and_integrate_first`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_refused_merge_into_another_branch_says_it_is_checked_out_now`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__the_row_dropped_on_shows_no_tooltip_over_the_menu`.
 
 Acceptance:
 
@@ -727,3 +763,15 @@ Acceptance:
       file `d` where `<b>` adds `d/x`, and with `status.showUntrackedFiles=no`; an empty folder where `<b>` adds a
       file is not in the way, nor a tracked file or folder `<b>` replaces with a folder or a file.
 - [ ] `Esc` closes the menu and nothing runs.
+- [ ] With a page of 100 commits of 300, `behind` at `main~250` dropped on `main` says *Reading how 'behind' and
+      'main' stand in the history…*, then offers *Fast-forward 'behind' to 'main'* first and no fast-forward of
+      `main`; a branch diverged from `main~250` gets *Merge* and *Rebase*, no fast-forward.
+- [ ] With `merge.ff=false`, `topic` ahead of `main` dropped on `main` offers *Fast-forward 'main' to 'topic'* and
+      *Merge 'topic' into 'main'*, which makes a merge commit.
+- [ ] With a rebase stopped, the menu offers no merge, rebase or checkout and says why; a push stays.
+- [ ] A branch tracking `origin/other` dropped on the row of `origin` acts on `origin/other`; one whose upstream is
+      gone is offered *Push* there without *… and set upstream*.
+- [ ] A plain *Push* the remote refuses says *Nothing pushed: … Fetch, then merge or rebase …*, red.
+- [ ] A *Merge* into a branch not checked out, refused by git after the checkout, says which branch is checked out
+      now.
+- [ ] A second and a half after a drop without moving the pointer, the row's tooltip is not drawn over the menu.

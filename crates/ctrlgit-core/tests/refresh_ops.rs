@@ -1,3 +1,5 @@
+#![allow(non_snake_case)] // Tests named after their card (R11.1).
+
 mod common;
 
 use ctrlgit_core::config::AppConfig;
@@ -459,4 +461,275 @@ fn a_background_fetch_stopped_by_a_question_is_told_apart_from_a_failure() {
     ] {
         assert!(background_fetch_needs_an_answer(asked), "{asked}");
     }
+}
+
+/// `origin` (a bare repository with `main`, the lightweight tag `v1` and the annotated `v2`) and
+/// `local`, a clone made by git: its tag list was never read.
+fn published_tags(area: &TestArea) -> (PathBuf, PathBuf) {
+    let remote = area.0.join("origin.git");
+    git(
+        &area.0,
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
+    let upstream = area.repo("upstream");
+    commit_file(&upstream, "file.txt", "one\n", "one");
+    git(&upstream, &["tag", "v1"]);
+    commit_file(&upstream, "file.txt", "two\n", "two");
+    git(&upstream, &["tag", "-a", "v2", "-m", "annotated"]);
+    git(&upstream, &["remote", "add", "origin", root(&remote)]);
+    git(&upstream, &["push", "-q", "origin", "main", "--tags"]);
+    git(&area.0, &["clone", "-q", root(&remote), "local"]);
+    let local = area.0.join("local");
+    configure(&local);
+    (remote, local)
+}
+
+/// Matteo's case (14/12/2026): a remote that cannot be fetched in the background (here one that
+/// does not exist; for him one asking for a password) stopped the read of every tag list, and a
+/// tag deleted here then vanished though `origin` still has it.
+#[test]
+fn tag_remote_tags__a_background_fetch_failing_for_one_remote_still_lists_the_others() {
+    let area = TestArea::new("remote_tags_bg_fail");
+    let (_remote, local) = published_tags(&area);
+    let missing = area.0.join("missing.git");
+    git(&local, &["remote", "add", "broken", root(&missing)]);
+    assert!(
+        fetch_in_background(root(&local), true).is_err(),
+        "the broken remote fails the fetch"
+    );
+    git(&local, &["tag", "-d", "v2"]);
+    let (state, _) = full_state(&local);
+    let names: Vec<&str> = state
+        .remote_only_tags
+        .iter()
+        .map(|t| t.name.as_str())
+        .collect();
+    assert_eq!(names, ["v2"], "origin answered: its list is read");
+    assert_eq!(state.remote_tag_lists_read, ["origin"]);
+}
+
+/// The user's Fetch, with one remote failing, reads the others' lists too.
+#[test]
+fn tag_remote_tags__a_fetch_failing_for_one_remote_still_lists_the_others() {
+    let area = TestArea::new("remote_tags_fetch_fail");
+    let (_remote, local) = published_tags(&area);
+    let missing = area.0.join("missing.git");
+    git(&local, &["remote", "add", "broken", root(&missing)]);
+    let before = last_command_id();
+    assert!(ctrlgit_core::ops::fetch(root(&local), false).is_err());
+    let listed: Vec<String> = commands_since(&local, before)
+        .into_iter()
+        .filter(|entry| entry.command.contains("ls-remote"))
+        .map(|entry| entry.command)
+        .collect();
+    assert_eq!(
+        listed.len(),
+        1,
+        "origin only: the remote that just failed is not asked again: {listed:?}"
+    );
+    assert!(listed[0].ends_with("origin"), "{listed:?}");
+    git(&local, &["tag", "-d", "v1"]);
+    let (state, _) = full_state(&local);
+    assert!(
+        state.remote_only_tags.iter().any(|t| t.name == "v1"),
+        "{:?}",
+        state.remote_only_tags
+    );
+}
+
+/// With `fetch.parallel`, git names the remote that failed in another sentence (*could not fetch
+/// '<remote>' (exit code: <n>)*): the others' lists are still read (the second review of phase 4).
+#[test]
+fn tag_remote_tags__a_parallel_fetch_failing_for_one_remote_still_lists_the_others() {
+    let area = TestArea::new("remote_tags_parallel_fail");
+    let (_remote, local) = published_tags(&area);
+    let missing = area.0.join("missing.git");
+    git(&local, &["remote", "add", "broken", root(&missing)]);
+    git(&local, &["config", "fetch.parallel", "2"]);
+    let before = last_command_id();
+    assert!(ctrlgit_core::ops::fetch(root(&local), false).is_err());
+    let listed: Vec<String> = commands_since(&local, before)
+        .into_iter()
+        .filter(|entry| entry.command.contains("ls-remote"))
+        .map(|entry| entry.command)
+        .collect();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].ends_with("origin"), "{listed:?}");
+}
+
+/// The counter-review of phase 4: a fetch whose only remote cannot be reached asks no tag list
+/// (it would wait for the same remote again), and the list read before stays.
+#[test]
+fn tag_remote_tags__a_fetch_of_an_unreachable_only_remote_lists_nothing() {
+    let area = TestArea::new("remote_tags_only_remote_fails");
+    let (remote, local) = published_tags(&area);
+    ctrlgit_core::ops::fetch(root(&local), false).expect("fetch");
+    std::fs::rename(&remote, area.0.join("moved.git")).expect("move the remote away");
+    let before = last_command_id();
+    assert!(ctrlgit_core::ops::fetch(root(&local), false).is_err());
+    assert!(
+        fetch_in_background(root(&local), true).is_err(),
+        "the background fetch fails too"
+    );
+    let commands = commands_since(&local, before);
+    assert!(
+        !commands
+            .iter()
+            .any(|entry| entry.command.contains("ls-remote")),
+        "{commands:?}"
+    );
+    git(&local, &["tag", "-d", "v2"]);
+    let (state, _) = full_state(&local);
+    assert!(
+        state.remote_only_tags.iter().any(|t| t.name == "v2"),
+        "the last list stays: {:?}",
+        state.remote_only_tags
+    );
+}
+
+/// A pull reads the list of the remote it fetched from, as a fetch does: a tag deleted after it
+/// stays on screen as the remote's. Another remote, not fetched, is not asked (one network round
+/// trip, not one per remote).
+#[test]
+fn tag_remote_tags__a_pull_lists_the_remotes_tags() {
+    let area = TestArea::new("remote_tags_pull");
+    let (remote, local) = published_tags(&area);
+    let mirror = area.0.join("mirror.git");
+    git(
+        &area.0,
+        &["clone", "-q", "--bare", root(&remote), "mirror.git"],
+    );
+    git(&local, &["remote", "add", "mirror", root(&mirror)]);
+    let (state, _) = full_state(&local);
+    assert!(
+        state.remote_tag_lists_read.is_empty(),
+        "a clone made by git read nothing"
+    );
+    ctrlgit_core::ops::pull(
+        root(&local),
+        ctrlgit_core::ops::PullMode::Merge,
+        ctrlgit_core::ops::PullOptions::default(),
+    )
+    .expect("pull");
+    git(&local, &["tag", "-d", "v2"]);
+    let (state, _) = full_state(&local);
+    assert!(
+        state.remote_only_tags.iter().any(|t| t.name == "v2"),
+        "{:?}",
+        state.remote_only_tags
+    );
+    assert_eq!(state.remote_tag_lists_read, ["origin"]);
+}
+
+/// A clone made by CtrlGit reads the list at once.
+#[test]
+fn tag_remote_tags__a_clone_lists_the_remotes_tags() {
+    let area = TestArea::new("remote_tags_clone");
+    let (remote, _) = published_tags(&area);
+    let target = area.0.join("cloned");
+    ctrlgit_core::ops::clone_repository(root(&remote), root(&target), false).expect("clone");
+    configure(&target);
+    git(&target, &["tag", "-d", "v1"]);
+    let (state, _) = full_state(&target);
+    assert!(
+        state.remote_only_tags.iter().any(|t| t.name == "v1"),
+        "{:?}",
+        state.remote_only_tags
+    );
+}
+
+/// A local tag says which remotes have it on the same commit and which on another, from the
+/// same list; a remote whose list was never read is not among those read.
+#[test]
+fn tag_remote_tags__a_local_tag_says_which_remotes_have_it_and_where() {
+    let area = TestArea::new("remote_tags_on_remotes");
+    let (_remote, local) = published_tags(&area);
+    git(&local, &["tag", "local-only"]);
+    fetch_in_background(root(&local), true).expect("fetch");
+    // `v1` moved here: origin has it on the first commit.
+    let first = git(&local, &["rev-parse", "v1^{commit}"])
+        .trim()
+        .to_string();
+    git(&local, &["tag", "-f", "v1", "HEAD"]);
+    let (state, _) = full_state(&local);
+    let v2 = &state.tags_on_remotes["v2"];
+    assert_eq!(v2.same_commit, ["origin"], "the annotated tag, peeled");
+    assert!(v2.other_commit.is_empty());
+    let v1 = &state.tags_on_remotes["v1"];
+    assert!(v1.same_commit.is_empty());
+    assert_eq!(v1.other_commit, [("origin".to_string(), first)]);
+    assert!(!state.tags_on_remotes.contains_key("local-only"));
+    assert_eq!(state.remote_tag_lists_read, ["origin"]);
+
+    // A remote added since: not read, so not known.
+    git(
+        &local,
+        &["remote", "add", "fork", "https://example.invalid/fork.git"],
+    );
+    let (state, _) = full_state(&local);
+    assert_eq!(state.remote_tag_lists_read, ["origin"]);
+}
+
+/// A remote with no tag is still read: the cache keeps a line for it, which a CtrlGit before
+/// 0.33 skips (two fields), and a line of the old format still reads.
+#[test]
+fn tag_remote_tags__a_remote_without_tags_is_read_and_older_lines_still_read() {
+    let area = TestArea::new("remote_tags_empty_remote");
+    let remote = area.0.join("origin.git");
+    git(
+        &area.0,
+        &["init", "-q", "--bare", "-b", "main", "origin.git"],
+    );
+    let local = area.repo("local");
+    commit_file(&local, "file.txt", "one\n", "one");
+    git(&local, &["remote", "add", "origin", root(&remote)]);
+    git(&local, &["push", "-q", "origin", "main"]);
+    fetch_in_background(root(&local), true).expect("fetch");
+    let (state, _) = full_state(&local);
+    assert_eq!(state.remote_tag_lists_read, ["origin"]);
+    let cache = ctrlgit_core::remote_tags::cache_path(&local).expect("cache path");
+    let content = std::fs::read_to_string(&cache).expect("cache written");
+    assert_eq!(content, "# ctrlgit remote-tags 2\norigin\t\n");
+    for line in content.lines() {
+        assert_ne!(
+            line.splitn(3, '\t').count(),
+            3,
+            "skipped by an older CtrlGit"
+        );
+    }
+
+    let head = git(&local, &["rev-parse", "HEAD"]).trim().to_string();
+    std::fs::write(&cache, format!("origin\told\t{head}\n")).expect("write an old cache");
+    let (state, _) = full_state(&local);
+    assert!(state.remote_only_tags.iter().any(|t| t.name == "old"));
+    assert_eq!(
+        state.remote_tag_lists_read,
+        ["origin"],
+        "an older CtrlGit wrote lines only for the remotes it read"
+    );
+}
+
+/// The counter-review of phase 4: a tag pushed from CtrlGit is remembered as the remote's, but
+/// the remote's list is still not read, so *Delete Tag* does not say "no remote has it" of a tag
+/// the remote may have.
+#[test]
+fn tag_remote_tags__a_pushed_tag_does_not_count_as_the_remotes_list_read() {
+    let area = TestArea::new("remote_tags_pushed_only");
+    let (_remote, local) = published_tags(&area);
+    git(&local, &["tag", "v3"]);
+    ctrlgit_core::ops::push_tag(root(&local), "v3").expect("push the tag");
+    let (state, _) = full_state(&local);
+    assert!(
+        state.remote_tag_lists_read.is_empty(),
+        "{:?}",
+        state.remote_tag_lists_read
+    );
+    assert!(
+        state
+            .tags_on_remotes
+            .get("v3")
+            .is_some_and(|t| t.same_commit == ["origin"]),
+        "{:?}",
+        state.tags_on_remotes
+    );
 }

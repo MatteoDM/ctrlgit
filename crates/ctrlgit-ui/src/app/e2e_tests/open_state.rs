@@ -44,7 +44,8 @@ fn show_files(d: &mut Driver) {
 
 /// Whether the changes panel's Unstaged section of the repository shown is open.
 fn unstaged_open(d: &Driver) -> bool {
-    let id = crate::inspector::section_id(crate::inspector::UNSTAGED_SECTION, &d.app.repo_root);
+    let id =
+        crate::inspector::section_id(&d.ctx, crate::inspector::UNSTAGED_SECTION, &d.app.repo_root);
     d.ctx
         .data_mut(|data| data.get_persisted::<bool>(id))
         .unwrap_or(true)
@@ -329,6 +330,140 @@ fn repo_switch_tab__the_files_tree_is_back_after_a_repository_whose_merge_tool_f
                 show_repository(&mut d, &first);
                 the_files_tree_is_back(&mut d, listed);
             }
+        },
+    );
+}
+
+/// The targeted review of 0.32, minor 9: while the refs filter is on, a click on a branch folder
+/// closes it for that filter, and the folder is as it was once the filter is cleared; before, the
+/// click changed the state kept without showing it (every folder shows open while filtering).
+#[test]
+fn repo_switch_tab__a_branch_folder_clicked_while_filtering_closes_for_the_filter_only() {
+    run_isolated!(
+        "repo_switch_tab__a_branch_folder_clicked_while_filtering_closes_for_the_filter_only",
+        |area| {
+            let repo = fixture_repo(area);
+            for name in ["fix/one", "fix/two"] {
+                git(&repo, &["branch", name]);
+            }
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.app.sidebar_state.refs_filter = "fix".into();
+            d.settle();
+            assert!(d.target("Local branch fix/one").is_some());
+            d.click_label("Branch folder fix");
+            assert!(
+                d.target("Local branch fix/one").is_none(),
+                "closed while filtering"
+            );
+            d.app.sidebar_state.refs_filter.clear();
+            d.settle();
+            assert!(
+                d.target("Local branch fix/one").is_some(),
+                "open, as it was before the filter"
+            );
+            d.app.sidebar_state.refs_filter = "fix".into();
+            d.settle();
+            assert!(
+                d.target("Local branch fix/one").is_some(),
+                "a new filter starts open"
+            );
+        }
+    );
+}
+
+/// Decision D5 (the targeted review of 0.32, minor 8): a repository whose tab is closed, shown or
+/// not, starts as at first when opened again: its branch folders, the changes panel's sections
+/// and the folders of Files. Before, the branch folders and the sections, kept by egui under the
+/// root, came back as they were left.
+#[test]
+fn repo_close_tab__a_repository_opened_again_starts_from_the_defaults() {
+    run_isolated!(
+        "repo_close_tab__a_repository_opened_again_starts_from_the_defaults",
+        |area| {
+            let first = fixture_repo(area);
+            git(&first, &["branch", "feature/one"]);
+            let second = second_repo(area);
+            let mut d = Driver::open(&first);
+            d.settle();
+            let first_root = d.app.repo_root.clone();
+            // Closes the branch folder, the Unstaged section and opens `dir` in Files.
+            let leave_closed = |d: &mut Driver| {
+                d.click_label("Git Refs");
+                d.settle();
+                d.click_label("Branch folder feature");
+                d.settle();
+                assert!(!d.has("Local branch feature/one"), "the folder closed");
+                d.click_label("Changes");
+                d.settle();
+                click_unstaged_title(d);
+                assert!(!unstaged_open(d));
+                show_files(d);
+                let at = files_row(d, "dir");
+                d.click(at);
+                d.settle();
+                assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
+            };
+            let as_at_first = |d: &mut Driver, how: &str| {
+                show_files(d);
+                assert!(
+                    d.app.sidebar_state.expanded_folders.is_empty(),
+                    "{how}: its folders start closed"
+                );
+                assert!(unstaged_open(d), "{how}: its Unstaged starts open");
+                d.click_label("Git Refs");
+                d.settle();
+                assert!(
+                    d.has("Local branch feature/one"),
+                    "{how}: its branch folder starts open: {:?}",
+                    d.visible_labels()
+                );
+            };
+            let tab_of = |d: &Driver| {
+                d.app
+                    .open_repo_tabs
+                    .iter()
+                    .position(|tab| *tab == first_root)
+                    .expect("the first repository's tab")
+            };
+
+            // Closed while another repository is shown.
+            leave_closed(&mut d);
+            show_repository(&mut d, &second);
+            let index = tab_of(&d);
+            d.app.close_repo_tab_confirmed(index);
+            d.settle();
+            show_repository(&mut d, &first);
+            as_at_first(&mut d, "closed in the background");
+
+            // Closed while shown.
+            leave_closed(&mut d);
+            let index = tab_of(&d);
+            d.app.close_repo_tab_confirmed(index);
+            d.run_until("the other repository shown", |app| {
+                app.repo_root != first_root && app.repo_state.is_some()
+            });
+            d.settle();
+            show_repository(&mut d, &first);
+            as_at_first(&mut d, "closed while shown");
+
+            // Removed from CtrlGit while it is the only tab (the counter-review of phase 4).
+            let second_root = d
+                .app
+                .open_repo_tabs
+                .iter()
+                .find(|tab| **tab != first_root)
+                .cloned()
+                .expect("the second repository's tab");
+            d.app.remove_repository_confirmed(second_root);
+            d.settle();
+            assert_eq!(d.app.open_repo_tabs, std::slice::from_ref(&first_root));
+            leave_closed(&mut d);
+            d.app.remove_repository_confirmed(first_root.clone());
+            d.settle();
+            assert!(d.app.open_repo_tabs.is_empty());
+            show_repository(&mut d, &first);
+            as_at_first(&mut d, "removed as the only tab");
         },
     );
 }

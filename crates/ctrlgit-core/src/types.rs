@@ -136,6 +136,18 @@ pub struct RemoteTag {
     pub remotes: Vec<String>,
 }
 
+/// Where the remotes have a tag that exists here too, as their last list said
+/// (`remote_tags::remote_tags_seen`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub struct TagOnRemotes {
+    /// The remotes whose tag of that name points at the same commit.
+    #[serde(rename = "sameCommit", default)]
+    pub same_commit: Vec<String>,
+    /// The remotes whose tag of that name points at another commit, with that commit.
+    #[serde(rename = "otherCommit", default)]
+    pub other_commit: Vec<(String, String)>,
+}
+
 /// Detailed information about a configured git remote.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub struct RemoteDetail {
@@ -711,6 +723,13 @@ pub struct RepoState {
     /// Tags on a remote but not local (e.g. deleted locally), from the last fetch.
     #[serde(rename = "remoteOnlyTags", default)]
     pub remote_only_tags: Vec<RemoteTag>,
+    /// The local tags a remote has, by name, from the same list (a cloud on their label).
+    #[serde(rename = "tagsOnRemotes", default)]
+    pub tags_on_remotes: std::collections::BTreeMap<String, TagOnRemotes>,
+    /// The remotes whose tag list was read at least once: for the others, whether they have a
+    /// tag is not known.
+    #[serde(rename = "remoteTagListsRead", default)]
+    pub remote_tag_lists_read: Vec<String>,
     pub stashes: Vec<Stash>,
     pub worktrees: Vec<Worktree>,
     /// What git said when `git worktree list` failed twice (an unreadable `locked` in

@@ -46,6 +46,8 @@ pub enum DestructiveAction {
     },
     DeleteTags {
         names: Vec<String>,
+        /// What the remotes' tag lists say of them ([`tags_on_remotes_said`]), read when asked.
+        remotes_said: String,
     },
     /// Branches deleted on their remote (`origin/topic`), for everyone who fetches it.
     DeleteRemoteBranches {
@@ -719,6 +721,8 @@ pub enum PromptModal {
         force: bool,
     },
     DeleteAllTagsConfirm {
+        /// What the remotes' tag lists say of them ([`tags_on_remotes_said`]).
+        remotes_said: String,
         commit_hash: String,
         tags: Vec<String>,
     },
@@ -1357,6 +1361,108 @@ pub(super) fn destructive_question_read(
     (question, label)
 }
 
+/// What deleting tags `names` here leaves on the remotes, from their tag lists as last read
+/// (`RepoState::tags_on_remotes`, `remote_tag_lists_read`): a tag a remote has comes back at the
+/// next fetch (git follows the tags of the commits it fetches), listed until then as a remote
+/// tag; one no remote read has is gone; a remote whose list was never read is said not to
+/// be known, rather than promising a copy there (the 0.33 plan, phase 4). No git.
+pub(crate) fn tags_on_remotes_said(
+    repo: Option<&ctrlgit_core::types::RepoState>,
+    names: &[String],
+) -> String {
+    let Some(repo) = repo else {
+        return String::new();
+    };
+    if repo.remotes.is_empty() {
+        return "No remote is configured: no copy is kept anywhere.".to_string();
+    }
+    let (kept, gone): (Vec<&String>, Vec<&String>) = names
+        .iter()
+        .partition(|name| repo.tags_on_remotes.contains_key(name.as_str()));
+    let unread: Vec<&str> = repo
+        .remotes
+        .iter()
+        .filter(|remote| !repo.remote_tag_lists_read.contains(remote))
+        .map(String::as_str)
+        .collect();
+    let mut said = Vec::new();
+    match kept.as_slice() {
+        [] => {}
+        [one] if names.len() == 1 => {
+            let (same, other) = remotes_with(repo, one);
+            said.push(if same.is_empty() {
+                // Restore fetches the remote's tag, not the one deleted here.
+                format!(
+                    "{} it on another commit: a fetch may bring back the remote's; until then it is listed as a remote tag.",
+                    has_or_have(&other)
+                )
+            } else {
+                format!(
+                    "{} it: the next fetch brings it back (git fetches the tags of the commits it gets); until then it is listed as a remote tag.",
+                    has_or_have(&same)
+                )
+            });
+        }
+        kept => {
+            let named = listed_names(&kept.iter().map(|name| name.to_string()).collect::<Vec<_>>());
+            said.push(if let [one] = kept {
+                format!(
+                    "A remote has '{one}': a fetch brings it back; until then it is listed as a remote tag."
+                )
+            } else {
+                format!(
+                    "Remotes have {named}: a fetch brings them back; until then they are listed as remote tags."
+                )
+            });
+        }
+    }
+    if !gone.is_empty() {
+        let it = match (names.len(), kept.is_empty(), gone.len()) {
+            (1, _, _) => "it".to_string(),
+            (_, true, _) => "them".to_string(),
+            (_, false, 1) => format!("'{}'", gone[0]),
+            (_, false, _) => "the others".to_string(),
+        };
+        said.push(if unread.is_empty() {
+            format!("No remote has {it}, as of the last fetch.")
+        } else {
+            let their = if unread.len() == 1 { "its" } else { "their" };
+            format!(
+                "Whether {} {it} is not known: {their} tags have not been read yet (a Fetch reads them).",
+                has_or_have(&unread)
+            )
+        });
+    }
+    said.join(" ")
+}
+
+/// The remotes with tag `name`: on the same commit, and on another.
+fn remotes_with<'a>(
+    repo: &'a ctrlgit_core::types::RepoState,
+    name: &str,
+) -> (Vec<&'a str>, Vec<&'a str>) {
+    let Some(on) = repo.tags_on_remotes.get(name) else {
+        return (Vec::new(), Vec::new());
+    };
+    let same = on.same_commit.iter().map(String::as_str).collect();
+    let mut other: Vec<&str> = on
+        .other_commit
+        .iter()
+        .map(|(remote, _)| remote.as_str())
+        .collect();
+    other.dedup();
+    (same, other)
+}
+
+/// `origin has`, `origin and upstream have`, `a, b and c have`.
+fn has_or_have(remotes: &[&str]) -> String {
+    match remotes {
+        [] => String::new(),
+        [one] => format!("{one} has"),
+        [rest @ .., last] => format!("{} and {last} have", rest.join(", ")),
+    }
+}
+
 /// Explains what a destructive action will do, and names its confirm button.
 pub(super) fn destructive_question(action: &DestructiveAction) -> (String, &'static str) {
     let count = match action {
@@ -1477,15 +1583,18 @@ fn destructive_question_counting(
             ),
             "Delete branches",
         ),
-        DestructiveAction::DeleteTags { names } => (
+        DestructiveAction::DeleteTags {
+            names,
+            remotes_said,
+        } => (
             if names.len() == 1 {
                 format!(
-                    "Delete tag '{}' from this repository? Undo can't bring it back; a copy already pushed stays on the remote.",
+                    "Delete tag '{}' from this repository? Undo can't bring it back. {remotes_said}",
                     names[0]
                 )
             } else {
                 format!(
-                    "Delete {} tags ({}) from this repository? Undo can't bring them back; copies already pushed stay on the remotes.",
+                    "Delete {} tags ({}) from this repository? Undo can't bring them back. {remotes_said}",
                     names.len(),
                     listed_names(names)
                 )
@@ -2024,13 +2133,13 @@ pub(super) fn run_destructive(
                 delete_branch(repo_root, name, false).map_err(|e| e.to_string())
             })
         }
-        DestructiveAction::DeleteTags { names } if names.len() == 1 => {
+        DestructiveAction::DeleteTags { names, .. } if names.len() == 1 => {
             match delete_tag(repo_root, &names[0]) {
                 Ok(()) => format!("Deleted tag '{}'", names[0]),
                 Err(e) => format!("Failed to delete tag '{}': {e}", names[0]),
             }
         }
-        DestructiveAction::DeleteTags { names } => run_each(names, "Deleted tags:", |name| {
+        DestructiveAction::DeleteTags { names, .. } => run_each(names, "Deleted tags:", |name| {
             delete_tag(repo_root, name).map_err(|e| e.to_string())
         }),
         DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => {
@@ -2278,7 +2387,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
             DestructiveAction::DropStashes { .. } => "Drop Stashes",
             DestructiveAction::ClearStashes => "Clear All Stashes",
             DestructiveAction::DeleteBranches { .. } => "Delete Branches",
-            DestructiveAction::DeleteTags { names } if names.len() == 1 => "Delete Tag",
+            DestructiveAction::DeleteTags { names, .. } if names.len() == 1 => "Delete Tag",
             DestructiveAction::DeleteTags { .. } => "Delete Tags",
             DestructiveAction::DeleteRemoteBranches { names } if names.len() == 1 => {
                 "Delete Remote Branch"
@@ -4561,7 +4670,10 @@ Commits on your local branches will not be affected."
                                 // push the branch checked out, not the one dropped.
                                 if dropped.is_none() && ui.add(btn_force).on_hover_text("Unconditionally overwrite remote branch (--force)").clicked() {
                                     let request = PushRequest::Force { branch: branch.clone(), flag: "--force".to_string() };
-                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check, on_branch: None });
+                                    // After *Replace the Remote Branch*, in the repository asked
+                                    // about only, as *Force with Lease* is.
+                                    let root = replace.as_ref().map(|target| target.root.clone());
+                                    *run = Some(DialogRun::Push { root, request, first: SubmodulesFirst::Check, on_branch: None });
                                     close = true;
                                 }
                             });
@@ -5726,7 +5838,7 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::DeleteAllTagsConfirm { commit_hash, tags } => {
+                    PromptModal::DeleteAllTagsConfirm { commit_hash, tags, remotes_said } => {
                         let short_h = commit_hash.char_indices().nth(7).map(|(i, _)| &commit_hash[..i]).unwrap_or(commit_hash);
                         ui.horizontal(|ui| {
                             let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
@@ -5749,6 +5861,10 @@ Commits on your local branches will not be affected."
                                 ui.label(egui::RichText::new(format!("\u{E478} {}", t)).font(font_code()).color(warning()));
                             }
                         });
+                        if !remotes_said.is_empty() {
+                            ui.add_space(6.0);
+                            ui.label(egui::RichText::new(remotes_said.as_str()).font(font_small()).color(text_secondary()));
+                        }
 
                         ui.add_space(14.0);
                         ui.horizontal(|ui| {
@@ -6276,5 +6392,46 @@ mod patch_name_tests {
             name.ends_with("word.patch") || name.ends_with("wor.patch") || name.ends_with(".patch")
         );
         assert!(!name.contains("--"), "{name}");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tags_on_remotes_said;
+    use ctrlgit_core::types::{RepoState, TagOnRemotes};
+
+    /// The second review of phase 4: deleting several tags, one of them a remote's, says each
+    /// in the right number.
+    #[test]
+    #[allow(non_snake_case)] // Named after its card (R11.1).
+    fn tag_delete__the_question_about_several_tags_says_each_in_the_right_number() {
+        let mut repo = RepoState {
+            remotes: vec!["origin".into()],
+            remote_tag_lists_read: vec!["origin".into()],
+            ..RepoState::default()
+        };
+        repo.tags_on_remotes.insert(
+            "v1".into(),
+            TagOnRemotes {
+                same_commit: vec!["origin".into()],
+                other_commit: Vec::new(),
+            },
+        );
+        let names = |list: &[&str]| list.iter().map(|n| n.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            tags_on_remotes_said(Some(&repo), &names(&["v1", "v3"])),
+            "A remote has 'v1': a fetch brings it back; until then it is listed as a remote tag. \
+             No remote has 'v3', as of the last fetch."
+        );
+        assert_eq!(
+            tags_on_remotes_said(Some(&repo), &names(&["v1", "v3", "v4"])),
+            "A remote has 'v1': a fetch brings it back; until then it is listed as a remote tag. \
+             No remote has the others, as of the last fetch."
+        );
+        assert_eq!(
+            tags_on_remotes_said(Some(&repo), &names(&["v1"])),
+            "origin has it: the next fetch brings it back (git fetches the tags of the commits it \
+             gets); until then it is listed as a remote tag."
+        );
     }
 }

@@ -319,6 +319,9 @@ pub fn clone_repository_with_options(
         return Err(AppError::General("Clone cancelled".to_string()));
     }
     if success {
+        // The remote's tag list from the start, so that a tag deleted here before the first
+        // fetch still shows as on the remote (the 0.33 plan, phase 4).
+        let _ = crate::remote_tags::refresh_remote_tags(clean_target);
         Ok(stderr_text)
     } else if !stderr_text.trim().is_empty() {
         Err(AppError::GitError(stderr_text.trim().to_string()))

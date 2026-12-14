@@ -43,6 +43,8 @@ pub enum PickKind {
     TakeFileFrom,
     /// The remote branch a local branch tracks (*Set Upstream…*).
     SetUpstream,
+    /// The local branch brought up to its upstream (*Fast-forward Branch to Its Upstream…*).
+    FastForwardToUpstream,
     /// The branch whose merge and rebase conflicts are previewed.
     PreviewConflicts,
     /// A message written before in the commit box (*Use a Previous Commit Message…*).
@@ -92,6 +94,9 @@ pub struct PaletteContext {
     /// A remote of GitHub, GitLab, Bitbucket or Azure DevOps, where a pull request can open.
     pub forge_remote: bool,
     pub local_branches: usize,
+    /// A local branch is behind its upstream with no commit of its own
+    /// (`branch_menu::behind_their_upstream`).
+    pub behind_upstream: bool,
     pub has_staged: bool,
     pub has_unstaged: bool,
     pub has_stashes: bool,
@@ -248,6 +253,7 @@ pub enum PaletteCommand {
     InteractiveRebaseCurrentOnto,
     SetUpstream,
     UnsetUpstream,
+    FastForwardToUpstream,
     CleanUpBranches,
     PreviewConflicts,
     DropSelectedCommits,
@@ -455,6 +461,7 @@ impl PaletteCommand {
         PaletteCommand::InteractiveRebaseCurrentOnto,
         PaletteCommand::SetUpstream,
         PaletteCommand::UnsetUpstream,
+        PaletteCommand::FastForwardToUpstream,
         PaletteCommand::CleanUpBranches,
         PaletteCommand::PreviewConflicts,
         PaletteCommand::DropSelectedCommits,
@@ -676,6 +683,7 @@ impl PaletteCommand {
             }
             PaletteCommand::SetUpstream => "Git: Set Upstream of Current Branch (no push)…",
             PaletteCommand::UnsetUpstream => "Git: Unset Upstream of Current Branch",
+            PaletteCommand::FastForwardToUpstream => "Git: Fast-forward Branch to Its Upstream…",
             PaletteCommand::CleanUpBranches => "Git: Clean Up Merged and Gone Branches…",
             PaletteCommand::PreviewConflicts => {
                 "Git: Preview Merge and Rebase Conflicts with Branch…"
@@ -1037,6 +1045,9 @@ impl PaletteCommand {
                 Some("No remote branch to track yet: push the branch, or fetch")
             }
             UnsetUpstream if !c.has_upstream => Some("The current branch has no upstream"),
+            FastForwardToUpstream if !c.behind_upstream => {
+                Some("No branch is behind its upstream without commits of its own: Fetch first")
+            }
             CleanUpBranches if !c.has_commits => Some(NO_COMMITS),
             PreviewConflicts if !c.has_commits => Some(NO_COMMITS),
             PreviewConflicts if !c.on_branch => Some(DETACHED),
@@ -1291,6 +1302,7 @@ impl PaletteCommand {
             OpenHooksFolder => Codicon::FolderOpen,
             RebaseCurrentOnto | InteractiveRebaseCurrentOnto => Codicon::GitCommit,
             SetUpstream | UnsetUpstream => Codicon::Cloud,
+            FastForwardToUpstream => Codicon::RepoPull,
             CleanUpBranches => Codicon::Trash,
             PreviewConflicts => Codicon::GitMerge,
             DropSelectedCommits => Codicon::Trash,
@@ -2159,6 +2171,7 @@ mod tests {
             has_remotes: true,
             forge_remote: true,
             local_branches: 3,
+            behind_upstream: true,
             has_staged: true,
             has_unstaged: true,
             has_stashes: true,

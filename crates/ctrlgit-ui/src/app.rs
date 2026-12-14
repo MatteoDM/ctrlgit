@@ -5835,6 +5835,7 @@ impl eframe::App for CtrlGitApp {
         self.bind_dialog();
         self.run_dialog(&ctx, dialog_root, run, msg);
 
+        self.answer_drop_menu();
         if let Some(menu) = self.branch_drop_menu.as_ref() {
             match render_drop_menu(&ctx, menu) {
                 DropMenuOutcome::Open => {}
@@ -6449,7 +6450,7 @@ fn says_what_the_bin_took(message: &str) -> bool {
         .any(|(at, _)| first[at + IN_THE.len()..].starts_with(bin))
 }
 
-fn is_failure_status(message: &str) -> bool {
+pub(crate) fn is_failure_status(message: &str) -> bool {
     let first = message.lines().next().unwrap_or_default();
     // The hook's words may say "failed" too: the checkout is done all the same.
     if is_warning_status(message) {
@@ -6473,6 +6474,7 @@ fn is_failure_status(message: &str) -> bool {
         || first.ends_with(" failed")
         || first.ends_with(" failed)")
         || first.starts_with("Push stopped")
+        || first.starts_with(ctrlgit_core::ops::NOTHING_PUSHED)
         // Several refs at once, some refused (`run_each`).
         || first.contains("; not done: ")
         || first.contains(" not started: ")
@@ -6515,7 +6517,7 @@ fn lfs_locked_push_message(error: &str) -> Option<String> {
 /// `! [rejected] ... (fetch first)` / `(non-fast-forward)`), which a pull resolves. A
 /// `[remote rejected]` (a server hook, a protected branch) is not: no pull or force fixes it.
 /// Push runs with `LC_ALL=C`, so these are git's English messages.
-fn is_push_rejection(error: &str) -> bool {
+pub(crate) fn is_push_rejection(error: &str) -> bool {
     [
         "[rejected]",
         "(fetch first)",

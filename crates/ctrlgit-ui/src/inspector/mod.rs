@@ -177,9 +177,10 @@ pub(crate) const STAGED_SECTION: &str = "inspector-staged-section";
 pub(crate) const IGNORED_SECTION: &str = "inspector-locally-ignored-section";
 
 /// The id of section `name` of the changes panel in repository `root`: open until the user
-/// closes it in that repository; another repository's choice never reaches it.
-pub(crate) fn section_id(name: &str, root: &str) -> egui::Id {
-    egui::Id::unique((name, root))
+/// closes it in that repository; another repository's choice never reaches it, nor does the
+/// choice made before its tab was closed ([`crate::view_state`]).
+pub(crate) fn section_id(ctx: &egui::Context, name: &str, root: &str) -> egui::Id {
+    egui::Id::unique((name, crate::view_state::of(ctx, root)))
 }
 
 pub struct InspectorState {
@@ -1442,7 +1443,7 @@ pub fn render_inspector(
                             .horizontal(|ui| {
                                 crate::disclosure::section_title(
                                     ui,
-                                    section_id(CONFLICTS_SECTION, &repo.root),
+                                    section_id(ui.ctx(), CONFLICTS_SECTION, &repo.root),
                                     egui::RichText::new(format!(
                                         "Conflicts ({})",
                                         repo.working.conflicts.len()
@@ -1611,7 +1612,7 @@ pub fn render_inspector(
                                 );
                                 crate::disclosure::section_title(
                                     ui,
-                                    section_id(UNSTAGED_SECTION, &repo.root),
+                                    section_id(ui.ctx(), UNSTAGED_SECTION, &repo.root),
                                     egui::RichText::new(title).font(font_body()).strong(),
                                     warning(),
                                     true,
@@ -2114,7 +2115,7 @@ pub fn render_inspector(
                                 );
                                 crate::disclosure::section_title(
                                     ui,
-                                    section_id(STAGED_SECTION, &repo.root),
+                                    section_id(ui.ctx(), STAGED_SECTION, &repo.root),
                                     egui::RichText::new(title).font(font_body()).strong(),
                                     success(),
                                     true,
@@ -2475,7 +2476,7 @@ pub fn render_inspector(
                                 let title = format!("Locally Ignored Files ({})", ignored_count);
                                 crate::disclosure::section_title(
                                     ui,
-                                    section_id(IGNORED_SECTION, &repo.root),
+                                    section_id(ui.ctx(), IGNORED_SECTION, &repo.root),
                                     egui::RichText::new(title).font(font_body()).strong(),
                                     purple(),
                                     true,

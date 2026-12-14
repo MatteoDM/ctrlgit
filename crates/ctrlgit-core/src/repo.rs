@@ -931,6 +931,7 @@ fn assemble_repo_state_with_status(
     let operation_detail = crate::ops::operation_detail_with(root, op.as_deref(), &working);
     let stash_applied = stash_applied_of(root, op.as_deref(), &conflict_files);
 
+    let remote_tags = crate::remote_tags::remote_tags_seen(root, &parsed_refs.tags);
     let state = RepoState {
         root: root.to_string(),
         name,
@@ -938,7 +939,9 @@ fn assemble_repo_state_with_status(
         branch,
         branches: parsed_refs.branches,
         remote_branches: parsed_refs.remote_branches,
-        remote_only_tags: crate::remote_tags::remote_only_tags(root, &parsed_refs.tags),
+        remote_only_tags: remote_tags.remote_only,
+        tags_on_remotes: remote_tags.on_remotes,
+        remote_tag_lists_read: remote_tags.read,
         tags: parsed_refs.tags,
         stashes,
         worktrees,

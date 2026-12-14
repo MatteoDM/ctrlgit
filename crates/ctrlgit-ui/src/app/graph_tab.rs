@@ -1484,7 +1484,7 @@ impl CtrlGitApp {
                             self.open_dialog(self.repo_root.clone(), PromptModal::DeleteRemoteBranchConfirm { name });
                         }
                         GraphAction::DeleteTag(name) => {
-                            self.request_destructive(DestructiveAction::DeleteTags { names: vec![name] });
+                            self.request_destructive(self.delete_tags(vec![name]));
                         }
                         GraphAction::ToggleMuteTag(tag) => {
                             self.toggle_mute_tag(tag);
@@ -1513,9 +1513,11 @@ impl CtrlGitApp {
                             });
                         }
                         GraphAction::DeleteAllTagsPrompt { commit_hash, tags } => {
+                            let remotes_said = tags_on_remotes_said(self.repo_state.as_ref(), &tags);
                             self.open_dialog(self.repo_root.clone(), PromptModal::DeleteAllTagsConfirm {
                                 commit_hash,
                                 tags,
+                                remotes_said,
                             });
                         }
                         GraphAction::PushTag(name) => self.push_tags(vec![name], false),
