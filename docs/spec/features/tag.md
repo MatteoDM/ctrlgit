@@ -57,8 +57,15 @@ Deletes one tag, the tags picked in the sidebar, or every tag on a commit, from 
   (`app/actions.rs`), `GraphAction::DeleteTag` (`app/graph_tab.rs`).
 - **Entry points**: **Delete Tag** in a tag's sidebar menu; **Delete tag '<t>' (local)** in its graph menu; **Delete
   <n> tags** for the tags picked in TAGS; **Delete all tags on this commit (<n> tags)...** in a commit's menu.
-- **Asks**: *Delete tag '<t>' from this repository? Undo can't bring it back; a copy already pushed stays on the
-  remote.*; for a commit: **Delete All Tags on Commit**, **Delete All (<n> tags)** or *Cancel (Esc)*.
+- **Asks**: *Delete tag '<t>' from this repository? Undo can't bring it back.* followed by what the remotes' last tag
+  lists say (`tags_on_remotes_said`, from the refresh's state, nothing read): *<remote> has it* (or *<a> and <b> have
+  it*)*: the next fetch brings it back (git fetches the tags of the commits it gets); until then it is listed as a
+  remote tag.*, *<remote> has it on another commit: a fetch may bring back the remote's; until then it is listed as
+  a remote tag.*; for several tags, *A remote has '<t>'* (or *Remotes have <t1>, <t2>*)*: a fetch brings it back…*
+  and *No remote has '<t>'* (or *the others*)*, as of the last fetch.*, *No remote has it, as of the last fetch.*, *Whether <remote> has it is not
+  known: its tags have not been read yet (a Fetch reads them).* or *No remote is configured: no copy is kept
+  anywhere.*; for a commit: **Delete All Tags on Commit**, the same sentence, **Delete All (<n> tags)** or *Cancel
+  (Esc)*.
 - **Plan**: `git tag -d <name>`, one per tag.
 - **Thread**: background, queued.
 - **Danger**: Confirm, always: Undo cannot bring a tag back.
@@ -68,7 +75,10 @@ Deletes one tag, the tags picked in the sidebar, or every tag on a commit, from 
 - **Uses**: `tag.remote-tags`, `tag.restore`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_deleting_all_tags_on_a_commit_asks_first`,
   `branches.rs::e2e_sidebar_picked_branches_and_tags_are_deleted_after_confirmation`,
-  `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`.
+  `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remote_tags.rs::tag_delete__a_tag_deleted_from_the_graph_stays_as_the_remotes_after_a_failed_background_fetch`,
+  `remote_tags.rs::tag_delete__the_question_says_when_the_remotes_tags_were_never_read`,
+  `crates/ctrlgit-ui/src/app/prompt_modal.rs::tag_delete__the_question_about_several_tags_says_each_in_the_right_number`.
 - **Differs**: no palette command deletes a tag, while the feature-completeness skill wants one for an action of the
   menus (`crates/ctrlgit-ui/src/modals/command_palette.rs`, no `PaletteCommand` for it).
 
@@ -78,6 +88,10 @@ Acceptance:
 - [ ] *Cancel* in the question leaves `v1`.
 - [ ] Deleting all tags on a commit with `a` and `b` asks once, naming 2 tags, and deletes both.
 - [ ] A tag deleted here that the remote has is then listed as a remote tag.
+- [ ] Deleted from the graph in a clone whose second remote cannot be reached, `v1` stays listed as `origin`'s after
+      the background fetch: the failing remote does not stop the others' lists from being read.
+- [ ] In a repository whose remotes' tags were never read, the question says it is not known whether the remote
+      has the tag.
 
 ### `tag.delete-remote` — Delete a tag on the remote
 
@@ -179,26 +193,52 @@ Acceptance:
 
 ### `tag.remote-tags` — Remote tags
 
-Tags a remote has and this repository does not (deleted here, or never fetched) stay visible, apart from local tags.
+Tags a remote has and this repository does not (deleted here, or never fetched) stay visible, apart from local tags;
+a local tag says whether the remotes have it, on its commit or on another one.
 
 - **Kind**: View
-- **Function**: `ctrlgit_core::remote_tags::refresh_remote_tags(root)` (`git ls-remote --tags <remote>`, after a fetch);
-  `RepoState::remote_only_tags`.
-- **Implemented in**: the TAGS rows of `crates/ctrlgit-ui/src/sidebar/mod.rs`; the badges of `graph/canvas.rs`.
+- **Function**: `ctrlgit_core::remote_tags::refresh_remote_tags(root)` (`git ls-remote --tags <remote>`, one per
+  remote, after a fetch, a clone and a background fetch, even when the fetch of another remote failed, then
+  `refresh_remote_tags_except` without the remotes that failed; never after a cancelled one) and `refresh_remote_tags_of(root, Some(remote))` (the remote a pull fetched from, after a pull
+  that fetched); `remote_tags::remote_tags_seen(root, local_tags)` at the refresh, from the
+  cache `ctrlgit/remote-tags` (`docs/spec/data.md`): `RepoState::remote_only_tags`, `RepoState::tags_on_remotes`
+  (per local tag, the remotes with it on the same commit and those with it on another), and
+  `RepoState::remote_tag_lists_read` (the remotes whose list was read at least once).
+- **Implemented in**: the TAGS rows of `crates/ctrlgit-ui/src/sidebar/mod.rs`; the badges of `graph/canvas.rs`
+  (`tag_mark`, `tag_on_remotes_said`).
 - **Reads**: the remote's tag list, on the fetch's thread; nothing per frame.
 - **Entry points**: the TAGS section and the graph.
 - **After**: in the graph a dashed, dimmed badge with a cloud icon on its commit (menu titled *Remote tag: <t>*, *Only on
   <remotes>*); in TAGS a row with a cloud icon and the remotes' names, tooltip *'<t>' exists only on <remotes> (deleted
   locally or never fetched).* and *Double-click to restore it, right-click for more*. The eye hides it in the graph.
-- **Uses**: `sync.fetch`, `sync.background-fetch`, `tag.restore`, `tag.delete-remote`, `graph.hide-ref`.
+  A local tag a remote has on the same commit has a cloud at the right of its badge and of its TAGS row, tooltip *Also
+  on <remotes>*; one a remote has on another commit a warning icon instead, tooltip *On <remote> '<t>' points to
+  <short>, not to this commit: pushing it is refused* (Matteo's choice, 14/12/2026).
+- **Uses**: `sync.fetch`, `sync.background-fetch`, `sync.pull`, `repo.clone`, `tag.restore`, `tag.delete-remote`,
+  `graph.hide-ref`.
 - **Tested by**: `crates/ctrlgit-core/tests/refresh_ops.rs::tags_deleted_locally_stay_visible_as_remote_tags_until_restored`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_tag_deleted_locally_is_listed_as_remote_tag_and_can_be_restored`,
+  `refresh_ops.rs::tag_remote_tags__a_background_fetch_failing_for_one_remote_still_lists_the_others`,
+  `refresh_ops.rs::tag_remote_tags__a_fetch_failing_for_one_remote_still_lists_the_others`,
+  `refresh_ops.rs::tag_remote_tags__a_pull_lists_the_remotes_tags`,
+  `refresh_ops.rs::tag_remote_tags__a_clone_lists_the_remotes_tags`,
+  `refresh_ops.rs::tag_remote_tags__a_local_tag_says_which_remotes_have_it_and_where`,
+  `refresh_ops.rs::tag_remote_tags__a_remote_without_tags_is_read_and_older_lines_still_read`,
+  `refresh_ops.rs::tag_remote_tags__a_pushed_tag_does_not_count_as_the_remotes_list_read`,
+  `refresh_ops.rs::tag_remote_tags__a_fetch_of_an_unreachable_only_remote_lists_nothing`,
+  `refresh_ops.rs::tag_remote_tags__a_parallel_fetch_failing_for_one_remote_still_lists_the_others`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remote_tags.rs::tag_remote_tags__a_published_tag_has_a_cloud_and_a_moved_one_a_warning`.
 
 Acceptance:
 
 - [ ] After `git tag -d v1` and a fetch, `v1` is listed under TAGS with the remote's name.
 - [ ] Its graph badge is drawn on the commit `v1` points to.
 - [ ] Once restored it is listed as a local tag only.
+- [ ] After a clone, a pull that fetched, or a fetch or background fetch where one remote failed, the other remotes'
+      tags are listed.
+- [ ] A local tag pushed to `origin` has a cloud in the graph and in TAGS; one `origin` has on another commit has a
+      warning icon and says the commit there.
+- [ ] A remote with no tags counts as read; a cache written by an older version is still read.
 
 ### `tag.restore` — Restore a remote tag
 

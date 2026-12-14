@@ -571,7 +571,8 @@ and asks before publishing commits nobody else can check out.
 - **Thread**: background (the push's own thread, only when a push is asked).
 - **Danger**: Confirm, because *Push Anyway* publishes commits that record submodule commits on no remote.
 - **Undo**: not by Undo (a push).
-- **After**: *Pushed submodule '<path>' (<branch>)*, then the push's own message.
+- **After**: *Pushed submodule '<path>' (<branch>)*, then the push's own message; when the push of the branch then
+  fails or is refused, *Pushed submodule …; not done: <the refusal>* (never *Nothing pushed*), red.
 - **Refuses**: nothing is pushed while the question is open: *Nothing was pushed: commit <short> of submodule '<path>'
   is on no remote of the submodule*; a check that could not run: *Nothing was pushed: the submodules could not be
   checked before the push (<why>)*; a submodule's refused push is said as the submodule's (*Pushing a submodule
@@ -580,6 +581,7 @@ and asks before publishing commits nobody else can check out.
   Worktrees → Submodules on Push (push.recurseSubmodules)*).
 - **Uses**: `sync.push`, `sync.force-push`.
 - **Tested by**: `crates/ctrlgit-core/tests/submodule_push.rs::a_submodule_commit_no_remote_has_is_named_and_pushed_first_on_request`,
+  `crates/ctrlgit-ui/src/app/submodule_push.rs::sync_push__a_refusal_after_the_submodules_were_pushed_says_what_was`,
   `submodule_push.rs::the_users_git_configuration_decides_instead`,
   `submodule_push.rs::a_commit_on_no_branch_is_named_and_nothing_is_pushed`,
   `submodule_push.rs::push_submodules_first_pushes_the_level_below_even_when_not_listed`,

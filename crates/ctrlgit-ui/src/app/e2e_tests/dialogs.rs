@@ -2,6 +2,8 @@
 //! answer has the keyboard, Enter submits only from a field, and a name git would refuse is
 //! said while it is typed.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 use super::*;
 
 fn branches(repo: &Path) -> Vec<String> {
@@ -1276,6 +1278,52 @@ fn e2e_a_read_in_flight_does_not_refuse_the_same_click_in_the_next_repository() 
                 matches!(d.app.prompt_modal, Some(PromptModal::DropCommits(_))),
                 "Delete on a commit of B: nothing asked; the status said \"{said}\", now \"{}\"",
                 status_text(&d.app)
+            );
+        }
+    );
+}
+
+/// *Confirm Force Push* after *Replace the Remote Branch* in A, answered with B shown: its
+/// *Force (--force)* pushes nothing, in A or in B, as *Force with Lease* does (the roadmap's
+/// *Confirm Force Push con un lease su un commit mostrato*). Before, it pushed the branch of the
+/// repository shown. The dialog's own binding (a switch closes it) is left aside here, as in
+/// the test below: this is the check of the answer itself.
+#[test]
+fn sync_force_push__the_plain_force_of_a_question_about_another_repository_pushes_nothing() {
+    run_isolated!(
+        "sync_force_push__the_plain_force_of_a_question_about_another_repository_pushes_nothing",
+        |area| {
+            let (origin, a) = origin_and_clone(area, "a");
+            let b = clone_of(area, &origin, "b");
+            fs::write(b.join("b.txt"), "b\n").expect("write b.txt");
+            git(&b, &["add", "b.txt"]);
+            git(&b, &["commit", "-q", "--amend", "-m", "rewritten in b"]);
+            let before = git_stdout(&origin, &["rev-parse", "main"]);
+            fs::write(a.join("scratch.txt"), "scratch\n").expect("write scratch.txt");
+            let mut d = Driver::open_with_config(&a, trusting(&b));
+            d.settle_until_still();
+            d.app.open_repository_now(b.to_string_lossy().into_owned());
+            d.run_until("B", |app| shows_root(app, &b));
+            d.settle_until_still();
+            d.app.prompt_modal = Some(PromptModal::ForcePushConfirm {
+                branch: "main".into(),
+                reason: "'origin/main' has a commit 'main' never had.".into(),
+                replace: Some(crate::app::prompt_modal::ForceReplace {
+                    root: a.to_string_lossy().into_owned(),
+                    remote_branch: "origin/main".into(),
+                    tip: before.trim().to_string(),
+                }),
+                dropped: None,
+            });
+            d.app.prompt_modal_root = Some(b.to_string_lossy().into_owned());
+            d.settle();
+            d.click_label("Force (--force)");
+            d.run_until("the answer", jobs_and_their_refresh_done);
+            assert_eq!(git_stdout(&origin, &["rev-parse", "main"]), before);
+            let said = status_text(&d.app);
+            assert!(
+                said.starts_with("Nothing was pushed: the question was about"),
+                "{said}"
             );
         }
     );

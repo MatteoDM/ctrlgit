@@ -27,7 +27,7 @@ Revisione della release del 10/12/2026: [`reviews/REVISIONE_RELEASE_0.31.0.md`](
 3, 6, 11 e 20 corretti prima della release (fase 5b di [`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md)); gli
 altri 21 minori (4, 5, 7–10, 12–19, 21–27) sono nelle voci qui sotto che la citano, il 4 anche nei *Limiti noti*.
 
-Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md) (diff `v0.31.0..a254e7ae`). I1–I9 e i minori 1, 7, 25 e 26 corretti prima della release (fase 8b di [`reviews/PIANO_0_32.md`](reviews/PIANO_0_32.md)); gli altri 25 minori (2–6, 8–24, 27–29) e le domande D3–D7 sono nella voce *Dalla revisione mirata della 0.32* qui sotto (i minori 2–6 e le domande D3 e D6 chiusi nella fase 3 della 0.33, [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)); il residuo di I1 e il minore 20 anche nei *Known issues* della 0.32.0.
+Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md) (diff `v0.31.0..a254e7ae`). I1–I9 e i minori 1, 7, 25 e 26 corretti prima della release (fase 8b di [`reviews/PIANO_0_32.md`](reviews/PIANO_0_32.md)); gli altri 25 minori (2–6, 8–24, 27–29) e le domande D3–D7 sono nella voce *Dalla revisione mirata della 0.32* qui sotto (i minori 2–6 e le domande D3 e D6 chiusi nella fase 3 della 0.33, i minori 8–10 e 18–23, il residuo di I1 e le domande D4, D5 e D7 nella fase 4, [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)); il residuo di I1 e il minore 20, nei *Known issues* della 0.32.0, sono corretti nella fase 4.
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
@@ -148,16 +148,25 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
 
 ### Media priorità
 
+- [ ] **`rewrite::fd_drop_a_shift_click_range_with_delete` instabile su Windows sotto carico** (trovato nella fase 4
+  della 0.33, 14/12/2026). Nelle suite complete sul nodo Windows: passato il 07/12 e alle 16:26 del 14/12, fallito
+  alle 17:48 (`target/win-logs/20261214-174824-test.log`): dopo il drop di `fifth` e `third` resta selezionato
+  `second` invece di `fourth`. Da solo, sullo stesso codice, 5 esecuzioni su 5 passano. Su Linux passa sempre.
+  **Causa probabile** (il refresh a metà rebase non è stato visto nel log, che non traccia le letture in processo; il
+  resto è riprodotto: `replacements` con lo stato intermedio come "prima" dà `second`): il refresh non aspetta i job locali, e uno che cade a metà del
+  `git rebase -i` del drop legge uno stato intermedio, con `fourth'` (data di commit nuova) in cima alle righe e i
+  commit vecchi ancora sotto `main`. Al refresh dopo, `refresh::replacements` prende quello stato come "prima":
+  `fifth` vi è alla riga 2, e la riga 2 dello stato finale è `second`, esattamente il valore sbagliato del log. Non
+  viene dalla fase 4, che non tocca né quando parte un refresh né il drop né la selezione. È anche un difetto
+  visibile: sotto carico, dopo un drop o un rebase la selezione può finire una riga più giù.
+  **Fatto quando** la selezione dopo un'operazione che riscrive la storia si calcola sullo stato di prima
+  dell'operazione (o i refresh a metà di un job che riscrive non toccano la selezione), con un test che fa cadere un
+  refresh a metà del rebase e fallisce senza la correzione, e 5 suite complete sul nodo Windows senza il fallimento.
+  **S–M.**
+
 - [ ] **Dalla revisione mirata della 0.32** ([`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md),
   dove ogni punto ha dove, percorso e correzione proposta). Nessuno è una regressione dalla 0.31.0, salvo il 15. **S**
   ciascuno dove non è detto altro.
-  - *Lo stato aperto/chiuso*:
-    - **minore 8**, la scheda attiva chiusa tiene la sua vista e la ritrova alla riapertura (domanda D5). **Fatto
-      quando** scheda attiva e non attiva chiuse si comportano allo stesso modo, con un test;
-    - **minore 9**, un click su una cartella di rami mentre il filtro dei ref è attivo cambia lo stato senza
-      vedersi. **Fatto quando** mentre si filtra il click non salva, o chiude davvero per la durata del filtro;
-    - **minore 10**, il tooltip della riga sopra il menu del trascinamento. **Fatto quando** uno screenshot subito
-      dopo il rilascio mostra il menu senza tooltip.
   - *Il Performance Report*:
     - **minore 11**, l'altezza della finestra: a 1080p il contesto si legge solo scorrendo, senza barra; alla
       finestra minima con lo zoom al 180 % esce dallo schermo. **Fatto quando** a 1080p si legge intero o la barra
@@ -176,22 +185,6 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
       dice priorità normale e il suo costo;
     - **minore 17**, il log del ripiego su git perde la causa. **Fatto quando** con una cartella illeggibile il log
       la nomina.
-  - *Il trascinamento*:
-    - **minore 18**, il rifiuto del force push con lease tagliato nella barra di stato, con "Git error:". **Fatto
-      quando** a 1280 px la barra, o un avviso, dice che c'è un commit di qualcun altro e che niente è stato mandato;
-    - **minore 19**, con un'operazione ferma il menu offre *Merge* e *Rebase*. **Fatto quando** non sono offerti e
-      la nota dice perché, con un test su `drop_menu_for`;
-    - **minore 20**, il push semplice dal menu rifiutato mostra solo l'errore di git (anche nei *Known issues*).
-      **Fatto quando** apre la spiegazione del push della barra, o dice di fare fetch e riprovare, con un e2e. **M**;
-    - **minore 21**, *Push … and set upstream* offerto per un ramo che traccia già l'upstream sparito. **Fatto
-      quando** la voce manca se `branch.<b>.merge` è già quel ramo, con un test;
-    - **minore 22**, nessun comando di palette per il fast-forward di un ramo non attivo. **Fatto quando** c'è
-      *Git: Fast-forward Branch to Its Upstream…* o una decisione scritta che non serve. **M**;
-    - **minore 23**, il *Merge* di un ramo non attivo rifiutato lascia attivo l'altro ramo senza dirlo. **Fatto
-      quando** il messaggio dice quale ramo è ora attivo;
-    - il **residuo di I1**: rami divergenti con un tip oltre la pagina caricata, o con una storia vecchia fusa,
-      ricevono ancora il menu "storia non caricata" (anche nei *Known issues*). **Fatto quando** il menu chiede a
-      git (`rev-list --left-right --count`) su un thread quando le righe non sanno rispondere, con un e2e. **M**.
   - *Le git dalla 2.39*:
     - **minore 24**, i dettagli di un tag di un tag con git sotto la 2.44 mostrano il tag interno. **Fatto quando**
       `read_tag_detail` dà il commit con ogni git, con un test nella matrice;
@@ -203,14 +196,6 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
       aggiunge fallisce ancora, e *Skip* dopo un `git rebase --continue` rifiutato nel terminale ripesca il passo,
       come `git rebase --skip` (dalla contro-revisione della 8b; scritti nella scheda `operation`). **Fatto quando** è corretto o resta come limite
       deciso.
-  - *Domande per Matteo* (la revisione, sezione *Domande*; finché non risponde resta com'è):
-    - **D4**, il *Force Push* dal trascinamento quando il locale è solo indietro (dopo un `reset --hard` di un ramo
-      pubblicato il lease passerebbe);
-    - **D5**, un repository chiuso e riaperto nella stessa sessione riparte dai valori di partenza o ritrova lo
-      stato (minore 8);
-    - **D7**, un ramo che traccia un remoto con un altro nome, lasciato sulla riga del remoto, offre di pubblicare il
-      ramo col suo nome.
-    **Fatto quando** Matteo ha risposto e la risposta è nelle *Decisioni prese* o è un difetto con la sua voce.
 
 - [ ] **La lettura in processo dello stato è più lenta nella 0.31.0 che nella 0.30.1 sul nodo
   Windows** (trovato nella fase 1 della 0.32, [`reviews/MISURA_FASE1_0.32.md`](reviews/MISURA_FASE1_0.32.md)):
@@ -862,6 +847,23 @@ Pull request e CI (dallo stesso piano):
 
 ### Bassa priorità
 
+- [ ] **I residui delle due contro-revisioni della fase 4 della 0.33** (14/12/2026), lasciati per scelta:
+  - l'impronta dei riferimenti del grafo (`graph/canvas.rs::update_cache`) passa a ogni frame anche
+    `tags_on_remotes`: dello stesso ordine del giro sui tag che c'era già, ma cresce con decine di migliaia di tag.
+    **Fatto quando** l'impronta usa un contatore o un digest calcolato al refresh, con la misura prima/dopo su un
+    repository con 50 000 tag;
+  - `branch_menu::remote_row_drop` cerca `<remote>/<ramo dell'upstream>` invece di `upstream.name`: con un refspec
+    di fetch non standard il ramo remoto tracciato non si trova e il menu offre solo il push. **Fatto quando** usa il
+    nome vero del ramo remoto, con un test;
+  - mancano due test di collegamento: il rifiuto del push dopo *Push Submodules First* letto dalla barra di stato
+    (oggi solo `failed_after` è provato da solo), e il pull con upstream non `origin` fermato da un conflitto di
+    rebase che legge i tag del suo remoto. **Fatto quando** ci sono, e falliscono senza le correzioni;
+  - il test `branch_drag_and_drop__branches_diverged_atop_a_history_longer_than_the_page_are_said_diverged` data i
+    commit di `main_longer_by` nel 2023 dopo un primo commit di oggi (la data a ritroso che ha tirato tutta la storia
+    nella prima pagina nel test fratello): **Fatto quando** usa `main_longer_by_from` dopo il primo commit, come
+    il fratello, e controlla ancora meno di 300 righe.
+  **S.**
+
 - [ ] **I sottomenu dei menu che nominano qualcosa sono ancora larghi quanto il testo** (fase 1 della 0.33).
   I menu di un commit, delle etichette, dei file e della sidebar sono larghi al massimo 420 punti, con le voci tagliate e
   intere al passaggio del mouse (`popup::window_sized_context_menu`); i loro sottomenu (`ui.menu_button`) no:
@@ -884,17 +886,6 @@ Pull request e CI (dallo stesso piano):
   sposta). È una funzione nuova, con la sua conferma per un reset che perde commit. **Fatto quando** un
   ramo lasciato sul pallino di un commit o sull'etichetta di un tag offre lo spostamento del ramo
   (fast-forward quando lo è, altrimenti un reset con conferma) e il rebase su quel commit, con e2e. **M.**
-- [ ] **Confirm Force Push con un lease su un commit mostrato offre ancora *Force (--force)***
-  (contro-revisione della fase 3 della 0.32, letto e non provato; c'era già prima): con `replace`
-  (*Replace the Remote Branch* per commit che il ramo non ha mai avuto) il pulsante *Force (--force)*
-  manda `PushRequest::Force` con `root: None`, cioè il ramo del repository mostrato in quel momento,
-  non per forza quello della domanda. **Fatto quando** quel pulsante agisce solo nel repository della
-  domanda (come *Force with Lease*), con un e2e che cambia scheda prima del clic. **S.**
-- [ ] **Il trascinamento con `merge.ff=false`** (fase 3 della 0.32): quando il bersaglio è indietro il
-  menu offre solo il *Fast-forward*, perché `git merge` farebbe lo stesso; con `merge.ff=false` (o
-  `branch.<b>.mergeOptions=--no-ff`) quel merge farebbe invece un commit di merge, che dal
-  trascinamento non si ottiene più (resta *Merge … into current* nel menu del ramo). **Fatto quando**
-  il menu legge quella config fuori dal frame e offre anche *Merge* in quel caso, con un test. **S.**
 
 - [ ] **Righe di comando che crescono con la lista, rimaste** (fase 4 della 0.31: la ricerca dopo la
   correzione del rebase con 800 e più commit, che ha messo su `--stdin` o a lotti piano del rebase,

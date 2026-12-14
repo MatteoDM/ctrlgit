@@ -1167,3 +1167,23 @@ pub fn delete_branches(root: &str, names: &[String], force: bool) -> AppResult<D
     }
     Ok(done)
 }
+
+/// How many commits only `a` has and only `b` has (`git rev-list --left-right --count a...b`):
+/// one is in the other's history when it has none of its own. For the drop menu, when the
+/// loaded history can't tell; one process, on the caller's thread (never the window's).
+pub fn commits_apart(root: &str, a: &str, b: &str) -> AppResult<(usize, usize)> {
+    not_an_option(a, "commit")?;
+    not_an_option(b, "commit")?;
+    let counts = git_exec(
+        root,
+        &["rev-list", "--left-right", "--count", &format!("{a}...{b}")],
+    )?;
+    let mut numbers = counts.split_whitespace().map(str::parse::<usize>);
+    match (numbers.next(), numbers.next()) {
+        (Some(Ok(only_a)), Some(Ok(only_b))) => Ok((only_a, only_b)),
+        _ => Err(AppError::General(format!(
+            "git rev-list said '{}' for {a}...{b}",
+            counts.trim()
+        ))),
+    }
+}

@@ -55,7 +55,9 @@ use crate::graph::lane_store::LaneStore;
 use crate::graph::lanes::{GraphLanes, max_lane_count};
 use crate::icons::*;
 use crate::theme::*;
-use ctrlgit_core::types::{Branch, NamedRef, RemoteTag, RepoState, Row, Stash, Worktree};
+use ctrlgit_core::types::{
+    Branch, NamedRef, RemoteTag, RepoState, Row, Stash, TagOnRemotes, Worktree,
+};
 use egui::{Align2, Color32, CornerRadius, Key, Rect, Sense, Stroke, Ui, pos2, vec2};
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -137,7 +139,9 @@ enum RefLabel<'a> {
         hash: &'a str,
     },
     Remote(&'a NamedRef),
-    Tag(&'a NamedRef),
+    /// A local tag, with what the remotes' tag lists say of it: on the same commit a cloud on
+    /// its label, as a branch with its upstream there; on another commit a warning.
+    Tag(&'a NamedRef, Option<&'a TagOnRemotes>),
     /// A tag that exists only on a remote.
     RemoteTag(&'a RemoteTag),
     Worktree(&'a Worktree),
@@ -148,7 +152,7 @@ impl<'a> RefLabel<'a> {
         match *self {
             RefLabel::Local { branch, .. } => branch.name.as_str().into(),
             RefLabel::Head { .. } => "HEAD".into(),
-            RefLabel::Remote(r) | RefLabel::Tag(r) => r.name.as_str().into(),
+            RefLabel::Remote(r) | RefLabel::Tag(r, _) => r.name.as_str().into(),
             RefLabel::RemoteTag(t) => t.name.as_str().into(),
             RefLabel::Worktree(wt) => {
                 let name = wt.branch.as_deref().unwrap_or_else(|| {
@@ -168,7 +172,7 @@ impl<'a> RefLabel<'a> {
             RefLabel::Local { branch, .. } if branch.current => Codicon::Check,
             RefLabel::Local { .. } => Codicon::GitBranch,
             RefLabel::Remote(_) => Codicon::Cloud,
-            RefLabel::Tag(_) | RefLabel::RemoteTag(_) => Codicon::Tag,
+            RefLabel::Tag(..) | RefLabel::RemoteTag(_) => Codicon::Tag,
             RefLabel::Worktree(_) => Codicon::GitFork,
         }
     }
@@ -178,7 +182,7 @@ impl<'a> RefLabel<'a> {
         let kind = match self {
             RefLabel::Head { .. } | RefLabel::Local { .. } => "Branch label",
             RefLabel::Remote(_) => "Remote branch label",
-            RefLabel::Tag(_) => "Tag label",
+            RefLabel::Tag(..) => "Tag label",
             RefLabel::RemoteTag(_) => "Remote tag label",
             RefLabel::Worktree(_) => "Worktree label",
         };
@@ -192,9 +196,21 @@ impl<'a> RefLabel<'a> {
         }
     }
 
+    /// The icon after the name: a cloud on a branch in sync with its upstream and on a tag a
+    /// remote has on the same commit, a warning on a tag a remote has on another commit.
+    fn mark(&self) -> Option<Codicon> {
+        match *self {
+            RefLabel::Local {
+                synced: Some(_), ..
+            } => Some(Codicon::Cloud),
+            RefLabel::Tag(_, Some(on)) => tag_mark(on),
+            _ => None,
+        }
+    }
+
     /// The width of the label with its whole name.
     fn natural_width(&self, ui: &Ui) -> f32 {
-        let cloud = if self.synced().is_some() {
+        let cloud = if self.mark().is_some() {
             REF_CHIP_GAP + REF_CHIP_ICON
         } else {
             0.0
@@ -234,7 +250,7 @@ impl<'a> RefLabel<'a> {
                 },
                 false,
             ),
-            RefLabel::Tag(_) => (tint(warning()), border(warning()), warning(), false),
+            RefLabel::Tag(..) => (tint(warning()), border(warning()), warning(), false),
             RefLabel::RemoteTag(_) => {
                 let color = warning().linear_multiply(if hovered { 0.85 } else { 0.6 });
                 let fill = if hovered {
@@ -282,10 +298,17 @@ impl<'a> RefLabel<'a> {
                 "Remote branch: '{}'\nDouble-click to checkout, right-click for actions, drag onto a branch to push, merge, rebase, or compare",
                 rb.name
             ),
-            RefLabel::Tag(t) => format!(
-                "Tag: '{}'\nDouble-click to checkout, right-click for actions (including delete)",
-                t.name
-            ),
+            RefLabel::Tag(t, on) => {
+                let mut text = format!(
+                    "Tag: '{}'\nDouble-click to checkout, right-click for actions (including delete)",
+                    t.name
+                );
+                if let Some(said) = on.and_then(|on| tag_on_remotes_said(&t.name, on)) {
+                    text.push('\n');
+                    text.push_str(&said);
+                }
+                text
+            }
             RefLabel::RemoteTag(t) => format!(
                 "Tag '{}' exists only on {} (not in this repository).\nClick to restore it locally, right-click for more",
                 t.name,
@@ -294,6 +317,35 @@ impl<'a> RefLabel<'a> {
             RefLabel::Worktree(wt) => format!("Worktree at {}", wt.path),
         }
     }
+}
+
+/// The mark of a local tag the remotes' lists name: a warning when one has it on another commit
+/// (a push of it is refused, a fetch does not change it), else a cloud when one has it on the
+/// same commit.
+pub(crate) fn tag_mark(on: &TagOnRemotes) -> Option<Codicon> {
+    if !on.other_commit.is_empty() {
+        Some(Codicon::Warning)
+    } else if !on.same_commit.is_empty() {
+        Some(Codicon::Cloud)
+    } else {
+        None
+    }
+}
+
+/// What the remotes' lists say of local tag `name`, for its tooltip: the remotes with it on
+/// another commit (named, with that commit), then those with it on the same one.
+pub(crate) fn tag_on_remotes_said(name: &str, on: &TagOnRemotes) -> Option<String> {
+    let mut lines = Vec::new();
+    for (remote, commit) in &on.other_commit {
+        let short = &commit[..commit.len().min(7)];
+        lines.push(format!(
+            "On {remote} '{name}' points to {short}, not to this commit: pushing it is refused"
+        ));
+    }
+    if !on.same_commit.is_empty() {
+        lines.push(format!("Also on {}", on.same_commit.join(", ")));
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
 }
 
 /// The labels of a commit in this order: the checked-out branch (or the
@@ -335,7 +387,7 @@ fn commit_ref_labels<'a>(state: &'a GraphCanvasState, hash: &str) -> Vec<RefLabe
             .get(hash)
             .into_iter()
             .flatten()
-            .map(RefLabel::Tag),
+            .map(|tag| RefLabel::Tag(tag, state.tags_on_remotes.get(&tag.name))),
     );
     labels.extend(
         state
@@ -482,9 +534,9 @@ fn ref_label_chip(
             let icon = icon_at(rect.left() + REF_CHIP_PAD + REF_CHIP_ICON / 2.0);
             paint_codicon(painter, icon, label.icon(), icon_color);
             let mut name_right = rect.right() - REF_CHIP_PAD;
-            if label.synced().is_some() {
+            if let Some(mark) = label.mark() {
                 let cloud = icon_at(name_right - REF_CHIP_ICON / 2.0);
-                paint_codicon(painter, cloud, Codicon::Cloud, icon_color);
+                paint_codicon(painter, cloud, mark, icon_color);
                 name_right = cloud.left() - REF_CHIP_GAP;
             }
             let name_left = icon.right() + REF_CHIP_GAP;
@@ -557,7 +609,7 @@ fn ref_label_chip(
                 action = Some(GraphAction::SelectCommit(row.hash.clone()));
             }
         }
-        RefLabel::Tag(t) => {
+        RefLabel::Tag(t, _) => {
             crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
                 action = action.take().or(tag_menu(ui, t, row, state))
             });
@@ -1686,6 +1738,9 @@ pub struct GraphCanvasState {
     pub tags_by_hash: HashMap<String, Vec<NamedRef>>,
     /// Tags that exist only on a remote, by the commit they point to.
     pub remote_tags_by_hash: HashMap<String, Vec<RemoteTag>>,
+    /// What the remotes' tag lists say of the local tags, by name (`RepoState::tags_on_remotes`),
+    /// kept with the labels: read when the refs change, never per frame.
+    pub tags_on_remotes: std::collections::BTreeMap<String, TagOnRemotes>,
     pub stashes_by_hash: HashMap<String, Vec<Stash>>,
     pub worktrees_by_hash: HashMap<String, Vec<Worktree>>,
     pub scroll_to_hash: Option<String>,
@@ -1859,6 +1914,7 @@ impl Default for GraphCanvasState {
             remote_branches_by_hash: HashMap::new(),
             tags_by_hash: HashMap::new(),
             remote_tags_by_hash: HashMap::new(),
+            tags_on_remotes: Default::default(),
             stashes_by_hash: HashMap::new(),
             worktrees_by_hash: HashMap::new(),
             scroll_to_hash: None,
@@ -1960,6 +2016,7 @@ impl GraphCanvasState {
         self.remote_branches_by_hash.clear();
         self.tags_by_hash.clear();
         self.remote_tags_by_hash.clear();
+        self.tags_on_remotes.clear();
         self.stashes_by_hash.clear();
         self.worktrees_by_hash.clear();
     }
@@ -2180,6 +2237,7 @@ impl GraphCanvasState {
         for t in &repo.remote_only_tags {
             t.hash(&mut hasher);
         }
+        repo.tags_on_remotes.hash(&mut hasher);
         for s in &repo.stashes {
             s.hash.hash(&mut hasher);
         }
@@ -2253,6 +2311,7 @@ impl GraphCanvasState {
                 }
             }
 
+            self.tags_on_remotes = repo.tags_on_remotes.clone();
             self.remote_tags_by_hash.clear();
             for t in &repo.remote_only_tags {
                 if !is_tag_muted(&t.name) {

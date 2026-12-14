@@ -773,7 +773,9 @@ const TREE_INDENT: f32 = 14.0;
 /// Draws a branch tree, `branch` drawing each branch's row with its label and indent. Folders
 /// are rows of their own, open until clicked (each repository, `root`, keeping its own), with how many branches they hold and an eye that
 /// hides or shows all of them in the graph. `open` opens or closes every folder (expand or
-/// collapse all); while `filtering` every folder with a match shows open. Returns the path of
+/// collapse all). While `filter` (the refs filter, lowercase) is not empty every folder with a
+/// match shows open, and a click opens or closes it for that filter only, never changing what it
+/// shows once the filter is cleared (the targeted review of 0.32, minor 9). Returns the path of
 /// the folder whose eye was clicked, with its branches' full names.
 #[allow(clippy::too_many_arguments)]
 fn show_branch_tree<'a, T>(
@@ -783,7 +785,7 @@ fn show_branch_tree<'a, T>(
     root: &str,
     id_scope: &str,
     open: Option<bool>,
-    filtering: bool,
+    filter: &str,
     muted: &HashSet<String>,
     full_name: &dyn Fn(&T) -> String,
     branch: &mut dyn FnMut(&mut Ui, &'a T, &'a str, f32),
@@ -814,10 +816,34 @@ fn show_branch_tree<'a, T>(
                 children,
             } => (name, path, children),
         };
-        let id = ui.make_persistent_id(("sidebar_branch_folder", root, id_scope, path.as_str()));
-        let mut is_open = ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true));
+        let id = ui.make_persistent_id((
+            "sidebar_branch_folder",
+            crate::view_state::of(ui.ctx(), root),
+            id_scope,
+            path.as_str(),
+        ));
+        // While filtering: open unless clicked closed during this filter (the filter's hash
+        // with it, so a new filter starts open again), apart from the state kept.
+        let while_filtering = id.with("while_filtering");
+        let filtering = !filter.is_empty();
+        let filter_key = {
+            use std::hash::{Hash as _, Hasher as _};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            filter.hash(&mut hasher);
+            hasher.finish()
+        };
+        let mut is_open = if filtering {
+            ui.ctx()
+                .data_mut(|d| d.get_temp::<(u64, bool)>(while_filtering))
+                .filter(|(key, _)| *key == filter_key)
+                .is_none_or(|(_, open)| open)
+        } else {
+            ui.ctx().data_mut(|d| *d.get_persisted_mut_or(id, true))
+        };
         if let Some(open) = open {
             is_open = open;
+            // Expand or collapse all, while filtering too, is kept for after it.
+            ui.ctx().data_mut(|d| d.insert_persisted(id, open));
         }
         // The names of every branch inside are made only when they are needed (a folder of
         // thousands of branches is drawn every frame).
@@ -849,7 +875,16 @@ fn show_branch_tree<'a, T>(
         } else if resp.clicked() && !eye_resp.hovered() {
             is_open = !is_open;
         }
-        ui.ctx().data_mut(|d| d.insert_persisted(id, is_open));
+        if filtering {
+            ui.ctx()
+                .data_mut(|d| d.insert_temp(while_filtering, (filter_key, is_open)));
+        } else {
+            // The filter cleared: the next one starts open again.
+            ui.ctx().data_mut(|d| {
+                d.insert_persisted(id, is_open);
+                d.remove_temp::<(u64, bool)>(while_filtering);
+            });
+        }
         if resp.hovered() {
             ui.painter().rect_filled(
                 row_rect,
@@ -859,7 +894,7 @@ fn show_branch_tree<'a, T>(
             ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
         }
 
-        let shown_open = is_open || filtering;
+        let shown_open = is_open;
         let painter = ui.painter();
         let left = row_rect.left() + indent;
         let chevron_rect = Rect::from_min_size(
@@ -969,7 +1004,7 @@ fn show_branch_tree<'a, T>(
                 root,
                 id_scope,
                 open,
-                filtering,
+                filter,
                 muted,
                 full_name,
                 branch,
@@ -2369,7 +2404,7 @@ pub fn render_sidebar(
         let (arrow, _, body_opt) = branches_header.body(|ui| {
             let shown = repo.branches.iter().filter(|b| filter_lower.is_empty() || b.name.to_lowercase().contains(&filter_lower));
             let tree = branch_tree::build(shown, |b| b.name.as_str());
-            let folder_eye = show_branch_tree(ui, &tree, 0, &repo.root, "local", toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|b| b.name.clone(), &mut |ui, b, label, indent| {
+            let folder_eye = show_branch_tree(ui, &tree, 0, &repo.root, "local", toggle_all, &filter_lower, &state.muted_branches, &|b| b.name.clone(), &mut |ui, b, label, indent| {
                 let is_current = b.current;
                 let is_muted = state.muted_branches.contains(&b.name);
                 let text_color = if is_muted {
@@ -2666,7 +2701,7 @@ Push:  {push}"));
                             None => format!("Remote '{}'", r_name),
                         };
 
-                        let group_id = ui.make_persistent_id(("sidebar_remote_group", repo.root.as_str(), r_name.as_str()));
+                        let group_id = ui.make_persistent_id(("sidebar_remote_group", crate::view_state::of(ui.ctx(), &repo.root), r_name.as_str()));
                         let mut group_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), group_id, true);
                         if let Some(open) = toggle_all {
                             group_collapsing.set_open(open);
@@ -2841,7 +2876,7 @@ Push:  {push}"));
                                     .filter(|rb| filter_lower.is_empty() || rb.name.to_lowercase().contains(&filter_lower));
                                 let tree = branch_tree::build(shown, |rb| name_in_remote(r_name, &rb.name));
                                 let scope = format!("remote/{r_name}");
-                                let folder_eye = show_branch_tree(ui, &tree, 0, &repo.root, &scope, toggle_all, !filter_lower.is_empty(), &state.muted_branches, &|rb| rb.name.clone(), &mut |ui, rb, label, indent| {
+                                let folder_eye = show_branch_tree(ui, &tree, 0, &repo.root, &scope, toggle_all, &filter_lower, &state.muted_branches, &|rb| rb.name.clone(), &mut |ui, rb, label, indent| {
                                     let rb_name = rb.name.clone();
 
                                     let (row_rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), crate::theme::list_row_h()), Sense::click_and_drag());
@@ -3648,9 +3683,22 @@ Right-click for options",
                     );
                     paint_codicon(painter, icon_rect, Codicon::Tag, if is_muted { text_muted() } else { warning() });
 
+                    // A cloud when a remote has it on the same commit, a warning when one has
+                    // it on another, as on its label in the graph: from the list read after the
+                    // last fetch, pull or clone, never here.
+                    let on_remotes = repo.tags_on_remotes.get(&t.name);
+                    let mark = on_remotes.and_then(crate::graph::canvas::tag_mark);
+                    let text_right = row_rect.right() - if mark.is_some() { 44.0 } else { 24.0 };
+                    if let Some(mark) = mark {
+                        let mark_rect = Rect::from_center_size(
+                            pos2(row_rect.right() - 34.0, row_rect.center().y),
+                            crate::theme::icon_size(),
+                        );
+                        paint_codicon(painter, mark_rect, mark, if is_muted { text_muted() } else { warning() });
+                    }
                     let text_clip = painter.with_clip_rect(Rect::from_min_max(
                         pos2(row_rect.left() + 24.0, row_rect.top()),
-                        pos2(row_rect.right() - 24.0, row_rect.bottom()),
+                        pos2(text_right, row_rect.bottom()),
                     ));
                     crate::fit::paint_elided(
                         &text_clip,
@@ -3659,8 +3707,12 @@ Right-click for options",
                         &t.name,
                         font_small(),
                         if is_muted { text_muted() } else { warning() },
-                        row_rect.right() - 24.0 - (row_rect.left() + 24.0),
+                        text_right - (row_rect.left() + 24.0),
                     );
+                    let resp = match on_remotes.and_then(|on| crate::graph::canvas::tag_on_remotes_said(&t.name, on)) {
+                        Some(said) if !eye_resp.hovered() => resp.on_hover_text(said),
+                        _ => resp,
+                    };
 
                     let show_eye = is_muted || resp.hovered() || eye_resp.hovered();
                     if show_eye {

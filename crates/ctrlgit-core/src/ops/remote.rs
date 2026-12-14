@@ -10,10 +10,105 @@ pub fn fetch(root: &str, prune: bool) -> AppResult<()> {
     if prune {
         args.push("--prune");
     }
-    git_exec(root, &args)?;
-    // Tags removed locally are not fetched again; list what the remotes still have.
-    let _ = crate::remote_tags::refresh_remote_tags(root);
-    Ok(())
+    let fetched = git_exec(root, &args);
+    // What the remotes have: a tag deleted here shows as theirs (until a fetch follows it again).
+    let _ = list_remote_tags_after_fetch(root, &fetched);
+    fetched.map(drop)
+}
+
+/// After `git fetch --all`: the tag lists of the remotes that answered. When a remote failed
+/// (*could not fetch '<remote>'*) the others are still read, and that one keeps its last list;
+/// a failure that names no remote (the only one failed, or git did) reads none, nor does a
+/// cancelled fetch: each `ls-remote` would wait for the same remote again.
+fn list_remote_tags_after_fetch(root: &str, fetched: &AppResult<String>) -> AppResult<()> {
+    match fetched {
+        Ok(_) => crate::remote_tags::refresh_remote_tags(root),
+        Err(_) if fetch_was_cancelled(fetched) => Ok(()),
+        Err(error) => {
+            let failed = remotes_not_fetched(&error.to_string());
+            if failed.is_empty() {
+                Ok(())
+            } else {
+                crate::remote_tags::refresh_remote_tags_except(root, &failed)
+            }
+        }
+    }
+}
+
+/// The remotes `git fetch --all` names as failed: *error: could not fetch <remote>* one remote
+/// after the other, *could not fetch '<remote>' (exit code: <n>)* with `fetch.parallel` (git's
+/// messages are in English, `git::exec::english_messages`).
+fn remotes_not_fetched(error: &str) -> Vec<String> {
+    error
+        .lines()
+        .filter_map(|line| {
+            let named = line.trim();
+            let named = named.strip_prefix("error: ").unwrap_or(named);
+            let named = named.strip_prefix("could not fetch ")?;
+            let named = match named.strip_prefix('\'') {
+                Some(quoted) => quoted.split_once('\'')?.0,
+                None => named,
+            };
+            Some(named.trim().to_string())
+        })
+        .filter(|remote| !remote.is_empty())
+        .collect()
+}
+
+/// Whether a fetch or a pull stopped because the user cancelled it: then nothing else runs.
+fn fetch_was_cancelled<T>(result: &AppResult<T>) -> bool {
+    result
+        .as_ref()
+        .err()
+        .is_some_and(|error| crate::git::exec::is_cancelled(&error.to_string()))
+}
+
+/// When `FETCH_HEAD` of `root` was last written: a pull's fetch writes it when it fetched,
+/// whatever the merge or rebase after it did.
+fn fetch_head_written(root: &str) -> Option<std::time::SystemTime> {
+    let dirs = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root))?;
+    std::fs::metadata(dirs.git_dir.join("FETCH_HEAD"))
+        .and_then(|meta| meta.modified())
+        .ok()
+}
+
+/// After a pull: the tag list of `remote`, the one it fetched from (read before the pull: a
+/// rebase stopped by a conflict leaves HEAD detached), as after a fetch ([`fetch`]), when its
+/// fetch ran (`FETCH_HEAD` written since `before`): a pull stopped by a
+/// conflict or a hook has fetched, one that could not reach the remote or was cancelled has
+/// not. The other remotes were not asked: their lists stay as the last fetch read them.
+fn list_remote_tags_after_pull(
+    root: &str,
+    remote: &str,
+    before: Option<std::time::SystemTime>,
+    pulled: &AppResult<String>,
+) {
+    let fetched = pulled.is_ok()
+        || (!fetch_was_cancelled(pulled)
+            && fetch_head_written(root).is_some_and(|after| Some(after) != before));
+    if fetched {
+        let _ = crate::remote_tags::refresh_remote_tags_of(root, Some(remote));
+    }
+}
+
+/// The remote a `git pull` without arguments fetches from: the checked-out branch's
+/// `branch.<name>.remote`, else `origin`, as git chooses. Read in process when it can: a pull
+/// starts no git before its own.
+fn pull_remote(root: &str) -> String {
+    current_branch_name(root)
+        .and_then(|branch| {
+            let key = format!("branch.{branch}.remote");
+            if crate::git::inproc::enabled() {
+                match crate::git::inproc::config_string(root, &key) {
+                    Ok(remote) => return remote,
+                    Err(e) => log::debug!("in-process {key} fell back to git: {e}"),
+                }
+            }
+            git_exec(root, &["config", "--get", &key]).ok()
+        })
+        .map(|remote| remote.trim().to_string())
+        .filter(|remote| !remote.is_empty())
+        .unwrap_or_else(|| "origin".to_string())
 }
 
 /// Fetches every remote without user interaction, for the periodic background fetch.
@@ -27,8 +122,12 @@ pub fn fetch_in_background(root: &str, prune: bool) -> AppResult<()> {
     if prune {
         args.push("--prune");
     }
-    crate::git::exec::git_exec_without_prompts(root, &args)?;
-    crate::remote_tags::refresh_remote_tags(root)
+    let fetched = crate::git::exec::git_exec_without_prompts(root, &args);
+    // Also when a remote could not be fetched (one that asks for a password, one offline): the
+    // others' lists are read, and that one keeps its last (the 0.33 plan, phase 4).
+    let listed = list_remote_tags_after_fetch(root, &fetched);
+    fetched?;
+    listed
 }
 
 /// Whether a failed [`fetch_in_background`] stopped only because a remote needed an answer it
@@ -322,6 +421,22 @@ pub fn merge_autostashes(
             || git_exec(root, &["merge-base", &into, &target]).is_ok())
 }
 
+/// Whether `git merge` into branch `into` makes a merge commit even where a fast-forward would
+/// do: `--no-ff` last in `branch.<into>.mergeOptions`, or else `merge.ff` false. Read in process
+/// when possible, as the autostash's configuration (one read, when a drop menu opens).
+pub fn merge_always_commits(root: &str, into: &str) -> bool {
+    let config = AutostashConfig::read(root, Some(into));
+    match branch_merge_options(&config, Some(into)).fast_forward {
+        Some(last) => last == "no-ff",
+        None => config.text("merge.ff").is_some_and(|value| {
+            matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "false" | "no" | "off" | "0"
+            )
+        }),
+    }
+}
+
 /// Whether `git merge` into `into` (the branch checked out when `None`) runs with its autostash
 /// on, as the configuration and the branch's `mergeOptions` say, wherever the branches point:
 /// what a merge known only later (a pull request's, after its fetch) and a pull that merges are
@@ -455,6 +570,8 @@ struct MergeOptions {
     autostash: Option<bool>,
     /// The last `--ff-only` (`true`), `--ff` or `--no-ff` (`false`).
     ff_only: Option<bool>,
+    /// Which of `--ff`, `--no-ff` and `--ff-only` came last.
+    fast_forward: Option<&'static str>,
     /// The last `--[no-]allow-unrelated-histories`: a merge of histories with no commit in
     /// common, which git otherwise refuses before it stashes.
     allow_unrelated_histories: bool,
@@ -559,8 +676,14 @@ impl MergeOptions {
                 match option {
                     "autostash" => options.autostash = Some(true),
                     "no-autostash" => options.autostash = Some(false),
-                    "ff-only" => options.ff_only = Some(true),
-                    "ff" | "no-ff" => options.ff_only = Some(false),
+                    "ff-only" => {
+                        options.ff_only = Some(true);
+                        options.fast_forward = Some("ff-only");
+                    }
+                    "ff" | "no-ff" => {
+                        options.ff_only = Some(false);
+                        options.fast_forward = Some(option);
+                    }
                     "allow-unrelated-histories" => options.allow_unrelated_histories = true,
                     "no-allow-unrelated-histories" => options.allow_unrelated_histories = false,
                     _ if value.is_none() && MERGE_OPTIONS_WITH_A_VALUE.contains(&option) => {
@@ -692,8 +815,11 @@ pub fn git_autostash_asked(
 pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<()> {
     let args = pull_args(root, mode, options);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    git_exec(root, &args)?;
-    Ok(())
+    let remote = pull_remote(root);
+    let before = fetch_head_written(root);
+    let pulled = git_exec(root, &args);
+    list_remote_tags_after_pull(root, &remote, before, &pulled);
+    pulled.map(drop)
 }
 
 /// `git pull <remote> <branch>`: what `mode` says, with `remote`'s `branch` instead of the
@@ -720,8 +846,10 @@ pub fn pull_from(
     args.push(remote.to_string());
     args.push(branch.to_string());
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    git_exec(root, &args)?;
-    Ok(())
+    let before = fetch_head_written(root);
+    let pulled = git_exec(root, &args);
+    list_remote_tags_after_pull(root, remote, before, &pulled);
+    pulled.map(drop)
 }
 
 /// Whether a failed `git push` is git refusing to guess where to push: with `push.default`
@@ -1137,13 +1265,20 @@ fn lease_on_integrated_tip(
         let unseen = git_exec_stdin(root, &["rev-list", "--count", "--stdin"], &input)
             .map(|count| count.trim().to_string())
             .unwrap_or_else(|_| "some".to_string());
-        return Err(AppError::GitError(format!(
-            "'{remote_branch}' has {unseen} commit(s) that '{branch}' never contained, probably \
-             pushed by someone else: a force push would delete them.{UNLEASED_FORCE_HINT}"
+        // CtrlGit's refusal, not git's error: what matters first, since the status bar may show
+        // only the start of it (the targeted review of 0.32, minor 18).
+        return Err(AppError::Refused(format!(
+            "{NOTHING_PUSHED}'{remote_branch}' has {unseen} commit(s) \
+             '{branch}' never had, which a force push would delete.{UNLEASED_FORCE_HINT}"
         )));
     }
     Ok(format!("--force-with-lease={remote_ref}:{tip}"))
 }
+
+/// How a push refused with nothing sent is said: the lease over commits the branch never had,
+/// and a push the remote refused from the drop menu. Shown as it is, never after "… failed:",
+/// and as a failure.
+pub const NOTHING_PUSHED: &str = "Nothing pushed: ";
 
 /// What a lease refused for commits the branch never had suggests: where no plain `--force` is
 /// offered (the drop menu's force push), the caller says something else instead.

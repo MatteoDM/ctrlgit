@@ -20,10 +20,31 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A file added on one side only** (git's *added by us* / *added by them*, as when both sides renamed a
   file differently) says so in the merge tool, with *Keep the file* and *Delete the file*, instead of
   calling the other side's missing file a deletion.
+- **A tag says whether the remotes have it**: a local tag a remote has on the same commit shows a small
+  cloud at the right of its badge in the graph and of its row in TAGS, its tooltip naming the remotes; one
+  a remote has on another commit shows a warning icon, whose tooltip says where the remote's points
+  (pushing it would be refused). Read from the remotes' tag lists CtrlGit already keeps: nothing more runs.
+- **Git: Fast-forward Branch to Its Upstream…** in the palette lists the branches behind their upstream
+  with no commit of their own and brings the one picked up to date without checking it out; the menu of
+  such a branch not checked out offers *Fast-forward '<b>' to '<origin/b>'*.
+- **With `merge.ff=false`** (or `--no-ff` in the branch's `mergeOptions`), dropping a branch on one behind
+  it offers *Merge … into …* beside the fast-forward, for the merge commit `git merge` would make there.
 
 ### Changed
 - **Back to a tab at the same stop, the merge tool is as you left it**: closed, it stays closed; open, it
   comes back on the file it showed, not on the first conflict. Closing the tab forgets it.
+- **A repository whose tab is closed starts afresh when opened again**, whether the tab was shown or not:
+  its branch folders, the changes panel's lists and the Files tree are as at first (they came back as left
+  when the tab closed was not the one shown, and in part when it was).
+- **A branch dropped on a remote's row acts on the remote branch it tracks there**, whatever its name,
+  instead of offering to publish it under its own name; one whose upstream there is gone is offered
+  *Push* to it, without *… and set upstream*.
+- **The question of *Delete Tag* says what the remotes have**: that a remote has the tag (the next fetch
+  brings it back, as git fetches the tags of the commits it gets), that none has it, or that it is not known because a
+  remote's tags were never read.
+- **A force push refused by its lease says what matters first, in red**: *Nothing pushed: 'origin/b' has N
+  commit(s) 'b' never had…*, readable in the status bar of a window 1280 pixels
+  wide; it read "Git error:" first, as if git had failed.
 - **Pane B of a stash CtrlGit applied in conflict is named *Stash '<message>'***, not *Incoming (theirs)*.
 - **A binary file one side deleted** gets the same buttons as a text file (who deleted it, *Keep
   modified version*, *Delete the file*), saying why it is not shown.
@@ -51,6 +72,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (`config.v<N>.json.bak`).
 
 ### Fixed
+- **A tag deleted here stays listed as the remote's after a clone, a pull, or a background fetch where one
+  remote failed**: the remotes' tag lists were read only after a fetch that fully succeeded, so a tag
+  deleted in a fresh clone, or in a repository with one remote offline, vanished as if no remote had it.
+  Now a clone and every fetch read them (a remote that does not answer keeps its last list), and a pull
+  that fetched reads the list of its remote.
+- **The drop menu of branches past the commits loaded asks git** how they stand (`git rev-list
+  --left-right --count`, on a thread, "Reading how … stand in the history…" meanwhile) instead of
+  offering every action, both fast-forwards included (*Known issues* of 0.32.0).
+- **A push from the drop menu that the remote refuses** because it moved says *Nothing pushed: … Fetch,
+  then merge or rebase … and push again* instead of git's message alone (*Known issues* of 0.32.0).
+- **With a merge, rebase, cherry-pick or revert in progress the drop menu offers no merge, rebase or
+  checkout**, which git refused, and says why.
+- **A merge from the drop menu into a branch not checked out, refused by git after the checkout**, says
+  which branch is checked out now.
+- **The tooltip of the row a branch is dropped on** no longer comes up over the drop menu.
+- **A click on a branch folder while the refs filter has text** closes it for that filter; it changed
+  unseen what the folder showed once the filter was cleared.
+- **After *Replace the Remote Branch*, *Force (--force)* pushes in the repository asked about only**, as
+  *Force with Lease* does.
 - **The merge tool's buttons for a file one side deleted run fewer git processes**: *Delete the file* one,
   *Keep modified version* at most two on a file as git left it (there were up to three), which counts on
   Windows with an antivirus.

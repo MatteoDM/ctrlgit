@@ -24,6 +24,12 @@ pub struct SectionHeader {
     pub clicked: bool,
 }
 
+/// The id under which the section `title` of repository `root` keeps whether it is open: the
+/// repository's own until its tab closes ([`crate::view_state`]).
+pub fn section_header_id(ctx: &egui::Context, root: &str, title: &str) -> egui::Id {
+    egui::Id::unique(("panel-section", crate::view_state::of(ctx, root), title))
+}
+
 /// A section's header: its title on the left, opened and closed by a click on it or on its
 /// arrow as the sidebar's sections are (`disclosure::section_title`), and the section's button,
 /// if any, on the right; a click on it never closes the section.
@@ -49,7 +55,7 @@ pub fn section_header(
                 |ui| {
                     crate::disclosure::section_title(
                         ui,
-                        egui::Id::unique(("panel-section", root, title)),
+                        section_header_id(ui.ctx(), root, title),
                         egui::RichText::new(format!("{title} ({count})"))
                             .font(font_body())
                             .strong(),

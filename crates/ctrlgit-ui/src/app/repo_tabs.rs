@@ -117,6 +117,7 @@ impl CtrlGitApp {
                 self.repo_work.forget(&path);
                 ctrlgit_core::git::inproc::forget_repository(&path);
                 self.repo_views.remove(&path);
+                crate::view_state::forget(&self.repaint, &path);
                 if self.repo_root == path {
                     // Said with the removal: no read follows to say it later.
                     closed = self.close_what_is_about_the_repository_left("");
@@ -152,6 +153,9 @@ impl CtrlGitApp {
         self.repo_work.forget(&removed);
         ctrlgit_core::git::inproc::forget_repository(&removed);
         self.repo_views.remove(&removed);
+        // Its folders and sections open, kept by egui: opened again, it starts as at first
+        // (decision D5 of Matteo, 14/12/2026).
+        crate::view_state::forget(&self.repaint, &removed);
         if is_active {
             let next_index = if index >= self.open_repo_tabs.len() {
                 self.open_repo_tabs.len().saturating_sub(1)

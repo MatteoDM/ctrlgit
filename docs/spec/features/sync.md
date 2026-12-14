@@ -18,7 +18,9 @@ Brings every remote's branches and tags up to date without touching the local br
   Remotes*; the palette.
 - **Commands**: `PaletteCommand::Fetch` (*Git: Fetch All Remotes*).
 - **Plan**: `git fetch --all [--prune]` (`--prune` while `ctrlgit.fetch.autoPrune` is on), then `git ls-remote --tags
-  <remote>` for each remote, for `tag.remote-tags`.
+  <remote>` for each remote, for `tag.remote-tags`: also when the fetch failed for one remote (*could not fetch
+  <remote>*, or *could not fetch '<remote>' (exit code: <n>)* with `fetch.parallel`: the others' lists are read, that one keeps its last list and is not asked again); none when the fetch
+  failed without naming a remote (the only one could not be reached), or was cancelled.
 - **Thread**: background, as a git action (*Fetch all remotes*); cancellable (`sync.cancel`).
 - **Danger**: None: only remote branches and tags move; with prune, the remote branches the remote no longer has go.
 - **Undo**: nothing to undo.
@@ -31,7 +33,10 @@ Brings every remote's branches and tags up to date without touching the local br
   `ssh.known-host-prompt`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::auto_prune_removes_the_remote_branches_deleted_on_the_remote_and_only_when_asked`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
-  `crates/ctrlgit-core/tests/refresh_ops.rs::tags_deleted_locally_stay_visible_as_remote_tags_until_restored`.
+  `crates/ctrlgit-core/tests/refresh_ops.rs::tags_deleted_locally_stay_visible_as_remote_tags_until_restored`,
+  `refresh_ops.rs::tag_remote_tags__a_fetch_failing_for_one_remote_still_lists_the_others`,
+  `refresh_ops.rs::tag_remote_tags__a_parallel_fetch_failing_for_one_remote_still_lists_the_others`,
+  `refresh_ops.rs::tag_remote_tags__a_fetch_of_an_unreachable_only_remote_lists_nothing`.
 
 Acceptance:
 
@@ -56,7 +61,9 @@ current; it never asks anything.
   in the repository, no Performance Report measures (the fetch runs when it ends), and it has a remote. Only the
   repository shown is fetched.
 - **Reads**: an `Instant` per frame, no git and no file.
-- **Plan**: `git fetch --all --no-write-fetch-head --quiet [--prune]`, with git's prompts off.
+- **Plan**: `git fetch --all --no-write-fetch-head --quiet [--prune]`, with git's prompts off; then `git ls-remote
+  --tags <remote>` for each remote (`tag.remote-tags`), also when the fetch failed for one of them, as `sync.fetch`
+  does (the remote that failed is not asked again).
 - **Thread**: background, on a thread of its own, after the writes queued in the repository and never beside one;
   **Cancel** stops it (*Background fetch* in the status bar).
 - **Danger**: None.
@@ -72,7 +79,9 @@ current; it never asks anything.
   `refresh_ops.rs::a_background_fetch_stopped_by_a_question_is_told_apart_from_a_failure`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed`,
   `crates/ctrlgit-core/tests/test_push_ops.rs::force_with_lease_refuses_after_a_background_fetch`,
-  `e2e_tests/perf_report.rs::e2e_the_performance_report_holds_the_background_fetch_until_it_ends`.
+  `e2e_tests/perf_report.rs::e2e_the_performance_report_holds_the_background_fetch_until_it_ends`,
+  `refresh_ops.rs::tag_remote_tags__a_background_fetch_failing_for_one_remote_still_lists_the_others`,
+  `e2e_tests/remote_tags.rs::tag_delete__a_tag_deleted_from_the_graph_stays_as_the_remotes_after_a_failed_background_fetch`.
 
 Acceptance:
 
@@ -128,6 +137,9 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
 - **Plan**: `git pull` with, by mode: as set in git (adds `--no-rebase` only when neither `pull.rebase`,
   `branch.<b>.rebase` nor `pull.ff` is set), `--no-rebase`, `--rebase` (`--rebase=merges` when the configuration says
   merges), `--ff-only`; then `--autostash` with `ctrlgit.pull.autostash`, `--prune` with `ctrlgit.fetch.autoPrune`.
+  When the pull fetched (`FETCH_HEAD` written, even if a conflict or a hook stopped it after), `git ls-remote --tags
+  <remote>` of the remote it fetched from (`branch.<b>.remote`, else `origin`; `tag.remote-tags`), on the pull's
+  thread; the other remotes' lists stay as the last fetch read them.
 - **Thread**: background, as a git action labelled *Pull*, *Pull (merge)*, *Pull (rebase)*, *Pull (fast-forward only)*;
   cancellable.
 - **Danger**: None: nothing is thrown away; a conflict stops it as git does.
@@ -145,7 +157,8 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   `crates/ctrlgit-core/tests/git_autostash.rs::a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git`,
   `crates/ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_pull_whose_autostash_would_delete_an_ignored_file_asks_first`,
   `autostash.rs::e2e_a_pull_reads_with_git_only_when_the_list_may_be_old`,
-  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
+  `crates/ctrlgit-core/tests/refresh_ops.rs::tag_remote_tags__a_pull_lists_the_remotes_tags`.
 
 Acceptance:
 
@@ -169,7 +182,7 @@ Pulls a branch of a remote that is not the upstream, leaving the upstream as it 
 - **Commands**: `PaletteCommand::PullFrom` (*Git: Pull From…*).
 - **Asks**: **Pull From**: *<mode> from a branch of a remote; the upstream stays as it is.*, the remote and the branch,
   **Pull from <remote>/<branch>** or *Cancel*.
-- **Plan**: `git pull <flags of sync.pull> <remote> <branch>`.
+- **Plan**: `git pull <flags of sync.pull> <remote> <branch>`; then the tag list of `<remote>`, as `sync.pull`.
 - **Thread**: background; cancellable.
 - **Danger**: None.
 - **Undo**: not undone, as `sync.pull`.
@@ -402,22 +415,30 @@ commits the branch never had.
 - **After**: *Force-pushed '<b>' (--force-with-lease) successfully* or *(--force)*; failure *Force push failed:
   <message>*.
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: *Nothing was pushed:
-  answer the dialog open first, then force push again*. Lease: *'<origin/b>' has N commit(s) that '<b>' never contained,
-  probably pushed by someone else: a force push would delete them. Pull them first, or use Force (--force) if they must
-  go.*
+  answer the dialog open first, then force push again*. Lease, before git runs, said as it is and as a failure (what
+  matters first, for a status bar 1280 pixels wide): *Nothing pushed: '<origin/b>' has N commit(s) '<b>'
+  never had, which a force push would delete. Pull them first, or use Force (--force) if they must go.* After
+  *Replace the Remote Branch*, **Force (--force)** pushes in the repository asked about only, as **Force with Lease**
+  does: answered with another repository shown, *Nothing was pushed: the question was about <repository>, which is no
+  longer shown; push again there*.
 - **Uses**: `submodule.push-first`, `sync.push-refused`, `hooks.retry-without-hooks`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::force_with_lease_refuses_when_the_remote_moved_since_the_last_fetch`,
   `test_push_ops.rs::force_with_lease_pushes_a_rewritten_branch_nobody_else_touched`,
   `test_push_ops.rs::force_with_lease_protects_a_branch_without_an_upstream`,
   `test_push_ops.rs::a_force_push_of_a_named_branch_pushes_it_where_git_does_and_only_while_checked_out`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_force_push_with_lease_refuses_a_colleagues_work_and_force_overwrites_it`,
-  `remotes.rs::e2e_a_forks_force_push_confirmation_names_the_fork_it_replaces`.
+  `remotes.rs::e2e_a_forks_force_push_confirmation_names_the_fork_it_replaces`,
+  `e2e_tests/dialogs.rs::sync_force_push__the_plain_force_of_a_question_about_another_repository_pushes_nothing`,
+  `e2e_tests/branch_drag_and_drop.rs::branch_drag_and_drop__a_refused_force_push_says_to_merge_or_rebase_first`.
 
 Acceptance:
 
 - [ ] *Git: Force Push Current Branch…* opens **Confirm Force Push** and nothing is pushed before a button.
-- [ ] With a colleague's commit on the remote, **Force with Lease (Safe)** refuses with *… commit(s) that '<b>' never
-      contained …* and the remote is unchanged.
+- [ ] With a colleague's commit on the remote, **Force with Lease (Safe)** refuses with *Nothing pushed: … commit(s) by
+      someone else that '<b>' never had …*, red in the status bar and readable there at 1280 pixels, and the remote is
+      unchanged.
+- [ ] **Force (--force)** of a confirmation that followed *Replace the Remote Branch* in another repository than the
+      one shown pushes nothing.
 - [ ] **Force (--force)** then replaces it and the status says *Force-pushed '<b>' (--force) successfully*.
 - [ ] A branch whose push goes to a fork names the fork's branch in the dialog.
 - [ ] On a detached HEAD the command is dimmed with "HEAD is not on a branch".

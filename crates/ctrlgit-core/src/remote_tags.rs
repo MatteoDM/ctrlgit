@@ -1,51 +1,82 @@
-//! Tags published on remotes. Git keeps no local refs for them, so after every fetch their list
-//! is read with `git ls-remote --tags` and cached in `<common git dir>/ctrlgit/remote-tags`.
-//! A tag deleted locally but still on a remote can then be shown, restored or deleted there.
+//! Tags published on remotes. Git keeps no local refs for them, so after every fetch, pull and
+//! clone their list is read with `git ls-remote --tags` and cached in
+//! `<common git dir>/ctrlgit/remote-tags`. A tag deleted locally but still on a remote can then
+//! be shown, restored or deleted there, and a local tag says whether a remote has it.
 
 use crate::error::{AppError, AppResult};
 use crate::git::exec::{git_exec, git_exec_without_prompts};
 use crate::git::gitdir::resolve_git_dirs;
-use crate::types::{NamedRef, RemoteTag};
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use crate::types::{NamedRef, RemoteTag, TagOnRemotes};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 /// One cached line: (remote, tag name, commit the tag points to).
 type Entry = (String, String, String);
 
+/// What the cache holds: the tags of each remote, and the remotes whose list was read at least
+/// once (a remote with no tag at all is read too). A remote line is `remote<TAB>`: two fields,
+/// which a CtrlGit before 0.33 skips as it skips every line that does not split in three.
+///
+/// A file of 0.33 or later starts with [`HEADER`] (one field: skipped before 0.33 too), and then
+/// only its `remote<TAB>` lines say which lists were read: a tag pushed from CtrlGit adds a line
+/// for its remote without reading that remote's list. A file without it was written by an older
+/// CtrlGit, which wrote lines only for the remotes it had read.
+#[derive(Default)]
+struct Cache {
+    entries: Vec<Entry>,
+    read: BTreeSet<String>,
+}
+
+/// The first line of a cache written by CtrlGit 0.33 or later.
+const HEADER: &str = "# ctrlgit remote-tags 2";
+
 /// Where the remote tag list of a repository is cached; shared by its linked worktrees.
 pub fn cache_path(root: &Path) -> Option<PathBuf> {
     resolve_git_dirs(root).map(|dirs| dirs.common_dir.join("ctrlgit").join("remote-tags"))
 }
 
-fn read_entries(root: &Path) -> Vec<Entry> {
+fn read_cache(root: &Path) -> Cache {
     let Some(content) = cache_path(root).and_then(|path| fs::read_to_string(path).ok()) else {
-        return Vec::new();
+        return Cache::default();
     };
-    content
-        .lines()
-        .filter_map(|line| {
-            let mut fields = line.splitn(3, '\t');
-            Some((
-                fields.next()?.to_string(),
-                fields.next()?.to_string(),
-                fields.next()?.to_string(),
-            ))
-        })
-        .collect()
+    let mut cache = Cache::default();
+    let current_format = content.lines().next() == Some(HEADER);
+    for line in content.lines() {
+        let mut fields = line.splitn(3, '\t');
+        match (fields.next(), fields.next(), fields.next()) {
+            (Some(remote), Some(tag), Some(commit)) if !tag.is_empty() => {
+                if !current_format {
+                    cache.read.insert(remote.to_string());
+                }
+                cache
+                    .entries
+                    .push((remote.to_string(), tag.to_string(), commit.to_string()));
+            }
+            (Some(remote), Some(""), None) if !remote.is_empty() => {
+                cache.read.insert(remote.to_string());
+            }
+            _ => {}
+        }
+    }
+    cache
 }
 
 /// Writes the cache only when it changed: its mtime is part of the history fingerprint, so a
 /// fetch that finds the same tags must not cause a full refresh.
-fn write_entries(root: &Path, mut entries: Vec<Entry>) -> AppResult<()> {
+fn write_cache(root: &Path, mut cache: Cache) -> AppResult<()> {
     let path =
         cache_path(root).ok_or_else(|| AppError::General("Not a Git working tree".to_string()))?;
-    entries.sort();
-    entries.dedup();
-    let content: String = entries
-        .iter()
-        .map(|(remote, tag, commit)| format!("{remote}\t{tag}\t{commit}\n"))
-        .collect();
+    cache.entries.sort();
+    cache.entries.dedup();
+    let mut content = format!("{HEADER}\n");
+    content.extend(cache.read.iter().map(|remote| format!("{remote}\t\n")));
+    content.extend(
+        cache
+            .entries
+            .iter()
+            .map(|(remote, tag, commit)| format!("{remote}\t{tag}\t{commit}\n")),
+    );
     if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
         return Ok(());
     }
@@ -80,28 +111,49 @@ pub fn parse_ls_remote_tags(output: &str) -> BTreeMap<String, String> {
 /// Re-reads the tags of every remote. A remote that cannot be reached keeps its previous list;
 /// the call fails only when no remote answered.
 pub fn refresh_remote_tags(root: &str) -> AppResult<()> {
+    refresh_where(root, |_| true)
+}
+
+/// [`refresh_remote_tags`] of `only` when given (the remote a pull fetched from: one
+/// `ls-remote` instead of one per remote); a name that is not a remote (a URL, `.`) reads
+/// nothing.
+pub fn refresh_remote_tags_of(root: &str, only: Option<&str>) -> AppResult<()> {
+    refresh_where(root, |remote| only.is_none_or(|only| only == remote))
+}
+
+/// [`refresh_remote_tags`] of the remotes but `failed` (those a fetch could not reach just
+/// now: asking them again would wait for the same timeout); theirs stay as last read.
+pub fn refresh_remote_tags_except(root: &str, failed: &[String]) -> AppResult<()> {
+    refresh_where(root, |remote| !failed.iter().any(|f| f == remote))
+}
+
+fn refresh_where(root: &str, read: impl Fn(&str) -> bool) -> AppResult<()> {
     let remotes: Vec<String> = git_exec(root, &["remote"])?
         .lines()
         .map(str::trim)
         .filter(|remote| !remote.is_empty())
         .map(str::to_string)
         .collect();
-    if remotes.is_empty() {
+    let to_read: Vec<&String> = remotes.iter().filter(|remote| read(remote)).collect();
+    if to_read.is_empty() {
         return Ok(());
     }
 
     let root_path = Path::new(root);
-    let mut entries = read_entries(root_path);
+    let mut cache = read_cache(root_path);
     let mut first_error = None;
     let mut answered = 0;
-    for remote in &remotes {
+    for remote in to_read {
         // Read after every fetch, the background one too: it never asks.
         let output = git_exec_without_prompts(root, &["ls-remote", "--tags", remote.as_str()]);
         match output {
             Ok(output) => {
                 answered += 1;
-                entries.retain(|(cached_remote, _, _)| cached_remote != remote);
-                entries.extend(
+                cache.read.insert(remote.clone());
+                cache
+                    .entries
+                    .retain(|(cached_remote, _, _)| cached_remote != remote);
+                cache.entries.extend(
                     parse_ls_remote_tags(&output)
                         .into_iter()
                         .map(|(tag, commit)| (remote.clone(), tag, commit)),
@@ -114,8 +166,11 @@ pub fn refresh_remote_tags(root: &str) -> AppResult<()> {
     }
     // Forget remotes that were removed from the configuration.
     let known: HashSet<&String> = remotes.iter().collect();
-    entries.retain(|(remote, _, _)| known.contains(remote));
-    write_entries(root_path, entries)?;
+    cache
+        .entries
+        .retain(|(remote, _, _)| known.contains(remote));
+    cache.read.retain(|remote| known.contains(remote));
+    write_cache(root_path, cache)?;
 
     match first_error {
         Some(error) if answered == 0 => Err(error),
@@ -126,26 +181,57 @@ pub fn refresh_remote_tags(root: &str) -> AppResult<()> {
 /// Records that `tag` now exists on `remote` (after pushing it).
 pub fn remember_remote_tag(root: &str, remote: &str, tag: &str, commit: &str) -> AppResult<()> {
     let root_path = Path::new(root);
-    let mut entries = read_entries(root_path);
-    entries.retain(|(r, t, _)| !(r == remote && t == tag));
-    entries.push((remote.to_string(), tag.to_string(), commit.to_string()));
-    write_entries(root_path, entries)
+    let mut cache = read_cache(root_path);
+    cache.entries.retain(|(r, t, _)| !(r == remote && t == tag));
+    cache
+        .entries
+        .push((remote.to_string(), tag.to_string(), commit.to_string()));
+    write_cache(root_path, cache)
 }
 
 /// Records that `tag` was deleted from `remote`.
 pub fn forget_remote_tag(root: &str, remote: &str, tag: &str) -> AppResult<()> {
     let root_path = Path::new(root);
-    let mut entries = read_entries(root_path);
-    entries.retain(|(r, t, _)| !(r == remote && t == tag));
-    write_entries(root_path, entries)
+    let mut cache = read_cache(root_path);
+    cache.entries.retain(|(r, t, _)| !(r == remote && t == tag));
+    write_cache(root_path, cache)
+}
+
+/// What the remotes' tag lists say about this repository's tags, from one read of the cache.
+#[derive(Debug, Default)]
+pub struct RemoteTagsSeen {
+    /// Tags on a remote and not here ([`RepoState::remote_only_tags`](crate::types::RepoState)).
+    pub remote_only: Vec<RemoteTag>,
+    /// Local tags a remote has, by name.
+    pub on_remotes: BTreeMap<String, TagOnRemotes>,
+    /// The remotes whose list was read at least once.
+    pub read: Vec<String>,
 }
 
 /// Tags that exist on at least one remote but not locally, sorted by name.
 pub fn remote_only_tags(root: &str, local_tags: &[NamedRef]) -> Vec<RemoteTag> {
-    let local: HashSet<&str> = local_tags.iter().map(|tag| tag.name.as_str()).collect();
+    remote_tags_seen(root, local_tags).remote_only
+}
+
+/// The cache read once and set against `local_tags` (their `hash` the commit, peeled): the tags
+/// only on a remote, the local tags a remote has on the same commit or on another, and which
+/// remotes were read. No git: the list was read after the last fetch, pull or clone.
+pub fn remote_tags_seen(root: &str, local_tags: &[NamedRef]) -> RemoteTagsSeen {
+    let local: HashMap<&str, &str> = local_tags
+        .iter()
+        .map(|tag| (tag.name.as_str(), tag.hash.as_str()))
+        .collect();
+    let cache = read_cache(Path::new(root));
+    let mut on_remotes: BTreeMap<String, TagOnRemotes> = BTreeMap::new();
     let mut by_name: BTreeMap<String, (String, BTreeSet<String>)> = BTreeMap::new();
-    for (remote, tag, commit) in read_entries(Path::new(root)) {
-        if local.contains(tag.as_str()) {
+    for (remote, tag, commit) in cache.entries {
+        if let Some(here) = local.get(tag.as_str()) {
+            let seen = on_remotes.entry(tag).or_default();
+            if *here == commit {
+                seen.same_commit.push(remote);
+            } else {
+                seen.other_commit.push((remote, commit));
+            }
             continue;
         }
         let entry = by_name
@@ -153,14 +239,19 @@ pub fn remote_only_tags(root: &str, local_tags: &[NamedRef]) -> Vec<RemoteTag> {
             .or_insert_with(|| (commit, BTreeSet::new()));
         entry.1.insert(remote);
     }
-    by_name
+    let remote_only = by_name
         .into_iter()
         .map(|(name, (hash, remotes))| RemoteTag {
             name,
             hash,
             remotes: remotes.into_iter().collect(),
         })
-        .collect()
+        .collect();
+    RemoteTagsSeen {
+        remote_only,
+        on_remotes,
+        read: cache.read.into_iter().collect(),
+    }
 }
 
 #[cfg(test)]

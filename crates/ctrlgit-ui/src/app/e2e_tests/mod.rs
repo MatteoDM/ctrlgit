@@ -2291,6 +2291,7 @@ mod open_state;
 mod palette;
 mod perf_report;
 mod pull_request_window;
+mod remote_tags;
 mod remotes;
 mod repo_management;
 mod repos;

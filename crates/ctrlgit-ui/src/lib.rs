@@ -31,6 +31,7 @@ pub mod theme_picker;
 pub mod toggles;
 pub mod tool_probe;
 pub mod toolbar;
+pub mod view_state;
 pub mod window_state;
 mod worker;
 

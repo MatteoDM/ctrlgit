@@ -25,9 +25,8 @@ fn section_arrow(d: &Driver, title: &str) -> Pos2 {
 
 /// Whether the changes panel's section kept under `id` is open.
 fn section_open(d: &Driver, id: &str) -> Option<bool> {
-    d.ctx.data_mut(|data| {
-        data.get_persisted::<bool>(crate::inspector::section_id(id, &d.app.repo_root))
-    })
+    let id = crate::inspector::section_id(&d.ctx, id, &d.app.repo_root);
+    d.ctx.data_mut(|data| data.get_persisted::<bool>(id))
 }
 
 /// Where egui's arrow of a folder row (a `CollapsingState` header) named `name` is, the
@@ -485,12 +484,21 @@ fn e2e_tab_goes_through_a_sections_header_as_it_reads() {
                 .collect();
             d.settle_until_still();
 
-            let unstaged =
-                crate::inspector::section_id(crate::inspector::UNSTAGED_SECTION, &d.app.repo_root);
-            let staged =
-                crate::inspector::section_id(crate::inspector::STAGED_SECTION, &d.app.repo_root);
-            let ignored =
-                crate::inspector::section_id(crate::inspector::IGNORED_SECTION, &d.app.repo_root);
+            let unstaged = crate::inspector::section_id(
+                &d.ctx,
+                crate::inspector::UNSTAGED_SECTION,
+                &d.app.repo_root,
+            );
+            let staged = crate::inspector::section_id(
+                &d.ctx,
+                crate::inspector::STAGED_SECTION,
+                &d.app.repo_root,
+            );
+            let ignored = crate::inspector::section_id(
+                &d.ctx,
+                crate::inspector::IGNORED_SECTION,
+                &d.app.repo_root,
+            );
             let buttons = ["Stage (2)", "Discard (2)", "Discard all", "Stage all"];
             let (start, went) = tab_from_title(&mut d, unstaged, 4);
             assert!(start.ends_with("(2)"), "{start}");
@@ -572,7 +580,8 @@ fn e2e_tab_goes_through_the_conflicts_panels_headers_as_they_read() {
                 ("Conflicted Files", "Mark all resolved"),
                 ("Resolved Files", "Restart conflicts"),
             ] {
-                let section = egui::Id::unique(("panel-section", d.app.repo_root.as_str(), title));
+                let section =
+                    crate::inspector::panel_kit::section_header_id(&d.ctx, &d.app.repo_root, title);
                 let (start, went) = tab_from_title(&mut d, section, 1);
                 assert_eq!(start, format!("{title} (1)"));
                 assert_eq!(went, [button], "Tab from the title {title}");
