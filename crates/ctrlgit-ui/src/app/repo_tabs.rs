@@ -160,6 +160,9 @@ impl CtrlGitApp {
             };
             let next_path = self.open_repo_tabs[next_index].clone();
             self.open_repository_now(next_path);
+            // The switch kept the view of the repository left, the one closed: a tab closed
+            // forgets it, its stop included (decision D3 of Matteo, 14/12/2026).
+            self.repo_views.remove(&removed);
             // The next tab waits for its trust check (a tab restored at startup, not looked at
             // yet): the closed repository leaves the screen meanwhile, and is never cached
             // again by the switch. What asked about it closes and is named first (review

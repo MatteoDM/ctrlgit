@@ -1111,6 +1111,9 @@ pub struct CtrlGitApp {
     /// Key of the conflict step that was already auto-opened, so background refreshes do not
     /// reopen the conflict editor after the user closes it on the same commit.
     last_auto_opened_conflict_key: Option<String>,
+    /// The stop the repository shown was left at, and the file its merge tool showed then
+    /// (`RepoView::conflict_stop`), until its first read says whether it is still there.
+    conflict_stop_left: Option<(String, Option<String>)>,
     /// The repository whose stop was shown as soon as git stopped (`show_stop_at_once`): its
     /// next read records the stop as shown instead of showing it again.
     stop_shown_at_once: Option<String>,
@@ -1745,6 +1748,7 @@ impl CtrlGitApp {
             trust_check: None,
             trust_at_startup: false,
             last_auto_opened_conflict_key: None,
+            conflict_stop_left: None,
             stop_shown_at_once: None,
             stash_apply_root: None,
             conflict_sidebar_override: None,
@@ -6238,7 +6242,14 @@ fn conflict_editor(
     if auto_resolve {
         editor.auto_resolve_trivial();
     }
-    let (current_label, incoming_label) = get_merge_side_labels(repo_root);
+    let (current_label, mut incoming_label) = get_merge_side_labels(repo_root);
+    // A stash CtrlGit applied that git left in conflict, with no operation in progress: B is
+    // that stash, named (0.32's phase 5: "Incoming (theirs)"). One small file read.
+    if ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(repo_root)).is_none()
+        && let Some(applied) = ctrlgit_core::ops::stash_applied_with(repo_root, &[path.to_string()])
+    {
+        incoming_label = format!("Stash '{}'", applied.subject);
+    }
     editor.current_label = current_label;
     editor.incoming_label = incoming_label;
     Ok(editor)

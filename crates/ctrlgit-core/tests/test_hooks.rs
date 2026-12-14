@@ -856,7 +856,8 @@ fn a_checkout_of_the_branch_checked_out_says_it_was_already_there() {
 /// <message>`: `prepare-commit-msg` still runs, and when it refuses, git says only that the
 /// command failed. The hook is named, and continuing — without hooks, or with the hook fixed —
 /// gives the commit its new message instead of going on past it with the old one. The panel
-/// shows that message, and one corrected there is the one committed.
+/// shows that message, by itself (`waits_for_user`), and one corrected there is the one
+/// committed.
 #[test]
 fn a_reword_refused_by_prepare_commit_msg_keeps_its_message() {
     use ctrlgit_core::interactive_rebase::{PlanStep, RebaseAction, RebaseTarget};
@@ -902,6 +903,12 @@ fn a_reword_refused_by_prepare_commit_msg_keeps_its_message() {
         }
         let detail = ctrlgit_core::ops::operation_detail(root(&repo), "rebase").expect("detail");
         assert_eq!(detail.message.as_deref(), Some("first, reworded"));
+        // A stop that waits for the user: the panel shows by itself, from a terminal's
+        // `git rebase --continue` too (counter-review of the 0.32's phase 5).
+        assert!(
+            detail.waits_for_user,
+            "{way_on}: the stop waits for the user"
+        );
         let expected = match way_on {
             "without hooks" => {
                 ctrlgit_core::ops::continue_operation_without_hooks(root(&repo), "rebase", None)

@@ -209,9 +209,10 @@ pub fn render_conflict_merge(
     action
 }
 
-/// A file one side deleted and the other changed: what each side did, and a button for each
-/// way out (as the established GUIs do), instead of a pane with no lines to tick. Each resolves
-/// the file at once, as the binary file's sides do; the changed version is shown below.
+/// A file one side deleted and the other changed, or one side added alone: what each side did,
+/// and a button for each way out (as the established GUIs do), instead of a pane with no lines
+/// to tick. Each resolves the file at once, as the binary file's sides do; the version kept is
+/// shown below, or why it is not (binary, too large).
 fn render_deleted_choice(
     ui: &mut Ui,
     state: &ConflictEditorState,
@@ -228,14 +229,26 @@ fn render_deleted_choice(
     };
     let (deleted_letter, deleted_label, deleted_color) = side(deleted);
     let (kept_letter, kept_label, kept_color) = side(kept);
+    // Added by one side alone (no base): kept or left out, never "deleted" or "changed".
+    let added = state.added_on_one_side();
     ui.add_space(6.0);
     ui.label(
-        egui::RichText::new("This file was deleted on one side and changed on the other").strong(),
+        egui::RichText::new(if added {
+            "This file was added on one side only"
+        } else {
+            "This file was deleted on one side and changed on the other"
+        })
+        .strong(),
     );
     ui.add_space(4.0);
+    let (without_it, with_it) = if added {
+        ("does not have it", "added it")
+    } else {
+        ("deleted it", "changed it")
+    };
     for (letter, label, color, what) in [
-        (deleted_letter, deleted_label, deleted_color, "deleted it"),
-        (kept_letter, kept_label, kept_color, "changed it"),
+        (deleted_letter, deleted_label, deleted_color, without_it),
+        (kept_letter, kept_label, kept_color, with_it),
     ] {
         ui.horizontal(|ui| {
             side_letter(ui, letter, color);
@@ -247,11 +260,20 @@ fn render_deleted_choice(
     ui.label("Choose what to keep; this stages and resolves the conflict at once:");
     ui.horizontal_wrapped(|ui| {
         let free = !state.version_running;
+        let (keep, keep_tip) = if added {
+            (
+                "Keep the file",
+                format!("Keep the file as {kept_letter} ({kept_label}) added it, and stage it"),
+            )
+        } else {
+            (
+                "Keep modified version",
+                format!("Keep the file as {kept_letter} ({kept_label}) changed it, and stage it"),
+            )
+        };
         if ui
-            .add_enabled(free, egui::Button::new("Keep modified version"))
-            .on_hover_text(format!(
-                "Keep the file as {kept_letter} ({kept_label}) changed it, and stage it"
-            ))
+            .add_enabled(free, egui::Button::new(keep))
+            .on_hover_text(keep_tip)
             .on_disabled_hover_text(KEEPING)
             .clicked()
         {
@@ -259,9 +281,15 @@ fn render_deleted_choice(
         }
         if ui
             .add_enabled(free, egui::Button::new("Delete the file"))
-            .on_hover_text(format!(
-                "Delete the file as {deleted_letter} ({deleted_label}) did, and stage the deletion"
-            ))
+            .on_hover_text(if added {
+                format!(
+                    "Leave the file out, as {deleted_letter} ({deleted_label}) has it, and stage the deletion"
+                )
+            } else {
+                format!(
+                    "Delete the file as {deleted_letter} ({deleted_label}) did, and stage the deletion"
+                )
+            })
             .on_disabled_hover_text(KEEPING)
             .clicked()
         {
@@ -282,8 +310,20 @@ fn render_deleted_choice(
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         side_letter(ui, kept_letter, kept_color);
-        ui.label(egui::RichText::new("The modified version").strong());
+        ui.label(
+            egui::RichText::new(if added {
+                "The file added"
+            } else {
+                "The modified version"
+            })
+            .strong(),
+        );
     });
+    // Binary, too large, a link or a submodule: said, not shown as lines.
+    if let Some(why) = state.versions.working_error.as_deref() {
+        ui.label(egui::RichText::new(why).color(Color32::GRAY));
+        return;
+    }
     // The lines are already split (`pieces`): the rows on screen alone are drawn.
     let lines: &[String] = match state.pieces.first() {
         Some(ConflictPiece::Conflict {
@@ -366,7 +406,9 @@ fn render_header(
     action: &mut Option<ConflictMergeAction>,
 ) {
     let count = state.conflict_count();
-    let count_text = if state.deleted_side().is_some() {
+    let count_text = if state.added_on_one_side() {
+        Some("(added on one side)".to_string())
+    } else if state.deleted_side().is_some() {
         Some("(deleted on one side)".to_string())
     } else {
         (count > 0).then(|| format!("({} conflict{})", count, if count == 1 { "" } else { "s" }))
@@ -500,8 +542,104 @@ fn render_header(
     }
 }
 
-/// "Output" and the conflict navigator, with what ticks alone do not do.
+/// "Output" and the conflict navigator, with what ticks alone do not do. On one row when the
+/// Output is wide enough; otherwise "Output" and the navigator on the first row and the buttons
+/// on the second, so a narrow window has no row holding only Combine's empty place (review of
+/// the 0.32, minor 6). The two groups' widths are remembered between frames to choose.
 fn render_output_toolbar(
+    ui: &mut Ui,
+    state: &mut ConflictEditorState,
+    selections_enabled: bool,
+    action: &mut Option<ConflictMergeAction>,
+) {
+    let total = state.conflict_count();
+    let resolved = state.resolved_count();
+    // One width per set of buttons: wrapped, they are not measured again, and the AI's button
+    // comes and goes with the file.
+    let ai_shown = !state.synthetic_conflict && !state.ai_off;
+    let id = ui
+        .scope_id()
+        .with(("merge_tool_output_toolbar_widths", ai_shown));
+    let (nav_width, actions_width): (f32, f32) =
+        ui.data(|data| data.get_temp(id)).unwrap_or((0.0, 0.0));
+    let measured = std::cell::Cell::new((nav_width, actions_width));
+    let nav = |ui: &mut Ui, state: &mut ConflictEditorState| {
+        let before = ui.available_width();
+        output_navigator(ui, state, selections_enabled);
+        let (_, actions) = measured.get();
+        measured.set((before - ui.available_width(), actions));
+    };
+    let buttons =
+        |ui: &mut Ui, state: &mut ConflictEditorState, action: &mut Option<ConflictMergeAction>| {
+            let before = ui.available_width();
+            output_actions(ui, state, selections_enabled, action);
+            let (nav, _) = measured.get();
+            measured.set((nav, before - ui.available_width()));
+        };
+    const MIN_LEADING: f32 = 200.0;
+    const GAP: f32 = 24.0;
+    let leading = |ui: &mut Ui| {
+        ui.label(
+            egui::RichText::new("Output")
+                .size(17.0)
+                .color(text_primary()),
+        );
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("{resolved} of {total} resolved")).color(Color32::GRAY),
+            )
+            .truncate(),
+        );
+    };
+    if ui.available_width() - nav_width - actions_width - GAP >= MIN_LEADING {
+        // One row; measured on it, never wrapped.
+        ui.horizontal(|ui| {
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                buttons(ui, state, action);
+                // Laid out from the right: the arrows come before Combine, which only some
+                // conflicts have, so going from one conflict to the next never moves them under
+                // the pointer.
+                ui.add_space(GAP);
+                nav(ui, state);
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.set_max_width(ui.available_width());
+                    leading(ui);
+                });
+            });
+        });
+    } else {
+        crate::fit::row_with_trailing(
+            ui,
+            "merge_tool_output_navigator",
+            MIN_LEADING,
+            |ui| nav(ui, state),
+            leading,
+        );
+        let width = ui.available_width();
+        // On one row when they fit, measured there; wrapped, the width remembered stays.
+        let wrap = actions_width > width;
+        ui.allocate_ui_with_layout(
+            vec2(width, 0.0),
+            egui::Layout::right_to_left(egui::Align::Center).with_main_wrap(wrap),
+            |ui| {
+                ui.set_min_width(width);
+                buttons(ui, state, action);
+            },
+        );
+        if wrap {
+            measured.set((measured.get().0, actions_width));
+        }
+    }
+    let now = measured.get();
+    if (now.0 - nav_width).abs() > 0.5 || (now.1 - actions_width).abs() > 0.5 {
+        ui.data_mut(|data| data.insert_temp(id, now));
+        ui.ctx()
+            .request_discard("merge tool's Output toolbar changed width");
+    }
+}
+
+/// The Output's buttons: Find, the AI, Clear Selections and Reset Output, from the right.
+fn output_actions(
     ui: &mut Ui,
     state: &mut ConflictEditorState,
     selections_enabled: bool,
@@ -510,122 +648,114 @@ fn render_output_toolbar(
     let total = state.conflict_count();
     let active = state.active_conflict;
     let resolved = state.resolved_count();
-    crate::fit::row_with_trailing(
-        ui,
-        "merge_tool_output_toolbar",
-        200.0,
-        |ui| {
-            if crate::toolbar::find_button(ui, true) {
-                state.request_find();
-            }
-            if !state.synthetic_conflict && !state.ai_off {
-                const ASK: &str = "Auto-resolve with AI";
-                let label = if state.ai_running() {
-                    "Asking the AI…"
-                } else {
-                    ASK
-                };
-                // As wide asking as waiting: the arrows on its left keep their place.
-                let font = egui::TextStyle::Button.resolve(ui.style());
-                let width =
-                    crate::fit::text_width(ui, ASK, font) + 2.0 * ui.spacing().button_padding.x;
-                let open = resolved < total;
-                let why_not = if state.ai_running() {
-                    "Waiting for the answer"
-                } else {
-                    state
-                        .ai_refusal()
-                        .unwrap_or("No conflict is left to resolve")
-                };
-                if ui
-                    .add_enabled(
-                        open && !state.ai_running() && state.ai_refusal().is_none(),
-                        egui::Button::new(label).min_size(vec2(width, 0.0)),
-                    )
-                    .on_hover_text("Ask the AI for the conflicts still open. You confirm what is sent, and the answer goes in the Output for you to review")
-                    .on_disabled_hover_text(why_not)
-                    .clicked()
-                {
-                    *action = Some(ConflictMergeAction::ResolveWithAi);
-                }
-            }
-            if ui
-                .add_enabled(selections_enabled, egui::Button::new("Clear Selections"))
-                .on_hover_text("Remove the lines picked for this conflict")
+    if crate::toolbar::find_button(ui, true) {
+        state.request_find();
+    }
+    if !state.synthetic_conflict && !state.ai_off {
+        const ASK: &str = "Auto-resolve with AI";
+        let label = if state.ai_running() {
+            "Asking the AI…"
+        } else {
+            ASK
+        };
+        // As wide asking as waiting: the arrows on its left keep their place.
+        let font = egui::TextStyle::Button.resolve(ui.style());
+        let width = crate::fit::text_width(ui, ASK, font) + 2.0 * ui.spacing().button_padding.x;
+        let open = resolved < total;
+        let why_not = if state.ai_running() {
+            "Waiting for the answer"
+        } else {
+            state
+                .ai_refusal()
+                .unwrap_or("No conflict is left to resolve")
+        };
+        if ui
+                .add_enabled(
+                    open && !state.ai_running() && state.ai_refusal().is_none(),
+                    egui::Button::new(label).min_size(vec2(width, 0.0)),
+                )
+                .on_hover_text("Ask the AI for the conflicts still open. You confirm what is sent, and the answer goes in the Output for you to review")
+                .on_disabled_hover_text(why_not)
                 .clicked()
             {
-                state.clear_conflict(active);
+                *action = Some(ConflictMergeAction::ResolveWithAi);
             }
-            // Laid out from the right: the arrows come before Combine, which only some conflicts
-            // have, so going from one conflict to the next never moves them under the pointer.
-            ui.add_space(24.0);
-            if let Some(forward) = crate::toolbar::arrow_steps(
-                ui,
-                14.0,
-                total > 1,
-                "Previous conflict, before the first the last (Shift+F7)",
-                "Next conflict, after the last the first (F7)",
-            ) {
-                state.step_conflict(forward);
-                ui.ctx().request_repaint();
-            }
-            // "conflict n of m" as wide as its widest, and Combine's place kept where the conflict
-            // has none: the row is as wide for every conflict, so it does not go to two lines
-            // for one and back to one for the next, moving the arrows up and down.
-            let row_height = ui.spacing().interact_size.y;
-            let body = egui::TextStyle::Body.resolve(ui.style());
-            let count_width =
-                crate::fit::text_width(ui, &format!("conflict {total} of {total}"), body);
-            fixed_cell(
-                ui,
-                count_width,
-                row_height,
-                egui::Layout::right_to_left(egui::Align::Center),
-                |ui| {
-                    ui.label(
-                        egui::RichText::new(format!("conflict {} of {}", active + 1, total))
-                            .color(conflict()),
-                    );
-                },
-            );
-            ui.add_space(12.0);
-            const COMBINED: &str = "\u{E182} Combine";
-            let button = egui::TextStyle::Button.resolve(ui.style());
-            let combine_width =
-                crate::fit::text_width(ui, COMBINED, button) + 2.0 * ui.spacing().button_padding.x;
-            if state.shared_lines(active) > 0 {
-                let label = if state.combined.get(active).copied().unwrap_or(false) {
-                    COMBINED
-                } else {
-                    "Combine"
-                };
-                if tool_button(ui, label, purple(), selections_enabled, combine_width)
-                    .on_hover_text(
-                        "Keep the changes of both sides, with the lines they have alike only once",
-                    )
-                    .clicked()
-                {
-                    state.combine(active);
-                }
-            } else {
-                ui.allocate_exact_size(vec2(combine_width, row_height), egui::Sense::hover());
-            }
-        },
+    }
+    if ui
+        .add_enabled(selections_enabled, egui::Button::new("Clear Selections"))
+        .on_hover_text("Remove the lines picked for this conflict")
+        .clicked()
+    {
+        state.clear_conflict(active);
+    }
+    // The whole file, as opened: asked first, picks have no undo (Matteo, 14/12/2026).
+    if ui
+        .add_enabled(state.can_reset_output(), egui::Button::new("Reset Output"))
+        .on_hover_text(
+            "Put every conflict of this file back as it was when opened: the lines picked \
+                 and the text typed go. Asks first; the file on disk is not touched",
+        )
+        .on_disabled_hover_text("Nothing picked or typed since the file was opened")
+        .clicked()
+    {
+        *action = Some(ConflictMergeAction::ResetOutput);
+    }
+}
+
+/// The conflict navigator: the arrows, "conflict n of m" and Combine, from the right.
+fn output_navigator(ui: &mut Ui, state: &mut ConflictEditorState, selections_enabled: bool) {
+    let total = state.conflict_count();
+    let active = state.active_conflict;
+    if let Some(forward) = crate::toolbar::arrow_steps(
+        ui,
+        14.0,
+        total > 1,
+        "Previous conflict, before the first the last (Shift+F7)",
+        "Next conflict, after the last the first (F7)",
+    ) {
+        state.step_conflict(forward);
+        ui.ctx().request_repaint();
+    }
+    // "conflict n of m" as wide as its widest, and Combine's place kept where the conflict
+    // has none: the row is as wide for every conflict, so it does not go to two lines
+    // for one and back to one for the next, moving the arrows up and down.
+    let row_height = ui.spacing().interact_size.y;
+    let body = egui::TextStyle::Body.resolve(ui.style());
+    let count_width = crate::fit::text_width(ui, &format!("conflict {total} of {total}"), body);
+    fixed_cell(
+        ui,
+        count_width,
+        row_height,
+        egui::Layout::right_to_left(egui::Align::Center),
         |ui| {
             ui.label(
-                egui::RichText::new("Output")
-                    .size(17.0)
-                    .color(text_primary()),
-            );
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(format!("{resolved} of {total} resolved"))
-                        .color(Color32::GRAY),
-                )
-                .truncate(),
+                egui::RichText::new(format!("conflict {} of {}", active + 1, total))
+                    .color(conflict()),
             );
         },
     );
+    ui.add_space(12.0);
+    const COMBINED: &str = "\u{E182} Combine";
+    let button = egui::TextStyle::Button.resolve(ui.style());
+    let combine_width =
+        crate::fit::text_width(ui, COMBINED, button) + 2.0 * ui.spacing().button_padding.x;
+    if state.shared_lines(active) > 0 {
+        let label = if state.combined.get(active).copied().unwrap_or(false) {
+            COMBINED
+        } else {
+            "Combine"
+        };
+        if tool_button(ui, label, purple(), selections_enabled, combine_width)
+            .on_hover_text(
+                "Keep the changes of both sides, with the lines they have alike only once",
+            )
+            .clicked()
+        {
+            state.combine(active);
+        }
+    } else {
+        ui.allocate_exact_size(vec2(combine_width, row_height), egui::Sense::hover());
+    }
 }
 
 pub(super) fn monospace_char_width(ui: &Ui) -> f32 {
@@ -1309,6 +1439,13 @@ fn pane_cell(
     }
 
     paint_gutter(ui, gutter, strength.map(|strength| (spec.color, strength)));
+    // A drag from the line numbers is not one in the text scrolled under them (no hidden
+    // selection, as in the Output). Drag only: a click there still ticks the line.
+    let _ = ui.interact(
+        gutter,
+        egui::Id::unique(("merge-gutter", side_slot(spec.side), row)),
+        egui::Sense::drag(),
+    );
     if !line.placeholder {
         let font = egui::TextStyle::Monospace.resolve(ui.style());
         ui.painter().text(
@@ -1419,7 +1556,7 @@ fn render_output_editor(
     height: f32,
     focus_lines: Option<(usize, usize, u8)>,
 ) {
-    let gutter_width = ORIGIN_WIDTH + LINE_NUMBER_WIDTH + 8.0;
+    let gutter_width = ORIGIN_WIDTH + LINE_NUMBER_WIDTH + OUTPUT_NUMBER_GAP;
     let font: FontId = egui::TextStyle::Monospace.resolve(ui.style());
     // What the editor measured; the font's own height can be a fraction off, too much over a
     // long file.
@@ -1660,6 +1797,15 @@ fn render_output_editor(
                         conflict + 1
                     ));
             }
+            // A line between the numbers and the text: scrolled sideways, the text cut at the
+            // gutter read as one with its number ("11 22 main_word_023", review of the 0.32,
+            // minor 5). Halfway between the numbers and the gutter's edge, where the text
+            // starts; as gray as the numbers, fainter.
+            ui.painter().vline(
+                pin + ORIGIN_WIDTH + LINE_NUMBER_WIDTH + OUTPUT_NUMBER_GAP / 2.0,
+                visible.y_range(),
+                Stroke::new(1.0, Color32::GRAY.gamma_multiply(0.45)),
+            );
             ui.painter().set(backgrounds, egui::Shape::Vec(shapes));
         });
     });

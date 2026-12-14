@@ -484,7 +484,11 @@ pub fn render_operation_panel(
                 };
                 let skip = ui
                     .add(egui::Button::new(egui::RichText::new(label).font(font_small()).color(text_dim())).frame(false))
-                    .on_hover_text("Drop this commit (and any resolution of its conflicts) and go on with the next one");
+                    .on_hover_text(if kind == "am" {
+                        "Drop this patch (and any resolution of its conflicts) and go on with the next one"
+                    } else {
+                        "Drop this commit (and any resolution of its conflicts) and go on with the next one"
+                    });
                 if skip.clicked() {
                     action = Some(InspectorAction::SkipOperation(kind.to_string()));
                 }

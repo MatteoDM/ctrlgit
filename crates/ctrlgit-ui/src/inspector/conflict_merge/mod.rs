@@ -65,7 +65,11 @@ const FRAME_MARGIN: i8 = 4;
 /// Where the text starts in a pane and in the output.
 const PANE_TEXT_LEFT: f32 = ACCENT_BAR_WIDTH + 2.0 + LINE_NUMBER_WIDTH + SELECT_WIDTH + 4.0;
 
-const OUTPUT_TEXT_LEFT: f32 = ORIGIN_WIDTH + LINE_NUMBER_WIDTH + 8.0 + 4.0;
+/// Between the output's line numbers and its text, with a line halfway (review of the 0.32,
+/// minor 5).
+const OUTPUT_NUMBER_GAP: f32 = 12.0;
+
+const OUTPUT_TEXT_LEFT: f32 = ORIGIN_WIDTH + LINE_NUMBER_WIDTH + OUTPUT_NUMBER_GAP + 4.0;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Side {
@@ -102,6 +106,9 @@ pub struct ConflictEditorState {
     /// The output as the file was opened (after any automatic picks): anything else is work
     /// the user did and has not saved.
     opened_proposal: String,
+    /// The picks and the conflicts marked done as the file was opened (after any automatic
+    /// picks): what *Reset Output* brings back.
+    opened_picks: (Vec<Vec<LineRef>>, Vec<bool>),
     /// The lines of each conflict in `generated_proposal`.
     generated_ranges: Vec<Range<usize>>,
     pub versions: ConflictVersions,
@@ -188,4 +195,6 @@ pub enum ConflictMergeAction {
     AskAiAgain(usize),
     /// Go to the next conflicted file, or the previous one.
     StepFile(bool),
+    /// *Reset Output*: ask, then put the file's Output back as it was when opened.
+    ResetOutput,
 }

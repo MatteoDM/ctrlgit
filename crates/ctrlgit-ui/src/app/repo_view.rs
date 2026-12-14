@@ -72,6 +72,11 @@ pub(super) struct RepoView {
     /// An action of it a hook may have stopped while another repository was shown: said on the
     /// return (`CtrlGitApp::keep_hook_stop_unread`).
     hook_unread: Option<super::hooks::UnreadHookStop>,
+    /// The stop of an operation already shown when the repository was left
+    /// (`CtrlGitApp::last_auto_opened_conflict_key`), with the file the merge tool showed then:
+    /// back at the same stop, a merge tool closed stays closed and one open comes back on that
+    /// file (decision D3 of Matteo, 14/12/2026).
+    conflict_stop: Option<(String, Option<String>)>,
 }
 
 impl Default for RepoView {
@@ -118,6 +123,7 @@ impl Default for RepoView {
             hook_note_dismissed: false,
             hook_notice: None,
             hook_unread: None,
+            conflict_stop: None,
         }
     }
 }
@@ -270,6 +276,17 @@ impl CtrlGitApp {
             hook_note_dismissed: std::mem::take(&mut inspector.hook_note_dismissed),
             hook_notice: self.hook_notice.take(),
             hook_unread: self.hook_unread.take(),
+            // A return not read yet keeps what it was left with.
+            conflict_stop: self.conflict_stop_left.take().or_else(|| {
+                self.last_auto_opened_conflict_key.clone().map(|stop| {
+                    let file = self
+                        .inspector_state
+                        .conflict_editor
+                        .as_ref()
+                        .map(|editor| editor.path.clone());
+                    (stop, file)
+                })
+            }),
         }
     }
 
@@ -324,6 +341,8 @@ impl CtrlGitApp {
         self.hook_notice = view.hook_notice;
         // Settled by the first read of it (`settle_hook_notes`).
         self.hook_unread = view.hook_unread;
+        // Settled by the first read of it (`maybe_auto_open_conflict_view`).
+        self.conflict_stop_left = view.conflict_stop;
 
         self.sidebar_state.tab = view.sidebar_tab;
         self.sidebar_state.expanded_folders = view.files_open_folders;

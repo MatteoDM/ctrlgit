@@ -27,7 +27,7 @@ Revisione della release del 10/12/2026: [`reviews/REVISIONE_RELEASE_0.31.0.md`](
 3, 6, 11 e 20 corretti prima della release (fase 5b di [`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md)); gli
 altri 21 minori (4, 5, 7–10, 12–19, 21–27) sono nelle voci qui sotto che la citano, il 4 anche nei *Limiti noti*.
 
-Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md) (diff `v0.31.0..a254e7ae`). I1–I9 e i minori 1, 7, 25 e 26 corretti prima della release (fase 8b di [`reviews/PIANO_0_32.md`](reviews/PIANO_0_32.md)); gli altri 25 minori (2–6, 8–24, 27–29) e le domande D3–D7 sono nella voce *Dalla revisione mirata della 0.32* qui sotto; il residuo di I1 e il minore 20 anche nei *Known issues* della 0.32.0.
+Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md) (diff `v0.31.0..a254e7ae`). I1–I9 e i minori 1, 7, 25 e 26 corretti prima della release (fase 8b di [`reviews/PIANO_0_32.md`](reviews/PIANO_0_32.md)); gli altri 25 minori (2–6, 8–24, 27–29) e le domande D3–D7 sono nella voce *Dalla revisione mirata della 0.32* qui sotto (i minori 2–6 e le domande D3 e D6 chiusi nella fase 3 della 0.33, [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)); il residuo di I1 e il minore 20 anche nei *Known issues* della 0.32.0.
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
@@ -151,17 +151,6 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
 - [ ] **Dalla revisione mirata della 0.32** ([`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md),
   dove ogni punto ha dove, percorso e correzione proposta). Nessuno è una regressione dalla 0.31.0, salvo il 15. **S**
   ciascuno dove non è detto altro.
-  - *La fermata e lo strumento di merge*:
-    - **minore 2**, "added by us/them" detto come cancellato/modificato. **Fatto quando** per `AU`/`UA` lo
-      strumento dice "added on one side only" con *Keep the file* e *Delete the file*, con un test;
-    - **minore 3**, un file binario cancellato/modificato senza i pulsanti espliciti. **Fatto quando** mostra chi ha
-      cancellato e *Delete the file*, o la scheda e il `CHANGELOG` dicono "text file";
-    - **minore 4**, processi in più nei pulsanti del cancellato/modificato. **Fatto quando** *Delete the file* lancia
-      1 processo e *Keep modified version* al più 2;
-    - **minore 5**, con lo scorrimento laterale il testo dell'*Output* tocca il numero di riga. **Fatto quando** c'è
-      un margine o una linea fra numeri e testo;
-    - **minore 6**, a 1000x700 l'intestazione dell'*Output* su due righe lascia una fascia vuota. **Fatto quando**
-      la fascia non c'è.
   - *Lo stato aperto/chiuso*:
     - **minore 8**, la scheda attiva chiusa tiene la sua vista e la ritrova alla riapertura (domanda D5). **Fatto
       quando** scheda attiva e non attiva chiuse si comportano allo stesso modo, con un test;
@@ -215,12 +204,10 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
       come `git rebase --skip` (dalla contro-revisione della 8b; scritti nella scheda `operation`). **Fatto quando** è corretto o resta come limite
       deciso.
   - *Domande per Matteo* (la revisione, sezione *Domande*; finché non risponde resta com'è):
-    - **D3**, lo strumento si riapre a tutta finestra a ogni ritorno su una scheda ferma, anche se chiuso con `Esc`;
     - **D4**, il *Force Push* dal trascinamento quando il locale è solo indietro (dopo un `reset --hard` di un ramo
       pubblicato il lease passerebbe);
     - **D5**, un repository chiuso e riaperto nella stessa sessione riparte dai valori di partenza o ritrova lo
       stato (minore 8);
-    - **D6**, un `exec` fallito in un rebase avviato dal terminale non apre la vista;
     - **D7**, un ramo che traccia un remoto con un altro nome, lasciato sulla riga del remoto, offre di pubblicare il
       ramo col suo nome.
     **Fatto quando** Matteo ha risposto e la risposta è nelle *Decisioni prese* o è un difetto con la sua voce.
@@ -272,32 +259,6 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   lettura, sul nodo Windows; il comportamento rispetta la skill `git-semantics` (un `git status`
   da terminale fa lo stesso). **S–M.**
 
-- [ ] **Minori dello strumento a tre vie** (fase 5 della 0.32). Trascinando dal margine fermo (numeri di
-  riga) di A o B, scorsi di lato, si seleziona il testo nascosto sotto, fuori dai blocchi in conflitto
-  (l'*Output* non lo fa più); per uno stash applicato in conflitto B si chiama *Incoming (theirs)*, non lo
-  stash. Dalla contro-revisione: un rebase da terminale fermo dopo un *reword* fallito (non fast-forward) o
-  un commit rifiutato da un hook non mostra il suo pannello da solo (`waits_for_user` guarda solo `amend`
-  e `break`; `failed_reword` c'è già); con uno strumento di merge rimasto aperto, una fermata su `edit`
-  lo lascia al centro; **Continue…** con il sommario vuoto chiude anche il diff aperto dei *Changes*.
-  Dalla prova della fase 5b nella finestra vera: *Skip this patch* di una patch (`git am`) apre un dialogo
-  che si chiama *Skip Commit* e dice "go on with the am" (dovrebbe dire la patch); dopo **Keep modified
-  version** la barra di stato dice "Used incoming version for 'gone.txt'" (meglio "Kept the modified
-  version"; *Delete the file* ora dice "Deleted"); dopo un lato tenuto si apre il primo file rimasto, non quello dopo.
-  **Fatto quando** il trascinamento dal margine non seleziona niente, B dice lo stash, i tre casi della
-  contro-revisione hanno ciascuno il suo test e il dialogo e il messaggio della patch e del file tenuto
-  dicono quello che fanno. **S.**
-- [ ] **La vista dei conflitti che non si apriva nel video di Matteo** (12/12/2026, rebase di 312 commit
-  fermo su un `.po` con 111 conflitti; piano della 0.32, fase 5). La fase 5 non l'ha riprodotto: sul codice
-  di prima una fermata su conflitti nel repository sullo schermo apriva già subito la vista, da qualunque
-  vista; cambiano davvero la fermata su `edit` e quella in un altro repository
-  ([`RICERCA_CONFLITTI_0.32.md`](reviews/RICERCA_CONFLITTI_0.32.md)). **Fatto quando** Matteo, sul suo
-  repository grande con la 0.32, vede la vista aprirsi, o dice i passi che la lasciano chiusa e un test e2e
-  li ripete. **S.**
-- [ ] **Lo scorrimento verticale dei pannelli del merge chiesto oltre i limiti** (fase 5 della 0.32). Il
-  salto orizzontale dell'*Output* veniva da uno scorrimento chiesto oltre i limiti, che egui disegna per un
-  fotogramma prima di riportarlo dentro; lo scorrimento verticale sincronizzato fra A, B e *Output* non è
-  stato controllato allo stesso modo. **Fatto quando** un test fotogramma per fotogramma mostra che il
-  testo non salta mai indietro scorrendo in verticale un pannello più lungo degli altri. **S.**
 - [ ] **Revisione dell'interfaccia: menu, palette e impostazioni con gli occhi di un utente nuovo**
   (chiesta da Matteo l'08/12/2026, "fondamentale nessuna dead road e correttezza del tutto"). Finora le
   revisioni hanno guardato se CtrlGit fa ciò che fa git, non se l'interfaccia ha senso per chi la apre la
@@ -1759,6 +1720,24 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   Windows e oltre `ARG_MAX` altrove non partono; git salvava lo stash e poi non ripuliva i file.
   CtrlGit lo dice prima e non fa nulla (*Stash all*, o meno file per volta; `stash_paths_fit`). Si supera solo costruendo lo stash senza `git stash` (un indice
   temporaneo e `git stash store`), da valutare se qualcuno ne ha bisogno.
+
+- **Un `exec` fallito in un rebase avviato dal terminale non apre la vista** (domanda D6 della revisione
+  mirata della 0.32, decisa da Matteo il 14/12/2026: resta, scritta): git non lascia `stopped-sha`,
+  `REBASE_HEAD` né `amend`, gli stessi file di un `exec` ancora in corso; aprire la vista lì toglierebbe la
+  finestra a ogni passo a chi lavora nel terminale. La barra sopra il grafo dice comunque che il rebase è in
+  corso. Scritto nella scheda `operation.panel`.
+
+- **Uno stash applicato dal terminale e fermo in conflitto chiama B *Incoming (theirs)***: CtrlGit sa quale
+  stash ha applicato solo quando lo applica lui (`stash_applied_with`); git non scrive da nessuna parte quale
+  stash `git stash apply` stava applicando. Si toglierebbe solo indovinando dallo `stash@{0}`, che può essere
+  un altro (fase 3 della 0.33).
+
+- **Una scheda lasciata su conflitti senza operazione (uno stash applicato) li ritrova come "la stessa
+  fermata"** anche se nel frattempo, da un terminale, sono stati risolti e ne è nato un altro con un nuovo
+  `git stash pop` (contro-revisione della fase 3 della 0.33): senza operazione la chiave della fermata è
+  solo il repository, e nessuna lettura senza conflitti è passata mentre la scheda era nascosta. Lo strumento
+  resta chiuso se lo era; i nuovi conflitti sono comunque nella barra e nel pannello. Distinguerli vorrebbe
+  sapere quale stash git sta applicando, che git non scrive.
 
 - **Un passaggio "solo logica" di eframe può far scalare due volte la rotella** (revisione mirata
   della 0.31, minore 4; la correzione è nella voce dello scorrimento in *Media priorità*): quando un

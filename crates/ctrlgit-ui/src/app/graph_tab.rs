@@ -493,6 +493,7 @@ impl CtrlGitApp {
                         self.launch_merge_tool(file.path.clone());
                     }
                     Some(ConflictMergeAction::StepFile(forward)) => self.step_inspector_file(forward),
+                    Some(ConflictMergeAction::ResetOutput) => self.request_reset_merge_output(),
                     Some(ConflictMergeAction::Close) => close_conflict = true,
                     Some(ConflictMergeAction::ResolveWithAi) => self.confirm_conflicts_for_ai(None),
                     Some(ConflictMergeAction::AskAiAgain(conflict)) => self.confirm_conflicts_for_ai(Some(conflict)),

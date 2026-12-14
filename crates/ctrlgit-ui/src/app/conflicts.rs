@@ -349,7 +349,7 @@ impl CtrlGitApp {
                                     };
                                     self.continue_operation(kind, Some(message), false);
                                 } else {
-                                    self.show_operation_panel_from_the_bar();
+                                    self.show_operation_panel_for_its_summary();
                                     self.set_status("Enter a commit summary in the panel to continue");
                                 }
                             } else {
@@ -685,6 +685,7 @@ impl CtrlGitApp {
         let what = match kept {
             KeptVersion::Deletion { .. } => "Delete the file",
             KeptVersion::Modified { .. } => "Keep modified version",
+            KeptVersion::Added { .. } => "Keep the file",
             _ => "Use this version",
         };
         if self.conflict_job_waits(&root, what) {
@@ -694,6 +695,7 @@ impl CtrlGitApp {
             KeptVersion::Deletion { .. } => format!("Deleting '{path}'"),
             KeptVersion::Base => format!("Keeping the base version of '{path}'"),
             KeptVersion::Modified { .. } => format!("Keeping the modified version of '{path}'"),
+            KeptVersion::Added { .. } => format!("Keeping '{path}'"),
             _ => format!("Using the {} version of '{path}'", kept.name()),
         };
         let follow_up = JobFollowUp::ConflictKept { path: path.clone() };
@@ -708,7 +710,8 @@ impl CtrlGitApp {
                     KeptVersion::Incoming => resolve_conflict_with_side(root, &path, false),
                     KeptVersion::Base => resolve_conflict_with_base(root, &path),
                     KeptVersion::Deletion { use_current }
-                    | KeptVersion::Modified { use_current } => {
+                    | KeptVersion::Modified { use_current }
+                    | KeptVersion::Added { use_current } => {
                         resolve_conflict_with_side(root, &path, use_current)
                     }
                 });
@@ -717,6 +720,7 @@ impl CtrlGitApp {
                 KeptVersion::Modified { .. } => {
                     failed("Could not keep the modified version", error)
                 }
+                KeptVersion::Added { .. } => failed("Could not keep the file", error),
                 _ => failed("Could not use selected conflict version", error),
             })?;
             let note = ctrlgit_core::ops::conflict_bin_note(&binned);
@@ -725,12 +729,47 @@ impl CtrlGitApp {
                 KeptVersion::Modified { .. } => {
                     format!("Kept the modified version of '{path}'{note}")
                 }
+                KeptVersion::Added { .. } => format!("Kept '{path}'{note}"),
                 _ => format!("Used {} version for '{path}'{note}", kept.name()),
             })
         });
         if queued {
             self.conflict_jobs.insert(root, label);
         }
+    }
+
+    /// *Reset Output* asked about `path` in `root`: done when the merge tool still shows it
+    /// there, otherwise said and nothing changes.
+    pub(super) fn reset_merge_output(&mut self, root: &str, path: &str) {
+        let shown = (root == self.repo_root)
+            .then_some(self.inspector_state.conflict_editor.as_mut())
+            .flatten()
+            .filter(|editor| editor.path == path);
+        match shown {
+            Some(editor) => {
+                editor.reset_output();
+                self.set_status(format!("Reset the Output of '{path}'"));
+            }
+            None => self.set_status(format!(
+                "Nothing was reset: the merge tool no longer shows '{path}'"
+            )),
+        }
+    }
+
+    /// Asks before *Reset Output* of the file open in the merge tool (its button and the
+    /// palette's command).
+    pub(crate) fn request_reset_merge_output(&mut self) {
+        let Some(path) = self
+            .merge_tool_on_screen()
+            .filter(|editor| editor.can_reset_output())
+            .map(|editor| editor.path.clone())
+        else {
+            return;
+        };
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::ResetMergeOutputConfirm { path },
+        );
     }
 
     /// Whether a conflict's version or a restart is queued or running in `root`: then the
@@ -947,6 +986,27 @@ impl CtrlGitApp {
         }
     }
 
+    /// The bar's *Continue…* with no summary written: the panel where it is written comes
+    /// into view. With the working changes already shown, what the centre shows (a file's diff
+    /// of *Changes*) stays (counter-review of the 0.32's phase 5: it closed); otherwise as
+    /// [`Self::show_operation_panel_from_the_bar`].
+    fn show_operation_panel_for_its_summary(&mut self) {
+        let on_the_changes = self.active_tab == AppTab::Graph
+            && self.selected_hashes.len() == 1
+            && self.selected_hashes.contains("WORKTREE");
+        if !on_the_changes {
+            self.show_operation_panel_from_the_bar();
+            return;
+        }
+        if !self.config.show_inspector {
+            self.config.show_inspector = true;
+            let _ = ctrlgit_core::config::save_config(&self.config);
+        }
+        if self.merge_tool_open() {
+            self.conflict_inspector_override = Some(true);
+        }
+    }
+
     fn show_operation_panel(&mut self) {
         self.show_stopped_operation();
         let already_open_valid =
@@ -1006,8 +1066,8 @@ impl CtrlGitApp {
     /// Goes to the first conflicted file as soon as git stops on it, not once the whole
     /// repository is read again, which takes seconds on a long history. The refresh then fills
     /// in the conflicts panel around it.
-    /// Once `resolved` are resolved, opens the next file in conflict in the merge editor, or
-    /// closes it when none is left. The list is the last refresh's, with no git on the UI thread;
+    /// Once `resolved` are resolved, opens the next file in conflict in the merge editor (the
+    /// first after them, else the first), or closes it when none is left. The list is the last refresh's, with no git on the UI thread;
     /// the index is read only when that list is older than the files just resolved (they are not
     /// in it: the refresh after git stopped at them has not landed yet).
     pub(super) fn open_next_conflict(&mut self, resolved: &[String]) -> Result<(), String> {
@@ -1030,9 +1090,15 @@ impl CtrlGitApp {
         } else {
             get_unresolved_conflict_paths(&self.repo_root).map_err(|error| error.to_string())?
         };
-        // In the order git lists them, as before.
+        // In the order git lists them: the first after the file just resolved, then from the
+        // top (the 0.32's phase 5b opened the first one left, before the file the user was on).
         remaining.sort();
-        match remaining.into_iter().next() {
+        let after = resolved.iter().max();
+        let next = remaining
+            .iter()
+            .position(|path| after.is_some_and(|after| path > after))
+            .unwrap_or(0);
+        match remaining.into_iter().nth(next) {
             Some(path) => self.open_conflict_file(FileChange {
                 status: "C".to_string(),
                 path,
@@ -1093,6 +1159,7 @@ impl CtrlGitApp {
                 .is_some_and(|detail| detail.waits_for_user);
         if repo.working.conflicts.is_empty() && !rebase_stopped {
             self.last_auto_opened_conflict_key = None;
+            self.conflict_stop_left = None;
             // The stop shown at once is over (aborted, or its one file resolved, before this
             // read): nothing left to record, and a later stop is shown.
             if self.stop_shown_at_once.as_deref() == Some(self.repo_root.as_str()) {
@@ -1120,6 +1187,30 @@ impl CtrlGitApp {
         // the merge tool, picked a commit) stays.
         if self.stop_shown_at_once.take().as_deref() == Some(self.repo_root.as_str()) {
             self.last_auto_opened_conflict_key = Some(key);
+            return;
+        }
+        // Back at the stop the repository was left at (another tab shown meanwhile): as it
+        // was left, a merge tool closed stays closed and one open comes back on its file, if
+        // that is still in conflict (decision D3 of Matteo, 14/12/2026). Another stop is shown.
+        if let Some((stop, file)) = self.conflict_stop_left.take()
+            && stop == key
+        {
+            self.last_auto_opened_conflict_key = Some(key);
+            let file = file.and_then(|path| {
+                repo.working
+                    .conflicts
+                    .iter()
+                    .find(|conflict| conflict.path == path)
+                    .cloned()
+            });
+            if let Some(file) = file
+                && self.inspector_state.conflict_editor.is_none()
+            {
+                // The tab it was left on stays in front.
+                let tab = self.active_tab;
+                self.open_conflict_file(file);
+                self.active_tab = tab;
+            }
             return;
         }
         if self.last_auto_opened_conflict_key.as_deref() != Some(key.as_str()) {
@@ -1394,19 +1485,28 @@ pub(crate) enum KeptVersion {
     /// *Keep modified version* of a file a side deleted: the side that changed it
     /// (`use_current`: the current one).
     Modified { use_current: bool },
+    /// *Keep the file* of a file one side added alone: the side that added it (`use_current`:
+    /// the current one).
+    Added { use_current: bool },
 }
 
 impl KeptVersion {
     /// What keeping `side` (`None`: the base) keeps of the file open in `editor`, for the merge
     /// tool's buttons and the palette's commands alike: on a file one side deleted, the
     /// deletion or the modified version, said with the buttons' words (*Delete the file*, *Keep
-    /// modified version*), never as "current" or "incoming" (review before 0.32.0, minor 7).
+    /// modified version*, *Keep the file* of one a side added alone), never as "current" or
+    /// "incoming" (review before 0.32.0, minor 7).
     pub(crate) fn chosen(editor: Option<&ConflictEditorState>, side: Option<Side>) -> Self {
         let deleted = editor.and_then(|editor| editor.deleted_side());
         match side {
             Some(side) if deleted == Some(side) => KeptVersion::Deletion {
                 use_current: side == Side::Current,
             },
+            Some(side) if editor.is_some_and(ConflictEditorState::added_on_one_side) => {
+                KeptVersion::Added {
+                    use_current: side == Side::Current,
+                }
+            }
             Some(side) if deleted.is_some() => KeptVersion::Modified {
                 use_current: side == Side::Current,
             },
@@ -1424,6 +1524,7 @@ impl KeptVersion {
             KeptVersion::Base => "base",
             KeptVersion::Deletion { .. } => "deleting",
             KeptVersion::Modified { .. } => "modified",
+            KeptVersion::Added { .. } => "added",
         }
     }
 }

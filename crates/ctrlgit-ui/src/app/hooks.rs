@@ -410,6 +410,8 @@ pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
         {
             HookedOperation::ReplayContinue
         }
+        // *Skip patch* of `git am` (`Skipping this patch`).
+        "Skipping this patch" => HookedOperation::Am,
         _ if lower.starts_with("skipping ") && lower.ends_with(" of the patch") => {
             HookedOperation::Am
         }
@@ -1188,6 +1190,7 @@ mod tests {
                 HookedOperation::ReplayContinue,
             ),
             ("Skipping this commit of the patch", HookedOperation::Am),
+            ("Skipping this patch", HookedOperation::Am),
         ] {
             assert_eq!(hooked_operation_of(label), Some(operation), "{label}");
         }

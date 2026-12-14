@@ -875,7 +875,7 @@ impl CtrlGitApp {
 
     /// The merge tool, when it is what the Graph tab shows: not behind another tab, the rebase
     /// or cherry-pick editor, the bisect view, or with no file selected (`graph_tab.rs` draws it only then).
-    fn merge_tool_on_screen(
+    pub(super) fn merge_tool_on_screen(
         &self,
     ) -> Option<&crate::inspector::conflict_merge::ConflictEditorState> {
         let bisect_shown =
@@ -942,6 +942,10 @@ impl CtrlGitApp {
             open_conflict_base: self
                 .merge_tool_on_screen()
                 .is_some_and(|editor| editor.offers_base()),
+            merge_output: self
+                .merge_tool_on_screen()
+                .filter(|editor| editor.has_output())
+                .map(|editor| editor.can_reset_output()),
             conflict_job: self.conflict_job_running().map(str::to_string),
             stash_apply_undoable: self.undoable_stash_apply().is_some(),
             has_hooks: repo.is_some_and(|r| !r.hooks.is_empty()),
@@ -1947,6 +1951,8 @@ impl CtrlGitApp {
                 }
             }
             // The question of the conflicts panel's *Restart Conflicts*, for every conflict.
+            // The question of the merge tool's *Reset Output*.
+            PaletteCommand::ResetMergeToolOutput => self.request_reset_merge_output(),
             PaletteCommand::RestartConflicts => self.open_dialog(
                 self.repo_root.clone(),
                 PromptModal::RestartConflictsConfirm { paths: None },

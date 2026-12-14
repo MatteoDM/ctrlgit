@@ -3442,8 +3442,19 @@ fn move_to_bin_then(
 /// `core.worktree` the user trusted (code review 2026-11-26, C3) has git restore and delete the
 /// files of that other folder, while the bin would take those of `root` (other files, or none)
 /// and leave git's without a copy (merge of wave 1, phase 1's remainder). One `git rev-parse
-/// --show-toplevel`, only when there is something to move; nothing is moved nor discarded.
+/// --show-toplevel`, only when there is something to move; nothing is moved nor discarded. In
+/// process, when that is on, the Git directory in the folder opened and no `core.worktree` set
+/// say the same with no process (review before 0.32.0, minor 4).
 fn refuse_a_working_tree_elsewhere(root: &str, nothing_done: &str) -> AppResult<()> {
+    if crate::git::inproc::enabled()
+        && std::fs::symlink_metadata(Path::new(root).join(".git")).is_ok()
+        && matches!(
+            crate::git::inproc::config_string(root, "core.worktree"),
+            Ok(None)
+        )
+    {
+        return Ok(());
+    }
     let top = git_exec(root, &["rev-parse", "--show-toplevel"])?;
     let top = Path::new(top.trim_end_matches(['\n', '\r']));
     let canonical = |path: &Path| crate::git::discover::canonical_path(path).ok();
@@ -5524,6 +5535,15 @@ pub(crate) fn keep_a_conflict_version(
         NOTHING_CHANGED,
     )?;
     let literal_path = format!(":(literal){path}");
+    // With the bin on, the plan hashed the file (`differing_from_versions`): a regular file it
+    // left out of the bin already holds the side kept, its mode too, and staging it is enough
+    // (review before 0.32.0, minor 4: *Keep modified version* ran three processes).
+    let already_the_side = chosen.is_some_and(|(mode, _)| {
+        crate::trash::discards_go_to_trash()
+            && guard.to_bin.is_empty()
+            && std::fs::symlink_metadata(Path::new(root).join(path))
+                .is_ok_and(|meta| meta.is_file() && mode == regular_file_mode(&meta))
+    });
     let result = (|| {
         guard.bin_planned(NOTHING_CHANGED)?;
         match (chosen, stage) {
@@ -5531,6 +5551,7 @@ pub(crate) fn keep_a_conflict_version(
                 git_exec(root, &["rm", "-f", "--", &literal_path])?;
                 return Ok(());
             }
+            (Some(_), _) if already_the_side => String::new(),
             (Some(_), 2) => git_exec(root, &["checkout", "--ours", "--", &literal_path])?,
             (Some(_), 3) => git_exec(root, &["checkout", "--theirs", "--", &literal_path])?,
             (Some(_), stage) => {
@@ -5543,6 +5564,22 @@ pub(crate) fn keep_a_conflict_version(
     })();
     guard.finish(result)?;
     Ok(guard.binned_as_named())
+}
+
+/// The mode git would stage for the regular file `meta` describes: executable or not on Unix;
+/// elsewhere git cannot tell (`core.fileMode` off), and a side kept as executable is written by
+/// git, never taken as already there.
+fn regular_file_mode(meta: &std::fs::Metadata) -> &'static str {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if meta.permissions().mode() & 0o111 != 0 {
+            return "100755";
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = meta;
+    "100644"
 }
 
 /// Puts the conflicts of `targets` (paths from the top) back as git first left them: `git

@@ -253,3 +253,133 @@ fn conflict_resolve__the_caret_moved_home_is_not_hidden_under_the_line_numbers()
         state.output_sync.output_x
     );
 }
+
+/// A press on A's or B's line numbers, scrolled sideways, dragged over the text: the text that
+/// scrolled under the numbers is not selected (the Output's gutter already took such a drag).
+#[test]
+fn conflict_resolve__a_drag_from_the_line_numbers_selects_nothing() {
+    for (pane, position) in [
+        ("A", egui::pos2(300.0, 300.0)),
+        ("B", egui::pos2(1000.0, 300.0)),
+    ] {
+        let ctx = egui::Context::default();
+        let mut time = 0.0;
+        let mut state = wide_file(800);
+        settle(&ctx, &mut state, &mut time);
+        scroll_sideways(&ctx, &mut state, &mut time, position, 40);
+        // Line 3 of the pane ("ours …" in A, "theirs" in B), where its number is drawn.
+        let shapes = frame_shapes(&ctx, &mut state, &mut time, Vec::new());
+        let number = shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(shape)
+                    if shape.galley.job.text == "2"
+                        && clipped.clip_rect.x_range().contains(position.x) =>
+                {
+                    Some(shape.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+            .next()
+            .unwrap_or_else(|| panic!("{pane}: its line 2 has a number"));
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame_shapes(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerMoved(number)],
+        );
+        frame_shapes(&ctx, &mut state, &mut time, vec![button(number, true)]);
+        for step in 1..=6 {
+            let to = number + vec2(30.0 * step as f32, 0.0);
+            frame_shapes(
+                &ctx,
+                &mut state,
+                &mut time,
+                vec![egui::Event::PointerMoved(to)],
+            );
+        }
+        let end = number + vec2(180.0, 0.0);
+        frame_shapes(&ctx, &mut state, &mut time, vec![button(end, false)]);
+        let selected = ctx
+            .plugin::<egui::text_selection::LabelSelectionState>()
+            .lock()
+            .has_selection();
+        assert!(
+            !selected,
+            "{pane}: a drag from the line numbers selected text"
+        );
+
+        // A click there still ticks the line (line 2 is the conflict's first on either side).
+        let side = if pane == "A" {
+            Side::Current
+        } else {
+            Side::Incoming
+        };
+        let before = state.is_selected(0, line(side, 0));
+        frame_shapes(
+            &ctx,
+            &mut state,
+            &mut time,
+            vec![egui::Event::PointerMoved(number)],
+        );
+        frame_shapes(&ctx, &mut state, &mut time, vec![button(number, true)]);
+        frame_shapes(&ctx, &mut state, &mut time, vec![button(number, false)]);
+        frame_shapes(&ctx, &mut state, &mut time, Vec::new());
+        assert_ne!(
+            state.is_selected(0, line(side, 0)),
+            before,
+            "{pane}: a click on the line number ticks the line"
+        );
+    }
+}
+
+/// Scrolled sideways, the Output's text cut at the gutter read as one with its line number
+/// ("11 22 main_word_023"): a line stands between them, with room on both sides (review of the
+/// 0.32, minor 5).
+#[test]
+fn conflict_resolve__a_line_parts_the_output_numbers_from_the_text_scrolled_sideways() {
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    let mut state = wide_file(800);
+    settle(&ctx, &mut state, &mut time);
+    scroll_sideways(&ctx, &mut state, &mut time, egui::pos2(500.0, 750.0), 4);
+    assert!(state.pane_scroll_x > 50.0, "{}", state.pane_scroll_x);
+    let shapes = frame_shapes(&ctx, &mut state, &mut time, Vec::new());
+    // The Output's "1", below A's and B's.
+    let number = shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::Text(shape) if shape.galley.job.text == "1" => {
+                Some(egui::Rect::from_min_size(shape.pos, shape.galley.size()))
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.top().total_cmp(&b.top()))
+        .expect("the Output's line 1");
+    let lines: Vec<f32> = shapes
+        .iter()
+        .filter_map(|clipped| match &clipped.shape {
+            egui::Shape::LineSegment { points, .. }
+                if points[0].x == points[1].x
+                    && points[0].y.min(points[1].y) <= number.top()
+                    && points[0].y.max(points[1].y) >= number.bottom() =>
+            {
+                Some(points[0].x)
+            }
+            _ => None,
+        })
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|x| *x >= number.right() + 4.0 && *x <= number.right() + OUTPUT_NUMBER_GAP - 4.0),
+        "a line between the number ending at {} and the text, found at {lines:?}",
+        number.right()
+    );
+}
