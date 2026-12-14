@@ -1,4 +1,5 @@
 //! The output: where its lines come from, typing in it, and drawing every pick.
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 use super::*;
 
@@ -491,4 +492,108 @@ fn a_frame_compares_the_whole_output_a_few_times_however_many_conflicts_are_reso
     let resolved = checks_of_a_frame(&mut state);
     assert!(open < 20, "{open} checks with the conflicts open");
     assert!(resolved < 20, "{resolved} checks with all of them resolved");
+}
+
+/// The texts one frame of the merge tool draws for `state`.
+fn texts_drawn(state: &mut ConflictEditorState) -> Vec<String> {
+    let ctx = egui::Context::default();
+    let mut texts = Vec::new();
+    for _ in 0..2 {
+        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+            render_conflict_merge(ui, state);
+        });
+        output.textures_delta.clear();
+        texts = output
+            .shapes
+            .iter()
+            .filter_map(|clipped| match &clipped.shape {
+                egui::Shape::Text(text) => Some(text.galley.job.text.clone()),
+                _ => None,
+            })
+            .collect();
+    }
+    texts
+}
+
+/// A file one side added and the other does not have, with no base (git's `AU`, as a rename to
+/// two names leaves it): "added on one side only", *Keep the file* and *Delete the file*, never
+/// "deleted" nor "changed" (review before 0.32.0, minor 2).
+#[test]
+fn conflict_use_side__a_file_added_on_one_side_says_so_with_keep_the_file() {
+    for (current, incoming) in [(Some("ours\n"), None), (None, Some("theirs\n"))] {
+        let mut state = ConflictEditorState::new(
+            "b.txt".into(),
+            ConflictVersions {
+                base: None,
+                current: current.map(Into::into),
+                incoming: incoming.map(Into::into),
+                working: current.or(incoming).map(Into::into),
+                working_error: None,
+                whole_conflicts: None,
+                symbolic_link: false,
+            },
+        );
+        assert!(state.added_on_one_side());
+        assert!(!state.offers_base(), "no base to keep");
+        let texts = texts_drawn(&mut state);
+        let has = |text: &str| texts.iter().any(|drawn| drawn == text);
+        assert!(has("This file was added on one side only"), "{texts:?}");
+        assert!(has("(added on one side)") && has("added it") && has("does not have it"));
+        assert!(has("Keep the file") && has("Delete the file"), "{texts:?}");
+        assert!(
+            !texts
+                .iter()
+                .any(|text| text.contains("deleted") || text.contains("changed it")),
+            "{texts:?}"
+        );
+    }
+}
+
+/// A binary file one side deleted: who deleted it, *Delete the file* and *Keep modified
+/// version*, not *Use current/incoming version* that would delete it without saying so (review
+/// before 0.32.0, minor 3). Both sides changed, it keeps the side buttons.
+#[test]
+fn conflict_use_side__a_binary_file_one_side_deleted_says_who_and_offers_delete_the_file() {
+    let binary = |current: Option<&str>, incoming: Option<&str>| {
+        ConflictEditorState::new(
+            "logo.png".into(),
+            ConflictVersions {
+                base: Some("\u{0}base".into()),
+                current: current.map(Into::into),
+                incoming: incoming.map(Into::into),
+                working: None,
+                working_error: Some(
+                    "The working file is binary or not UTF-8; use a side or external editor."
+                        .into(),
+                ),
+                whole_conflicts: None,
+                symbolic_link: false,
+            },
+        )
+    };
+    let mut deleted = binary(None, Some("\u{0}theirs"));
+    assert_eq!(deleted.deleted_side(), Some(Side::Current));
+    assert!(deleted.offers_sides() && deleted.offers_base());
+    let texts = texts_drawn(&mut deleted);
+    let has = |text: &str| texts.iter().any(|drawn| drawn == text);
+    assert!(
+        has("This file was deleted on one side and changed on the other") && has("deleted it"),
+        "{texts:?}"
+    );
+    assert!(has("Delete the file") && has("Keep modified version") && has("Keep base version"));
+    assert!(
+        !texts
+            .iter()
+            .any(|text| text.starts_with("Use current version"))
+    );
+
+    let mut both = binary(Some("\u{0}ours"), Some("\u{0}theirs"));
+    assert_eq!(both.deleted_side(), None);
+    let texts = texts_drawn(&mut both);
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.starts_with("Use current version")),
+        "{texts:?}"
+    );
 }

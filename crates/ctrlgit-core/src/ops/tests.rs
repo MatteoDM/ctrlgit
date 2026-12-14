@@ -1405,3 +1405,118 @@ fn untracked_files_of_a_whole_untracked_folder_go_as_the_folder() {
         "the folder where an added file was stays"
     );
 }
+
+/// A rebase stopped on a file the replayed commit deleted and `main` changed (git's "deleted
+/// by them" in a rebase: the incoming side deleted it).
+fn rebase_stopped_on_a_deleted_file(name: &str) -> ScratchDir {
+    let dir = ScratchDir::new(name);
+    setup_git(&dir, &["init", "-q", "-b", "main"]);
+    setup_git(&dir, &["config", "core.autocrlf", "false"]);
+    std::fs::write(dir.join("gone.txt"), "base\n").unwrap();
+    setup_git(&dir, &["add", "gone.txt"]);
+    setup_git(&dir, &["commit", "-qm", "base"]);
+    setup_git(&dir, &["checkout", "-qb", "topic"]);
+    setup_git(&dir, &["rm", "-q", "gone.txt"]);
+    setup_git(&dir, &["commit", "-qm", "delete"]);
+    setup_git(&dir, &["checkout", "-q", "main"]);
+    std::fs::write(dir.join("gone.txt"), "changed\n").unwrap();
+    setup_git(&dir, &["commit", "-qam", "change"]);
+    setup_git(&dir, &["checkout", "-q", "topic"]);
+    let root = dir.to_str().unwrap();
+    assert!(
+        git_exec(root, &["rebase", "main"]).is_err(),
+        "the rebase stops"
+    );
+    dir
+}
+
+/// The commands a side kept of a file one side deleted runs, in the repository, with the bin
+/// on and off: *Delete the file* runs git once, *Keep modified version* at most twice.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn conflict_use_side__a_deleted_file_kept_or_deleted_runs_few_processes() {
+    for bin in [false, true] {
+        for (keep_the_change, most) in [(false, 1), (true, 2)] {
+            let dir = rebase_stopped_on_a_deleted_file(&format!(
+                "ctrlgit_kept_processes_{bin}_{keep_the_change}"
+            ));
+            let root = dir.to_str().unwrap();
+            // In a rebase the current side (ours) is `main`, which changed it.
+            let (result, commands) = crate::git::exec::record_commands(|| {
+                crate::trash::with_the_bin_as_asked(bin, || {
+                    resolve_conflict_with_side(root, "gone.txt", keep_the_change)
+                })
+            });
+            result.expect("the side is kept");
+            let commands: Vec<String> = commands
+                .into_iter()
+                .filter(|(repo, _)| repo == root)
+                .map(|(_, command)| command)
+                .collect();
+            assert!(
+                commands.len() <= most,
+                "bin {bin}, keep the change {keep_the_change}: {commands:#?}"
+            );
+            assert_eq!(
+                dir.join("gone.txt").exists(),
+                keep_the_change,
+                "bin {bin}: the file is there only when kept"
+            );
+            if keep_the_change {
+                assert_eq!(
+                    std::fs::read_to_string(dir.join("gone.txt")).unwrap(),
+                    "changed\n"
+                );
+                assert_eq!(
+                    git_exec(root, &["diff", "--cached", "--name-status", "main"]).unwrap(),
+                    "",
+                    "bin {bin}: main's version is staged"
+                );
+            }
+            assert_eq!(git_exec(root, &["ls-files", "--unmerged"]).unwrap(), "");
+        }
+    }
+}
+
+/// A rebase stopped on a conflict whose file is resolved keeping the current side: nothing is
+/// staged, and git's `stopped-sha` is there as at an `edit`. The step's resolutions tell it from
+/// one, so the panel still speaks of conflicts resolved (counter-review of the 0.33's phase 3).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn operation_panel__a_conflict_resolved_keeping_the_current_side_is_not_an_edit() {
+    let dir = ScratchDir::new("ctrlgit_resolved_ours_not_an_edit");
+    setup_git(&dir, &["init", "-q", "-b", "main"]);
+    setup_git(&dir, &["config", "core.autocrlf", "false"]);
+    std::fs::write(dir.join("f.txt"), "base\n").unwrap();
+    setup_git(&dir, &["add", "f.txt"]);
+    setup_git(&dir, &["commit", "-qm", "base"]);
+    setup_git(&dir, &["checkout", "-qb", "topic"]);
+    std::fs::write(dir.join("f.txt"), "topic\n").unwrap();
+    setup_git(&dir, &["commit", "-qam", "topic"]);
+    setup_git(&dir, &["checkout", "-q", "main"]);
+    std::fs::write(dir.join("f.txt"), "main\n").unwrap();
+    setup_git(&dir, &["commit", "-qam", "main"]);
+    setup_git(&dir, &["checkout", "-q", "topic"]);
+    let root = dir.to_str().unwrap();
+    assert!(
+        git_exec(root, &["rebase", "main"]).is_err(),
+        "the rebase stops"
+    );
+    setup_git(&dir, &["checkout", "--ours", "--", "f.txt"]);
+    setup_git(&dir, &["add", "f.txt"]);
+    assert_eq!(
+        git_exec(root, &["diff", "--cached", "--name-only"])
+            .unwrap()
+            .trim(),
+        ""
+    );
+
+    let detail =
+        operation_detail_with(root, Some("rebase"), &crate::types::WorkingState::default())
+            .expect("a rebase in progress");
+    assert!(detail.waits_for_user, "a stop");
+    assert!(
+        detail.staged_are_resolutions,
+        "its conflict was resolved: not a stop with nothing to resolve"
+    );
+}

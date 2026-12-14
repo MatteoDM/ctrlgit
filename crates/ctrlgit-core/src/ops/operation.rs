@@ -265,16 +265,26 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         total_steps,
         dropping: kind == "rebase" && crate::interactive_rebase::is_drop_in_progress(&git_dir),
         staged_are_resolutions: false,
-        waits_for_user: kind == "rebase" && rebase_waits_for_user(&git_dir),
+        // A reword of CtrlGit's whose amend failed stops on its `exec` line: a stop too.
+        waits_for_user: kind == "rebase" && (reword.is_some() || rebase_waits_for_user(&git_dir)),
     })
 }
 
 /// Whether the rebase whose Git directory is `git_dir` stopped for the user with nothing to
-/// resolve: at an `edit` (git writes `rebase-merge/amend` there, `error_with_patch`) or at a
-/// `break` (the last line of `rebase-merge/done`). Two small reads, no git process.
+/// resolve: at an `edit` (git writes `rebase-merge/amend` there, `error_with_patch`), at a step
+/// git could not commit (`rebase-merge/stopped-sha`, which git writes when it stops on a step
+/// and removes as the next one begins: a `--continue` a `prepare-commit-msg` hook refused, a
+/// reword's commit refused; a conflict stop too, which [`operation_detail_with`] tells apart by
+/// its resolutions once nothing is left in conflict; before 2.56 git puts such a step back on the todo list instead,
+/// [`step_put_back`]), or at a `break` (the last line of `rebase-merge/done`). Never between two
+/// steps: an `exec` running, or one that failed, leaves none of them (checked with git 2.56;
+/// decision of Matteo of 14/12/2026, D6). A few small reads, no git process.
 fn rebase_waits_for_user(git_dir: &Path) -> bool {
     let merge = git_dir.join("rebase-merge");
-    if merge.join("amend").is_file() {
+    if merge.join("amend").is_file()
+        || merge.join("stopped-sha").is_file()
+        || step_put_back(&merge).is_some()
+    {
         return true;
     }
     std::fs::read_to_string(merge.join("done"))
@@ -291,7 +301,10 @@ fn rebase_waits_for_user(git_dir: &Path) -> bool {
 
 /// [`operation_detail`] of the operation `kind` in progress, if any, with whether the staged
 /// files of its step are resolutions ([`has_resolutions`]), read only when that can matter:
-/// nothing in conflict and something staged (`working`). A patch applied by `git am` is taken
+/// nothing in conflict, and something staged (`working`) or a rebase that waits for the user.
+/// Git writes `stopped-sha` at a conflict stop too, so a step whose conflicts were all resolved
+/// keeping the current side, which leaves nothing staged, is told from an `edit` by its records
+/// (counter-review of the 0.33's phase 3). A patch applied by `git am` is taken
 /// for resolutions as before: git keeps the records of a commit made before it (checked with
 /// git 2.56), so they do not tell its steps apart.
 pub fn operation_detail_with(
@@ -302,7 +315,7 @@ pub fn operation_detail_with(
     let kind = kind?;
     let mut detail = operation_detail(root, kind)?;
     detail.staged_are_resolutions = working.conflicts.is_empty()
-        && !working.staged.is_empty()
+        && (!working.staged.is_empty() || detail.waits_for_user)
         && (kind == "am" || has_resolutions(root));
     Some(detail)
 }
@@ -791,23 +804,8 @@ fn rescheduled_rebase_step(
     rebase_dir: &Path,
     continuing: bool,
 ) -> Option<RescheduledStep> {
-    if !rebase_dir.join("author-script").is_file() || rebase_dir.join("amend").exists() {
-        return None;
-    }
-    let todo = std::fs::read_to_string(rebase_dir.join("git-rebase-todo")).ok()?;
-    let done = std::fs::read_to_string(rebase_dir.join("done")).ok()?;
-    let (line, first) = todo_commands(&todo).next()?;
-    let (command, hash) = pick_of(first)?;
-    // The last line of `done`; git 2.39 adds the step before it there once more when it puts a
-    // step back (`done` A, B, A for B refused), so the line before the last one too.
-    let done: Vec<&str> = todo_commands(&done).map(|(_, line)| line).collect();
-    if !done.iter().rev().take(2).any(|line| {
-        pick_of(line).is_some_and(|(done_command, done_hash)| {
-            done_command == command && same_commit(done_hash, hash)
-        })
-    }) {
-        return None;
-    }
+    let (todo, line, hash) = step_put_back(rebase_dir)?;
+    let hash = hash.as_str();
     // `--revs-only` leaves out a name that is not there (no `CHERRY_PICK_HEAD`) instead of
     // failing; `REBASE_HEAD` is there at every stop of a pick.
     let heads = git_exec(
@@ -838,6 +836,29 @@ fn rescheduled_rebase_step(
         todo,
         line,
     })
+}
+
+/// From the files alone: the rebase whose `rebase-merge` folder is `rebase_dir` has the step it
+/// stopped on both as the last line of `done` (or the one before it: git 2.39 adds the step
+/// before it there once more, `done` A, B, A for B refused) and as the first of the todo list,
+/// as git before 2.56 leaves a pick whose commit a hook refused ([`rescheduled_rebase_step`]).
+/// The todo list, the step's line in it and its commit.
+fn step_put_back(rebase_dir: &Path) -> Option<(String, std::ops::Range<usize>, String)> {
+    if !rebase_dir.join("author-script").is_file() || rebase_dir.join("amend").exists() {
+        return None;
+    }
+    let todo = std::fs::read_to_string(rebase_dir.join("git-rebase-todo")).ok()?;
+    let done = std::fs::read_to_string(rebase_dir.join("done")).ok()?;
+    let (line, first) = todo_commands(&todo).next()?;
+    let (command, hash) = pick_of(first)?;
+    let done: Vec<&str> = todo_commands(&done).map(|(_, line)| line).collect();
+    let put_back = done.iter().rev().take(2).any(|line| {
+        pick_of(line).is_some_and(|(done_command, done_hash)| {
+            done_command == command && same_commit(done_hash, hash)
+        })
+    });
+    let hash = hash.to_string();
+    put_back.then_some((todo, line, hash))
 }
 
 /// The commands of a todo list (or of `done`), each with where its line is.

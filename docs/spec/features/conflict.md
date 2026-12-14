@@ -63,9 +63,24 @@ resolution by picking lines and conflicts or by typing, then save it.
   *Use current version (…)* / *Use incoming version (…)* (`conflict.use-side`); for a file one side deleted and the
   other changed, no panes: *This file was deleted on one side and changed on the other*, which side did what, **Keep
   modified version**, **Delete the file**, **Keep base version**, and the modified version below (`conflict.use-side`,
-  `conflict.keep-base`); a deleted file whose other side is binary or too large gets the side buttons instead, and a
-  file one side renamed and the other deleted says *deleted it* of the side without it. The title's buttons go to a line of their own when the file's name, its place and its count
-  would not fit beside them.
+  `conflict.keep-base`), or, when it is binary or too large to show, why in its place; a file one side renamed and the
+  other deleted says *deleted it* of the side without it; a file added on one side only (git's *added by us* / *added
+  by them*, as when both sides renamed a file differently): *This file was added on one side only*, the side that
+  *added it* and the side that *does not have it*, **Keep the file** and **Delete the file**. The title's buttons go
+  to a line of their own when the file's name, its place and its count would not fit beside them. The Output's header
+  is one row when it is wide enough, otherwise *Output* and the conflict navigator on one row and the buttons on the
+  next. **Reset Output**, beside **Clear Selections**, puts the Output back as the file was opened (the picks made on
+  opening by `ctrlgit.conflicts.autoResolve` included), after its question; the file on disk is not touched. Pane
+  **B** of a stash CtrlGit applied in conflict is named *Stash '<message>'*. A drag that starts on the line numbers
+  selects no text; in the Output a line stands between the numbers and the text.
+- **Commands**: `PaletteCommand::ResetMergeToolOutput` (*Git: Reset the Merge Tool's Output…*).
+- **Asks**: **Reset Output**: *Reset the Output of '<path>'? The lines picked and the text typed in it are removed,
+  and its conflicts are back as when the file was opened. This cannot be undone; the file on disk is not touched.*,
+  **Keep** (or `Esc`) and **Reset**; then *Reset the Output of '<path>'*. Asked because the picks have no undo (Matteo's
+  decision of 14/12/2026).
+- **Refuses**: palette: *The merge tool's Output is shown for a text file in conflict: open one first*; *Nothing picked
+  or typed in the Output since the file was opened* (the button is disabled with *Nothing picked or typed since the
+  file was opened*).
 - **Offered when**: a file is unmerged. A working file that is a submodule, a symbolic link, binary or not UTF-8, or
   too large ("The working file is too large to edit here (N MB)…") shows no text: only the side buttons.
 - **Reads**: the three versions and the working file on a thread when the file opens; the syntax colours in the
@@ -103,7 +118,15 @@ resolution by picking lines and conflicts or by typing, then save it.
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_the_setting_is_on_the_appearance_page`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_narrow_header_never_draws_the_count_over_the_buttons`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_stash_in_conflict_fills_the_window_and_esc_brings_the_panels_back`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/stop_view.rs::operation_panel__a_merge_stopped_on_conflicts_fills_the_window_under_its_bar`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/stop_view.rs::operation_panel__a_merge_stopped_on_conflicts_fills_the_window_under_its_bar`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/picks.rs::conflict_resolve__reset_output_keeps_the_picks_made_when_opened`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_reset_output_asks_and_puts_the_output_back`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_as_it_was_left`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_the_output_header_leaves_no_empty_band`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_b_names_the_stash_applied_in_conflict`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_drag_from_the_line_numbers_selects_nothing`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_line_parts_the_output_numbers_from_the_text_scrolled_sideways`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/scroll.rs::conflict_resolve__scrolling_down_past_the_end_never_draws_the_text_back`.
 - **Differs**: `Ctrl+S` does not save the Output, though the README's shortcuts table (`README.md:207`, *File being
   edited / Compare / Merge tool's Output*) and the Shortcuts page (`crates/ctrlgit-ui/src/settings/shortcuts.rs:212`,
   "Save the file being edited, or the merge tool's Output") promise it: only the file editor takes the key
@@ -138,6 +161,18 @@ Acceptance:
 - [ ] A file opened in the merge tool before the repository is read after the stop keeps what was typed in it once
       the repository is read.
 - [ ] `Ctrl+S` with every conflict resolved in the Output saves and stages the file (fails today).
+- [ ] **Reset Output** is disabled until a line is picked or typed; after *Take all of B* it asks *Reset the Output of
+      '<path>'?*: **Keep** changes nothing, **Reset** puts the Output back as it was opened, with the picks
+      `ctrlgit.conflicts.autoResolve` made then; the file on disk is unchanged. *Git: Reset the Merge Tool's Output…*
+      asks the same.
+- [ ] Another repository's tab shown at a stop, then this one again: the merge tool open on the second conflicted file
+      comes back on it; closed, it stays closed; once the tab is closed and the repository opened again, the stop
+      shows again on the first file.
+- [ ] At 1000x700, the panels shown or not, the Output's header leaves no empty band above the text.
+- [ ] A drag that starts on a pane's line numbers selects no text; a click there still ticks the line.
+- [ ] Scrolled sideways, the Output shows a line between its line numbers and the text.
+- [ ] A stash applied by CtrlGit that stops in conflict names pane B *Stash '<message>'*.
+- [ ] Scrolling down past the end of the panes or the Output never draws the text back from the top.
 
 ### `conflict.save` — Save the Output and mark the file resolved
 
@@ -229,19 +264,26 @@ deletes the file stages the deletion.
 - **Function**: `ctrlgit_core::ops::resolve_conflict_with_side(root, path, use_current) -> AppResult<Vec<String>>`
   (the files the bin took).
 - **Implemented in**: `CtrlGitApp::keep_conflict_version(path, KeptVersion::Current | KeptVersion::Incoming |
-  KeptVersion::Deletion { .. } | KeptVersion::Modified { .. })`, the side chosen mapped by `KeptVersion::chosen` for
+  KeptVersion::Deletion { .. } | KeptVersion::Modified { .. } | KeptVersion::Added { .. })`, the side chosen mapped by `KeptVersion::chosen` for
   the buttons and the palette alike (`crates/ctrlgit-ui/src/app/conflicts.rs`).
 - **Entry points**: in the merge tool, *Choose which version to keep; this stages and resolves the conflict
   immediately:* with *Use current version (<label>)* and *Use incoming version (<label>)* (a binary file, a link, a
   submodule, a file too large); for a file one side deleted and the other changed, **Keep modified version** (the
   side that changed it) and **Delete the file** (the side that deleted it), under the sentence that says which side
-  did what; the command palette, on the file open in the merge tool.
+  did what, a binary file too; for a file added on one side only, **Keep the file** (hover *Keep the file as <side>
+  added it, and stage it*) and **Delete the file** (*Leave the file out, as <side> has it, and stage the deletion*);
+  the command palette, on the file open in the merge tool.
 - **Commands**: `PaletteCommand::UseCurrentVersionOfConflict`, `PaletteCommand::UseIncomingVersionOfConflict`
 - **Offered when**: the merge tool shows the side buttons (`offers_sides`: no text conflicts and the working file not
   shown as text, or a file one side deleted, `deleted_side`).
 - **Plan**: `git checkout --ours -- ':(literal)<path>'` or `git checkout --theirs -- ':(literal)<path>'`, then `git add
   -- ':(literal)<path>'`; the side that deletes it: `git rm -f -- ':(literal)<path>'`; a submodule's side: that
-  commit checked out in it; the side that deletes a submodule: `git rm` of a clean submodule.
+  commit checked out in it; the side that deletes a submodule: `git rm` of a clean submodule. A file one side deleted
+  or added alone, with the in-process reads on (the default): **Delete the file** starts one git process, **Keep
+  modified version** / **Keep the file** at most two while the file on disk is still the side kept (as git left it):
+  the checkout is left out then, and `git rev-parse --show-toplevel` when the repository's `.git` is its own folder
+  with no `core.worktree`. A file changed since, or on Windows a side with the executable bit, is checked out as
+  before (with the bin on, after comparing it: up to four).
 - **Thread**: background, a queued job (*Using the current version of '<path>'*).
 - **Danger**: Confirm, because git writes over the file as it is, a resolution half done included: not asked (git
   asks nothing either, Matteo's decision of 2026-12-05 in the `git-semantics` skill); with `ctrlgit.discard.moveToTrash`
@@ -249,8 +291,9 @@ deletes the file stages the deletion.
 - **Undo**: not by `undo.undo`; `conflict.restart` puts the conflict back, and the bin has the file as it was.
 - **After**: *Used current version for '<path>'* (or *incoming*); for a file one side deleted, from the buttons or the
   palette alike, **Keep modified version**: *Kept the modified version of '<path>'*, **Delete the file** (or the
-  palette's side that deleted it): *Deleted '<path>'*; with *; '<path>' as it was is in the <bin>* when the bin took
-  it; the next conflicted file opens.
+  palette's side that deleted it): *Deleted '<path>'*; **Keep the file**: *Kept '<path>'*; with *; '<path>' as it
+  was is in the <bin>* when the bin took it; the next conflicted file opens: the first after the one resolved, in
+  git's order, then from the top.
 - **Refuses**: palette: "The merge tool offers the current and incoming versions for a binary file, a link, a
   submodule or a file one side deleted: open one first"; "A conflict is being resolved or restarted: wait until it is written". "Could
   not use selected conflict version: …"; a Git repository where the file goes, and, with the bin off, anything else in
@@ -266,7 +309,11 @@ deletes the file stages the deletion.
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__e2e_a_file_one_side_deleted_says_who_and_keeps_the_modified_version`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__e2e_delete_the_file_deletes_it_as_the_side_that_did`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__e2e_a_file_the_incoming_side_deleted_is_kept_as_changed_here`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__the_button_and_the_palette_say_what_was_kept_of_a_deleted_file`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__the_button_and_the_palette_say_what_was_kept_of_a_deleted_file`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__e2e_a_file_added_on_one_side_is_kept_as_the_file`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/output.rs::conflict_use_side__a_file_added_on_one_side_says_so_with_keep_the_file`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/output.rs::conflict_use_side__a_binary_file_one_side_deleted_says_who_and_offers_delete_the_file`,
+  `ctrlgit-core/src/ops/tests.rs::conflict_use_side__a_deleted_file_kept_or_deleted_runs_few_processes`.
 
 Acceptance:
 
@@ -285,6 +332,12 @@ Acceptance:
       the current and incoming versions for a binary file, a link, a submodule or a file one side deleted: open one
       first".
 - [ ] Two clicks on a side run it once, and the next conflicted file opens after it.
+- [ ] A file renamed `b.txt` on one side and `c.txt` on the other shows, for `b.txt`, *This file was added on one side
+      only* with **Keep the file** and **Delete the file**; **Keep the file** says *Kept 'b.txt'* and `c.txt` opens
+      next.
+- [ ] A binary file deleted by one side shows which side deleted it and **Delete the file**, and why it is not shown.
+- [ ] On a file as git left it, with the bin on and off, **Delete the file** runs one git process and **Keep modified
+      version** at most two.
 
 ### `conflict.keep-base` — Keep the base version
 

@@ -431,6 +431,7 @@ impl CtrlGitApp {
             trust_check: _,
             trust_at_startup: _,
             last_auto_opened_conflict_key: _,
+            conflict_stop_left: _,
             stop_shown_at_once: _,
             stash_apply_root: _,
             conflict_sidebar_override: _,

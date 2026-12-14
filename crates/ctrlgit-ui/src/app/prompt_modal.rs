@@ -675,6 +675,11 @@ pub enum PromptModal {
     RestartConflictsConfirm {
         paths: Option<Vec<String>>,
     },
+    /// *Reset Output* of the merge tool: this file's Output back as it was when opened, the
+    /// lines picked and the text typed dropped? Picks have no undo (Matteo, 14/12/2026).
+    ResetMergeOutputConfirm {
+        path: String,
+    },
     /// Take back a stash CtrlGit applied that git left in conflict (`ops::undo_stash_apply`)?
     /// What it does, read on a thread before asking (`ops::stash_apply_undo_plan`): the files
     /// that go back as in HEAD or go, and those changed since that are kept.
@@ -801,6 +806,8 @@ pub(super) enum DialogRun {
     OpenSettings(crate::settings::SettingsCategory),
     /// Put the conflict markers back in these files (`None`: all of the commit's).
     RestartConflicts(Option<Vec<String>>),
+    /// The merge tool's Output of this file back as it was when opened.
+    ResetMergeOutput(String),
     /// An action that runs git's autostash: asked about first when it would delete something
     /// (`app/git_autostash.rs`).
     GitAutostash(super::git_autostash::GitAutostashRun),
@@ -2339,6 +2346,8 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
             "am" => "Abort Patch",
             _ => "Abort Merge",
         },
+        // `git am` applies patches, not commits (0.32's phase 5b: it said "Skip Commit").
+        PromptModal::SkipCommitConfirm { operation, .. } if operation == "am" => "Skip Patch",
         PromptModal::SkipCommitConfirm { .. } => "Skip Commit",
         // The user's own stash is named as one (counter-review of phase 4).
         PromptModal::GitAutostashConfirm { run, preview } => {
@@ -2351,6 +2360,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
             }
         }
         PromptModal::RestartConflictsConfirm { .. } => "Restart Conflicts",
+        PromptModal::ResetMergeOutputConfirm { .. } => "Reset Output",
         PromptModal::UndoStashApplyConfirm(_) => "Undo Stash Apply",
         PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
         PromptModal::StageNestedRepositories { repositories, .. } => {
@@ -3326,6 +3336,29 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
+                    PromptModal::ResetMergeOutputConfirm { path } => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "Reset the Output of '{path}'? The lines picked and the text typed in it are removed, and its conflicts are back as when the file was opened. This cannot be undone; the file on disk is not touched."
+                                ))
+                                .color(text_secondary()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Keep", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Reset", Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::ResetMergeOutput(path.clone()));
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
                     PromptModal::UndoStashApplyConfirm(plan) => {
                         ui.add(
                             egui::Label::new(
@@ -3376,26 +3409,34 @@ pub(super) fn render_prompt_modal(
                         });
                     }
                     PromptModal::SkipCommitConfirm { operation, commit, dropping } => {
+                        let patch = operation == "am";
                         let operation_name = if *dropping { "drop" } else { operation.as_str() };
-                        let what = commit.as_deref().map(|hash| format!("commit {hash}")).unwrap_or_else(|| "this commit".to_string());
-                        ui.label(
-                            egui::RichText::new(format!(
+                        let what = if patch {
+                            "this patch".to_string()
+                        } else {
+                            commit.as_deref().map(|hash| format!("commit {hash}")).unwrap_or_else(|| "this commit".to_string())
+                        };
+                        let question = if patch {
+                            "Skip this patch and go on with the next one? Its changes, and how you resolved its conflicts, are dropped.".to_string()
+                        } else {
+                            format!(
                                 "Skip {what} and go on with the {operation_name}? Its changes, and how you resolved its conflicts, are dropped."
-                            ))
-                            .color(text_secondary()),
-                        );
+                            )
+                        };
+                        ui.label(egui::RichText::new(question).color(text_secondary()));
                         ui.add_space(12.0);
+                        let (keep, skip) = if patch { ("Keep patch", "Skip patch") } else { ("Keep commit", "Skip commit") };
                         ui.horizontal(|ui| {
-                            if safe_choice(ui, "Keep commit", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                            if safe_choice(ui, keep, focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(solid_button("Skip commit", Tone::Warning)).clicked() {
+                                if ui.add(solid_button(skip, Tone::Warning)).clicked() {
                                     let operation = operation.clone();
                                     // The operation in the label: a hook may stop the next commit,
                                     // and the note names it (`hooks::hooked_operation_of`).
                                     let noun = if operation == "am" { "patch" } else { operation_name };
-                                    let label = format!("Skipping {what} of the {noun}");
+                                    let label = if patch { "Skipping this patch".to_string() } else { format!("Skipping {what} of the {noun}") };
                                     *run = DialogRun::job(queue(label, None, move |root| {
                                         skip_operation(root, &operation)
                                             .map(|()| format!("Skipped {what}"))

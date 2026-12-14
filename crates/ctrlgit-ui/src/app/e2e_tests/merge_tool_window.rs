@@ -31,11 +31,13 @@ fn said_of(d: &Driver, branch: &str) -> Option<&'static str> {
         .texts
         .iter()
         .find(|hit| hit.text.starts_with("Commit ") && hit.text.ends_with(&format!(" {branch}")))?;
-    ["deleted it", "changed it"].into_iter().find(|what| {
-        d.texts
-            .iter()
-            .any(|hit| hit.text == *what && (hit.center.y - side.center.y).abs() < 4.0)
-    })
+    ["deleted it", "changed it", "added it", "does not have it"]
+        .into_iter()
+        .find(|what| {
+            d.texts
+                .iter()
+                .any(|hit| hit.text == *what && (hit.center.y - side.center.y).abs() < 4.0)
+        })
 }
 
 fn panels_back(d: &Driver) -> bool {
@@ -537,6 +539,426 @@ fn conflict_use_side__the_button_and_the_palette_say_what_was_kept_of_a_deleted_
                 said.starts_with("Deleted 'conflict.txt'") && !there,
                 "the palette, on the side that deleted it: {said:?}"
             );
+        },
+    );
+}
+
+/// `a.txt` renamed to `b.txt` on `main` and to `c.txt` on `incoming`, merged: git leaves
+/// `b.txt` added by us (`AU`, no base) and `c.txt` added by them (`UA`).
+fn renamed_twice_merge_repo(area: &Path) -> PathBuf {
+    let repo = area.join("renamed");
+    fs::create_dir_all(&repo).expect("create merge repository");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").expect("write base");
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    git(&repo, &["mv", "a.txt", "c.txt"]);
+    git(&repo, &["commit", "-qm", "to c"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["mv", "a.txt", "b.txt"]);
+    git(&repo, &["commit", "-qm", "to b"]);
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at a conflict");
+    canonical_path(&repo).expect("canonicalize merge repository")
+}
+
+/// A file one side added alone (`AU`): the merge tool says so, with *Keep the file* and
+/// *Delete the file*, and *Keep the file* stages it and says "Kept" (review before 0.32.0,
+/// minor 2); the conflicted file after it opens next, not the first one left (0.32's phase 5b).
+#[test]
+fn conflict_use_side__e2e_a_file_added_on_one_side_is_kept_as_the_file() {
+    run_isolated!(
+        "conflict_use_side__e2e_a_file_added_on_one_side_is_kept_as_the_file",
+        |area| {
+            let repo = renamed_twice_merge_repo(area);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            let editor = d
+                .app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .map(|e| e.path.clone());
+            let row = d.app.repo_state.as_ref().and_then(|repo| {
+                repo.working
+                    .conflicts
+                    .iter()
+                    .find(|file| file.path == "b.txt")
+                    .cloned()
+            });
+            if editor.as_deref() != Some("b.txt") {
+                d.app.open_conflict_file(row.expect("b.txt is in conflict"));
+                d.settle();
+            }
+            assert!(
+                d.has("This file was added on one side only"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(said_of(&d, "main"), Some("added it"), "A, main, added it");
+            assert!(d.has("Keep the file") && d.has("Delete the file"));
+            assert!(!d.has("Keep base version"), "no base to keep");
+
+            d.click_label("Keep the file");
+            d.run_until("b.txt to be resolved", |app| {
+                app.local_jobs_pending == 0
+                    && !app.is_refreshing
+                    && app.repo_state.as_ref().is_some_and(|repo| {
+                        !repo
+                            .working
+                            .conflicts
+                            .iter()
+                            .any(|file| file.path == "b.txt")
+                    })
+            });
+            let said = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|(text, _)| text.clone())
+                .unwrap_or_default();
+            assert!(said.starts_with("Kept 'b.txt'"), "{said:?}");
+            assert_eq!(
+                fs::read_to_string(repo.join("b.txt")).expect("read b.txt"),
+                "one\ntwo\nthree\n"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["ls-files", "--stage", "b.txt"])
+                    .lines()
+                    .count(),
+                1
+            );
+            // The file after it opens, not the first one left (`a.txt`).
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .map(|e| e.path.as_str()),
+                Some("c.txt")
+            );
+        },
+    );
+}
+
+/// A stash CtrlGit applied that git left in conflict: the merge tool names it as B, "Stash
+/// 'On main: clashes'", not "Incoming (theirs)" (0.32's phase 5).
+#[test]
+fn conflict_resolve__e2e_b_names_the_stash_applied_in_conflict() {
+    run_isolated!(
+        "conflict_resolve__e2e_b_names_the_stash_applied_in_conflict",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "push", "-q", "-m", "clashes"]);
+            fs::write(repo.join("dir/b.txt"), "bee committed\n").expect("write");
+            git(&repo, &["commit", "-qam", "clash"]);
+            // A change for the driver to wait for.
+            fs::write(repo.join("notes.txt"), "unrelated\n").expect("write");
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            d.app.run_git_action_async("Apply stash", |root| {
+                ctrlgit_core::stash_apply(&root, "stash@{0}").map_err(|e| e.to_string())
+            });
+            d.run_until("the merge tool on the stash's conflict", |app| {
+                app.git_actions.is_empty()
+                    && !app.is_refreshing
+                    && app.undoable_stash_apply().is_some()
+                    && app.inspector_state.conflict_editor.is_some()
+            });
+            d.settle();
+            let label = d
+                .app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .map(|editor| editor.incoming_label.clone());
+            assert_eq!(label.as_deref(), Some("Stash 'On main: clashes'"));
+            assert!(
+                d.has("Stash 'On main: clashes'"),
+                "{:?}",
+                d.visible_labels()
+            );
+        },
+    );
+}
+
+fn output_of(d: &Driver) -> String {
+    d.app
+        .inspector_state
+        .conflict_editor
+        .as_ref()
+        .map(|editor| editor.proposal.clone())
+        .unwrap_or_default()
+}
+
+/// *Reset Output* (decision of Matteo of 14/12/2026): unavailable while nothing is picked; its
+/// button and the palette's command ask first, *Keep* changes nothing, *Reset* puts the Output
+/// back as it was when the file was opened, and the file on disk is not touched.
+#[test]
+fn conflict_resolve__e2e_reset_output_asks_and_puts_the_output_back() {
+    run_isolated!(
+        "conflict_resolve__e2e_reset_output_asks_and_puts_the_output_back",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_filling_the_window(&mut d);
+            let path = d
+                .app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .unwrap()
+                .path
+                .clone();
+            let on_disk = fs::read_to_string(repo.join(&path)).unwrap();
+            let opened = output_of(&d);
+            assert_eq!(
+                PaletteCommand::ResetMergeToolOutput.unavailable(&d.app.palette_context()),
+                Some("Nothing picked or typed in the Output since the file was opened")
+            );
+
+            d.click_label("Take all of B");
+            d.settle();
+            let picked = output_of(&d);
+            assert_ne!(picked, opened, "B is in the Output");
+            assert_eq!(
+                PaletteCommand::ResetMergeToolOutput.unavailable(&d.app.palette_context()),
+                None
+            );
+
+            d.click_label("Reset Output");
+            d.settle();
+            assert!(matches!(
+                &d.app.prompt_modal,
+                Some(PromptModal::ResetMergeOutputConfirm { path: asked }) if *asked == path
+            ));
+            d.click_label("Keep");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(output_of(&d), picked, "Keep changes nothing");
+
+            d.app
+                .execute_palette_command(PaletteCommand::ResetMergeToolOutput);
+            d.settle();
+            assert!(
+                matches!(
+                    &d.app.prompt_modal,
+                    Some(PromptModal::ResetMergeOutputConfirm { path: asked }) if *asked == path
+                ),
+                "the palette asks the same question"
+            );
+            d.click_label("Reset");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(output_of(&d), opened, "the Output as it was opened");
+            assert_eq!(
+                d.app.status_message.as_ref().map(|(text, _)| text.clone()),
+                Some(format!("Reset the Output of '{path}'"))
+            );
+            assert_eq!(fs::read_to_string(repo.join(&path)).unwrap(), on_disk);
+            assert!(
+                !d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .unwrap()
+                    .can_reset_output()
+            );
+        },
+    );
+}
+
+fn back_to(d: &mut Driver, repo: &Path) {
+    d.app.open_repository(repo.to_string_lossy().into_owned());
+    d.run_until("the repository shown and read", |app| {
+        app.repo_root == repo.to_string_lossy()
+            && !app.is_refreshing
+            && app.repo_state.is_some()
+            && app.local_jobs_pending == 0
+    });
+    d.settle();
+}
+
+fn merge_tool_file(d: &Driver) -> Option<String> {
+    d.app
+        .inspector_state
+        .conflict_editor
+        .as_ref()
+        .map(|editor| editor.path.clone())
+}
+
+/// Another tab shown at a stop, then this one again (decision D3 of Matteo of 14/12/2026): a
+/// merge tool open comes back on the file it showed, not on the first conflict; one closed
+/// stays closed; closing the tab forgets it, and the stop is shown again when it is opened.
+#[test]
+fn conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_as_it_was_left() {
+    run_isolated!(
+        "conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_as_it_was_left",
+        |area| {
+            let first = two_file_merge_conflict_repo(area);
+            let second = fixture_repo(&area.join("other"));
+            let mut d = Driver::open_with_config(&first, fill_window_config());
+            merge_tool_filling_the_window(&mut d);
+            assert_eq!(merge_tool_file(&d).as_deref(), Some("a.txt"));
+            d.app.open_conflict_file(FileChange {
+                status: "C".to_string(),
+                path: "b.txt".to_string(),
+                old_path: None,
+            });
+            d.settle();
+
+            back_to(&mut d, &second);
+            assert_eq!(merge_tool_file(&d), None);
+            back_to(&mut d, &first);
+            assert_eq!(
+                merge_tool_file(&d).as_deref(),
+                Some("b.txt"),
+                "open, it comes back on the file it showed"
+            );
+
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(merge_tool_file(&d), None);
+            back_to(&mut d, &second);
+            back_to(&mut d, &first);
+            for _ in 0..5 {
+                d.settle();
+            }
+            assert_eq!(merge_tool_file(&d), None, "closed, it stays closed");
+
+            back_to(&mut d, &second);
+            let index = d
+                .app
+                .open_repo_tabs
+                .iter()
+                .position(|tab| *tab == first.to_string_lossy())
+                .expect("the first tab");
+            d.app.close_repo_tab(index);
+            back_to(&mut d, &first);
+            assert_eq!(
+                merge_tool_file(&d).as_deref(),
+                Some("a.txt"),
+                "a tab closed forgets it: the stop is shown again"
+            );
+
+            // The tab shown closed, with the merge tool closed: forgotten too.
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(merge_tool_file(&d), None);
+            let index = d
+                .app
+                .open_repo_tabs
+                .iter()
+                .position(|tab| *tab == first.to_string_lossy())
+                .expect("the first tab");
+            d.app.close_repo_tab(index);
+            d.run_until("the second repository shown", |app| {
+                app.repo_root == second.to_string_lossy() && !app.is_refreshing
+            });
+            back_to(&mut d, &first);
+            assert_eq!(
+                merge_tool_file(&d).as_deref(),
+                Some("a.txt"),
+                "the active tab closed forgets it too"
+            );
+        },
+    );
+}
+
+/// The Output's header at 1000x700 and around it, with the panels shown and filling the
+/// window: at most two rows, and no empty band between them and the text (review of the 0.32,
+/// minor 6: a row holding only Combine's empty place).
+#[test]
+fn conflict_resolve__e2e_the_output_header_leaves_no_empty_band() {
+    run_isolated!(
+        "conflict_resolve__e2e_the_output_header_leaves_no_empty_band",
+        |area| {
+            for (name, config) in [
+                ("panels", test_config()),
+                ("fill", fill_window_config()),
+                ("inspector", fill_window_config()),
+            ] {
+                let repo = two_file_merge_conflict_repo(&area.join(name));
+                let mut d = Driver::open_with_config(&repo, config);
+                d.run_until("the merge tool", |app| {
+                    app.inspector_state.conflict_editor.is_some() && !app.is_refreshing
+                });
+                if name == "inspector" {
+                    // The right panel brought back, as in the review.
+                    d.settle();
+                    d.click_label(
+                        &crate::keys::Shortcut::ToggleInspector.hint("Show Inspector Panel"),
+                    );
+                    d.settle();
+                    assert!(d.app.is_inspector_visible() && !d.app.is_sidebar_visible());
+                }
+                for width in (900..=1500).step_by(50).chain([1000]) {
+                    d.viewport = vec2(width as f32, 700.0);
+                    for _ in 0..3 {
+                        d.settle();
+                    }
+                    let text = d
+                        .widget_matches("Merge output")
+                        .first()
+                        .map(|widget| widget.rect)
+                        .unwrap_or_else(|| panic!("{name} at {width}: no Output"));
+                    let mut header: Vec<Rect> =
+                        ["Reset Output", "Clear Selections", "Auto-resolve with AI"]
+                            .into_iter()
+                            .filter_map(|label| d.widget_matches(label).first().map(|w| w.rect))
+                            .collect();
+                    header.extend(
+                        d.texts
+                            .iter()
+                            .filter(|hit| {
+                                (hit.text == "Output" || hit.text.starts_with("conflict 1 of"))
+                                    && hit.rect.bottom() <= text.top()
+                                    && hit.rect.top() > text.top() - 150.0
+                            })
+                            .map(|hit| hit.rect),
+                    );
+                    assert!(
+                        header.len() >= 4,
+                        "{name} at {width}: {:?}",
+                        d.visible_labels()
+                    );
+                    // Rows of controls one under the other, never a band without any.
+                    let mut spans: Vec<egui::Rangef> =
+                        header.iter().map(|rect| rect.y_range()).collect();
+                    spans.sort_by(|a, b| a.min.total_cmp(&b.min));
+                    let mut reach = spans[0].max;
+                    for span in &spans[1..] {
+                        assert!(
+                            span.min - reach < 12.0,
+                            "{name} at {width}: an empty band from {reach} to {}: {header:?}",
+                            span.min
+                        );
+                        reach = reach.max(span.max);
+                    }
+                    // The case of the review: one row of controls under "Output", or none.
+                    if width >= 1000 && name != "panels" {
+                        let mut rows: Vec<f32> =
+                            header.iter().map(|rect| rect.center().y).collect();
+                        rows.sort_by(f32::total_cmp);
+                        rows.dedup_by(|a, b| (*a - *b).abs() < 8.0);
+                        assert!(rows.len() <= 2, "{name} at {width}: rows at {rows:?}");
+                    }
+                    let bottom = header.iter().map(|rect| rect.bottom()).fold(0.0, f32::max);
+                    assert!(
+                        text.top() - bottom < 16.0,
+                        "{name} at {width}: {} points between the header and the text",
+                        text.top() - bottom
+                    );
+                }
+            }
         },
     );
 }

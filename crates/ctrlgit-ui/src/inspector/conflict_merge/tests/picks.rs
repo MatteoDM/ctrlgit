@@ -603,3 +603,43 @@ fn output_marks_origin_and_reports_conflict_rows() {
     );
     assert_eq!(ranges, vec![1..2]);
 }
+
+/// *Reset Output* puts back the picks made when the file was opened
+/// (`ctrlgit.conflicts.autoResolve`), not an empty Output, and drops what was picked and typed
+/// since (decision of Matteo of 14/12/2026).
+#[test]
+#[allow(non_snake_case)]
+fn conflict_resolve__reset_output_keeps_the_picks_made_when_opened() {
+    let mut editor = ConflictEditorState::new(
+        "file.txt".into(),
+        versions(concat!(
+            "<<<<<<< ours\nkept\n||||||| base\nkept\n=======\ntheirs only\n>>>>>>> theirs\n",
+            "<<<<<<< ours\nmine\n||||||| base\nbase\n=======\nyours\n>>>>>>> theirs\n",
+        )),
+    );
+    assert!(
+        !editor.can_reset_output(),
+        "nothing to put back when opened"
+    );
+    assert_eq!(editor.auto_resolve_trivial(), 1);
+    assert!(
+        !editor.can_reset_output(),
+        "the picks made on opening are how it was opened"
+    );
+    let opened = editor.proposal.clone();
+
+    only(&mut editor, 1, Side::Current);
+    editor.clear_conflict(0);
+    editor.proposal.push_str("typed\n");
+    assert!(editor.can_reset_output());
+
+    editor.reset_output();
+    assert_eq!(editor.proposal, opened);
+    assert!(editor.is_resolved(0) && !editor.is_resolved(1));
+    assert_eq!(editor.choices[0], vec![line(Side::Incoming, 0)]);
+    assert!(
+        editor.fresh_output,
+        "the Output's text and undo history start again"
+    );
+    assert!(!editor.can_reset_output());
+}

@@ -122,6 +122,9 @@ pub struct PaletteContext {
     /// (`offers_base`).
     pub open_conflict_sides: bool,
     pub open_conflict_base: bool,
+    /// The merge tool on screen shows an Output (`ConflictEditorState::has_output`), and
+    /// whether *Reset Output* has something to put back in it (`can_reset_output`).
+    pub merge_output: Option<bool>,
     /// The label of a conflict's version being kept, or of conflicts being restarted, in this
     /// repository (`CtrlGitApp::conflict_job_running`): the next one waits for it.
     pub conflict_job: Option<String>,
@@ -369,6 +372,8 @@ pub enum PaletteCommand {
     /// Every conflict of the operation (or of a stash applied) put back as git left it, after
     /// the question of the conflicts panel's *Restart Conflicts*.
     RestartConflicts,
+    /// The merge tool's *Reset Output* for the file open in it, after its question.
+    ResetMergeToolOutput,
     /// The merge tool's *Use current version* for the file open in it.
     UseCurrentVersionOfConflict,
     /// The merge tool's *Use incoming version* for the file open in it.
@@ -485,6 +490,7 @@ impl PaletteCommand {
         PaletteCommand::OpenComparisonInDiffTool,
         PaletteCommand::OpenConflictInMergeTool,
         PaletteCommand::RestartConflicts,
+        PaletteCommand::ResetMergeToolOutput,
         PaletteCommand::UseCurrentVersionOfConflict,
         PaletteCommand::UseIncomingVersionOfConflict,
         PaletteCommand::KeepBaseVersionOfConflict,
@@ -833,6 +839,7 @@ impl PaletteCommand {
             PaletteCommand::OpenFileShownInEditor => "File: Open File Shown in External Editor",
             PaletteCommand::OpenConflictInMergeTool => "Git: Open Conflict in External Merge Tool",
             PaletteCommand::RestartConflicts => "Git: Restart Conflict Resolution…",
+            PaletteCommand::ResetMergeToolOutput => "Git: Reset the Merge Tool's Output…",
             PaletteCommand::UseCurrentVersionOfConflict => {
                 "Git: Use Current Version of the Open Conflict"
             }
@@ -1157,6 +1164,12 @@ impl PaletteCommand {
                     "The merge tool offers the current and incoming versions for a binary file, a link, a submodule or a file one side deleted: open one first",
                 )
             }
+            ResetMergeToolOutput if c.merge_output.is_none() => {
+                Some("The merge tool's Output is shown for a text file in conflict: open one first")
+            }
+            ResetMergeToolOutput if c.merge_output == Some(false) => {
+                Some("Nothing picked or typed in the Output since the file was opened")
+            }
             KeepBaseVersionOfConflict if !c.open_conflict_base => Some(
                 "The merge tool offers the base version for a file one side deleted: open one first",
             ),
@@ -1347,6 +1360,7 @@ impl PaletteCommand {
             EditFileShown | OpenFileShownInEditor => Codicon::Edit,
             OpenConflictInMergeTool
             | RestartConflicts
+            | ResetMergeToolOutput
             | UseCurrentVersionOfConflict
             | UseIncomingVersionOfConflict
             | KeepBaseVersionOfConflict => Codicon::GitMerge,
@@ -2161,6 +2175,7 @@ mod tests {
             conflicts_restartable: true,
             open_conflict_sides: true,
             open_conflict_base: true,
+            merge_output: Some(true),
             conflict_job: None,
             stash_apply_undoable: false,
             has_hooks: true,

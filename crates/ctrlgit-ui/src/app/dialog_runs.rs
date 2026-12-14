@@ -106,6 +106,7 @@ impl CtrlGitApp {
                 self.refresh_after_git_action();
             }
             Some(DialogRun::RestartConflicts(paths)) => self.restart_conflicts(root, paths),
+            Some(DialogRun::ResetMergeOutput(path)) => self.reset_merge_output(root, &path),
             Some(DialogRun::GitAutostash(autostash)) => {
                 self.queue_asking_git_autostash(root, autostash)
             }

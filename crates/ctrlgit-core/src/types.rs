@@ -684,12 +684,16 @@ pub struct OperationDetail {
     /// With nothing in conflict, whether the staged files of the step are conflicts resolved
     /// (git's resolve-undo records, `ops::has_resolutions`), which *Restart Conflicts* can put
     /// back. Else they are the commit's own changes, as when a hook stopped a step that never
-    /// conflicted. Read by the refresh only when that can matter.
+    /// conflicted. Read by the refresh only when that can matter; with nothing staged, at a
+    /// rebase that waits for the user: its conflicts resolved keeping the current side.
     #[serde(default)]
     pub staged_are_resolutions: bool,
-    /// A rebase that waits for the user with nothing in conflict: stopped at an `edit` (git left
-    /// `rebase-merge/amend`) or at a `break` (the last command done). Not between two steps of a
-    /// rebase still running in a terminal (a `reword` in its editor, an `exec`).
+    /// A rebase that waits for the user: stopped at an `edit` (git left `rebase-merge/amend`), at
+    /// a `break` (the last command done), at a step git could not commit (`stopped-sha`, which a
+    /// conflict stop has too, or a step put back on the todo list) or at a reword CtrlGit could
+    /// not finish. Not between two steps of a rebase still running in a terminal (a `reword` in
+    /// its editor, an `exec`, one that failed). With nothing in conflict and no resolutions
+    /// (`staged_are_resolutions`), nothing was there to resolve.
     #[serde(default)]
     pub waits_for_user: bool,
 }

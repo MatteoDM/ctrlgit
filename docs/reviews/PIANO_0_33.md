@@ -42,7 +42,7 @@ La 0.33 è la **candidata alla 1.0** del percorso in [`PROPOSTA_CRITERI_1_0.md`]
 | :--- | :--- | :--- | :--- |
 | 1 | Il menu del commit che sfarfalla sulle etichette tagliate, e i menu larghi quanto la finestra | S–M | fatta: una sola lista di etichette aperta; i menu che nominano qualcosa larghi al massimo 420 punti, le voci intere al passaggio |
 | 2 | I modelli dell'AI chiesti al servizio, mai scritti nel codice; il nome scritto a mano passa com'è | M | fatta: ogni nome va com'è a ogni API e CLI (Codex e Copilot compresi); l'elenco accanto al campo lo chiede al servizio (API, `agy models`, `codex debug models`) alla prima apertura; nessun nome nel codice tranne l'alias `gemini-flash-latest`; campo vuoto = modello della CLI, OpenAI/Anthropic/Ollama lo chiedono prima di inviare; i modelli che la 0.32 aveva scelto al posto dell'utente si svuotano una volta (schema 4) |
-| 3 | Lo strumento di merge e la fermata: i minori della 0.32, il *Clear* del file intero (prima la ricerca) | M | da fare |
+| 3 | Lo strumento di merge e la fermata: i minori della 0.32, il *Clear* del file intero (prima la ricerca) | M | fatta: *Reset Output* (pulsante e palette, chiede prima); il file aggiunto da un lato solo e il binario cancellato con i loro pulsanti; *Delete the file* 1 processo, *Keep modified version* al più 2; una linea fra numeri e testo dell'*Output*; l'intestazione dell'*Output* senza fascia vuota; il trascinamento dal margine non seleziona; B dice lo stash; la fermata del `--continue` rifiutato da un hook nel terminale; *Continue* senza sommario tiene il diff; *Skip Patch*; il file dopo quello risolto; D3 (la scheda torna com'era) e D6 (limite scritto); lo scorrimento verticale provato da un test |
 | 4 | Il trascinamento e lo stato aperto/chiuso: i minori della 0.32, il residuo di I1, le domande D3–D7 | M | da fare |
 | 5 | I minori tecnici e le misure della 0.32: *Performance Report*, lettura dello stato, git dalla 2.39, tre misure sul nodo Windows | M | da fare |
 | 6 | La revisione dell'interfaccia: il documento con le proposte (sola lettura) | L | da fare |
@@ -463,3 +463,26 @@ Cose che una sessione non può fare da sola. Ognuna dice la fase che l'aspetta:
     Antigravity e OpenAI senza chiave (che va a Codex o Copilot). Lì il nome salvato non l'aveva scelto
     l'utente: per Codex e Copilot il campo era nascosto, e i nomi di Antigravity non esistono più. Nessun
     confronto con nomi di modello; ogni altra configurazione resta com'è.
+- 14/12/2026, fase 3 (Matteo, sulle domande della fase):
+  - **il *Clear* del file intero** diventa **Reset Output**: pulsante accanto a *Clear Selections*, comando
+    *Git: Reset the Merge Tool's Output…* e tooltip; rimette l'*Output* come all'apertura del file (le
+    scelte fatte allora da *Auto-resolve trivial conflicts* restano, le scelte e il testo scritto dopo
+    vanno), non tocca il file su disco, è attivo solo se qualcosa è cambiato e chiede *Reset the Output of
+    <file>?* con **Keep** e **Reset**, perché le scelte non hanno annulla. La ricerca prima di decidere:
+    Client K ha *Reset Result* nella barra del risultato e nella palette, senza domanda e annullabile;
+    Client L ha *Revert Conflict Resolution* nella barra, con una domanda; KDiff3, Meld e lo strumento di merge di Client M
+    ricaricano e chiedono quando ci sono modifiche; Beyond Compare, P4Merge, WinMerge e Client C non hanno
+    un reset documentato; Client A ha solo il ritorno al merge manuale dopo l'AI;
+  - **D3, come l'avevi lasciato**: CtrlGit ricorda per ogni repository aperto la fermata e se lo strumento
+    era aperto. Tornando sulla scheda alla stessa fermata, chiuso resta chiuso, aperto si riapre sullo
+    stesso file (se è ancora in conflitto); una fermata nuova si mostra come sempre. Chiudere la scheda lo
+    dimentica (il caso della riapertura nella stessa sessione è D5, fase 4);
+  - **D6, resta e si scrive**: un `exec` fallito in un rebase avviato dal terminale non apre la vista, perché
+    git lascia gli stessi file di un `exec` in corso. Scritto nella scheda `operation.panel` e nei *Limiti
+    noti* della roadmap;
+  - **il video**: Matteo vede la vista aprirsi sul suo repository grande con la 0.32: la voce lascia la
+    roadmap;
+  - della fase: B di uno stash applicato dal terminale resta *Incoming (theirs)* (git non dice quale stash),
+    scritto nei *Limiti noti*; lo scorrimento verticale oltre i limiti non salta già (il test lo prova, niente
+    da correggere); con uno strumento aperto una fermata su `edit` lo chiudeva già dalla fase 8b della 0.32
+    (il test lo prova).

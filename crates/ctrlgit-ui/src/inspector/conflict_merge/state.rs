@@ -56,6 +56,7 @@ impl ConflictEditorState {
             proposal: String::new(),
             generated_proposal: String::new(),
             opened_proposal: String::new(),
+            opened_picks: (Vec::new(), Vec::new()),
             generated_ranges: Vec::new(),
             versions,
             confirm_abort: false,
@@ -137,8 +138,44 @@ impl ConflictEditorState {
         ];
         state.rows = Arc::from(rows);
         state.rebuild_proposal();
-        state.opened_proposal.clone_from(&state.proposal);
+        state.remember_as_opened();
         state
+    }
+
+    /// The Output and the picks as they are now are the file as opened: no work of the user's.
+    fn remember_as_opened(&mut self) {
+        self.opened_proposal.clone_from(&self.proposal);
+        self.opened_picks = (self.choices.clone(), self.completed.clone());
+    }
+
+    /// Whether the file shows the Output pane: it has conflicts to resolve line by line, and
+    /// neither side deleted it.
+    pub fn has_output(&self) -> bool {
+        self.conflict_count() > 0 && self.deleted_side().is_none()
+    }
+
+    /// Whether *Reset Output* has something to put back: lines picked, conflicts combined or
+    /// text typed since the file was opened.
+    pub fn can_reset_output(&self) -> bool {
+        self.has_output()
+            && (self.proposal != self.opened_proposal
+                || self.choices != self.opened_picks.0
+                || self.completed != self.opened_picks.1)
+    }
+
+    /// *Reset Output*: every conflict of the file back as it was when opened, the picks made
+    /// for the user then included (`ctrlgit.conflicts.autoResolve`); the lines picked, the text
+    /// typed and the AI's answers go. The file on disk is not touched, and the Output's undo
+    /// history goes too: Ctrl+Z does not bring back half of it (decision of Matteo of
+    /// 14/12/2026: it asks first).
+    pub fn reset_output(&mut self) {
+        self.choices.clone_from(&self.opened_picks.0);
+        self.completed.clone_from(&self.opened_picks.1);
+        self.delete_on_resolution = None;
+        self.ai = AiMerge::default();
+        self.rebuild_proposal();
+        self.fresh_output = true;
+        self.focus_request = true;
     }
 
     /// Ctrl+F: the search opens in the zone under the pointer on the next frame.
@@ -189,11 +226,13 @@ impl ConflictEditorState {
             || self.deleted_side().is_some()
     }
 
-    /// The side that deleted the file when the other changed it (git's "deleted by us/them"):
-    /// the merge tool asks which to keep with buttons that say so, instead of a pane with no
-    /// lines to tick.
+    /// The side that does not have the file when the other does: git's "deleted by us/them"
+    /// (the other side changed it) and "added by us/them" (no base, [`Self::added_on_one_side`]).
+    /// The merge tool asks which to keep with buttons that say so, instead of a pane with no
+    /// lines to tick; a file it cannot show as text (binary, too large) too (review before
+    /// 0.32.0, minors 2 and 3).
     pub fn deleted_side(&self) -> Option<Side> {
-        if !self.synthetic_conflict {
+        if !self.synthetic_conflict && self.conflict_count() > 0 {
             return None;
         }
         match (&self.versions.current, &self.versions.incoming) {
@@ -203,10 +242,17 @@ impl ConflictEditorState {
         }
     }
 
+    /// The file one side added and the other does not have, with no base (git's `AU` / `UA`,
+    /// as a rename on both sides to different names leaves it): *Keep the file* or *Delete the
+    /// file*, not a deletion and a change.
+    pub fn added_on_one_side(&self) -> bool {
+        self.deleted_side().is_some() && self.versions.base.is_none()
+    }
+
     /// The merge tool offers *Keep base version*: a file one side deleted or both added (no
     /// conflict markers), with a base.
     pub fn offers_base(&self) -> bool {
-        self.synthetic_conflict && self.versions.base.is_some()
+        (self.synthetic_conflict || self.deleted_side().is_some()) && self.versions.base.is_some()
     }
 
     pub fn conflict_count(&self) -> usize {
@@ -556,7 +602,7 @@ impl ConflictEditorState {
         if !picks.is_empty() {
             self.apply_selections();
             // Picks made for the user are not work of theirs to lose.
-            self.opened_proposal.clone_from(&self.proposal);
+            self.remember_as_opened();
         }
         picks.len()
     }

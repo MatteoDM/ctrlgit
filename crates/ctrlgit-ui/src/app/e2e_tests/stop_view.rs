@@ -772,3 +772,241 @@ fn operation_panel__a_rebase_stopped_at_an_edit_or_a_break_says_no_conflict() {
         }
     );
 }
+
+/// A rebase stopped on a conflict in a terminal, resolved there, and its `git rebase --continue`
+/// refused by a `prepare-commit-msg` hook: git waits for the user with nothing in conflict (it
+/// keeps the step's `stopped-sha`; before 2.56 it puts the step back on the todo list). Once
+/// read, the panel shows, with *Continue Rebase*, as for an `edit` (counter-review of the 0.32's
+/// phase 5).
+#[test]
+fn operation_panel__a_terminal_continue_a_hook_refused_shows_its_panel() {
+    run_isolated!(
+        "operation_panel__a_terminal_continue_a_hook_refused_shows_its_panel",
+        |area| {
+            let repo = conflicting_branches(area, "refused");
+            let mut d = opened_elsewhere(&repo, AppTab::Graph);
+            let rebase = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["rebase", "main"])
+                .output()
+                .expect("start the rebase");
+            assert!(!rebase.status.success(), "the rebase stops on f.txt");
+            fs::write(repo.join("f.txt"), "resolved\n").expect("resolve");
+            git(&repo, &["add", "f.txt"]);
+            let hook = repo.join(".git/hooks/prepare-commit-msg");
+            fs::write(&hook, "#!/bin/sh\necho 'refused' >&2\nexit 1\n").expect("write hook");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod");
+            }
+            let continued = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["rebase", "--continue"])
+                .env("GIT_EDITOR", "true")
+                .output()
+                .expect("continue the rebase");
+            assert!(!continued.status.success(), "the hook refuses the commit");
+            d.app.refresh_incremental();
+            d.run_until("the stop read", |app| {
+                app.repo_state.as_ref().is_some_and(|repo| {
+                    repo.operation.as_deref() == Some("rebase") && repo.working.conflicts.is_empty()
+                }) && !app.is_refreshing
+            });
+            d.settle();
+            assert!(
+                d.app
+                    .repo_state
+                    .as_ref()
+                    .and_then(|repo| repo.operation_detail.as_ref())
+                    .is_some_and(|detail| detail.waits_for_user),
+                "a stop that waits for the user"
+            );
+            assert!(
+                d.app.selected_hashes.len() == 1 && d.app.selected_hashes.contains("WORKTREE"),
+                "{:?}",
+                d.app.selected_hashes
+            );
+            assert!(d.has("Continue Rebase"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// The merge tool open on a conflict of a terminal's rebase; there the conflict is resolved and
+/// the rebase goes on to an `edit`: once read, the merge tool is gone and the panel of the edit
+/// is in the centre (counter-review of the 0.32's phase 5, which saw it stay open on a file no
+/// longer in conflict; the read closes it since the fix of I5 before 0.32.0).
+#[test]
+fn operation_panel__a_stop_at_an_edit_after_a_conflict_closes_the_merge_tool() {
+    run_isolated!(
+        "operation_panel__a_stop_at_an_edit_after_a_conflict_closes_the_merge_tool",
+        |area| {
+            let repo = conflicting_branches(area, "edit-after");
+            fs::write(repo.join("g.txt"), "g change\n").expect("write g");
+            git(&repo, &["commit", "-qam", "g change"]);
+            let mut d = opened_elsewhere(&repo, AppTab::Graph);
+            rebase_in_a_terminal(area, &repo, "pick topic one\nedit g change");
+            d.app.refresh_incremental();
+            d.run_until("the merge tool on f.txt", |app| {
+                !app.is_refreshing && merge_tool_file(app).as_deref() == Some("f.txt")
+            });
+            d.settle();
+
+            fs::write(repo.join("f.txt"), "resolved\n").expect("resolve");
+            git(&repo, &["add", "f.txt"]);
+            let continued = Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["rebase", "--continue"])
+                .env("GIT_EDITOR", "true")
+                .output()
+                .expect("continue the rebase");
+            assert!(continued.status.success(), "it stops at the edit");
+            d.app.refresh_incremental();
+            d.run_until("the edit read", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .and_then(|repo| repo.operation_detail.as_ref())
+                        .is_some_and(|detail| detail.waits_for_user)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.working.conflicts.is_empty())
+            });
+            d.settle();
+            assert_eq!(merge_tool_file(&d.app), None, "the merge tool is gone");
+            assert!(d.has("Continue Rebase"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// A rebase stopped at an `edit`, a file of *Changes* open in its diff, the summary emptied:
+/// *Continue…* in the bar says to write the summary and leaves the diff open (counter-review of
+/// the 0.32's phase 5: it closed the diff too).
+#[test]
+fn operation_panel__continue_with_no_summary_keeps_the_open_diff() {
+    run_isolated!(
+        "operation_panel__continue_with_no_summary_keeps_the_open_diff",
+        |area| {
+            let repo = two_commits_to_replay(area);
+            let mut d = opened_elsewhere(&repo, AppTab::Graph);
+            rebase_in_a_terminal(area, &repo, "edit g one\npick g two");
+            d.app.refresh_incremental();
+            d.run_until("the edit read", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .and_then(|repo| repo.operation_detail.as_ref())
+                        .is_some_and(|detail| detail.waits_for_user)
+            });
+            d.settle();
+            d.click_label("untracked.txt");
+            d.run_until("the diff of untracked.txt", |app| {
+                app.inspector_state.diff_content.is_some()
+            });
+            d.app.inspector_state.operation_summary.clear();
+            d.settle();
+            let button = d
+                .widgets
+                .iter()
+                .find(|widget| widget.label.starts_with("Continue") && widget.label.ends_with('…'))
+                .map(|widget| widget.label.clone())
+                .unwrap_or_else(|| panic!("the bar's Continue…: {:?}", d.visible_labels()));
+            d.click_label(&button);
+            d.settle();
+            assert_eq!(
+                status_text(&d.app),
+                "Enter a commit summary in the panel to continue"
+            );
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|file| file.path.as_str()),
+                Some("untracked.txt"),
+                "the file stays selected"
+            );
+            assert!(
+                d.app.inspector_state.diff_content.is_some(),
+                "its diff stays open"
+            );
+            assert!(d.app.is_inspector_visible(), "the panel is in view");
+        }
+    );
+}
+
+/// *Skip this patch* of a `git am` stopped on a conflict: the dialog speaks of a patch (*Skip
+/// Patch*, *Keep patch*, *Skip patch*), never of a commit, and skipping it says so (0.32's phase
+/// 5b: *Skip Commit* and "go on with the am").
+#[test]
+fn operation_skip__a_patch_is_skipped_as_a_patch() {
+    run_isolated!("operation_skip__a_patch_is_skipped_as_a_patch", |area| {
+        let repo = conflicting_branches(area, "patch");
+        // `topic one` as a patch, applied on `main`, which changed the same line.
+        let patch = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["format-patch", "-1", ":/topic one", "--stdout"])
+            .output()
+            .expect("make the patch")
+            .stdout;
+        let patch_file = area.join("one.patch");
+        fs::write(&patch_file, patch).expect("write the patch");
+        git(&repo, &["checkout", "-q", "main"]);
+        let am = Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .args(["am", "--3way"])
+            .arg(&patch_file)
+            .output()
+            .expect("run git am");
+        assert!(!am.status.success(), "git am stops on the conflict");
+        let mut d = Driver::open(&repo);
+        d.run_until("the patch read", |app| {
+            !app.is_refreshing
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.operation.as_deref() == Some("am"))
+        });
+        d.settle();
+        if d.app.merge_tool_open() {
+            d.key(egui::Key::Escape, egui::Modifiers::NONE);
+            d.settle();
+        }
+        d.click_label("Skip this patch");
+        d.settle();
+        assert!(d.has("Skip Patch"), "{:?}", d.visible_labels());
+        assert!(
+            d.has_text_starting_with("Skip this patch and go on with the next one?"),
+            "{:?}",
+            d.visible_labels()
+        );
+        assert!(
+            d.has("Keep patch") && !d.has("Skip commit"),
+            "{:?}",
+            d.visible_labels()
+        );
+        d.click_label("Skip patch");
+        d.run_until("the patch skipped", |app| {
+            !app.git_action_running()
+                && app.local_jobs_pending == 0
+                && !app.is_refreshing
+                && app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.operation.is_none())
+        });
+        assert_eq!(status_text(&d.app), "Skipped this patch");
+        assert_eq!(
+            git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+            "main two"
+        );
+    });
+}

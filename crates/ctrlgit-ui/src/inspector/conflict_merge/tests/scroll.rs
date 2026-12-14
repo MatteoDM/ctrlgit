@@ -1,4 +1,5 @@
 //! Focus, scrolling the three zones together, the divider and the ruler.
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 use super::*;
 
@@ -623,4 +624,134 @@ fn the_first_scroll_after_a_jump_to_a_conflict_does_not_jump() {
     }
     assert!(most < 100.0, "the output moved {most} in a frame");
     assert!(last != before, "it moved");
+}
+
+/// Where each zone drew its text this frame: the top of the first of `lines` (context lines
+/// both panes have) in A, in B and in the Output, from the shapes drawn. `None` for a zone that
+/// drew none of them.
+fn tops_drawn(
+    ctx: &egui::Context,
+    state: &mut ConflictEditorState,
+    time: &mut f64,
+    events: Vec<egui::Event>,
+    lines: &[String],
+) -> [Option<(usize, f32)>; 3] {
+    *time += 1.0 / 60.0;
+    let input = egui::RawInput {
+        screen_rect: Some(egui::Rect::from_min_size(
+            egui::Pos2::ZERO,
+            vec2(1440.0, 900.0),
+        )),
+        time: Some(*time),
+        predicted_dt: 1.0 / 60.0,
+        events,
+        ..Default::default()
+    };
+    let mut output = ctx.run_ui(input, |ui| {
+        render_conflict_merge(ui, state);
+    });
+    output.textures_delta.clear();
+    let mut tops: [Option<(usize, f32)>; 3] = [None; 3];
+    for clipped in &output.shapes {
+        let egui::Shape::Text(shape) = &clipped.shape else {
+            continue;
+        };
+        let text = &shape.galley.job.text;
+        // A's pane is left of B's; the Output is the one galley of the whole proposal.
+        let zone = if *text == state.proposal {
+            2
+        } else if clipped.clip_rect.center().x < 720.0 {
+            0
+        } else {
+            1
+        };
+        let found = if zone == 2 {
+            lines.iter().enumerate().find_map(|(index, line)| {
+                let at = state.proposal.find(&format!("{line}\n"))?;
+                let row = state.proposal[..at].matches('\n').count();
+                let rect = shape.galley.rows.get(row)?.rect();
+                Some((index, shape.pos.y + rect.min.y))
+            })
+        } else {
+            lines
+                .iter()
+                .position(|line| line == text)
+                .map(|index| (index, shape.pos.y))
+        };
+        if let Some(found) = found
+            && tops[zone].is_none_or(|(known, _)| found.0 < known)
+        {
+            tops[zone] = Some(found);
+        }
+    }
+    tops
+}
+
+/// Scrolling down a pane longer than the Output, past either end too: each frame, the text of
+/// A, B and the Output moves up or stays, never back down (a scroll asked past the end that egui
+/// draws for a frame before it brings it back, as the Output's sideways jump was).
+#[test]
+fn conflict_resolve__scrolling_down_past_the_end_never_draws_the_text_back() {
+    let ctx = egui::Context::default();
+    let mut time = 0.0;
+    // A has 60 lines in the conflict, the Output only B's one: A and B are longer.
+    let mut state = sync_file(150, 60);
+    only(&mut state, 0, Side::Incoming);
+    settle(&ctx, &mut state, &mut time);
+    let lines: Vec<String> = (0..550).map(|index| format!("line {index}")).collect();
+
+    for (zone, position) in [
+        ("A", egui::pos2(300.0, 300.0)),
+        ("B", egui::pos2(1000.0, 300.0)),
+        ("the Output", egui::pos2(500.0, 750.0)),
+    ] {
+        // Back to the top, then down in small steps, then far past the end, then idle.
+        draw_frame(&ctx, &mut state, &mut time, wheel(position, -5000.0));
+        settle(&ctx, &mut state, &mut time);
+        let mut last: [Option<(usize, f32)>; 3] = [None; 3];
+        let mut first: [Option<(usize, f32)>; 3] = [None; 3];
+        for frame in 0..140 {
+            let events = match frame {
+                0..60 if frame % 2 == 0 => wheel(position, 4.0),
+                60..80 => wheel(position, 400.0),
+                _ => Vec::new(),
+            };
+            let tops = tops_drawn(&ctx, &mut state, &mut time, events, &lines);
+            for (slot, name) in ["A", "B", "the Output"].iter().enumerate() {
+                if let (Some((was_line, was_y)), Some((line, y))) = (last[slot], tops[slot]) {
+                    // The same line drawn lower, or an earlier line on top: drawn back.
+                    assert!(
+                        line > was_line || (line == was_line && y <= was_y + 0.5),
+                        "scrolling {zone}, frame {frame}: {name}'s top went from line {was_line} \
+                         at {was_y} to line {line} at {y}"
+                    );
+                }
+                if tops[slot].is_some() {
+                    last[slot] = tops[slot];
+                    first[slot] = first[slot].or(tops[slot]);
+                }
+            }
+        }
+        // Each zone was seen, and moved down its text.
+        for (slot, name) in ["A", "B", "the Output"].iter().enumerate() {
+            let (Some(from), Some(to)) = (first[slot], last[slot]) else {
+                panic!("scrolling {zone}: {name} drew none of the context lines");
+            };
+            // A and B draw a label per row in view; the Output one text, measured from its top.
+            assert!(
+                to.0 > from.0 + 100 || to.1 < from.1 - 1000.0,
+                "scrolling {zone}: {name} went from {from:?} to {to:?}"
+            );
+        }
+        let sync = &state.output_sync;
+        assert!(
+            (state.pane_scroll_y - sync.pane_range).abs() < 1.0
+                && (sync.output_y - sync.output_range).abs() < 1.0,
+            "scrolling {zone}: all three at the end ({} of {}, {} of {})",
+            state.pane_scroll_y,
+            sync.pane_range,
+            sync.output_y,
+            sync.output_range
+        );
+    }
 }

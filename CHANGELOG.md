@@ -12,7 +12,25 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Added
+- **Reset Output in the merge tool**: beside *Clear Selections*, it puts the whole Output back as it was
+  when the file was opened (with what *Auto-resolve trivial conflicts* picked then), after asking, since
+  picks have no undo; the file on disk is not touched. Also *Git: Reset the Merge Tool's Output…* in the
+  palette. It is enabled once something was picked or typed.
+- **A file added on one side only** (git's *added by us* / *added by them*, as when both sides renamed a
+  file differently) says so in the merge tool, with *Keep the file* and *Delete the file*, instead of
+  calling the other side's missing file a deletion.
+
 ### Changed
+- **Back to a tab at the same stop, the merge tool is as you left it**: closed, it stays closed; open, it
+  comes back on the file it showed, not on the first conflict. Closing the tab forgets it.
+- **Pane B of a stash CtrlGit applied in conflict is named *Stash '<message>'***, not *Incoming (theirs)*.
+- **A binary file one side deleted** gets the same buttons as a text file (who deleted it, *Keep
+  modified version*, *Delete the file*), saying why it is not shown.
+- **Skipping a patch of `git am` speaks of a patch**: *Skip Patch*, *Keep patch*, *Skip patch*,
+  *Skipped this patch*.
+- **After a file is resolved, the next one is the one after it** in git's order, then from the top,
+  instead of the first one left.
 - **The AI's models come from the provider, not from CtrlGit**: the button beside *Model Identifier* and
   *Model for Conflicts* in *Settings → AI Assistant* lists the models the provider offers you, asked of
   it the first time the list is opened (opening Settings asks nobody) and kept until CtrlGit closes;
@@ -33,6 +51,18 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   (`config.v<N>.json.bak`).
 
 ### Fixed
+- **The merge tool's buttons for a file one side deleted run fewer git processes**: *Delete the file* one,
+  *Keep modified version* at most two on a file as git left it (there were up to three), which counts on
+  Windows with an antivirus.
+- **A `git rebase --continue` in a terminal that a hook refused** now shows the operation panel, as any
+  other stop does.
+- **The bar's *Continue* with no summary typed** keeps the file open in the centre instead of closing it
+  to show the panel.
+- **A drag from the line numbers of A or B** no longer selects hidden text.
+- **The Output's line numbers and its text, scrolled sideways, are parted by a line**: the text cut at
+  the gutter read as part of the number.
+- **At 1000x700 the Output's header left an empty band** above the text; it now takes two rows at most
+  there, *Output* with the conflict navigator, then the buttons.
 - **A model typed in Settings reaches the provider as it is**: Antigravity turned every name into one of
   13 it knew, none of which `agy` still offers, so no model worked, typed or chosen; the Claude CLI got
   `haiku`, `sonnet` or `opus` instead of the version written, the Gemini CLI and API dropped or rewrote
