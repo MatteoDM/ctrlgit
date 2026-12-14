@@ -229,7 +229,7 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   **Che cosa guarda**, nella finestra vera:
   - la barra dei menu, i menu contestuali (commit, file, rami, sidebar, schede), la palette e le
     scorciatoie;
-  - le **Impostazioni**: le sezioni (`crates/ctrlgit-ui/src/settings/`, 12 pagine) e il posto di ogni
+  - le **Impostazioni**: le sezioni (`crates/ctrlgit-ui/src/settings/`, 14 pagine) e il posto di ogni
     opzione.
 
   **Che cosa cerca:**
@@ -251,6 +251,37 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
 
   **Quando**: prima del blocco delle funzionalità della candidata alla 1.0, perché cambia cose che si
   vedono. La revisione è in sola lettura e si può fare prima.
+
+  **Stato, 14/12/2026**: la revisione è fatta (fase 6 della 0.33,
+  [`reviews/REVISIONE_INTERFACCIA_0.33.md`](reviews/REVISIONE_INTERFACCIA_0.33.md): 52 punti, 1 alto) e Matteo
+  ha deciso punto per punto. Le correzioni sono le fasi 6b (29 punti) e 6c (18 punti) di
+  [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md); la 6c fa il test dei nomi. Ciò che Matteo ha rimandato è
+  la voce qui sotto.
+
+- [ ] **L'interfaccia: ciò che la revisione della 0.33 rimanda** (Matteo, 14/12/2026; i punti di
+  [`reviews/REVISIONE_INTERFACCIA_0.33.md`](reviews/REVISIONE_INTERFACCIA_0.33.md)).
+  - **A3, *Help***: *About CtrlGit* (versione, git usata, cartelle delle impostazioni e del log, con
+    *Copy*), *User Guide* (la guida del tag della versione), *Report a Problem…* (le issue con la versione
+    già scritta), anche nella palette. **M.**
+  - **B7, il menu delle schede dei repository**: *Close*, *Close Others*, *Close to the Right*, *Reveal in
+    File Manager*, *Copy Path*, *Open in Terminal*. Poi l'editor, lo strumento di merge e le intestazioni
+    della sidebar. **S** per le schede.
+  - **C6, macOS**: ⌘H (*Reflog*) è il *Nascondi* del sistema e ⌘Tab il cambio di applicazione. Il Reflog
+    prende un altro tasto e le schede ⌃Tab. Prima va provato su un Mac (sezione *macOS* delle verifiche
+    dal vivo). **S.**
+  - **X4, Undo che dice che cosa annulla**: la voce si legge *Undo Commit "msg"* o *Undo Checkout of
+    main*, dall'ultima voce del reflog di HEAD letta con il refresh (non per frame). È spenta con il motivo
+    del core quando non si può (merge, pull, operazione in corso). **M.**
+  - **X9, un menu *Branch***: *New Branch…*, *Check Out…*, *Merge into Current…*, *Rebase onto…*,
+    *Delete…*, *Clean Up Branches…*. In *Repository*: *Commit…*, *Stash*, *New Tag…*, *Add Remote…*,
+    *Apply Patch…*. Tutto costruito dai comandi della palette, con lo stesso motivo quando non si può, e
+    la barra (A1) che tiene cinque titoli. **M.**
+  - **Il resto di B1 e B2**: dopo i gruppi più visti della 6c, il nome unico, le maiuscole, i puntini e
+    il rosso per tutte le voci di menu, con il test della 6c esteso a tutte. **L.**
+  - **Il resto di M4**: i comandi della palette che mancano, scheda per scheda (milestone M4 della
+    specifica), oltre a quelli che entrano nella 6b. **L.**
+
+  **Fatto quando** ogni punto è fatto con il suo test e la sua scheda, o Matteo lo toglie.
 
 - [ ] **Lo scorrimento: ciò che resta da provare** (fase 2b del piano della 0.31,
   [`reviews/PIANO_0_31.md`](reviews/PIANO_0_31.md); `scroll.rs`, *Scroll Speed* in *Appearance*). La
