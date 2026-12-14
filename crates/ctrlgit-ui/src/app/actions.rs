@@ -999,7 +999,8 @@ impl CtrlGitApp {
             ai_commit_off: self
                 .config
                 .ai
-                .feature_off(ctrlgit_core::ai::AiFeature::CommitMessages),
+                .feature_off(ctrlgit_core::ai::AiFeature::CommitMessages)
+                .or_else(|| self.config.ai.missing_model()),
             diff_tool_file: self.shown_diff_for_diff_tool().is_some(),
             commit_shown: self.commit_detail.is_some() || self.multi_commit_detail.is_some(),
             // Looked up on a thread while the palette shows: unknown counts as there.

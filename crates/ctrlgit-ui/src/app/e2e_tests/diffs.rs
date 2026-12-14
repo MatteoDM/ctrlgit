@@ -403,6 +403,7 @@ fn e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to() {
                 app.config.ai.provider = ctrlgit_core::ai::AiProvider::OpenAi;
                 app.config.ai.api_key = "key".into();
                 app.config.ai.endpoint = format!("http://{address}/v1");
+                app.config.ai.model = "stub-model".into();
             });
             d.settle();
             let asked = |app: &CtrlGitApp| {

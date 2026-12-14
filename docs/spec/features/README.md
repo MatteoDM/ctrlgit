@@ -1,6 +1,6 @@
 # The catalog of features
 
-Every feature, one card each, 331 in all. The template and the rules of the cards are in the
+Every feature, one card each, 332 in all. The template and the rules of the cards are in the
 feature contract. This index is written by `catalog.py --index`: change a status here in the commit that
 earns it, and run the script again after adding or renaming a card; the statuses are kept. A card with a
 **Differs** line is *Differs*; when the line goes, it becomes *Documented*. The milestone is the roadmap's.
@@ -8,7 +8,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | File | Area | Cards |
 | --- | --- | --- |
 | [account.md](account.md) | Hosting accounts and credentials | 10 |
-| [ai.md](ai.md) | AI assistant | 6 |
+| [ai.md](ai.md) | AI assistant | 7 |
 | [app.md](app.md) | The window and its tools | 16 |
 | [bisect.md](bisect.md) | Bisect | 4 |
 | [branch.md](branch.md) | Branches | 17 |
@@ -64,6 +64,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | --- | --- | --- | --- | --- |
 | [`ai.toggle`](ai.md#aitoggle--turn-the-ai-on-or-off) | Turn the AI on or off | Operation | — | Documented |
 | [`ai.provider`](ai.md#aiprovider--choose-the-ai-provider) | Choose the AI provider | Derivation | — | Documented |
+| [`ai.models`](ai.md#aimodels--list-the-providers-models) | List the provider's models | Read | — | Documented |
 | [`ai.commit-message`](ai.md#aicommit-message--generate-a-commit-message-with-ai) | Generate a commit message with AI | Operation | M3 | Differs |
 | [`ai.confirm-send`](ai.md#aiconfirm-send--confirm-before-sending-to-the-ai) | Confirm before sending to the AI | View | — | Documented |
 | [`ai.secret-check`](ai.md#aisecret-check--what-is-never-sent-to-the-ai) | What is never sent to the AI | Derivation | — | Documented |

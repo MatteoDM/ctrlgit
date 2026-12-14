@@ -513,6 +513,9 @@ goes where, and puts its answers in the Output for review; nothing is saved.
   the instructions of Settings for all repositories and for this one.
 - **Plan**: no git command; at most 100 KB by default (`conflict_max_kb`, 20 to 500), in requests of about 20,000 bytes,
   each answer at most 8,000 tokens, a temperature of at most 0.2, a timeout of 180 s by default.
+  The model is **Model for Conflicts** (`conflict_model`), or when it is empty **Model Identifier** (`model`), sent
+  as it is (`ai.provider`); with neither, an API that wants a model refuses before anything goes ("AI resolution not
+  started: No model is chosen for …").
 - **Thread**: background, a thread of its own; cancellable (*Cancel request*, or closing the file).
 - **Danger**: Confirm, because the file's text leaves this computer for a provider not on it: asked by default.
 - **Undo**: nothing is saved: **Discard** brings a conflict back, **Reset** takes all the answers out.
@@ -529,6 +532,7 @@ goes where, and puts its answers in the Output for review; nothing is saved.
   cards'.
 - **Uses**: `ai.confirm-send`, `conflict.resolve`, `conflict.save`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal`,
+  `ctrlgit-core/src/ai.rs::conflict_resolve_with_ai__conflicts_take_their_own_model_or_that_of_commit_messages`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_conflict_instructions_of_the_settings_reach_the_ai_for_their_repository`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_turning_the_ai_off_stops_a_conflict_resolution_under_way`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/ai.rs::the_ai_gets_only_the_conflicts_still_open_with_the_lines_around_them`,

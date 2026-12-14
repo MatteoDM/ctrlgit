@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 ///   `ctrlgit.configVersion`, `ctrlgit.appVersion`, forward-compatible `unknown_settings`, and value clamping.
 /// - `3`: `ctrlgit.ui.zoomFactor` is relative to [`UI_ZOOM_BASE`] (`1.0` shows as 100%), and the
 ///   interface and editor fonts default to 16 and 14.
-pub const CONFIG_SCHEMA_VERSION: u32 = 3;
+pub const CONFIG_SCHEMA_VERSION: u32 = 4;
 
 /// The window's scale at 100% zoom: `ctrlgit.ui.zoomFactor` multiplies it.
 pub const UI_ZOOM_BASE: f32 = 1.1;
@@ -1133,6 +1133,12 @@ impl AppConfig {
         if self.ai.sanitize() {
             repaired = true;
         }
+        // An OpenAI model of a file of before 0.33, once the key is known. Not a repair: the file
+        // as it was is kept beside it (`config.v<N>.json.bak`).
+        if !self.secrets_pending {
+            let answered = crate::secrets::status() == crate::secrets::SecretsStatus::Keychain;
+            self.ai.settle_model_of_an_older_version(answered);
+        }
         // Not a repair: older files are read this way, and the user is told nothing.
         self.integrations.sanitize();
 
@@ -1784,6 +1790,35 @@ fn migrate_config_object(file: &mut serde_json::Map<String, serde_json::Value>) 
         } else if let Some(zoom) = zoom {
             let relative = (zoom / f64::from(UI_ZOOM_BASE) * 100.0).round() / 100.0;
             file.insert("ctrlgit.ui.zoomFactor".to_string(), relative.into());
+        }
+    }
+
+    // Before version 4 (0.33) CtrlGit chose the AI model itself and hid the field where a CLI
+    // used its own; the names it saved for Antigravity are no longer offered by `agy`. Those
+    // models were never the user's, and now they would go to the CLI as they are: Copilot's and
+    // Antigravity's are cleared (a custom endpoint `cli://agy` is Antigravity); OpenAI's waits
+    // for the key, which says whether the API or a CLI took the requests
+    // (`AiConfig::settle_model_of_an_older_version`). No model name is compared.
+    if version < 4
+        && let Some(serde_json::Value::Object(ai)) = file.get_mut("ctrlgit.ai")
+    {
+        let agy_endpoint = ai
+            .get("endpoint")
+            .and_then(|v| v.as_str())
+            .is_some_and(|endpoint| endpoint.trim() == "cli://agy");
+        match ai.get("provider").and_then(|v| v.as_str()) {
+            Some("Copilot" | "Antigravity") => {
+                ai.insert("model".to_string(), "".into());
+                ai.insert("conflict_model".to_string(), "".into());
+            }
+            Some("Custom") if agy_endpoint => {
+                ai.insert("model".to_string(), "".into());
+                ai.insert("conflict_model".to_string(), "".into());
+            }
+            Some("OpenAi") => {
+                ai.insert("model_of_an_older_version".to_string(), true.into());
+            }
+            _ => {}
         }
     }
 
@@ -2768,6 +2803,95 @@ mod tests {
         assert_eq!(config.editor_font_size, 14.0);
         assert_eq!(config.sidebar_width, 300.0);
         assert_eq!(config.config_version, CONFIG_SCHEMA_VERSION);
+    }
+
+    #[test]
+    #[allow(non_snake_case)] // Named after its card (R11.1).
+    fn settings_read__a_file_of_before_0_33_forgets_the_ai_models_the_user_never_chose() {
+        use crate::ai::AiProvider;
+        let file = |provider: &str, key: &str| {
+            format!(
+                r#"{{"ctrlgit.configVersion": 3, "ctrlgit.ai": {{"provider": "{provider}",
+                "model": "old-default", "conflict_model": "old-conflicts", "api_key": "{key}",
+                "endpoint": "http://127.0.0.1:9", "prompt_style": "Standard", "max_tokens": 300,
+                "temperature": 0.2}}}}"#
+            )
+        };
+        // Copilot and Codex hid the field; Antigravity's names are gone from `agy`.
+        for provider in ["Copilot", "Antigravity"] {
+            let (config, _) = parse_config(&file(provider, ""));
+            assert_eq!(config.ai.model, "", "{provider}");
+            assert_eq!(config.ai.conflict_model, "", "{provider}");
+        }
+        // OpenAI with a key used the API, and its model.
+        let (config, lost) = parse_config(&file("OpenAi", "sk-test"));
+        assert!(!lost, "the whole of the AI settings read");
+        assert_eq!(config.ai.model, "old-default");
+        assert_eq!(config.ai.conflict_model, "old-conflicts");
+        assert!(!config.ai.model_of_an_older_version);
+        // Without one, Codex or Copilot answered with their own; tests have no keychain, so the
+        // model waits for one that answers, and the mark is written to wait in the file (unless
+        // the environment has a key, as a developer's may: then it was the API's, and stays).
+        let (config, _) = parse_config(&file("OpenAi", ""));
+        assert_eq!(config.ai.model, "old-default");
+        let keyless = config.ai.effective_api_key().is_empty();
+        assert_eq!(config.ai.model_of_an_older_version, keyless);
+        let saved = serde_json::to_string(&config.ai).unwrap();
+        assert_eq!(
+            saved.contains("model_of_an_older_version"),
+            keyless,
+            "{saved}"
+        );
+        // A custom endpoint `cli://agy` was Antigravity.
+        let agy = file("Custom", "").replace("http://127.0.0.1:9", "cli://agy");
+        assert_eq!(parse_config(&agy).0.ai.model, "");
+        // The other providers showed the field: their model is the user's, as is any model of
+        // a file written by 0.33 or later.
+        for provider in ["Claude", "Gemini", "Ollama", "Custom"] {
+            let (config, _) = parse_config(&file(provider, ""));
+            assert_eq!(config.ai.model, "old-default", "{provider}");
+            assert!(
+                !serde_json::to_string(&config.ai)
+                    .unwrap()
+                    .contains("older_version")
+            );
+        }
+        let (config, _) = parse_config(
+            r#"{"ctrlgit.configVersion": 4, "ctrlgit.ai": {"provider": "Copilot", "model": "chosen",
+                "endpoint": "", "prompt_style": "Standard", "max_tokens": 300, "temperature": 0.2}}"#,
+        );
+        assert_eq!(config.ai.model, "chosen");
+
+        // Read before the keychain answered, OpenAI's waits for the key.
+        let mut config = AppConfig::default();
+        config.ai.provider = AiProvider::OpenAi;
+        config.ai.model = "old-default".into();
+        config.ai.model_of_an_older_version = true;
+        config.secrets_pending = true;
+        config.sanitize();
+        assert_eq!(config.ai.model, "old-default");
+        assert!(config.ai.model_of_an_older_version);
+        // A key: the API's, and the user's.
+        let mut keyed = config.ai.clone();
+        keyed.api_key = "sk-from-the-keychain".into();
+        keyed.settle_model_of_an_older_version(true);
+        assert_eq!(keyed.model, "old-default");
+        assert!(!keyed.model_of_an_older_version, "decided once");
+        // No key, as an environment may have one, set none to try both answers.
+        let mut keyless = config.ai.clone();
+        if keyless.effective_api_key().is_empty() {
+            // A keychain that did not answer may hold one: nothing is thrown away on a guess.
+            keyless.settle_model_of_an_older_version(false);
+            assert_eq!(keyless.model, "old-default");
+            assert!(keyless.model_of_an_older_version);
+            // One that answered with none: Codex or Copilot took the requests.
+            keyless.settle_model_of_an_older_version(true);
+            assert_eq!(
+                (keyless.model.as_str(), keyless.conflict_model.as_str()),
+                ("", "")
+            );
+            assert!(!keyless.model_of_an_older_version);
+        }
     }
 
     #[test]

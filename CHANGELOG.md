@@ -12,7 +12,34 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 
 ## [Unreleased]
 
+### Changed
+- **The AI's models come from the provider, not from CtrlGit**: the button beside *Model Identifier* and
+  *Model for Conflicts* in *Settings → AI Assistant* lists the models the provider offers you, asked of
+  it the first time the list is opened (opening Settings asks nobody) and kept until CtrlGit closes;
+  *Refresh Models* asks again. It reads OpenAI's and compatible servers' `/models` (without the models of
+  images, voice and embeddings), Anthropic's and Gemini's lists, Ollama's pulled models, `agy models`
+  for Antigravity and `codex debug models` for Codex; the CLIs of Claude, Gemini and Copilot cannot list
+  theirs, and the page says so. The *Quick Presets* with names written in CtrlGit are gone.
+- **An empty model is the provider's own**: new settings have no model. A CLI then uses its own default,
+  Gemini's API `gemini-flash-latest`, a custom endpoint its server's model; OpenAI, Anthropic and Ollama
+  need a name, and until one is chosen *AI Generate* is dimmed and says so, and the palette too. Codex and
+  Copilot now take a model as the other CLIs do. *Model for Conflicts* left empty is the model of commit
+  messages: conflicts no longer switch to a stronger model chosen by CtrlGit. A model named `default`
+  counts as empty, as Copilot's saved one did.
+- **Settings of 0.32 and before forget the AI models CtrlGit chose for them**: once, the model of
+  Copilot and Antigravity, and of OpenAI without a key (Codex or Copilot answered), is emptied, so that
+  each CLI keeps using its own; any other model stays as it was. For OpenAI this waits for the keychain:
+  with a key the model was the API's, and stays. The old file is kept beside the new one
+  (`config.v<N>.json.bak`).
+
 ### Fixed
+- **A model typed in Settings reaches the provider as it is**: Antigravity turned every name into one of
+  13 it knew, none of which `agy` still offers, so no model worked, typed or chosen; the Claude CLI got
+  `haiku`, `sonnet` or `opus` instead of the version written, the Gemini CLI and API dropped or rewrote
+  some names, and settings with a retired Claude 3 model were rewritten at start. Now every name goes
+  unchanged (`--model` or `-m` for a CLI), a saved one is never rewritten, and a name the provider refuses
+  is said in its words, with where to choose another. Settings of old versions are no longer moved to
+  another provider on their own.
 - **A cut branch label no longer flickers while a commit's menu is open**: with the menu open, the
   pointer on a label shortened with "…" in the Branch / Tag column opened its list, and moving on to
   another shortened label made that one open and close on every frame, too fast to see: the row only

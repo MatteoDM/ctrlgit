@@ -9,6 +9,9 @@ use std::time::Duration;
 use crate::forge::find_cli_binary;
 use crate::git::exec::{RunStop, run_stoppable};
 
+mod models;
+pub use models::{AiModel, list_ai_models};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum AiProvider {
     Antigravity,
@@ -44,11 +47,6 @@ pub fn is_codex_installed() -> bool {
 pub fn is_copilot_installed() -> bool {
     static COPILOT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *COPILOT.get_or_init(|| find_cli_binary("copilot").is_some())
-}
-
-pub fn is_ollama_installed() -> bool {
-    static OLLAMA: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *OLLAMA.get_or_init(|| find_cli_binary("ollama").is_some())
 }
 
 /// Detects the best out-of-the-box AI provider available on this machine.
@@ -109,50 +107,25 @@ impl AiProvider {
         }
     }
 
-    pub fn default_model(&self) -> &'static str {
+    /// Why a request to this provider's API can't go without a model being chosen: OpenAI,
+    /// Anthropic and Ollama want a name and have no alias that follows their latest model.
+    /// Gemini has one ([`GEMINI_LATEST`]); a custom endpoint is sent no model and its server
+    /// decides; the CLIs use their own.
+    fn needs_model(&self) -> Option<&'static str> {
         match self {
-            AiProvider::Antigravity => "gemini-3.8-flash-medium",
-            AiProvider::Ollama => "llama3",
-            AiProvider::OpenAi => "gpt-4o-mini",
-            AiProvider::Claude => "claude-haiku-5-5",
-            AiProvider::Gemini => "gemini-2.5-flash",
-            AiProvider::Copilot | AiProvider::Custom => "default",
-        }
-    }
-
-    /// The model for merge conflicts when nobody chose one. The default model is a small one,
-    /// enough for a commit message; a conflict is the hardest thing asked of it, and models differ
-    /// most there.
-    pub fn conflict_default_model(&self) -> &'static str {
-        match self {
-            AiProvider::Claude => "claude-sonnet-5-5",
-            AiProvider::OpenAi => "gpt-4o",
-            AiProvider::Gemini => "gemini-2.5-pro",
-            AiProvider::Antigravity => "gemini-4-argon-medium",
-            AiProvider::Ollama | AiProvider::Custom | AiProvider::Copilot => self.default_model(),
-        }
-    }
-
-    pub fn preset_models(&self) -> &'static [&'static str] {
-        match self {
-            AiProvider::Antigravity => &[
-                "gemini-3.8-flash-medium",
-                "gemini-4-argon-medium",
-                "claude-sonnet-5-5-medium",
-                "claude-opus-5-5-medium",
-                "gpt-oss-120b-medium",
-            ],
-            AiProvider::Claude => &["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5"],
-            AiProvider::Gemini => &[
-                "gemini-2.5-flash",
-                "gemini-2.5-pro",
-                "gemini-2.0-flash",
-                "gemini-1.5-pro",
-                "gemini-1.5-flash",
-            ],
-            AiProvider::OpenAi => &["gpt-4o-mini", "gpt-4o", "o3-mini", "gpt-4.5-preview"],
-            AiProvider::Ollama => &["llama3", "qwen2.5-coder", "deepseek-coder", "mistral"],
-            AiProvider::Copilot | AiProvider::Custom => &["default"],
+            AiProvider::OpenAi => Some(
+                "No model is chosen for OpenAI: choose one in Settings → AI Assistant. Nothing was sent.",
+            ),
+            AiProvider::Claude => Some(
+                "No model is chosen for Anthropic: choose one in Settings → AI Assistant. Nothing was sent.",
+            ),
+            AiProvider::Ollama => Some(
+                "No model is chosen for Ollama: choose one in Settings → AI Assistant. Nothing was sent.",
+            ),
+            AiProvider::Gemini
+            | AiProvider::Custom
+            | AiProvider::Antigravity
+            | AiProvider::Copilot => None,
         }
     }
 
@@ -239,6 +212,12 @@ pub struct AiConfig {
     /// text may hold a password or a key still asks.
     #[serde(default = "default_on")]
     pub ask_before_sending: bool,
+    /// Read from a file of before 0.33 (schema 3) whose provider is OpenAI: its model was the
+    /// user's only if a key sent the requests to the API, and the key is known only once the
+    /// keychain answered ([`AiConfig::settle_model_of_an_older_version`]). Written while it
+    /// waits, so that a keychain slow or locked at the first start still decides it later.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub model_of_an_older_version: bool,
 }
 
 fn default_on() -> bool {
@@ -288,7 +267,7 @@ impl Default for AiConfig {
         let provider = detect_best_default_provider();
         Self {
             provider,
-            model: provider.default_model().to_string(),
+            model: String::new(),
             endpoint: provider.default_endpoint().to_string(),
             api_key: String::new(),
             prompt_style: AiPromptStyle::ConventionalCommits,
@@ -304,11 +283,30 @@ impl Default for AiConfig {
             commit_messages: true,
             conflicts: true,
             ask_before_sending: true,
+            model_of_an_older_version: false,
         }
     }
 }
 
 impl AiConfig {
+    /// Decides, once, whether the model of an OpenAI file of before 0.33 was the user's: with a
+    /// key (keychain or environment) the API took it, and it stays; with none, Codex or Copilot
+    /// answered with their own and it was CtrlGit's default of then, so it is emptied, but only
+    /// when the keychain answered: one locked or slow may still hold the key, and a model is
+    /// never thrown away on a guess.
+    pub fn settle_model_of_an_older_version(&mut self, keychain_answered: bool) {
+        if !self.model_of_an_older_version {
+            return;
+        }
+        if self.provider != AiProvider::OpenAi || !self.effective_api_key().is_empty() {
+            self.model_of_an_older_version = false;
+        } else if keychain_answered {
+            self.model.clear();
+            self.conflict_model.clear();
+            self.model_of_an_older_version = false;
+        }
+    }
+
     /// Why `feature` can't be used with these settings (AI off, or that feature off), with the
     /// page that turns it on; `None` when it can.
     pub fn feature_off(&self, feature: AiFeature) -> Option<&'static str> {
@@ -380,34 +378,17 @@ impl AiConfig {
         String::new()
     }
 
+    /// The model chosen, as it goes to the provider: `None` when the field is empty, so the CLI
+    /// uses its own. `default` is what versions before 0.33 wrote for "the CLI's own".
+    pub fn chosen_model(&self) -> Option<&str> {
+        let model = self.model.trim();
+        (!model.is_empty() && model != "default").then_some(model)
+    }
+
+    /// Repairs what a file edited by hand can hold. A model is never rewritten: the name chosen
+    /// is the provider's to accept or refuse.
     pub fn sanitize(&mut self) -> bool {
         let mut repaired = false;
-        // Auto-migrate legacy untouched default config (OpenAi with empty key or Ollama without ollama installed)
-        // when a zero-config local subscription CLI is installed.
-        let is_legacy_unconfigured_openai = self.provider == AiProvider::OpenAi
-            && self.effective_api_key().is_empty()
-            && !is_codex_installed()
-            && !is_copilot_installed()
-            && (self.model.trim().is_empty() || self.model == "gpt-4o-mini");
-        let is_uninstalled_default_ollama = self.provider == AiProvider::Ollama
-            && !is_ollama_installed()
-            && (self.model.trim().is_empty() || self.model == "llama3" || self.model == "llama3.2");
-        if is_legacy_unconfigured_openai || is_uninstalled_default_ollama {
-            let best = detect_best_default_provider();
-            if best != self.provider && best != AiProvider::Ollama {
-                self.provider = best;
-                self.model = best.default_model().to_string();
-                self.endpoint = best.default_endpoint().to_string();
-                repaired = true;
-            }
-        }
-        // Claude 3 models are retired: the API refuses them.
-        if self.model.trim().is_empty()
-            || (self.provider == AiProvider::Claude && self.model.trim().starts_with("claude-3"))
-        {
-            self.model = self.provider.default_model().to_string();
-            repaired = true;
-        }
         if self.endpoint.trim().is_empty() {
             self.endpoint = self.provider.default_endpoint().to_string();
             repaired = true;
@@ -469,96 +450,6 @@ pub fn split_commit_message(raw: &str) -> (String, String) {
     (summary, description)
 }
 
-/// The Claude CLI's name for a model: older Anthropic API model IDs map to its aliases, so that
-/// a Claude Pro subscription always accepts them.
-fn claude_cli_model(model: Option<&str>) -> Option<&str> {
-    let model = model
-        .map(str::trim)
-        .filter(|model| !model.is_empty() && *model != "default")?;
-    Some(if model.contains("haiku") {
-        "haiku"
-    } else if model.contains("opus") {
-        "opus"
-    } else if model.contains("sonnet") {
-        "sonnet"
-    } else {
-        model
-    })
-}
-
-pub fn normalize_agy_model(model: Option<&str>) -> &'static str {
-    let Some(m) = model
-        .map(str::trim)
-        .filter(|m| !m.is_empty() && *m != "default")
-    else {
-        return "gemini-3.8-flash-medium";
-    };
-    let lower = m.to_lowercase();
-    match lower.as_str() {
-        "gemini-4-argon-medium" => "gemini-4-argon-medium",
-        "gemini-4-argon-high" => "gemini-4-argon-high",
-        "gemini-4-argon-low" => "gemini-4-argon-low",
-        "gemini-3.8-flash-medium" => "gemini-3.8-flash-medium",
-        "gemini-3.8-flash-high" => "gemini-3.8-flash-high",
-        "gemini-3.8-flash-low" => "gemini-3.8-flash-low",
-        "claude-sonnet-5-5-medium" => "claude-sonnet-5-5-medium",
-        "claude-sonnet-5-5-high" => "claude-sonnet-5-5-high",
-        "claude-sonnet-5-5-low" => "claude-sonnet-5-5-low",
-        "claude-opus-5-5-medium" => "claude-opus-5-5-medium",
-        "claude-opus-5-5-high" => "claude-opus-5-5-high",
-        "claude-opus-5-5-low" => "claude-opus-5-5-low",
-        "gpt-oss-120b-medium" => "gpt-oss-120b-medium",
-        _ => {
-            if lower.contains("opus") {
-                if lower.contains("high") {
-                    "claude-opus-5-5-high"
-                } else if lower.contains("low") {
-                    "claude-opus-5-5-low"
-                } else {
-                    "claude-opus-5-5-medium"
-                }
-            } else if lower.contains("sonnet")
-                || lower.contains("claude")
-                || lower.contains("haiku")
-            {
-                if lower.contains("high") {
-                    "claude-sonnet-5-5-high"
-                } else if lower.contains("low") {
-                    "claude-sonnet-5-5-low"
-                } else {
-                    "claude-sonnet-5-5-medium"
-                }
-            } else if lower.contains("argon") || lower.contains("pro") {
-                if lower.contains("high") {
-                    "gemini-4-argon-high"
-                } else if lower.contains("low") {
-                    "gemini-4-argon-low"
-                } else {
-                    "gemini-4-argon-medium"
-                }
-            } else if lower.contains("gpt") || lower.contains("openai") || lower.contains("oss") {
-                "gpt-oss-120b-medium"
-            } else {
-                if lower.contains("high") {
-                    "gemini-3.8-flash-high"
-                } else if lower.contains("low") {
-                    "gemini-3.8-flash-low"
-                } else {
-                    "gemini-3.8-flash-medium"
-                }
-            }
-        }
-    }
-}
-
-/// The model the Gemini CLI is told to use: names of Antigravity's it would refuse are left out,
-/// and it uses its own default.
-fn gemini_cli_model(model: &str) -> Option<&str> {
-    let model = model.trim();
-    (!model.is_empty() && model != "default" && !model.contains("argon") && !model.contains("3.8"))
-        .then_some(model)
-}
-
 /// Sends the prompt to the provider's endpoint, and nowhere else.
 fn query_endpoint(
     config: &AiConfig,
@@ -571,6 +462,13 @@ fn query_endpoint(
     let key = config.effective_api_key();
     let combined_prompt = format!("{system_prompt}\n\n{user_prompt}");
 
+    // The name chosen, as it is: what the provider does not know, it says.
+    let model = config.chosen_model();
+    if model.is_none()
+        && let Some(refusal) = config.provider.needs_model()
+    {
+        return Err(refusal.to_string());
+    }
     if config.provider.requires_api_key() && key.is_empty() {
         return Err(format!(
             "Missing API key for provider '{}'. Configure it in Settings > AI Assistant or set {} in your environment.",
@@ -593,7 +491,7 @@ fn query_endpoint(
                 format!("{endpoint}/api/generate")
             };
             let payload = serde_json::json!({
-                "model": config.model,
+                "model": model,
                 "prompt": combined_prompt,
                 "stream": false,
                 "options": {
@@ -620,8 +518,7 @@ fn query_endpoint(
             } else {
                 format!("{endpoint}/chat/completions")
             };
-            let payload = serde_json::json!({
-                "model": config.model,
+            let mut payload = serde_json::json!({
                 "messages": [
                     {"role": "system", "content": system_prompt},
                     {"role": "user", "content": user_prompt}
@@ -629,6 +526,10 @@ fn query_endpoint(
                 "max_tokens": config.max_tokens,
                 "temperature": config.temperature,
             });
+            // None for a custom endpoint: its server uses the model it serves.
+            if let Some(model) = model {
+                payload["model"] = model.into();
+            }
             let payload_str = payload.to_string();
             let bearer = format!("Bearer {key}");
             let headers = if key.is_empty() {
@@ -666,7 +567,7 @@ fn query_endpoint(
                 format!("{endpoint}/messages")
             };
             let payload = serde_json::json!({
-                "model": config.model,
+                "model": model,
                 "max_tokens": config.max_tokens,
                 "system": system_prompt,
                 "messages": [
@@ -698,8 +599,11 @@ fn query_endpoint(
                 .ok_or_else(|| format!("Could not extract text from Claude response: {resp_str}"))
         }
         AiProvider::Gemini => {
-            let api_model = gemini_api_model(&config.model);
-            let url = format!("{endpoint}/models/{api_model}:generateContent");
+            let api_model = model.unwrap_or(GEMINI_LATEST);
+            let url = format!(
+                "{endpoint}/models/{}:generateContent",
+                path_segment(api_model)
+            );
             let payload = serde_json::json!({
                 "contents": [
                     {
@@ -760,19 +664,9 @@ fn ollama_context(prompt_bytes: usize, answer_tokens: u32) -> u32 {
         .min(MOST)
 }
 
-/// The model the Gemini API gets for a name of the settings.
-fn gemini_api_model(model: &str) -> &str {
-    if model.contains("argon") || (model.contains("pro") && !model.starts_with("gemini-")) {
-        "gemini-2.5-pro"
-    } else if model.contains("3.8")
-        || model.contains("medium")
-        || (model.contains("flash") && !model.starts_with("gemini-"))
-    {
-        "gemini-2.5-flash"
-    } else {
-        model
-    }
-}
+/// The model the Gemini API gets when none is chosen: Google's alias for its latest Flash model,
+/// which it moves to every new release (ai.google.dev, "Model versions").
+pub const GEMINI_LATEST: &str = "gemini-flash-latest";
 
 /// POSTs `json_payload` to `url` and returns the response body, whatever its HTTP status: the
 /// providers answer errors with a JSON body the callers read. The key travels in a header,
@@ -1470,36 +1364,50 @@ impl AiRecipient {
         })
     }
 
-    /// Whether it is told a model: Codex and Copilot use their own default ([`cli_command`]).
-    pub fn takes_model(self) -> bool {
-        !matches!(self, AiRecipient::Cli(AiCli::Codex | AiCli::Copilot))
+    /// Whether its models can be asked for ([`list_ai_models`]): every API, and the CLIs of
+    /// Antigravity (`agy models`) and Codex (`codex debug models`). Those of Claude, Gemini and
+    /// Copilot have no command that lists them.
+    pub fn lists_models(self) -> bool {
+        matches!(
+            self,
+            AiRecipient::Endpoint | AiRecipient::Cli(AiCli::Antigravity | AiCli::Codex)
+        )
     }
 
-    /// Who this is, for the user: the program, or the address the request really goes to.
-    pub fn describe(self, config: &AiConfig) -> String {
-        let model = config.model.trim();
+    /// Why its models can't be listed, for the user: a CLI with no command that does.
+    pub fn unlisted_models(self) -> Option<String> {
         match self {
-            AiRecipient::Cli(cli @ AiCli::Antigravity) => {
-                format!("{}, model {}", cli.name(), normalize_agy_model(Some(model)))
-            }
-            AiRecipient::Cli(cli @ AiCli::Claude) => match claude_cli_model(Some(model)) {
+            AiRecipient::Cli(cli) if !self.lists_models() => Some(format!(
+                "{} has no command that lists its models: type the name of one, or leave the field empty for its own default.",
+                cli.name()
+            )),
+            _ => None,
+        }
+    }
+
+    /// Who this is, for the user: the program, or the address the request really goes to, with
+    /// the model it is told.
+    pub fn describe(self, config: &AiConfig) -> String {
+        let model = config.chosen_model();
+        match self {
+            AiRecipient::Cli(cli) => match model {
                 Some(model) => format!("{}, model {model}", cli.name()),
-                None => cli.name().to_string(),
+                None => format!("{}, its own default model", cli.name()),
             },
-            AiRecipient::Cli(cli @ AiCli::Gemini) => match gemini_cli_model(model) {
-                Some(model) => format!("{}, model {model}", cli.name()),
-                None => cli.name().to_string(),
-            },
-            AiRecipient::Cli(cli) => cli.name().to_string(),
             AiRecipient::Endpoint => {
-                let (who, model) = match config.provider {
-                    AiProvider::Antigravity => ("Antigravity", model),
-                    AiProvider::Copilot => ("GitHub Copilot", model),
-                    AiProvider::Ollama => ("Ollama", model),
-                    AiProvider::OpenAi => ("OpenAI", model),
-                    AiProvider::Claude => ("Anthropic", model),
-                    AiProvider::Gemini => ("Google", gemini_api_model(model)),
-                    AiProvider::Custom => ("Custom endpoint", model),
+                let who = match config.provider {
+                    AiProvider::Antigravity => "Antigravity",
+                    AiProvider::Copilot => "GitHub Copilot",
+                    AiProvider::Ollama => "Ollama",
+                    AiProvider::OpenAi => "OpenAI",
+                    AiProvider::Claude => "Anthropic",
+                    AiProvider::Gemini => "Google",
+                    AiProvider::Custom => "Custom endpoint",
+                };
+                let model = match (model, config.provider) {
+                    (Some(model), _) => model,
+                    (None, AiProvider::Gemini) => GEMINI_LATEST,
+                    (None, _) => "the server's model",
                 };
                 format!("{who} ({model}) at {}", endpoint_host(&config.endpoint))
             }
@@ -1533,8 +1441,35 @@ fn recipient_among(
     recipient_with(config, config.effective_api_key().is_empty(), installed)
 }
 
-/// [`recipient_among`], told whether there is a key instead of looking in the environment.
+/// [`recipient_among`], told whether there is a key instead of looking in the environment. An
+/// API that wants a model and has none is refused here, before anything is read or sent.
 fn recipient_with(
+    config: &AiConfig,
+    keyless: bool,
+    installed: impl Fn(AiCli) -> bool,
+) -> Result<AiRecipient, String> {
+    let recipient = route_with(config, keyless, installed)?;
+    if recipient == AiRecipient::Endpoint
+        && config.chosen_model().is_none()
+        && let Some(refusal) = config.provider.needs_model()
+    {
+        return Err(refusal.to_string());
+    }
+    Ok(recipient)
+}
+
+/// [`route_with`], among the programs `installed` says are there, with the key of the settings or
+/// the environment.
+fn route_among(
+    config: &AiConfig,
+    installed: impl Fn(AiCli) -> bool,
+) -> Result<AiRecipient, String> {
+    route_with(config, config.effective_api_key().is_empty(), installed)
+}
+
+/// Who would get what is sent, whatever the model: what the endpoint rows of Settings and the list
+/// of the models follow.
+fn route_with(
     config: &AiConfig,
     keyless: bool,
     installed: impl Fn(AiCli) -> bool,
@@ -1589,24 +1524,50 @@ impl AiConfig {
     /// Whether the endpoint and the numbers of the request count with these settings: a CLI
     /// has neither. It only looks at what is remembered, so it can run on every frame.
     pub fn uses_endpoint(&self) -> bool {
-        recipient_among(self, AiCli::installed) == Ok(AiRecipient::Endpoint)
+        route_among(self, AiCli::installed) == Ok(AiRecipient::Endpoint)
     }
 
-    /// Whether the recipient is told a model with these settings. Every frame, as above.
-    pub fn takes_model(&self) -> bool {
-        recipient_among(self, AiCli::installed).map_or(true, AiRecipient::takes_model)
+    /// Who would answer with these settings, whatever the model: the one whose models Settings
+    /// lists. Every frame, as above.
+    pub fn route(&self) -> Result<AiRecipient, String> {
+        route_among(self, AiCli::installed)
+    }
+
+    /// Why nothing can go for want of a model, for the palette: `None` when a model is chosen or
+    /// none is needed. Every frame, as above.
+    pub fn missing_model(&self) -> Option<&'static str> {
+        // The provider first: Gemini, a custom server and the CLIs need no name, and only
+        // OpenAI and Anthropic then look for their CLIs (once each).
+        let needed = self.provider.needs_model()?;
+        // Said before anything is tried: nothing to say about what was sent.
+        let needed = needed.trim_end_matches(" Nothing was sent.");
+        (self.chosen_model().is_none() && self.uses_endpoint()).then_some(needed)
     }
 
     /// What Settings says about where things go with these settings. It only looks at what is
     /// remembered, so it can run on every frame.
     pub fn recipient_note(&self) -> Result<String, String> {
-        recipient_among(self, AiCli::installed).map(|recipient| {
-            let who = recipient.describe(self);
-            match recipient.caution() {
-                Some(caution) => format!("Goes to {who}, and to nobody else. {caution}"),
-                None => format!("Goes to {who}, and to nobody else"),
-            }
-        })
+        recipient_among(self, AiCli::installed)
+            .map(|recipient| {
+                let who = recipient.describe(self);
+                match recipient.caution() {
+                    Some(caution) => format!("Goes to {who}, and to nobody else. {caution}"),
+                    None => format!("Goes to {who}, and to nobody else"),
+                }
+            })
+            .map_err(|error| {
+                if Some(error.as_str()) != self.provider.needs_model() {
+                    return error;
+                }
+                // Said before anything is tried: nothing to say about what was sent.
+                let error = error.trim_end_matches(" Nothing was sent.");
+                // Commit messages wait for a model; conflicts may have their own.
+                if self.conflict_model.trim().is_empty() {
+                    error.to_string()
+                } else {
+                    format!("{error} Conflicts can go: they use Model for Conflicts.")
+                }
+            })
     }
 
     /// Whether what is sent stays on this computer: a model that runs here, at a loopback
@@ -1895,16 +1856,14 @@ pub fn prepare_conflicts(
 }
 
 impl AiConfig {
-    /// The model that answers on conflicts: the one chosen for them; failing that the one chosen
-    /// for commit messages, unless that is only the small default one.
+    /// The model that answers on conflicts: the one chosen for them, failing that the one of
+    /// commit messages (which may be empty: the CLI's own).
     pub fn conflict_model_name(&self) -> String {
         let chosen = self.conflict_model.trim();
-        if !chosen.is_empty() {
-            chosen.to_string()
-        } else if self.model.trim() == self.provider.default_model() {
-            self.provider.conflict_default_model().to_string()
-        } else {
+        if chosen.is_empty() {
             self.model.clone()
+        } else {
+            chosen.to_string()
         }
     }
 
@@ -1922,6 +1881,8 @@ fn prepare_conflicts_among(
     request: &AiConflictRequest,
     installed: impl Fn(AiCli) -> bool,
 ) -> Result<AiConflictSend, String> {
+    // Their own model, from the start: whether one is missing, and whether it runs here.
+    let config = &config.for_conflicts();
     let recipient = recipient_among(config, installed)?;
     let local = recipient == AiRecipient::Endpoint && config.stays_on_this_computer();
     if !local && let Some(kind) = secret_file_kind(&request.path) {
@@ -1969,7 +1930,6 @@ fn prepare_conflicts_among(
             .collect()
     };
     let tag = prompt_tag(&kept)?;
-    let config = config.for_conflicts();
     kept.instructions = [
         config.conflict_instructions.trim(),
         kept.instructions.trim(),
@@ -1986,7 +1946,7 @@ fn prepare_conflicts_among(
     let mut send = AiConflictSend {
         path: kept.path.clone(),
         recipient,
-        who: recipient.describe(&config),
+        who: recipient.describe(config),
         local,
         caution: recipient.caution(),
         asked: kept
@@ -2214,16 +2174,24 @@ const AGY_NO_TOOLS: &str =
 /// The command that has `cli` answer what it reads on its standard input, with no tool it could
 /// use: the text of a conflict or a diff can come from anyone, and it can ask for anything. It runs in
 /// `folder`, empty, so that even a tool that got through finds nothing of the repository, and
-/// without any setting of the project.
-fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<Command, String> {
+/// without any setting of the project. `model` goes as it is, with the CLI's own option; `None`
+/// leaves the CLI its own default.
+fn cli_command(
+    cli: AiCli,
+    binary: &Path,
+    model: Option<&str>,
+    folder: &Path,
+) -> Result<Command, String> {
     let mut cmd = Command::new(binary);
     crate::git::exec::hide_console_window(&mut cmd);
     cmd.current_dir(folder);
     match cli {
         AiCli::Antigravity => {
             cmd.arg("--disable-slash-commands")
-                .args(["--model", normalize_agy_model(Some(model))])
                 .args(["--settings", AGY_NO_TOOLS]);
+            if let Some(model) = model {
+                cmd.args(["--model", model]);
+            }
         }
         AiCli::Claude => {
             cmd.args([
@@ -2234,7 +2202,7 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
                 "--strict-mcp-config",
                 "--no-session-persistence",
             ]);
-            if let Some(model) = claude_cli_model(Some(model)) {
+            if let Some(model) = model {
                 cmd.args(["--model", model]);
             }
         }
@@ -2247,7 +2215,7 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
             .map_err(|error| format!("Could not write the Gemini CLI's policy: {error}"))?;
             cmd.env("GEMINI_CLI_TRUST_WORKSPACE", "true");
             cmd.arg("--skip-trust").arg("--policy").arg(policy);
-            if let Some(model) = gemini_cli_model(model) {
+            if let Some(model) = model {
                 cmd.args(["-m", model]);
             }
             cmd.args(["-p", ""]);
@@ -2264,6 +2232,9 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
             for feature in ["shell_tool", "unified_exec", "plugins", "image_generation"] {
                 cmd.args(["--disable", feature]);
             }
+            if let Some(model) = model {
+                cmd.args(["-m", model]);
+            }
             cmd.args(["-c", "web_search=\"disabled\"", "-"]);
         }
         // An empty list means no list at all to it, so this names one tool that does not exist.
@@ -2275,6 +2246,9 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
                 "--no-custom-instructions",
                 "--no-auto-update",
             ]);
+            if let Some(model) = model {
+                cmd.args(["--model", model]);
+            }
         }
     }
     Ok(cmd)
@@ -2284,7 +2258,7 @@ fn cli_command(cli: AiCli, binary: &Path, model: &str, folder: &Path) -> Result<
 /// for Antigravity on Windows.
 fn query_cli(
     cli: AiCli,
-    model: &str,
+    model: Option<&str>,
     prompt: &str,
     timeout_seconds: u32,
     cancel: &AtomicBool,
@@ -2334,12 +2308,59 @@ fn ask_recipient(
     match recipient {
         AiRecipient::Cli(cli) => query_cli(
             cli,
-            &config.model,
+            config.chosen_model(),
             &format!("{system}\n\n{user}"),
             timeout_seconds,
             cancel,
         ),
         AiRecipient::Endpoint => query_endpoint(config, system, user, timeout_seconds, cancel),
+    }
+    .map_err(|error| with_model_hint(error, config.chosen_model()))
+}
+
+/// `name` as one segment of a URL's path: the characters a path may hold as they are, the
+/// others (a space, `?`, `#`, `/`) percent-encoded. The server decodes it back to `name`.
+fn path_segment(name: &str) -> String {
+    name.bytes()
+        .map(|byte| {
+            if byte.is_ascii_alphanumeric() || b"-._~!$&'()*+,;=:@".contains(&byte) {
+                char::from(byte).to_string()
+            } else {
+                format!("%{byte:02X}")
+            }
+        })
+        .collect()
+}
+
+/// The words with which the providers and their CLIs refuse a model they do not know or do not
+/// give this account: OpenAI's "does not exist or you do not have access", Ollama's "not found,
+/// try pulling it first", Gemini's "is not found … or is not supported", Codex's "is not
+/// supported", the Claude CLI's "may not exist".
+const UNKNOWN_MODEL: [&str; 10] = [
+    "not found",
+    "not_found",
+    "does not exist",
+    "may not exist",
+    "not supported",
+    "unsupported model",
+    "invalid model",
+    "unknown model",
+    "no such model",
+    "not have access",
+];
+
+/// `error`, with where to choose another model when it refuses the model: a name the provider
+/// no longer knows is refused with its own words, which say what but not where to change it. An
+/// error that only names a model (a rate limit, an answer quoted whole) gets nothing.
+fn with_model_hint(error: String, model: Option<&str>) -> String {
+    let lower = error.to_ascii_lowercase();
+    if model.is_some()
+        && lower.contains("model")
+        && UNKNOWN_MODEL.iter().any(|words| lower.contains(words))
+    {
+        format!("{error} To use another model, choose it in Settings → AI Assistant.")
+    } else {
+        error
     }
 }
 
@@ -2436,6 +2457,7 @@ fn resolve_batches(
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)] // Tests named after their card (R11.1).
 mod tests {
     use super::*;
 
@@ -2465,7 +2487,7 @@ mod tests {
     fn config(provider: AiProvider, endpoint: &str) -> AiConfig {
         AiConfig {
             provider,
-            model: provider.default_model().to_string(),
+            model: "test-model".to_string(),
             endpoint: endpoint.to_string(),
             api_key: String::new(),
             prompt_style: AiPromptStyle::Standard,
@@ -3031,19 +3053,14 @@ mod tests {
     }
 
     #[test]
-    fn conflicts_have_a_stronger_model_than_commit_messages_unless_one_was_chosen() {
+    fn conflict_resolve_with_ai__conflicts_take_their_own_model_or_that_of_commit_messages() {
         let mut settings = config(AiProvider::Claude, "https://api.anthropic.com/v1");
         settings.api_key = "key".into();
-        assert_eq!(
-            settings.conflict_model_name(),
-            "claude-sonnet-5-5",
-            "the small default is for commit messages"
-        );
         settings.model = "claude-opus-5-5".into();
         assert_eq!(
             settings.conflict_model_name(),
             "claude-opus-5-5",
-            "what the user chose stays"
+            "empty: the model of commit messages"
         );
         settings.conflict_model = " claude-haiku-5-5 ".into();
         assert_eq!(
@@ -3051,19 +3068,25 @@ mod tests {
             "claude-haiku-5-5",
             "and this comes first"
         );
-        settings.conflict_model = String::new();
-        settings.model = settings.provider.default_model().to_string();
         let send = prepare_conflicts_among(&settings, &request(vec![conflict(1)]), |_| false)
             .expect("prepared");
         assert!(
-            send.who.contains("claude-sonnet-5-5"),
+            send.who.contains("(claude-haiku-5-5)"),
             "the confirmation names the model that answers: {}",
             send.who
         );
 
-        for provider in AiProvider::all() {
-            assert!(!provider.conflict_default_model().is_empty());
-        }
+        // A model for conflicts is enough for them, even with none for commit messages.
+        settings.model = String::new();
+        assert!(prepare_conflicts_among(&settings, &request(vec![conflict(1)]), |_| false).is_ok());
+        settings.conflict_model = String::new();
+        let refused = prepare_conflicts_among(&settings, &request(vec![conflict(1)]), |_| false)
+            .expect_err("no model at all");
+        assert!(
+            refused.contains("No model is chosen for Anthropic"),
+            "{refused}"
+        );
+
         settings.temperature = 1.5;
         assert_eq!(settings.for_conflicts().temperature, 0.2);
     }
@@ -3225,19 +3248,62 @@ mod tests {
     }
 
     #[test]
-    fn only_a_recipient_that_gets_a_model_is_said_to_take_one() {
-        assert!(AiRecipient::Endpoint.takes_model());
-        assert!(
-            AiRecipient::Cli(AiCli::Claude).takes_model()
-                && AiRecipient::Cli(AiCli::Antigravity).takes_model()
-        );
-        for cli in [AiCli::Codex, AiCli::Copilot] {
-            assert!(!AiRecipient::Cli(cli).takes_model());
+    fn ai_provider__a_model_typed_reaches_every_cli_as_it_is_and_none_leaves_it_its_own() {
+        let typed = "Gemini-4 Neon (High)/x:1";
+        let option = |cli| match cli {
+            AiCli::Gemini | AiCli::Codex => "-m",
+            AiCli::Antigravity | AiCli::Claude | AiCli::Copilot => "--model",
+        };
+        for cli in [
+            AiCli::Antigravity,
+            AiCli::Claude,
+            AiCli::Gemini,
+            AiCli::Codex,
+            AiCli::Copilot,
+        ] {
             let folder = RunFolder::new().expect("a folder");
             let cmd =
-                cli_command(cli, Path::new("the-cli"), "a-model", &folder.0).expect("a command");
-            assert!(!cmd.get_args().any(|arg| arg == "a-model"), "{cli:?}");
+                cli_command(cli, Path::new("the-cli"), Some(typed), &folder.0).expect("a command");
+            let args: Vec<String> = cmd
+                .get_args()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+            let at = args
+                .iter()
+                .position(|arg| arg == option(cli))
+                .unwrap_or_else(|| panic!("{cli:?}: {args:?}"));
+            assert_eq!(args[at + 1], typed, "{cli:?}");
+            if cli == AiCli::Codex {
+                assert_eq!(
+                    args.last().map(String::as_str),
+                    Some("-"),
+                    "the prompt last"
+                );
+            }
+
+            let cmd = cli_command(cli, Path::new("the-cli"), None, &folder.0).expect("a command");
+            assert!(
+                !cmd.get_args().any(|arg| arg == "-m" || arg == "--model"),
+                "{cli:?}: no model, the CLI's own"
+            );
         }
+
+        let mut settings = config(AiProvider::Copilot, "cli://copilot");
+        settings.model = "default".into();
+        assert_eq!(
+            settings.chosen_model(),
+            None,
+            "what 0.32 wrote for the CLI's own"
+        );
+        assert_eq!(
+            AiRecipient::Cli(AiCli::Copilot).describe(&settings),
+            "Copilot CLI (GitHub), its own default model"
+        );
+        settings.model = format!(" {typed} ");
+        assert_eq!(
+            AiRecipient::Cli(AiCli::Copilot).describe(&settings),
+            format!("Copilot CLI (GitHub), model {typed}")
+        );
     }
 
     #[test]
@@ -3413,10 +3479,7 @@ mod tests {
         let settings = config(AiProvider::Antigravity, "cli://agy");
         let send = prepare_conflicts_among(&settings, &request(vec![conflict(1)]), |_| true)
             .expect("prepared");
-        assert_eq!(
-            send.who, "Antigravity CLI (Google), model gemini-4-argon-medium",
-            "the stronger model for conflicts"
-        );
+        assert_eq!(send.who, "Antigravity CLI (Google), model test-model");
         assert!(
             send.caution
                 .is_some_and(|caution| caution.contains("keeps web search"))
@@ -3438,8 +3501,13 @@ mod tests {
         assert_eq!(AiRecipient::Endpoint.caution(), None);
 
         let folder = RunFolder::new().expect("a folder");
-        let cmd = cli_command(AiCli::Antigravity, Path::new("the-cli"), "pro", &folder.0)
-            .expect("a command");
+        let cmd = cli_command(
+            AiCli::Antigravity,
+            Path::new("the-cli"),
+            Some("pro"),
+            &folder.0,
+        )
+        .expect("a command");
         let args: Vec<_> = cmd
             .get_args()
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -3448,10 +3516,10 @@ mod tests {
             args,
             [
                 "--disable-slash-commands",
-                "--model",
-                "gemini-4-argon-medium",
                 "--settings",
-                AGY_NO_TOOLS
+                AGY_NO_TOOLS,
+                "--model",
+                "pro"
             ]
         );
         assert_eq!(
@@ -3528,49 +3596,45 @@ mod tests {
     }
 
     #[test]
-    fn the_confirmation_names_the_program_or_the_address_it_really_goes_to() {
+    fn ai_confirm_send__names_the_program_or_the_address_and_the_model_really_asked() {
         let settings = cloud();
         assert_eq!(
             AiRecipient::Endpoint.describe(&settings),
-            "Custom endpoint (default) at llm.example.com",
+            "Custom endpoint (test-model) at llm.example.com",
             "no password"
         );
-        let copilot = AiRecipient::Cli(AiCli::Copilot)
-            .describe(&config(AiProvider::OpenAi, "https://api.openai.com/v1"));
+        let mut no_model = config(AiProvider::OpenAi, "https://api.openai.com/v1");
+        no_model.model = String::new();
         assert_eq!(
-            copilot, "Copilot CLI (GitHub)",
-            "not the model of the settings, which it does not use"
+            AiRecipient::Cli(AiCli::Copilot).describe(&no_model),
+            "Copilot CLI (GitHub), its own default model"
         );
         let claude = AiRecipient::Cli(AiCli::Claude)
             .describe(&config(AiProvider::Claude, "https://api.anthropic.com/v1"));
-        assert_eq!(claude, "Claude Code CLI (Anthropic), model haiku");
-        let mut gemini_cli = config(
-            AiProvider::Gemini,
-            "https://generativelanguage.googleapis.com/v1beta",
-        );
-        assert_eq!(
-            AiRecipient::Cli(AiCli::Gemini).describe(&gemini_cli),
-            "Gemini CLI (Google), model gemini-2.5-flash"
-        );
-        gemini_cli.model = "gemini-3.8-flash-medium".into();
-        assert_eq!(
-            AiRecipient::Cli(AiCli::Gemini).describe(&gemini_cli),
-            "Gemini CLI (Google)",
-            "a model it is not told about"
-        );
+        assert_eq!(claude, "Claude Code CLI (Anthropic), model test-model");
         let mut gemini = config(
             AiProvider::Gemini,
             "https://generativelanguage.googleapis.com/v1beta",
         );
         gemini.model = "gemini-3.8-flash-medium".into();
         assert_eq!(
+            AiRecipient::Cli(AiCli::Gemini).describe(&gemini),
+            "Gemini CLI (Google), model gemini-3.8-flash-medium",
+            "the name as it is, even one it may refuse"
+        );
+        assert_eq!(
             AiRecipient::Endpoint.describe(&gemini),
-            "Google (gemini-2.5-flash) at generativelanguage.googleapis.com",
-            "the model that is really asked"
+            "Google (gemini-3.8-flash-medium) at generativelanguage.googleapis.com"
+        );
+        let mut custom = cloud();
+        custom.model = "default".into();
+        assert_eq!(
+            AiRecipient::Endpoint.describe(&custom),
+            "Custom endpoint (the server's model) at llm.example.com"
         );
         let send = prepare_conflicts_among(&settings, &request(vec![conflict(1)]), |_| false)
             .expect("prepared");
-        assert_eq!(send.who, "Custom endpoint (default) at llm.example.com");
+        assert_eq!(send.who, "Custom endpoint (test-model) at llm.example.com");
         assert!(!send.local);
     }
 
@@ -3749,8 +3813,13 @@ mod tests {
     fn every_cli_is_started_with_no_tools_and_without_the_prompt_on_its_command_line() {
         let folder = RunFolder::new().expect("a folder");
         let args = |cli| {
-            let cmd = cli_command(cli, Path::new("the-cli"), "claude-sonnet-5-5", &folder.0)
-                .expect("a command");
+            let cmd = cli_command(
+                cli,
+                Path::new("the-cli"),
+                Some("claude-sonnet-5-5"),
+                &folder.0,
+            )
+            .expect("a command");
             assert_eq!(
                 cmd.get_current_dir(),
                 Some(folder.0.as_path()),
@@ -3767,7 +3836,9 @@ mod tests {
         );
         assert!(claude.contains(&"--strict-mcp-config".to_string()));
         assert!(
-            claude.windows(2).any(|pair| pair == ["--model", "sonnet"]),
+            claude
+                .windows(2)
+                .any(|pair| pair == ["--model", "claude-sonnet-5-5"]),
             "{claude:?}"
         );
         let codex = args(AiCli::Codex);
@@ -3896,55 +3967,171 @@ mod tests {
     }
 
     #[test]
-    fn test_normalize_agy_model() {
-        assert_eq!(normalize_agy_model(None), "gemini-3.8-flash-medium");
-        assert_eq!(normalize_agy_model(Some("")), "gemini-3.8-flash-medium");
+    fn ai_provider__a_model_typed_reaches_every_api_as_it_is() {
+        use crate::test_http::{Server, answer, path_of};
+        let typed = "My-Model_2.5:latest";
+        let ask = |provider: AiProvider, model: &str, reply: &str| {
+            let server = Server::answering(vec![answer(200, reply)]);
+            let mut settings = config(provider, &server.base);
+            settings.api_key = "key".into();
+            settings.model = model.into();
+            let answer = query_endpoint(&settings, "system", "user", 30, &AtomicBool::new(false));
+            assert_eq!(answer.as_deref(), Ok("ok"), "{provider:?}");
+            let (lines, body) = server.requests_with_bodies().remove(0);
+            let body: serde_json::Value = serde_json::from_str(&body).expect("JSON");
+            (path_of(&lines), body)
+        };
+        let openai = r#"{"choices":[{"message":{"content":"ok"}}]}"#;
+        for provider in [AiProvider::OpenAi, AiProvider::Custom] {
+            let (path, body) = ask(provider, typed, openai);
+            assert_eq!(path, "/chat/completions");
+            assert_eq!(body["model"], typed, "{provider:?}");
+        }
+        let (_, body) = ask(AiProvider::Custom, "", openai);
+        assert!(body.get("model").is_none(), "the server's own: {body}");
+        let (path, body) = ask(AiProvider::Claude, typed, r#"{"content":[{"text":"ok"}]}"#);
         assert_eq!(
-            normalize_agy_model(Some("gemini-3.8-flash-medium")),
-            "gemini-3.8-flash-medium"
+            (path.as_str(), &body["model"]),
+            ("/messages", &typed.into())
         );
+        let (path, body) = ask(AiProvider::Ollama, typed, r#"{"response":"ok"}"#);
         assert_eq!(
-            normalize_agy_model(Some("gemini-4-argon-medium")),
-            "gemini-4-argon-medium"
+            (path.as_str(), &body["model"]),
+            ("/api/generate", &typed.into())
         );
-        assert_eq!(
-            normalize_agy_model(Some("gemini-2.5-flash")),
-            "gemini-3.8-flash-medium"
-        );
-        assert_eq!(
-            normalize_agy_model(Some("gemini-2.5-pro")),
-            "gemini-4-argon-medium"
-        );
-        assert_eq!(normalize_agy_model(Some("pro")), "gemini-4-argon-medium");
-        assert_eq!(
-            normalize_agy_model(Some("sonnet")),
-            "claude-sonnet-5-5-medium"
-        );
-        assert_eq!(normalize_agy_model(Some("opus")), "claude-opus-5-5-medium");
-        assert_eq!(normalize_agy_model(Some("gpt-4o")), "gpt-oss-120b-medium");
+        let gemini = r#"{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}"#;
+        let (path, _) = ask(AiProvider::Gemini, typed, gemini);
+        assert_eq!(path, format!("/models/{typed}:generateContent"));
+        // A path holds no space nor `?`: encoded, and decoded back to the same name by the server.
+        let (path, _) = ask(AiProvider::Gemini, "Gemini 9 Pro?", gemini);
+        assert_eq!(path, "/models/Gemini%209%20Pro%3F:generateContent");
+        let (path, _) = ask(AiProvider::Gemini, " ", gemini);
+        assert_eq!(path, "/models/gemini-flash-latest:generateContent");
     }
 
     #[test]
-    fn test_ai_provider_defaults_and_env_keys() {
+    fn ai_provider__a_refusal_that_speaks_of_the_model_says_where_to_choose_another() {
+        let hint = "To use another model, choose it in Settings → AI Assistant.";
+        let told = with_model_hint(
+            "API error: The model `gpt-9` does not exist".into(),
+            Some("gpt-9"),
+        );
+        assert!(told.ends_with(hint), "{told}");
+        for refusal in [
+            r#"Ollama error: model "qwen9" not found, try pulling it first"#,
+            "API error: models/gemini-9 is not found for API version v1beta, or is not supported for generateContent.",
+            "Codex CLI (OpenAI) failed, and nothing was sent to anyone else: The 'gpt-9' model is not supported when using Codex with a ChatGPT account.",
+            "Claude Code failed, and nothing was sent to anyone else: There's an issue with the selected model (opus-9). It may not exist or you may not have access to it.",
+        ] {
+            assert!(
+                with_model_hint(refusal.into(), Some("m")).ends_with(hint),
+                "{refusal}"
+            );
+        }
+        for other in [
+            "Connection refused",
+            "Rate limit reached for model gpt-x: try again in 20s",
+            r#"Missing 'response' field in Ollama output: {"model":"qwen3","done":true}"#,
+        ] {
+            assert!(
+                !with_model_hint(other.into(), Some("m")).contains(hint),
+                "{other}"
+            );
+        }
+        assert!(!with_model_hint("model not found".into(), None).contains(hint));
+    }
+
+    #[test]
+    fn ai_provider__no_model_is_a_default_and_each_api_says_when_it_needs_one() {
         for p in AiProvider::all() {
             assert!(!p.display_name().is_empty());
             assert!(!p.default_endpoint().is_empty());
-            assert!(!p.default_model().is_empty());
-            assert!(!p.preset_models().is_empty());
         }
+        assert_eq!(
+            AiConfig::default().model,
+            "",
+            "the CLI's own, or chosen from the list"
+        );
         assert!(!AiProvider::Ollama.requires_api_key());
         assert!(!AiProvider::Antigravity.requires_api_key());
         assert!(AiProvider::OpenAi.requires_api_key());
         assert_eq!(AiProvider::OpenAi.env_var_key(), Some("OPENAI_API_KEY"));
         assert_eq!(AiProvider::Claude.env_var_key(), Some("ANTHROPIC_API_KEY"));
         assert_eq!(AiProvider::Gemini.env_var_key(), Some("GEMINI_API_KEY"));
+
+        // OpenAI, Anthropic and Ollama want a name: refused before anything is read or sent.
+        for (provider, name) in [
+            (AiProvider::OpenAi, "OpenAI"),
+            (AiProvider::Claude, "Anthropic"),
+            (AiProvider::Ollama, "Ollama"),
+        ] {
+            let mut settings = config(provider, "http://127.0.0.1:9");
+            settings.api_key = "key".into();
+            settings.model = "  ".into();
+            let refusal = recipient_with(&settings, false, |_| true).expect_err("no model");
+            assert_eq!(
+                refusal,
+                format!(
+                    "No model is chosen for {name}: choose one in Settings → AI Assistant. Nothing was sent."
+                )
+            );
+            assert_eq!(
+                settings.missing_model(),
+                refusal.strip_suffix(" Nothing was sent."),
+                "said before anything is tried"
+            );
+            assert!(settings.uses_endpoint(), "its rows stay on the page");
+            settings.model = "m".into();
+            assert_eq!(settings.missing_model(), None);
+        }
+        // Settings says it before anything is tried, and that conflicts may go with their own.
+        let mut ollama = config(AiProvider::Ollama, "http://127.0.0.1:9");
+        ollama.model = String::new();
+        let note = ollama.recipient_note().expect_err("no model");
+        assert_eq!(
+            note,
+            "No model is chosen for Ollama: choose one in Settings → AI Assistant."
+        );
+        ollama.conflict_model = "qwen3:8b".into();
+        let note = ollama
+            .recipient_note()
+            .expect_err("still none for messages");
+        assert!(
+            note.ends_with("Conflicts can go: they use Model for Conflicts."),
+            "{note}"
+        );
+        // Gemini has an alias for its latest, a custom server its own model, a CLI its own.
+        let mut gemini = config(AiProvider::Gemini, "http://127.0.0.1:9");
+        gemini.api_key = "key".into();
+        gemini.model = String::new();
+        assert_eq!(
+            recipient_with(&gemini, false, |_| true),
+            Ok(AiRecipient::Endpoint)
+        );
+        assert!(
+            AiRecipient::Endpoint
+                .describe(&gemini)
+                .starts_with("Google (gemini-flash-latest)")
+        );
+        let mut custom = config(AiProvider::Custom, "http://127.0.0.1:9");
+        custom.model = String::new();
+        assert_eq!(
+            recipient_with(&custom, true, |_| true),
+            Ok(AiRecipient::Endpoint)
+        );
+        let mut claude = config(AiProvider::Claude, "https://api.anthropic.com/v1");
+        claude.model = String::new();
+        assert_eq!(
+            recipient_with(&claude, true, |_| true),
+            Ok(AiRecipient::Cli(AiCli::Claude))
+        );
     }
 
     #[test]
-    fn test_ai_config_sanitize() {
+    fn ai_provider__sanitize_repairs_the_numbers_and_never_a_model() {
         let mut cfg = AiConfig {
             provider: AiProvider::Claude,
-            model: "".to_string(),
+            model: "claude-3-haiku-20240307".to_string(),
             endpoint: "".to_string(),
             api_key: "".to_string(),
             prompt_style: AiPromptStyle::ConventionalCommits,
@@ -3955,10 +4142,24 @@ mod tests {
             ..AiConfig::default()
         };
         assert!(cfg.sanitize());
-        assert_eq!(cfg.model, "claude-haiku-5-5");
+        assert_eq!(
+            cfg.model, "claude-3-haiku-20240307",
+            "the provider says if it is gone"
+        );
         assert_eq!(cfg.endpoint, "https://api.anthropic.com/v1");
         assert_eq!(cfg.max_tokens, 50);
         assert_eq!(cfg.temperature, 2.0);
+
+        // The defaults of older versions stay as they are: no provider moves on its own.
+        for (provider, model) in [
+            (AiProvider::OpenAi, "gpt-4o-mini"),
+            (AiProvider::Ollama, "llama3"),
+        ] {
+            let mut saved = config(provider, provider.default_endpoint());
+            saved.model = model.into();
+            assert!(!saved.sanitize());
+            assert_eq!((saved.provider, saved.model.as_str()), (provider, model));
+        }
     }
 
     #[test]

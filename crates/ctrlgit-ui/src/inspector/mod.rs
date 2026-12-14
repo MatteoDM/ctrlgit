@@ -299,6 +299,9 @@ pub struct InspectorState {
     /// Settings → AI Assistant turned AI commit messages off (or all of the AI): the commit box
     /// has no *AI Generate*. Set by the app before each frame.
     pub ai_commit_off: bool,
+    /// Why *AI Generate* can't send yet, said on it before a click: no model is chosen for an
+    /// API that wants one. Set by the app before each frame.
+    pub ai_commit_missing: Option<&'static str>,
     /// What git said when it refused the last commit, shown above the commit button until the
     /// next attempt, a commit that works or a click on Dismiss.
     pub commit_error: Option<String>,
@@ -388,6 +391,7 @@ impl Default for InspectorState {
             message_focused: false,
             keys_free: true,
             ai_commit_off: false,
+            ai_commit_missing: None,
             commit_error: None,
             commit_error_height: 0.0,
             commit_hook_stop: None,
@@ -2609,8 +2613,9 @@ pub fn render_inspector(
                     ui_px(60.0),
                     |ui| {
                         if !state.ai_commit_off
-                            && ui.button("\u{E6A2} AI Generate")
+                            && ui.add_enabled(state.ai_commit_missing.is_none(), egui::Button::new("\u{E6A2} AI Generate"))
                             .on_hover_text("Sends the staged changes, or the others if nothing is staged, to the recipient named in Settings > AI Assistant")
+                            .on_disabled_hover_text(state.ai_commit_missing.unwrap_or_default())
                             .clicked()
                         {
                             requested_action = Some(InspectorAction::GenerateAiCommitMessage);
