@@ -217,6 +217,29 @@ Le voci della roadmap nate dalle fasi 3 e 4 della 0.32:
 - le domande **D4**, **D5** e **D7** della revisione mirata;
 - dalla *Bassa priorità*: *Confirm Force Push … offre ancora Force (--force)* (il pulsante che agisce sul
   repository mostrato, non su quello della domanda) e *Il trascinamento con `merge.ff=false`*.
+- **I tag e il remoto** (richiesta di Matteo del 14/12/2026). Sono due cose.
+  - **Un tag locale non dice se il remoto ce l'ha.** Un ramo con l'upstream sullo stesso commit ha la
+    nuvoletta sull'etichetta; un tag no. Eppure l'elenco dei tag del remoto è già letto (`ls-remote --tags`
+    dopo ogni fetch, in `<git dir>/ctrlgit/remote-tags`, `crates/ctrlgit-core/src/remote_tags.rs`), ma
+    serve solo per i tag che mancano qui (`remote_only_tags`).
+    - **Proposta**: la nuvoletta sull'etichetta del tag, nel grafo e in TAGS, quando un remoto ha lo
+      stesso tag sullo stesso commit.
+    - Il tag che il remoto ha su un altro commit si dice in modo diverso, e la fase propone come.
+    - Nessuna chiamata a git in più: legge la stessa cache.
+  - **Un tag cancellato qui sparisce anche se il remoto ce l'ha.** La scheda `tag.delete` promette che resti
+    come tag remoto (tratteggiato, con la nuvoletta). Però l'elenco del remoto si legge solo dopo un *Fetch*
+    o un fetch in background riusciti del tutto. Non si legge dopo un clone o un pull, e nemmeno quando il
+    fetch in background si ferma su un remoto che chiede la password (`fetch_in_background` esce con `?`
+    prima di leggerlo). Con la cache vuota o vecchia, il tag cancellato non ha niente che lo mostri.
+    - La fase riproduce il caso di Matteo con un e2e;
+    - poi legge l'elenco anche dopo clone e pull, e anche quando il fetch in background è fallito per un
+      remoto;
+    - se l'elenco non c'è, la domanda di *Delete Tag* lo dice invece di promettere che il tag resta sul
+      remoto.
+
+  Prima la ricerca su che cosa mostrano Client A e Client K per i tag pubblicati (skill `git-semantics`),
+  poi la proposta a Matteo e poi il codice. Le schede `tag.remote-tags` e `tag.delete` vanno aggiornate.
+  Si misura che nessuna lettura avvenga a ogni fotogramma (skill `performance`).
 
 Restano fuori, perché sono funzioni nuove e la candidata non ne prende:
 - *Un ramo trascinato su un commit o su un tag*;
@@ -226,7 +249,9 @@ Restano in roadmap per dopo la 1.0, salvo che Matteo dica altro.
 
 Skill `git-semantics`, `feature-completeness`.
 
-**Fatto quando** sono veri i *Fatto quando* di quelle voci, e D4, D5 e D7 hanno una risposta di Matteo.
+**Fatto quando** sono veri i *Fatto quando* di quelle voci, D4, D5 e D7 hanno una risposta di Matteo, e per i
+tag: un tag che il remoto ha porta la nuvoletta, e un tag cancellato qui che il remoto ha resta visibile come tag
+remoto anche dopo un clone, un pull o un fetch in background fallito (o la domanda dice che non si sa).
 
 ### Fase 5: i minori tecnici e le misure della 0.32
 
