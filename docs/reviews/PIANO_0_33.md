@@ -45,8 +45,9 @@ La 0.33 è la **candidata alla 1.0** del percorso in [`PROPOSTA_CRITERI_1_0.md`]
 | 3 | Lo strumento di merge e la fermata: i minori della 0.32, il *Clear* del file intero (prima la ricerca) | M | fatta: *Reset Output* (pulsante e palette, chiede prima); il file aggiunto da un lato solo e il binario cancellato con i loro pulsanti; *Delete the file* 1 processo, *Keep modified version* al più 2; una linea fra numeri e testo dell'*Output*; l'intestazione dell'*Output* senza fascia vuota; il trascinamento dal margine non seleziona; B dice lo stash; la fermata del `--continue` rifiutato da un hook nel terminale; *Continue* senza sommario tiene il diff; *Skip Patch*; il file dopo quello risolto; D3 (la scheda torna com'era) e D6 (limite scritto); lo scorrimento verticale provato da un test |
 | 4 | Il trascinamento e lo stato aperto/chiuso: i minori della 0.32, il residuo di I1, le domande D3–D7 | M | fatta: i tag con il remoto (nuvoletta sul tag pubblicato, avviso su quello che il remoto ha su un altro commit, liste lette dopo clone, pull e fetch anche con un remoto che fallisce; *Delete Tag* dice che cosa hanno i remoti); il residuo di I1 (git chiesto su un thread oltre i commit caricati); `merge.ff=false`; il menu senza merge/rebase durante un'operazione; il push e il lease rifiutati dicono *Nothing pushed…* in rosso; il merge rifiutato dopo il checkout lo dice; il tooltip non copre più il menu; *Fast-forward Branch to Its Upstream* (palette e menu); *Force (--force)* legato al repository chiesto; la cartella cliccata col filtro vale per il filtro; D4 resta, D5 la scheda chiusa riparte da capo, D7 la riga del remoto vale per l'upstream (decisioni del 14/12/2026) |
 | 5 | I minori tecnici e le misure della 0.32: *Performance Report*, lettura dello stato, git dalla 2.39, tre misure sul nodo Windows | M | fatta: la finestra del *Performance Report* alta quanto lo schermo lascia, con la barra; `scrub` dei percorsi con le barre raddoppiate; i decimali al bordo del 90 %; NaN dà *FAIL*; nessun thread di ricerca per un indice piccolo (60 sottomoduli: 66–69 → 49–51 ms, 0.31.0 47–49); la causa nel log del ripiego; il tag di un tag con ogni git; la costante della 2.54; `ctrlgit-ui` nella matrice con la 2.39.5; il minore 29 nei *Limiti noti*. Misure ([`MISURA_FASE5_0.33.md`](MISURA_FASE5_0.33.md)): 0.31.0 contro 0.30.1 era disposizione (allineati, 2–6 ms), voce chiusa; la finestra durante il refresh resta (varianti misurate, Matteo lascia com'è); l'Hard Reset resta, con la causa dell'albero toccato trovata. La contro-revisione ha trovato un *panic* del walk riportato come *Interrupted* (corretto, con il suo test), il commento della costante 2.54 che si prendeva quello della funzione e una frase della scheda del tag (corretti) |
-| 6 | La revisione dell'interfaccia: il documento con le proposte (sola lettura) | L | da fare |
-| 6b | Le correzioni della revisione dell'interfaccia che Matteo sceglie | M–L | da fare |
+| 6 | La revisione dell'interfaccia: il documento con le proposte (sola lettura) | L | fatta: [`REVISIONE_INTERFACCIA_0.33.md`](REVISIONE_INTERFACCIA_0.33.md), 52 punti (1 alto, 21 medi, 30 bassi) dalla finestra vera su Linux e Windows, due inventari dal codice e una contro-revisione; l'alto è X1 (la conferma del ramo remoto dal grafo dice *origin* per ogni remote); 29 punti in 6b, 18 in 6c, 5 in roadmap (più il resto di B1, B2 e M4) (decisioni del 14/12/2026) |
+| 6b | Le correzioni dell'interfaccia, prima parte: vicoli ciechi e verità, barra, palette e disposizione (29 punti) | L | da fare |
+| 6c | Le correzioni dell'interfaccia, seconda parte: un'azione, un nome; Impostazioni, glossario e documenti (18 punti) | L | da fare |
 | 7 | Gli account veri: GitHub e GitLab.com; Azure DevOps e Bitbucket in *Preview* (criterio 5) | M | da fare |
 | 8 | Le prove dal vivo su Windows dei flussi di tutti i giorni (criterio 4), con ciò che resta del Cestino | M–L | da fare |
 | 9 | SmartScreen e `SHA256SUMS.txt` nella guida e nella pagina della release (criterio 9) | S | da fare |
@@ -285,7 +286,7 @@ del blocco delle funzionalità, perché cambia cose che si vedono.
 - Sola lettura, nella finestra vera sui due nodi:
   - la barra dei menu e i menu contestuali (commit, file, rami, sidebar, schede);
   - la palette e le scorciatoie;
-  - le 12 pagine delle **Impostazioni**.
+  - le pagine delle **Impostazioni** (sono 14, non 12 come diceva il piano).
 - Cerca ciò che la voce elenca:
   - doppioni e voci nel posto sbagliato;
   - nomi diversi fra menu, palette, guida e impostazioni;
@@ -306,13 +307,57 @@ del blocco delle funzionalità, perché cambia cose che si vedono.
 **Fatto quando** il documento elenca ogni punto con la sua proposta, con una contro-revisione, e Matteo ha
 deciso quali entrano nella 6b.
 
-### Fase 6b: le correzioni dell'interfaccia
+### Fase 6b: le correzioni dell'interfaccia, prima parte
 
-Le correzioni che Matteo sceglie dalla fase 6, con i test di `feature-completeness` aggiornati, la guida e
-il `CHANGELOG.md`. Comprende il test che impedisce che due voci di menu o della palette chiamino la stessa
-azione con nomi diversi. Ciò che Matteo rimanda va in roadmap. Se la 6b è grande, si divide in 6b e 6c.
+Le correzioni che Matteo ha scelto dalla fase 6 (14/12/2026), con i test di `feature-completeness`
+aggiornati, la guida e il `CHANGELOG.md`. Sono 52 punti in tutto, troppi per una fase: la 6b si divide in
+6b e 6c. La 6b prende i gruppi 1 e 2 di
+[`REVISIONE_INTERFACCIA_0.33.md`](REVISIONE_INTERFACCIA_0.33.md) (sezione *Le decisioni*), 25 S e 4 M:
 
-**Fatto quando** è vero il *Fatto quando* della voce di roadmap, ed esce.
+- **vicoli ciechi e verità**:
+  - X1, la conferma del ramo remoto dal grafo passa da `request_destructive`;
+  - F1, la prima schermata senza git;
+  - A5 e X5, *Pull/Push* nei menu con il motivo della palette, anche senza upstream;
+  - A7, ogni voce spenta dice perché;
+  - C5, la palette vuota mostra anche i comandi spenti;
+  - E1, il testo di Undo;
+  - B3, le voci che fanno un'altra cosa;
+  - B5, il menu di più commit;
+  - F3, la selezione dopo il cherry-pick (minore 14 della 0.31);
+  - X2, il pericolo segnato e confermato con una regola;
+  - X6, `` Ctrl+` `` al terminale;
+  - X7, Ctrl+W con una scheda;
+  - X8, il clic sul nome del repository;
+- **barra, palette e disposizione**:
+  - A1, *View* e *Help* sulla barra;
+  - C1 in parte: drop dello stash, delete del tag e i tre *Preferences:* che mancano;
+  - A2, A4, A6;
+  - B4;
+  - C2, C3, C4, C7, C8;
+  - F2;
+  - X10, X11, X12.
+
+**Fatto quando** ognuno di questi punti è corretto con il suo test (e2e dove si vede), la guida e il
+`CHANGELOG.md` dicono ciò che cambia, e la contro-revisione non trova un punto aperto.
+
+### Fase 6c: le correzioni dell'interfaccia, seconda parte
+
+Il gruppo 3 del documento, 12 S e 4 M:
+
+- **un'azione, un nome**:
+  - B1 e B2 per i gruppi più visti (checkout, force push, stash, reset, file manager, merge tool), con la
+    tabella dei nomi nel glossario, le costanti dei nomi e il test della voce di roadmap (due voci di menu o
+    della palette che chiamano la stessa azione con nomi diversi lo fanno fallire);
+  - X3 e B6, l'ordine dei menu;
+- **Impostazioni**: D1–D6;
+- **testi e documenti**:
+  - E2 e X16, il glossario controllato anche sulle stringhe;
+  - E3, E4;
+  - X13, X14, X15;
+  - B8.
+
+**Fatto quando** è vero il *Fatto quando* della voce di roadmap per ciò che la 6c prende, ed esce. Il
+resto di B1 e B2 (tutte le voci) e di M4 resta in roadmap.
 
 ### Fase 7: gli account veri
 
@@ -515,3 +560,15 @@ Cose che una sessione non può fare da sola. Ognuna dice la fase che l'aspetta:
     (*Limiti noti*), perché distinguere il passo da `end` con la 2.39 rischierebbe di saltarne uno vero;
     **misura 3**, l'albero toccato non si corregge qui: rinfrescare l'indice prima aggiunge un processo che scrive
     l'indice a ogni Hard Reset; la voce dice la causa e la strada.
+- 14/12/2026, fase 6 (Matteo, sulla tabella della revisione dell'interfaccia, tutte le proposte confermate):
+  - **gruppo 1, vicoli ciechi e verità** (14 punti, con l'alto X1): tutti nella **6b**;
+  - **gruppo 2, barra, palette e disposizione** (15 punti): tutti nella **6b**;
+  - **gruppo 3, nomi e coerenza** (18 punti): una fase **6c** dopo la 6b;
+  - **gruppo 4** in roadmap:
+    - A3, *Help* con About, guida e segnala un problema;
+    - B7, il menu delle schede dei repository;
+    - C6, ⌘H e ⌘Tab su macOS, da provare su un Mac;
+    - X4, Undo che dice che cosa annulla;
+    - X9, un menu *Branch* e le azioni di stash, tag e remote in *Repository*;
+    - il resto di B1, B2 e M4;
+  - della fase: le pagine delle Impostazioni sono 14, non 12 (corretto qui e in roadmap).
