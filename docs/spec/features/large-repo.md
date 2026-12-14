@@ -421,8 +421,11 @@ and copies a short report to the clipboard, changing nothing in the repository.
   its limit (open 3 s, status 1.2 × `git status`, no frame over 50 ms, a click at most 100 ms, for 100 000 tracked
   files) and its result, *pass*, *near* (90 % of the limit or more) or *FAIL* in the theme's `success`, `warning`
   and `danger` colours; then the context (CtrlGit, git, system, processor, antivirus, repository, settings, status
-  reader), how it was measured and the notes. The clipboard gets the same as plain text with the columns aligned
-  (`Shown::text`); no file, folder or repository named.
+  reader), how it was measured and the notes. The table takes the height the screen leaves and no more than the report
+  needs, with a solid scroll bar whenever it is cut off, so the window stays on the screen with its buttons at any
+  size and zoom. A value is written with the decimals that keep it on its side of the limit and of 90 % of it. The
+  clipboard gets the same as plain text with the columns aligned (`Shown::text`); no file, folder or repository named
+  (a path in Rust's debug form, each backslash doubled, too).
 - **Refuses**: *Open a repository first: the Performance Report measures it*; *Performance Report: <reason>*; a
   cancel: *Performance Report cancelled*; a switch of repository, or its tab closed, stops it: *Performance Report
   stopped: its repository is no longer shown*.
@@ -433,10 +436,14 @@ and copies a short report to the clipboard, changing nothing in the repository.
   `perf_report.rs::e2e_the_performance_report_times_a_diff_too_large_to_show_without_waiting`,
   `perf_report.rs::e2e_the_performance_report_holds_the_background_fetch_until_it_ends`,
   `perf_report.rs::large_repo_performance_report__the_window_shows_each_measure_as_a_table_row`,
+  `perf_report.rs::large_repo_performance_report__the_window_fits_the_screen_and_shows_what_fits`,
   `crates/ctrlgit-core/src/perf_report.rs::large_repo_performance_report__each_measure_is_a_row_with_its_limit_and_verdict`,
   `perf_report.rs::large_repo_performance_report__the_copied_text_has_its_columns_aligned`,
   `perf_report.rs::large_repo_performance_report__a_measure_close_to_its_limit_is_near`,
   `perf_report.rs::large_repo_performance_report__no_value_over_its_limit_is_written_as_the_limit`,
+  `perf_report.rs::large_repo_performance_report__no_value_under_the_near_edge_is_written_as_the_edge`,
+  `perf_report.rs::large_repo_performance_report__a_measure_that_is_not_a_number_fails`,
+  `perf_report.rs::large_repo_performance_report__a_windows_path_quoted_by_gix_is_scrubbed`,
   `perf_report.rs::large_repo_performance_report__with_a_sparse_index_the_status_verdict_says_what_it_compares`,
   `crates/ctrlgit-core/src/perf_report.rs::a_root_is_scrubbed_whichever_slashes_git_prints`,
   `crates/ctrlgit-core/tests/large_repos.rs::large_repo_performance_report__a_linked_worktrees_git_folder_is_not_named`.
@@ -454,6 +461,11 @@ Acceptance:
 - [ ] The window shows a table (Measure, Value, Limit, Result) with one line per measure, and the context in a block
       of its own; nothing is cut at the edge of its column, in the smallest window too.
 - [ ] The copied text has the same table with its columns aligned in a fixed-width font.
-- [ ] A click that stops the window 100.4 ms is written *100.4 ms* with *FAIL*, never *100 ms*.
+- [ ] A click that stops the window 100.4 ms is written *100.4 ms* with *FAIL*, never *100 ms*; one of 89.96 ms is
+      written *89.96 ms* with *pass*, never *90 ms*; a measure that is not a number gets *FAIL*.
+- [ ] On a 1920×1080 screen a small repository's report is read whole, its notes included, without scrolling; in a
+      window of 404×252 points (the smallest at a 180 % zoom) the report's window stays on the screen with **Copy** and
+      **Close**.
 - [ ] The report names no path of the repository: an error's paths become `<repository>`, `<repository's git folder>`
-      (a linked worktree's, in the main working tree), `<main working tree>` and `~`.
+      (a linked worktree's, in the main working tree), `<main working tree>` and `~`, also when an error quotes one
+      with its backslashes doubled (`"C:\\Users\\x\\repo"`).

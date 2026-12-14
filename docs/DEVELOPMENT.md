@@ -158,10 +158,13 @@ scripts/test-guard-with-git.sh --build 2.57.0   # download, check and build a ve
 
 It puts that git first on `PATH` (where CtrlGit and the tests' fixtures find it) and runs every
 test of `ctrlgit-core`, unit and integration, then the generator's 100 cases (*Generated
-invariants*, below); the numbers of each git are printed at the end, the output is in
-`target/git-versions/<version>.log`. All of `ctrlgit-core` rather than a list of files: the guard
-and the git semantics rules live there, and a list would miss the next test. The UI tests check
-the dialogs, which read what the core says. Building git needs a C compiler, `make` and the
+invariants*, below), and with the oldest git (2.39.5) every test of `ctrlgit-ui` too; the numbers
+of each git are printed at the end, the output is in `target/git-versions/<version>.log`. All of
+`ctrlgit-core` rather than a list of files: the guard and the git semantics rules live there, and
+a list would miss the next test. The UI tests drive the actions that run git end to end (the
+stops of a rebase, the conflicts, the hooks), where an old git showed defects the core's tests
+did not (the targeted review of 0.32: I4, I8 and two tests that took a new git for granted);
+they run with the oldest git only, as the usual suite runs them with a recent one. Building git needs a C compiler, `make` and the
 headers of zlib, curl and OpenSSL (`build-essential libz-dev libcurl4-openssl-dev libssl-dev`
 on Debian). A test that needs a feature of a newer git checks `ops::git_version` and says it is
 skipped, and why; CtrlGit's own code takes the way every git follows, or one for the older git

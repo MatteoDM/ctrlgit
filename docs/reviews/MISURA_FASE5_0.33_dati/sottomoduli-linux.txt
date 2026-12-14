@@ -1,0 +1,29 @@
+ 19:58:26 up 2 days,  4:51,  3 users,  load average: 3.50, 4.28, 4.87
+== v0310
+changing tick, 60 moved submodules and 20 nested repositories: 11.97ms (median of 15, 11.35ms to 12.63ms), 0.0 git processes
+idle tick: 48.5ms when it reads the submodules (every ctrlgit.submodules.statusIntervalSeconds, or the window back; 0.0 git processes), 16.0ms between two reads (0.0), 15.5ms with the status off (0.0)
+== v0320
+changing tick, 60 moved submodules and 20 nested repositories: 12.08ms (median of 15, 11.16ms to 12.51ms), 0.0 git processes
+idle tick: 69.1ms when it reads the submodules (every ctrlgit.submodules.statusIntervalSeconds, or the window back; 0.0 git processes), 21.7ms between two reads (0.0), 21.8ms with the status off (0.0)
+== cur
+changing tick, 60 moved submodules and 20 nested repositories: 11.72ms (median of 15, 11.31ms to 12.39ms), 0.0 git processes
+idle tick: 48.9ms when it reads the submodules (every ctrlgit.submodules.statusIntervalSeconds, or the window back; 0.0 git processes), 17.1ms between two reads (0.0), 17.1ms with the status off (0.0)
+== v0310
+changing tick, 60 moved submodules and 20 nested repositories: 11.61ms (median of 15, 10.68ms to 12.15ms), 0.0 git processes
+idle tick: 49.2ms when it reads the submodules (every ctrlgit.submodules.statusIntervalSeconds, or the window back; 0.0 git processes), 17.0ms between two reads (0.0), 16.6ms with the status off (0.0)
+== v0320
+changing tick, 60 moved submodules and 20 nested repositories: 11.76ms (median of 15, 10.74ms to 12.22ms), 0.0 git processes
+idle tick: 66.2ms when it reads the submodules (every ctrlgit.submodules.statusIntervalSeconds, or the window back; 0.0 git processes), 22.4ms between two reads (0.0), 21.3ms with the status off (0.0)
+== cur
+changing tick, 60 moved submodules and 20 nested repositories: 11.68ms (median of 15, 10.83ms to 12.96ms), 0.0 git processes
+idle tick: 49.1ms when it reads the submodules (every ctrlgit.submodules.statusIntervalSeconds, or the window back; 0.0 git processes), 16.7ms between two reads (0.0), 16.3ms with the status off (0.0)
+== v0310
+changing tick, 60 moved submodules and 20 nested repositories: 11.69ms (median of 15, 10.90ms to 12.41ms), 0.0 git processes
+idle tick: 47.2ms when it reads the submodules (every ctrlgit.submodules.statusIntervalSeconds, or the window back; 0.0 git processes), 16.4ms between two reads (0.0), 16.3ms with the status off (0.0)
+== v0320
+changing tick, 60 moved submodules and 20 nested repositories: 11.70ms (median of 15, 11.05ms to 12.40ms), 0.0 git processes
+idle tick: 65.9ms when it reads the submodules (every ctrlgit.submodules.statusIntervalSeconds, or the window back; 0.0 git processes), 21.9ms between two reads (0.0), 20.8ms with the status off (0.0)
+== cur
+changing tick, 60 moved submodules and 20 nested repositories: 11.98ms (median of 15, 11.61ms to 12.25ms), 0.0 git processes
+idle tick: 50.7ms when it reads the submodules (every ctrlgit.submodules.statusIntervalSeconds, or the window back; 0.0 git processes), 16.5ms between two reads (0.0), 15.8ms with the status off (0.0)
+ 19:59:42 up 2 days,  4:52,  3 users,  load average: 10.72, 5.70, 5.29

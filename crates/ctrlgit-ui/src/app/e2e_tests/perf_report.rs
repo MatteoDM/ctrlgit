@@ -710,3 +710,55 @@ fn large_repo_performance_report__the_window_shows_each_measure_as_a_table_row()
         }
     );
 }
+
+/// The targeted review of 0.32, minor 11: on a 1080p screen the report of a small repository is
+/// read whole, down to its notes, without scrolling; in CtrlGit's smallest window at a 180 % zoom
+/// (404×252 points) the window stays inside the screen with its buttons in it.
+#[test]
+fn large_repo_performance_report__the_window_fits_the_screen_and_shows_what_fits() {
+    run_isolated!(
+        "large_repo_performance_report__the_window_fits_the_screen_and_shows_what_fits",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let last_note = "one step waited over 60 s and was left out";
+            for (size, name) in [
+                (vec2(1920.0, 1040.0), "1080p"),
+                (vec2(404.0, 252.0), "smallest at 180 %"),
+            ] {
+                d.viewport = size;
+                d.app.perf_report_window = None;
+                d.settle();
+                d.app.perf_report_window = Some(PerfReportWindow::of(&finished_report()));
+                d.settle();
+                d.assert_window_on_screen("Performance Report", name);
+                let (frame, _) = d.window("Performance Report").expect("the report's window");
+                for button in ["Copy", "Close"] {
+                    let at = d
+                        .target(button)
+                        .unwrap_or_else(|| panic!("{name}: no {button}"));
+                    assert!(
+                        frame.contains(at),
+                        "{name}: {button} at {at:?}, out of {frame:?}"
+                    );
+                }
+                if name == "1080p" {
+                    for label in ["Measure", "Context", "How it was measured", last_note] {
+                        let hit = d
+                            .texts
+                            .iter()
+                            .find(|hit| hit.text == label)
+                            .unwrap_or_else(|| panic!("{name}: {label:?} not drawn"));
+                        assert!(
+                            hit.clip.contains_rect(hit.rect),
+                            "{name}: {label:?} only by scrolling ({:?} out of {:?})",
+                            hit.rect,
+                            hit.clip
+                        );
+                    }
+                }
+            }
+        }
+    );
+}

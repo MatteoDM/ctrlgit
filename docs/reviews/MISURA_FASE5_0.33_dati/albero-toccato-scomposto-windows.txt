@@ -1,0 +1,8 @@
+git diff --raw HEAD -- . alone, touched tree: 28.0 s
+the same again: 0.1 s
+git update-index -q --refresh, touched tree: 6.0 s
+git diff --raw HEAD -- . after it: 0.1 s
+git status (index written), touched tree: 6.2 s
+git diff --raw HEAD -- . after it: 0.1 s
+
+[exited with code 0]

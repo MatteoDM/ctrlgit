@@ -733,3 +733,22 @@ fn tag_remote_tags__a_pushed_tag_does_not_count_as_the_remotes_list_read() {
         state.tags_on_remotes
     );
 }
+
+/// The targeted review of 0.32, minor 24: before Git 2.44 `for-each-ref` peeled a tag of a tag
+/// once, and the details gave the inner tag as the target. With every git of the matrix
+/// (`scripts/test-guard-with-git.sh`) the target is the commit.
+#[test]
+fn tag_details__a_tag_of_a_tag_gives_the_commit_with_every_git() {
+    let area = TestArea::new("tag_of_a_tag");
+    let repo = area.repo("repo");
+    commit_file(&repo, "file.txt", "one\n", "one");
+    let commit = git(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&repo, &["tag", "-a", "inner", "-m", "inner"]);
+    git(&repo, &["tag", "-a", "outer", "-m", "outer", "inner"]);
+    let inner = ctrlgit_core::ops::read_tag_detail(root(&repo), "inner").expect("inner");
+    assert_eq!(inner.target_commit, commit);
+    let outer = ctrlgit_core::ops::read_tag_detail(root(&repo), "outer").expect("outer");
+    assert!(outer.is_annotated);
+    assert_eq!(outer.target_commit, commit, "the commit, not the inner tag");
+    assert_eq!(outer.message.as_deref(), Some("outer"));
+}

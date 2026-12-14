@@ -307,11 +307,12 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   nothing): gitoxide's own walk (`gix_dir::walk`) reads one folder at a time, and on Windows listing
   the folders is most of a status (122 ms on one thread, 23 ms on twelve, for 100 000 files; the
   read was 1.5–1.7 × `git status`). The same walk runs on several threads, each from a folder of a
-  shared queue, a thread per processor (at most 16), a thread handing the tracked folders it meets to
+  shared queue, a thread per processor (at most 16; none started when the index has no folder big
+  enough to hand over, as in a small submodule), a thread handing the tracked folders it meets to
   one that waits for work: only folders of 64 tracked files or more, at most 256 walks below the
   root, since each costs a dozen looks at the disk (gitoxide's check of its path, whether the
   working tree is a repository). A thread the system refuses, or a walk that fails, sends the status
-  to git. Only tracked folders are
+  to git, and the error is the first failure, not the "Interrupted" of the walks it stopped. Only tracked folders are
   handed over and only when the walk holds no entry back for collapsing, so what it lists is one
   walk's. Tested by `tests/inproc_vs_cli.rs`
   (`repo_refresh__untracked_files_walked_on_several_threads_are_the_ones_git_lists`); measured by

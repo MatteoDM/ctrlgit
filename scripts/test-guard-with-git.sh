@@ -16,7 +16,9 @@
 # the tests' fixtures find git, and runs every test of ctrlgit-core (its unit tests and its
 # integration tests, the benchmarks aside, which are ignored): the guard (discards, Hard Reset,
 # the rebase that sets files aside, the generator of random repositories) and the git semantics
-# rules live there; then the generator's ignored run (100 cases). Output in
+# rules live there; then the generator's ignored run (100 cases); with the oldest tested git also
+# every test of ctrlgit-ui (its end-to-end tests drive the actions that run git, the stops of a
+# rebase and the conflicts: the targeted review of 0.32, minor 27). Output in
 # $CARGO_TARGET_DIR/git-versions/<version>.log (target/ by default). The counts add both runs: the
 # generator's test is ignored in the first and passed (or failed) in the second.
 # Linux and macOS; the Windows node runs the usual suite with its Git for Windows.
@@ -88,6 +90,10 @@ for wanted in "${versions[@]}"; do
     env -u GIT_EXEC_PATH PATH="$bin:$PATH" \
         cargo test -p ctrlgit-core --locked --test discard_invariants_generated -- --ignored \
         >>"$log" 2>&1 || code=$?
+    if [[ "$name" == "$oldest" ]]; then
+        env -u GIT_EXEC_PATH PATH="$bin:$PATH" \
+            cargo test -p ctrlgit-ui --lib --tests --locked --no-fail-fast >>"$log" 2>&1 || code=$?
+    fi
     set -e
     counts="$(grep -E '^test result:' "$log" |
         awk '{p += $4; f += $6; i += $8} END {printf "%d passed, %d failed, %d ignored", p, f, i}')"
