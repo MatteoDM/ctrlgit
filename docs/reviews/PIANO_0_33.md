@@ -391,12 +391,15 @@ Il criterio 4, nella finestra vera:
 - il Cestino vero con discard, Hard Reset e stash. Ci va la voce di codice *Windows: Discard con il
   Cestino, ciò che resta* (sezione 1, *Media*), che ha ancora lavoro: il restore, *Undo Stash Apply*, i
   dialoghi dei sottomoduli. La fase la corregge e poi la prova;
-- le correzioni delle review 2026-11-25, 2026-11-26 e 2026-12-01;
-- Windows 10 con l'agente SSH locale.
+- le correzioni delle review 2026-11-25, 2026-11-26 e 2026-12-01.
 
 Le prove si fanno sul nodo Windows (Windows 11), con l'ordine della sezione 6 di
-[`PULIZIA_ROADMAP_2026-12-05.md`](PULIZIA_ROADMAP_2026-12-05.md). **Windows 10**: oggi nessun nodo lo ha;
-la fase chiede a Matteo dove provarlo.
+[`PULIZIA_ROADMAP_2026-12-05.md`](PULIZIA_ROADMAP_2026-12-05.md).
+
+**Windows 10** (decisione di Matteo del 15/12/2026): nessuna macchina lo ha, quindi la fase non lo prova.
+Windows 10 resta il minimo dichiarato (`MinVersion=10.0` dell'installer, `docs/spec/platform.md`), supportato
+ma non provato dal vivo. La voce *Windows 10* della sezione 2 della roadmap (l'ssh 8.1 con `DISPLAY=:0`)
+resta, con scritto perché. Non si alza il minimo a Windows 11.
 
 **Fatto quando:**
 - ogni voce del criterio 4 è provata e tolta dalla sezione 2 della roadmap, o resta con ciò che manca e
@@ -428,7 +431,6 @@ Cose che una sessione non può fare da sola. Ognuna dice la fase che l'aspetta:
   la 0.32.0, vedere se la vista si apre; se no, i passi.
 - **`agy`** (fase 2): l'output di `agy --help` dal portatile, o il login sul nodo Linux.
 - **GitHub** (fase 7): l'OK al repository privato usa e getta. **GitLab** (fase 7): il token di 7 giorni.
-- **Windows 10** (fase 8): dove provarlo.
 - Le risposte alle domande D3–D7 della revisione mirata della 0.32 (fasi 3 e 4).
 
 ## Che cosa resta fuori, e perché

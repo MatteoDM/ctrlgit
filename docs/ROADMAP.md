@@ -1651,7 +1651,8 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
 - [ ] **Windows 10**: con *Local SSH agent* e *Ask*, un host mai visto apre il dialogo
   (correzione con `DISPLAY=:0` per l'ssh 8.1 di Windows 10, provata solo su Windows 11). Con
   l'OpenSSH 8.1 anche: un prompt del server che nomina `~/.ssh/…` non riceve la passphrase
-  ricordata (review 2026-11-16, W4, M2).
+  ricordata (review 2026-11-16, W4, M2). Non provato dal vivo: nessuna macchina Windows 10. Il 15/12/2026
+  Matteo ha deciso di tenere Windows 10 come minimo supportato senza questa prova (piano 0.33, fase 8).
 
 ### macOS
 
