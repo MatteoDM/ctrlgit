@@ -5,6 +5,8 @@ This guide provides an exhaustive walkthrough of all features, interactions, and
 ---
 
 ## Table of Contents
+- [Installing and First Launch](#installing-and-first-launch) (SmartScreen on Windows, checking a download with `SHA256SUMS.txt`)
+
 1. [Workbench Overview](#1-workbench-overview)
 2. [Commit Graph & Navigation](#2-commit-graph--navigation)
 3. [Branching, Tracking & Fast-Forward](#3-branching-tracking--fast-forward)
@@ -28,6 +30,65 @@ This guide provides an exhaustive walkthrough of all features, interactions, and
 21. [Keyboard Arrow Navigation in Diffs & Lists](#21-keyboard-arrow-navigation-in-diffs--lists)
 22. [Pull Requests & Code Review Workspace](#22-pull-requests--code-review-workspace)
 23. [Very Large Repositories](#23-very-large-repositories) (partial, sparse and shallow clones; sparse checkout; commit-graph, git maintenance, fsmonitor; the Performance Report)
+
+---
+
+## Installing and First Launch
+
+The files of every version are on the [releases page](https://github.com/MatteoDM/ctrlgit/releases/latest): for
+Windows the installer `ctrlgit-vX.Y.Z-windows-x86_64-setup.exe` and the portable `…-portable.zip`, for Linux a
+`.deb`, an `.rpm`, a `.pkg.tar.zst` and an `.AppImage` per architecture. The README's
+[Installation](../README.md#-installation) says how to install each one. There are no macOS downloads for now:
+on a Mac, CtrlGit is built from the source, as the README says. CtrlGit runs the `git` command, which must be
+installed (see *Git check* in [Workbench Overview](#1-workbench-overview)).
+
+### SmartScreen on Windows
+
+The Windows installer is not signed with a paid certificate yet. Windows does not know who made it, so
+Microsoft Defender SmartScreen may stop it the first time with a blue window:
+- **Windows protected your PC** — *Microsoft Defender SmartScreen prevented an unrecognized app from
+  starting.* — and only a **Don't run** button;
+- click **More info**: the window now names the file (`ctrlgit-vX.Y.Z-windows-x86_64-setup.exe`) and
+  *Publisher: Unknown publisher*, and adds **Run anyway**;
+- **Run anyway** starts the installer.
+
+The portable `ctrlgit.exe` may show the same window the first time it starts. Before you click **Run
+anyway**, you can check that the file is the one published, as below. If the window has no **More info** or no
+**Run anyway**, the computer's administrator has set Windows to block unrecognized apps: ask them. On Windows 11
+a window that names *Smart App Control* instead (*Smart App Control blocked an app that may be unsafe*) offers no
+way past it: Smart App Control blocks the unsigned apps it does not know, and it is set in *Windows Security → App
+& browser control*.
+
+### Checking a download with `SHA256SUMS.txt`
+
+Every release has a `SHA256SUMS.txt` among its files: one line per file of the release, its SHA-256 hash, two
+spaces and the file's name, as `sha256sum` writes it. Save it in the folder of the file you downloaded, open a
+terminal there and:
+- **Windows**, in PowerShell:
+  ```powershell
+  (Get-FileHash .\ctrlgit-vX.Y.Z-windows-x86_64-setup.exe).Hash
+  ```
+  or in a Command Prompt:
+  ```
+  certutil -hashfile ctrlgit-vX.Y.Z-windows-x86_64-setup.exe SHA256
+  ```
+  (for the portable zip, its name). The hash it prints must be the one on that file's line of
+  `SHA256SUMS.txt`; `Get-FileHash` writes it in capital letters, which does not matter.
+- **Linux**:
+  ```bash
+  sha256sum -c --ignore-missing SHA256SUMS.txt
+  ```
+- **macOS**:
+  ```bash
+  shasum -a 256 -c --ignore-missing SHA256SUMS.txt
+  ```
+  Both check every file of the list that is in the folder and print its name with `OK`. `--ignore-missing`
+  skips the files of the list you did not download: without it, each of them is reported as *FAILED open or
+  read*.
+
+A hash that differs, or `FAILED` after the file's name, means the file is not the one published: delete it and
+download it again. *no file was verified* means the file is not in that folder under its published name (a
+second download may be saved as `…setup (1).exe`): rename it or move it there, and check again.
 
 ---
 

@@ -339,6 +339,8 @@ jobs:
             echo "CHANGELOG.md has no section for ${TAG#v}" >&2
             exit 1
           fi
+          # Then the part every release page has: SmartScreen and SHA256SUMS.txt.
+          sed "s/{version}/${TAG#v}/g" packaging/release-notes.md >> notes.md
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "CtrlGit $TAG" --notes-file notes.md \
               --verify-tag "${prerelease[@]}"

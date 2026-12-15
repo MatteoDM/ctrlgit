@@ -1980,7 +1980,25 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   macOS): `mimalloc` solo fuori da macOS, o un compilatore C nel toolchain incrociato; poi il
   binario nella `verify`. È anche il primo passo per una build macOS da provare (sezione 2).
 - [ ] **Firma del codice**: installer Windows e app macOS non firmati (SmartScreen e Gatekeeper
-  avvisano al primo avvio).
+  avvisano al primo avvio). Dalla fase 9 della 0.33 la guida (*Installing and First Launch*), il README
+  (*First launch warnings*) e la pagina di ogni release (`packaging/release-notes.md`, aggiunto alle note
+  dalla skill `release` e dal workflow) dicono che cosa mostra SmartScreen, *More info → Run anyway* e come
+  verificare il file con `SHA256SUMS.txt`. Restano fuori, con il perché:
+  - **Gatekeeper**: nessun testo, perché le release non hanno un `.dmg` (D19) e chi compila dai sorgenti
+    non lo incontra. Quando torna un `.dmg` (Actions o un Mac), i passi si scrivono dopo averli visti su un
+    Mac vero (il CHANGELOG della 0.15.0 diceva *Privacy & Security → Open Anyway* dal macOS 15);
+  - **l'avviso del browser al download** (Edge può dire che il file *isn't commonly downloaded* e chiedere
+    *Keep*): non scritto, perché non l'abbiamo visto con un installer di CtrlGit e le voci cambiano con le
+    versioni di Edge. Si scrive quando qualcuno lo vede, con le parole che mostra;
+  - **la finestra di SmartScreen vista con l'installer di CtrlGit**: i testi vengono dalle parole che
+    Microsoft usa, non da una schermata nostra (la fase 8 ha copiato i file via SSH, senza il segno del
+    download). Si prova sul nodo Windows: il segno con `Set-Content -Stream Zone.Identifier` (`ZoneId=3`)
+    sull'installer, poi aprirlo dal desktop; se le parole differiscono, i tre testi cambiano insieme.
+    Smart App Control (Windows 11) è scritto nella guida senza averlo visto, per lo stesso motivo;
+  - **la riga aggiunta al workflow** (`sed … packaging/release-notes.md >> notes.md`) è provata a mano sul
+    nodo Linux, non da un giro di Actions, che è bloccata: si guarda la prima pagina di release fatta da
+    Actions.
+  **Fatto quando** l'installer è firmato e SmartScreen non avvisa più; allora i tre testi cambiano insieme.
 - [ ] **`chrono` non più mantenuto** (RUSTSEC-2026-0543, 22/11/2026): nessuna versione corretta,
   ignorato in `deny.toml` con il motivo. Passare a `jiff`, già nell'albero delle dipendenze
   con `gix-date` (37 riferimenti in 14 file: date dei commit, reflog, blame, bisect, grafo,

@@ -106,7 +106,7 @@ sources), not traded for any of the above; the shape of features is the subject 
 | QA39 | The interface text size raised | Icons and rows grow with it; nothing overlaps | 0 overlaps | test: `e2e_icons_grow_with_the_interface_text_and_nothing_overlaps` |
 | QA40 | Any shortcut | One source for code, palette, menus and the Keyboard Shortcuts page; no two share keys | 0 duplicates, every shortcut listed | test: `no_two_shortcuts_share_keys`, `every_shortcut_of_the_window_is_on_the_shortcuts_page`, `shortcuts_are_named_for_each_platform` |
 | QA41 | Every preset theme | Text readable on its backgrounds | readable contrast in every preset | test: `presets_have_unique_ids_and_readable_text` (`theme.rs`); a high-contrast theme passing WCAG is a roadmap item |
-| QA42 | A user on Windows installs CtrlGit | SmartScreen's warning is explained before it is met | the guide and the release page say *More info → Run anyway* and `SHA256SUMS.txt` | criterion 9 of the 1.0; no test |
+| QA42 | A user on Windows installs CtrlGit | SmartScreen's warning is explained before it is met | the guide and the release page say *More info → Run anyway* and `SHA256SUMS.txt` | criterion 9 of the 1.0; no test: the guide's *Installing and First Launch*, the README's *First launch warnings* and the release page's part, `packaging/release-notes.md` |
 
 ### Reliability
 

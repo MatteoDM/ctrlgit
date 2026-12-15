@@ -43,8 +43,8 @@ publishing.
    compares the previous tag with `vX.Y.Z`). Check it against
    `git log --oneline v<previous>..HEAD`: every user-facing change belongs under *Added*,
    *Changed*, *Removed* or *Fixed*, written for users; fixes to something unreleased are not
-   listed. The `release` job publishes that section as the release notes and fails if it is
-   missing.
+   listed. The `release` job publishes that section, followed by `packaging/release-notes.md`, as the
+   release notes and fails if the section is missing.
 3. Refresh the lockfile and verify (see the `verify` skill):
    ```bash
    cargo build --workspace
@@ -97,13 +97,20 @@ scratchpad, `$S` below.
      `win.sh` runs one job at a time, and `win.sh test` refuses to start while Docker builds.
 5. **Collect**: `scripts/win.sh fetch "$S/publish"` copies `dist\ctrlgit-vX.Y.Z-*` here. In `$S/publish`, write the
    sums as the CI does: `sha256sum ctrlgit-vX.Y.Z-* > SHA256SUMS.txt`. Expect 10 packages + the sums.
-6. **Notes**, as the CI writes them (the version's CHANGELOG section without its heading), preceded by the line
+6. **Notes**, as the CI writes them (the version's CHANGELOG section without its heading, then
+   `packaging/release-notes.md` with `{version}` replaced), preceded by the line
    *This release has Windows and Linux builds only; macOS builds are not included.* and a blank line:
    ```bash
    { printf '%s\n\n' 'This release has Windows and Linux builds only; macOS builds are not included.'
      awk -v version=X.Y.Z '/^## \[/ { if (found) exit; found = index($0, "[" version "]") > 0; next } found { print }' CHANGELOG.md
+     sed 's/{version}/X.Y.Z/g' packaging/release-notes.md
    } > "$S/notes.md"
    ```
+   `packaging/release-notes.md` is the part every release page has: what SmartScreen shows on Windows and *More
+   info → Run anyway*, and how to check a download against `SHA256SUMS.txt` (`Get-FileHash` or `certutil -hashfile`
+   (`(Get-FileHash …).Hash`) on Windows, `sha256sum -c --ignore-missing` on Linux, `shasum -a 256 -c --ignore-missing` on macOS). Its file
+   names and commands follow the README's *First launch warnings* and the guide's *Installing and First Launch*:
+   change the three together. Read `notes.md` before publishing: no `{version}` may be left in it.
 7. **Ask before publishing.** With the OK: push `main` and the tag (`git push origin main vX.Y.Z`; the tag push starts
    a CI run that fails at once: expected), then (`gh` is authenticated on the Linux node; the project settings make
    both prompt)
