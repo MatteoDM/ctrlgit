@@ -1002,7 +1002,7 @@ fn delete_local_branches_items(
     for name in &deletable {
         if ui
             .button(
-                egui::RichText::new(format!("\u{E4A6} Delete local branch '{name}'"))
+                egui::RichText::new(format!("\u{E4A6} Delete local branch '{name}'..."))
                     .color(danger()),
             )
             .clicked()
@@ -1613,6 +1613,8 @@ pub enum GraphAction {
         to: String,
     },
     CopySha(String),
+    /// Copy the commit's whole message (subject and body), read on a background thread.
+    CopyMessage(String),
     CopySubject(String),
     /// Open the commit's page on the repository's service (GitHub, GitLab, ...).
     OpenCommitOnService(String),
@@ -1629,6 +1631,10 @@ pub enum GraphAction {
     RewordCommit(String),
     /// Edit the messages of several commits of the current branch in the rebase editor.
     RewordCommits(Vec<String>),
+    /// Meld the selected commits into the oldest of them, in the interactive rebase editor.
+    SquashCommits(Vec<String>),
+    /// Copy the hashes of the selected commits, one per line, newest first.
+    CopyHashes(Vec<String>),
     /// Open the rebase editor for the current branch from this commit.
     InteractiveRebase(String),
     /// Drop these commits of the current branch (asking first: *Drop Commits*).
@@ -2349,14 +2355,182 @@ impl GraphCanvasState {
     }
 }
 
-/// `hashes` from the oldest (lowest in the graph) to the newest: the base and the target of a
-/// comparison, as in `git diff old new`. A set has no order, so taking them as listed made the
-/// direction random.
-fn oldest_first(rows: &[Row], hashes: &HashSet<String>) -> Vec<String> {
-    let mut list: Vec<String> = hashes.iter().cloned().collect();
-    let position = |hash: &str| rows.iter().position(|row| row.hash == hash);
-    list.sort_by_key(|hash| std::cmp::Reverse(position(hash)));
-    list
+/// The menu of a commit row while several commits are selected and the row is one of them:
+/// what acts on the selection as a whole, first Cherry-Pick, Revert, Squash and Copy Hashes;
+/// none of the entries that act on one commit, which would act on the row clicked and not on
+/// what is selected.
+fn several_commits_menu(
+    ui: &mut Ui,
+    state: &GraphCanvasState,
+    repo: &RepoState,
+    selected_hashes: &HashSet<String>,
+    requested_action: &mut Option<GraphAction>,
+) {
+    // The commits selected in the graph's order (newest first), the working-tree row aside;
+    // one lookup each, never a scan of the rows.
+    let commits = selected_rows(&state.hash_to_idx, &repo.rows, selected_hashes);
+    let hashes: Vec<String> = commits.iter().map(|row| row.hash.clone()).collect();
+    let worktree = selected_hashes.contains("WORKTREE");
+    let count = selected_hashes.len();
+    ui.label(
+        egui::RichText::new(format!("{count} commits selected"))
+            .font(font_small())
+            .color(text_dim()),
+    );
+    ui.add_space(2.0);
+
+    // Whether each one is on the branch checked out: `None` while git is asked.
+    let on_head = |hash: &str| match (&repo.branch, repo.head.as_deref()) {
+        (Some(_), Some(head)) => state.on_head_for_menu(ui.ctx(), repo, hash, head),
+        _ => Some(false),
+    };
+    let answers: Vec<Option<bool>> = hashes.iter().map(|hash| on_head(hash)).collect();
+    let has_merge = commits.iter().any(|row| row.parents.len() > 1);
+    let all_on_branch = !worktree && answers.iter().all(|answer| *answer == Some(true));
+    let branch = repo.branch.as_deref().unwrap_or_default();
+    // Why the selection can't be rewritten on the branch: shared by Squash and Drop.
+    let rewrite_why = if worktree {
+        Some("The working tree row is selected: select only commits".to_string())
+    } else if repo.branch.is_none() {
+        Some("Check out a branch to rewrite its commits".to_string())
+    } else if answers.contains(&Some(false)) {
+        Some(format!(
+            "Some selected commits are not on '{branch}': select only commits of the branch checked out"
+        ))
+    } else if answers.contains(&None) {
+        Some(CHECKING_ON_HEAD.to_string())
+    } else {
+        None
+    };
+
+    let n = hashes.len();
+    let none_why = (n == 0).then_some("Only the working tree row is selected");
+    let cherry_pick = egui::Button::new(format!("\u{E830} Cherry-Pick {n} commit(s)..."));
+    if ui
+        .add_enabled(none_why.is_none(), cherry_pick)
+        .on_disabled_hover_text(none_why.unwrap_or_default())
+        .clicked()
+    {
+        *requested_action = Some(GraphAction::CherryPick(hashes.clone()));
+        crate::popup::close(ui);
+    }
+    // "..." only when a window opens first: the choice of parent a merge needs.
+    let revert = egui::Button::new(format!(
+        "\u{E08A} Revert {n} commit(s){}",
+        if has_merge { "..." } else { "" }
+    ));
+    if ui
+        .add_enabled(none_why.is_none(), revert)
+        .on_disabled_hover_text(none_why.unwrap_or_default())
+        .clicked()
+    {
+        *requested_action = Some(GraphAction::Revert(hashes.clone()));
+        crate::popup::close(ui);
+    }
+    // Squash melds each commit into the one before it: the selection must be one stretch of
+    // the branch, each commit the only parent of the next.
+    let squash_why = rewrite_why.clone().or_else(|| {
+        if has_merge {
+            Some("A merge commit can't be squashed".to_string())
+        } else if n < 2 {
+            Some("Select two commits or more".to_string())
+        } else if commits
+            .windows(2)
+            .any(|pair| pair[0].parents.first() != Some(&pair[1].hash))
+        {
+            Some("Select commits next to each other on the branch to squash them".to_string())
+        } else {
+            None
+        }
+    });
+    if ui
+        .add_enabled(
+            squash_why.is_none(),
+            egui::Button::new(format!("\u{E466} Squash {n} Commits...")),
+        )
+        .on_hover_text(
+            "Meld them into the oldest, in the interactive rebase editor: review, then Start",
+        )
+        .on_disabled_hover_text(squash_why.unwrap_or_default())
+        .clicked()
+    {
+        *requested_action = Some(GraphAction::SquashCommits(hashes.clone()));
+        crate::popup::close(ui);
+    }
+    if all_on_branch
+        && ui
+            .button(format!("\u{E3B4} Edit messages of {n} commits..."))
+            .on_hover_text("Reword the selected commits together in the interactive rebase editor")
+            .clicked()
+    {
+        *requested_action = Some(GraphAction::RewordCommits(hashes.clone()));
+        crate::popup::close(ui);
+    }
+    if repo.branch.is_some() {
+        let drop_why = rewrite_why.clone().or_else(|| {
+            has_merge.then(|| "A merge commit can't be dropped: revert it instead".to_string())
+        });
+        let label = format!("\u{E4A6} Drop {count} Commits...");
+        let color = if drop_why.is_none() {
+            danger()
+        } else {
+            text_muted()
+        };
+        let button = egui::Button::new(egui::RichText::new(label).color(color))
+            .shortcut_text(crate::keys::Shortcut::Delete.label());
+        if ui
+            .add_enabled(drop_why.is_none(), button)
+            .on_hover_text("Remove from the branch: the commits after get new ids (git rebase -i with drop). Asks first; Undo puts them back")
+            .on_disabled_hover_text(drop_why.unwrap_or_default())
+            .clicked()
+        {
+            *requested_action = Some(GraphAction::DropCommits(selected_hashes.iter().cloned().collect()));
+            crate::popup::close(ui);
+        }
+    }
+    if n == 2 && !worktree {
+        ui.separator();
+        if ui.button("\u{E0A0} Compare these two commits").clicked() {
+            // The older first: what the newer changed since it.
+            *requested_action = Some(GraphAction::CompareCommits {
+                from: hashes[1].clone(),
+                to: hashes[0].clone(),
+            });
+            crate::popup::close(ui);
+        }
+    }
+    ui.separator();
+    let copy = egui::Button::new(format!("\u{E1CA} Copy {n} Commit Hashes"));
+    if ui
+        .add_enabled(none_why.is_none(), copy)
+        .on_hover_text("One per line, newest first")
+        .on_disabled_hover_text(none_why.unwrap_or_default())
+        .clicked()
+    {
+        *requested_action = Some(GraphAction::CopyHashes(hashes));
+        crate::popup::close(ui);
+    }
+}
+
+/// The rows of the commits `selected` in the graph's order, newest first: one lookup each in
+/// `index` (the graph's hash → row), never a scan of the rows. The working-tree row and a
+/// hash not loaded are left out.
+fn selected_rows<'a>(
+    index: &HashMap<String, usize>,
+    rows: &'a [Row],
+    selected: &HashSet<String>,
+) -> Vec<&'a Row> {
+    let mut found: Vec<(usize, &Row)> = selected
+        .iter()
+        .filter_map(|hash| {
+            let &at = index.get(hash)?;
+            rows.get(at)
+                .filter(|row| row.hash == *hash)
+                .map(|row| (at, row))
+        })
+        .collect();
+    found.sort_by_key(|(at, _)| *at);
+    found.into_iter().map(|(_, row)| row).collect()
 }
 
 /// The commits a Shift+click from row `anchor` to row `end` selects: the
@@ -2574,7 +2748,7 @@ pub fn render_graph_canvas(
             state.sha_width = 68.0;
         }
         ui.separator();
-        if ui.button("Reset Column Widths").clicked() {
+        if ui.button("Reset Columns").clicked() {
             state.custom_graph_width = None;
             state.graph_scroll_x = 0.0;
             state.refs_width = DEFAULT_REFS_COLUMN_WIDTH;
@@ -3076,7 +3250,7 @@ pub fn render_graph_canvas(
                         // A submodule listed for the work inside it is not stashed, exported
                         // or discarded here.
                         if repo.own_changes() > 0 {
-                            if ui.button("\u{E00C} Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
+                            if ui.button("\u{E00C} Quick Stash (Include Untracked)").on_hover_text("Stash all changes including untracked files").clicked() {
                                 requested_action = Some(GraphAction::StashChanges);
                                 crate::popup::close(ui);
                             }
@@ -3121,7 +3295,7 @@ pub fn render_graph_canvas(
                                             crate::popup::close(ui);
                                         }
                                         ui.separator();
-                                        if ui.button("\u{E23A} View Diff in Stage").clicked() {
+                                        if ui.button("\u{E23A} Open First Changed File").clicked() {
                                             requested_action = Some(GraphAction::OpenCommitDiff(s.hash.clone()));
                                             crate::popup::close(ui);
                                         }
@@ -3352,6 +3526,13 @@ pub fn render_graph_canvas(
                 // which a refresh moves when commits arrive on top.
                 crate::popup::window_sized_context_menu(&resp, ("graph-commit", &row.hash), |ui| {
                     ui.set_min_width(260.0);
+                    // Several commits selected and the menu on one of them: only what acts on
+                    // them all, never a single-commit entry that would act on the row clicked
+                    // (interface review 0.33, B5).
+                    if is_selected && selected_hashes.len() > 1 {
+                        several_commits_menu(ui, state, repo, selected_hashes, &mut requested_action);
+                        return;
+                    }
 
                     // If this commit is a stash, show dedicated Stash actions at the very top!
                     let stash_opt = state.stashes_by_hash.get(row.hash.as_str());
@@ -3419,7 +3600,7 @@ pub fn render_graph_canvas(
                                         requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
                                         crate::popup::close(ui);
                                     }
-                                    if ui.button(egui::RichText::new(format!("\u{E4A6} Delete branch '{}'", b.name)).color(danger())).clicked() {
+                                    if ui.button(egui::RichText::new(format!("\u{E4A6} Delete branch '{}'...", b.name)).color(danger())).clicked() {
                                         requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
                                         crate::popup::close(ui);
                                     }
@@ -3575,9 +3756,9 @@ pub fn render_graph_canvas(
                     }
 
                     let view_diff_label = if stash_opt.is_some() {
-                        "\u{E23A} View Stash Diff in Stage"
+                        "\u{E23A} Open First Changed File of the Stash"
                     } else {
-                        "\u{E23A} View Diff in Stage"
+                        "\u{E23A} Open First Changed File"
                     };
                     if ui.button(view_diff_label).clicked() {
                         requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
@@ -3607,23 +3788,10 @@ pub fn render_graph_canvas(
                     let on_branch_known = on_head(&row.hash);
                     let on_branch = on_branch_known == Some(true);
                     let maybe_on_branch = on_branch_known != Some(false);
-                    let selected_on_branch: Vec<String> = if is_selected && selected_hashes.len() > 1 {
-                        selected_hashes
-                            .iter()
-                            .filter(|hash| hash.as_str() != "WORKTREE" && on_head(hash) == Some(true))
-                            .cloned()
-                            .collect()
-                    } else {
-                        Vec::new()
-                    };
-                    // Drop: the selection when the menu is on one of its rows, else this commit;
-                    // greyed with why when one of them is not on the branch (or not known yet).
-                    let to_drop: Vec<String> = if is_selected && selected_hashes.len() > 1 {
-                        selected_hashes.iter().cloned().collect()
-                    } else {
-                        vec![row.hash.clone()]
-                    };
-                    let drop_shown = repo.branch.is_some() && (maybe_on_branch || to_drop.len() > 1);
+                    // Drop this commit (a selection of several has its own menu, above); greyed
+                    // with why when it is not on the branch (or not known yet).
+                    let to_drop: Vec<String> = vec![row.hash.clone()];
+                    let drop_shown = repo.branch.is_some() && maybe_on_branch;
                     let drop_why_not = if drop_shown {
                         let answers: Vec<Option<bool>> = to_drop
                             .iter()
@@ -3653,16 +3821,7 @@ pub fn render_graph_canvas(
                     } else {
                         None
                     };
-                    if selected_on_branch.len() > 1 && selected_on_branch.len() == selected_hashes.len() {
-                        if ui
-                            .button(format!("\u{E3B4} Edit messages of {} commits...", selected_on_branch.len()))
-                            .on_hover_text("Reword the selected commits together in the interactive rebase editor")
-                            .clicked()
-                        {
-                            requested_action = Some(GraphAction::RewordCommits(selected_on_branch.clone()));
-                            crate::popup::close(ui);
-                        }
-                    } else if maybe_on_branch
+                    if maybe_on_branch
                         && ui
                             .add_enabled(on_branch, egui::Button::new("\u{E3B4} Edit commit message..."))
                             .on_hover_text("Reword this commit; for an older one, the commits after it get new ids but keep their files")
@@ -3766,11 +3925,7 @@ pub fn render_graph_canvas(
                         }
                     });
                     ui.separator();
-                    let selection: Vec<String> = if is_selected && selected_hashes.len() > 1 {
-                        selected_hashes.iter().cloned().collect()
-                    } else {
-                        vec![row.hash.clone()]
-                    };
+                    let selection: Vec<String> = vec![row.hash.clone()];
                     // "..." only when a window opens first: the cherry-pick editor, or the choice of
                     // parent a merge needs; a revert of ordinary commits runs at once.
                     let has_merge = repo
@@ -3786,16 +3941,7 @@ pub fn render_graph_canvas(
                         requested_action = Some(GraphAction::Revert(selection.clone()));
                         crate::popup::close(ui);
                     }
-                    if selected_hashes.len() == 2 {
-                        let list = oldest_first(&repo.rows, selected_hashes);
-                        if ui.button("\u{E0A0} Compare these two commits").clicked() {
-                            requested_action = Some(GraphAction::CompareCommits {
-                                from: list[0].clone(),
-                                to: list[1].clone(),
-                            });
-                            crate::popup::close(ui);
-                        }
-                    } else {
+                    {
                         let short = row.hash[..7.min(row.hash.len())].to_string();
                         // Everything between this commit and the one checked out, in the Compare tab.
                         if repo.head.as_deref().is_some_and(|head| head != row.hash)
@@ -3873,7 +4019,7 @@ pub fn render_graph_canvas(
                     if (repo.own_changes() > 0 || !repo.stashes.is_empty()) && stash_opt.is_none() {
                         ui.menu_button("\u{E00C} Stashes...", |ui| {
                             if repo.own_changes() > 0 {
-                                if ui.button("\u{E00C} Quick Stash uncommitted changes").on_hover_text("Stash all changes including untracked files").clicked() {
+                                if ui.button("\u{E00C} Quick Stash (Include Untracked)").on_hover_text("Stash all changes including untracked files").clicked() {
                                     requested_action = Some(GraphAction::StashChanges);
                                     crate::popup::close(ui);
                                 }
@@ -3923,7 +4069,7 @@ pub fn render_graph_canvas(
                                             crate::popup::close(ui);
                                         }
                                         ui.separator();
-                                        if ui.button("\u{E23A} View Diff in Stage").clicked() {
+                                        if ui.button("\u{E23A} Open First Changed File").clicked() {
                                             requested_action = Some(GraphAction::OpenCommitDiff(s.hash.clone()));
                                             crate::popup::close(ui);
                                         }
@@ -3960,6 +4106,10 @@ pub fn render_graph_canvas(
                         crate::popup::close(ui);
                     }
                     if ui.button("\u{E1CA} Copy Commit Message").clicked() {
+                        requested_action = Some(GraphAction::CopyMessage(row.hash.clone()));
+                        crate::popup::close(ui);
+                    }
+                    if ui.button("\u{E1CA} Copy Subject").clicked() {
                         requested_action = Some(GraphAction::CopySubject(row.subject.clone()));
                         crate::popup::close(ui);
                     }
@@ -4673,10 +4823,21 @@ mod tests {
         };
         // Newest first, as in the graph.
         let rows = [row("new"), row("mid"), row("old")];
+        let index: HashMap<String, usize> = rows
+            .iter()
+            .enumerate()
+            .map(|(at, row)| (row.hash.clone(), at))
+            .collect();
         for _ in 0..20 {
             // A new set each time: a different iteration order.
-            let selected: HashSet<String> = ["new".to_string(), "old".to_string()].into();
-            assert_eq!(oldest_first(&rows, &selected), ["old", "new"]);
+            let selected: HashSet<String> =
+                ["new".to_string(), "old".to_string(), "WORKTREE".to_string()].into();
+            let found: Vec<&str> = selected_rows(&index, &rows, &selected)
+                .iter()
+                .map(|row| row.hash.as_str())
+                .collect();
+            // Newest first: Compare goes from the second (older) to the first.
+            assert_eq!(found, ["new", "old"]);
         }
     }
 

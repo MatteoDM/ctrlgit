@@ -72,9 +72,25 @@ pub fn missing_reason(editor: &ExternalEditor) -> String {
 /// The two entries of a file's menu: *Edit in CtrlGit*, then *Open in <editor>*. Closes the
 /// menu on a click and says which.
 pub fn file_menu_entries(ui: &mut Ui) -> Option<EditorChoice> {
+    file_menu_entries_labelled(ui, "Edit in CtrlGit", open_label)
+}
+
+/// The label of the external editor's entry in a commit's file menu, which opens the file of
+/// the working tree and not the version the commit has: "Open Working-Tree File in VS Code".
+pub fn open_working_tree_label(name: &str) -> String {
+    format!("Open Working-Tree File in {name}")
+}
+
+/// [`file_menu_entries`] with the labels given: a commit's file menu names the working tree's
+/// file, which is what the two editors open.
+pub fn file_menu_entries_labelled(
+    ui: &mut Ui,
+    built_in: &str,
+    external: impl Fn(&str) -> String,
+) -> Option<EditorChoice> {
     let mut choice = None;
     if ui
-        .button("Edit in CtrlGit")
+        .button(built_in)
         .on_hover_text(format!(
             "Edit the file in CtrlGit's own editor ({} saves)",
             crate::keys::Shortcut::Save.label()
@@ -83,7 +99,7 @@ pub fn file_menu_entries(ui: &mut Ui) -> Option<EditorChoice> {
     {
         choice = Some(EditorChoice::BuiltIn);
     }
-    if let Some(choice_external) = external_entry(ui, open_label) {
+    if let Some(choice_external) = external_entry(ui, external) {
         choice = Some(choice_external);
     }
     if choice.is_some() {

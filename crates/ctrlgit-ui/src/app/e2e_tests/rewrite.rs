@@ -631,10 +631,10 @@ fn e2e_toolbar_undo_then_redo_restores_the_commit() {
             d.visible_labels()
         );
         assert!(
-            d.widget_matches("Terminal")
+            d.widget_matches("Open in Terminal")
                 .iter()
                 .any(|w| w.center.y < TOOLBAR_HEIGHT + 60.0),
-            "Terminal sits in the toolbar"
+            "Open in Terminal sits in the toolbar"
         );
 
         // Both run on the Git worker, off the UI thread.

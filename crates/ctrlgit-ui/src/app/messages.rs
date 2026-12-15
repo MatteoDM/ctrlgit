@@ -403,6 +403,7 @@ impl CtrlGitApp {
                         self.show_stop_at_once();
                     }
                     self.set_status(message);
+                    self.select_picked_commits(&root);
                     if let Some(follow_up) = follow_up {
                         self.after_local_job(follow_up);
                     }

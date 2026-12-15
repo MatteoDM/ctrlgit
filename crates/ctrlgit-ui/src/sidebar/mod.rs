@@ -65,6 +65,8 @@ pub enum SidebarAction {
     RebaseOnto(String),
     FastForward(String),
     CopyBranchName(String),
+    /// Copy a path relative to the repository (a submodule's).
+    CopyPath(String),
     DeleteRemoteBranch(String),
     CheckoutTag(String),
     ViewTagDetails(String),
@@ -386,8 +388,11 @@ impl Picks {
                     .filter(|n| Some(n.as_str()) != current)
                     .collect();
                 let label = format!("\u{E4A6} Delete {}", kind.count(deletable.len()));
-                let resp = ui.add_enabled(
-                    !deletable.is_empty(),
+                let resp = crate::buttons::add_or_why(
+                    ui,
+                    deletable
+                        .is_empty()
+                        .then_some("Only the branch checked out is picked, and it is kept"),
                     egui::Button::new(egui::RichText::new(label).color(danger())),
                 );
                 let resp = match current {
@@ -426,7 +431,13 @@ impl Picks {
             ui.ctx().copy_text(self.ordered().join("\n"));
             crate::popup::close(ui);
         }
-        if ui.button("\u{E4F6} Clear Selection (Esc)").clicked() {
+        if ui
+            .button(format!(
+                "\u{E4F6} {}",
+                crate::keys::Shortcut::Escape.hint("Clear Selection")
+            ))
+            .clicked()
+        {
             self.clear();
             crate::popup::close(ui);
         }
@@ -501,6 +512,8 @@ pub struct SidebarState {
     pub show_repo_manager: bool,
     pub collapsed_repo_groups: HashSet<String>,
     pub editing_group: Option<String>,
+    /// The category whose deletion is asked about under its row.
+    pub confirm_delete_group: Option<String>,
     pub edit_group_buffer: String,
     pub new_group_buffer: String,
     pub show_new_group_row: bool,
@@ -580,6 +593,7 @@ impl Default for SidebarState {
             show_repo_manager: false,
             collapsed_repo_groups: HashSet::new(),
             editing_group: None,
+            confirm_delete_group: None,
             edit_group_buffer: String::new(),
             new_group_buffer: String::new(),
             show_new_group_row: false,
@@ -1149,11 +1163,12 @@ fn render_collapsing_section_header(
     response
 }
 
-/// The menu of a category of the Repositories view.
+/// The menu of a category of the Repositories view. `repos`: how many it holds.
 fn category_menu(
     ui: &mut Ui,
     state: &mut SidebarState,
     group: &str,
+    repos: usize,
     to_delete: &mut Option<String>,
 ) {
     if ui.button("\u{E3B4} Rename Category").clicked() {
@@ -1162,10 +1177,38 @@ fn category_menu(
         state.edit_group_focus = true;
         crate::popup::close(ui);
     }
-    if ui.button("\u{E4A6} Delete Category").clicked() {
-        *to_delete = Some(group.to_string());
+    // A category with repositories asks first and says where they go (interface review 0.33,
+    // B4); an empty one goes at once.
+    let label = if repos == 0 {
+        "\u{E4A6} Delete Category"
+    } else {
+        "\u{E4A6} Delete Category…"
+    };
+    if ui.button(label).clicked() {
+        if repos == 0 {
+            *to_delete = Some(group.to_string());
+        } else {
+            state.confirm_delete_group = Some(group.to_string());
+        }
         crate::popup::close(ui);
     }
+}
+
+/// Asks under a category's row before it is deleted: `Some(true)` to delete, `Some(false)` to
+/// keep it.
+fn delete_category_question(ui: &mut Ui, group: &str, repos: usize, heir: &str) -> Option<bool> {
+    let what = if repos == 1 {
+        "Its repository moves".to_string()
+    } else {
+        format!("Its {repos} repositories move")
+    };
+    crate::buttons::inline_question(
+        ui,
+        &format!(
+            "Delete the category '{group}'? {what} to '{heir}'; nothing is removed from disk."
+        ),
+        "Delete Category",
+    )
 }
 
 /// What the menu of a repository's row in the Repositories view asked for.
@@ -1509,6 +1552,7 @@ pub fn render_sidebar(
                 let mut is_collapsed = state.collapsed_repo_groups.contains(&group.name);
                 let mut dropped_repo = None;
                 let mut toggle_group = false;
+                let repos = group.repos.len();
 
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
@@ -1665,22 +1709,38 @@ pub fn render_sidebar(
                         egui::Popup::menu(&options)
                             .id(options.id.with("category_menu"))
                             .show(|ui| {
-                                category_menu(ui, state, &group.name, &mut group_to_delete);
+                                category_menu(ui, state, &group.name, repos, &mut group_to_delete);
                             });
                         crate::popup::context_menu(
                             &options,
                             ("category-button", &group.name),
                             |ui| {
-                                category_menu(ui, state, &group.name, &mut group_to_delete);
+                                category_menu(ui, state, &group.name, repos, &mut group_to_delete);
                             },
                         );
                         crate::popup::context_menu(&row.inner, ("category", &group.name), |ui| {
-                            category_menu(ui, state, &group.name, &mut group_to_delete);
+                            category_menu(ui, state, &group.name, repos, &mut group_to_delete);
                         });
                     }
                 });
                 if rename_taken && state.editing_group.is_some() {
                     category_name_taken_note(ui, &state.edit_group_buffer);
+                }
+                if state.confirm_delete_group.as_deref() == Some(group.name.as_str()) {
+                    // Where `remove_group` puts them: the first category left, or a new one.
+                    let heir = config
+                        .repo_groups
+                        .iter()
+                        .find(|other| other.name != group.name)
+                        .map_or("Repositories", |other| other.name.as_str());
+                    match delete_category_question(ui, &group.name, repos, heir) {
+                        Some(true) => {
+                            group_to_delete = Some(group.name.clone());
+                            state.confirm_delete_group = None;
+                        }
+                        Some(false) => state.confirm_delete_group = None,
+                        None => {}
+                    }
                 }
 
                 if is_collapsed {
@@ -2842,7 +2902,10 @@ Push:  {push}"));
                                     requested_action = Some(SidebarAction::RenameRemotePrompt(r_name_clone.clone()));
                                     crate::popup::close(ui);
                                 }
-                                if ui.button("Remove Remote...").clicked() {
+                                if ui
+                                    .button(crate::buttons::danger_item("Remove Remote...", true))
+                                    .clicked()
+                                {
                                     requested_action = Some(SidebarAction::RemoveRemotePrompt(r_name_clone.clone()));
                                     crate::popup::close(ui);
                                 }
@@ -3767,7 +3830,7 @@ Right-click for options",
                             requested_action = Some(SidebarAction::PushTag(tag_name.clone()));
                             crate::popup::close(ui);
                         }
-                        if ui.button("\u{E4A6} Delete Tag").clicked() {
+                        if ui.button(crate::buttons::danger_item("\u{E4A6} Delete Tag", true)).clicked() {
                             requested_action = Some(SidebarAction::DeleteTag(tag_name.clone()));
                             crate::popup::close(ui);
                         }
@@ -4243,8 +4306,11 @@ Right-click for options",
                     let stash_ref = s.r#ref.clone();
                     let stash_hash = s.hash.clone();
                     let resp = resp.on_hover_text(format!(
-                        "{} ({short_id}): {}\nCtrl+click or Shift+click to pick several, then Delete to drop them",
-                        s.r#ref, s.message
+                        "{} ({short_id}): {}\n{} to pick several, then {} to drop them",
+                        s.r#ref,
+                        s.message,
+                        crate::keys::platform_text("Ctrl + Click or Shift + Click"),
+                        crate::keys::Shortcut::Delete.label()
                     ));
                     crate::popup::window_sized_context_menu(&resp, ("stash", &s.hash), |ui| {
                         if let Some(action) = state.picks.menu(ui, PickKind::Stash, &s.r#ref, None) {
@@ -4307,7 +4373,14 @@ Right-click for options",
             }
             ui.separator();
             let clear_enabled = !repo.stashes.is_empty();
-            if ui.add_enabled(clear_enabled, egui::Button::new("Clear all stashes").small()).clicked() {
+            if crate::buttons::add_or_why(
+                ui,
+                (!clear_enabled).then_some("No stashes"),
+                egui::Button::new(crate::buttons::danger_item("Clear all stashes", clear_enabled))
+                    .small(),
+            )
+            .clicked()
+            {
                 requested_action = Some(SidebarAction::ClearStashes);
             }
             // On a line of its own: beside Clear, a narrow sidebar cut it off.
@@ -4522,8 +4595,8 @@ pub(crate) fn submodule_tooltip(sub: &ctrlgit_core::types::Submodule, show_statu
     lines.join("\n")
 }
 
-/// The entries of a submodule's menu (its right click and its `⋮` button): discard,
-/// update, edit, open, delete.
+/// The entries of a submodule's menu (its right click and its `⋮` button): open, update,
+/// edit, the paths, then what discards or deletes, in red.
 fn submodule_menu(
     ui: &mut egui::Ui,
     sub: &ctrlgit_core::types::Submodule,
@@ -4548,20 +4621,39 @@ fn submodule_menu(
             crate::popup::close(ui);
         }
     };
+    // A red entry, which deletes or discards: last, after a separator.
+    let danger_entry = |ui: &mut egui::Ui,
+                        enabled: bool,
+                        label: &str,
+                        why: Option<&str>,
+                        action: SidebarAction| {
+        let button = ui.add_enabled(
+            enabled,
+            egui::Button::new(crate::buttons::danger_item(label, enabled)),
+        );
+        let button = match why {
+            Some(why) => button.on_disabled_hover_text(why),
+            None => button,
+        };
+        if button.clicked() {
+            chosen.set(Some(action));
+            crate::popup::close(ui);
+        }
+    };
     let name = &sub.path;
     let has_changes = sub.initialized && (sub.is_dirty() || sub.is_moved());
+    // Not checked out, opening it clones it first (`git submodule update --init`): said.
     entry(
         ui,
-        has_changes,
-        "\u{E08A} Discard Submodule Changes\u{2026}",
-        Some(if sub.initialized {
-            "Nothing to discard: it is at the recorded commit with no uncommitted changes"
+        true,
+        if sub.initialized {
+            "\u{E256} Open This Submodule"
         } else {
-            "Not checked out"
-        }),
-        SidebarAction::DiscardSubmodulePrompt(sub.path.clone()),
+            "\u{E256} Initialize and Open This Submodule"
+        },
+        None,
+        SidebarAction::OpenSubmodule(full_path.to_string()),
     );
-    ui.separator();
     let update_label = if sub.initialized {
         format!("\u{E094} Update {name}")
     } else {
@@ -4584,25 +4676,12 @@ fn submodule_menu(
         None,
         SidebarAction::UpdateSubmoduleFromRemote(sub.path.clone()),
     );
-    ui.separator();
     entry(
         ui,
         true,
         &format!("\u{E3B4} Edit {name}\u{2026}"),
         None,
         SidebarAction::EditSubmodule(sub.path.clone()),
-    );
-    // Not checked out, opening it clones it first (`git submodule update --init`): said.
-    entry(
-        ui,
-        true,
-        if sub.initialized {
-            "\u{E256} Open This Submodule"
-        } else {
-            "\u{E256} Initialize and Open This Submodule"
-        },
-        None,
-        SidebarAction::OpenSubmodule(full_path.to_string()),
     );
     let sync = ui
         .add(egui::Button::new(if sub.url_drift.as_ref().is_some_and(|d| d.needs_sync()) {
@@ -4619,21 +4698,6 @@ fn submodule_menu(
         chosen.set(Some(SidebarAction::SyncSubmodule(sub.path.clone())));
         crate::popup::close(ui);
     }
-    ui.separator();
-    entry(
-        ui,
-        sub.initialized,
-        "Deinitialize Submodule\u{2026}",
-        Some("Not checked out"),
-        SidebarAction::DeinitSubmodulePrompt(sub.path.clone()),
-    );
-    entry(
-        ui,
-        true,
-        "\u{E4A6} Delete This Submodule\u{2026}",
-        None,
-        SidebarAction::DeleteSubmodulePrompt(sub.path.clone()),
-    );
     ui.separator();
     entry(
         ui,
@@ -4664,7 +4728,34 @@ fn submodule_menu(
         true,
         "\u{E1CA} Copy Relative Path",
         None,
-        SidebarAction::CopyBranchName(sub.path.clone()),
+        SidebarAction::CopyPath(sub.path.clone()),
+    );
+    // What takes work or the submodule away, last (interface review 0.33, X10).
+    ui.separator();
+    entry(
+        ui,
+        sub.initialized,
+        "Deinitialize Submodule\u{2026}",
+        Some("Not checked out"),
+        SidebarAction::DeinitSubmodulePrompt(sub.path.clone()),
+    );
+    danger_entry(
+        ui,
+        has_changes,
+        "\u{E08A} Discard Submodule Changes\u{2026}",
+        Some(if sub.initialized {
+            "Nothing to discard: it is at the recorded commit with no uncommitted changes"
+        } else {
+            "Not checked out"
+        }),
+        SidebarAction::DiscardSubmodulePrompt(sub.path.clone()),
+    );
+    danger_entry(
+        ui,
+        true,
+        "\u{E4A6} Delete This Submodule\u{2026}",
+        None,
+        SidebarAction::DeleteSubmodulePrompt(sub.path.clone()),
     );
     chosen.into_inner()
 }
@@ -4707,33 +4798,44 @@ fn worktree_menu(
 ) -> Option<SidebarAction> {
     ui.set_min_width(260.0);
     let mut chosen = None;
-    let mut entry = |ui: &mut egui::Ui, label: &str, action: SidebarAction| {
-        if ui.button(label).clicked() {
+    // `danger`: red, for what deletes (interface review 0.33, X2).
+    let mut entry_as = |ui: &mut egui::Ui, label: &str, danger: bool, action: SidebarAction| {
+        let clicked = if danger {
+            ui.button(crate::buttons::danger_item(label, true))
+                .clicked()
+        } else {
+            ui.button(label).clicked()
+        };
+        if clicked {
             chosen = Some(action);
             crate::popup::close(ui);
         }
     };
     let path = || wt.path.clone();
     if wt.prunable {
-        entry(
+        entry_as(
             ui,
             "\u{E4A6} Prune Worktrees",
+            false,
             SidebarAction::PruneWorktrees,
         );
     } else if !wt.current {
-        entry(
+        entry_as(
             ui,
             "\u{E256} Open This Worktree",
+            false,
             SidebarAction::OpenWorktreeHere(path()),
         );
-        entry(
+        entry_as(
             ui,
             "\u{E3D4} Open Worktree in New Tab",
+            false,
             SidebarAction::OpenWorktree(path()),
         );
-        entry(
+        entry_as(
             ui,
             "\u{E0E4} Open in Background Tab",
+            false,
             SidebarAction::OpenWorktreeInBackground(path()),
         );
     }
@@ -4744,21 +4846,24 @@ fn worktree_menu(
             delete_branch,
             delete_remote,
         };
-        entry(
+        entry_as(
             ui,
             "\u{E4A6} Remove This Worktree\u{2026}",
+            true,
             remove(false, false),
         );
         if let Some(branch) = &wt.branch {
-            entry(
+            entry_as(
                 ui,
                 &format!("Remove Worktree and Delete '{branch}'\u{2026}"),
+                true,
                 remove(true, false),
             );
             if has_upstream {
-                entry(
+                entry_as(
                     ui,
                     &format!("Remove Worktree and Delete '{branch}' (Local & Remote)\u{2026}"),
+                    true,
                     remove(true, true),
                 );
             }
@@ -4767,15 +4872,17 @@ fn worktree_menu(
     if !wt.main && !wt.prunable {
         ui.separator();
         if wt.locked.is_some() {
-            entry(
+            entry_as(
                 ui,
                 "\u{E306} Unlock This Worktree",
+                false,
                 SidebarAction::UnlockWorktree(path()),
             );
         } else {
-            entry(
+            entry_as(
                 ui,
                 "\u{E308} Lock This Worktree\u{2026}",
+                false,
                 SidebarAction::LockWorktreePrompt(path()),
             );
         }
@@ -4783,27 +4890,31 @@ fn worktree_menu(
     if !wt.prunable {
         ui.separator();
         if !wt.hash.is_empty() {
-            entry(
+            entry_as(
                 ui,
                 "\u{25CF} Select Commit in Graph",
+                false,
                 SidebarAction::SelectCommit(wt.hash.clone()),
             );
         }
-        entry(
+        entry_as(
             ui,
             "\u{E24A} Reveal in File Manager",
+            false,
             SidebarAction::RevealPath(path()),
         );
-        entry(
+        entry_as(
             ui,
             "\u{EAE8} Open in Terminal",
+            false,
             SidebarAction::TerminalPath(path()),
         );
         if ctrlgit_core::is_editor_available(&config.editor_command) {
             let ed_name = ctrlgit_core::ops::editor_display_name(&config.editor_command);
-            entry(
+            entry_as(
                 ui,
                 &format!("\u{E34C} Open in {ed_name}"),
+                false,
                 SidebarAction::EditorPath(path()),
             );
         }

@@ -654,8 +654,18 @@ fn e2e_command_palette_and_quick_file_open() {
             "Should list commands: {:?}",
             d.visible_labels()
         );
-        // The fixture has no remote: with nothing typed, what can't run is not listed...
-        assert!(!d.has("Git: Fetch All Remotes"));
+        // The fixture has no remote: with nothing typed, what can't run is listed after what can
+        // (interface review of 0.33, C5)...
+        let rows = &d.app.command_palette.matching_commands;
+        let fetch = rows
+            .iter()
+            .position(|row| row.command == PaletteCommand::Fetch)
+            .expect("Fetch is listed with nothing typed");
+        assert_eq!(
+            rows[fetch].unavailable,
+            Some("This repository has no remote")
+        );
+        assert!(rows[fetch..].iter().all(|row| row.unavailable.is_some()));
         // ...a search finds it, dimmed with the reason, and choosing it only says why.
         d.type_text("fetch all");
         d.settle();
@@ -703,7 +713,11 @@ fn e2e_command_palette_and_quick_file_open() {
             "Terminal drawer should be opened by command"
         );
 
-        // 3. Test Escape closes palette without executing
+        // 3. Test Escape closes palette without executing. The terminal has the keys (its
+        // Ctrl+P is the shell's): Ctrl+` closes it first.
+        d.key(Key::Backtick, Modifiers::CTRL);
+        d.settle();
+        assert!(!d.app.terminal_state.is_open);
         d.key(Key::P, Modifiers::CTRL);
         assert!(d.app.command_palette.is_open);
 
@@ -1122,6 +1136,52 @@ fn ai_models__e2e_the_list_comes_from_the_provider_and_the_name_goes_as_it_is() 
             assert_eq!(path, "/api/generate");
             let body: serde_json::Value = serde_json::from_str(&body).expect("JSON");
             assert_eq!(body["model"], "My-Own Model:7b");
+        }
+    );
+}
+
+/// `` Ctrl+` `` opens the terminal drawer, as in the editors professionals use, and closes it
+/// from the shell that has the keyboard; `Ctrl+J` is the Git Console's alone. *View* shows the
+/// drawer's key (interface review 0.33, X6, C7).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_terminal_drawer__e2e_ctrl_backtick_opens_the_drawer_and_ctrl_j_the_console() {
+    run_isolated!(
+        "app_terminal_drawer__e2e_ctrl_backtick_opens_the_drawer_and_ctrl_j_the_console",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.key(Key::Backtick, Modifiers::CTRL);
+            d.run_until("the shell to start", |app| {
+                app.terminal_state.screen_text().is_some()
+            });
+            assert!(
+                !d.app.console_state.is_open,
+                "the terminal, not the console"
+            );
+            assert!(
+                d.ctx.memory(|m| m.has_focus(TerminalDrawerState::id())),
+                "the shell has the keyboard"
+            );
+            // From the shell: the drawer's own key still reaches the window.
+            d.key(Key::Backtick, Modifiers::CTRL);
+            d.settle();
+            assert!(!d.app.terminal_state.is_open, "closed from the shell");
+
+            d.key(Key::J, Modifiers::CTRL);
+            d.settle();
+            assert!(d.app.console_state.is_open, "Ctrl+J is the console's");
+            assert!(!d.app.terminal_state.is_open);
+            d.key(Key::Backtick, Modifiers::CTRL);
+            d.settle();
+            assert!(d.app.terminal_state.is_open);
+            assert!(!d.app.console_state.is_open, "one drawer at a time");
+
+            d.click_label("View");
+            d.settle();
+            assert!(d.has("Terminal Drawer"), "{:?}", d.visible_labels());
+            assert!(d.has(&crate::keys::Shortcut::ToggleTerminal.label()));
         }
     );
 }

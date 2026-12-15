@@ -26,9 +26,10 @@ gets the command for that target.
 - **When it can run**: an arm in `PaletteCommand::unavailable` returning the sentence the user
   reads ("This repository has no remote", "Nothing is staged"), from a field of
   `PaletteContext` — filled by `CtrlGitApp::palette_context` from state the app already holds,
-  never git or the disk (it runs every frame the palette is open). With nothing typed, only what
-  can run is listed; a search lists the rest dimmed with the reason, and choosing it only says
-  why. Test: `every_command_says_when_it_can_run` (every command runs in some context; without
+  never git or the disk (it runs every frame the palette is open). With nothing typed, what can
+  run is listed first and the rest after it, dimmed with the reason (interface review 0.33, C5:
+  hiding them left a user who opened the palette to learn what CtrlGit does with no Push and no
+  why); a search lists them the same way, and choosing a dimmed one only says why. Test: `every_command_says_when_it_can_run` (every command runs in some context; without
   a repository only `File:`, `View:`, `Tabs:`, `Preferences:` are offered).
 - **Something to choose** (a branch, a repository) is a second step of the palette:
   `CommandPaletteModal::open_pick` with a `PickKind`, answered in `handle_palette_pick`. Never

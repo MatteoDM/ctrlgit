@@ -353,10 +353,21 @@ impl CtrlGitApp {
                             let term_open = self.terminal_state.is_open;
                             let term_tooltip =
                                 "Toggle the integrated terminal at the repository root";
+                            // No repository: no folder to start the shell in. Off, and said
+                            // why (interface review of 0.33, F1).
+                            let term_why = self
+                                .repo_root
+                                .is_empty()
+                                .then_some(crate::modals::command_palette::NO_REPO);
                             let term_btn = if is_very_narrow {
-                                codicon_icon_button(ui, Codicon::Terminal, 12.0, term_tooltip)
+                                crate::buttons::ui_or_why(ui, term_why, |ui| {
+                                    codicon_icon_button(ui, Codicon::Terminal, 12.0, term_tooltip)
+                                })
+                                .inner
                             } else {
-                                let btn = ui.add(
+                                let btn = crate::buttons::add_or_why(
+                                    ui,
+                                    term_why,
                                     egui::Button::new(
                                         egui::RichText::new("Terminal")
                                             .font(font_small())
@@ -383,7 +394,12 @@ impl CtrlGitApp {
                                 );
                                 btn
                             };
-                            if term_btn.on_hover_text(term_tooltip).clicked() {
+                            if term_btn
+                                .on_hover_text(
+                                    crate::keys::Shortcut::ToggleTerminal.hint(term_tooltip),
+                                )
+                                .clicked()
+                            {
                                 self.terminal_state.toggle();
                                 // In place of the console: one drawer at a time.
                                 if self.terminal_state.is_open {

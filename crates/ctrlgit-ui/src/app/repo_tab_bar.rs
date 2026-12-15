@@ -197,6 +197,8 @@ impl CtrlGitApp {
                 let active = *path == self.repo_root;
                 let state = self.tab_state(path);
                 let label = match state {
+                    // The first screen's tab (`open_new_tab`).
+                    None if path == super::repo_tabs::NEW_TAB => NEW_TAB_LABEL.to_string(),
                     Some(state) => {
                         let mut label = state.name.clone();
                         if state.changes > 0 {
@@ -307,7 +309,8 @@ impl CtrlGitApp {
                         ui,
                         Codicon::Add,
                         12.0,
-                        &crate::keys::Shortcut::NewTab.hint("Open repository in a new tab"),
+                        &crate::keys::Shortcut::NewTab
+                            .hint("New tab: open, clone or create a repository in it"),
                     )
                     .clicked()
                     {
@@ -338,10 +341,13 @@ impl CtrlGitApp {
             *next_close_tab = Some(idx);
         }
         if trigger_new_tab {
-            self.open_repository_dialog();
+            self.open_new_tab();
         }
     }
 }
+
+/// The name of the first screen's tab.
+pub(crate) const NEW_TAB_LABEL: &str = "New Tab";
 
 fn tab_text_color(active: bool) -> Color32 {
     if active {
@@ -414,7 +420,11 @@ fn repo_tab(
         paint_codicon(
             painter,
             icon_rect,
-            Codicon::Repo,
+            if face.path == super::repo_tabs::NEW_TAB {
+                Codicon::Add
+            } else {
+                Codicon::Repo
+            },
             if face.active { accent() } else { text_dim() },
         );
         let text_pos = pos2(
@@ -447,7 +457,11 @@ fn repo_tab(
     }
 
     let tab = crate::icons::accessible(tab, egui::Role::Tab, Some(face.active), &face.label)
-        .on_hover_text(face.path);
+        .on_hover_text(if face.path == super::repo_tabs::NEW_TAB {
+            "The first screen: open, clone or create a repository in this tab"
+        } else {
+            face.path
+        });
     let close = crate::icons::accessible(
         close,
         egui::Role::Button,

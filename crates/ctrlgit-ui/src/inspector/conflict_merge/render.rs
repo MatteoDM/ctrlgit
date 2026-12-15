@@ -710,8 +710,8 @@ fn output_navigator(ui: &mut Ui, state: &mut ConflictEditorState, selections_ena
         ui,
         14.0,
         total > 1,
-        "Previous conflict, before the first the last (Shift+F7)",
-        "Next conflict, after the last the first (F7)",
+        &crate::keys::Shortcut::PreviousChange.hint("Previous conflict, before the first the last"),
+        &crate::keys::Shortcut::NextChange.hint("Next conflict, after the last the first"),
     ) {
         state.step_conflict(forward);
         ui.ctx().request_repaint();

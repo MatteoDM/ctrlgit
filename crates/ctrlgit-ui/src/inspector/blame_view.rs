@@ -106,8 +106,8 @@ pub fn render_file_editor_view(
                 ) {
                     requests.toggle_wrap = true;
                 }
-                requests.encoding = ui
-                    .add_enabled_ui(can_find, |ui| {
+                let why = (!can_find).then_some("Only for the file's text, shown without blame");
+                requests.encoding = crate::buttons::ui_or_why(ui, why, |ui| {
                         encoding_picker(
                             ui,
                             text.encoding,
@@ -680,13 +680,13 @@ pub fn render_clean_code(
                         ui.separator();
                     }
                     let selected = state.selected(&doc);
-                    if ui
-                        .add_enabled(
-                            selected.is_some(),
-                            egui::Button::new("Copy")
-                                .shortcut_text(crate::keys::Shortcut::Copy.label()),
-                        )
-                        .clicked()
+                    if crate::buttons::add_or_why(
+                        ui,
+                        selected.is_none().then_some("Select text first"),
+                        egui::Button::new("Copy")
+                            .shortcut_text(crate::keys::Shortcut::Copy.label()),
+                    )
+                    .clicked()
                     {
                         if let Some(text) = selected {
                             ui.ctx().copy_text(text);

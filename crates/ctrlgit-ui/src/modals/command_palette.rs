@@ -3,9 +3,9 @@
 //!
 //! Every command says when it applies ([`PaletteCommand::unavailable`], from a
 //! [`PaletteContext`] the app fills from what it already holds: no git and no disk here). With
-//! nothing typed the list shows what can run now, the commands used last first; a search also
-//! lists, dimmed at the end, the commands that can't run now with the reason, so a command
-//! looked for is never just missing. The rules a new command follows are in the
+//! nothing typed the list shows what can run now, the commands used last first, then, dimmed at
+//! the end, the commands that can't run now with the reason; a search lists them the same way,
+//! so a command looked for is never just missing (interface review of 0.33, C5). The rules a new command follows are in the
 //! `feature-completeness` skill; `tests` below hold them.
 
 use crate::icons::{Codicon, paint_codicon};
@@ -32,6 +32,10 @@ pub enum PickKind {
     RebaseCurrentOnto,
     InteractiveRebaseCurrentOnto,
     DeleteBranch,
+    /// The stash *Drop Stash…* drops (asking first, as its menu does).
+    DropStash,
+    /// The tag *Delete Tag…* deletes (asking first, as its menu does).
+    DeleteTag,
     OpenRecent,
     /// A recent repository opened in the current tab, in place of the one shown.
     OpenRecentHere,
@@ -100,6 +104,7 @@ pub struct PaletteContext {
     pub has_staged: bool,
     pub has_unstaged: bool,
     pub has_stashes: bool,
+    pub has_tags: bool,
     pub has_submodules: bool,
     /// A submodule has uncommitted changes or is not at its recorded commit.
     pub changed_submodules: bool,
@@ -214,6 +219,12 @@ pub struct PaletteContext {
     pub has_remote_branches: bool,
     /// The branch checked out tracks an upstream.
     pub has_upstream: bool,
+    /// The current branch's upstream is gone from its remote (`[gone]`).
+    pub upstream_gone: bool,
+    /// Why *New Tab* opens nothing: the first screen is shown already.
+    pub no_new_tab: Option<&'static str>,
+    /// A file is open in CtrlGit's own view: *Close* (`Ctrl+W`) closes it before the tab.
+    pub file_open: bool,
     /// Why the conflict preview can't run with this git (older than 2.38).
     pub conflict_preview_unavailable: Option<&'static str>,
     /// Messages were written in this repository's commit box before.
@@ -233,6 +244,18 @@ pub struct PaletteContext {
     pub perf_report_blocked: Option<&'static str>,
 }
 
+/// Why something that acts on a repository can't run with none open: the palette's reason, and
+/// the menus' and buttons' when they are off for it.
+pub const NO_REPO: &str = "Open a repository first";
+
+/// The title of *Export … as Archive* while one commit is selected in the graph.
+pub const EXPORT_SELECTED_COMMIT_ARCHIVE: &str =
+    "Git: Export Selected Commit as Archive (.zip / .tar.gz)…";
+/// The title of *Tabs: Close Tab* while a file is open: it closes the file first, as Ctrl+W.
+pub const CLOSE_FILE_TITLE: &str = "Tabs: Close File";
+/// Why a Pull can't run on the branch checked out.
+pub const NO_UPSTREAM: &str = "The current branch has no upstream: Pull From… or Set Upstream…";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum PaletteCommand {
     Fetch,
@@ -248,6 +271,7 @@ pub enum PaletteCommand {
     CreateBranch,
     RenameCurrentBranch,
     DeleteBranch,
+    DeleteTag,
     MergeIntoCurrent,
     RebaseCurrentOnto,
     InteractiveRebaseCurrentOnto,
@@ -273,6 +297,7 @@ pub enum PaletteCommand {
     StashPop,
     StashApplyLatest,
     ExportLatestStashPatch,
+    DropStash,
     ClearStashes,
     ContinueOperation,
     ContinueWithoutHooks,
@@ -364,6 +389,9 @@ pub enum PaletteCommand {
     ToggleAiAskBeforeSending,
     OpenExternalToolsSettings,
     OpenDiffSettings,
+    OpenGeneralSettings,
+    OpenGraphSettings,
+    OpenEditorSettings,
     ToggleMermaidDiagrams,
     ToggleMaterialFileIcons,
     OpenFileInDiffTool,
@@ -395,6 +423,7 @@ pub enum PaletteCommand {
     RerereRun,
     RerereToggle,
     AiGenerateCommitMessage,
+    NewTab,
     CloseRepoTab,
     NextRepoTab,
     PrevRepoTab,
@@ -424,6 +453,42 @@ pub enum PaletteCommand {
 const PULL_REQUESTS_OFF: &str =
     "Pull requests are off: turn them on in Settings → Cloud & Forge Integrations";
 
+/// What a hook's note offers, the title the palette gives it then, and the reason *Continue
+/// Without Hooks* gives with nothing in progress, naming that title (interface review 0.33, C8:
+/// it named "Git: Retry Without Hooks", which the palette called "Git: Push Without Hooks").
+macro_rules! retry {
+    ($offer:literal, $title:literal) => {
+        (
+            $offer,
+            $title,
+            concat!(
+                "Nothing in progress to continue: ",
+                $title,
+                " runs again what the hook stopped"
+            ),
+        )
+    };
+}
+const RETRY_TITLES: &[(&str, &str, &str)] = &[
+    retry!("Force push without hooks", "Git: Force Push Without Hooks"),
+    retry!("Push without hooks", "Git: Push Without Hooks"),
+    retry!("Push tag without hooks", "Git: Push Tag Without Hooks"),
+    retry!("Push tags without hooks", "Git: Push Tags Without Hooks"),
+    retry!("Retry without pre-rebase", "Git: Retry Without pre-rebase"),
+    retry!("Retry without any hooks", "Git: Retry Without Any Hooks"),
+];
+
+/// The reason of *Continue Without Hooks* after a hook stopped `hook_retry`.
+fn retry_reason(hook_retry: Option<&str>) -> &'static str {
+    RETRY_TITLES
+        .iter()
+        .find(|(offer, _, _)| hook_retry == Some(*offer))
+        .map_or(
+            "Nothing in progress to continue: Git: Retry Without Hooks runs again what the hook stopped",
+            |(_, _, reason)| *reason,
+        )
+}
+
 /// The categories a title starts with, as command palettes write them: "Git: Push".
 pub const TITLE_PREFIXES: &[&str] = &[
     "Git: ",
@@ -433,6 +498,7 @@ pub const TITLE_PREFIXES: &[&str] = &[
     "Edit: ",
     "View: ",
     "Tabs: ",
+    "Repository: ",
     "Preferences: ",
     "AI: ",
     "Help: ",
@@ -456,6 +522,7 @@ impl PaletteCommand {
         PaletteCommand::CreateBranch,
         PaletteCommand::RenameCurrentBranch,
         PaletteCommand::DeleteBranch,
+        PaletteCommand::DeleteTag,
         PaletteCommand::MergeIntoCurrent,
         PaletteCommand::RebaseCurrentOnto,
         PaletteCommand::InteractiveRebaseCurrentOnto,
@@ -486,6 +553,7 @@ impl PaletteCommand {
         PaletteCommand::StashPop,
         PaletteCommand::StashApplyLatest,
         PaletteCommand::ExportLatestStashPatch,
+        PaletteCommand::DropStash,
         PaletteCommand::ClearStashes,
         PaletteCommand::CreatePullRequest,
         PaletteCommand::CheckoutPullRequest,
@@ -537,6 +605,7 @@ impl PaletteCommand {
         PaletteCommand::MoveRepoToCategory,
         PaletteCommand::ToggleRepositoriesView,
         PaletteCommand::OpenRecentInBackground,
+        PaletteCommand::NewTab,
         PaletteCommand::CloseRepoTab,
         PaletteCommand::NextRepoTab,
         PaletteCommand::PrevRepoTab,
@@ -555,6 +624,9 @@ impl PaletteCommand {
         PaletteCommand::PlayStartupAnimation,
         PaletteCommand::OpenExternalToolsSettings,
         PaletteCommand::OpenDiffSettings,
+        PaletteCommand::OpenGeneralSettings,
+        PaletteCommand::OpenGraphSettings,
+        PaletteCommand::OpenEditorSettings,
         PaletteCommand::TogglePullRequests,
         PaletteCommand::TogglePullRequestsAutoLoad,
         PaletteCommand::OpenShortcuts,
@@ -618,18 +690,21 @@ impl PaletteCommand {
     /// [`Self::title`], naming the operation in progress for the commands that finish, skip or
     /// abort it ("Git: Continue Drop", "Git: Abort Rebase…"): what is listed is what runs.
     pub fn title_in(&self, context: &PaletteContext) -> std::borrow::Cow<'static, str> {
+        // Close does what Ctrl+W does: with a file open, it closes the file first.
+        if *self == PaletteCommand::CloseRepoTab && context.file_open {
+            return CLOSE_FILE_TITLE.into();
+        }
+        // One commit selected in the graph: the archive is of it, and the title says so.
+        if *self == PaletteCommand::ExportArchive && context.selected_commits == 1 {
+            return EXPORT_SELECTED_COMMIT_ARCHIVE.into();
+        }
         // What the hook's note offers, in its words (review 2026-11-26, B7).
         if *self == PaletteCommand::RetryWithoutHooks {
-            return match context.hook_retry {
-                Some("Force push without hooks") => "Git: Force Push Without Hooks",
-                Some("Push without hooks") => "Git: Push Without Hooks",
-                Some("Push tag without hooks") => "Git: Push Tag Without Hooks",
-                Some("Push tags without hooks") => "Git: Push Tags Without Hooks",
-                Some("Retry without pre-rebase") => "Git: Retry Without pre-rebase",
-                Some("Retry without any hooks") => "Git: Retry Without Any Hooks",
-                _ => self.title(),
-            }
-            .into();
+            return RETRY_TITLES
+                .iter()
+                .find(|(offer, _, _)| context.hook_retry == Some(*offer))
+                .map_or(self.title(), |(_, title, _)| *title)
+                .into();
         }
         let operation = match context.operation.as_deref() {
             Some("rebase") if context.dropping => "Drop",
@@ -676,6 +751,7 @@ impl PaletteCommand {
             PaletteCommand::CreateBranch => "Git: Create New Branch…",
             PaletteCommand::RenameCurrentBranch => "Git: Rename Current Branch…",
             PaletteCommand::DeleteBranch => "Git: Delete Branch…",
+            PaletteCommand::DeleteTag => "Git: Delete Tag…",
             PaletteCommand::MergeIntoCurrent => "Git: Merge Branch into Current…",
             PaletteCommand::RebaseCurrentOnto => "Git: Rebase Current Branch onto…",
             PaletteCommand::InteractiveRebaseCurrentOnto => {
@@ -707,6 +783,7 @@ impl PaletteCommand {
             PaletteCommand::StashPop => "Git: Pop Latest Stash",
             PaletteCommand::StashApplyLatest => "Git: Apply Latest Stash (keep it)",
             PaletteCommand::ExportLatestStashPatch => "Git: Export Latest Stash as Patch…",
+            PaletteCommand::DropStash => "Git: Drop Stash…",
             PaletteCommand::ClearStashes => "Git: Clear All Stashes…",
             PaletteCommand::ContinueOperation => {
                 "Git: Continue Merge / Rebase / Cherry-pick / Revert"
@@ -750,10 +827,12 @@ impl PaletteCommand {
             PaletteCommand::MoveRepoToCategory => "File: Move Repository to Category…",
             PaletteCommand::CloneRepo => "File: Clone Repository…",
             PaletteCommand::InitRepo => "File: Create New Repository…",
-            PaletteCommand::RevealInFileManager => "File: Reveal Repository in File Manager",
-            PaletteCommand::OpenInTerminal => "File: Open Repository in System Terminal",
-            PaletteCommand::OpenInEditor => "File: Open Repository in External Editor",
-            PaletteCommand::OpenSettings => "Preferences: Open Settings",
+            // In *Repository* as in the menus (interface review 0.33, C8).
+            PaletteCommand::RevealInFileManager => "Repository: Reveal in File Manager",
+            PaletteCommand::OpenInTerminal => "Repository: Open in System Terminal",
+            PaletteCommand::OpenInEditor => "Repository: Open in External Editor",
+            // It closes Settings too, as the other toggles say.
+            PaletteCommand::OpenSettings => "Preferences: Toggle Settings",
             PaletteCommand::OpenIdentitySettings => {
                 "Preferences: Git Identity, Commit Signing and Template"
             }
@@ -761,8 +840,12 @@ impl PaletteCommand {
                 "Preferences: Cloud & Forge Integrations (Accounts, CI Status, Links)"
             }
             PaletteCommand::OpenSshSettings => "Preferences: SSH Keys and Connections",
-            PaletteCommand::OpenConfirmationsSettings => {
+            // The bin as the system names it (`ctrlgit_core::trash::bin_name`).
+            PaletteCommand::OpenConfirmationsSettings if cfg!(windows) => {
                 "Preferences: Confirmations (Discard to the Recycle Bin)"
+            }
+            PaletteCommand::OpenConfirmationsSettings => {
+                "Preferences: Confirmations (Discard to the Trash)"
             }
             PaletteCommand::OpenSubmodulesSettings => {
                 "Preferences: Submodules & Worktrees (Submodule Status)"
@@ -784,7 +867,7 @@ impl PaletteCommand {
             PaletteCommand::ClearAssumeUnchanged => "Git: Clear All Assume-Unchanged Files",
             PaletteCommand::ClearSkipWorktree => "Git: Clear All Skip-Worktree Files",
             PaletteCommand::RefreshGitView => {
-                "Git: Refresh Git's View of the Working Tree (git status without its caches)"
+                "Git: Repair Git's File Status (git status without its caches)"
             }
             PaletteCommand::AddSubmodule => "Git: Add Submodule…",
             PaletteCommand::SyncAllSubmodules => "Git: Sync All Submodules (git submodule sync)",
@@ -813,7 +896,7 @@ impl PaletteCommand {
             PaletteCommand::RestoreShownVersion => "File: Restore Version Shown…",
             PaletteCommand::SaveShownVersionAs => "File: Save Version Shown As…",
             PaletteCommand::ExportArchive => {
-                "Git: Export Repository / Commit as Archive (.zip / .tar.gz)…"
+                "Git: Export Current Branch as Archive (.zip / .tar.gz)…"
             }
             PaletteCommand::CreatePullRequest => "Git: Create Pull Request…",
             PaletteCommand::CheckoutPullRequest => "Git: Browse & Check Out Pull Requests…",
@@ -832,6 +915,9 @@ impl PaletteCommand {
                 "Preferences: External Tools (Editor, Diff Tool, Merge Tool)"
             }
             PaletteCommand::OpenDiffSettings => "Preferences: Diff, Blame and Markdown Preview",
+            PaletteCommand::OpenGeneralSettings => "Preferences: General",
+            PaletteCommand::OpenGraphSettings => "Preferences: Graph View",
+            PaletteCommand::OpenEditorSettings => "Preferences: Editor & Line Endings",
             PaletteCommand::ToggleMaterialFileIcons => {
                 "Preferences: Toggle Material File and Folder Icons"
             }
@@ -864,13 +950,14 @@ impl PaletteCommand {
             }
             PaletteCommand::LfsPull => "Git LFS: Pull LFS Files for Current Branch (git lfs pull)",
             PaletteCommand::LfsFetchAll => "Git LFS: Fetch All LFS Objects (git lfs fetch --all)",
-            PaletteCommand::LfsOpenSettings => "Git LFS: Open Git LFS Settings…",
+            PaletteCommand::LfsOpenSettings => "Preferences: Git LFS",
             PaletteCommand::RerereRun => "Git: Apply Recorded Conflict Resolutions (rerere)",
             PaletteCommand::RerereToggle => {
                 "Git: Toggle Reuse of Recorded Resolutions (rerere.enabled)"
             }
             PaletteCommand::AiGenerateCommitMessage => "AI: Generate Commit Message",
-            PaletteCommand::CloseRepoTab => "Tabs: Close Active Repository Tab",
+            PaletteCommand::NewTab => "Tabs: New Tab",
+            PaletteCommand::CloseRepoTab => "Tabs: Close Tab",
             PaletteCommand::NextRepoTab => "Tabs: Next Repository Tab",
             PaletteCommand::PrevRepoTab => "Tabs: Previous Repository Tab",
             PaletteCommand::SwitchRepoTab => "Tabs: Switch to Repository Tab…",
@@ -914,6 +1001,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleSidebar => Some(Shortcut::ToggleSidebar),
             PaletteCommand::ToggleInspector => Some(Shortcut::ToggleInspector),
             PaletteCommand::ToggleConsole => Some(Shortcut::ToggleConsole),
+            PaletteCommand::ToggleTerminal => Some(Shortcut::ToggleTerminal),
             PaletteCommand::ToggleWordWrap => Some(Shortcut::WordWrap),
             PaletteCommand::ToggleMarkdownPreview => Some(Shortcut::MarkdownPreview),
             PaletteCommand::ZoomIn => Some(Shortcut::ZoomIn),
@@ -926,6 +1014,7 @@ impl PaletteCommand {
             PaletteCommand::CloneRepo => Some(Shortcut::CloneRepository),
             PaletteCommand::OpenSettings => Some(Shortcut::Settings),
             PaletteCommand::OpenReflog => Some(Shortcut::Reflog),
+            PaletteCommand::NewTab => Some(Shortcut::NewTab),
             PaletteCommand::CloseRepoTab => Some(Shortcut::CloseTab),
             PaletteCommand::NextRepoTab => Some(Shortcut::NextTab),
             PaletteCommand::PrevRepoTab => Some(Shortcut::PreviousTab),
@@ -937,7 +1026,6 @@ impl PaletteCommand {
     /// Why the command can't run now, or `None` when it can.
     pub fn unavailable(&self, c: &PaletteContext) -> Option<&'static str> {
         use PaletteCommand::*;
-        const NO_REPO: &str = "Open a repository first";
         const NO_REMOTE: &str = "This repository has no remote";
         const DETACHED: &str = "HEAD is not on a branch";
         const NO_COMMITS: &str = "The repository has no commit yet";
@@ -949,6 +1037,7 @@ impl PaletteCommand {
                 | CloneRepo
                 | InitRepo
                 | CheckForUpdates
+                | NewTab
                 | CloseRepoTab
                 | NextRepoTab
                 | PrevRepoTab
@@ -967,6 +1056,9 @@ impl PaletteCommand {
                 | PlayStartupAnimation
                 | OpenExternalToolsSettings
                 | OpenDiffSettings
+                | OpenGeneralSettings
+                | OpenGraphSettings
+                | OpenEditorSettings
                 | TogglePullRequests
                 | TogglePullRequestsAutoLoad
                 | OpenShortcuts
@@ -975,7 +1067,6 @@ impl PaletteCommand {
                 | ToggleSidebar
                 | ToggleInspector
                 | ToggleConsole
-                | ToggleTerminal
                 | ToggleWordWrap
                 | ZoomIn
                 | ZoomOut
@@ -1002,6 +1093,11 @@ impl PaletteCommand {
             {
                 Some(DETACHED)
             }
+            // `git pull` would only say "There is no tracking information for the current
+            // branch" after the click (interface review of 0.33, X5).
+            Pull | PullMerge | PullRebase | PullFastForwardOnly if !c.has_upstream => {
+                Some(NO_UPSTREAM)
+            }
             CommitAndPush if !c.has_remotes => Some(NO_REMOTE),
             Commit | CommitAndPush if !c.has_staged => Some("Nothing is staged"),
             AddCoAuthor if !c.has_commits => Some(NO_COMMITS),
@@ -1016,7 +1112,7 @@ impl PaletteCommand {
             {
                 Some("The working tree is clean")
             }
-            StashPop | StashApplyLatest | ExportLatestStashPatch | ClearStashes
+            StashPop | StashApplyLatest | ExportLatestStashPatch | DropStash | ClearStashes
                 if !c.has_stashes =>
             {
                 Some("No stashes")
@@ -1079,10 +1175,11 @@ impl PaletteCommand {
                 Some("No branch to delete but the current one")
             }
             DeleteBranch if c.local_branches < 2 => Some("No branch to delete but the current one"),
+            DeleteTag if !c.has_tags => Some("The repository has no tag"),
             // A hook stopped an action with nothing in progress: the way on is to run it again.
-            ContinueWithoutHooks if !in_operation && c.hook_retry.is_some() => Some(
-                "Nothing in progress to continue: Git: Retry Without Hooks runs again what the hook stopped",
-            ),
+            ContinueWithoutHooks if !in_operation && c.hook_retry.is_some() => {
+                Some(retry_reason(c.hook_retry))
+            }
             ContinueOperation | ContinueWithoutHooks | AbortOperation if !in_operation => {
                 Some("No merge, rebase, cherry-pick or revert in progress")
             }
@@ -1237,8 +1334,14 @@ impl PaletteCommand {
             RestoreShownVersion | SaveShownVersionAs if !c.version_shown => {
                 Some("Open a file of a commit, or a commit of a file's history, first")
             }
-            CloseRepoTab | NextRepoTab | PrevRepoTab | SwitchRepoTab if c.repo_tabs < 2 => {
-                Some("Only one repository is open")
+            NewTab if c.no_new_tab.is_some() => c.no_new_tab,
+            // What Ctrl+W does: the file shown first, then the tab (interface review 0.33, X7).
+            CloseRepoTab if c.file_open => None,
+            CloseRepoTab if c.repo_tabs == 0 => Some("No tab is open"),
+            // A repository's tab, as the File menu tests it (`no_new_tab` is none when one is shown).
+            CloseRepoTab if c.repo_tabs < 2 && c.no_new_tab.is_none() => Some(crate::app::ONLY_TAB),
+            NextRepoTab | PrevRepoTab | SwitchRepoTab if c.repo_tabs < 2 => {
+                Some("Only one tab is open")
             }
             OpenRecent | OpenRecentHere if !c.has_recent_repos => Some("No recent repositories"),
             OpenRecentInBackground if !c.recent_not_in_tabs => {
@@ -1264,6 +1367,9 @@ impl PaletteCommand {
             RangeDiffPrevious | RangeDiffUpstream if !c.has_commits => Some(NO_COMMITS),
             RangeDiffPrevious | RangeDiffUpstream if !c.on_branch => Some(DETACHED),
             RangeDiffUpstream if !c.has_upstream => Some("The current branch has no upstream"),
+            RangeDiffUpstream if c.upstream_gone => Some(
+                "The current branch's upstream is gone from the remote: nothing to compare with",
+            ),
             _ => None,
         }
     }
@@ -1314,7 +1420,7 @@ impl PaletteCommand {
             AddCoAuthor => Codicon::Account,
             StashSave | StashStaged => Codicon::Stash,
             StashPop | StashApplyLatest => Codicon::StashPop,
-            ClearStashes => Codicon::Trash,
+            ClearStashes | DropStash | DeleteTag => Codicon::Trash,
             StageAll => Codicon::CheckAll,
             UnstageAll | DiscardAll | LfsPrune => Codicon::Discard,
             SkipCommit => Codicon::ArrowDown,
@@ -1364,6 +1470,7 @@ impl PaletteCommand {
             TogglePullRequests => Codicon::GitFork,
             ToggleAi => Codicon::Edit,
             OpenExternalToolsSettings | OpenDiffSettings => Codicon::Settings,
+            OpenGeneralSettings | OpenGraphSettings | OpenEditorSettings => Codicon::Settings,
             ToggleMermaidDiagrams => Codicon::ListTree,
             ToggleMaterialFileIcons => Codicon::File,
             OpenFileInDiffTool | OpenCommitInDiffTool | OpenComparisonInDiffTool => {
@@ -1392,6 +1499,7 @@ impl PaletteCommand {
             SaveShownVersionAs => Codicon::File,
             CreatePullRequest | CheckoutPullRequest => Codicon::GitFork,
             LfsPull => Codicon::ArrowDown,
+            NewTab => Codicon::Add,
             CloseRepoTab => Codicon::Close,
             NextRepoTab => Codicon::ChevronRight,
             PrevRepoTab => Codicon::ArrowLeft,
@@ -1603,7 +1711,9 @@ impl CommandPaletteModal {
     }
 
     /// The command rows for `pattern`: with nothing typed, what can run now, the commands used
-    /// lately first; with a search, the matches that can run, then those that can't, dimmed.
+    /// lately first, then what can't, dimmed with its reason (a repository with no remote still
+    /// shows Push, and why: interface review of 0.33, C5); with a search, the matches that can
+    /// run, then those that can't, dimmed.
     fn command_rows(&self, pattern: &str) -> Vec<CommandRow> {
         let context = &self.context;
         let row = |command: PaletteCommand| CommandRow {
@@ -1618,10 +1728,11 @@ impl CommandPaletteModal {
                 .copied()
                 .filter(|command| !self.recent.contains(command))
                 .map(row);
-            return recent
+            let (mut rows, dimmed): (Vec<_>, Vec<_>) = recent
                 .chain(others)
-                .filter(|row| row.unavailable.is_none())
-                .collect();
+                .partition(|row| row.unavailable.is_none());
+            rows.extend(dimmed);
+            return rows;
         }
         // Found by what is listed ("continue drop"), and by the general title ("rebase") with
         // the better of the two scores: each ranked as its own title is.
@@ -1850,9 +1961,9 @@ impl CommandPaletteModal {
                     let hint = if is_pick {
                         "Type to filter…"
                     } else if is_commands_mode {
-                        "Type a command to run..."
+                        "Type a command to run…"
                     } else {
-                        "Type a file name to open... (type > for commands)"
+                        "Type a file name to open… (type > for commands)"
                     };
 
                     let edit = egui::TextEdit::singleline(&mut self.query)
@@ -1863,6 +1974,16 @@ impl CommandPaletteModal {
                     let response = ui.add(edit);
                     if self.focus_input {
                         response.request_focus();
+                        // The caret after the query: egui keeps the field's caret between
+                        // openings, and after a pick (an empty query) it stood before the "> "
+                        // of the next Ctrl+Shift+P, so what was typed searched files.
+                        let mut state =
+                            egui::TextEdit::load_state(ui.ctx(), response.id).unwrap_or_default();
+                        let end = egui::text::CCursor::new(self.query.chars().count());
+                        state
+                            .cursor
+                            .set_char_range(Some(egui::text::CCursorRange::one(end)));
+                        state.store(ui.ctx(), response.id);
                         self.focus_input = false;
                     }
                 });
@@ -1993,25 +2114,54 @@ impl CommandPaletteModal {
                 // Footer
                 ui.add_space(2.0);
                 ui.separator();
+                // The count first, at the right; the reason or the keys get the rest, cut with
+                // "…" and whole on hover (interface review 0.33, C2: a long reason could cover
+                // the count, at a size of its own).
+                let unavailable = if is_commands_mode {
+                    self.matching_commands
+                        .iter()
+                        .filter(|row| row.unavailable.is_some())
+                        .count()
+                } else {
+                    0
+                };
+                let count_str = footer_count(is_pick, is_commands_mode, total_items, unavailable);
+                // The reason of the row selected that can't run, which its row may have no room
+                // for, before Enter tries it.
+                let selected_reason = if is_commands_mode {
+                    self.matching_commands
+                        .get(self.selected_index)
+                        .and_then(|row| row.unavailable)
+                } else {
+                    None
+                };
                 ui.horizontal(|ui| {
-                    let (text, color) = match self.notice {
-                        Some(reason) => (reason, crate::theme::warning()),
-                        None if is_pick => ("↑↓ navigate · ↵ select · Esc close", text_dim()),
-                        None => (
+                    let (text, color) = match (self.notice, selected_reason) {
+                        (Some(reason), _) => (reason, crate::theme::warning()),
+                        (None, Some(reason)) => (reason, crate::theme::text_secondary()),
+                        (None, None) if is_pick => {
+                            ("↑↓ navigate · ↵ select · Esc close", text_dim())
+                        }
+                        (None, None) => (
                             "↑↓ navigate · ↵ select · Esc close · > commands",
                             text_dim(),
                         ),
                     };
-                    ui.label(RichText::new(text).size(11.0).color(color));
+                    let count_w = crate::fit::text_width(ui, &count_str, font_small());
+                    let room = (ui.available_width() - count_w - 12.0).max(0.0);
+                    let galley = crate::fit::elided(ui, text, font_small(), color, room);
+                    let cut =
+                        galley.size().x + 0.5 < crate::fit::text_width(ui, text, font_small());
+                    let label = ui.add(egui::Label::new(galley));
+                    if cut {
+                        label.on_hover_text(text);
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        let count_str = if is_pick {
-                            format!("{} items", total_items)
-                        } else if is_commands_mode {
-                            format!("{} commands", total_items)
-                        } else {
-                            format!("{} files", total_items)
-                        };
-                        ui.label(RichText::new(count_str).size(11.0).color(text_dim()));
+                        ui.label(
+                            RichText::new(count_str)
+                                .font(font_small())
+                                .color(text_dim()),
+                        );
                     });
                 });
             });
@@ -2073,24 +2223,35 @@ fn paint_command_row(
     // The right side first (the reason, the state, the shortcut), then the title in the room
     // left: both shortened with "…" in a narrow window, never drawn over each other.
     let title_left = row_rect.left() + ui_px(28.0);
-    let mut right = row_rect.right() - 8.0;
-    let mut paint_right = |text: &str, color: Color32, max_width: f32| {
+    let right = std::cell::Cell::new(row_rect.right() - 8.0);
+    let paint_right = |text: &str, color: Color32, max_width: f32| {
         let galley = crate::fit::elided(ui, text, font_small(), color, max_width);
-        let left = right - galley.size().x;
+        let left = right.get() - galley.size().x;
         ui.painter().galley(
             pos2(left, row_rect.center().y - galley.size().y / 2.0),
             galley,
             color,
         );
-        right = left - 10.0;
+        right.set(left - 10.0);
     };
     let half = (row_rect.width() / 2.0).max(60.0);
+    // The title and the shortcut before the reason (interface review 0.33, C2): a long reason
+    // cut the title to "Git: Fast-forward Branc…"; the reason takes the room the whole title
+    // leaves, and the footer says it whole when the row is chosen.
+    if let Some(shortcut) = row.command.shortcut() {
+        paint_right(
+            &shortcut.label(),
+            if dimmed { text_dim() } else { text_muted() },
+            half,
+        );
+    }
     if let Some(reason) = row.unavailable {
-        paint_right(reason, text_dim(), half);
-    } else {
-        if let Some(shortcut) = row.command.shortcut() {
-            paint_right(&shortcut.label(), text_muted(), half);
+        let title_w = crate::fit::text_width(ui, title, font_body());
+        let room = right.get() - title_left - title_w - 16.0;
+        if room >= ui_px(48.0) {
+            paint_right(reason, text_dim(), room);
         }
+    } else {
         if let Some(on) = state {
             paint_right(
                 if on { "On" } else { "Off" },
@@ -2109,8 +2270,25 @@ fn paint_command_row(
         title,
         font_body(),
         if dimmed { text_dim() } else { text_primary() },
-        right - title_left,
+        right.get() - title_left,
     );
+}
+
+/// The footer's count: "1 command", "12 commands, 3 can't run now", "1 item", "40 files".
+fn footer_count(is_pick: bool, is_commands: bool, total: usize, unavailable: usize) -> String {
+    let (one, many) = if is_pick {
+        ("item", "items")
+    } else if is_commands {
+        ("command", "commands")
+    } else {
+        ("file", "files")
+    };
+    let counted = format!("{total} {}", if total == 1 { one } else { many });
+    if unavailable == 0 {
+        counted
+    } else {
+        format!("{counted}, {unavailable} can't run now")
+    }
 }
 
 /// The best 150 files for `pattern`, and every file it matches. `candidates` are the files a
@@ -2156,6 +2334,76 @@ mod tests {
     use super::*;
     use egui::{Event, RawInput};
 
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn app_command_palette__the_footer_counts_in_the_singular_and_says_what_cant_run() {
+        assert_eq!(super::footer_count(false, true, 1, 0), "1 command");
+        assert_eq!(
+            super::footer_count(false, true, 12, 3),
+            "12 commands, 3 can't run now"
+        );
+        assert_eq!(super::footer_count(true, false, 1, 0), "1 item");
+        assert_eq!(super::footer_count(false, false, 40, 0), "40 files");
+    }
+
+    /// The palette's groups follow the menus, a hook's reason names the command as the palette
+    /// lists it, Range-Diff says why with an upstream gone, and the bin is the system's word
+    /// (interface review 0.33, C8).
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn app_command_palette__groups_follow_the_menus_and_reasons_name_what_is_listed() {
+        assert!(
+            PaletteCommand::RevealInFileManager
+                .title()
+                .starts_with("Repository: ")
+        );
+        assert!(
+            PaletteCommand::OpenInTerminal
+                .title()
+                .starts_with("Repository: ")
+        );
+        assert!(
+            PaletteCommand::OpenInEditor
+                .title()
+                .starts_with("Repository: ")
+        );
+        assert_eq!(
+            PaletteCommand::OpenSettings.title(),
+            "Preferences: Toggle Settings"
+        );
+        assert!(
+            PaletteCommand::LfsOpenSettings
+                .title()
+                .starts_with("Preferences: ")
+        );
+        assert!(
+            PaletteCommand::OpenConfirmationsSettings
+                .title()
+                .contains(ctrlgit_core::trash::bin_name())
+        );
+
+        let mut stopped = PaletteContext {
+            has_repo: true,
+            has_commits: true,
+            on_branch: true,
+            hook_retry: Some("Push without hooks"),
+            ..Default::default()
+        };
+        let listed = PaletteCommand::RetryWithoutHooks.title_in(&stopped);
+        let reason = PaletteCommand::ContinueWithoutHooks
+            .unavailable(&stopped)
+            .expect("nothing in progress");
+        assert!(reason.contains(listed.as_ref()), "{reason} names {listed}");
+
+        stopped.has_upstream = true;
+        stopped.upstream_gone = true;
+        assert!(
+            PaletteCommand::RangeDiffUpstream
+                .unavailable(&stopped)
+                .is_some_and(|why| why.contains("gone"))
+        );
+    }
+
     /// A context where every command can run.
     fn everything() -> PaletteContext {
         PaletteContext {
@@ -2175,6 +2423,7 @@ mod tests {
             has_staged: true,
             has_unstaged: true,
             has_stashes: true,
+            has_tags: true,
             has_submodules: true,
             changed_submodules: true,
             checked_out_submodules: true,
@@ -2217,6 +2466,9 @@ mod tests {
             maintenance_unavailable: None,
             has_remote_branches: true,
             has_upstream: true,
+            upstream_gone: false,
+            no_new_tab: None,
+            file_open: false,
             conflict_preview_unavailable: None,
             has_message_history: true,
             first_parent: false,
@@ -2491,13 +2743,8 @@ mod tests {
                         || command.title().starts_with("View: ")
                         || command.title().starts_with("Tabs: ")
                         || command.title().starts_with("Preferences: ")
-                        || matches!(
-                            command,
-                            // Opens a page of Settings, as the `Preferences:` commands do.
-                            PaletteCommand::LfsOpenSettings
-                            // Looks at CtrlGit's releases, not at a repository.
-                            | PaletteCommand::CheckForUpdates
-                        ),
+                        // Looks at CtrlGit's releases, not at a repository.
+                        || matches!(command, PaletteCommand::CheckForUpdates),
                     "{command:?} is offered without a repository"
                 );
             }
@@ -2519,10 +2766,12 @@ mod tests {
         assert!(PaletteCommand::AbortOperation.unavailable(&clean).is_some());
     }
 
-    /// With nothing typed only what can run is listed, the last used first; a search also
-    /// finds what can't, dimmed at the end, and choosing it says why instead of running it.
+    /// With nothing typed what can run is listed first, the last used first, then what can't,
+    /// dimmed with its reason; a search also finds what can't, dimmed at the end, and choosing it
+    /// says why instead of running it.
     #[test]
-    fn a_search_finds_what_cannot_run_and_says_why() {
+    #[allow(non_snake_case)] // Named after its card (R11.1).
+    fn app_command_palette__lists_what_cannot_run_last_and_says_why() {
         let mut modal = CommandPaletteModal::new();
         modal.open(PaletteMode::Commands, "");
         modal.set_context(PaletteContext {
@@ -2536,8 +2785,21 @@ mod tests {
         let rows = modal.command_rows("");
         assert_eq!(rows[0].command, PaletteCommand::CreateBranch);
         assert!(rows[0].recent);
-        assert!(rows.iter().all(|row| row.unavailable.is_none()));
-        assert!(!rows.iter().any(|row| row.command == PaletteCommand::Push));
+        let first_dimmed = rows
+            .iter()
+            .position(|row| row.unavailable.is_some())
+            .expect("what can't run is listed too");
+        assert!(
+            rows[first_dimmed..]
+                .iter()
+                .all(|row| row.unavailable.is_some())
+        );
+        let push = rows
+            .iter()
+            .find(|row| row.command == PaletteCommand::Push)
+            .expect("Push is listed with nothing typed");
+        assert_eq!(push.unavailable, Some("This repository has no remote"));
+        assert_eq!(rows.len(), PaletteCommand::ALL.len());
 
         let rows = modal.command_rows("push to remote");
         let push = rows

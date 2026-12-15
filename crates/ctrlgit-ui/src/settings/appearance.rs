@@ -156,7 +156,11 @@ pub(super) fn render_appearance_section(
                 labeled_row(
                     ui,
                     "Interface Zoom",
-                    "Scale of the whole window at startup; each Ctrl+ / Ctrl- step is 10%",
+                    &format!(
+                        "Scale of the whole window at startup; each {} / {} step is 10%",
+                        crate::keys::Shortcut::ZoomIn.label(),
+                        crate::keys::Shortcut::ZoomOut.label()
+                    ),
                     control_w,
                     |ui| {
                         let response = ui.add(

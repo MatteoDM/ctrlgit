@@ -247,13 +247,13 @@ widths.
 - **Implemented in**: `graph/canvas.rs`; the widths are copied to the settings and saved once no pointer button is
   down (`app.rs`).
 - **Entry points**: drag the edge between two headers; double-click an edge; right-click the headers: *Columns* with
-  **Branch / Tag**, **Author**, **Date**, **Commit Hash**, then *Reset Column Widths*; *Settings → Graph View → Graph
+  **Branch / Tag**, **Author**, **Date**, **Commit Hash**, then *Reset Columns*; *Settings → Graph View → Graph
   Table Columns*.
 - **After**: the headers read *BRANCH / TAG*, *GRAPH*, *COMMIT MESSAGE*, *AUTHOR*, *DATE*, *COMMIT*. Double-click on the
   Author, Date or SHA edge hides the column (width 0) or brings back its default; on the Graph edge, collapses it or
   brings back its automatic width. Dragging a column under 8 px hides it; a hidden column comes back only from the
   menu or Settings. A narrow window hides Author, then Date, then the SHA; the lanes keep up to 25 % of the width.
-  *Reset Column Widths* gives back the automatic graph width, 170 / 130 / 85 / 68 px, every column, and the first
+  *Reset Columns* gives back the automatic graph width, 170 / 130 / 85 / 68 px, every column, and the first
   lane (`graph.lane-scroll`).
 - **Settings**: `ctrlgit.graph.graphWidth` (automatic; 40 to 1200), `ctrlgit.graph.refsWidth` (170; 30 to 600),
   `ctrlgit.graph.showRefs`, `ctrlgit.graph.authorWidth` (130; 80 to 300), `ctrlgit.graph.dateWidth` (85; 60 to 220),
@@ -261,6 +261,7 @@ widths.
   `ctrlgit.graph.showSha` (on).
 - **Uses**: `graph.ref-labels`, `graph.lane-scroll`, `settings.save`.
 - **Tested by**: `crates/ctrlgit-ui/src/graph/canvas.rs::responsive_graph_columns_fit_the_available_width`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::graph_columns__e2e_reset_columns_shows_the_columns_turned_off`,
   `graph/canvas.rs::responsive_graph_columns_hide_author_before_date_and_sha`,
   `graph/canvas.rs::responsive_graph_columns_restore_user_columns_when_width_grows`,
   `graph/canvas.rs::the_lanes_keep_their_width_before_author_date_and_hash`,
@@ -274,7 +275,7 @@ Acceptance:
 - [ ] Narrowing the window hides the Author column before the Date column, and the Date column before the SHA.
 - [ ] Unticking *Author* in the headers' menu sets `ctrlgit.graph.showAuthor` to false.
 - [ ] Double-clicking the SHA edge hides the column; ticking *Commit Hash* brings it back at 68 px.
-- [ ] *Reset Column Widths* sets the Branch / Tag column to 170, Author 130, Date 85, SHA 68, and shows every column.
+- [ ] *Reset Columns* sets the Branch / Tag column to 170, Author 130, Date 85, SHA 68, and shows every column.
 - [ ] A width dragged and released is in `config.json` (`ctrlgit.graph.authorWidth`) after a restart.
 
 ### `graph.lane-scroll` — Scroll the lanes sideways
@@ -292,7 +293,7 @@ When the rows in view have more lanes than the Graph column is wide for, the lan
 - **Thread**: *window*, no git.
 - **After**: the scroll never goes past the widest row in view. A commit selected with the arrow keys or jumped to
   (a search, a branch's tip) brings its lane into view with one lane of margin; a click on a row does not move it.
-  Each repository tab keeps its own position for the session; *Reset Column Widths* goes back to the first lane.
+  Each repository tab keeps its own position for the session; *Reset Columns* goes back to the first lane.
 - **Uses**: `graph.columns`, `graph.select-commit`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_graph_lanes_past_the_column_scroll_sideways`,
   `e2e_tests/graph.rs::e2e_graph_rows_paint_only_the_lanes_inside_the_graph_column`.
@@ -592,7 +593,8 @@ what it hides.
 - **Danger**: None, nothing in the repository changes.
 - **Undo**: the same eye shows it again; `graph.show-all-hidden` shows everything; `undo.undo` does not count it.
 - **After**: the eye turns amber; the banner reads *Elements hidden in graph: 1 branch, all tags but 1, 2 stashes*
-  with **Show All**. The checked-out branch keeps its chip while hidden. A section eye hides all of it unless all
+  after one painted eye, with **Show All** at its right: the button is laid out first, the sentence takes the room
+  left, cut with "…" and whole on hover (interface review 0.33, F2). The checked-out branch keeps its chip while hidden. A section eye hides all of it unless all
   are hidden, then shows all; after hiding all tags or stashes, the eye of one shows it again, and tags or stashes
   made later are hidden too. A branch renamed in CtrlGit (or a remote renamed) stays hidden; a hidden ref that no
   longer exists is forgotten. Status *Hiding branch '<b>' in graph*, *Showing branch '<b>' in graph* (and the like for
@@ -605,7 +607,8 @@ what it hides.
   `e2e_tests/branches.rs::e2e_a_hidden_branch_renamed_stays_hidden`,
   `e2e_tests/branches.rs::e2e_a_branch_deleted_while_another_is_hidden_leaves_the_graph_whole`,
   `e2e_tests/stash.rs::e2e_single_tags_and_stashes_show_again_after_hide_all`,
-  `crates/ctrlgit-core/tests/history_pages.rs::a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on`.
+  `crates/ctrlgit-core/tests/history_pages.rs::a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on`,
+  `e2e_tests/branches.rs::graph_hide_ref__e2e_the_hidden_bar_fits_700_px_with_one_eye`.
 
 Acceptance:
 
@@ -615,6 +618,8 @@ Acceptance:
 - [ ] A hidden branch renamed in CtrlGit stays hidden under its new name.
 - [ ] After hiding all tags, the eye of one tag shows it and the banner reads *all tags but 1*.
 - [ ] Deleting a branch while another is hidden leaves every other commit in the graph.
+- [ ] At 700 px, with a branch, all tags and all stashes hidden, the banner's sentence ends before **Show All** and
+      the banner has one eye.
 
 ### `graph.show-all-hidden` — Show all hidden branches, tags and stashes
 
@@ -657,7 +662,7 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   drops them (`rebase.drop-commits`).
 - **After**: the entries, by area: checkout, delete and rename of the branches and tags on the commit
   (`branch.checkout`, `branch.delete`, `branch.rename`, `tag.delete`); *Fast-forward '<current>' to this commit*
-  (`branch.fast-forward`); *View Diff in Stage* (`diff.show`); *Open Commit in Diff Tool*
+  (`branch.fast-forward`); *Open First Changed File* (`diff.show`); *Open Commit in Diff Tool*
   (`diff.open-in-diff-tool`); *Checkout Commit (detached HEAD)* (`reset.` area); *Edit commit message...*
   (`commit.reword`); *Interactive rebase from here...* (`rebase.interactive`); *Drop Commit...*
   (`rebase.drop-commits`); fixup, squash and autosquash (`rebase.` area); *Create Branch Here...* (`branch.create`);
@@ -666,18 +671,32 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   (`pick.cherry-pick`); *Revert N commit(s)* (`pick.revert`); *Compare these two commits*, *Compare with HEAD*,
   *Compare with Working Tree* (`compare.two-commits`); *Git Bisect* (`bisect.start`); *Stashes...* (`stash.` area);
   *Export Commit* (`patch.export`, `patch.export-archive`); *Search Code at This Commit…* (`history.search-code`);
-  *Copy Commit Hash (SHA)*, *Copy Commit Message*; *Open Commit on <service>*, *Copy Commit Link*
+  *Copy Commit Hash (SHA)*, *Copy Commit Message* (the whole message), *Copy Subject*; *Open Commit on <service>*, *Copy Commit Link*
   (`forge.open-commit`). An entry that cannot run is greyed with its reason, such as *A merge commit can't be dropped:
-  revert it instead*.
+  revert it instead*. With several commits selected and the menu on one of them, it says *N commits selected* and
+  offers only what acts on them all, first *Cherry-Pick N commit(s)...*, *Revert N commit(s)*, *Squash N Commits...*
+  (the interactive rebase editor with the newer ones set to Squash into the oldest; greyed unless they follow each
+  other on the branch checked out) and, after the rewrites (*Edit messages of N commits...*, *Drop N Commits...*) and
+  *Compare these two commits* for two, *Copy N Commit Hashes* (one per line, newest first; *Copied N commit hashes*);
+  no entry that acts on one commit. *Copy Commit Message* copies the whole message, read once (*Copied commit message*);
+  *Copy Subject* its first line (*Copied commit subject*).
 - **Thread**: whether a commit is on the current branch is answered from the loaded rows, else asked once on a thread
   (*Finding out whether this commit is on the current branch…* meanwhile) and kept for 64 commits.
 - **Uses**: the cards named above.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_menu`,
+  `graph.rs::graph_commit_menu__e2e_several_commits_selected_offer_only_what_acts_on_them_all`,
+  `graph.rs::graph_commit_menu__e2e_copy_commit_message_copies_the_whole_message`,
   `crates/ctrlgit-ui/src/graph/canvas.rs::two_compared_commits_go_from_the_older_to_the_newer`.
 
 Acceptance:
 
 - [ ] With two commits selected, the menu offers *Compare these two commits*.
+- [ ] With three commits selected, the menu on one of them offers *Cherry-Pick 3 commit(s)...*, *Revert 3 commit(s)*,
+      *Squash 3 Commits...* and *Copy 3 Commit Hashes*, and neither *Reset current branch to this...* nor *Checkout
+      Commit (detached HEAD)*.
+- [ ] *Squash 3 Commits...* on three commits in a row opens the rebase editor with the newer two set to Squash; on two
+      commits apart it is greyed with *Select commits next to each other on the branch to squash them*.
+- [ ] *Copy Commit Message* on a commit with a body copies subject and body.
 - [ ] On a merge commit, *Drop Commit...* is greyed with *A merge commit can't be dropped: revert it instead*.
 - [ ] *Search Code at This Commit…* opens Search Code on that commit.
 - [ ] On a stash row, the menu starts with *Stash: stash@{0}* and its stash entries.

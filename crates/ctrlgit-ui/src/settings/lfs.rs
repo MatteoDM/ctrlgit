@@ -67,7 +67,16 @@ pub(super) fn render_git_lfs_section(
     let reading = state.lfs_state_rx.is_some();
     // One LFS command at a time from this page: they run on the app's job queue.
     // Every action runs `git lfs`: without it they would only fail.
-    let idle = state.lfs_actions_pending == 0 && ctrlgit_core::ops::is_lfs_installed();
+    let lfs_installed_now = ctrlgit_core::ops::is_lfs_installed();
+    let idle = state.lfs_actions_pending == 0 && lfs_installed_now;
+    // Said on every button it turns off (interface review of 0.33, A7).
+    let lfs_why = if !lfs_installed_now {
+        Some("Git LFS is not installed")
+    } else if state.lfs_actions_pending > 0 {
+        Some("A Git LFS command is running: wait for it")
+    } else {
+        None
+    };
     let mut clicked: Option<LfsAction> = None;
     if state.lfs_actions_pending > 0 {
         ui.horizontal(|ui| {
@@ -127,8 +136,7 @@ pub(super) fn render_git_lfs_section(
                 }
                 if lfs_installed && (filters_missing || !local_lfs.has_lfs_attributes) {
                     ui.add_space(2.0);
-                    if ui
-                        .add_enabled(idle, egui::Button::new("Initialize Git LFS in Repository"))
+                    if crate::buttons::add_or_why(ui, lfs_why, egui::Button::new("Initialize Git LFS in Repository"))
                         .on_hover_text("Runs git lfs install --local: sets up the LFS filter and hooks for this repository")
                         .clicked()
                     {
@@ -154,10 +162,15 @@ pub(super) fn render_git_lfs_section(
                                 ))
                                 .color(warning()),
                             );
-                            if ui
-                                .add_enabled(idle, egui::Button::new("\u{E20C} Download Them"))
-                                .on_hover_text("Downloads the LFS files of the checked-out commit (git lfs pull)")
-                                .clicked()
+                            if crate::buttons::add_or_why(
+                                ui,
+                                lfs_why,
+                                egui::Button::new("\u{E20C} Download Them"),
+                            )
+                            .on_hover_text(
+                                "Downloads the LFS files of the checked-out commit (git lfs pull)",
+                            )
+                            .clicked()
                             {
                                 clicked = Some(LfsAction::Pull);
                             }
@@ -211,8 +224,7 @@ pub(super) fn render_git_lfs_section(
                 ui.add_space(2.0);
                 ui.horizontal_wrapped(|ui| {
                     let keep = config.lfs_prune_older_than_days;
-                    if ui
-                        .add_enabled(idle, egui::Button::new("\u{EC54} Prune LFS Cache Now"))
+                    if crate::buttons::add_or_why(ui, lfs_why, egui::Button::new("\u{EC54} Prune LFS Cache Now"))
                         .on_hover_text(format!(
                             "Deletes local LFS objects not needed by the checked-out commit, unpushed commits or the commits of the last {keep} days (git lfs prune)"
                         ))
@@ -225,7 +237,7 @@ pub(super) fn render_git_lfs_section(
                         }
                     }
 
-                    if ui.add_enabled(idle, egui::Button::new("\u{E20C} Pull LFS Files")).on_hover_text("Downloads Git LFS objects for the currently checked-out commit").clicked() {
+                    if crate::buttons::add_or_why(ui, lfs_why, egui::Button::new("\u{E20C} Pull LFS Files")).on_hover_text("Downloads Git LFS objects for the currently checked-out commit").clicked() {
                         if repo_root.is_empty() {
                             state.feedback_message = Some(("No repository open".to_string(), Instant::now()));
                         } else {
@@ -233,7 +245,7 @@ pub(super) fn render_git_lfs_section(
                         }
                     }
 
-                    if ui.add_enabled(idle, egui::Button::new("\u{E00C} Fetch All LFS Objects")).on_hover_text("Downloads all Git LFS objects for all branches and references").clicked() {
+                    if crate::buttons::add_or_why(ui, lfs_why, egui::Button::new("\u{E00C} Fetch All LFS Objects")).on_hover_text("Downloads all Git LFS objects for all branches and references").clicked() {
                         if repo_root.is_empty() {
                             state.feedback_message = Some(("No repository open".to_string(), Instant::now()));
                         } else {
@@ -281,10 +293,13 @@ pub(super) fn render_git_lfs_section(
                         for pattern in &local_lfs.tracked_patterns {
                             ui.horizontal(|ui| {
                                 ui.label(egui::RichText::new(pattern).strong().color(accent()));
-                                if ui
-                                    .add_enabled(idle, egui::Button::new("Untrack").small())
-                                    .on_hover_text(format!("Stop tracking '{pattern}' in Git LFS"))
-                                    .clicked()
+                                if crate::buttons::add_or_why(
+                                    ui,
+                                    lfs_why,
+                                    egui::Button::new("Untrack").small(),
+                                )
+                                .on_hover_text(format!("Stop tracking '{pattern}' in Git LFS"))
+                                .clicked()
                                 {
                                     to_untrack = Some(pattern.clone());
                                 }
@@ -311,9 +326,12 @@ pub(super) fn render_git_lfs_section(
                                 .desired_width(200.0),
                         );
                         crate::icons::name_field(ui, &resp, "Track pattern");
-                        let add_clicked = ui
-                            .add_enabled(idle, egui::Button::new("\u{E3D4} Track Pattern"))
-                            .clicked()
+                        let add_clicked = crate::buttons::add_or_why(
+                            ui,
+                            lfs_why,
+                            egui::Button::new("\u{E3D4} Track Pattern"),
+                        )
+                        .clicked()
                             || (idle
                                 && resp.lost_focus()
                                 && ui.input(|i| i.key_pressed(egui::Key::Enter)));
@@ -366,13 +384,14 @@ pub(super) fn render_git_lfs_section(
                         );
                     }
                     if !reading
-                        && ui
-                            .add_enabled(
-                                local_lfs.has_lfs_attributes,
-                                egui::Button::new("\u{E094} Refresh").small(),
-                            )
-                            .on_hover_text("Ask the LFS server again (git lfs locks)")
-                            .clicked()
+                        && crate::buttons::add_or_why(
+                            ui,
+                            (!local_lfs.has_lfs_attributes)
+                                .then_some("No file of this repository is tracked by Git LFS"),
+                            egui::Button::new("\u{E094} Refresh").small(),
+                        )
+                        .on_hover_text("Ask the LFS server again (git lfs locks)")
+                        .clicked()
                     {
                         refresh_lfs_state(state, repo_root, ui.ctx());
                     }
@@ -391,8 +410,7 @@ pub(super) fn render_git_lfs_section(
                         ui.label(egui::RichText::new(&lock.path).strong().color(text_primary()));
                         ui.label(egui::RichText::new(lfs_lock_owner_text(lock)).font(font_small()).color(text_muted()));
                         if lock.ours != Some(false)
-                            && ui
-                                .add_enabled(idle, egui::Button::new("Unlock").small())
+                            && crate::buttons::add_or_why(ui, lfs_why, egui::Button::new("Unlock").small())
                                 .on_hover_text("Release your lock on the server (git lfs unlock)")
                                 .clicked()
                         {
@@ -402,8 +420,7 @@ pub(super) fn render_git_lfs_section(
                             if state.lfs_force_unlock_confirm.as_deref() == Some(lock.path.as_str()) {
                                 let whose = if lock.owner.is_empty() { "the".to_string() } else { format!("{}'s", lock.owner) };
                                 ui.label(egui::RichText::new(format!("Take {whose} lock away?")).color(warning()));
-                                if ui
-                                    .add_enabled(idle, egui::Button::new(egui::RichText::new("Force Unlock").color(danger())).small())
+                                if crate::buttons::add_or_why(ui, lfs_why, egui::Button::new(egui::RichText::new("Force Unlock").color(danger())).small())
                                     .on_hover_text("git lfs unlock --force: changes they are making can then conflict with yours")
                                     .clicked()
                                 {
@@ -413,8 +430,7 @@ pub(super) fn render_git_lfs_section(
                                 if ui.add(egui::Button::new("Cancel").small()).clicked() {
                                     state.lfs_force_unlock_confirm = None;
                                 }
-                            } else if ui
-                                .add_enabled(idle, egui::Button::new("Force Unlock…").small())
+                            } else if crate::buttons::add_or_why(ui, lfs_why, egui::Button::new("Force Unlock…").small())
                                 .on_hover_text("Take the lock away from whoever holds it (git lfs unlock --force); asks first")
                                 .clicked()
                             {

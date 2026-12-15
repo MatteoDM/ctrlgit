@@ -160,18 +160,22 @@ the commands that open a given category.
   features that send to a category (the commit box's **Set Name and Email…**, **Choose a Signing Key…** and **Commit
   Template Settings…**, the PULL REQUESTS section, which opens Cloud & Forge Integrations with the search `pull`, the
   speed-up note, which opens Git & Identity at its Large Repositories section).
-- **Commands**: `PaletteCommand::OpenSettings` (*Preferences: Open Settings*, Ctrl+, in and out again),
+- **Commands**: `PaletteCommand::OpenSettings` (*Preferences: Toggle Settings*, Ctrl+, in and out again),
   `PaletteCommand::OpenIdentitySettings` (*Preferences: Git Identity, Commit Signing and Template*),
   `PaletteCommand::OpenAccountsSettings` (*Preferences: Cloud & Forge Integrations (Accounts, CI Status, Links)*),
   `PaletteCommand::OpenSshSettings` (*Preferences: SSH Keys and Connections*),
-  `PaletteCommand::OpenConfirmationsSettings` (*Preferences: Confirmations (Discard to the Recycle Bin)*),
+  `PaletteCommand::OpenConfirmationsSettings` (*Preferences: Confirmations (Discard to the Recycle Bin)* on Windows, *… to the
+  Trash)* elsewhere),
   `PaletteCommand::OpenSubmodulesSettings` (*Preferences: Submodules & Worktrees (Submodule Status)*),
   `PaletteCommand::OpenThemeSettings` (*Preferences: Color Theme and Appearance (Zoom, Scroll Speed)*),
   `PaletteCommand::OpenAiSettings` (*Preferences: AI Assistant*),
   `PaletteCommand::OpenExternalToolsSettings` (*Preferences: External Tools (Editor, Diff Tool, Merge Tool)*),
   `PaletteCommand::OpenDiffSettings` (*Preferences: Diff, Blame and Markdown Preview*),
+  `PaletteCommand::OpenGeneralSettings` (*Preferences: General*),
+  `PaletteCommand::OpenGraphSettings` (*Preferences: Graph View*),
+  `PaletteCommand::OpenEditorSettings` (*Preferences: Editor & Line Endings*),
   `PaletteCommand::OpenLargeRepoSettings` (*Preferences: Large Repositories (Speed-Ups, Sparse Checkout)*),
-  `PaletteCommand::LfsOpenSettings` (*Git LFS: Open Git LFS Settings…*).
+  `PaletteCommand::LfsOpenSettings` (*Preferences: Git LFS*).
 - **Offered when**: always, with or without a repository (none of these commands has an unavailable reason);
   `Ctrl+,` does nothing while a dialog, the palette or a menu is open.
 - **What it shows**: on the left *Settings*, *Preferences & Options*, the field *Filter settings...*, the fourteen
@@ -198,7 +202,9 @@ the commands that open a given category.
   `settings.rs::e2e_a_settings_search_finds_rows_by_their_words_and_shows_only_them`,
   `settings.rs::e2e_every_settings_page_fits_the_narrowest_window`,
   `app/e2e_tests/large_repos.rs::e2e_large_repository_settings_name_the_keys_and_apply_them`,
-  `crates/ctrlgit-ui/src/settings/tests.rs::test_settings_categories_coverage`.
+  `crates/ctrlgit-ui/src/settings/tests.rs::test_settings_categories_coverage`,
+  `app/e2e_tests/palette.rs::stash_drop__e2e_the_palette_drops_a_stash_and_deletes_a_tag_asking_first` (*Preferences:
+  General*, *Graph View*, *Editor & Line Endings*).
 - **Differs**: drawing Settings runs git on the window's thread. The first time the Git & Identity, Submodules &
   Worktrees and Editor & Line Endings pages are drawn for a repository, or at the first search, which draws them
   invisibly (`settings/mod.rs:1266`), each card reads its git setting at both levels with `git config --get`:
@@ -227,25 +233,31 @@ The list of every shortcut of the window and of the gestures, with where each wo
 - **Function**: `render_shortcuts_section(ui, filter)` over `SHORTCUTS: &[ShortcutDef]`
   (`crates/ctrlgit-ui/src/settings/shortcuts.rs`).
 - **Implemented in**: `SettingsCategory::Shortcuts`; the `PaletteCommand::OpenShortcuts` arm
-  (`app/actions.rs`), *Help → Keyboard Shortcuts* and *View → Keyboard Shortcuts* (`app/top_bar.rs`).
-- **Entry points**: the category **Shortcuts (Cheat Sheet)**; *Help → Keyboard Shortcuts*; *View → Keyboard
-  Shortcuts*; the command palette.
+  (`app/actions.rs`), *Help → Keyboard Shortcuts* (`app/top_bar.rs`).
+- **Entry points**: the category **Shortcuts (Cheat Sheet)**; *Help → Keyboard Shortcuts*; the command palette.
 - **Commands**: `PaletteCommand::OpenShortcuts` (*Preferences: Keyboard Shortcuts*).
 - **Offered when**: always.
-- **What it shows**: one card, *Keyboard & Navigation Shortcuts*, with 44 entries: the keys as chips, as `keys.rs`
+- **What it shows**: one card, *Keyboard & Navigation Shortcuts*, with 46 entries: the keys as chips, as `keys.rs`
   names them for the platform (`Ctrl+,`, `⌘,`), the context (*Global*, *Splitters*, *Startup*, …), the action and what
-  it does. The Settings search filters the entries; with none matching, the card is not drawn.
+  it does, its `Ctrl` written `⌘` on macOS. Every key the window reads is a `Shortcut` of `keys.rs`: those of one view
+  (`KeyScope`: F7 and Shift+F7 in a diff, Space in Working Changes, G / B / S in Bisect, the rebase editor's letters,
+  Shift+Enter in a find bar) and the second keys of Redo (`Ctrl+Shift+Z`) and Zoom In (`Ctrl+=`); every tooltip or
+  label that names a key takes it from there. The Settings search filters the entries; with none matching, the card
+  is not drawn.
 - **Thread**: *window*, from constants.
 - **Uses**: `settings.open`.
 - **Tested by**: `crates/ctrlgit-ui/src/settings/tests.rs::every_shortcut_of_the_window_is_on_the_shortcuts_page`,
   `settings/tests.rs::test_shortcuts_definitions`, `crates/ctrlgit-ui/src/keys.rs::shortcuts_are_named_for_each_platform`,
-  `keys.rs::no_two_shortcuts_share_keys`, `app/e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`.
+  `keys.rs::no_two_shortcuts_share_keys`, `app/e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`,
+  `keys.rs::settings_shortcuts__no_text_writes_ctrl_by_hand`.
 
 Acceptance:
 
 - [ ] Every `Shortcut` of `keys.rs` is on the page, and no entry writes one of them by hand.
+- [ ] Two shortcuts share keys only in two views of their own (S skips in Bisect and squashes in the rebase editor),
+      never with a key of the window; no literal of `ctrlgit-ui` outside `keys.rs` and the tests writes `Ctrl+`.
 - [ ] The first entry is *Open / Exit Settings* with `Ctrl+,` (`⌘,` on macOS).
-- [ ] *View → Keyboard Shortcuts* shows Settings on **Shortcuts (Cheat Sheet)**.
+- [ ] *Help → Keyboard Shortcuts* shows Settings on **Shortcuts (Cheat Sheet)**.
 - [ ] A search that no shortcut matches draws no *Keyboard & Navigation Shortcuts* card.
 
 ### `settings.export` — Export the settings to a file
@@ -580,6 +592,7 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.commit.pushAfterCommit` | `false` | *not shown* (chosen beside the commit button) | Push after each commit | `commit.commit-and-push` |
 | `ctrlgit.configVersion` | `4` | *not shown* (the footer shows *Schema v4*) | The file's schema version: older ones are migrated when read, a newer one is kept | `settings.read`, `settings.save` |
 | `ctrlgit.confirm.clearStashes` | `true` | Confirmations | Ask before clearing every stash | `stash.clear` |
+| `ctrlgit.confirm.deleteBranch` | `true` | Confirmations | Ask before deleting one local branch (`git branch -d`); a branch not merged asks again before `-D` either way | `branch.delete` |
 | `ctrlgit.confirm.discardAll` | `true` | Confirmations | Ask before discarding all the working changes | `changes.discard-all`, `changes.discard` |
 | `ctrlgit.confirm.discardFiles` | `true` | Confirmations | Ask before discarding files | `changes.discard`, `changes.restore-file` |
 | `ctrlgit.confirm.discardSelectedLines` | `true` | Confirmations | Ask before discarding selected lines | `changes.discard-lines` |

@@ -281,7 +281,7 @@ Wraps long lines in the diff, the file view, the editor and Compare instead of s
   `Alt+Z`; *View → Word Wrap*; *View: Toggle Word Wrap* in the palette; *Settings → Diff & Blame → Word wrap*.
 - **Commands**: `PaletteCommand::ToggleWordWrap`
 - **Offered when**: always in the palette (with or without a repository; it shows *On* / *Off*); `Alt+Z` while a diff,
-  a file or Compare's diffs are on screen and no text field has the keyboard.
+  a file or Compare's diffs are on screen, no text field has the keyboard and no dialog, palette or menu is open.
 - **Thread**: window; a new layout keeps the line at the top of the view.
 - **Danger**: None.
 - **Undo**: turned back with the same button, key or command; not an entry of `undo.undo`.
@@ -551,7 +551,7 @@ repository's images at the same revision, links and Mermaid diagrams, set as Git
   *Open Markdown Preview* in the right-click menu of a Markdown file in **Files**, the working changes, a commit's or a
   stash's files.
 - **Commands**: `PaletteCommand::ToggleMarkdownPreview`
-- **Offered when**: the file view shows a Markdown file, or the diff shown is of one.
+- **Offered when**: the file view shows a Markdown file, or the diff shown is of one; its keys wait while a dialog, the palette or a menu is open.
 - **Reads**: the file at the revision of the diff (the working tree's, a commit's, the version deleted for a file
   deleted in the working tree), and its images at the same revision; nothing remote.
 - **Thread**: the text is parsed on a worker (*Reading the Markdown…*), images and diagrams are read and drawn on

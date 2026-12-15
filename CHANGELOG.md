@@ -29,6 +29,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   such a branch not checked out offers *Fast-forward '<b>' to '<origin/b>'*.
 - **With `merge.ff=false`** (or `--no-ff` in the branch's `mergeOptions`), dropping a branch on one behind
   it offers *Merge … into …* beside the fast-forward, for the merge commit `git merge` would make there.
+- **New Tab** (`Ctrl+T`, the tab bar's **+**, *File → New Tab*, *Tabs: New Tab*): a tab with the first
+  screen; the repository opened, cloned or created from it takes its place, and switching to another tab
+  leaves it. `Ctrl+T` opened the folder dialog, as `Ctrl+O` does.
+- **File → Quit** has its key, `Ctrl+Q` (`⌘Q` on macOS), and asks about work that would be lost first.
+- **In the palette**: *Git: Drop Stash…* and *Git: Delete Tag…* (pick one, then the usual question),
+  *Preferences: General*, *Preferences: Graph View* and *Preferences: Editor & Line Endings*.
+- **Several commits selected** offer *Squash N Commits…* (consecutive commits of the branch checked out,
+  in the rebase editor) and *Copy N Commit Hashes*.
+- **More entries where they are looked for**: *Copy Commit Message* (the whole message) beside *Copy
+  Subject* in a commit's menu; *Open This Version* in a commit's file menu; *Reset Columns* in the graph's
+  header menu; *Quick Stash (Include Untracked)*; *Open First Changed File* of a commit or a stash; *Copy
+  Path* in a submodule's menu.
+- **A *Delete branch* confirmation** in *Settings → Confirmations*, on at first.
 
 ### Changed
 - **Back to a tab at the same stop, the merge tool is as you left it**: closed, it stays closed; open, it
@@ -70,6 +83,42 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   each CLI keeps using its own; any other model stays as it was. For OpenAI this waits for the keychain:
   with a key the model was the API's, and stays. The old file is kept beside the new one
   (`config.v<N>.json.bak`).
+- **The menus**: *File*, *Repository*, *View* and *Help* stay on the title bar while they fit (they
+  folded under 1550 pixels); *View* starts with *Graph*, *Compare* and *Reflog Explorer* (`Ctrl+H`) and
+  ticks what is on (*Left Sidebar*, *Inspector Panel*, *Git Console*, *Terminal Drawer*, *Word Wrap*);
+  *Keyboard Shortcuts* is in *Help* only. The Reflog is called *Reflog Explorer* everywhere, and the tabs
+  say what they are on hover.
+- **Keys**: `Ctrl+W` closes the file shown, then the tab, and so does the palette's *Tabs: Close Tab*,
+  which shows its key; a repository's only tab stays, and says why.
+  ``Ctrl+` `` opens the terminal drawer and `Ctrl+J` the Git Console (``Ctrl+` `` opened the console);
+  from the terminal, `Ctrl+Shift+P` and ``Ctrl+` `` reach the window. Under a dialog, the palette or a
+  menu, `Ctrl+B`, `Ctrl+Shift+B`, `Ctrl+J`, ``Ctrl+` ``, `F5`, the zoom, `Alt+Z` and `Ctrl+Shift+V` wait,
+  as `Ctrl+H` and Undo did. Every key shown in a tooltip, a menu or the Shortcuts page comes from one
+  list, with `⌘` on macOS.
+- **The command palette**: with nothing typed, the commands that can't run now are listed too, dimmed at
+  the end with their reason; a long reason no longer cuts the title, the footer counts in the singular
+  (*1 command*), says how many can't run and gives the reason of the row selected. The groups follow the
+  menus: *Repository: Reveal in File Manager*, *Open in System Terminal* and *Open in External Editor*;
+  *Preferences: Toggle Settings*, *Preferences: Git LFS*; *Discard to the Trash* outside Windows.
+- **The Repository menu says why before failing**: *Fetch*, *Pull* and *Push* are off with the reason
+  without a remote, *Pull* without an upstream; *Push* reads *Publish* for a branch with no upstream, as the
+  action bar does; *Force Push…* stands apart, in the warning's color. Entries that are off in the menus
+  say why on hover.
+- **Repair Git's File Status** is the name of *Refresh Git's View*, in the palette and above the graph.
+- **The repository's name in the title bar** shows the Repositories view, with the sidebar if hidden, and
+  hides it again.
+- **Undo says what it undoes** (a commit, an amend, a reset, a checkout, a drop of commits), the same on
+  the button, the menu and the Shortcuts page.
+- **Deleting one branch asks first**, in red, as deleting several did; destructive entries of the menus
+  are red, *Delete Tag*, *Remove Worktree…* and *Discard Changes in Folder…* among them. *Delete Category…* of a category with repositories asks and says where they go; *Clear Token…*
+  and a server's *Remove…* ask; *Prune Stale Branches* says how many branches it took, and which.
+- **Several commits selected** offer only what acts on them all: *Checkout*, *Merge*, *Rebase*, *Reset*
+  and the copies of one commit are gone from that menu.
+- **After a cherry-pick of several commits** the new commits are selected, and the status says *Cherry-picked
+  N commits onto <branch>*.
+- **A submodule's menu** starts with *Open*, *Update* and *Edit*; *Discard* and *Delete* come last, in red.
+- **The bar of what the graph hides** fits a window 700 pixels wide: its sentence is cut with "…" and whole
+  on hover, with one eye, and the button reads *Show All*.
 
 ### Fixed
 - **The Performance Report's window fits the screen**: its table takes the height the screen leaves (on a
@@ -136,6 +185,14 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   entry is shortened with "…" and shown whole in a tooltip on hover, and a menu taller than the
   window scrolls. A commit's menu with many branches on it ran past the bottom of the window,
   its last entries out of reach.
+- **The graph's *Delete remote branch*** named `origin` whatever the remote; it now asks the sidebar's
+  question, with the remote's name.
+- **Compare, the Reflog and the terminal with no repository** started git and showed its errors on the
+  first screen.
+- **The palette opened again after a pick** put what was typed before its `> `, so it searched files.
+- ***Git: Range-Diff Current Branch with Its Upstream…*** with the upstream gone did nothing; it is dimmed
+  with the reason. The reason of *Continue Without Hooks* named *Git: Retry Without Hooks*, which the palette
+  listed under another title.
 
 ## [0.32.0] - 2026-12-13
 

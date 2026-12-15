@@ -31,7 +31,7 @@ section of the sidebar, each with the menu of what can be done to it.
   from Stash...*, *Export Stash as Patch...*, *Drop Stash*; under the list **Clear all stashes** and **Find dropped
   stashes**. A stash row of the graph: its right-click menu starts with *Stash: stash@{N}*, *Apply 'stash@{N}' (keep
   stash)*, *Pop 'stash@{N}' (apply & remove)*, *Branch from 'stash@{N}'...*, *Export 'stash@{N}' as Patch...*, *Drop
-  'stash@{N}' (delete stash)*, and offers *View Stash Diff in Stage*. `Ctrl+Click` and `Shift+Click` pick several rows
+  'stash@{N}' (delete stash)*, and offers *Open First Changed File of the Stash*. `Ctrl+Click` and `Shift+Click` pick several rows
   of the sidebar (`stash.drop`); `Esc` drops the picks.
 - **Reads**: the stash list with the repository's state, on the refresh's thread: in-process from the reflog of
   `refs/stash` (`git::inproc_state::stash_output`), else `git stash list -z --format=<STASH_FORMAT>`, parsed by
@@ -71,8 +71,8 @@ files and, apart, the files that were untracked when it was saved.
   `inspector/mod.rs` (*Untracked Files (N)*), `inspector/file_tree.rs` (a file's menu, *Apply This File from Stash*).
 - **Implemented in**: the `InspectorAction::ApplyStash`, `PopStash`, `DropStash`, `BranchFromStash` and
   `ApplyStashFile` arms of `app/graph_tab.rs`.
-- **Entry points**: a click on a stash's row in the sidebar or the graph; *View Stash Diff in Stage* in a stash row's
-  menu; *View Diff in Stage* in the WIP row's *Stashes (N)* submenu.
+- **Entry points**: a click on a stash's row in the sidebar or the graph; *Open First Changed File of the Stash* in a stash row's
+  menu; *Open First Changed File* in the WIP row's *Stashes (N)* submenu.
 - **Reads**: the stash's commit as any commit (`graph.select-commit`): its files against its first parent, and the
   untracked files of its third parent (`git stash -u`), on a thread.
 - **Thread**: background read; the window draws what came back.
@@ -105,7 +105,7 @@ or from the Stash Changes dialog with a message and the choice of including the 
   `GitAutostashRun::stash`), `stash_save_run` and `stash_save_job` (`app.rs`); the dialog `PromptModal::StashSave`
   (`app/prompt_modal.rs`); the question `PromptModal::GitAutostashConfirm`.
 - **Entry points**: the action bar's **Stash** (a click is a quick stash; right-click: *Quick stash all changes*,
-  *Stash with message / options…*); the WIP row's menu: *Quick Stash uncommitted changes*, *Stash with message /
+  *Stash with message / options…*); the WIP row's menu: *Quick Stash (Include Untracked)*, *Stash with message /
   options...*; the **+** of the sidebar's STASHES (*Stash changes...*); the command palette.
 - **Commands**: `PaletteCommand::StashSave`
 - **Offered when**: the working tree has changes of its own (`RepoState::own_changes`, a submodule's inner work does
@@ -381,7 +381,9 @@ Removes a stash from the list, or several picked together, after asking.
   `DestructiveAction::DropStashes` (`app.rs`), run by `run_destructive` (`app/prompt_modal.rs`).
 - **Entry points**: the sidebar row's *Drop Stash*; the graph stash row's *Drop 'stash@{N}' (delete stash)*; the
   inspector's *Drop*; the WIP row's *Stashes (N)* → *Drop*; several stashes picked in the sidebar (`Ctrl+Click`,
-  `Shift+Click`): right-click one for *Drop N stashes*, or press `Delete`.
+  `Shift+Click`): right-click one for *Drop N stashes*, or press `Delete`; the command palette (*Git: Drop Stash…*,
+  then the stash, by its message and ref).
+- **Commands**: `PaletteCommand::DropStash`
 - **Asks**: **Drop Stash**: "Drop stash@{N}? Its changes will be permanently removed from the stash list." with **Drop
   stash**; **Drop Stashes**: "Drop N stashes (stash@{1}, stash@{2})? Their changes will be permanently removed from
   the stash list." with **Drop stashes**.
@@ -399,10 +401,8 @@ Removes a stash from the list, or several picked together, after asking.
 - **Uses**: `stash.list`, `reflog.lost-commits`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_sidebar_drop_stash_is_confirmed_before_it_runs`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_sidebar_picked_stashes_are_dropped_together`,
-  `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_dropped_stash_is_found_and_put_back_in_the_list`.
-- **Differs**: there is no palette command to drop the latest stash, a target that needs no mouse
-  (`feature-completeness` rule 1); the stash group of `PaletteCommand::ALL`,
-  `crates/ctrlgit-ui/src/modals/command_palette.rs:472-477`, has Save, Staged, Pop, Apply, Export and Clear only.
+  `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_dropped_stash_is_found_and_put_back_in_the_list`,
+  `ctrlgit-ui/src/app/e2e_tests/palette.rs::stash_drop__e2e_the_palette_drops_a_stash_and_deletes_a_tag_asking_first`.
 
 Acceptance:
 
@@ -411,6 +411,8 @@ Acceptance:
 - [ ] Picking `stash@{1}` and `stash@{2}` and pressing `Delete` asks once, then runs `git stash drop stash@{2}` before
       `git stash drop stash@{1}`.
 - [ ] With `ctrlgit.confirm.dropStash` off, *Drop Stash* drops at once.
+- [ ] *Git: Drop Stash…* lists the stashes; picking one asks **Drop Stash** first. With no stash it says *No
+      stashes*.
 - [ ] A dropped stash is listed by *Find dropped stashes* and *Restore to Stash List* puts it back at `stash@{0}` with
       its message.
 

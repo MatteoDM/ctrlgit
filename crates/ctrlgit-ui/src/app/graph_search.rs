@@ -345,7 +345,10 @@ impl CtrlGitApp {
                         ui,
                         11.0,
                         has_hits,
-                        "Previous Result (Shift+Enter, Up)",
+                        &format!(
+                            "Previous Result ({}, Up)",
+                            crate::keys::Shortcut::PreviousMatch.label()
+                        ),
                         "Next Result (Enter, Down)",
                     )
                     .or(step);

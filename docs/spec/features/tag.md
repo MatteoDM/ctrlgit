@@ -56,7 +56,9 @@ Deletes one tag, the tags picked in the sidebar, or every tag on a commit, from 
   `request_destructive`), `PromptModal::DeleteAllTagsConfirm`; `SidebarAction::DeleteTag` / `DeleteTags`
   (`app/actions.rs`), `GraphAction::DeleteTag` (`app/graph_tab.rs`).
 - **Entry points**: **Delete Tag** in a tag's sidebar menu; **Delete tag '<t>' (local)** in its graph menu; **Delete
-  <n> tags** for the tags picked in TAGS; **Delete all tags on this commit (<n> tags)...** in a commit's menu.
+  <n> tags** for the tags picked in TAGS; **Delete all tags on this commit (<n> tags)...** in a commit's menu; the
+  command palette (*Git: Delete Tag…*, then the tag).
+- **Commands**: `PaletteCommand::DeleteTag`
 - **Asks**: *Delete tag '<t>' from this repository? Undo can't bring it back.* followed by what the remotes' last tag
   lists say (`tags_on_remotes_said`, from the refresh's state, nothing read): *<remote> has it* (or *<a> and <b> have
   it*)*: the next fetch brings it back (git fetches the tags of the commits it gets); until then it is listed as a
@@ -78,14 +80,15 @@ Deletes one tag, the tags picked in the sidebar, or every tag on a commit, from 
   `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remote_tags.rs::tag_delete__a_tag_deleted_from_the_graph_stays_as_the_remotes_after_a_failed_background_fetch`,
   `remote_tags.rs::tag_delete__the_question_says_when_the_remotes_tags_were_never_read`,
-  `crates/ctrlgit-ui/src/app/prompt_modal.rs::tag_delete__the_question_about_several_tags_says_each_in_the_right_number`.
-- **Differs**: no palette command deletes a tag, while the feature-completeness skill wants one for an action of the
-  menus (`crates/ctrlgit-ui/src/modals/command_palette.rs`, no `PaletteCommand` for it).
+  `crates/ctrlgit-ui/src/app/prompt_modal.rs::tag_delete__the_question_about_several_tags_says_each_in_the_right_number`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/palette.rs::stash_drop__e2e_the_palette_drops_a_stash_and_deletes_a_tag_asking_first`.
 
 Acceptance:
 
 - [ ] *Delete Tag* on `v1` asks first; confirming runs `git tag -d v1` and the status says *Deleted tag 'v1'*.
 - [ ] *Cancel* in the question leaves `v1`.
+- [ ] *Git: Delete Tag…* lists the tags and asks the same question first; with no tag it says *The repository has no
+      tag*.
 - [ ] Deleting all tags on a commit with `a` and `b` asks once, naming 2 tags, and deletes both.
 - [ ] A tag deleted here that the remote has is then listed as a remote tag.
 - [ ] Deleted from the graph in a clone whose second remote cannot be reached, `v1` stays listed as `origin`'s after

@@ -33,6 +33,7 @@ fn bench_graph_navigation() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        close_asked: false,
         cursor: egui::CursorIcon::Default,
     };
     let started = std::time::Instant::now();
@@ -482,6 +483,7 @@ fn bench_compare_navigation() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        close_asked: false,
         cursor: egui::CursorIcon::Default,
     };
     d.run_until("the history", |app| {
@@ -713,6 +715,7 @@ fn bench_workflows() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        close_asked: false,
         cursor: egui::CursorIcon::Default,
     };
     let started = std::time::Instant::now();
@@ -855,6 +858,7 @@ fn bench_code_diff() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        close_asked: false,
         cursor: egui::CursorIcon::Default,
     };
     d.run_until("the history", |app| {
@@ -1038,6 +1042,7 @@ fn bench_conflicts() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        close_asked: false,
         cursor: egui::CursorIcon::Default,
     };
     let started = std::time::Instant::now();
@@ -1271,6 +1276,7 @@ fn bench_sidebar() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        close_asked: false,
         cursor: egui::CursorIcon::Default,
     };
     d.run_until("the history", |app| {
@@ -1358,6 +1364,7 @@ fn bench_markdown() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        close_asked: false,
         cursor: egui::CursorIcon::Default,
     };
     d.run_until("the history", |app| {
@@ -1581,6 +1588,7 @@ fn bench_conflict_sides() {
         tessellate: true,
         clock: 0.0,
         copied: None,
+        close_asked: false,
         cursor: egui::CursorIcon::Default,
     };
     d.run_until("the conflicts", |app| {

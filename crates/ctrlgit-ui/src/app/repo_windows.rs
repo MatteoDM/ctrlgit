@@ -441,6 +441,7 @@ impl CtrlGitApp {
             editor_from_files: _,
             files_inspector_override: _,
             redo_available: _,
+            picked_commits: _,
             applied_theme: _,
             applied_accounts: _,
             applied_zoom: _,

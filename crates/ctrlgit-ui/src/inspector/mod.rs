@@ -31,6 +31,8 @@ use std::collections::{HashMap, HashSet};
 
 pub enum InspectorAction {
     SelectFile(FileChange),
+    /// Open a commit's file and show it whole, as the commit has it (`history.file-as-committed`).
+    OpenFileAsCommitted(FileChange),
     /// Show a Markdown file in the preview: the working tree's, or as the commit shown has it.
     PreviewMarkdown {
         file: FileChange,
@@ -1878,9 +1880,9 @@ pub fn render_inspector(
                                         crate::popup::close(ui);
                                     }
                                     if ui
-                                        .button(format!(
-                                            "Discard Changes in {} Selected Files...",
-                                            unstaged_selected.len()
+                                        .button(crate::buttons::danger_item(
+                                            format!("Discard Changes in {} Selected Files...", unstaged_selected.len()),
+                                            true,
                                         ))
                                         .clicked()
                                     {
@@ -1895,7 +1897,10 @@ pub fn render_inspector(
                                             Some(InspectorAction::StageFiles(vec![f_path.clone()]));
                                         crate::popup::close(ui);
                                     }
-                                    if ui.button("Discard Changes...").clicked() {
+                                    if ui
+                                        .button(crate::buttons::danger_item("Discard Changes...", true))
+                                        .clicked()
+                                    {
                                         requested_action =
                                             Some(InspectorAction::DiscardFiles(vec![
                                                 f_path.clone(),
@@ -1909,7 +1914,7 @@ pub fn render_inspector(
                                     {
                                         requested_action = Some(picked);
                                     }
-                                ui.add_enabled_ui(!gitlink, |ui| {
+                                crate::buttons::ui_or_why(ui, gitlink.then_some(crate::inspector::SUBMODULE_FILES), |ui| {
                                     let stash_prompt_label = if multi {
                                         format!("Stash {} Selected Files...", stash_targets.len())
                                     } else {
@@ -1975,7 +1980,7 @@ pub fn render_inspector(
                                     crate::popup::close(ui);
                                 }
                                 ui.separator();
-                                ui.add_enabled_ui(!gitlink, |ui| {
+                                crate::buttons::ui_or_why(ui, gitlink.then_some(crate::inspector::SUBMODULE_FILES), |ui| {
                                     render_gitignore_menu(
                                         ui,
                                         &f_path,
@@ -2347,7 +2352,7 @@ pub fn render_inspector(
                                     {
                                         requested_action = Some(picked);
                                     }
-                                ui.add_enabled_ui(!gitlink, |ui| {
+                                crate::buttons::ui_or_why(ui, gitlink.then_some(crate::inspector::SUBMODULE_FILES), |ui| {
                                     let stash_prompt_label = if multi {
                                         format!("Stash {} Selected Files...", stash_targets.len())
                                     } else {
@@ -2413,7 +2418,7 @@ pub fn render_inspector(
                                     crate::popup::close(ui);
                                 }
                                 ui.separator();
-                                ui.add_enabled_ui(!gitlink, |ui| {
+                                crate::buttons::ui_or_why(ui, gitlink.then_some(crate::inspector::SUBMODULE_FILES), |ui| {
                                     render_local_ignore_menu(
                                         ui,
                                         &f_path,
@@ -3343,6 +3348,7 @@ impl From<FileRowAction> for InspectorAction {
     fn from(action: FileRowAction) -> Self {
         match action {
             FileRowAction::Open(file) => InspectorAction::SelectFile(file),
+            FileRowAction::OpenThisVersion(file) => InspectorAction::OpenFileAsCommitted(file),
             FileRowAction::OpenInDiffTool(file) => {
                 InspectorAction::OpenInDiffTool { file, staged: None }
             }
@@ -3415,6 +3421,10 @@ pub(crate) const NESTED_NO_COMMIT_YET: &str =
 
 /// The words a nested repository's row says after its name.
 pub const NESTED_REPOSITORY_WORDS: &str = "Git repository";
+
+/// Why a submodule's row offers no stash, ignore or LFS entry: those act on files, and its files
+/// are in the submodule (interface review of 0.33, A7).
+pub const SUBMODULE_FILES: &str = "A submodule: open it to stash, ignore or lock its files";
 
 impl<'a> SubmoduleRows<'a> {
     /// The unstaged list's, from the state shown.

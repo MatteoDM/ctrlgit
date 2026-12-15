@@ -9,6 +9,9 @@ use crate::theme::*;
 use ctrlgit_core::bisect::{BisectCommit, BisectMark, BisectPhase, BisectVerdict, BisectView};
 use egui::{Align2, CornerRadius, Key, RichText, Sense, Stroke, vec2};
 
+/// Why the bisect's buttons are off while git checks out its next commit.
+const BISECT_BUSY: &str = "A bisect step is running: wait for it";
+
 const ROW_HEIGHT: f32 = 26.0;
 
 pub enum BisectAction {
@@ -119,12 +122,13 @@ fn header(ui: &mut egui::Ui, view: &BisectView, busy: bool, action: &mut Option<
                 240.0,
                 |ui| {
                     if !matches!(view.phase, BisectPhase::Found { .. })
-                        && ui
-                            .add_enabled(!busy, tinted_button("Stop Bisect", danger()))
-                            .on_hover_text(
-                                "End the bisect and check out the branch it started from",
-                            )
-                            .clicked()
+                        && crate::buttons::add_or_why(
+                            ui,
+                            busy.then_some(BISECT_BUSY),
+                            tinted_button("Stop Bisect", danger()),
+                        )
+                        .on_hover_text("End the bisect and check out the branch it started from")
+                        .clicked()
                     {
                         *action = Some(BisectAction::Finish(None));
                     }
@@ -234,24 +238,28 @@ fn test_card(
                 (
                     solid_button("\u{E182} Good", Tone::Success),
                     BisectVerdict::Good,
-                    "The problem is not there (G)",
+                    crate::keys::Shortcut::BisectGood.hint("The problem is not there"),
                 ),
                 (
                     solid_button("\u{E4F6} Bad", Tone::Danger),
                     BisectVerdict::Bad,
-                    "The problem is there (B)",
+                    crate::keys::Shortcut::BisectBad.hint("The problem is there"),
                 ),
                 (
                     egui::Button::new(RichText::new("Skip").font(font_body())).into(),
                     BisectVerdict::Skip,
-                    "This commit can't be tested, for example it doesn't build (S)",
+                    crate::keys::Shortcut::BisectSkip
+                        .hint("This commit can't be tested, for example it doesn't build"),
                 ),
             ];
             for (button, verdict, hint) in answers {
-                if ui
-                    .add_enabled(!busy, button.min_size(size))
-                    .on_hover_text(hint)
-                    .clicked()
+                if crate::buttons::add_or_why(
+                    ui,
+                    busy.then_some(BISECT_BUSY),
+                    button.min_size(size),
+                )
+                .on_hover_text(hint)
+                .clicked()
                 {
                     *action = Some(BisectAction::Mark(verdict, None));
                 }
@@ -297,19 +305,21 @@ fn found_card(
         );
         ui.add_space(8.0);
         ui.horizontal_wrapped(|ui| {
-            if ui
-                .add_enabled(
-                    !busy,
-                    solid_button("Finish and Show in Graph", Tone::Accent)
-                        .min_size(vec2(0.0, 30.0)),
-                )
-                .clicked()
+            if crate::buttons::add_or_why(
+                ui,
+                busy.then_some(BISECT_BUSY),
+                solid_button("Finish and Show in Graph", Tone::Accent).min_size(vec2(0.0, 30.0)),
+            )
+            .clicked()
             {
                 *action = Some(BisectAction::Finish(Some(hash.to_string())));
             }
-            if ui
-                .add_enabled(!busy, egui::Button::new("Finish").min_size(vec2(0.0, 30.0)))
-                .clicked()
+            if crate::buttons::add_or_why(
+                ui,
+                busy.then_some(BISECT_BUSY),
+                egui::Button::new("Finish").min_size(vec2(0.0, 30.0)),
+            )
+            .clicked()
             {
                 *action = Some(BisectAction::Finish(None));
             }
@@ -411,7 +421,13 @@ fn commit_list(
                                     ("Mark as Bad", BisectVerdict::Bad),
                                     ("Skip", BisectVerdict::Skip),
                                 ] {
-                                    if ui.add_enabled(!busy, egui::Button::new(label)).clicked() {
+                                    if crate::buttons::add_or_why(
+                                        ui,
+                                        busy.then_some(BISECT_BUSY),
+                                        egui::Button::new(label),
+                                    )
+                                    .clicked()
+                                    {
                                         *action = Some(BisectAction::Mark(
                                             verdict,
                                             Some(commit.hash.clone()),

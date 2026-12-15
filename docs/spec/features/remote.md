@@ -180,20 +180,25 @@ Removes the remote branches whose branch the remote no longer has, for one remot
 - **Commands**: `PaletteCommand::PruneRemotes` (*Git: Prune All Remotes*).
 - **Plan**: `git remote prune <name>`; all: one `git remote prune <remote> <remote>…`.
 - **Thread**: background, queued (*Pruning remote '<name>'*, *Pruning all remotes*); cancellable.
-- **Danger**: None: only remote branches the remote no longer has go; local branches are kept (they show *GONE*).
+- **Danger**: None, so it does not ask, as `git remote prune` does not: only remote branches the remote no longer has
+  go; local branches are kept (they show *GONE*).
 - **Undo**: not undone; nothing to bring back that the remote still has.
-- **After**: *Pruned remote '<name>': up to date*, or *Pruned remote '<name>':* and git's list; all: *No stale remote
-  branches to prune* or *Pruned <n> stale remote branch(es)*.
+- **After**: how many went and which (interface review 0.33, B4): *Pruned 1 stale branch of '<name>': <remote>/<b>*,
+  *Pruned N stale branches of '<name>': <a>, <b>*, or *Nothing to prune: every remote branch of '<name>' listed here
+  is still on it*; all: *No stale remote branches to prune*, *Pruned 1 stale remote branch* or *Pruned N stale remote
+  branches*.
 - **Refuses**: palette: "This repository has no remote". *No remote is configured*; *Error pruning remote '<name>':
   <message>*, *Error pruning remotes: <message>*.
 - **Uses**: `branch.tracking-status`, `branch.clean-up`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_repo.rs::test_remote_crud_operations`,
-  `crates/ctrlgit-core/tests/test_push_ops.rs::auto_prune_removes_the_remote_branches_deleted_on_the_remote_and_only_when_asked`.
+  `crates/ctrlgit-core/tests/test_push_ops.rs::auto_prune_removes_the_remote_branches_deleted_on_the_remote_and_only_when_asked`,
+  `crates/ctrlgit-ui/src/app.rs::remote_prune__says_how_many_branches_went_and_which`.
 
 Acceptance:
 
 - [ ] After a branch is deleted on `origin`, *Prune Stale Branches ('origin')* removes `refs/remotes/origin/<b>` with
       `git remote prune origin`.
-- [ ] With nothing stale the status says *Pruned remote 'origin': up to date*.
+- [ ] With nothing stale the status says *Nothing to prune: every remote branch of 'origin' listed here is still on
+      it*; with two, *Pruned 2 stale branches of 'origin': origin/a, origin/b*.
 - [ ] *Git: Prune All Remotes* with nothing stale says *No stale remote branches to prune*.
 - [ ] Without a remote *Git: Prune All Remotes* is dimmed with "This repository has no remote".

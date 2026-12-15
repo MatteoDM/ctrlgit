@@ -138,6 +138,10 @@ impl CtrlGitApp {
     /// Reads the reflog when it was never read, a refresh was asked, or the reference or HEAD
     /// moved since. An empty reflog or a failed read is remembered too: never a read per frame.
     pub fn load_reflog_if_needed(&mut self) {
+        // No repository open: nothing to read, and git would only say so in red (F1).
+        if self.repo_root.is_empty() {
+            return;
+        }
         if self.reflog_state.showing_lost() {
             self.load_lost_commits_if_needed();
             return;

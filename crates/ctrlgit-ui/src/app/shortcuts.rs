@@ -240,21 +240,21 @@ impl CtrlGitApp {
                     && !i.modifiers.shift
                     && i.key_pressed(egui::Key::W)
             }) {
-                if self.editor_file_path.is_some() {
-                    self.close_file_view();
-                } else if let Some(pos) = self
-                    .open_repo_tabs
-                    .iter()
-                    .position(|r| r == &self.repo_root)
-                {
-                    *next_close_tab = Some(pos);
-                }
+                self.close_view_or_tab(next_close_tab);
             } else if ui.input(|i| {
                 (i.modifiers.command || i.modifiers.ctrl)
                     && !i.modifiers.shift
                     && i.key_pressed(egui::Key::T)
             }) {
-                self.open_repository_dialog();
+                // A tab with the first screen, as the page says; Ctrl+O is the folder dialog
+                // (interface review 0.33, C4).
+                self.open_new_tab();
+            } else if ui.input(|i| {
+                // `command`: Ctrl, and ⌘ alone on macOS, where Control+Q is no quit key.
+                i.modifiers.command && !i.modifiers.shift && i.key_pressed(egui::Key::Q)
+            }) {
+                // As *File → Quit*: what would be lost is asked about first.
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
             }
         }
         // Ctrl+H, Ctrl+, (and Ctrl+F below) and Undo / Redo wait for a dialog, a window, the palette or a menu, as
@@ -344,9 +344,13 @@ impl CtrlGitApp {
                 self.run_undo();
             }
         }
+        // One rule for the keys of the window under a dialog, a window, the palette or a menu:
+        // they wait for it, as Ctrl+H, Ctrl+, and Undo do (interface review 0.33, C7). F5 under
+        // a question read the repository again, Ctrl+B moved the panels it was drawn over.
+        let on_top = self.something_on_top(&ctx);
         // Zoom by 10% steps (egui's own keyboard zoom is off, see `configure_theme`).
         let zoom_key = ui.input(|i| {
-            if !(i.modifiers.command || i.modifiers.ctrl) {
+            if on_top || !(i.modifiers.command || i.modifiers.ctrl) {
                 None
             } else if i.key_pressed(egui::Key::Plus) || i.key_pressed(egui::Key::Equals) {
                 Some(UI_ZOOM_STEP)
@@ -366,19 +370,32 @@ impl CtrlGitApp {
             };
             self.set_zoom_factor(ui.ctx(), zoom);
         }
-        if ui.input(|i| {
-            (i.modifiers.command || i.modifiers.ctrl)
-                && (i.key_pressed(egui::Key::Backtick) || i.key_pressed(egui::Key::J))
-        }) {
-            self.console_state.is_open = !self.console_state.is_open;
-            if self.console_state.is_open {
-                self.terminal_state.is_open = false;
-            }
+        if !on_top
+            && ui.input(|i| {
+                (i.modifiers.command || i.modifiers.ctrl)
+                    && !i.modifiers.shift
+                    && !i.modifiers.alt
+                    && i.key_pressed(egui::Key::J)
+            })
+        {
+            self.execute_palette_command(PaletteCommand::ToggleConsole);
+        }
+        // Ctrl+` is the terminal drawer's, Control on macOS too (interface review 0.33, X6).
+        if !on_top
+            && ui.input(|i| {
+                i.modifiers.ctrl
+                    && !i.modifiers.shift
+                    && !i.modifiers.alt
+                    && i.key_pressed(egui::Key::Backtick)
+            })
+        {
+            self.execute_palette_command(PaletteCommand::ToggleTerminal);
         }
         let code_on_screen = self.editor_file_path.is_some()
             || self.inspector_state.diff_content.is_some()
             || (self.active_tab == AppTab::Compare && !self.compare_files.is_empty());
         if code_on_screen
+            && !on_top
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| {
                 i.modifiers.alt
@@ -391,6 +408,7 @@ impl CtrlGitApp {
         }
         // Ctrl+Shift+V, the usual key for it: the Markdown preview of the file on screen.
         if code_on_screen
+            && !on_top
             && self.active_tab == AppTab::Graph
             && !ui.ctx().egui_wants_keyboard_input()
             && ui.input(|i| {
@@ -402,7 +420,9 @@ impl CtrlGitApp {
         {
             self.toggle_markdown_preview();
         }
-        if ui.input(|i| {
+        if on_top {
+            // Ctrl+B and Ctrl+Shift+B wait too.
+        } else if ui.input(|i| {
             (i.modifiers.command || i.modifiers.ctrl)
                 && i.modifiers.shift
                 && i.key_pressed(egui::Key::B)
@@ -475,7 +495,7 @@ impl CtrlGitApp {
         {
             *next_open_repo = Some(parent.root.clone());
         }
-        if ui.input(|i| i.key_pressed(egui::Key::F5)) {
+        if !on_top && ui.input(|i| i.key_pressed(egui::Key::F5)) {
             self.refresh_state();
         }
         // Esc with a menu or a list open closes just that (egui does it).

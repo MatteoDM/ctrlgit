@@ -298,3 +298,167 @@ fn app_context_menus__a_remote_branch_and_a_long_path_keep_to_420_points_whole_o
         },
     );
 }
+
+/// Rests the pointer on `pos` past egui's tooltip delay (each step is a frame of 1/60 s).
+fn rest_on(d: &mut Driver, pos: Pos2) {
+    hover(d, pos);
+    for _ in 0..90 {
+        d.step(Vec::new());
+    }
+    d.settle();
+}
+
+/// The lowest of the widgets named `label`: a menu's entry under the action bar's button of the
+/// same name.
+fn lowest(d: &Driver, label: &str) -> (Pos2, bool) {
+    d.widget_matches(label)
+        .into_iter()
+        .max_by(|a, b| a.center.y.total_cmp(&b.center.y))
+        .map(|w| (w.center, w.disabled))
+        .unwrap_or_else(|| panic!("no `{label}`: {:?}", d.visible_labels()))
+}
+
+/// The *Repository* menu's Fetch, Pull and Push are off with the palette's reason where they can
+/// only fail, said on hover before the click: a repository with no remote, then a branch with no
+/// upstream, whose Push publishes it as the action bar's button does. They were lit and failed
+/// with git's error, "There is no tracking information for the current branch" to someone with no
+/// remote at all (interface review of 0.33, A5, X5). *Open Recent* with no other repository says
+/// why it is off too (A7).
+#[test]
+fn sync_pull__e2e_the_repository_menu_says_why_fetch_pull_and_push_cant_run() {
+    run_isolated!(
+        "sync_pull__e2e_the_repository_menu_says_why_fetch_pull_and_push_cant_run",
+        |area| {
+            use crate::modals::command_palette::{NO_UPSTREAM, PaletteCommand};
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let pull_label = d.app.configured_pull().0.label();
+
+            d.click_label("Repository");
+            d.settle();
+            for label in [
+                "Fetch All Remotes",
+                pull_label,
+                "Publish",
+                "Pull From…",
+                "Push To…",
+                "Force Push…",
+            ] {
+                assert!(lowest(&d, label).1, "{label} is lit without a remote");
+            }
+            let (publish, _) = lowest(&d, "Publish");
+            rest_on(&mut d, publish);
+            assert!(
+                d.has("This repository has no remote"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            let remote = area.join("remote.git");
+            git(
+                area,
+                &[
+                    "init",
+                    "--bare",
+                    "-q",
+                    "-b",
+                    "main",
+                    remote.to_str().expect("UTF-8"),
+                ],
+            );
+            git(
+                &repo,
+                &["remote", "add", "origin", remote.to_str().expect("UTF-8")],
+            );
+            d.app.refresh_state();
+            d.run_until("the remote", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.remotes.is_empty())
+            });
+            assert_eq!(
+                PaletteCommand::Pull.unavailable(&d.app.palette_context()),
+                Some(NO_UPSTREAM)
+            );
+            d.click_label("Repository");
+            d.settle();
+            assert!(!lowest(&d, "Fetch All Remotes").1);
+            assert!(
+                !lowest(&d, "Publish").1,
+                "a branch with no upstream is published"
+            );
+            let (pull, off) = lowest(&d, pull_label);
+            assert!(off, "Pull is lit on a branch with no upstream");
+            rest_on(&mut d, pull);
+            assert!(d.has(NO_UPSTREAM), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            d.click_label("File");
+            d.settle();
+            let (recent, off) = lowest(&d, "Open Recent");
+            assert!(off);
+            rest_on(&mut d, recent);
+            assert!(
+                d.has("No other repository opened before"),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
+/// Undo is said in one sentence, the card's, on the action bar's button and the *Repository*
+/// menu's entry, as on the Shortcuts page: the page promised to undo staging, which Undo never did, and
+/// called it *revert*, another git operation (interface review of 0.33, E1).
+#[test]
+fn undo_undo__e2e_the_button_the_menu_and_the_shortcuts_page_say_what_it_undoes() {
+    run_isolated!(
+        "undo_undo__e2e_the_button_the_menu_and_the_shortcuts_page_say_what_it_undoes",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let tooltip = crate::keys::Shortcut::Undo.hint(UNDO_DOES);
+            let (button, _) = d
+                .widget_matches("Undo")
+                .into_iter()
+                .min_by(|a, b| a.center.y.total_cmp(&b.center.y))
+                .map(|w| (w.center, w.disabled))
+                .expect("the action bar's Undo");
+            rest_on(&mut d, button);
+            assert!(d.has(&tooltip), "{:?}", d.visible_labels());
+
+            d.click_label("Repository");
+            d.settle();
+            let (entry, _) = lowest(&d, "Undo Ctrl+Z");
+            rest_on(&mut d, entry);
+            assert!(d.has(UNDO_DOES), "{:?}", d.visible_labels());
+            // The Shortcuts page: `undo_undo__the_shortcuts_page_says_what_undo_undoes`.
+        }
+    );
+}
+
+/// *Force Push…* stands apart from the pushes of every day in the *Repository* menu: a
+/// separator before it (interface review 0.33, X12), and the warning's color in the code.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_force_push__e2e_the_repository_menu_sets_force_push_apart() {
+    run_isolated!(
+        "sync_force_push__e2e_the_repository_menu_sets_force_push_apart",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Repository");
+            d.settle();
+            let pull_from = lowest(&d, "Pull From…").0.y;
+            let push_to = lowest(&d, "Push To…").0.y;
+            let force = lowest(&d, "Force Push…").0.y;
+            assert!(
+                force - push_to > (push_to - pull_from) + 3.0,
+                "a separator before Force Push…: {pull_from} {push_to} {force}"
+            );
+        }
+    );
+}

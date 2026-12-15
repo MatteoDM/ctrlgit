@@ -154,3 +154,73 @@ pub fn segment_button(label: impl Into<String>, selected: bool) -> egui::Button<
     };
     button.corner_radius(CornerRadius::same(RADIUS))
 }
+
+/// Adds `widget`, off when `why` says why it can't act now: a dimmed control says why on hover,
+/// never only after a click (milestone M5; interface review of 0.33, A7). The menus, the action
+/// bar and the Settings pages use this, not `add_enabled` with a condition alone
+/// (`no_menu_entry_is_off_without_a_reason`).
+pub fn add_or_why(
+    ui: &mut egui::Ui,
+    why: Option<&str>,
+    widget: impl egui::Widget,
+) -> egui::Response {
+    let response = ui.add_enabled(why.is_none(), widget);
+    match why {
+        Some(why) => response.on_disabled_hover_text(why),
+        None => response,
+    }
+}
+
+/// [`add_or_why`] for several entries at once: what `add` draws is off, and says `why` on
+/// hover, when `why` is set.
+pub fn ui_or_why<R>(
+    ui: &mut egui::Ui,
+    why: Option<&str>,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> egui::InnerResponse<R> {
+    let shown = ui.add_enabled_ui(why.is_none(), add);
+    match why {
+        Some(why) => {
+            egui::InnerResponse::new(shown.inner, shown.response.on_disabled_hover_text(why))
+        }
+        None => shown,
+    }
+}
+
+/// The label of a menu entry that deletes or discards: red, as every such entry is (interface
+/// review 0.33, X2), and muted while it can't run. The entry asks first, through
+/// `request_destructive` or a dialog of its own.
+pub fn danger_item(label: impl Into<String>, enabled: bool) -> egui::RichText {
+    egui::RichText::new(label).color(if enabled { danger() } else { text_muted() })
+}
+
+/// A question asked in place, under what it is about, framed in the warning color: the
+/// question, then *Cancel* and `yes`. `Some(true)` on `yes`, `Some(false)` on *Cancel*, `None`
+/// while it waits. For what is removed from CtrlGit's own lists (a category, a server, a
+/// token), where a dialog over the window would hide what is asked about.
+pub fn inline_question(ui: &mut egui::Ui, question: &str, yes: &str) -> Option<bool> {
+    let mut answer = None;
+    egui::Frame::new()
+        .inner_margin(egui::Margin::same(6))
+        .corner_radius(CornerRadius::same(RADIUS_ROW))
+        .stroke(Stroke::new(1.0, warning()))
+        .show(ui, |ui| {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(question)
+                        .font(font_small())
+                        .color(warning()),
+                )
+                .wrap(),
+            );
+            ui.horizontal(|ui| {
+                if ui.button("Cancel").clicked() {
+                    answer = Some(false);
+                }
+                if ui.button(yes).clicked() {
+                    answer = Some(true);
+                }
+            });
+        });
+    answer
+}

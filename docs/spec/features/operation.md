@@ -250,8 +250,9 @@ Continues the operation once without the repository's hooks, when a hook (`pre-c
 - **Danger**: None: the hooks are skipped once, at the user's request.
 - **Undo**: as `operation.continue-operation`.
 - **After**: as `operation.continue-operation`; the Git Console shows the commands ran without hooks.
-- **Refuses**: palette: *Nothing in progress to continue: Git: Retry Without Hooks runs again what the hook stopped*
-  (a hook stopped an action that left nothing in progress), *No merge, rebase, cherry-pick or revert in progress*,
+- **Refuses**: palette: *Nothing in progress to continue: <command> runs again what the hook stopped* (a hook stopped
+  an action that left nothing in progress; `<command>` is the retry as the palette lists it then, such as *Git: Push
+  Without Hooks*), *No merge, rebase, cherry-pick or revert in progress*,
   *Resolve the conflicts first, then mark them resolved*, *This repository runs no hooks*. Core: *A <kind> is not
   continued without hooks.*, *Could not create an empty hooks folder.*
 - **Uses**: `operation.continue-operation`, `hooks.retry-without-hooks`.

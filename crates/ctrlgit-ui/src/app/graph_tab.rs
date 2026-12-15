@@ -40,6 +40,27 @@ impl CtrlGitApp {
         }
     }
 
+    /// The commits an interactive cherry-pick in `root` made, once its job has ended: selected
+    /// in the graph in place of those it picked, the newest the one a Shift+click goes from.
+    pub(super) fn select_picked_commits(&mut self, root: &str) {
+        let Some((at, cell)) = &self.picked_commits else {
+            return;
+        };
+        if at != root {
+            return;
+        }
+        let Some(commits) = cell.get().cloned() else {
+            return;
+        };
+        self.picked_commits = None;
+        if commits.is_empty() || root != self.repo_root {
+            return;
+        }
+        self.graph_state.last_clicked_hash = commits.first().cloned();
+        self.selected_hashes = commits.into_iter().collect();
+        self.update_commit_selection_details();
+    }
+
     /// A click on a file of the inspector's list (a commit's, a comparison's, or the changes
     /// shown without a commit): its diff, read on a thread.
     pub(super) fn open_listed_file(&mut self, file: FileChange) {
@@ -132,6 +153,12 @@ impl CtrlGitApp {
                             match action {
                                 InspectorAction::SetFileView { tree } => self.set_file_view(tree),
                                 InspectorAction::SelectFile(file) => self.open_listed_file(file),
+                                InspectorAction::OpenFileAsCommitted(file) => {
+                                    self.open_listed_file(file);
+                                    self.diff_file_mode = true;
+                                    self.diff_blame_active = false;
+                                    self.diff_history_active = false;
+                                }
                                 InspectorAction::SelectWorkingFile { file, is_staged } => {
                                     self.select_working_file(file, is_staged);
                                 }
@@ -686,7 +713,7 @@ impl CtrlGitApp {
                                     self.toggle_trim_whitespace();
                                 }
                                 let guessed = self.file_encodings.get(&file.path).is_some_and(|c| c == ctrlgit_core::encoding::GUESS);
-                                encoding_choice = ui.add_enabled_ui(wraps, |ui| encoding_picker(
+                                encoding_choice = crate::buttons::ui_or_why(ui, (!wraps).then_some("Only for a text diff or a file shown as text"), |ui| encoding_picker(
                                     ui,
                                     self.diff_encoding.unwrap_or(ctrlgit_core::encoding::UTF8),
                                     guessed,
@@ -743,7 +770,7 @@ impl CtrlGitApp {
                                     }
                                 }
                             }
-                            if ui.add_enabled_ui(!nested, |ui| toolbar::history_toggle(ui, self.diff_history_active)).inner {
+                            if crate::buttons::ui_or_why(ui, nested.then_some("A repository of its own: open it to see its history"), |ui| toolbar::history_toggle(ui, self.diff_history_active)).inner {
                                 self.diff_history_active = !self.diff_history_active;
                                 self.diff_blame_active = false;
                                 self.diff_file_mode = false;
@@ -779,7 +806,7 @@ impl CtrlGitApp {
                                         .font(font_small())
                                         .color(text_secondary()),
                                 ).corner_radius(CornerRadius::same(crate::theme::RADIUS_ROW));
-                                if ui.add(clear_btn).on_hover_text("Clear the Selection (Esc)").clicked() {
+                                if ui.add(clear_btn).on_hover_text(crate::keys::Shortcut::Escape.hint("Clear the Selection")).clicked() {
                                     diff_action = Some(DiffAction::ClearSelection);
                                 }
 
@@ -868,7 +895,7 @@ impl CtrlGitApp {
                                     );
                                     if ui
                                         .add(unstage_btn)
-                                        .on_hover_text("Unstage this file and show the next staged one (Space)")
+                                        .on_hover_text(crate::keys::Shortcut::StageAndNext.hint("Unstage this file and show the next staged one"))
                                         .clicked()
                                         && self.is_listed_change(&file.path, true)
                                     {
@@ -893,7 +920,7 @@ impl CtrlGitApp {
                                     );
                                     if ui
                                         .add(stage_btn)
-                                        .on_hover_text("Stage this file and show the next unstaged one (Space)")
+                                        .on_hover_text(crate::keys::Shortcut::StageAndNext.hint("Stage this file and show the next unstaged one"))
                                         .clicked()
                                         && self.is_listed_change(&file.path, false)
                                     {
@@ -1481,7 +1508,11 @@ impl CtrlGitApp {
                             self.handle_branch_action(ui.ctx(), action);
                         }
                         GraphAction::DeleteRemoteBranchPrompt(name) => {
-                            self.open_dialog(self.repo_root.clone(), PromptModal::DeleteRemoteBranchConfirm { name });
+                            // As from the sidebar: one confirmation, which names the remote
+                            // (interface review of 0.33, X1).
+                            self.request_destructive(DestructiveAction::DeleteRemoteBranches {
+                                names: vec![name],
+                            });
                         }
                         GraphAction::DeleteTag(name) => {
                             self.request_destructive(self.delete_tags(vec![name]));
@@ -1551,6 +1582,15 @@ impl CtrlGitApp {
                         GraphAction::CherryPick(hashes) => self.replay_commits(false, hashes),
                         GraphAction::RewordCommits(hashes) => {
                             self.open_branch_rebase_editor(&hashes, true);
+                        }
+                        GraphAction::SquashCommits(hashes) => self.open_branch_rebase_editor_with(
+                            &hashes,
+                            Some(ctrlgit_core::interactive_rebase::RebaseAction::Squash),
+                            false,
+                        ),
+                        GraphAction::CopyHashes(hashes) => {
+                            ui.ctx().copy_text(hashes.join("\n"));
+                            self.set_status(format!("Copied {} commit hashes", hashes.len()));
                         }
                         GraphAction::InteractiveRebase(hash) => {
                             self.open_branch_rebase_editor(&[hash], false);
@@ -1655,8 +1695,19 @@ impl CtrlGitApp {
                         }
                         GraphAction::CopySubject(subject) => {
                             ui.ctx().copy_text(subject);
-                            self.set_status("Copied commit message");
+                            self.set_status("Copied commit subject");
                         }
+                        GraphAction::CopyMessage(hash) => self.read_then(
+                            "copy-message",
+                            move |root| ctrlgit_core::ops::commit_message(root, &hash),
+                            |app, read| match read {
+                                Ok(message) => {
+                                    app.repaint.copy_text(message);
+                                    app.set_status("Copied commit message");
+                                }
+                                Err(e) => app.set_status(format!("Could not read the commit message: {e}")),
+                            },
+                        ),
                         GraphAction::OpenCommitOnService(hash) => self.open_commit_on_service(&hash),
                         GraphAction::OpenCommitInDiffTool { hash, parents } => {
                             self.commit_in_diff_tool(hash, parents)
@@ -1702,127 +1753,134 @@ impl CtrlGitApp {
                     });
                 });
             } else {
-                // Nothing open (a first start among them): what the window is for, and the
-                // three ways in, as git clients usually offer them. The window
-                // is theirs (`first_screen_alone`); in a short one the room above them gives
-                // way, and what is left scrolls: at the smallest size, with eight recent
-                // repositories, the list goes past the window's bottom (review 2026-12-01b, M4).
-                let room = ui.available_height();
-                let drawn_id = egui::Id::unique("first_screen_height");
-                let drawn: f32 = ui.ctx().data(|d| d.get_temp(drawn_id)).unwrap_or(0.0);
-                let above = (room * 0.3).min(room - drawn - 16.0).max(16.0);
-                egui::ScrollArea::vertical()
-                    .id_salt("first_screen")
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                    ui.vertical_centered(|ui| {
-                        ui.add_space(above);
-                        let top = ui.min_rect().bottom();
-                        crate::icons::ui_codicon(ui, Codicon::GitBranch, ui_px(34.0), text_dim());
-                        ui.add_space(10.0);
-                        ui.label(
-                            egui::RichText::new("No repository open")
-                                .font(font_heading())
-                                .color(text_primary()),
-                        );
-                        ui.add_space(2.0);
-                        ui.label(
-                            egui::RichText::new("Open a folder that holds one, or clone or create one.")
-                                .font(font_small())
-                                .color(text_muted()),
-                        );
-                        ui.add_space(14.0);
-                        // One width for the three, the widest label's.
-                        let way_in = vec2(ui_px(220.0), 0.0);
-                        if ui
-                            .add_sized(way_in, crate::buttons::solid_button(
-                                "Open a Repository…",
-                                crate::buttons::Tone::Accent,
-                            ))
-                            .on_hover_text(crate::keys::Shortcut::OpenRepository.hint("Choose a repository's folder"))
-                            .clicked()
-                        {
-                            self.open_repository_dialog();
-                        }
-                        ui.add_space(6.0);
-                        if ui
-                            .add_sized(way_in, egui::Button::new("Clone a Repository…"))
-                            .on_hover_text(crate::keys::Shortcut::CloneRepository.hint("Clone from a URL or from an account's repositories"))
-                            .clicked()
-                        {
-                            self.open_clone_dialog();
-                        }
-                        ui.add_space(6.0);
-                        if ui
-                            .add_sized(way_in, egui::Button::new("Create a New Repository…"))
-                            .on_hover_text("Start a new repository, with a .gitignore, a license, a README and a remote if you want them")
-                            .clicked()
-                        {
-                            self.open_init_dialog();
-                        }
-                        // The repositories opened last, one click away.
-                        let recent: Vec<String> = self
-                            .config
-                            .recent_repos
-                            .iter()
-                            .filter(|path| !path.trim().is_empty())
-                            .take(WELCOME_RECENT_REPOS)
-                            .cloned()
-                            .collect();
-                        if !recent.is_empty() {
-                            ui.add_space(22.0);
-                            ui.label(
-                                egui::RichText::new("Recent")
-                                    .font(font_small())
-                                    .strong()
-                                    .color(text_muted()),
-                            );
-                            ui.add_space(4.0);
-                            let width = ui.available_width().min(ui_px(420.0));
-                            for path in recent {
-                                let name = repo_display_name(&path);
-                                let row = ui.allocate_ui(vec2(width, 0.0), |ui| {
-                                    ui.horizontal(|ui| {
-                                        let link = ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&name)
-                                                    .font(font_body())
-                                                    .color(accent()),
-                                            )
-                                            .truncate()
-                                            .sense(Sense::click()),
-                                        );
-                                        ui.add(
-                                            egui::Label::new(
-                                                egui::RichText::new(&path)
-                                                    .font(font_small())
-                                                    .color(text_dim()),
-                                            )
-                                            .truncate(),
-                                        );
-                                        link
-                                    })
-                                    .inner
-                                });
-                                let link = row
-                                    .inner
-                                    .on_hover_text(format!("Open {path}"))
-                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
-                                if link.clicked() {
-                                    self.open_repository(path);
-                                }
-                            }
-                        }
-                        // How tall it is under the room above, for the next frame's room.
-                        let height = (ui.min_rect().bottom() - top).ceil();
-                        if height != drawn {
-                            ui.ctx().data_mut(|d| d.insert_temp(drawn_id, height));
-                            ui.ctx().request_repaint();
-                        }
-                    });
-                    });
+                self.render_first_screen(ui);
             }
         });
+    }
+
+    /// The first screen: nothing open (a first start among them). The Graph tab shows it, and
+    /// Compare and Reflog show it too rather than ask git about no repository (interface review
+    /// of 0.33, F1).
+    pub(super) fn render_first_screen(&mut self, ui: &mut egui::Ui) {
+        // Nothing open (a first start among them): what the window is for, and the
+        // three ways in, as git clients usually offer them. The window
+        // is theirs (`first_screen_alone`); in a short one the room above them gives
+        // way, and what is left scrolls: at the smallest size, with eight recent
+        // repositories, the list goes past the window's bottom (review 2026-12-01b, M4).
+        let room = ui.available_height();
+        let drawn_id = egui::Id::unique("first_screen_height");
+        let drawn: f32 = ui.ctx().data(|d| d.get_temp(drawn_id)).unwrap_or(0.0);
+        let above = (room * 0.3).min(room - drawn - 16.0).max(16.0);
+        egui::ScrollArea::vertical()
+            .id_salt("first_screen")
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+            ui.vertical_centered(|ui| {
+                ui.add_space(above);
+                let top = ui.min_rect().bottom();
+                crate::icons::ui_codicon(ui, Codicon::GitBranch, ui_px(34.0), text_dim());
+                ui.add_space(10.0);
+                ui.label(
+                    egui::RichText::new("No repository open")
+                        .font(font_heading())
+                        .color(text_primary()),
+                );
+                ui.add_space(2.0);
+                ui.label(
+                    egui::RichText::new("Open a folder that holds one, or clone or create one.")
+                        .font(font_small())
+                        .color(text_muted()),
+                );
+                ui.add_space(14.0);
+                // One width for the three, the widest label's.
+                let way_in = vec2(ui_px(220.0), 0.0);
+                if ui
+                    .add_sized(way_in, crate::buttons::solid_button(
+                        "Open a Repository…",
+                        crate::buttons::Tone::Accent,
+                    ))
+                    .on_hover_text(crate::keys::Shortcut::OpenRepository.hint("Choose a repository's folder"))
+                    .clicked()
+                {
+                    self.open_repository_dialog();
+                }
+                ui.add_space(6.0);
+                if ui
+                    .add_sized(way_in, egui::Button::new("Clone a Repository…"))
+                    .on_hover_text(crate::keys::Shortcut::CloneRepository.hint("Clone from a URL or from an account's repositories"))
+                    .clicked()
+                {
+                    self.open_clone_dialog();
+                }
+                ui.add_space(6.0);
+                if ui
+                    .add_sized(way_in, egui::Button::new("Create a New Repository…"))
+                    .on_hover_text("Start a new repository, with a .gitignore, a license, a README and a remote if you want them")
+                    .clicked()
+                {
+                    self.open_init_dialog();
+                }
+                // The repositories opened last, one click away.
+                let recent: Vec<String> = self
+                    .config
+                    .recent_repos
+                    .iter()
+                    .filter(|path| !path.trim().is_empty())
+                    .take(WELCOME_RECENT_REPOS)
+                    .cloned()
+                    .collect();
+                if !recent.is_empty() {
+                    ui.add_space(22.0);
+                    ui.label(
+                        egui::RichText::new("Recent")
+                            .font(font_small())
+                            .strong()
+                            .color(text_muted()),
+                    );
+                    ui.add_space(4.0);
+                    let width = ui.available_width().min(ui_px(420.0));
+                    for path in recent {
+                        let name = repo_display_name(&path);
+                        let row = ui.allocate_ui(vec2(width, 0.0), |ui| {
+                            ui.horizontal(|ui| {
+                                let link = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&name)
+                                            .font(font_body())
+                                            .color(accent()),
+                                    )
+                                    .truncate()
+                                    .sense(Sense::click()),
+                                );
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&path)
+                                            .font(font_small())
+                                            .color(text_dim()),
+                                    )
+                                    .truncate(),
+                                );
+                                link
+                            })
+                            .inner
+                        });
+                        let link = row
+                            .inner
+                            .on_hover_text(format!("Open {path}"))
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if link.clicked() {
+                            self.open_repository(path);
+                        }
+                    }
+                }
+                // How tall it is under the room above, for the next frame's room.
+                let height = (ui.min_rect().bottom() - top).ceil();
+                if height != drawn {
+                    ui.ctx().data_mut(|d| d.insert_temp(drawn_id, height));
+                    ui.ctx().request_repaint();
+                }
+            });
+            });
     }
 }
 

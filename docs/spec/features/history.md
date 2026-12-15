@@ -206,7 +206,9 @@ Shows the whole file as the selected commit has it, read-only, instead of its ch
 - **Implemented in**: `render_diff_file` and `committed_version` (`crates/ctrlgit-ui/src/app/diffs.rs`); the toggle in
   `app/graph_tab.rs`.
 - **Entry points**: **Show the File as Committed** in a commit's diff header (for a working change the same place is
-  *Edit File*, `diff.edit-file`); its right-click menu: *Show History of Selected Lines*, *Copy*, *Select All*.
+  *Edit File*, `diff.edit-file`); *Open This Version* in the menu of a file of a commit, a stash or a range (whose
+  *Edit Working-Tree File* and *Open Working-Tree File in <editor>* name the working tree's file they open); its
+  right-click menu: *Show History of Selected Lines*, *Copy*, *Select All*.
 - **Offered when**: a commit's diff is open, not a hex diff nor a submodule.
 - **Plan**: `git show <rev>:<path>` once per commit and path (`rev` is the commit, or its parent for a file it deleted;
   with several commits selected, the newer side).
@@ -214,13 +216,15 @@ Shows the whole file as the selected commit has it, read-only, instead of its ch
 - **After**: the file with line numbers and syntax colours; blame and history turn off.
 - **Refuses**: *Reading the file…* meanwhile; *This file is not UTF-8 text.*; *No commit is selected.*
 - **Uses**: `history.line-history`, `diff.show`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_the_file_of_a_commit_is_shown_as_committed`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_the_file_of_a_commit_is_shown_as_committed`,
+  `changes.rs::history_file_as_committed__e2e_open_this_version_from_the_file_menu_edits_nothing`.
 - **Differs**: no palette command shows the file as committed (`feature-completeness` skill; none in
   `modals/command_palette.rs`).
 
 Acceptance:
 
 - [ ] **Show the File as Committed** on a commit that wrote `two` into a file shows `two`, and opens no editor.
+- [ ] *Open This Version* in a commit's file menu shows the file as the commit has it, not the working tree's.
 - [ ] A file the commit deleted is shown as its parent had it.
 - [ ] A file that is not UTF-8 says *This file is not UTF-8 text.*
 

@@ -133,7 +133,8 @@ commits again), a merge as its changes against its first parent, a stash as its 
   `ctrlgit-core/tests/patch_files.rs::a_merge_is_exported_as_its_changes_against_its_first_parent`,
   `ctrlgit-core/tests/patch_files.rs::every_export_is_a_patch_git_applies_whatever_the_diff_configuration`,
   `ctrlgit-core/tests/patch_files.rs::a_relative_destination_is_in_the_repository_not_where_the_app_was_started`,
-  `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`.
+  `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`,
+  `changes.rs::patch_export_archive__e2e_the_palette_exports_the_commit_selected`.
 - **Differs**: there is no palette command to export `HEAD` (or the selected commit) as a patch, a target that needs no
   mouse (`feature-completeness` rule 1); the patch group of `PaletteCommand::ALL`,
   `crates/ctrlgit-ui/src/modals/command_palette.rs:587-589`, has Apply, the working changes and the archive only. The
@@ -206,7 +207,9 @@ choice.
   `PromptModal::ExportArchive` (`app/prompt_modal.rs`).
 - **Entry points**: a commit's menu in the graph *Export Commit* → *As Archive (.zip / .tar.gz)...*; a branch's menu
   *Export Branch as Archive...*; a tag's menu in the sidebar *Export Tag as Archive...*; a reflog entry's *Export Entry
-  as Archive...*; the command palette (the branch checked out, or `HEAD`).
+  as Archive...*; the command palette: *Git: Export Current Branch as Archive (.zip / .tar.gz)…* (the branch checked
+  out, or `HEAD`), titled *Git: Export Selected Commit as Archive (.zip / .tar.gz)…* while one commit is selected in the
+  graph, which it then exports.
 - **Commands**: `PaletteCommand::ExportArchive`
 - **Offered when**: the repository has a commit.
 - **Asks**: **Export Archive**: *Revision / Tree-ish to archive:* (the target), *Archive Format:* "ZIP (.zip)" (the
@@ -231,11 +234,13 @@ choice.
 
 Acceptance:
 
-- [ ] *Git: Export Repository / Commit as Archive (.zip / .tar.gz)…* on `main` opens **Export Archive** with `main`, the
+- [ ] *Git: Export Current Branch as Archive (.zip / .tar.gz)…* on `main` opens **Export Archive** with `main`, the
       prefix `<repo>-main/` and the path `<repo>-main.zip` in the repository's top folder.
 - [ ] **Export Archive** runs `git archive --format=zip --output=<path> --prefix=<repo>-main/ main`; the file exists and
       is not empty.
 - [ ] A path ending in `.tar.gz` writes a gzip tarball (`--format=tar.gz`).
+- [ ] With one commit selected in the graph, the palette's command is titled *Git: Export Selected Commit as Archive
+      (.zip / .tar.gz)…* and opens **Export Archive** with that commit.
 - [ ] In a repository with no commit, the command is dimmed with "The repository has no commit yet".
 - [ ] A relative destination `out/x.zip` is written under the repository's top folder (fails today when `out` does not
       exist there).

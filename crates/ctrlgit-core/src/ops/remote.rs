@@ -2150,10 +2150,10 @@ pub fn prune_all_remotes(root: &str) -> AppResult<String> {
     args.extend(remotes);
     let out = git_exec(root, &args)?;
     let pruned: Vec<&str> = out.lines().filter(|l| l.contains("[pruned]")).collect();
-    Ok(if pruned.is_empty() {
-        "No stale remote branches to prune".to_string()
-    } else {
-        format!("Pruned {} stale remote branch(es)", pruned.len())
+    Ok(match pruned.len() {
+        0 => "No stale remote branches to prune".to_string(),
+        1 => "Pruned 1 stale remote branch".to_string(),
+        n => format!("Pruned {n} stale remote branches"),
     })
 }
 

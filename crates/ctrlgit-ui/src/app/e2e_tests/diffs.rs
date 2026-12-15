@@ -3731,3 +3731,56 @@ fn e2e_files_linked_out_of_the_repository_are_not_shown_by_a_diff_or_the_file_vi
         }
     );
 }
+
+/// After an interactive cherry-pick the graph selects the commits it made, not those it
+/// picked, and the status says how many and onto which branch (interface review 0.33, F3).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn pick_cherry_pick__e2e_the_commits_made_are_selected_and_counted() {
+    run_isolated!(
+        "pick_cherry_pick__e2e_the_commits_made_are_selected_and_counted",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-qb", "topic", "HEAD~1"]);
+            fs::write(repo.join("one.txt"), "one\n").unwrap();
+            git(&repo, &["add", "one.txt"]);
+            git(&repo, &["commit", "-qm", "topic one"]);
+            fs::write(repo.join("two.txt"), "two\n").unwrap();
+            git(&repo, &["add", "two.txt"]);
+            git(&repo, &["commit", "-qm", "topic two"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["stash", "pop", "-q"]);
+            let picked: HashSet<String> = ["topic", "topic~1"]
+                .iter()
+                .map(|rev| git_stdout(&repo, &["rev-parse", rev]).trim().to_string())
+                .collect();
+            let mut d = Driver::open(&repo);
+            d.app.selected_hashes = picked.clone();
+            d.context_click_label("topic two");
+            d.click_label("\u{E830} Cherry-Pick 2 commit(s)...");
+            d.target("Start Cherry-Pick").expect("the editor is shown");
+            d.click_label("Start Cherry-Pick");
+            d.run_until("the cherry-pick to finish", |app| {
+                app.rebase_editor.is_none()
+                    && !app.git_action_running()
+                    && app.local_jobs_pending == 0
+            });
+            d.settle();
+
+            let made: HashSet<String> = ["main", "main~1"]
+                .iter()
+                .map(|rev| git_stdout(&repo, &["rev-parse", rev]).trim().to_string())
+                .collect();
+            assert_eq!(
+                git_stdout(&repo, &["log", "--format=%s", "-2", "main"]).trim(),
+                "topic two\ntopic one"
+            );
+            assert_eq!(
+                d.app.selected_hashes, made,
+                "the new commits, not {picked:?}"
+            );
+            assert_eq!(status_text(&d.app), "Cherry-picked 2 commits onto main.");
+        },
+    );
+}

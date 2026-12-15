@@ -105,8 +105,8 @@ pub fn change_steps(ui: &mut Ui, enabled: bool) -> Option<bool> {
         ui,
         ICON,
         enabled,
-        "Previous Change (Shift+F7)",
-        "Next Change (F7)",
+        &crate::keys::Shortcut::PreviousChange.hint("Previous Change"),
+        &crate::keys::Shortcut::NextChange.hint("Next Change"),
     )
 }
 
@@ -324,7 +324,8 @@ pub fn edit_state(ui: &mut Ui, dirty: bool) -> bool {
     if !right_to_left {
         state(ui);
     }
-    let clicked = ui.add_enabled(dirty, save).clicked();
+    let clicked =
+        crate::buttons::add_or_why(ui, (!dirty).then_some("No changes to save"), save).clicked();
     if right_to_left {
         state(ui);
     }

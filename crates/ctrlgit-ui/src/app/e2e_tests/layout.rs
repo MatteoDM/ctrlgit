@@ -42,7 +42,12 @@ fn e2e_the_view_menu_does_what_its_keys_do() {
         d.key(Key::Escape, Modifiers::NONE);
         assert!(!d.app.command_palette.is_open);
 
+        // In Help alone (interface review 0.33, A2).
         d.click_label("View");
+        assert!(!d.has("Keyboard Shortcuts"), "{:?}", d.visible_labels());
+        d.key(Key::Escape, Modifiers::NONE);
+        d.settle();
+        d.click_label("Help");
         d.click_label("Keyboard Shortcuts");
         assert_eq!(d.app.active_tab, AppTab::Settings);
         assert_eq!(
@@ -98,11 +103,10 @@ fn e2e_file_opens_a_repository_once_and_help_checks_for_updates() {
             );
             assert!(d.has(&Shortcut::OpenRepository.label()));
             assert!(!d.has("New Repository Tab…"), "{:?}", d.visible_labels());
-            assert!(
-                !d.has(&Shortcut::NewTab.label()),
-                "{:?}",
-                d.visible_labels()
-            );
+            // Ctrl+T is the first screen's new tab, apart from the folder dialog (0.33, C4).
+            assert!(d.has("New Tab"), "{:?}", d.visible_labels());
+            assert!(d.has(&Shortcut::NewTab.label()));
+            assert!(d.has(&Shortcut::Quit.label()), "{:?}", d.visible_labels());
             assert!(!d.has("Check for Updates"), "{:?}", d.visible_labels());
             d.key(Key::Escape, Modifiers::NONE);
             d.settle();
@@ -214,7 +218,8 @@ fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label(&format!("Local branch {long}"));
-            d.click_label("\u{E4A6} Delete Branch");
+            d.click_label("\u{E4A6} Delete Branch...");
+            d.click_label("Delete branch");
             // `git branch -d` runs in the background and refuses; the dialog then offers -D.
             d.run_until("the unmerged branch to offer -D", |app| {
                 matches!(
@@ -876,9 +881,12 @@ fn fd_long_name_dialogs_at_the_narrowest_window() {
                 },
             ),
             (
-                "Confirm Delete Remote Branch",
-                PromptModal::DeleteRemoteBranchConfirm {
-                    name: format!("origin/{long}"),
+                "Delete Remote Branch",
+                PromptModal::DestructiveConfirm {
+                    action: DestructiveAction::DeleteRemoteBranches {
+                        names: vec![format!("origin/{long}")],
+                    },
+                    read: crate::app::prompt_modal::GuardRead::NotAsked,
                 },
             ),
             (
@@ -1313,4 +1321,120 @@ fn e2e_the_status_bar_shows_whole_what_the_bin_took() {
         }
         d.viewport = VIEWPORT;
     });
+}
+
+/// The four menus stay on the bar while their titles fit: *View* and *Help* went into *File*
+/// under 1550 px with the bar half empty. *View* starts with the tabs, the Reflog by its one
+/// name and key, and ticks what is on; *Keyboard Shortcuts* is in *Help* alone (interface review
+/// 0.33, A1, A2, A4, X11).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_menu_bar__e2e_the_four_menus_stay_while_they_fit_and_view_ticks_what_is_on() {
+    run_isolated!(
+        "app_menu_bar__e2e_the_four_menus_stay_while_they_fit_and_view_ticks_what_is_on",
+        |area| {
+            use crate::keys::Shortcut;
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            for width in [1280.0, 1024.0] {
+                d.viewport = vec2(width, 800.0);
+                d.settle_until_still();
+                for title in ["File", "Repository", "View", "Help"] {
+                    let on_bar = d
+                        .texts
+                        .iter()
+                        .any(|hit| hit.text == title && hit.rect.top() < 40.0);
+                    assert!(
+                        on_bar,
+                        "{title} on the bar at {width} px: {:?}",
+                        d.visible_labels()
+                    );
+                }
+            }
+            d.viewport = VIEWPORT;
+            d.settle_until_still();
+
+            d.click_label("View");
+            assert_eq!(d.toggled("Graph"), Some(true), "{:?}", d.visible_labels());
+            assert_eq!(d.toggled("Compare"), Some(false));
+            assert_eq!(d.toggled("Reflog Explorer"), Some(false));
+            assert!(d.has(&Shortcut::Reflog.label()));
+            assert_eq!(d.toggled("Left Sidebar"), Some(d.app.is_sidebar_visible()));
+            assert_eq!(
+                d.toggled("Inspector Panel"),
+                Some(d.app.is_inspector_visible())
+            );
+            assert_eq!(d.toggled("Git Console"), Some(false));
+            assert_eq!(d.toggled("Terminal Drawer"), Some(false));
+            assert_eq!(d.toggled("Word Wrap"), Some(d.app.config.diff_word_wrap));
+            assert!(!d.has("Keyboard Shortcuts"));
+            d.click_label("Reflog Explorer");
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Reflog);
+
+            d.click_label("View");
+            assert_eq!(d.toggled("Reflog Explorer"), Some(true));
+            assert_eq!(d.toggled("Graph"), Some(false));
+            d.click_label("Git Console");
+            d.settle();
+            assert!(d.app.console_state.is_open);
+            d.click_label("View");
+            assert_eq!(d.toggled("Git Console"), Some(true), "ticked while open");
+            d.click_label("Graph");
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+        }
+    );
+}
+
+/// Under a dialog the keys of the window wait for it, one rule for all: Ctrl+B, Ctrl+Shift+B,
+/// Ctrl+J, Ctrl+` and the zoom moved the window behind a question (interface review 0.33, C7).
+/// Once the dialog is answered they work again.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_menu_bar__e2e_the_window_keys_wait_under_a_dialog() {
+    run_isolated!(
+        "app_menu_bar__e2e_the_window_keys_wait_under_a_dialog",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Create branch...");
+            assert!(d.app.prompt_modal.is_some(), "a dialog is open");
+            let inspector = d.app.is_inspector_visible();
+            let sidebar = d.app.is_sidebar_visible();
+            let zoom = d.app.config.ui_zoom_factor;
+            let ctrl = Modifiers {
+                ctrl: true,
+                command: true,
+                ..Default::default()
+            };
+            d.key(Key::B, ctrl);
+            d.key(
+                Key::B,
+                Modifiers {
+                    shift: true,
+                    ..ctrl
+                },
+            );
+            d.key(Key::J, ctrl);
+            d.key(Key::Backtick, Modifiers::CTRL);
+            d.key(Key::Equals, ctrl);
+            assert!(d.app.prompt_modal.is_some(), "the dialog stays");
+            assert_eq!(d.app.is_inspector_visible(), inspector, "Ctrl+B waits");
+            assert_eq!(d.app.is_sidebar_visible(), sidebar, "Ctrl+Shift+B waits");
+            assert!(!d.app.console_state.is_open, "Ctrl+J waits");
+            assert!(!d.app.terminal_state.is_open, "Ctrl+` waits");
+            assert_eq!(d.app.config.ui_zoom_factor, zoom, "the zoom waits");
+
+            d.key(Key::Escape, Modifiers::NONE);
+            assert!(d.app.prompt_modal.is_none());
+            d.key(Key::J, ctrl);
+            assert!(
+                d.app.console_state.is_open,
+                "Ctrl+J once the dialog is gone"
+            );
+            d.key(Key::B, ctrl);
+            assert_ne!(d.app.is_inspector_visible(), inspector, "Ctrl+B too");
+        }
+    );
 }

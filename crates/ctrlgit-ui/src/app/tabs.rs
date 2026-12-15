@@ -10,7 +10,7 @@ pub(super) fn editor_tab_label(path: &str) -> String {
 }
 
 pub(super) fn render_compare_tab(ui: &mut egui::Ui, active: bool) -> bool {
-    paint_tab_item(
+    tab_item_response(
         ui,
         TabStyle::Folder,
         active,
@@ -20,6 +20,31 @@ pub(super) fn render_compare_tab(ui: &mut egui::Ui, active: bool) -> bool {
         purple(),
         purple_bg(),
     )
+    .on_hover_text("Compare two commits, branches or tags (View → Compare)")
+    .clicked()
+}
+
+/// A primary tab with a tooltip: what it shows and its key, as *View* names them (interface
+/// review 0.33, X11).
+pub(super) fn render_primary_tab_hover(
+    ui: &mut egui::Ui,
+    active: bool,
+    icon: Codicon,
+    label: &str,
+    hover: &str,
+) -> bool {
+    tab_item_response(
+        ui,
+        TabStyle::Folder,
+        active,
+        icon,
+        label,
+        None,
+        accent(),
+        bg_selected(),
+    )
+    .on_hover_text(hover)
+    .clicked()
 }
 
 /// A primary tab of the title bar (Graph, Changes, ...).
@@ -146,6 +171,20 @@ fn paint_tab_item(
     tint: egui::Color32,
     active_bg: egui::Color32,
 ) -> bool {
+    tab_item_response(ui, style, active, icon, label, badge, tint, active_bg).clicked()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn tab_item_response(
+    ui: &mut egui::Ui,
+    style: TabStyle,
+    active: bool,
+    icon: Codicon,
+    label: &str,
+    badge: Option<usize>,
+    tint: egui::Color32,
+    active_bg: egui::Color32,
+) -> egui::Response {
     let padding = vec2(8.0, 4.0);
     let icon_size = 14.0;
     let font = font_body();
@@ -228,7 +267,7 @@ fn paint_tab_item(
             );
         }
     }
-    resp.clicked()
+    resp
 }
 
 #[cfg(test)]

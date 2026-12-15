@@ -280,6 +280,20 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     il rosso per tutte le voci di menu, con il test della 6c esteso a tutte. **L.**
   - **Il resto di M4**: i comandi della palette che mancano, scheda per scheda (milestone M4 della
     specifica), oltre a quelli che entrano nella 6b. **L.**
+  - **Dalla 6b** (15/12/2026, esiti nella revisione), ciò che la fase ha lasciato:
+    - **A7, i dialoghi**: il test delle voci spente senza motivo legge la barra e i menu contestuali, non i
+      dialoghi (`prompt_modal` 17 pulsanti spenti senza `on_disabled_hover_text` vicino, `clone_repo` 6,
+      `init_repo` 3, e altri). Ognuno va guardato e il test esteso ai loro file. **S.**
+    - **F3, il cherry-pick di un merge** (`-m`, dalla domanda *ReplayMerge* di `prompt_modal`) non sposta la
+      selezione sul commit nuovo né lo conta, come fa il cherry-pick normale. **S.**
+    - **Quick Stash nella palette**: la voce *Quick Stash (Include Untracked)* c'è nei menu, un comando della
+      palette no (con il resto di M4). **S.**
+    - **Forget Host** delle impostazioni SSH non chiede: la proposta di B4 non lo nominava, e l'host si
+      riapprende alla connessione successiva (chiedendo di nuovo la fiducia). Da decidere se chiedere. **S.**
+    - **La barra in una finestra di 700 px**: le schede *Graph*, *Compare*, *Reflog* e *Changes* tagliano il titolo
+      *Repository* ("Reposit"), già prima della 6b (foto `L05-hidden-banner-700.png` della revisione). A1 piega
+      *View* e *Help* dentro *File*; a quella larghezza servirebbe piegare anche *Repository*, o accorciare le schede.
+      **S.**
 
   **Fatto quando** ogni punto è fatto con il suo test e la sua scheda, o Matteo lo toglie.
 
@@ -848,6 +862,15 @@ Pull request e CI (dallo stesso piano):
   scelta da fare per tutti i servizi insieme.
 
 ### Bassa priorità
+
+- [ ] **I tasti della finestra mentre si scrive in un campo** (fase 6b della 0.33, 15/12/2026; C7 di
+  [`reviews/REVISIONE_INTERFACCIA_0.33.md`](reviews/REVISIONE_INTERFACCIA_0.33.md), lasciato per scelta). La 6b
+  ferma `Ctrl+B`, `Ctrl+Shift+B`, `Ctrl+J`, `` Ctrl+` ``, F5, lo zoom, `Alt+Z` e `Ctrl+Shift+V` sotto un dialogo, come
+  chiedeva la proposta. Mentre il cursore è in un campo di testo (il messaggio di commit, una ricerca) restano attivi,
+  mentre `Ctrl+H` e Undo aspettano: i campi non usano quei tasti, come nelle altre applicazioni, ma la regola non è
+  una sola. **Fatto quando** Matteo decide se aspettano anche mentre si scrive; se sì, il controllo `typing` di
+  `app/shortcuts.rs` li copre e il test `layout.rs::app_menu_bar__e2e_the_window_keys_wait_under_a_dialog` lo prova
+  anche con un campo a fuoco fuori da un dialogo.
 
 - [ ] **I residui delle due contro-revisioni della fase 4 della 0.33** (14/12/2026), lasciati per scelta:
   - l'impronta dei riferimenti del grafo (`graph/canvas.rs::update_cache`) passa a ogni frame anche

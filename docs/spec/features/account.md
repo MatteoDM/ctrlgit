@@ -47,7 +47,9 @@ or email where the service needs one, its server URL, so that CtrlGit can read i
 - **Reads**: the keychain, once, on a thread of its own (*Reading the system keychain…* meanwhile).
 - **Thread**: window for the form; the keychain is written by the secrets' own thread (`secrets::flush` on exit
   waits up to 2 s).
-- **Danger**: None. **Clear Token** removes the token from the keychain without asking: it can be pasted again.
+- **Danger**: Confirm. **Clear Token…** asks in place first (*Clear the saved token? It is not revoked on <service>: to
+  use this account again, paste it or make a new one there.*, **Cancel** / **Clear Token**; interface review 0.33,
+  B4), then removes the token from the keychain.
 - **Undo**: none in CtrlGit: a cleared token is pasted again; the account is turned off with **Enable Integration**.
 - **After**: the badge says **Configured**, **No token set** or **Disabled**; the line under the token says
   *Saved in the system keychain (Secret Service, Keychain or Credential Manager), never in config.json*, or *The
@@ -60,7 +62,8 @@ or email where the service needs one, its server URL, so that CtrlGit can read i
   `secrets.rs::old_config_files_move_their_secrets_to_the_keychain`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_settings_cloud_and_forge_integrations`,
   `remotes.rs::e2e_settings_say_when_the_keychain_cannot_keep_a_token`,
-  `repo_management.rs::e2e_repository_management_shows_the_form_of_an_account_not_connected`.
+  `repo_management.rs::e2e_repository_management_shows_the_form_of_an_account_not_connected`,
+  `settings.rs::account_connect__e2e_clear_token_and_remove_server_ask_first`.
 
 Acceptance:
 
@@ -69,7 +72,8 @@ Acceptance:
       without it.
 - [ ] With the keychain unavailable, the token works until CtrlGit closes and Settings says *kept in memory for this
       session only*.
-- [ ] **Clear Token** leaves the badge **No token set**.
+- [ ] **Clear Token…** asks first; **Clear Token** in the question leaves the badge **No token set**, **Cancel** keeps
+      the token.
 - [ ] The clone window's **Connect {label}** form and the Settings tab edit the same account.
 
 ### `account.sign-in-with-browser` — Sign in with Git Credential Manager
@@ -152,7 +156,8 @@ An account for GitHub Enterprise, GitLab Self-Managed, Bitbucket Data Center or 
 - **Function**: `ctrlgit_core::config::IntegrationsConfig::custom_hosts`, `ctrlgit_core::config::forge_host_name`,
   `ctrlgit_core::forge::ForgeHosts` (the servers that make a remote's host a service).
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/integrations.rs` (tab **Self-hosted servers**, **Add a
-  server**).
+  server**, each server's **Remove…**, which asks in place first: *Remove the server <host>? Its address, token and
+  settings go from CtrlGit; the token is not revoked on the server.*, **Cancel** / **Remove Server**; B4).
 - Rules of its result:
   - A server page pasted from the browser gives the server's API address (`https://git.example.com/org/repo` →
     the server `git.example.com`).
@@ -161,13 +166,15 @@ An account for GitHub Enterprise, GitLab Self-Managed, Bitbucket Data Center or 
 - **Settings**: `ctrlgit.integrations` (`custom_hosts`, with `kind`, `host`, `collection`, `api_version`).
 - **Uses**: `account.connect`, `forge.service-of-remote`.
 - **Tested by**: `crates/ctrlgit-core/src/hosting/tests.rs::a_server_page_pasted_from_the_browser_gives_the_servers_api`,
-  `crates/ctrlgit-core/tests/config_forge_hosts.rs::a_settings_file_that_cannot_be_read_keeps_the_servers_of_the_accounts`.
+  `crates/ctrlgit-core/tests/config_forge_hosts.rs::a_settings_file_that_cannot_be_read_keeps_the_servers_of_the_accounts`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::account_connect__e2e_clear_token_and_remove_server_ask_first`.
 
 Acceptance:
 
 - [ ] A GitLab Self-Managed server at `git.example.com` makes `https://git.example.com/a/b.git` a GitLab remote.
 - [ ] A URL pasted with a path keeps only the server.
 - [ ] An unreadable `config.json` still knows the servers of the accounts.
+- [ ] A server's **Remove…** asks first; **Cancel** keeps it.
 
 ### `account.token-for-git` — The account's token for git over HTTPS
 

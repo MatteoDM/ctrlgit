@@ -3831,3 +3831,176 @@ fn fd_file_in_use_keeps_the_graph_keys() {
         );
     });
 }
+
+/// *Copy Commit Message* copies the whole message, subject and body; *Copy Subject* beside it
+/// copies the first line; each says what it copied. The entry that opens the commit's first
+/// file says so, not "in Stage" (interface review 0.33, B3).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_commit_menu__e2e_copy_commit_message_copies_the_whole_message() {
+    run_isolated!(
+        "graph_commit_menu__e2e_copy_commit_message_copies_the_whole_message",
+        |area| {
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &[
+                    "commit",
+                    "-q",
+                    "--allow-empty",
+                    "-m",
+                    "Third subject",
+                    "-m",
+                    "The body\nof two lines",
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.settle();
+
+            d.context_click_label("Third subject");
+            d.settle();
+            assert!(
+                d.has("\u{E23A} Open First Changed File"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("\u{E23A} View Diff in Stage"));
+            d.click_label("\u{E1CA} Copy Commit Message");
+            d.run_until("the message copied", |app| {
+                status_text(app) == "Copied commit message"
+            });
+            d.settle();
+            assert_eq!(
+                d.copied.as_deref(),
+                Some("Third subject\n\nThe body\nof two lines")
+            );
+
+            d.context_click_label("Third subject");
+            d.settle();
+            d.click_label("\u{E1CA} Copy Subject");
+            d.settle();
+            assert_eq!(d.copied.as_deref(), Some("Third subject"));
+            assert_eq!(status_text(&d.app), "Copied commit subject");
+        }
+    );
+}
+
+/// The graph's column menu names what it does: *Reset Columns* gives back the widths and shows
+/// the columns turned off (interface review 0.33, B3).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_columns__e2e_reset_columns_shows_the_columns_turned_off() {
+    run_isolated!(
+        "graph_columns__e2e_reset_columns_shows_the_columns_turned_off",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.app.graph_state.show_author = false;
+            d.settle();
+            assert!(!d.has("AUTHOR"), "{:?}", d.visible_labels());
+            d.context_click_label("GRAPH");
+            d.settle();
+            assert!(!d.has("Reset Column Widths"));
+            d.click_label("Reset Columns");
+            d.settle();
+            assert!(d.has("AUTHOR"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// With several commits selected, the menu on one of them offers only what acts on them all,
+/// Cherry-Pick, Revert, Squash and Copy Hashes first; the single-commit entries, which would act
+/// on the row clicked, are gone. Squash opens the rebase editor with the newer commits melded
+/// into the oldest, and asks for commits next to each other (interface review 0.33, B5).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_commit_menu__e2e_several_commits_selected_offer_only_what_acts_on_them_all() {
+    run_isolated!(
+        "graph_commit_menu__e2e_several_commits_selected_offer_only_what_acts_on_them_all",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "third"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "fourth"]);
+            let rev = |name: &str| git_stdout(&repo, &["rev-parse", name]).trim().to_string();
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.app.selected_hashes = ["HEAD", "HEAD~1", "HEAD~2"]
+                .iter()
+                .map(|r| rev(r))
+                .collect();
+            d.settle();
+            d.context_click_label("third");
+            d.settle();
+            let several = [
+                "\u{E830} Cherry-Pick 3 commit(s)...",
+                "\u{E08A} Revert 3 commit(s)",
+                "\u{E466} Squash 3 Commits...",
+                "\u{E1CA} Copy 3 Commit Hashes",
+            ];
+            for entry in several {
+                assert!(d.has(entry), "{entry}: {:?}", d.visible_labels());
+            }
+            for single in [
+                "\u{E182} Checkout Commit (detached HEAD)",
+                "\u{E038} Reset current branch to this...",
+                "\u{E0A0} Compare with HEAD",
+                "\u{E1CA} Copy Commit Hash (SHA)",
+                "\u{E1CA} Copy Commit Message",
+                "\u{E3D4} Create Branch Here...",
+                "\u{E3B4} Edit commit message...",
+            ] {
+                assert!(
+                    !d.has(single),
+                    "{single} acts on one commit: {:?}",
+                    d.visible_labels()
+                );
+            }
+            // The entries for all of them come first.
+            assert!(
+                text_rect(&d, several[0]).top() < text_rect(&d, "\u{E4A6} Drop 3 Commits...").top()
+            );
+            assert_eq!(d.enabled(several[2]), Some(true), "three commits in a row");
+
+            d.click_label(several[3]);
+            d.settle();
+            assert_eq!(
+                d.copied.as_deref(),
+                Some(format!("{}\n{}\n{}", rev("HEAD"), rev("HEAD~1"), rev("HEAD~2")).as_str())
+            );
+            assert_eq!(status_text(&d.app), "Copied 3 commit hashes");
+
+            d.context_click_label("third");
+            d.settle();
+            d.click_label(several[2]);
+            d.run_until("the rebase editor", |app| app.rebase_editor.is_some());
+            d.settle();
+            let editor = d.app.rebase_editor.as_ref().expect("the editor");
+            let actions: Vec<(String, ctrlgit_core::interactive_rebase::RebaseAction)> = editor
+                .rows
+                .iter()
+                .map(|row| (row.commit.hash.clone(), row.action))
+                .collect();
+            use ctrlgit_core::interactive_rebase::RebaseAction::{Pick, Squash};
+            assert_eq!(
+                actions,
+                [
+                    (rev("HEAD"), Squash),
+                    (rev("HEAD~1"), Squash),
+                    (rev("HEAD~2"), Pick)
+                ],
+                "the newer two melded into the oldest"
+            );
+            d.app.rebase_editor = None;
+            d.settle();
+
+            // Two commits apart: nothing to squash them into but what is between.
+            d.app.selected_hashes = ["HEAD", "HEAD~2"].iter().map(|r| rev(r)).collect();
+            d.settle();
+            d.context_click_label("fourth");
+            d.settle();
+            assert_eq!(d.enabled("\u{E466} Squash 2 Commits..."), Some(false));
+            assert!(d.has("\u{E0A0} Compare these two commits"));
+        }
+    );
+}
