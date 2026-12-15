@@ -1713,16 +1713,22 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
 
 ### Account e servizi veri
 
-- [ ] **Test Connection con un token valido** su GitHub, GitLab e Azure DevOps (soprattutto
-  Azure: `_apis/connectionData` senza versione), anche su un Azure DevOps Server.
-- [ ] **PR e MR di progetti privati** su GitLab e Azure DevOps: elenco, filtri, checkout.
-- [ ] **CLI `glab` e `az`** autenticati: stesso elenco e stesso checkout delle API REST.
+- [ ] **Test Connection con un token valido su Azure DevOps** (`_apis/connectionData` senza
+  versione), anche su un Azure DevOps Server. (GitHub e GitLab.com provati il 15/12/2026, fase 7
+  della 0.33: [`ACCOUNT_VERI_0.33.md`](reviews/ACCOUNT_VERI_0.33.md).)
+- [ ] **PR di progetti privati su Azure DevOps**: elenco, filtri, checkout. (GitLab.com provato il
+  15/12/2026 dalla REST: elenco, filtri, checkout di `refs/merge-requests/<n>/head`.)
+- [ ] **CLI `glab` e `az`** autenticati: stesso elenco e stesso checkout delle API REST. Il
+  15/12/2026 GitLab.com è passato solo dalla REST (`glab` non installato sul nodo Linux).
+  **Fatto quando** con `glab` autenticato l'elenco, i filtri e il checkout di una MR danno quello
+  che dà la REST, e lo stesso con `az` su Azure DevOps.
 - [ ] **Servizi mai provati con un account reale**: Bitbucket.org, Bitbucket Data Center, Azure
   DevOps e Azure DevOps Server, GitHub Enterprise, GitLab Self-Managed (solo server finti).
   Per Azure: creazione con `project.id`, chiavi SSH solo RSA.
 - [ ] **PR e CI di Bitbucket, creazione delle PR** (piano Bitbucket, PR e repository enormi): con
   account veri sui 5 servizi la creazione di una PR, la bozza, una PR già aperta, un fork (la
-  creazione è provata da Matteo su Linux, il 16/11/2026, su GitHub e GitLab: restano Bitbucket,
+  creazione è provata da Matteo su Linux, il 16/11/2026, su GitHub e GitLab, e di nuovo il
+  15/12/2026 nella fase 7 della 0.33 con la bozza e la PR già aperta: restano Bitbucket,
   Azure DevOps e i casi *Publish and Create* da `origin/main` e *Cancel* durante il push); su
   Bitbucket Cloud che il consumer OAuth di Git Credential Manager abbia `pullrequest` in lettura e
   scrittura e legga gli statuses, che `/commit/{hash}/statuses` accetti l'hash di 12 caratteri, cosa
@@ -1730,7 +1736,20 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
   `/rest/build-status/1.0` e `draft` prima della 8.18; i testi d'errore di GitLab, Data Center e
   Azure presi dalla documentazione.
 - [ ] **GitHub con organizzazioni**: il token di Git Credential Manager (`repo gist workflow`,
-  senza `read:org`) potrebbe non vederle tutte.
+  senza `read:org`) potrebbe non vederle tutte. Non provate il 15/12/2026 (fase 7 della 0.33):
+  l'account di Matteo non ha organizzazioni e Matteo ha scelto di non crearne una. **Fatto
+  quando** con un account membro di un'organizzazione il clone dalla lista mostra i suoi
+  repository (anche con il token di Git Credential Manager), e PR, checkout e CI di un repository
+  dell'organizzazione funzionano come su uno personale.
+- [ ] **La data nel dialogo delle pull request** (fase 7 della 0.33): *Browse & Check Out Pull
+  Requests…* scrive `updated 2026-12-15T12:42:26Z` (su GitLab con i millesimi), com'è nella
+  risposta del servizio. **Fatto quando** la data è scritta come nel resto dell'app (relativa o
+  nel formato delle Impostazioni), con un test.
+- [ ] **La PR già aperta detta prima di inviare** (fase 7 della 0.33): la finestra *Create Pull
+  Request* lo sa dalla lista caricata, ma lo dice solo la risposta del server (*… was already
+  open: #5*). **Fatto quando** con una PR aperta per lo stesso branch e la stessa destinazione la
+  finestra la nomina, con il suo link, prima di **Create**, e il pulsante principale la apre; con
+  un test.
 - [ ] **`gh` installato e non autenticato su un host** (review 2026-11-18, M29): l'intestazione
   delle pull request suggerisce `gh auth login` solo senza token e con un 401/403, e mostra
   l'errore REST da solo altrimenti; lo stesso con `glab` vero. (Il 404 senza token, che salta il

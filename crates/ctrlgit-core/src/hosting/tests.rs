@@ -1443,3 +1443,34 @@ fn several_requests_in_one_curl_process_give_each_answer_in_the_order_asked() {
     assert_eq!(requests.len(), urls.len());
     assert!(requests.iter().all(|r| header(r, "X-Test") == Some("yes")));
 }
+
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn account_connect__only_bitbucket_and_azure_devops_are_preview() {
+    let preview: Vec<HostingKind> = HostingKind::ALL
+        .into_iter()
+        .filter(|kind| kind.is_preview())
+        .collect();
+    assert_eq!(
+        preview,
+        [
+            HostingKind::Bitbucket,
+            HostingKind::BitbucketDataCenter,
+            HostingKind::AzureDevOps,
+            HostingKind::AzureDevOpsServer,
+        ],
+        "GitHub and GitLab were tried with real accounts (0.33 phase 7)"
+    );
+    for kind in HostingKind::ALL {
+        let note = kind.preview_note();
+        if kind.is_preview() {
+            assert!(note.starts_with("Preview: "), "{note}");
+            assert!(
+                note.contains(&format!("a real {} account", kind.label())),
+                "{note}"
+            );
+        } else {
+            assert!(note.is_empty(), "{kind:?}: {note}");
+        }
+    }
+}

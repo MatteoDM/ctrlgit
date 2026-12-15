@@ -750,6 +750,13 @@ impl PaletteCommand {
             PaletteCommand::ForcePush => "force push current branch",
             PaletteCommand::UnmuteAllBranches => "unmute, mute", // glossary: old name
             PaletteCommand::ViewLfsLocks => "view locked files", // glossary: old name
+            // GitLab's name, which its sidebar section and menus use (glossary: pull request).
+            PaletteCommand::CreatePullRequest => "create merge request, merge request",
+            PaletteCommand::CheckoutPullRequest => {
+                "browse merge requests, check out merge request, merge requests"
+            }
+            PaletteCommand::RefreshPullRequests => "refresh merge requests, merge requests",
+            PaletteCommand::TogglePullRequests => "toggle merge requests, merge requests",
             _ => "",
         }
     }
@@ -1795,8 +1802,9 @@ impl CommandPaletteModal {
         }
         // And by the other words of `search_words` ("switch", "mute"), which the titles left: one
         // of its phrases typed whole ranks as high as the best title found, since it is the
-        // command's old name; a part of one ranks as the words match.
+        // command's old name; a part of one ranks below every title found.
         let best = scored.iter().map(|(score, _, _)| *score).max().unwrap_or(0);
+        let lowest = scored.iter().map(|(score, _, _)| *score).min();
         let typed = pattern.trim().to_lowercase();
         let worded: Vec<(PaletteCommand, std::borrow::Cow<'static, str>)> = PaletteCommand::ALL
             .iter()
@@ -1807,11 +1815,12 @@ impl CommandPaletteModal {
             ctrlgit_core::fuzzy_search(&worded, pattern, |(command, _)| command.search_words())
         {
             // A part of them ranks below every title the words matched: "view" finds the View
-            // commands first, *Manage LFS Locks* after them.
+            // commands first, *Manage LFS Locks* after them; "merge" the merge commands, the
+            // pull request ones after them.
             let score = if command.is_an_old_name(&typed) {
                 score.max(best)
-            } else if best > 0 {
-                score.min(best - 1)
+            } else if let Some(lowest) = lowest {
+                score.min(lowest - 1)
             } else {
                 score
             };
@@ -2695,6 +2704,55 @@ mod tests {
             assert!(
                 !title.contains("switch to branch") && !title.contains("mute"),
                 "{title}"
+            );
+        }
+    }
+
+    /// GitLab calls them merge requests, and its sidebar section and menus say so: the palette
+    /// finds the pull request commands by that name too (account tests 0.33, phase 7).
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn pr_create__the_palette_finds_it_by_gitlabs_name() {
+        let mut palette = CommandPaletteModal::new();
+        palette.set_context(PaletteContext {
+            operation: None,
+            ..everything()
+        });
+        let first = |pattern: &str| palette.command_rows(pattern)[0].command;
+        assert_eq!(
+            first("create merge request"),
+            PaletteCommand::CreatePullRequest
+        );
+        assert_eq!(
+            first("check out merge request"),
+            PaletteCommand::CheckoutPullRequest
+        );
+        assert_eq!(
+            first("refresh merge requests"),
+            PaletteCommand::RefreshPullRequests
+        );
+        assert_eq!(
+            first("toggle merge requests"),
+            PaletteCommand::TogglePullRequests
+        );
+        // "merge" alone finds every command whose title says merge before these.
+        let rows = palette.command_rows("merge");
+        let at = |command: PaletteCommand| rows.iter().position(|row| row.command == command);
+        let first_request = [
+            PaletteCommand::CreatePullRequest,
+            PaletteCommand::CheckoutPullRequest,
+            PaletteCommand::RefreshPullRequests,
+            PaletteCommand::TogglePullRequests,
+        ]
+        .into_iter()
+        .filter_map(at)
+        .min()
+        .expect("the pull request commands are found by \"merge\"");
+        for row in &rows[first_request..] {
+            assert!(
+                !row.command.title().to_lowercase().contains("merge") || row.unavailable.is_some(),
+                "{} after the pull request commands",
+                row.command.title()
             );
         }
     }

@@ -414,6 +414,58 @@ pub fn chip_within(
     Some(response)
 }
 
+/// The word on the mark of a service not yet tried with a real account.
+pub const PREVIEW: &str = "Preview";
+
+/// The *Preview* mark of a service not yet tried with a real account, `note` on hover.
+pub fn preview_badge(ui: &mut Ui, note: &str) -> Response {
+    let font = crate::theme::font_small();
+    let response = match chip_within(ui, None, PREVIEW, crate::theme::warning(), font, 200.0) {
+        Some(response) => response,
+        None => ui.label(PREVIEW),
+    };
+    response.on_hover_text(note)
+}
+
+/// [`preview_badge`] painted with its right edge at `right`, centred on `center_y`, for a row
+/// drawn by hand. Returns where it is, for its tooltip.
+pub fn paint_preview_badge(
+    ui: &Ui,
+    painter: &egui::Painter,
+    right: f32,
+    center_y: f32,
+) -> egui::Rect {
+    let color = crate::theme::warning();
+    let galley = elided(
+        ui,
+        PREVIEW,
+        crate::theme::font_small(),
+        color,
+        f32::INFINITY,
+    );
+    let size = vec2(galley.size().x + CHIP_PAD_X * 2.0, galley.size().y + 2.0);
+    let rect = egui::Rect::from_min_size(egui::pos2(right - size.x, center_y - size.y / 2.0), size);
+    painter.rect_filled(
+        rect,
+        CornerRadius::same(crate::theme::RADIUS_ROW),
+        color.linear_multiply(0.14),
+    );
+    painter.rect_stroke(
+        rect,
+        CornerRadius::same(crate::theme::RADIUS_ROW),
+        Stroke::new(1.0, color.linear_multiply(0.7)),
+        egui::epaint::StrokeKind::Inside,
+    );
+    let pos = egui::pos2(rect.left() + CHIP_PAD_X, center_y - galley.size().y / 2.0);
+    painter.galley(pos, galley, color);
+    rect
+}
+
+/// The width [`paint_preview_badge`] takes.
+pub fn preview_badge_width(ui: &Ui) -> f32 {
+    text_width(ui, PREVIEW, crate::theme::font_small()) + CHIP_PAD_X * 2.0
+}
+
 /// A row with content on the left and controls on the right. The controls are laid out first,
 /// so the content gets only the width that remains and must shorten itself there. When that
 /// would leave the content less than `min_leading`, the row splits in two: the content on its
