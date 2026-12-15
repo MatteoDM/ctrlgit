@@ -274,8 +274,23 @@ source, as [Building & Running](#-building--running) says (the Xcode Command Lin
 compiler, `xcode-select --install`); with [cargo-about](https://github.com/EmbarkStudios/cargo-about)
 installed, `scripts/package.sh` also makes `CtrlGit.app` and a `.dmg` of it in `dist/`.
 
-**First launch warnings.** The Windows installer is not signed with a paid certificate yet: Windows
-SmartScreen may show *Windows protected your PC*: click **More info → Run anyway**.
+**First launch warnings.** The Windows installer is not signed with a paid certificate yet, so Microsoft
+Defender SmartScreen may stop it with *Windows protected your PC* and only a **Don't run** button: click **More
+info** (it names the file and *Publisher: Unknown publisher*), then **Run anyway**. The portable `ctrlgit.exe`
+may show the same window the first time it starts. A window that names *Smart App Control* (Windows 11) offers
+no way past it: see the guide.
+
+**Check the download.** Every release has a `SHA256SUMS.txt`: one line per file, its SHA-256 hash, two spaces
+and the file's name. In the folder where you saved the file and `SHA256SUMS.txt`:
+- **Windows**: `(Get-FileHash .\ctrlgit-vX.Y.Z-windows-x86_64-setup.exe).Hash` in PowerShell, or
+  `certutil -hashfile ctrlgit-vX.Y.Z-windows-x86_64-setup.exe SHA256` in a Command Prompt, prints the hash: it
+  must be the one on that file's line (capital or small letters alike).
+- **Linux**: `sha256sum -c --ignore-missing SHA256SUMS.txt`; **macOS**: `shasum -a 256 -c --ignore-missing
+  SHA256SUMS.txt`. A good file is listed with `OK` (`--ignore-missing` skips the files you did not download).
+
+A hash that differs, or `FAILED`, means the file is not the one published: delete it and download it again;
+*no file was verified* means the file is not in that folder under its published name (`…setup (1).exe`).
+More in the user guide: [Installing and First Launch](docs/USER_GUIDE.md#installing-and-first-launch).
 
 ## 🚀 Building & Running
 
@@ -318,7 +333,7 @@ The `CI and Release` workflow (`.github/workflows/release.yml`) runs on every pu
 Binaries are built only when the tests pass on Linux, Windows and macOS.
 
 To publish a release:
-1. Bump `version` in the workspace `Cargo.toml` (the version shown in Settings follows it) and rename the `[Unreleased]` section of [`CHANGELOG.md`](CHANGELOG.md) to `## [X.Y.Z] - YYYY-MM-DD`; that section becomes the release notes, and the release stops if it is missing.
+1. Bump `version` in the workspace `Cargo.toml` (the version shown in Settings follows it) and rename the `[Unreleased]` section of [`CHANGELOG.md`](CHANGELOG.md) to `## [X.Y.Z] - YYYY-MM-DD`; that section, followed by [`packaging/release-notes.md`](packaging/release-notes.md) (SmartScreen and `SHA256SUMS.txt`), becomes the release notes, and the release stops if it is missing.
 2. Commit with `Cargo.lock` and push `main`.
 3. Dry run: in *Actions → CI and Release → Run workflow* start the workflow on `main`. It runs the tests and builds all five archives without publishing anything; they are kept as run artifacts for 14 days.
 4. When the dry run is green, tag and push:

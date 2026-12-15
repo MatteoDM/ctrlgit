@@ -8,11 +8,18 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Add every user-facing change under `[Unreleased]` in the same commit that makes it, in one of
 *Added*, *Changed*, *Deprecated*, *Removed*, *Fixed* or *Security*. When releasing, rename that
 section to `## [X.Y.Z] - YYYY-MM-DD` and update the links at the bottom: the release workflow
-publishes the section matching the tag as the GitHub release notes and stops if it is missing.
+publishes the section matching the tag, followed by `packaging/release-notes.md`, as the GitHub release notes
+and stops if the section is missing.
 
 ## [Unreleased]
 
 ### Added
+- **Installing on Windows and checking a download, explained**: the user guide (*Installing and First
+  Launch*), the README and every release page say what Microsoft Defender SmartScreen shows for the
+  unsigned installer (*Windows protected your PC*) and how to go on (**More info → Run anyway**), and how to
+  check the downloaded file against the release's `SHA256SUMS.txt`: `Get-FileHash` or `certutil -hashfile` on
+  Windows, `sha256sum -c --ignore-missing SHA256SUMS.txt` on Linux, `shasum -a 256 -c --ignore-missing
+  SHA256SUMS.txt` on macOS.
 - **Bitbucket and Azure DevOps say *Preview***: Bitbucket (Cloud and Data Center) and Azure DevOps (and
   Azure DevOps Server), not yet tried with a real account, are marked *Preview* where the service is
   chosen: the Clone window's list (with a note in their connect form), their tabs in *Settings → Cloud &
