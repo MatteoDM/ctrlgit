@@ -26,13 +26,12 @@ const LINE_HEIGHT: f32 = 1.6;
 const HEADING_LINE_HEIGHT: f32 = 1.25;
 /// Code blocks' line height: GitHub's.
 const CODE_LINE_HEIGHT: f32 = 1.45;
-/// The widest running text gets, in characters of body text: typography's comfortable measure
-/// is 45 to 75 (Bringhurst), WCAG 1.4.8 asks for no more than 80. It was the whole column, about
-/// 115. Code blocks, tables, images and diagrams keep the whole column ([`MAX_COLUMN_WIDTH`]).
-const MEASURE_CHARS: f32 = 80.0;
-/// The widest the column gets, for code, tables, images and diagrams (GitHub's is about
-/// 900 px), at the design's text size.
-const MAX_COLUMN_WIDTH: f32 = 920.0;
+/// The widest the column gets, at the design's text size (13 px, body text 14): about 56 em, as
+/// GitHub's (890 px at 16 px), whatever the text size, about 120 characters of our font. Running
+/// text takes the whole column, as on GitHub, and so do code, tables, images and diagrams. It
+/// was 920 (66 em, about 140 characters) with running text stopped at 80 characters on its
+/// left, short and off the column's centre on a wide window.
+const MAX_COLUMN_WIDTH: f32 = 780.0;
 /// Between blocks (paragraphs, lists, code, quotes, tables): GitHub's 16 px at 16 px.
 const BLOCK_GAP: f32 = 1.0;
 /// Above a heading, 24 px at 16 px; below it, the next block's [`BLOCK_GAP`] (GitHub's 16 px).
@@ -383,11 +382,6 @@ impl Metrics {
     }
 }
 
-/// The widest the text column gets: [`MEASURE_CHARS`] characters of body text.
-fn measure(m: &Metrics) -> f32 {
-    (MEASURE_CHARS * m.char_w).round().max(80.0)
-}
-
 /// The space above a block, as CSS's margins between GitHub's blocks collapse: the larger of
 /// the one below the block above and the one above this one.
 fn margin_above(block: &Block, previous: Option<&Block>) -> f32 {
@@ -442,16 +436,13 @@ fn inline_estimate(text: &Inline, width: f32, m: &Metrics, size_factor: f32) -> 
 /// A block's height before it is laid out: close enough that the slide bar doesn't jump much.
 fn estimate(block: &Block, previous: Option<&Block>, width: f32, m: &Metrics) -> f32 {
     let avail = (width - block_left(block)).max(40.0);
-    let text_avail = (width.min(measure(m)) - block_left(block)).max(40.0);
     let content = match &block.kind {
         Kind::Heading { level, text, .. } => {
             let factor = heading_size(*level) / body_size();
-            let lines = inline_estimate(text, text_avail, m, factor) / (m.row_h * factor).max(1.0);
+            let lines = inline_estimate(text, avail, m, factor) / (m.row_h * factor).max(1.0);
             lines * heading_size(*level) * HEADING_LINE_HEIGHT + heading_rule_room(*level)
         }
-        Kind::Paragraph(text) | Kind::Item { text, .. } => {
-            inline_estimate(text, text_avail, m, 1.0)
-        }
+        Kind::Paragraph(text) | Kind::Item { text, .. } => inline_estimate(text, avail, m, 1.0),
         Kind::Code { text, .. } => {
             text.lines().count().max(1) as f32 * m.code_row_h + 2.0 * code_pad()
         }
@@ -729,8 +720,6 @@ fn lay_out(
     let margin = margin_above(block, previous);
     let left = block_left(block);
     let avail = (width - left).max(40.0);
-    // Running text wraps at the measure; code, tables, images and diagrams take the column.
-    let text_avail = (width.min(measure(m)) - left).max(40.0);
     let painter = ui.painter();
     let text_color = text_primary();
     // A quote's text a step quieter than the text around it, as GitHub's; an alert's as the
@@ -750,7 +739,7 @@ fn lay_out(
                     heading_size(*level),
                     HEADING_LINE_HEIGHT,
                     color,
-                    text_avail,
+                    avail,
                 ),
             );
             let h = galley.size().y + heading_rule_room(*level);
@@ -774,7 +763,7 @@ fn lay_out(
             };
             let (galley, backgrounds) = layout_text(
                 painter,
-                inline_job(text, body_size(), LINE_HEIGHT, color, text_avail),
+                inline_job(text, body_size(), LINE_HEIGHT, color, avail),
             );
             let h = galley.size().y;
             (
@@ -807,13 +796,7 @@ fn lay_out(
             let color = if quiet { text_secondary() } else { text_color };
             let (galley, backgrounds) = layout_text(
                 painter,
-                inline_job(
-                    text,
-                    body_size(),
-                    LINE_HEIGHT,
-                    color,
-                    text_avail - task_room,
-                ),
+                inline_job(text, body_size(), LINE_HEIGHT, color, avail - task_room),
             );
             let h = galley.size().y;
             (
@@ -868,7 +851,7 @@ fn lay_out(
         }
         Kind::Html(text) => {
             let mut job = LayoutJob::default();
-            job.wrap.max_width = text_avail;
+            job.wrap.max_width = avail;
             job.append(
                 within_block(text, 0),
                 0.0,
@@ -1897,6 +1880,7 @@ fn image_block(
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod tests {
     use super::*;
 
@@ -2056,16 +2040,17 @@ mod tests {
         );
     }
 
-    /// The text column stops at about 80 characters, however wide the window: it was 920
-    /// points, about 115.
+    /// Running text takes the whole column, about 56 em as GitHub's, centered in a wide window:
+    /// it stopped at about 80 characters, on the left of a 66 em column, short and off center.
     #[test]
-    fn the_text_column_is_about_eighty_characters_at_most() {
+    fn diff_markdown_preview__running_text_takes_the_whole_column() {
         let doc = Arc::new(super::super::parse::parse(
             &"A long paragraph that would run across the whole window. ".repeat(20),
         ));
         let ctx = egui::Context::default();
+        let screen_w = 2400.0;
         let input = egui::RawInput {
-            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(2400.0, 800.0))),
+            screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(screen_w, 800.0))),
             ..Default::default()
         };
         let mut state = PreviewState::default();
@@ -2076,11 +2061,13 @@ mod tests {
             rev: None,
             path: "README.md",
         };
-        let mut measure_w = 0.0;
-        let mut wraps = Vec::new();
+        let (mut char_w, mut column, mut body) = (0.0, 0.0, 0.0);
+        let mut texts = Vec::new();
         for _ in 0..3 {
             let mut output = ctx.run_ui(input.clone(), |ui| {
-                measure_w = measure(&Metrics::new(ui));
+                char_w = Metrics::new(ui).char_w;
+                column = (MAX_COLUMN_WIDTH * ui_font_scale()).round();
+                body = body_size();
                 let _ = show(
                     ui,
                     &doc,
@@ -2092,24 +2079,47 @@ mod tests {
                 );
             });
             output.textures_delta.clear();
-            wraps = output
+            texts = output
                 .shapes
                 .iter()
                 .filter_map(|clipped| match &clipped.shape {
                     egui::Shape::Text(text) if text.galley.job.text.starts_with("A long") => {
-                        Some(text.galley.job.wrap.max_width)
+                        Some((
+                            text.galley.job.wrap.max_width,
+                            text.pos.x,
+                            text.galley.size().x,
+                        ))
                     }
                     _ => None,
                 })
                 .collect();
         }
-        assert_eq!(wraps.len(), 1, "the paragraph drawn");
-        let measure_em = measure_w / body_size();
-        assert!(wraps[0] <= measure_w + 0.5, "{} > {measure_w}", wraps[0]);
+        assert_eq!(texts.len(), 1, "the paragraph drawn");
+        let (wrap, left, drawn_w) = texts[0];
         assert!(
-            (25.0..50.0).contains(&measure_em),
-            "80 characters are {measure_w} points, {measure_em} em of {} points",
-            body_size()
+            (wrap - column).abs() <= 0.5,
+            "wraps at {wrap}, the column is {column}"
+        );
+        assert!(
+            (54.0..58.0).contains(&(column / body)),
+            "GitHub's 890 px at 16 px is 55.6 em: {} em",
+            column / body
+        );
+        assert!(
+            (100.0..140.0).contains(&(column / char_w)),
+            "about 120 characters a line: {}",
+            column / char_w
+        );
+        // The lines fill the column, so the text sits in its centre: as much room on the left
+        // as on the right of the column.
+        let column_left = ((screen_w - column) / 2.0).round();
+        assert!(
+            (left - column_left).abs() <= 1.0,
+            "left at {left}, column at {column_left}"
+        );
+        assert!(
+            drawn_w > column - 20.0 * char_w,
+            "lines {drawn_w} of a {column} column"
         );
     }
 

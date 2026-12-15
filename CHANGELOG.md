@@ -63,6 +63,11 @@ and stops if the section is missing.
   config.json`, or `git config …`).
 
 ### Changed
+- **The Markdown preview's text takes the whole column, as on GitHub**: paragraphs, lists and headings
+  run as wide as code blocks and tables, centered in a wide window. They stopped at about 80 characters on
+  the left of the column, short and off center with a wide empty band on the right. The column is now as
+  wide as GitHub's for the text's size (about 56 times it: 960 points at the default text size, about 120
+  characters); it was about 66 times it, so code blocks and tables are a little narrower.
 - **Back to a tab at the same stop, the merge tool is as you left it**: closed, it stays closed; open, it
   comes back on the file it showed, not on the first conflict. Closing the tab forgets it.
 - **A repository whose tab is closed starts afresh when opened again**, whether the tab was shown or not:

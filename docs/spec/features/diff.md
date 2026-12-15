@@ -568,7 +568,8 @@ repository's images at the same revision, links and Mermaid diagrams, set as Git
   `…/markdown.rs::e2e_markdown_preview_shows_repository_images_and_never_fetches_remote_ones`,
   `…/markdown.rs::e2e_the_view_menu_ticks_the_markdown_preview_and_its_row_stays_marked`,
   `…/markdown.rs::e2e_the_eye_of_a_deleted_markdown_files_diff_shows_the_version_deleted`,
-  `…/markdown.rs::e2e_the_preview_scrolls_with_page_keys_arrows_home_and_end`.
+  `…/markdown.rs::e2e_the_preview_scrolls_with_page_keys_arrows_home_and_end`,
+  `ctrlgit-ui/src/markdown/render.rs::diff_markdown_preview__running_text_takes_the_whole_column`.
 
 Acceptance:
 
@@ -579,6 +580,8 @@ Acceptance:
 - [ ] An image `![logo](assets/logo.png)` is read at the document's revision; an `https://` image shows its alt text
       and nothing is fetched.
 - [ ] The eye of a file deleted in the working tree shows the version deleted.
+- [ ] In a window 2400 points wide, a long paragraph wraps at the column's width, 54 to 58 times the body text's
+      size (GitHub's 890 px at 16 px), and sits in its center, as code blocks and tables do.
 
 ### `diff.markdown-link` — Follow a link of the Markdown preview
 
