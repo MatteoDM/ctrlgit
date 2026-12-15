@@ -45,7 +45,7 @@ impl CtrlGitApp {
             return;
         };
         if repo.remotes.is_empty() {
-            self.set_status("This repository has no remote: add one first (Remotes → Add Remote…)");
+            self.set_status("This repository has no remote: add one first (the + of REMOTE in the sidebar, or Git: Add Remote… in the palette)");
             return;
         }
         let items = self.upstream_pick_items(&branch);

@@ -480,8 +480,9 @@ Tells git to leave a tracked file's local changes alone on this machine, or to l
   Locally Ignored Files (*Restore normal tracking*).
 - **Entry points**: a file's right-click menu, *Local Ignore (update-index)* → *Assume Unchanged (--assume-unchanged)*,
   *Stop Assuming Unchanged (--no-assume-unchanged)*, *Skip Worktree (--skip-worktree)*, *Stop Skipping Worktree
-  (--no-skip-worktree)*; ✕ in **Locally Ignored Files**.
-- **Offered when**: the entry matching the file's current mark.
+  (--no-skip-worktree)*; with several files selected and the click on one of them, the submenu is *Local Ignore: N
+  Files* and acts on the whole selection (interface review 0.33, B6); ✕ in **Locally Ignored Files**.
+- **Offered when**: the entry matching the files' current mark: *Stop …* when every one of them has it.
 - **Plan**: `git update-index --assume-unchanged -- <path>` (`--no-assume-unchanged`, `--skip-worktree`,
   `--no-skip-worktree`).
 - **Thread**: *background*, the repository's job queue.
@@ -492,10 +493,13 @@ Tells git to leave a tracked file's local changes alone on this machine, or to l
 - **Uses**: `changes.show`, `changes.manage-locally-ignored`.
 - **Tested by**: `tests/discard_invariants.rs::the_apps_list_of_files_marked_assume_unchanged_is_gits`,
   `tests/sparse_locally_ignored.rs::a_sparse_checkout_s_files_are_not_locally_ignored`,
-  `app/e2e_tests/changes.rs::e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view`.
+  `app/e2e_tests/changes.rs::e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view`,
+  `changes.rs::changes_mark_locally_ignored__local_ignore_acts_on_the_whole_selection`.
 
 Acceptance:
 
+- [ ] With `f1.txt` and `f2.txt` selected, *Local Ignore: 2 Files* → *Assume Unchanged (--assume-unchanged)* marks both
+      and leaves `f3.txt` alone.
 - [ ] *Assume Unchanged (--assume-unchanged)* on `config.json` runs `git update-index --assume-unchanged --
       config.json`, and the file leaves Unstaged and appears in **Locally Ignored Files** with *assumed*.
 - [ ] ✕ on that row runs `git update-index --no-assume-unchanged -- config.json`.
@@ -640,8 +644,8 @@ files that are gone or misses new ones; for CtrlGit and for git in a terminal.
 
 Acceptance:
 
-- [ ] After a folder's mtime is put back over a deleted untracked file, *Git: Repair Git's File Status…* makes `git status
-      --porcelain` stop listing it.
+- [ ] After a folder's mtime is put back over a deleted untracked file, *Git: Repair Git's File Status (git status
+      without its caches)* makes `git status --porcelain` stop listing it.
 - [ ] It runs `git -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain` and leaves
       `core.untrackedCache` and `core.fsmonitor` as they were.
 - [ ] The status says *Git's view of the working tree is up to date: git status sees the files as they are*.

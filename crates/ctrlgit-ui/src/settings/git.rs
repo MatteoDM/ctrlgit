@@ -15,7 +15,12 @@ fn render_commit_signing_card(
         "Commit Signing",
         "Sign commits with a GPG, SSH or X.509 key, so services show them as verified",
         |ui| {
-            setting_label(ui, "Format", "What git signs with (gpg.format)");
+            setting_label(
+                ui,
+                "Format",
+                "What git signs with (gpg.format)",
+                Key::Git("gpg.format"),
+            );
             ui.horizontal_wrapped(|ui| {
                 for (value, label) in [
                     ("openpgp", "GPG (OpenPGP)"),
@@ -45,7 +50,7 @@ fn render_commit_signing_card(
                     "A key id or fingerprint, as gpg --list-secret-keys shows it; empty, git uses the key matching your email (user.signingKey)",
                 ),
             };
-            setting_label(ui, "Signing key", key_desc);
+            setting_label(ui, "Signing key", key_desc, Key::Git("user.signingKey"));
             ui.horizontal(|ui| {
                 let field = ui.add(
                     egui::TextEdit::singleline(&mut state.signing_key_input)
@@ -91,6 +96,7 @@ fn render_commit_signing_card(
                 ui,
                 "Sign every commit",
                 sign_desc,
+                Key::Git("commit.gpgSign"),
                 &mut state.sign_commits_input,
             ) {
                 state.request_sign_commits = Some(state.sign_commits_input);
@@ -311,6 +317,7 @@ fn render_commit_template_card(ui: &mut Ui, state: &mut SettingsState, repo_root
                 ui,
                 "Template file",
                 "commit.template. Lines starting with the comment character (core.commentChar, # by default) are left out. A relative path is a file of the repository; empty, no template",
+                Key::Git("commit.template"),
             );
             ui.horizontal(|ui| {
                 let field = ui.add(
@@ -467,6 +474,7 @@ pub(super) fn render_git_identity_section(
                     ui,
                     "Save credentials in the system keychain",
                     "What a remote accepted is saved in the Secret Service, Keychain or Credential Manager and not asked again, until the remote refuses it. Off: remembered while CtrlGit is open",
+                    Key::App("ctrlgit.git.saveCredentials"),
                     &mut config.git_save_credentials,
                 );
                 ui.add_space(4.0);
@@ -505,6 +513,7 @@ pub(super) fn render_git_identity_section(
                     ui,
                     "Skip hooks when replaying commits",
                     "Run rebase, cherry-pick and revert without the repository's hooks, for hooks that fail on a detached HEAD or on another branch's issue id. A replay a hook stopped can also go on once with Continue without hooks",
+                    Key::App("ctrlgit.git.skipHooksWhenReplaying"),
                     &mut config.git_skip_hooks_when_replaying,
                 );
             },
@@ -541,10 +550,11 @@ pub(super) fn render_git_identity_section(
             "repositories",
         ],
     ) {
-        card_frame(
+        keyed_card_frame(
             ui,
             "Trusted Repositories",
             "A repository whose own settings or hooks run commands (a filter, core.fsmonitor, a hook) opens only once you trust it: Git would run them as soon as CtrlGit reads it",
+            Key::App("ctrlgit.security.trustedRepositories"),
             |ui| {
                 if config.trusted_repositories.is_empty() {
                     setting_status(
@@ -621,12 +631,13 @@ pub(super) fn render_editor_section(
         card_frame(
             ui,
             "Code Display",
-            "Text of the diff viewer, blame view and conflict editor",
+            "Text of the diff viewer, blame view and merge tool",
             |ui| {
                 changed |= setting_slider_row(
                     ui,
                     "Font size",
                     "Size of code text; rows grow with larger sizes (the interface's is under Appearance)",
+                    Key::App("ctrlgit.editor.fontSize"),
                     &mut config.editor_font_size,
                     ctrlgit_core::config::EDITOR_FONT_SIZE_RANGE,
                     " px",
@@ -635,6 +646,7 @@ pub(super) fn render_editor_section(
                     ui,
                     "Tab size",
                     "Columns a tab character advances to",
+                    Key::App("ctrlgit.editor.tabSize"),
                     &mut config.editor_tab_size,
                     1..=8,
                     "",
@@ -655,10 +667,11 @@ pub(super) fn render_editor_section(
             "save",
         ],
     ) {
-        card_frame(
+        keyed_card_frame(
             ui,
             "Line Endings of Saved Files",
             "Applied when CtrlGit writes a file, such as a resolved conflict",
+            Key::App("ctrlgit.editor.lineEnding"),
             |ui| {
                 ui.horizontal(|ui| {
                     for (value, label, hover) in [
@@ -817,25 +830,29 @@ pub(super) fn render_submodules_worktrees_section(
                     ui,
                     "Update submodules after checkout",
                     "Run git submodule update on the initialised submodules after a checkout. Off, git does it itself when submodule.recurse is set",
+                    Key::App("ctrlgit.submodules.updateAfterCheckout"),
                     &mut config.submodules_update_after_checkout,
                 );
                 changed |= setting_toggle_row(
                     ui,
                     "Recursive submodule updates (--recursive)",
                     "Update nested submodules recursively across all tree levels",
+                    Key::App("ctrlgit.submodules.recurse"),
                     &mut config.submodules_recurse,
                 );
                 changed |= setting_toggle_row(
                     ui,
                     "Show submodule status",
                     "In the sidebar, a submodule with uncommitted changes and its commits ahead of or behind the recorded one; in the list of changes, a submodule with uncommitted changes inside (nested submodules included). Its working tree is read in process, following submodule.<name>.ignore; turn it off for very large submodules",
+                    Key::App("ctrlgit.submodules.showStatusBadges"),
                     &mut config.submodules_show_status_badges,
                 );
                 if config.submodules_show_status_badges {
                     changed |= setting_u32_slider_row_scaled(
                         ui,
                         "Check submodules for changes every",
-                        "How often an idle refresh reads the submodules' working trees (ctrlgit.submodules.statusIntervalSeconds). They are read anyway after every git action and when the window comes back",
+                        "How often an idle refresh reads the submodules' working trees. They are read anyway after every git action and when the window comes back",
+                        Key::App("ctrlgit.submodules.statusIntervalSeconds"),
                         &mut config.submodules_status_interval_seconds,
                         5..=3600,
                         " s",
@@ -876,6 +893,7 @@ pub(super) fn render_submodules_worktrees_section(
                     ui,
                     "Worktree folder pattern template",
                     "Destination directory template when creating new linked worktrees",
+                    Key::App("ctrlgit.worktrees.folder"),
                     &mut config.worktrees_folder,
                     "${repo}.worktrees",
                 );
@@ -905,6 +923,7 @@ pub(super) fn render_submodules_worktrees_section(
                     ui,
                     "Copy files and folders",
                     "One path per line, relative to the main worktree (e.g. .env, config/local.json): copied into each new worktree",
+                    Key::App("ctrlgit.worktrees.copyFiles"),
                     &mut config.worktrees_copy_files,
                     ".env",
                 );
@@ -912,6 +931,7 @@ pub(super) fn render_submodules_worktrees_section(
                     ui,
                     "Link folders",
                     "One folder per line (e.g. node_modules): linked, not copied, so every worktree shares it. On Windows this needs Developer Mode",
+                    Key::App("ctrlgit.worktrees.linkFolders"),
                     &mut config.worktrees_link_folders,
                     "node_modules",
                 );

@@ -2429,7 +2429,7 @@ fn e2e_dropping_the_selected_stash_selects_the_row_in_its_place_without_moving()
                 stash_ref: "stash@{1}".into(),
             });
             d.settle();
-            d.click_label("Drop stash");
+            d.click_label("Drop Stash");
             d.run_until("the stash dropped", |app| {
                 app.prompt_modal.is_none()
                     && app
@@ -2466,7 +2466,7 @@ fn e2e_dropping_the_selected_stash_selects_the_row_in_its_place_without_moving()
                 stash_refs: vec!["stash@{0}".into(), "stash@{1}".into()],
             });
             d.settle();
-            d.click_label("Drop stashes");
+            d.click_label("Drop Stashes");
             d.run_until("the stashes dropped", |app| {
                 app.prompt_modal.is_none()
                     && app
@@ -2724,7 +2724,7 @@ fn line_of_commits(area: &Path, count: usize) -> PathBuf {
 
 /// Review 2026-11-18, A8: a commit's menu open, a commit arrives on top (made in a terminal, read
 /// by the watcher) and every row moves down one: the menu still acts on the commit right-clicked.
-/// It belonged to the row's place, and *Create Branch Here...* put the branch on the commit now
+/// It belonged to the row's place, and *Create Branch Here…* put the branch on the commit now
 /// there.
 #[test]
 fn e2e_a_commit_menu_acts_on_its_commit_when_commits_arrive_on_top() {
@@ -2741,7 +2741,7 @@ fn e2e_a_commit_menu_acts_on_its_commit_when_commits_arrive_on_top() {
             d.click_with(at, PointerButton::Secondary);
             d.settle();
             assert!(
-                d.has("\u{E3D4} Create Branch Here..."),
+                d.has("\u{E3D4} Create Branch Here…"),
                 "{:?}",
                 d.visible_labels()
             );
@@ -2754,11 +2754,8 @@ fn e2e_a_commit_menu_acts_on_its_commit_when_commits_arrive_on_top() {
                     .is_some_and(|r| r.rows.first().is_some_and(|row| row.subject == "outside"))
             });
             d.settle_until_still();
-            assert!(
-                d.has("\u{E3D4} Create Branch Here..."),
-                "the menu stays open"
-            );
-            d.click_label("\u{E3D4} Create Branch Here...");
+            assert!(d.has("\u{E3D4} Create Branch Here…"), "the menu stays open");
+            d.click_label("\u{E3D4} Create Branch Here…");
             d.settle();
             match &d.app.prompt_modal {
                 Some(PromptModal::CreateBranch { at, .. }) => {
@@ -3942,12 +3939,12 @@ fn graph_commit_menu__e2e_several_commits_selected_offer_only_what_acts_on_them_
                 assert!(d.has(entry), "{entry}: {:?}", d.visible_labels());
             }
             for single in [
-                "\u{E182} Checkout Commit (detached HEAD)",
-                "\u{E038} Reset current branch to this...",
+                "\u{E182} Check Out Commit (Detached HEAD)",
+                "\u{E038} Reset 'main' to Here",
                 "\u{E0A0} Compare with HEAD",
                 "\u{E1CA} Copy Commit Hash (SHA)",
                 "\u{E1CA} Copy Commit Message",
-                "\u{E3D4} Create Branch Here...",
+                "\u{E3D4} Create Branch Here…",
                 "\u{E3B4} Edit commit message...",
             ] {
                 assert!(

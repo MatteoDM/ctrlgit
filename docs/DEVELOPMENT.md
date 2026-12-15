@@ -86,7 +86,7 @@ file would have to change, the command fails instead of silently updating it.
   **interactive rebase editor** (right-click a commit → *Cherry-Pick* or *Interactive rebase from
   here…*);
 - `conflict`: changes the same line of `shared.txt` as `main`. Merge or rebase it to try the
-  **conflict panel** and the 3-way merge editor.
+  **conflict panel** and the 3-way merge tool.
 
 The safe run also gives the app **its own settings** on Linux (`XDG_CONFIG_HOME` points to
 `target/demo-config`), so your real `~/.config/ctrlgit/config.json`, recent repositories included,

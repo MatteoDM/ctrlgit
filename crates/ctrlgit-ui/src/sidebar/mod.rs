@@ -76,6 +76,11 @@ pub enum SidebarAction {
         tag: String,
     },
     DeleteRemoteTagPrompt(String),
+    /// A tag only a remote has, deleted from that remote (interface review 0.33, B8).
+    DeleteRemoteTagFrom {
+        tag: String,
+        remote: String,
+    },
     DeleteTag(String),
     PushTag(String),
     CopyTagName(String),
@@ -374,7 +379,10 @@ impl Picks {
         match kind {
             PickKind::Stash => {
                 if ui
-                    .button(egui::RichText::new(format!("\u{E4A6} Drop {what}")).color(danger()))
+                    .button(crate::buttons::danger_item(
+                        format!("\u{E4A6} {}", crate::labels::drop_stashes(self.names.len())),
+                        true,
+                    ))
                     .clicked()
                 {
                     action = self.delete_action();
@@ -428,7 +436,12 @@ impl Picks {
         }
         ui.separator();
         if ui.button("\u{E1CA} Copy Names").clicked() {
-            ui.ctx().copy_text(self.ordered().join("\n"));
+            let names = self.ordered();
+            let said = match names.as_slice() {
+                [one] => format!("Copied the name: {one}"),
+                many => format!("Copied {} names", many.len()),
+            };
+            crate::buttons::copy_with_status(ui.ctx(), names.join("\n"), said);
             crate::popup::close(ui);
         }
         if ui
@@ -1269,7 +1282,13 @@ fn repo_menu(ui: &mut Ui, path: &str, others: &[&str]) -> Option<RepoMenuChoice>
         }
     });
     ui.separator();
-    if ui.button("\u{E24A} Reveal in File Manager").clicked() {
+    if ui
+        .button(format!(
+            "\u{E24A} {}",
+            crate::labels::REVEAL_IN_FILE_MANAGER
+        ))
+        .clicked()
+    {
         choice = Some(RepoMenuChoice::Reveal);
     }
     if ui.button("\u{EAE8} Open in Terminal").clicked() {
@@ -1971,7 +1990,11 @@ pub fn render_sidebar(
                         Some(RepoMenuChoice::Editor) => {
                             requested_action = Some(SidebarAction::EditorPath(repo_path.clone()));
                         }
-                        Some(RepoMenuChoice::CopyPath) => ui.ctx().copy_text(repo_path.clone()),
+                        Some(RepoMenuChoice::CopyPath) => crate::buttons::copy_with_status(
+                            ui.ctx(),
+                            repo_path.clone(),
+                            format!("Copied the repository's path: {repo_path}"),
+                        ),
                         Some(RepoMenuChoice::Remove) => repo_to_remove = Some(repo_path.clone()),
                     }
                 }
@@ -1997,7 +2020,7 @@ pub fn render_sidebar(
         return requested_action;
     }
 
-    // Mode switcher: Git Refs vs Files
+    // Mode switcher: Refs vs Files
     ui.add_space(2.0);
     if state.last_repo_root != repo.root {
         // Listing every tracked file is slow on large repositories (especially on Windows), so
@@ -2027,10 +2050,8 @@ pub fn render_sidebar(
 
         let refs_label = if compact_tabs {
             format!("({refs_count})")
-        } else if btn_w < 65.0 {
-            "Refs".to_string()
         } else {
-            "Git Refs".to_string()
+            "Refs".to_string()
         };
         let (refs_rect, refs_resp) =
             ui.allocate_exact_size(vec2(btn_w, crate::theme::list_row_h()), Sense::click());
@@ -2284,12 +2305,13 @@ pub fn render_sidebar(
                             );
                         });
                     } else {
-                        let lfs = ctrlgit_core::ops::is_lfs_installed()
-                            && crate::inspector::lfs_local_state_cached(
-                                ui.ctx(),
-                                &state.last_repo_root,
-                            )
-                            .has_lfs_attributes;
+                        let lfs_state = crate::inspector::lfs_local_state_cached(
+                            ui.ctx(),
+                            &state.last_repo_root,
+                        );
+                        let lfs = (ctrlgit_core::ops::is_lfs_installed()
+                            && lfs_state.has_lfs_attributes)
+                            .then_some(&lfs_state);
                         let open_folders = if is_filtering {
                             &mut state.filter_folders
                         } else {
@@ -2913,7 +2935,11 @@ Push:  {push}"));
                                     && let Some(ref fetch) = detail.fetch_url {
                                         ui.separator();
                                         if ui.button("Copy Remote URL").clicked() {
-                                            ui.ctx().copy_text(fetch.clone());
+                                            crate::buttons::copy_with_status(
+                                                ui.ctx(),
+                                                fetch.clone(),
+                                                format!("Copied the remote's URL: {fetch}"),
+                                            );
                                             crate::popup::close(ui);
                                         }
                                     }
@@ -3175,6 +3201,25 @@ Push:  {push}"));
                 create_pr_clicked |= header.add_clicked;
                 refresh_prs_clicked |= header.second_clicked;
                 prs_title_clicked = header.title_clicked;
+                // What acts on the whole list, on its header rather than on each row (interface
+                // review 0.33, B6).
+                if let Some(title) = header.title_response {
+                    crate::popup::context_menu(&title, "pull-requests-header", |ui| {
+                        if ui.button(format!("\u{E30C} Browse All {request_term}s…")).clicked() {
+                            requested_action = Some(SidebarAction::OpenPullRequestsModal);
+                            crate::popup::close(ui);
+                        }
+                        if ui.button(format!("\u{E094} Refresh {request_term}s")).clicked() {
+                            requested_action = Some(SidebarAction::RefreshPullRequests);
+                            crate::popup::close(ui);
+                        }
+                        ui.separator();
+                        if ui.button(format!("\u{E272} {request_term} & Cloud Settings…")).clicked() {
+                            requested_action = Some(SidebarAction::OpenIntegrationsSettings);
+                            crate::popup::close(ui);
+                        }
+                    });
+                }
             });
             if refresh_prs_clicked {
                 requested_action = Some(SidebarAction::RefreshPullRequests);
@@ -3434,16 +3479,8 @@ Right-click for options",
                             let pr_title = pr.title.clone();
                             crate::popup::context_menu(&resp, ("pull-request", pr_num), |ui| {
                                 ui.set_min_width(220.0);
-                                if ui.button(format!("\u{E182} Checkout {request_term} ({number_sign}{pr_num})")).clicked() {
+                                if ui.button(format!("\u{E182} Check Out {request_term} {number_sign}{pr_num}")).clicked() {
                                     requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num, pr_head.clone(), pr.head_repo.clone()));
-                                    crate::popup::close(ui);
-                                }
-                                if ui.button(format!("\u{E30C} Browse All {request_term}s...")).clicked() {
-                                    requested_action = Some(SidebarAction::OpenPullRequestsModal);
-                                    crate::popup::close(ui);
-                                }
-                                if ui.button(format!("\u{E094} Refresh {request_term}s")).clicked() {
-                                    requested_action = Some(SidebarAction::RefreshPullRequests);
                                     crate::popup::close(ui);
                                 }
                                 if !pr_url.is_empty() {
@@ -3458,16 +3495,13 @@ Right-click for options",
                                     }
                                 }
                                 if ui.button(format!("\u{E1CA} Copy Branch Name ({pr_head})")).clicked() {
-                                    ui.ctx().copy_text(pr_head);
+                                    let said = format!("Copied the branch name: {pr_head}");
+                                    crate::buttons::copy_with_status(ui.ctx(), pr_head, said);
                                     crate::popup::close(ui);
                                 }
                                 if ui.button("\u{E1CA} Copy Title").clicked() {
-                                    ui.ctx().copy_text(pr_title);
-                                    crate::popup::close(ui);
-                                }
-                                ui.separator();
-                                if ui.button(format!("\u{E272} {request_term} & Cloud Settings...")).clicked() {
-                                    requested_action = Some(SidebarAction::OpenIntegrationsSettings);
+                                    let said = format!("Copied the title: {pr_title}");
+                                    crate::buttons::copy_with_status(ui.ctx(), pr_title, said);
                                     crate::popup::close(ui);
                                 }
                             });
@@ -3801,27 +3835,17 @@ Right-click for options",
                             }
                             return;
                         }
-                        if is_muted {
-                            if ui.button(format!("\u{E220} Show Tag '{}' in Graph (Unmute)", tag_name)).clicked() {
-                                requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
-                                crate::popup::close(ui);
-                            }
-                        } else if ui.button(format!("\u{E220} Hide Tag '{}' in Graph (Mute)", tag_name)).clicked() {
-                            requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
-                            crate::popup::close(ui);
-                        }
-                        ui.separator();
                         ui.set_min_width(200.0);
-                        if ui.button("ℹ View Tag Details...").clicked() {
+                        if ui.button("ℹ View Tag Details…").clicked() {
                             requested_action = Some(SidebarAction::ViewTagDetails(tag_name.clone()));
                             crate::popup::close(ui);
                         }
                         ui.separator();
-                        if ui.button("\u{E182} Checkout Tag (detached)").clicked() {
+                        if ui.button(format!("\u{E182} {}", crate::labels::CHECK_OUT_TAG)).clicked() {
                             requested_action = Some(SidebarAction::CheckoutTag(tag_name.clone()));
                             crate::popup::close(ui);
                         }
-                        if ui.button("\u{E3D4} Create Branch Here...").clicked() {
+                        if ui.button("\u{E3D4} Create Branch Here…").clicked() {
                             requested_action = Some(SidebarAction::CreateBranchPrompt(tag_hash.clone()));
                             crate::popup::close(ui);
                         }
@@ -3830,15 +3854,6 @@ Right-click for options",
                             requested_action = Some(SidebarAction::PushTag(tag_name.clone()));
                             crate::popup::close(ui);
                         }
-                        if ui.button(crate::buttons::danger_item("\u{E4A6} Delete Tag", true)).clicked() {
-                            requested_action = Some(SidebarAction::DeleteTag(tag_name.clone()));
-                            crate::popup::close(ui);
-                        }
-                        if ui.button(egui::RichText::new("\u{E4A6} Delete Tag from Remote...").color(danger())).clicked() {
-                            requested_action = Some(SidebarAction::DeleteRemoteTagPrompt(tag_name.clone()));
-                            crate::popup::close(ui);
-                        }
-                        ui.separator();
                         // What changed since the tag, on the branch checked out.
                         if let Some(current) = repo.branch.as_deref()
                             && ui.button(format!("\u{E0A0} Compare with '{current}'")).clicked()
@@ -3849,13 +3864,27 @@ Right-click for options",
                             }));
                             crate::popup::close(ui);
                         }
-                        if ui.button("\u{E00C} Export Tag as Archive...").clicked() {
+                        if ui.button("\u{E00C} Export Tag as Archive…").clicked() {
                             requested_action = Some(SidebarAction::ExportArchive(tag_name.clone()));
                             crate::popup::close(ui);
                         }
-                        ui.separator();
                         if ui.button("\u{E1CA} Copy Tag Name").clicked() {
                             requested_action = Some(SidebarAction::CopyTagName(tag_name.clone()));
+                            crate::popup::close(ui);
+                        }
+                        // The rarest last but for deleting (interface review 0.33, B6).
+                        ui.separator();
+                        if ui.button(crate::labels::hide_in_graph("Tag", &tag_name, is_muted)).clicked() {
+                            requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
+                            crate::popup::close(ui);
+                        }
+                        ui.separator();
+                        if ui.button(crate::buttons::danger_item("\u{E4A6} Delete Tag…", true)).clicked() {
+                            requested_action = Some(SidebarAction::DeleteTag(tag_name.clone()));
+                            crate::popup::close(ui);
+                        }
+                        if ui.button(crate::buttons::danger_item("\u{E4A6} Delete Tag from Remote…", true)).clicked() {
+                            requested_action = Some(SidebarAction::DeleteRemoteTagPrompt(tag_name.clone()));
                             crate::popup::close(ui);
                         }
                     });
@@ -3942,17 +3971,8 @@ Right-click for options",
                     }
 
                     let tag_name = t.name.clone();
-                    let on_origin = t.remotes.iter().any(|remote| remote == "origin");
+                    let tag_remotes = t.remotes.clone();
                     crate::popup::window_sized_context_menu(&resp, ("remote-only-tag", &t.name), |ui| {
-                        if is_muted {
-                            if ui.button(format!("\u{E220} Show Tag '{}' in Graph (Unmute)", tag_name)).clicked() {
-                                requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
-                                crate::popup::close(ui);
-                            }
-                        } else if ui.button(format!("\u{E220} Hide Tag '{}' in Graph (Mute)", tag_name)).clicked() {
-                            requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
-                            crate::popup::close(ui);
-                        }
                         ui.set_min_width(220.0);
                         if ui.button(format!("\u{E20C} Restore Tag from {}", first_remote)).clicked() {
                             requested_action = Some(SidebarAction::FetchRemoteTag {
@@ -3965,10 +3985,21 @@ Right-click for options",
                             requested_action = Some(SidebarAction::CopyTagName(tag_name.clone()));
                             crate::popup::close(ui);
                         }
-                        if on_origin {
+                        ui.separator();
+                        if ui.button(crate::labels::hide_in_graph("Tag", &tag_name, is_muted)).clicked() {
+                            requested_action = Some(SidebarAction::ToggleMuteTag(tag_name.clone()));
+                            crate::popup::close(ui);
+                        }
+                        // From each remote that has it, whatever its name (interface review 0.33, B8).
+                        if !tag_remotes.is_empty() {
                             ui.separator();
-                            if ui.button(egui::RichText::new("\u{E4A6} Delete Tag from Remote...").color(danger())).clicked() {
-                                requested_action = Some(SidebarAction::DeleteRemoteTagPrompt(tag_name.clone()));
+                        }
+                        for remote in &tag_remotes {
+                            if ui.button(crate::buttons::danger_item(format!("\u{E4A6} Delete Tag from '{remote}'…"), true)).clicked() {
+                                requested_action = Some(SidebarAction::DeleteRemoteTagFrom {
+                                    tag: tag_name.clone(),
+                                    remote: remote.clone(),
+                                });
                                 crate::popup::close(ui);
                             }
                         }
@@ -3998,6 +4029,21 @@ Right-click for options",
                 let header = render_collapsing_section_header(ui, Codicon::Tree, "WORKTREES", count, &[HeaderButton::add("Add worktree...")], None);
                 add_wt_clicked |= header.add_clicked;
                 worktrees_title_clicked = header.title_clicked;
+                // Prune acts on every worktree whose folder is gone: on the section's header
+                // (interface review 0.33, B6), and still on the row of such a worktree.
+                if let Some(title) = header.title_response {
+                    crate::popup::context_menu(&title, "worktrees-header", |ui| {
+                        let why = (!repo.worktrees.iter().any(|wt| wt.prunable))
+                            .then_some("No worktree has lost its folder: there is nothing to prune");
+                        if crate::buttons::add_or_why(ui, why, egui::Button::new("\u{E4A6} Prune Worktrees"))
+                            .on_hover_text("Forget the worktrees whose folder is gone (git worktree prune)")
+                            .clicked()
+                        {
+                            requested_action = Some(SidebarAction::PruneWorktrees);
+                            crate::popup::close(ui);
+                        }
+                    });
+                }
             });
             if worktrees_title_clicked {
                 worktrees_header.toggle();
@@ -4320,23 +4366,13 @@ Right-click for options",
                             return;
                         }
                         ui.label(egui::RichText::new(format!("Stash: {}", s.r#ref)).font(font_heading()).color(purple()));
-                        if is_muted {
-                            if ui.button(format!("\u{E220} Show Stash '{}' in Graph (Unmute)", stash_ref)).clicked() {
-                                requested_action = Some(SidebarAction::ToggleMuteStash(stash_hash.clone()));
-                                crate::popup::close(ui);
-                            }
-                        } else if ui.button(format!("\u{E220} Hide Stash '{}' in Graph (Mute)", stash_ref)).clicked() {
-                            requested_action = Some(SidebarAction::ToggleMuteStash(stash_hash.clone()));
-                            crate::popup::close(ui);
-                        }
-                        ui.separator();
                         ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
                         ui.separator();
-                        if ui.button("\u{E010} Apply Stash (keep in list)").clicked() {
+                        if ui.button(format!("\u{E010} {}", crate::labels::APPLY_STASH)).on_hover_text(crate::labels::APPLY_STASH_DOES).clicked() {
                             requested_action = Some(SidebarAction::ApplyStash(s.r#ref.clone()));
                             crate::popup::close(ui);
                         }
-                        if ui.button("\u{EE54} Pop Stash (apply & delete)").clicked() {
+                        if ui.button(format!("\u{EE54} {}", crate::labels::POP_STASH)).on_hover_text(crate::labels::POP_STASH_DOES).clicked() {
                             requested_action = Some(SidebarAction::PopStash(s.r#ref.clone()));
                             crate::popup::close(ui);
                         }
@@ -4351,20 +4387,26 @@ Right-click for options",
                             requested_action = Some(SidebarAction::UndoStashApply);
                             crate::popup::close(ui);
                         }
-                        if ui.button("\u{E278} Branch from Stash...").clicked() {
+                        if ui.button(format!("\u{E278} {}", crate::labels::BRANCH_FROM_STASH)).clicked() {
                             requested_action = Some(SidebarAction::BranchFromStashPrompt(s.r#ref.clone()));
                             crate::popup::close(ui);
                         }
                         if ui
-                            .button("\u{EE52} Export Stash as Patch...")
-                            .on_hover_text("Save its changes, untracked files included, as a patch file to apply to a working copy")
+                            .button(format!("\u{EE52} {}", crate::labels::EXPORT_STASH_AS_PATCH))
+                            .on_hover_text("Save its changes, untracked files included, as a patch file to apply to a working tree")
                             .clicked()
                         {
                             requested_action = Some(SidebarAction::ExportStashPatch(s.hash.clone()));
                             crate::popup::close(ui);
                         }
+                        // The rarest last but for dropping (interface review 0.33, B6).
                         ui.separator();
-                        if ui.button(egui::RichText::new("\u{E4A6} Drop Stash").color(danger())).clicked() {
+                        if ui.button(crate::labels::hide_in_graph("Stash", &stash_ref, is_muted)).clicked() {
+                            requested_action = Some(SidebarAction::ToggleMuteStash(stash_hash.clone()));
+                            crate::popup::close(ui);
+                        }
+                        ui.separator();
+                        if ui.button(crate::buttons::danger_item(format!("\u{E4A6} {}", crate::labels::DROP_STASH), true)).on_hover_text(crate::labels::DROP_STASH_DOES).clicked() {
                             requested_action = Some(SidebarAction::DropStash(s.r#ref.clone()));
                             crate::popup::close(ui);
                         }
@@ -4376,7 +4418,10 @@ Right-click for options",
             if crate::buttons::add_or_why(
                 ui,
                 (!clear_enabled).then_some("No stashes"),
-                egui::Button::new(crate::buttons::danger_item("Clear all stashes", clear_enabled))
+                egui::Button::new(crate::buttons::danger_item(
+                    crate::labels::CLEAR_ALL_STASHES,
+                    clear_enabled,
+                ))
                     .small(),
             )
             .clicked()
@@ -4702,7 +4747,7 @@ fn submodule_menu(
     entry(
         ui,
         sub.initialized,
-        "Show in File Manager",
+        crate::labels::REVEAL_IN_FILE_MANAGER,
         Some("Not checked out"),
         SidebarAction::RevealPath(full_path.to_string()),
     );
@@ -4729,6 +4774,13 @@ fn submodule_menu(
         "\u{E1CA} Copy Relative Path",
         None,
         SidebarAction::CopyPath(sub.path.clone()),
+    );
+    entry(
+        ui,
+        true,
+        "\u{E1CA} Copy Full Path",
+        None,
+        SidebarAction::CopyPath(full_path.to_string()),
     );
     // What takes work or the submodule away, last (interface review 0.33, X10).
     ui.separator();
@@ -4899,7 +4951,7 @@ fn worktree_menu(
         }
         entry_as(
             ui,
-            "\u{E24A} Reveal in File Manager",
+            &format!("\u{E24A} {}", crate::labels::REVEAL_IN_FILE_MANAGER),
             false,
             SidebarAction::RevealPath(path()),
         );
@@ -4920,7 +4972,11 @@ fn worktree_menu(
         }
     }
     if ui.button("\u{E1CA} Copy Worktree Path").clicked() {
-        ui.ctx().copy_text(wt.path.clone());
+        crate::buttons::copy_with_status(
+            ui.ctx(),
+            wt.path.clone(),
+            format!("Copied the worktree's path: {}", wt.path),
+        );
         crate::popup::close(ui);
     }
     chosen

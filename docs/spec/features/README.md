@@ -302,7 +302,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | --- | --- | --- | --- | --- |
 | [`lfs.status`](lfs.md#lfsstatus--git-lfs-state-of-the-repository) | Git LFS state of the repository | View | — | Documented |
 | [`lfs.install`](lfs.md#lfsinstall--initialize-git-lfs-in-the-repository) | Initialize Git LFS in the repository | Operation | — | Documented |
-| [`lfs.pull`](lfs.md#lfspull--pull-the-lfs-files-of-the-checked-out-commit) | Pull the LFS files of the checked-out commit | Operation | M5 | Differs |
+| [`lfs.pull`](lfs.md#lfspull--pull-the-lfs-files-of-the-checked-out-commit) | Pull the LFS files of the checked-out commit | Operation | M5 | Documented |
 | [`lfs.fetch-all`](lfs.md#lfsfetch-all--fetch-all-lfs-objects) | Fetch all LFS objects | Operation | — | Documented |
 | [`lfs.prune`](lfs.md#lfsprune--prune-the-local-lfs-cache) | Prune the local LFS cache | Operation | — | Documented |
 | [`lfs.auto-prune`](lfs.md#lfsauto-prune--prune-the-lfs-cache-after-a-fetch) | Prune the LFS cache after a fetch | Operation | — | Documented |
@@ -336,10 +336,10 @@ earns it, and run the script again after adding or renaming a card; the statuses
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
-| [`patch.apply`](patch.md#patchapply--apply-a-patch-from-a-file) | Apply a patch from a file | Operation | M6 | Differs |
+| [`patch.apply`](patch.md#patchapply--apply-a-patch-from-a-file) | Apply a patch from a file | Operation | M6 | Documented |
 | [`patch.check`](patch.md#patchcheck--test-whether-a-patch-applies) | Test whether a patch applies | Read | — | Documented |
 | [`patch.export`](patch.md#patchexport--export-a-commit-as-a-patch) | Export a commit as a patch | Operation | M4 | Differs |
-| [`patch.export-working`](patch.md#patchexport-working--export-the-working-changes-as-a-patch) | Export the working changes as a patch | Operation | M6 | Differs |
+| [`patch.export-working`](patch.md#patchexport-working--export-the-working-changes-as-a-patch) | Export the working changes as a patch | Operation | M6 | Documented |
 | [`patch.export-archive`](patch.md#patchexport-archive--export-a-commit-as-an-archive) | Export a commit as an archive | Operation | M1 | Differs |
 
 ## Cherry-pick and revert
@@ -478,7 +478,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`stash.drop`](stash.md#stashdrop--drop-one-or-several-stashes) | Drop one or several stashes | Operation | M4 | Documented |
 | [`stash.clear`](stash.md#stashclear--clear-all-stashes) | Clear all stashes | Operation | — | Documented |
 | [`stash.branch`](stash.md#stashbranch--create-a-branch-from-a-stash) | Create a branch from a stash | Operation | M4 | Differs |
-| [`stash.export-patch`](stash.md#stashexport-patch--export-a-stash-as-a-patch) | Export a stash as a patch | Operation | M6 | Differs |
+| [`stash.export-patch`](stash.md#stashexport-patch--export-a-stash-as-a-patch) | Export a stash as a patch | Operation | M6 | Documented |
 | [`stash.undo-apply`](stash.md#stashundo-apply--undo-a-stash-apply-left-in-conflict) | Undo a stash apply left in conflict | Operation | — | Documented |
 
 ## Submodules
@@ -515,7 +515,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`sync.push`](sync.md#syncpush--push) | Push | Operation | — | Documented |
 | [`sync.push-to`](sync.md#syncpush-to--push-to-another-branch) | Push to another branch | Operation | — | Documented |
 | [`sync.where-to-push`](sync.md#syncwhere-to-push--where-to-push-a-branch-whose-upstream-has-another-name) | Where to push a branch whose upstream has another name | Operation | — | Documented |
-| [`sync.push-refused`](sync.md#syncpush-refused--a-refused-push-push-rejected-and-replace-the-remote-branch) | A refused push: Push Rejected and Replace the Remote Branch | Operation | — | Documented |
+| [`sync.push-refused`](sync.md#syncpush-refused--a-refused-push-push-rejected-and-force-push) | A refused push: Push Rejected and Force Push | Operation | — | Documented |
 | [`sync.integrate-and-replace`](sync.md#syncintegrate-and-replace--integrate-a-colleagues-commits-then-replace) | Integrate a colleague's commits, then replace | Operation | — | Documented |
 | [`sync.force-push`](sync.md#syncforce-push--force-push-with-lease) | Force push with lease | Operation | — | Documented |
 | [`sync.cancel`](sync.md#synccancel--cancel-what-runs-in-the-repository) | Cancel what runs in the repository | Operation | M4 | Differs |
@@ -526,7 +526,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | --- | --- | --- | --- | --- |
 | [`tag.create`](tag.md#tagcreate--create-a-tag) | Create a tag | Operation | — | Documented |
 | [`tag.delete`](tag.md#tagdelete--delete-a-tag-here) | Delete a tag here | Operation | M4 | Documented |
-| [`tag.delete-remote`](tag.md#tagdelete-remote--delete-a-tag-on-the-remote) | Delete a tag on the remote | Operation | M1 | Differs |
+| [`tag.delete-remote`](tag.md#tagdelete-remote--delete-a-tag-on-the-remote) | Delete a tag on the remote | Operation | M1 | Documented |
 | [`tag.push`](tag.md#tagpush--push-tags) | Push tags | Operation | M4 | Differs |
 | [`tag.checkout`](tag.md#tagcheckout--check-out-a-tag) | Check out a tag | Operation | — | Documented |
 | [`tag.remote-tags`](tag.md#tagremote-tags--remote-tags) | Remote tags | View | — | Documented |

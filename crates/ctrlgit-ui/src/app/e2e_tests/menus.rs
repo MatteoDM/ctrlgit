@@ -106,7 +106,7 @@ fn graph_ref_labels__with_the_commit_menu_open_a_second_cut_label_opens_once_and
                 .text_center("base")
                 .unwrap_or_else(|| panic!("no row `base`: {:?}", d.visible_labels()));
             d.click_with(base + vec2(40.0, 0.0), PointerButton::Secondary);
-            let menu_open = |d: &Driver| d.has_text_starting_with("\u{E182} Checkout Commit");
+            let menu_open = |d: &Driver| d.has_text_starting_with("\u{E182} Check Out Commit");
             assert!(menu_open(&d), "no commit menu: {:?}", d.visible_labels());
 
             // The lower label first: its list opens over its cell.

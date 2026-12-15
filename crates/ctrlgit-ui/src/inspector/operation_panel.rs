@@ -662,8 +662,8 @@ pub fn render_operation_panel(
                         }
                         crate::popup::window_sized_context_menu(&response, ("operation-conflict", &file.path), |ui| {
                             if ui
-                                .button("Open in Merge Editor")
-                                .on_hover_text("Resolve it in CtrlGit's 3-way merge editor")
+                                .button(crate::labels::OPEN_IN_MERGE_TOOL)
+                                .on_hover_text("Resolve it in CtrlGit's 3-way merge tool")
                                 .clicked()
                             {
                                 action = Some(InspectorAction::SelectConflictFile(file.clone()));
@@ -732,8 +732,8 @@ pub fn render_operation_panel(
                         }
                         crate::popup::window_sized_context_menu(&response, ("operation-staged", &file.path), |ui| {
                             if ui
-                                .button("Reopen Conflict in Merge Editor")
-                                .on_hover_text("Restore this file's conflict markers and reopen it in the merge editor")
+                                .button(crate::labels::REOPEN_IN_MERGE_TOOL)
+                                .on_hover_text("Restore this file's conflict markers and reopen it in the merge tool")
                                 .clicked()
                             {
                                 action = Some(InspectorAction::RestartConflicts(Some(vec![file.path.clone()])));

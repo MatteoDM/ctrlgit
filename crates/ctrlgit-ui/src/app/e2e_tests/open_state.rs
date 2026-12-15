@@ -94,7 +94,7 @@ fn history_files_tab__folders_start_closed_and_stay_on_return_from_git_refs() {
             d.settle();
             assert!(d.app.sidebar_state.expanded_folders.contains("dir"));
 
-            d.click_label("Git Refs");
+            d.click_label("Refs");
             d.settle();
             assert!(d.has("Local branch main"), "{:?}", d.visible_labels());
             d.click_label("Files");
@@ -151,7 +151,7 @@ fn repo_switch_tab__each_repository_keeps_its_open_folders_and_sections() {
                 "its folders start closed"
             );
             assert!(unstaged_open(&d), "its Unstaged starts open");
-            d.click_label("Git Refs");
+            d.click_label("Refs");
             d.settle();
             assert!(
                 d.has("Local branch feature/one"),
@@ -161,7 +161,7 @@ fn repo_switch_tab__each_repository_keeps_its_open_folders_and_sections() {
 
             // The return finds the first as it was left.
             show_repository(&mut d, &first);
-            d.click_label("Git Refs");
+            d.click_label("Refs");
             d.settle();
             assert!(d.has("Branch folder feature"), "{:?}", d.visible_labels());
             assert!(
@@ -389,7 +389,7 @@ fn repo_close_tab__a_repository_opened_again_starts_from_the_defaults() {
             let first_root = d.app.repo_root.clone();
             // Closes the branch folder, the Unstaged section and opens `dir` in Files.
             let leave_closed = |d: &mut Driver| {
-                d.click_label("Git Refs");
+                d.click_label("Refs");
                 d.settle();
                 d.click_label("Branch folder feature");
                 d.settle();
@@ -411,7 +411,7 @@ fn repo_close_tab__a_repository_opened_again_starts_from_the_defaults() {
                     "{how}: its folders start closed"
                 );
                 assert!(unstaged_open(d), "{how}: its Unstaged starts open");
-                d.click_label("Git Refs");
+                d.click_label("Refs");
                 d.settle();
                 assert!(
                     d.has("Local branch feature/one"),

@@ -1,13 +1,13 @@
 # Repositories
 
 Where repositories come from and how the window holds them: opening one (the folder dialog, the recent ones, a folder
-dropped on the window), cloning and creating one in the repository window, the repository tabs and the tabs reopened at
+dropped on the window), cloning and creating one in the Repositories window, the repository tabs and the tabs reopened at
 startup, the Repositories view and its categories, refreshing and the watcher, revealing the folder and opening it in a
 system terminal or an external editor, the first screen, the git check and the trust question for repositories that run
 commands of their own. The guide describes them in [§1](../../USER_GUIDE.md#1-workbench-overview) (*First screen*,
 *Git check*), [§12 Multi-Repository Tabs](../../USER_GUIDE.md#12-multi-repository-tabs) and its subsection
 [Repositories that run commands of their own](../../USER_GUIDE.md#repositories-that-run-commands-of-their-own), and
-[§20 Repository Management: Open, Clone, Init](../../USER_GUIDE.md#repository-management-open-clone-init). The partial,
+[§20 The Repositories window: Open, Clone, Init](../../USER_GUIDE.md#the-repositories-window-open-clone-init). The partial,
 sparse and shallow options of a clone are in `large-repo.`.
 
 ### `repo.open` — Open a repository
@@ -25,7 +25,7 @@ trusting the new one need.
   (`find_repo_root`, `is_bare_repository`).
 - **Entry points**: *File → Open Repository…*, `Ctrl+O` (`Shortcut::OpenRepository`), **Open a Repository…** on the
   first screen (and in a new tab, `repo.new-tab`), **Browse for a Repository…** on the
-  *Open* tab of the repository window, *Add Repo* in the Repositories view, the command palette.
+  *Open* tab of the Repositories window, *Add Repo* in the Repositories view, the command palette.
 - **Commands**: `PaletteCommand::OpenRepo`
 - **Offered when**: always (with or without a repository).
 - **Asks**: the system's folder dialog, starting in the folder that holds the open repository (else the clone folder);
@@ -86,7 +86,7 @@ Opens one of the repositories opened before, in its own tab or in place of the o
   (`PickKind::OpenRecent`, `PickKind::OpenRecentHere`); *File → Open Recent* in `app/top_bar.rs`; the first screen in
   `app/graph_tab.rs`; the Repositories view in `sidebar/mod.rs`.
 - **Entry points**: *File → Open Recent* (the last 10, the one shown left out), the first screen's *Recent* list (8),
-  the *Open* tab of the repository window, a click on a row of the Repositories view (a tab of its own) or *Open* in the
+  the *Open* tab of the Repositories window, a click on a row of the Repositories view (a tab of its own) or *Open* in the
   row's menu (in this tab), the command palette (a second step lists the recent repositories but the one shown, with
   their folders).
 - **Commands**: `PaletteCommand::OpenRecent`, `PaletteCommand::OpenRecentHere`
@@ -179,7 +179,7 @@ then opens it.
 - **Function**: `ctrlgit_core::clone_repository_with_options(url, target_dir, &CloneOptions, cancel: &AtomicBool,
   on_progress) -> AppResult<String>`.
 - **Implemented in**: `crates/ctrlgit-core/src/ops/clone.rs`; `crates/ctrlgit-ui/src/modals/clone_repo.rs`
-  (`CloneRepoModal`, the window *Repository Management*); `crates/ctrlgit-ui/src/modals/hosting_browser.rs` (the
+  (`CloneRepoModal`, the window *Repositories*); `crates/ctrlgit-ui/src/modals/hosting_browser.rs` (the
   accounts' repositories); `app.rs` (the thread) and `app/messages.rs` (its answer); `app/repo_tabs.rs`
   (`open_clone_dialog`).
 - **Entry points**: *File → Clone Repository…*, `Ctrl+Shift+O` (`Shortcut::CloneRepository`), **Clone a Repository…** on
@@ -240,7 +240,7 @@ hosting service if asked, then opens it.
   `crates/ctrlgit-ui/src/modals/init_repo.rs` (the *Init* tab); `app.rs` (`RepoManagementAction::Initialized`);
   `app/repo_tabs.rs` (`open_init_dialog`).
 - **Entry points**: *File → Create New Repository…*, **Create a New Repository…** on the first screen, the *Init* tab of
-  the repository window, the command palette.
+  the Repositories window, the command palette.
 - **Commands**: `PaletteCommand::InitRepo`
 - **Offered when**: always; a clone running keeps the window on its *Clone* tab.
 - **Asks**: **Create in** (shared with Clone), **Name**, **Description**, **First branch** (`init.defaultBranch`, else
@@ -276,7 +276,7 @@ hosting service if asked, then opens it.
 
 Acceptance:
 
-- [ ] *File: Create New Repository…* opens the repository window on its *Init* tab.
+- [ ] *File: Create New Repository…* opens the Repositories window on its *Init* tab.
 - [ ] Name `demo`, README ticked, first commit on, remote URL of a bare repository, push on: runs `git init -q -b main`,
       `git add -- README.md`, `git commit -q --cleanup=whitespace -m "Initial commit"`, `git remote add origin <url>`,
       `git push --set-upstream origin refs/heads/main`, and opens `demo`.
@@ -882,8 +882,10 @@ them and asks.
   its submodules' at any depth, or the cases the guide lists, would run a command; ordinary repositories open directly.
 - **Asks**: **Trust This Repository?**: "The settings or hooks of '<name>' itself run these commands, and Git runs them
   while CtrlGit only reads the repository (when it opens, on every refresh):", the commands one per line (control and
-  invisible characters escaped), the folder, and "Open it only if you know where it comes from: …"; **Don't Open**
-  (focused, also `Esc`) and **Trust and Open**.
+  invisible characters escaped; a remote's address, `remote.<name>.url`, `pushurl` or an `insteadOf`, ends with why it
+  is there: *(a path or an unknown scheme can make git run a program)*, or *(read as an option, it makes git run a
+  program)* for one that starts with `-`; `url_runs_why`, interface review 0.33, E3), the folder, and "Open it only if
+  you know where it comes from: …"; **Don't Open** (focused, also `Esc`) and **Trust and Open**.
 - **Plan**: `git --git-dir=<git dir> config --list --show-scope --includes -z` per repository and submodule,
   `git --git-dir=<git dir> ls-files --stage -z` for the gitlinks, `git config --file .gitmodules -z --get-regexp
   ^submodule\..*\.path$`, and a look at the hooks folders; a read that fails counts as running something.
@@ -901,7 +903,8 @@ them and asks.
   `e2e_tests/repos.rs::e2e_dont_open_at_startup_forgets_the_refused_repository`,
   `repo_trust.rs::an_ordinary_repository_runs_nothing`,
   `repo_trust.rs::settings_hooks_and_included_files_that_run_commands_are_listed`,
-  `repo_trust.rs::worktrees_share_the_trust_of_their_repository`.
+  `repo_trust.rs::worktrees_share_the_trust_of_their_repository`,
+  `crates/ctrlgit-ui/src/app/prompt_modal.rs::repo_trust__a_remote_address_on_the_list_says_why_it_is_there`.
 
 Acceptance:
 
@@ -912,3 +915,5 @@ Acceptance:
       asks nothing.
 - [ ] An ordinary repository, and one with only the hooks `git lfs install` writes, opens with no question.
 - [ ] A linked worktree of a trusted repository opens with no question.
+- [ ] `remote.origin.url = ../remote.git` is listed with *(a path or an unknown scheme can make git run a program)*;
+      `remote.origin.pushurl = --receive-pack=evil` with *(read as an option, it makes git run a program)*.

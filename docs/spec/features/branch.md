@@ -18,10 +18,11 @@ Switches the working tree to another local branch from the graph, the sidebar or
   `handle_palette_pick` (`PickKind::SwitchBranch`, `app/actions.rs`); chips in `graph/canvas.rs`, rows in
   `sidebar/mod.rs`, menu in `branch_menu.rs`.
 - **Entry points**: double-click a branch chip in the graph (a single click selects the commit); double-click a row
-  of LOCAL, or `Enter` on it after a click; **Checkout Branch** in a branch's right-click menu; **Checkout branch
+  of LOCAL, or `Enter` on it after a click; **Check Out Branch** in a branch's right-click menu; **Check Out
   '<name>'** in a commit's right-click menu; the palette.
-- **Commands**: `PaletteCommand::SwitchBranch` (*Git: Switch to Branch…*, second step *Switch to branch*: the local
-  branches but the current one, marked *local*, then the remote branches, marked *remote*).
+- **Commands**: `PaletteCommand::SwitchBranch` (*Git: Check Out Branch…*, second step *Check Out Branch*: the local
+  branches but the current one, marked *local*, then the remote branches, marked *remote*). Typing "switch", the
+  command's old word, still finds it (interface review 0.33, B1).
 - **Offered when**: the branch is not the one checked out (a double-click on the current branch's chip does nothing).
 - **Plan**: `git checkout <branch>`; a remote branch goes through `branch.track-remote`, a tag through
   `tag.checkout`. With `ctrlgit.submodules.updateAfterCheckout`, the submodule update of `submodule.update` follows.
@@ -48,9 +49,9 @@ Acceptance:
 
 - [ ] A double-click on the chip of branch `feature` runs `git checkout feature` and the status says *Checked out
       'feature'*; a single click only selects its commit.
-- [ ] *Git: Switch to Branch…* lists every local branch but the current one, then the remote
+- [ ] *Git: Check Out Branch…* lists every local branch but the current one, then the remote
       branches; picking `feature` checks it out.
-- [ ] With a merge in progress the palette shows *Git: Switch to Branch…* dimmed with "Finish or abort the operation in
+- [ ] With a merge in progress the palette shows *Git: Check Out Branch…* dimmed with "Finish or abort the operation in
       progress first".
 - [ ] After the checkout, Undo (`Ctrl+Z`) brings back the branch checked out before.
 - [ ] A double-click on the chip of the branch checked out starts no git command.
@@ -112,9 +113,9 @@ out and brought up to date when it already tracks it.
   `ops::checkout_autostashes` deciding the autostash question.
 - **Implemented in**: `CtrlGitApp::checkout_branch_in` and `reset_local_prompt` (`crates/ctrlgit-ui/src/app.rs`);
   `DropAction::CheckoutRemote` in `run_drop_action` (`app/actions.rs`).
-- **Entry points**: double-click a remote branch chip or its row in REMOTE (`Enter` too); **Checkout as '<b>'
-  (tracking '<origin/b>')** / **Checkout '<b>'** in its menu; a remote branch dropped on the LOCAL header (*Check out
-  '<b>' (tracking '<origin/b>')*); the palette's *Git: Switch to Branch…* on a remote branch (its command is on
+- **Entry points**: double-click a remote branch chip or its row in REMOTE (`Enter` too); **Check Out '<origin/b>' as
+  '<b>'** / **Check Out '<b>'** in its menu; a remote branch dropped on the LOCAL header (*Check Out '<origin/b>' as
+  '<b>'*); the palette's *Git: Check Out Branch…* on a remote branch (its command is on
   `branch.checkout`).
 - **Asks**: **Branch Has Diverged** when the local branch tracks it and both have commits of their own: **Reset Local
   to Here** (`branch.reset-local-to-remote`) or **Checkout Local**, *Cancel (Esc)*. The autostash question
@@ -170,8 +171,9 @@ commits only the local branch has.
 - **Implemented in**: `reset_local_to_remote_job` and `CtrlGitApp::reset_local_prompt` (`crates/ctrlgit-ui/src/app.rs`),
   `BranchAction::ResetLocalToRemote` (`app/actions.rs`); dialog `PromptModal::ResetLocalToRemote`
   (`app/prompt_modal.rs`).
-- **Entry points**: **Reset Local '<b>' to Here...** in the menu of a remote branch (its chip, its sidebar row, its
-  commit) when the local branch tracking it points elsewhere; **Reset Local to Here** in **Branch Has Diverged**.
+- **Entry points**: **Reset Local '<b>' to Here…** in the menu of a remote branch (its chip, its sidebar row), and
+  **Reset Local '<b>' to '<origin/b>'…** in its commit's (submenu **Branches on This Commit**), in the warning's color,
+  when the local branch tracking it points elsewhere; **Reset Local to Here** in **Branch Has Diverged**.
 - **Asks**: **Branch Has Diverged** (both sides have commits) or **Reset Local Branch**: the situation, *Reset Local to
   Here moves '<b>' to '<origin/b>' and drops the <n> commit(s) only '<b>' has (Undo brings them back). Uncommitted
   changes are kept.*; buttons **Reset Local to Here**, **Checkout Local**, *Cancel (Esc)*.
@@ -281,7 +283,7 @@ Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
 - **Function**: `ctrlgit_core::ops::create_branch(root, name, at, checkout_after) -> AppResult<()>`
 - **Implemented in**: `create_branch_job` (`crates/ctrlgit-ui/src/app.rs`), `DialogRun::CreateBranch`
   (`app/dialog_runs.rs`); dialog `PromptModal::CreateBranch` (`app/prompt_modal.rs`).
-- **Entry points**: the action bar's **Branch** (at HEAD); **Create Branch Here...** in the menu of a commit, a branch,
+- **Entry points**: the action bar's **Branch** (at HEAD); **Create Branch Here…** in the menu of a commit, a branch,
   a remote branch or a tag; the palette.
 - **Commands**: `PaletteCommand::CreateBranch` (*Git: Create New Branch…*, at HEAD).
 - **Asks**: **Create Branch**: *Create new branch starting at <rev>*, **Branch name:** (empty), **Create &
@@ -309,7 +311,7 @@ Acceptance:
 
 - [ ] **Branch**, name `topic`, **Create & Checkout** runs `git checkout -b topic HEAD` and the status says *Created and
       checked out 'topic'*.
-- [ ] *Create Branch Here...* on commit `abc1234` creates the branch at that commit.
+- [ ] *Create Branch Here…* on commit `abc1234` creates the branch at that commit.
 - [ ] Typing `my branch` shows *A name can't contain spaces: use "-" or "_"* and the button stays off.
 - [ ] With a branch `feature`, typing `feature/x` shows the folder sentence and nothing runs.
 - [ ] Without any commit, *Git: Create New Branch…* is dimmed with "The repository has no commit yet".
@@ -322,8 +324,8 @@ Gives a local branch another name; its upstream and its place in the graph follo
 - **Function**: `ctrlgit_core::ops::rename_branch(root, old_name, new_name) -> AppResult<()>`
 - **Implemented in**: `PromptModal::RenameBranch` (`app/prompt_modal.rs`), `JobFollowUp::RenameBranch` (a hidden
   branch stays hidden under its new name); `BranchAction::RenamePrompt` (`app/actions.rs`).
-- **Entry points**: **Rename Branch...** in a local branch's menu; **Rename branch '<b>'...** in a commit's menu; the
-  palette for the branch checked out.
+- **Entry points**: **Rename Branch...** in a local branch's menu; **Rename Branch '<b>'…** in a commit's menu
+  (submenu **Branches on This Commit**); the palette for the branch checked out.
 - **Commands**: `PaletteCommand::RenameCurrentBranch` (*Git: Rename Current Branch…*).
 - **Asks**: **Rename Branch**: *Rename branch '<old>'*, **New name:** (the old name, selected), **Rename Branch** or
   *Cancel*; off while the name is unchanged or has a problem (as `branch.create`).
@@ -353,7 +355,8 @@ Deletes a branch; a branch with commits found nowhere else is deleted only after
 - **Implemented in**: `CtrlGitApp::delete_local_branch` and `delete_branch_job` (`crates/ctrlgit-ui/src/app.rs`), the
   follow-up `JobFollowUp::DeleteBranch` (`app/messages.rs`), dialog `PromptModal::DeleteBranchConfirm`.
 - **Entry points**: **Delete Branch...** and **Force Delete (-D)...** in a local branch's menu (not the current one);
-  **Delete branch '<b>'...** in a commit's menu and **Delete local branch '<b>'...** in a ref label's; the palette. Each
+  **Delete Branch '<b>'…** in a commit's menu (submenu **Branches on This Commit**, `graph.commit-menu`) and **Delete
+  local branch '<b>'...** in a ref label's; the palette. Each
   is red, as every entry that deletes or discards.
 - **Settings**: `ctrlgit.confirm.deleteBranch` (on: asks first).
 - **Commands**: `PaletteCommand::DeleteBranch` (*Git: Delete Branch…*, second step *Delete branch (asks first when it
@@ -397,8 +400,8 @@ Deletes the local branches picked in the sidebar, or every branch on a commit, a
 - **Implemented in**: `DestructiveAction::DeleteBranches` (`app/prompt_modal.rs`, through `request_destructive` in
   `crates/ctrlgit-ui/src/app.rs`), `PromptModal::DeleteAllBranchesConfirm`.
 - **Entry points**: branches picked in LOCAL (`Ctrl`/`Shift`+click), then **Delete <n> branches** in their menu (the
-  current one is left out, its tooltip says so); **Delete all local branches on this commit (<n> branches)...** in a
-  commit's menu.
+  current one is left out, its tooltip says so); **Delete All <n> Local Branches…** in a commit's menu (submenu
+  **Branches on This Commit**, with two or more branches to delete).
 - **Asks**: sidebar: *Delete <n> local branches (<names>)? Branches not merged yet are kept: delete those one by one
   with Force Delete.* Graph: **Delete All Branches on Commit**, the list, *Force delete (-D) unmerged branches*
   (off), **Delete All (<n> branches)** or *Cancel (Esc)*.
@@ -425,7 +428,8 @@ Deletes a branch on the remote it belongs to; the local branch of the same name 
 - **Implemented in**: `DestructiveAction::DeleteRemoteBranches` (sidebar, `app/actions.rs`),
   `PromptModal::DeleteRemoteBranchConfirm` (graph, `app/graph_tab.rs`, `app/prompt_modal.rs`).
 - **Entry points**: the menu of a remote branch's row (one, or several picked: **Delete <n> … on the remote**) and of
-  its chip in the graph.
+  its chip in the graph; **Delete Remote Branch '<origin/b>'…** in its commit's menu (submenu **Branches on This
+  Commit**, `graph.commit-menu`).
 - **Asks**: from the sidebar and the graph the same question (interface review 0.33, X1): **Delete Remote Branch**,
   *Delete branch '<b>' on remote '<remote>'? Everyone who fetches from '<remote>' will lose it; local branches are
   kept.*, **Delete remote branch** or *Cancel (Esc)*; for several, *Delete N branches on their remotes (…)?*.
@@ -652,7 +656,7 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   - local `b` onto remote `origin/x`: `b` behind gets *Fast-forward 'b' to 'origin/x'* and *Compare* (no force push:
     its lease would refuse the commits `b` never had); `b` ahead gets *Push 'b' to 'origin/x'*, *Push … and set upstream to …* (unless `b` tracks it
     already), *Interactive Rebase…*, *Compare*, *Create Pull Request…*; diverged ones get *Merge 'origin/x' into 'b'*,
-    *Rebase*, *Interactive Rebase…*, *Force Push (with lease)*, *Compare*, *Create Pull Request…* and the note *'b' and
+    *Rebase*, *Interactive Rebase…*, *Force Push 'b' to 'origin/x'…*, *Compare*, *Create Pull Request…* and the note *'b' and
     'origin/x' have diverged: merge or rebase first, or force push.*;
   - remote `origin/x` onto local `b`: `b` behind gets *Fast-forward 'b' to 'origin/x'* and *Compare*; `b` ahead gets
     *Push 'b' to 'origin/x'* (and *… and set upstream* unless `b` tracks it, as on the same commit), *Interactive Rebase…*, *Compare*,
@@ -692,7 +696,7 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   folder or ignored files are not in the way): git would replay the commit that adds it and stop with HEAD detached, where neither *Abort* nor
   *Skip* gets out;
   `git push [--set-upstream] <remote> refs/heads/<b>:refs/heads/<x>` (`ops::push_branch_to`, through `start_push` with
-  the submodule check); *Force Push (with lease)* opens **Confirm Force Push**, whose *Force with Lease* runs the
+  the submodule check); *Force Push '<b>' to '<origin/x>'…* opens **Force Push**, whose *Force Push with Lease* runs the
   same push with `--force-with-lease=<ref>:<sha>` (refused for commits the branch never had: *Nothing pushed:
   '<origin/x>' has N commit(s) '<b>' never had, which a force push would delete. Merge or rebase
   them first.*); a plain push the remote refuses because it moved since it was last fetched says *Nothing pushed:
@@ -756,7 +760,8 @@ Acceptance:
       first*.
 - [ ] Dropping a local branch on `origin/x` it is ahead of offers *Push '<b>' to 'origin/x'*, which runs
       `git push origin refs/heads/<b>:refs/heads/x`; on a diverged `origin/x` it offers no plain push.
-- [ ] *Force Push (with lease)* opens **Confirm Force Push** and pushes nothing until *Force with Lease* is clicked.
+- [ ] *Force Push '<b>' to '<origin/x>'…* opens **Force Push** and pushes nothing until *Force Push with Lease* is
+      clicked.
 - [ ] Two branches on the same commit show *'<s>' and '<t>' point at the same commit.* and no merge.
 - [ ] With a page of 100 commits of a longer history, `b` and `origin/b` diverged in the first rows offer no
       *Fast-forward* and no plain *Push*, and show the note *'b' and 'origin/b' have diverged…*.

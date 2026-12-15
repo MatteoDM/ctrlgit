@@ -569,7 +569,7 @@ fn e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written() {
             d.type_text("half written");
             let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
             d.context_click_label("base");
-            d.click_label("\u{E478} Create Tag Here...");
+            d.click_label("\u{E478} Create Tag Here…");
             d.type_text("v1");
             d.key(Key::Enter, Modifiers::COMMAND);
             d.run_until("the tag", |app| {
@@ -1721,7 +1721,7 @@ fn e2e_the_file_bars_show_the_same_actions_in_the_same_order() {
             let order: Vec<String> = vec![
                 Shortcut::PreviousFile.hint("Previous File"),
                 Shortcut::NextFile.hint("Next File"),
-                "Reveal in File Manager (Open in Folder)".to_string(),
+                crate::labels::REVEAL_IN_FILE_MANAGER.to_string(),
                 "Filter Graph by this File".to_string(),
                 "File History".to_string(),
                 crate::toolbar::edit_file_label(),
@@ -2433,7 +2433,10 @@ fn e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so() {
 
             // Turned off, the question says nothing takes it back.
             d.key(Key::Comma, Modifiers::CTRL);
-            d.click_label("Confirmations");
+            // On General, Discarded Files (interface review 0.33, D2): found by the search.
+            d.click_label("\u{E30C} Filter settings...");
+            d.type_text("discarded files");
+            d.settle();
             d.click_label(&format!("Move discarded files to the {bin}"));
             assert!(!d.app.config.discard_to_trash);
             d.key(Key::Escape, Modifiers::NONE);
@@ -3555,7 +3558,7 @@ fn e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_subm
             let add = format!("{} Add as Submodule\u{2026}", Codicon::Stack.glyph());
             assert_eq!(d.widget_matches(&open).len(), 3, "{:?}", d.visible_labels());
             assert_eq!(d.widget_matches(&add).len(), 2, "{:?}", d.visible_labels());
-            assert!(!d.has("Stash File..."), "no file actions");
+            assert!(!d.has("Stash File…"), "no file actions");
             d.key(Key::Escape, Modifiers::NONE);
             d.settle();
 
@@ -4648,7 +4651,7 @@ fn e2e_file_entries_are_off_on_gitlink_rows() {
             unstaged_listed(app, &["deps/lib", "emb", "working.txt"])
         });
         d.settle_until_still();
-        let file_entries = ["Quick Stash File", "Stash File...", "Edit in CtrlGit"];
+        let file_entries = ["Quick Stash File", "Stash File…", "Edit in CtrlGit"];
         let mut problems = Vec::new();
         for (view, rows) in [
             ("Path View", ["emb", "deps/lib"]),
@@ -5541,6 +5544,93 @@ fn patch_export_archive__e2e_the_palette_exports_the_commit_selected() {
                 Some(PromptModal::ExportArchive { tree_ish, .. }) => assert_eq!(tree_ish, &base),
                 _ => panic!("expected Export Archive"),
             }
+        }
+    );
+}
+
+/// *Local Ignore* acts on every file selected, as the menu's title counts them (interface
+/// review 0.33, B6: it acted on the file clicked alone).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn changes_mark_locally_ignored__local_ignore_acts_on_the_whole_selection() {
+    run_isolated!(
+        "changes_mark_locally_ignored__local_ignore_acts_on_the_whole_selection",
+        |area| {
+            let repo = fixture_repo(area);
+            for i in 1..=3 {
+                fs::write(repo.join(format!("f{i}.txt")), format!("initial {i}\n")).unwrap();
+            }
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "three files"]);
+            for i in 1..=3 {
+                fs::write(repo.join(format!("f{i}.txt")), format!("modified {i}\n")).unwrap();
+            }
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("the three files modified", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.len() >= 3)
+            });
+            d.settle();
+            d.app.inspector_state.selected_files.clear();
+            for p in ["f1.txt", "f2.txt"] {
+                d.app.inspector_state.selected_files.insert(p.to_string());
+            }
+            d.settle();
+            d.context_click_label("f1.txt");
+            d.click_label("Local Ignore: 2 Files");
+            d.click_label("Assume Unchanged (--assume-unchanged)");
+            d.run_until("both files assumed unchanged", |_| {
+                let listed = git_stdout(&repo, &["ls-files", "-v"]);
+                listed.lines().any(|l| l == "h f1.txt") && listed.lines().any(|l| l == "h f2.txt")
+            });
+            assert!(
+                git_stdout(&repo, &["ls-files", "-v"])
+                    .lines()
+                    .any(|l| l == "H f3.txt")
+            );
+        }
+    );
+}
+
+/// A file's menu copies its relative and its full path, and says so in the status bar, as the
+/// Files tab does; *Reveal in File Manager* says what it opened in one way from every place
+/// (interface review 0.33, X13 and X14).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_context_menus__a_files_menu_copies_both_paths_and_says_so() {
+    run_isolated!(
+        "app_context_menus__a_files_menu_copies_both_paths_and_says_so",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.settle();
+            let row = d.target("b.txt").expect("the row of b.txt");
+            d.click_with(row, PointerButton::Secondary);
+            d.click_label("Copy Relative Path");
+            d.settle();
+            assert_eq!(status_text(&d.app), "Copied the relative path: dir/b.txt");
+            d.click_with(row, PointerButton::Secondary);
+            d.click_label("Copy Full Path");
+            d.settle();
+            let said = status_text(&d.app);
+            assert!(
+                said.starts_with("Copied the full path: ") && said.ends_with("b.txt"),
+                "{said}"
+            );
+            assert!(
+                std::path::Path::new(said.trim_start_matches("Copied the full path: "))
+                    .is_absolute()
+            );
+            // One message for the repository's folder, whichever entry reveals it.
+            let root = d.app.repo_root.clone();
+            d.app.reveal_path_in_folder(&root);
+            assert_eq!(
+                status_text(&d.app),
+                "Opened in the file manager: the repository's folder"
+            );
         }
     );
 }

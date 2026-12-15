@@ -2384,7 +2384,7 @@ impl CtrlGitApp {
                                     crate::popup::close(ui);
                                 }
                                 ui.separator();
-                                if ui.button("Open in Folder").clicked() {
+                                if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
                                     path_to_reveal = Some(path.clone());
                                     crate::popup::close(ui);
                                 }
@@ -2422,10 +2422,7 @@ impl CtrlGitApp {
                                     crate::popup::close(ui);
                                 }
                                 ui.separator();
-                                if ui.button("Copy Folder Path").clicked() {
-                                    ui.ctx().copy_text(path.clone());
-                                    crate::popup::close(ui);
-                                }
+                                crate::buttons::copy_path_items(ui, path);
                             });
                         }
                         ListRow::File { idx, name, depth } => {
@@ -2824,7 +2821,10 @@ fn file_header(
         ));
     let reveal_resp = ui
         .interact(reveal_r, ui.scope_id().with("hdr_reveal"), Sense::click())
-        .on_hover_text(format!("Reveal '{}' in Folder", file.display_path()));
+        .on_hover_text(format!(
+            "Reveal '{}' in the file manager",
+            file.display_path()
+        ));
     let filter_resp = ui
         .interact(filter_r, ui.scope_id().with("hdr_filter"), Sense::click())
         .on_hover_text(format!("Filter Graph by '{}'", file.display_path()));
@@ -2883,7 +2883,7 @@ fn file_header(
         ) {
             clicked = Some(HeaderClick::DiffTool);
         }
-        if ui.button("Open in Folder").clicked() {
+        if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
             clicked = Some(HeaderClick::Reveal);
             crate::popup::close(ui);
         }
@@ -2895,10 +2895,7 @@ fn file_header(
             crate::popup::close(ui);
         }
         ui.separator();
-        if ui.button("Copy File Path").clicked() {
-            ui.ctx().copy_text(file_path.to_string());
-            crate::popup::close(ui);
-        }
+        crate::buttons::copy_path_items(ui, file_path);
     });
     clicked
 }
@@ -3071,7 +3068,7 @@ fn file_row_menu(
         ) {
             action = Some(CompareFileMenuAction::OpenInDiffTool(file.path.clone()));
         }
-        if ui.button("Open in Folder").clicked() {
+        if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
             action = Some(CompareFileMenuAction::RevealInFolder(file.path.clone()));
             crate::popup::close(ui);
         }
@@ -3099,10 +3096,7 @@ fn file_row_menu(
             }
         }
         ui.separator();
-        if ui.button("Copy File Path").clicked() {
-            ui.ctx().copy_text(file.path.clone());
-            crate::popup::close(ui);
-        }
+        crate::buttons::copy_path_items(ui, &file.path);
     });
     action
 }

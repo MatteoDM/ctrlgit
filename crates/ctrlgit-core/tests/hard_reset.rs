@@ -788,7 +788,7 @@ fn the_unasked_hard_reset_refuses_to_throw_work_away_and_says_how_to_go_on() {
         why.starts_with("Nothing was reset: it would throw away 'a.txt', which no commit holds")
             && why.contains("the Hard Reset confirmation is off")
             && why.contains("Commit it, or stash it with the untracked files included, first")
-            && why.contains("Settings → Confirmations → Hard reset"),
+            && why.contains("Settings → Confirmations → Hard Reset"),
         "{why}"
     );
     assert_eq!(repo.state(), before);

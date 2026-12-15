@@ -682,7 +682,7 @@ fn e2e_the_dialog_checkout_of_a_pull_request_with_merge_autostash_asks_first() {
                 .execute_palette_command(PaletteCommand::CheckoutPullRequest);
             d.settle();
             assert!(d.has("Add the feature"), "{:?}", d.visible_labels());
-            d.click_label("Checkout");
+            d.click_label("Check Out");
             asked(&mut d, "checkout", "merge.autoStash");
             cancelled(&mut d, &me, &before);
         }

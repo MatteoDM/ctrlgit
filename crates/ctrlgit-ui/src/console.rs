@@ -353,7 +353,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
 
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new("Git Console & Diagnostics")
+                        egui::RichText::new("Git Console")
                             .font(font_body())
                             .strong()
                             .color(text_bright()),

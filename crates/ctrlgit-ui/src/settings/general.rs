@@ -20,8 +20,6 @@ pub(super) fn render_confirmations_section(
             "delete",
             "destructive",
             "ask",
-            "trash",
-            "recycle bin",
         ],
     ) {
         card_frame(
@@ -31,54 +29,52 @@ pub(super) fn render_confirmations_section(
             |ui| {
                 changed |= setting_toggle_row(
                     ui,
-                    "Discard all changes",
+                    "Discard All Changes",
                     "Confirm before reverting every tracked change and deleting untracked files",
+                    Key::App("ctrlgit.confirm.discardAll"),
                     &mut config.confirm_discard_all,
                 );
                 changed |= setting_toggle_row(
                     ui,
-                    "Discard changes in files",
+                    "Discard Changes in Files",
                     "Confirm before discarding the working-tree changes of selected files",
+                    Key::App("ctrlgit.confirm.discardFiles"),
                     &mut config.confirm_discard_files,
                 );
                 changed |= setting_toggle_row(
                     ui,
-                    "Discard selected lines",
+                    "Discard Selected Lines",
                     "Confirm before discarding the selected lines of a diff",
+                    Key::App("ctrlgit.confirm.discardSelectedLines"),
                     &mut config.confirm_discard_selected_lines,
                 );
                 changed |= setting_toggle_row(
                     ui,
-                    "Hard reset",
+                    "Hard Reset",
                     "Confirm before resetting the current branch with --hard. When off, a reset that would throw away uncommitted work is refused instead",
+                    Key::App("ctrlgit.confirm.hardReset"),
                     &mut config.confirm_hard_reset,
                 );
                 changed |= setting_toggle_row(
                     ui,
-                    "Drop stash",
+                    "Drop Stash",
                     "Confirm before permanently removing a stash entry, or several picked together",
+                    Key::App("ctrlgit.confirm.dropStash"),
                     &mut config.confirm_drop_stash,
                 );
                 changed |= setting_toggle_row(
                     ui,
-                    "Clear all stashes",
+                    "Clear All Stashes",
                     "Confirm before removing every stash entry",
+                    Key::App("ctrlgit.confirm.clearStashes"),
                     &mut config.confirm_clear_stashes,
                 );
                 changed |= setting_toggle_row(
                     ui,
-                    "Delete branch",
+                    "Delete Branch",
                     "Confirm before deleting a local branch. Git deletes only a branch whose commits are merged; one that is not asks again before Force Delete",
+                    Key::App("ctrlgit.confirm.deleteBranch"),
                     &mut config.confirm_delete_branch,
-                );
-                changed |= setting_toggle_row(
-                    ui,
-                    &format!(
-                        "Move discarded files to the {}",
-                        ctrlgit_core::trash::bin_name()
-                    ),
-                    "A discard of files puts what it throws away (the changed and untracked files) in the system's bin first, where you can restore them, and so do a Hard Reset, keeping one side of a conflict and restarting conflicts (the file as it was). A discard of selected lines does not",
-                    &mut config.discard_to_trash,
                 );
                 ui.add_space(4.0);
                 ui.label(
@@ -154,6 +150,7 @@ pub(super) fn render_general_section(
                     ui,
                     "Pull mode",
                     "How Pull brings in the remote's commits. As configured in Git follows pull.rebase, pull.ff and branch.<name>.rebase, and merges when none is set",
+                    Key::App("ctrlgit.pull.mode"),
                 );
                 ui.horizontal_wrapped(|ui| {
                     for (value, label) in [
@@ -171,7 +168,8 @@ pub(super) fn render_general_section(
                 changed |= setting_toggle_row(
                     ui,
                     "Pull with autostash (--autostash)",
-                    "Automatically stash dirty working tree changes before rebase and restore them after pull finishes. When git's autostash would delete a file it does not save (an untracked or ignored file where the last commit has a file), the pull asks first",
+                    "Stash the uncommitted changes before a pull, by merge or by rebase, and apply them again after it. When git's autostash would delete a file it does not save (an untracked or ignored file where the last commit has a file), the pull asks first",
+                    Key::App("ctrlgit.pull.autostash"),
                     &mut config.pull_autostash,
                 );
             },
@@ -193,13 +191,14 @@ pub(super) fn render_general_section(
     ) {
         card_frame(
             ui,
-            "Checkout",
+            "Check Out",
             "What switching branches does with uncommitted changes",
             |ui| {
                 changed |= setting_toggle_row(
                     ui,
-                    "Checkout with autostash",
+                    "Check Out with Autostash",
                     "When uncommitted changes would be overwritten, stash them, check out (or create) the branch and apply them back there. Off, the checkout is refused as with git",
+                    Key::App("ctrlgit.checkout.autostash"),
                     &mut config.checkout_autostash,
                 );
             },
@@ -219,6 +218,7 @@ pub(super) fn render_general_section(
                     ui,
                     "Refresh interval",
                     "Seconds between refreshes; lower values update changes faster but use more resources",
+                    Key::App("ctrlgit.repository.refreshIntervalSeconds"),
                     &mut config.repository_refresh_interval_seconds,
                     1..=60,
                     " seconds",
@@ -251,6 +251,7 @@ pub(super) fn render_general_section(
                     ui,
                     "Automatic fetch interval",
                     "Minutes between background fetches of every remote; 0 turns them off. Remotes that need a password are skipped",
+                    Key::App("ctrlgit.fetch.autoIntervalMinutes"),
                     &mut config.auto_fetch_interval_minutes,
                     0..=60,
                     " min",
@@ -259,8 +260,10 @@ pub(super) fn render_general_section(
                     ui,
                     "Auto-Prune",
                     "Every fetch and pull removes the remote branches deleted on the remote (--prune). Off, git's fetch.prune decides",
+                    Key::App("ctrlgit.fetch.autoPrune"),
                     &mut config.fetch_auto_prune,
                 );
+                changed |= render_fetch_button_row(ui, config);
             },
         );
     }
@@ -283,11 +286,10 @@ pub(super) fn render_general_section(
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.vertical(|ui| {
-                                ui.label(
-                                    egui::RichText::new("Default clone directory")
-                                        .font(font_body())
-                                        .strong()
-                                        .color(text_primary()),
+                                title_label(
+                                    ui,
+                                    "Default clone directory",
+                                    Key::App("ctrlgit.clone.defaultFolder"),
                                 );
                                 ui.label(
                                     egui::RichText::new(
@@ -325,6 +327,7 @@ pub(super) fn render_general_section(
                     ui,
                     "Recurse submodules on clone (--recurse-submodules)",
                     "Automatically clone and initialize nested git submodules recursively",
+                    Key::App("ctrlgit.clone.recurseSubmodules"),
                     &mut config.clone_recurse_submodules,
                 );
             },
@@ -351,7 +354,31 @@ pub(super) fn render_general_section(
                     ui,
                     "Prompt before cherry-pick",
                     "Review the commits in the interactive cherry-pick editor before applying them; off applies them right away",
+                    Key::App("ctrlgit.cherryPick.promptConfirmation"),
                     &mut config.cherry_pick_prompt_confirmation,
+                );
+            },
+        );
+    }
+
+    if matches_filter(
+        filter,
+        &["discard", "trash", "recycle bin", "bin", "restore", "undo"],
+    ) {
+        card_frame(
+            ui,
+            "Discarded Files",
+            "Where the changes a discard or a Hard Reset throws away go",
+            |ui| {
+                changed |= setting_toggle_row(
+                    ui,
+                    &format!(
+                        "Move discarded files to the {}",
+                        ctrlgit_core::trash::bin_name()
+                    ),
+                    "A discard of files puts what it throws away (the changed and untracked files) in the system's bin first, where you can restore them, and so do a Hard Reset, keeping one side of a conflict and restarting conflicts (the file as it was). A discard of selected lines does not",
+                    Key::App("ctrlgit.discard.moveToTrash"),
+                    &mut config.discard_to_trash,
                 );
             },
         );
@@ -381,12 +408,14 @@ pub(super) fn render_general_section(
                     ui,
                     "Reopen tabs at startup",
                     "Open the repository tabs of the last session again, in their order, with the same one shown. Off, only the last repository opens",
+                    Key::App("ctrlgit.startup.reopenTabs"),
                     &mut config.reopen_tabs_at_startup,
                 );
                 changed |= setting_toggle_row(
                     ui,
                     "Check for new versions",
-                    "Once a day, read the latest release of CtrlGit on GitHub and say in the status bar when a newer one is out, with a link to its page. CtrlGit never updates itself; Help > Check for Updates looks now",
+                    "Once a day, read the latest release of CtrlGit on GitHub and say in the status bar when a newer one is out, with a link to its page. CtrlGit never updates itself; Help → Check for Updates looks now",
+                    Key::App("ctrlgit.updates.check"),
                     &mut config.update_check,
                 );
             },
@@ -398,10 +427,11 @@ pub(super) fn render_general_section(
         filter,
         &["recent", "repositories", "history", "clear", "group"],
     ) {
-        card_frame(
+        keyed_card_frame(
             ui,
             "Recent Repositories",
-            "Manage previously opened git repositories list",
+            "The repositories opened before, as the Repositories view lists them with their categories",
+            Key::Apps(&["ctrlgit.recentRepos", "ctrlgit.repoGroups"]),
             |ui| {
                 if config.recent_repos.is_empty() {
                     ui.label(
@@ -487,73 +517,6 @@ pub(super) fn render_general_section(
         );
     }
 
-    if matches_filter(
-        filter,
-        &[
-            "export",
-            "import",
-            "backup",
-            "restore",
-            "version",
-            "schema",
-            "portability",
-            "settings",
-            "config",
-            "json",
-        ],
-    ) {
-        card_frame(
-            ui,
-            "Settings Backup & Portability",
-            "Export or import your full configuration, including all 3 custom theme slots, with automatic schema migration and version hardening",
-            |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "Schema v{} · CtrlGit v{}",
-                            CONFIG_SCHEMA_VERSION, APP_VERSION
-                        ))
-                        .font(font_small())
-                        .strong()
-                        .color(info()),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("({})", get_config_path().display()))
-                            .font(font_small())
-                            .color(text_muted()),
-                    );
-                });
-                ui.add_space(6.0);
-                ui.label(
-                    egui::RichText::new(
-                        "Exported settings files are version-stamped and forward/backward compatible: \
-                         unknown keys from newer releases are preserved, legacy keys are migrated automatically, \
-                         and out-of-range values are safely clamped on load.",
-                    )
-                    .font(font_small())
-                    .color(text_muted()),
-                );
-                ui.add_space(8.0);
-                ui.horizontal_wrapped(|ui| {
-                    if ui
-                        .button("\u{EE52} Export Settings to File…")
-                        .on_hover_text("Save all settings and custom themes to a JSON file")
-                        .clicked()
-                    {
-                        state.request_export_settings_picker = true;
-                    }
-                    if ui
-                        .button("\u{E010} Import Settings from File…")
-                        .on_hover_text("Load settings and custom themes from a JSON file")
-                        .clicked()
-                    {
-                        state.request_import_settings_picker = true;
-                    }
-                });
-            },
-        );
-    }
-
     changed
 }
 
@@ -566,6 +529,7 @@ fn render_git_backend_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
         "The built-in reader reads the history, branches, status, commit details and diffs inside \
          CtrlGit instead of starting git for each: same results, much faster where every git command \
          is slow (e.g. Windows with antivirus). Writes always run git.",
+        Key::App("ctrlgit.git.inProcessReads"),
     );
     ui.horizontal_wrapped(|ui| {
         for (value, label, hover) in [
@@ -604,6 +568,10 @@ pub(super) fn render_git_executable_row(
         ui,
         "Git executable",
         "The git program CtrlGit starts for every command that is not read in process",
+        Key::Apps(&[
+            "ctrlgit.git.useCustomExecutable",
+            "ctrlgit.git.executablePath",
+        ]),
     );
     ui.horizontal(|ui| {
         for (value, label, hover) in [
@@ -631,6 +599,7 @@ pub(super) fn render_git_executable_row(
                 .desired_width((ui.available_width() - 90.0).clamp(160.0, 480.0));
             let response = ui.add(edit);
             crate::icons::name_field(ui, &response, "Git executable");
+            key_tooltip(response.clone(), Key::App("ctrlgit.git.executablePath"));
             // Used once confirmed (Enter, or the field left), not at every key: git commands
             // in the background would run a half-typed path.
             if !response.has_focus() && state.git_executable_input != config.git_executable_path {
@@ -680,6 +649,30 @@ pub(super) fn render_git_executable_row(
             None => setting_status(ui, false, "git was not found on PATH"),
         }
     }
+    ui.add_space(6.0);
+    changed
+}
+
+/// `ctrlgit.toolbar.fetchAction`: what the action bar's Fetch button runs, as its arrow chooses
+/// (interface review 0.33, D2: the arrow's choice was on no page).
+fn render_fetch_button_row(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    use crate::app::ToolbarFetchMode;
+    let title = "Fetch button";
+    let desc = "What the action bar's Fetch button runs; the arrow beside it chooses the same";
+    if !row_shown(title, desc) {
+        return false;
+    }
+    let mut changed = false;
+    setting_label(ui, title, desc, Key::App("ctrlgit.toolbar.fetchAction"));
+    let current = ToolbarFetchMode::from_config(&config.toolbar_fetch_action);
+    ui.horizontal_wrapped(|ui| {
+        for mode in ToolbarFetchMode::ALL {
+            if ui.radio(mode == current, mode.menu_label()).clicked() && mode != current {
+                config.toolbar_fetch_action = mode.config_value().to_string();
+                changed = true;
+            }
+        }
+    });
     ui.add_space(6.0);
     changed
 }

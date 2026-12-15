@@ -1,4 +1,4 @@
-//! The Repository Management window (Ctrl+Shift+O): its tabs, the hosting services of the Clone
+//! The Repositories window (Ctrl+Shift+O): its tabs, the hosting services of the Clone
 //! tab with their namespaces and repositories, the search, the accounts connected from it, and
 //! a clone started from an account's list. The services' APIs are a server on 127.0.0.1 and Git
 //! Credential Manager a script: no network, no real GCM.

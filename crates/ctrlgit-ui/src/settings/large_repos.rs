@@ -1,4 +1,4 @@
-//! *Large Repositories*, a section of the Git & Identity page: what the repository open has of
+//! *Large Repositories*, a section of the General page: what the repository open has of
 //! git's speed-ups (commit-graph, background maintenance) with the git keys they write, each
 //! with its *Apply*; the untracked cache and the file system monitor, which CtrlGit doesn't use
 //! and doesn't propose, with their switches (the monitor with where it is set, and turning it on

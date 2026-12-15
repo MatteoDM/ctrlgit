@@ -164,6 +164,7 @@ fn render_editor_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut Setti
                 ui,
                 "Editor executable command",
                 "Executable name in PATH or full path to binary, with any arguments; quote a path with spaces (e.g. 'code', 'zed', '\"C:\\Program Files\\Sublime Text\\subl.exe\" -n')",
+                Key::App("ctrlgit.editor.command"),
                 &mut state.editor_command_input,
                 "code",
             ) {
@@ -182,6 +183,7 @@ fn render_editor_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut Setti
                 ui,
                 "Auto-open in editor when opening repository",
                 "Automatically launch the configured editor whenever a repository is opened in CtrlGit",
+                Key::App("ctrlgit.editor.autoOpen"),
                 &mut config.auto_open_in_editor,
             );
         },
@@ -245,6 +247,7 @@ fn render_diff_tool_card(
                 ui,
                 "Diff tool command",
                 "Program and arguments; $LOCAL and $REMOTE are replaced by the two files compared (two folders for a whole commit). Empty uses git's diff.tool, else the first installed preset.",
+                Key::App("ctrlgit.diffTool.command"),
                 &mut state.diff_tool_input,
                 "meld $LOCAL $REMOTE",
             ) {
@@ -304,7 +307,7 @@ fn render_merge_tool_card(
     card_frame(
         ui,
         "External Merge Tool",
-        "The 3-way merge tool of Open in <tool>: in the conflicted files' menus, the merge editor and the palette",
+        "The 3-way merge tool of Open in <tool>: in the conflicted files' menus, the merge tool and the palette",
         |ui| {
             let presets = MERGE_TOOL_PRESETS.iter().map(|preset| {
                 (
@@ -325,6 +328,7 @@ fn render_merge_tool_card(
                 ui,
                 "Merge tool command",
                 "Program and arguments; $BASE, $LOCAL (A, checked out), $REMOTE (B, incoming) and $MERGED (the file to write) are replaced by the files. Leave empty to use the first installed preset.",
+                Key::App("ctrlgit.mergeTool.command"),
                 &mut state.merge_tool_input,
                 "code --wait --merge $LOCAL $REMOTE $BASE $MERGED",
             ) {

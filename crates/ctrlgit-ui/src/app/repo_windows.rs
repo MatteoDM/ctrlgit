@@ -349,7 +349,6 @@ impl CtrlGitApp {
             inspector_hovered: _,
             side_panels: _,
             rebase_editor: _,
-            preferences_modal: _,
             clone_repo_modal: _,
             console_state: _,
             terminal_state: _,

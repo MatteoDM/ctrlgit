@@ -573,7 +573,7 @@ fn e2e_layout_survives_very_long_names() {
                 problems.push(format!("[{}x{} merge tool] {problem}", size.x, size.y));
             }
         }
-        // The Repository Management window: a namespace, a repository, its description and
+        // The Repositories window: a namespace, a repository, its description and
         // URL, and the recent repositories, all longer than their columns.
         {
             use super::repo_management::{FakeApi, github_repo, github_through_gcm};
@@ -676,7 +676,7 @@ fn e2e_the_rebase_editor_and_the_settings_fit_a_laptop_window() {
                             && (t.rect.intersect(t.clip).height() - t.rect.height()).abs() < 0.5
                     })
                 };
-                let mut wanted = vec!["Shortcuts (Cheat Sheet)"];
+                let mut wanted = vec!["Keyboard Shortcuts"];
                 if size.y >= 760.0 {
                     wanted.extend(["\u{E010} Import…", "\u{E038} Reset Defaults"]);
                 }
@@ -1006,10 +1006,13 @@ fn fd_the_settings_gear_is_whole_in_a_narrow_window() {
                 d.clock += 1.0 / 60.0;
                 let app = &mut d.app;
                 let frame = &mut d.frame;
-                let output = d.ctx.run_ui(input, |ui| {
+                let mut output = d.ctx.run_ui(input, |ui| {
                     eframe::App::logic(app, ui.ctx(), frame);
                     eframe::App::ui(app, ui, frame);
                 });
+                // No renderer here: a glyph drawn for the first time in this frame (Windows'
+                // fonts) leaves a texture delta, which egui refuses to see dropped unapplied.
+                output.textures_delta.clear();
                 let mut found = Vec::new();
                 for clipped in &output.shapes {
                     gears(&clipped.shape, clipped.clip_rect, &mut found);

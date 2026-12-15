@@ -1059,7 +1059,7 @@ fn e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first() {
                     .conflict_editor
                     .as_ref()
                     .is_some_and(|e| !e.has_unsaved_work()),
-                "the second repository auto-opens its conflict editor with no unsaved edits"
+                "the second repository auto-opens its merge tool with no unsaved edits"
             );
             assert!(
                 has_unmerged_files(&first),
@@ -1164,7 +1164,7 @@ fn e2e_conflict_resolution_auto_opens_counts_commits_and_restarts() {
             // 1. Conflict editor opens immediately without clicking "Resolve Conflicts (1)".
             assert!(
                 d.app.inspector_state.conflict_editor.is_some(),
-                "conflict editor auto-opened immediately"
+                "merge tool auto-opened immediately"
             );
             // 2. With `ctrlgit.conflicts.fillWindow` off the left sidebar stays beside it (on,
             // the default, it steps aside: `merge_tool_window.rs`).
@@ -1191,7 +1191,7 @@ fn e2e_conflict_resolution_auto_opens_counts_commits_and_restarts() {
             d.settle();
             assert!(
                 d.app.is_sidebar_visible(),
-                "left sidebar returns when conflict editor closes"
+                "left sidebar returns when merge tool closes"
             );
             assert!(
                 d.has("Restart Conflicts") && d.has("Restart conflicts"),
@@ -1221,7 +1221,7 @@ fn e2e_conflict_resolution_auto_opens_counts_commits_and_restarts() {
                     .as_ref()
                     .is_some_and(|r| r.working.conflicts.is_empty() && r.working.staged == resolved)
             );
-            // Confirmed: restores conflict markers and reopens conflict editor.
+            // Confirmed: restores conflict markers and reopens merge tool.
             d.click_label("Restart Conflicts");
             d.click_label("Put markers back");
             d.run_until("conflict restored on commit 1", |app| {
@@ -1233,7 +1233,7 @@ fn e2e_conflict_resolution_auto_opens_counts_commits_and_restarts() {
             d.settle();
             assert!(
                 d.app.inspector_state.conflict_editor.is_some(),
-                "conflict editor reopened after Restart Conflicts"
+                "merge tool reopened after Restart Conflicts"
             );
             assert!(
                 d.app.is_sidebar_visible(),
@@ -1263,7 +1263,7 @@ fn e2e_conflict_resolution_auto_opens_counts_commits_and_restarts() {
             });
             d.settle();
 
-            // Commit 2 auto-opens its conflict editor and shows "Commit 2 of 2".
+            // Commit 2 auto-opens its merge tool and shows "Commit 2 of 2".
             assert!(d.has("Commit 2 of 2"), "{:?}", d.visible_labels());
             assert!(d.app.inspector_state.conflict_editor.is_some());
 
@@ -1865,7 +1865,7 @@ fn e2e_discard_all_during_a_merge_says_it_ends_the_merge() {
     );
 }
 
-/// Review 2026-11-18, B8: the merge tool of one file closing does not tell the merge editor of
+/// Review 2026-11-18, B8: the merge tool of one file closing does not tell the merge tool of
 /// another file, whose own tool is still open, that it may edit again.
 #[test]
 fn e2e_a_merge_tool_closing_frees_only_its_own_file() {
@@ -2655,7 +2655,10 @@ fn e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it() {
 
             // With the bin off, the question says the resolution is lost; Keep changes nothing.
             d.key(Key::Comma, Modifiers::CTRL);
-            d.click_label("Confirmations");
+            // On General, Discarded Files (interface review 0.33, D2): found by the search.
+            d.click_label("\u{E30C} Filter settings...");
+            d.type_text("discarded files");
+            d.settle();
             d.click_label(&format!("Move discarded files to the {bin}"));
             assert!(!d.app.config.discard_to_trash);
             d.key(Key::Escape, Modifiers::NONE);
@@ -2679,7 +2682,8 @@ fn e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it() {
 
             // With it on, the question says the bin; confirmed, the resolution is there.
             d.key(Key::Comma, Modifiers::CTRL);
-            d.click_label("Confirmations");
+            d.settle();
+            // The search typed before is still there.
             d.click_label(&format!("Move discarded files to the {bin}"));
             assert!(d.app.config.discard_to_trash);
             d.key(Key::Escape, Modifiers::NONE);

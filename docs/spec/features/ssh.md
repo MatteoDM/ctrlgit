@@ -59,7 +59,7 @@ The key pair CtrlGit's key mode uses, chosen as files, checked as a pair, with i
 - **Function**: `ctrlgit_core::ssh::keys::read_public_key(path)`, `check_pair(private, public)`,
   `ctrlgit_core::ssh::default_private_key_path()`.
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/ssh.rs` (card **SSH Key**: the paths, **Browse…**, **Copy Public
-  Key**, **Generate New Key…**).
+  Key**, **Generate SSH Key…**).
 - **Entry points**: *Settings → SSH*, card **SSH Key**.
 - **Reads**: the two key files, off the window thread.
 - **After**: **Copy Public Key** says *Copied the public key*. A key ssh cannot read as it is gets a sentence that
@@ -84,8 +84,9 @@ Makes a new ed25519 key pair in process (no `ssh-keygen` needed) and switches gi
 - **Function**: `ctrlgit_core::ssh::keys::generate_ed25519(private_path, comment, passphrase) -> Result<KeyInfo,
   String>`.
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/ssh.rs` (the generate form, on a thread of its own).
-- **Entry points**: **Generate New Key…** on the SSH page; **Generate SSH Key…** on an account with no key yet
-  (`ssh.add-key-to-account`).
+- **Entry points**: **Generate SSH Key…** in the card **SSH Key** of the SSH page, and on an account of the card **Add
+  the Key to Your Accounts** when there is no key yet (`ssh.add-key-to-account`): one name for both (interface review
+  0.33, D2).
 - **Asks**: **Save as** (a free name in `~/.ssh`), **Comment** (the Git email), **Passphrase** and **Again**.
 - **Thread**: background.
 - **Danger**: None: an existing key file is never replaced.
@@ -117,8 +118,11 @@ copied.
 - **Function**: `ctrlgit_core::hosting::ssh_keys::add_ssh_key_to_account(kind, account, title, public_line, cancel)
   -> Result<SshKeyUpload, String>` (`Added`, `AlreadyThere`, `OpenPage { url, reason }`).
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/ssh.rs` (card **Add the Key to Your Accounts**, `start_upload`).
-- **Entry points**: **Add SSH Key to {service}** for each account on the SSH page; **Generate SSH Key…** there when
-  there is no key yet (it generates, then adds).
+- **Entry points**: **Add SSH Key to <service>** for each account on the SSH page, card **Add the Key to Your
+  Accounts**, the one place where a key is added to an account; **Generate SSH Key…** there when there is no key yet
+  (it generates, then adds). Each account card of *Cloud & Forge Integrations* has an **SSH Key…** button (hover
+  *Settings → SSH → Add the Key to Your Accounts: make a key, or add yours to this account*) that opens the SSH page
+  (interface review 0.33, D2).
 - **Offered when**: a key is set and the account is connected (*Connect the account first* otherwise).
 - **Plan**: `POST /user/keys` (GitHub and GitHub Enterprise, scope `write:public_key`; GitLab, scope `api`),
   `POST /2.0/users/{uuid}/ssh-keys` (Bitbucket Cloud), `POST /rest/ssh/1.0/keys` (Bitbucket Data Center); Azure

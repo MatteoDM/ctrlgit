@@ -205,7 +205,7 @@ pub struct AiConfig {
     /// *Generate commit message*, when [`AiConfig::enabled`].
     #[serde(default = "default_on")]
     pub commit_messages: bool,
-    /// *Auto-resolve with AI* in the merge editor, when [`AiConfig::enabled`].
+    /// *Auto-resolve with AI* in the merge tool, when [`AiConfig::enabled`].
     #[serde(default = "default_on")]
     pub conflicts: bool,
     /// Whether every request shows what goes, and to whom, before it goes. Off, a request whose
@@ -471,7 +471,7 @@ fn query_endpoint(
     }
     if config.provider.requires_api_key() && key.is_empty() {
         return Err(format!(
-            "Missing API key for provider '{}'. Configure it in Settings > AI Assistant or set {} in your environment.",
+            "Missing API key for provider '{}'. Configure it in Settings → AI Assistant or set {} in your environment.",
             config.provider.display_name(),
             config.provider.env_var_key().unwrap_or("API key")
         ));
@@ -1493,7 +1493,7 @@ fn route_with(
     };
     let needs_key = || {
         format!(
-            "No API key for {} and its CLI is not installed: nothing was sent. Configure it in Settings > AI Assistant{}.",
+            "No API key for {} and its CLI is not installed: nothing was sent. Configure it in Settings → AI Assistant{}.",
             config.provider.display_name(),
             config
                 .provider
@@ -1981,7 +1981,7 @@ fn prepare_conflicts_among(
     let limit = config.conflict_limit_bytes();
     if send.bytes() > limit {
         return Err(format!(
-            "These conflicts are too long to send: {} KB, at most {} KB, which Settings > AI Assistant can change. Nothing was sent.",
+            "These conflicts are too long to send: {} KB, at most {} KB, which Settings → AI Assistant can change. Nothing was sent.",
             send.bytes() / 1000,
             limit / 1000
         ));

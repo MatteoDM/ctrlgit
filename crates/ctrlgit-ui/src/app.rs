@@ -60,8 +60,8 @@ use crate::inspector::{
 };
 use crate::modals::{
     AddWorktreeForm, AddWorktreeOutcome, CloneRepoModal, CommandPaletteModal, PaletteAction,
-    PaletteCommand, PaletteContext, PaletteMode, PickItem, PickKind, PreferencesModalState,
-    RepoManagementAction, render_add_worktree, render_preferences_modal,
+    PaletteCommand, PaletteContext, PaletteMode, PickItem, PickKind, RepoManagementAction,
+    render_add_worktree,
 };
 use crate::rebase_editor::{
     RebaseEditorAction, RebaseEditorKind, RebaseEditorState, render_rebase_editor,
@@ -581,14 +581,16 @@ const UNFOCUSED_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 pub enum ToolbarFetchMode {
     FetchAll,
     Pull,
+    PullMerge,
     PullFfOnly,
     PullRebase,
 }
 
 impl ToolbarFetchMode {
-    pub const ALL: [ToolbarFetchMode; 4] = [
+    pub const ALL: [ToolbarFetchMode; 5] = [
         ToolbarFetchMode::FetchAll,
         ToolbarFetchMode::Pull,
+        ToolbarFetchMode::PullMerge,
         ToolbarFetchMode::PullFfOnly,
         ToolbarFetchMode::PullRebase,
     ];
@@ -596,6 +598,7 @@ impl ToolbarFetchMode {
     pub fn from_config(value: &str) -> Self {
         match value {
             "pull" => ToolbarFetchMode::Pull,
+            "pullMerge" => ToolbarFetchMode::PullMerge,
             "pullFfOnly" => ToolbarFetchMode::PullFfOnly,
             "pullRebase" => ToolbarFetchMode::PullRebase,
             _ => ToolbarFetchMode::FetchAll,
@@ -606,6 +609,7 @@ impl ToolbarFetchMode {
         match self {
             ToolbarFetchMode::FetchAll => "fetchAll",
             ToolbarFetchMode::Pull => "pull",
+            ToolbarFetchMode::PullMerge => "pullMerge",
             ToolbarFetchMode::PullFfOnly => "pullFfOnly",
             ToolbarFetchMode::PullRebase => "pullRebase",
         }
@@ -615,6 +619,7 @@ impl ToolbarFetchMode {
         match self {
             ToolbarFetchMode::FetchAll => "Fetch All",
             ToolbarFetchMode::Pull => "Pull (as set in Settings)",
+            ToolbarFetchMode::PullMerge => "Pull (merge)",
             ToolbarFetchMode::PullFfOnly => "Pull (fast-forward only)",
             ToolbarFetchMode::PullRebase => "Pull (rebase)",
         }
@@ -912,7 +917,6 @@ pub struct CtrlGitApp {
     side_panels: panel_widths::SidePanels,
     /// The interactive cherry-pick / rebase editor, shown in place of the graph while open.
     pub rebase_editor: Option<RebaseEditorState>,
-    pub preferences_modal: PreferencesModalState,
     pub settings_state: SettingsState,
     pub clone_repo_modal: CloneRepoModal,
     pub command_palette: CommandPaletteModal,
@@ -1117,7 +1121,7 @@ pub struct CtrlGitApp {
     /// The repository being looked at is the one CtrlGit started with: it opens as at startup.
     trust_at_startup: bool,
     /// Key of the conflict step that was already auto-opened, so background refreshes do not
-    /// reopen the conflict editor after the user closes it on the same commit.
+    /// reopen the merge tool after the user closes it on the same commit.
     last_auto_opened_conflict_key: Option<String>,
     /// The stop the repository shown was left at, and the file its merge tool showed then
     /// (`RepoView::conflict_stop`), until its first read says whether it is still there.
@@ -1661,7 +1665,6 @@ impl CtrlGitApp {
             inspector_hovered: false,
             side_panels: panel_widths::SidePanels::default(),
             rebase_editor: None,
-            preferences_modal: PreferencesModalState::default(),
             settings_state: SettingsState::default(),
             clone_repo_modal,
             command_palette: CommandPaletteModal::default(),
@@ -2217,22 +2220,36 @@ impl CtrlGitApp {
 
     /// Locks (`lock`) or unlocks a file on the Git LFS server, on the job queue (a network
     /// request); the status bar says how it went.
-    fn lfs_lock(&mut self, path: String, lock: bool) {
-        let label = if lock {
-            format!("Locking LFS file '{path}'")
+    /// Locks or unlocks `paths` on the LFS server, one `git lfs lock` each (older git-lfs take one
+    /// path), in one job; the first refusal stops it and says which files were done.
+    fn lfs_lock(&mut self, paths: Vec<String>, lock: bool) {
+        let (doing, done, verb) = if lock {
+            ("Locking", "Locked", "lock")
         } else {
-            format!("Unlocking LFS file '{path}'")
+            ("Unlocking", "Unlocked", "unlock")
         };
+        let what = match paths.as_slice() {
+            [one] => format!("LFS file '{one}'"),
+            many => format!("{} LFS files", many.len()),
+        };
+        let label = format!("{doing} {what}");
         self.queue_local_job(&label, None, move |root| {
-            if lock {
-                ctrlgit_core::ops::lfs_lock(root, &path)
-                    .map(|_| format!("Locked LFS file '{path}'"))
-                    .map_err(|e| format!("Failed to lock '{path}': {e}"))
-            } else {
-                ctrlgit_core::ops::lfs_unlock(root, &path, false)
-                    .map(|_| format!("Unlocked LFS file '{path}'"))
-                    .map_err(|e| format!("Failed to unlock '{path}': {e}"))
+            for (done_so_far, path) in paths.iter().enumerate() {
+                let result = if lock {
+                    ctrlgit_core::ops::lfs_lock(root, path)
+                } else {
+                    ctrlgit_core::ops::lfs_unlock(root, path, false)
+                };
+                if let Err(e) = result {
+                    let before = if done_so_far == 0 {
+                        String::new()
+                    } else {
+                        format!(" ({done_so_far} done before it)")
+                    };
+                    return Err(format!("Failed to {verb} '{path}'{before}: {e}"));
+                }
             }
+            Ok(format!("{done} {what}"))
         });
     }
 
@@ -3100,6 +3117,7 @@ impl CtrlGitApp {
                 let fetch_why = why(match mode {
                     ToolbarFetchMode::FetchAll => PaletteCommand::Fetch,
                     ToolbarFetchMode::Pull => PaletteCommand::Pull,
+                    ToolbarFetchMode::PullMerge => PaletteCommand::PullMerge,
                     ToolbarFetchMode::PullFfOnly => PaletteCommand::PullFastForwardOnly,
                     ToolbarFetchMode::PullRebase => PaletteCommand::PullRebase,
                 });
@@ -3192,7 +3210,7 @@ impl CtrlGitApp {
                             "Force Push".to_string()
                         },
                         format!(
-                            "You rewrote '{}' here: '{}' still has its old version ({}). Opens Replace the Remote Branch, which lists them before anything is pushed; right-click for other pushes",
+                            "You rewrote '{}' here: '{}' still has its old version ({}). Opens Force Push, which lists them before anything is pushed; right-click for other pushes",
                             rewritten.branch,
                             rewritten.remote_branch,
                             commits(rewritten.remote_only.len() as i32)
@@ -3219,7 +3237,7 @@ impl CtrlGitApp {
                     let context = self.sync_context();
                     for (command, label) in [
                         (PaletteCommand::PushTo, "Push To…"),
-                        (PaletteCommand::ForcePush, "Force Push…"),
+                        (PaletteCommand::ForcePush, crate::labels::FORCE_PUSH),
                     ] {
                         if top_bar::command_entry(ui, &context, command, label, None, None) {
                             self.execute_palette_command(command);
@@ -3253,11 +3271,11 @@ impl CtrlGitApp {
                         self.quick_stash();
                     }
                     crate::popup::context_menu(&stash_button, "toolbar-stash", |ui| {
-                        if ui.button("Quick stash all changes").clicked() {
+                        if ui.button(crate::labels::QUICK_STASH).on_hover_text(crate::labels::QUICK_STASH_DOES).clicked() {
                             self.quick_stash();
                             crate::popup::close(ui);
                         }
-                        if ui.button("Stash with message / options…").clicked() {
+                        if ui.button(crate::labels::STASH_CHANGES).clicked() {
                             self.open_dialog(self.repo_root.clone(), PromptModal::StashSave {
                                 message: String::new(),
                                 staged_only: false,
@@ -3313,10 +3331,10 @@ impl CtrlGitApp {
                 // terminal drawer (interface review of 0.33, X6).
                 let terminal_button = toolbar_button(ui, Codicon::Terminal, "Open in Terminal", has_repo, compact)
                     .on_hover_text(tip(why(PaletteCommand::OpenInTerminal), "Open a system terminal in the repository root".to_string()));
-                if terminal_button.clicked()
-                    && let Err(e) = open_terminal(&self.repo_root) {
-                        self.set_status(format!("Failed to open terminal: {}", e));
-                    }
+                if terminal_button.clicked() {
+                    let root = self.repo_root.clone();
+                    self.open_system_terminal(&root);
+                }
                 if ctrlgit_core::is_editor_available(&self.config.editor_command) {
                     let editor_name = ctrlgit_core::ops::editor_display_name(&self.config.editor_command);
                     let editor_button = toolbar_button(ui, Codicon::Code, "Editor", has_repo, compact)
@@ -3328,10 +3346,8 @@ impl CtrlGitApp {
                 let folder_button = toolbar_button(ui, Codicon::FolderOpen, "Folder", has_repo, compact)
                     .on_hover_text(tip(why(PaletteCommand::RevealInFileManager), "Open the repository folder in the file manager".to_string()));
                 if folder_button.clicked() {
-                    self.set_status("Opened repository in file manager");
-                    crate::external::open(ui.ctx(), &self.repo_root, |e| {
-                        format!("Could not open file manager: {e}")
-                    });
+                    let root = self.repo_root.clone();
+                    self.reveal_path_in_folder(&root);
                 }
 
                 ui.separator();
@@ -3425,6 +3441,7 @@ impl CtrlGitApp {
                 return;
             }
             ToolbarFetchMode::Pull => configured,
+            ToolbarFetchMode::PullMerge => PullMode::Merge,
             ToolbarFetchMode::PullFfOnly => PullMode::FastForwardOnly,
             ToolbarFetchMode::PullRebase => PullMode::Rebase,
         };
@@ -4829,11 +4846,25 @@ impl CtrlGitApp {
         } else {
             std::path::PathBuf::from(&self.repo_root)
         };
-        self.set_status(format!("Opened '{rel_path}' in file manager"));
-        let shown = rel_path.to_string();
+        // One message for every entry that reveals (interface review 0.33, X14): the toolbar's
+        // Folder, the palette, the menus of files and folders.
+        let shown = if candidate_is_root(&self.repo_root, rel_path) {
+            "the repository's folder".to_string()
+        } else {
+            format!("'{rel_path}'")
+        };
+        self.set_status(format!("Opened in the file manager: {shown}"));
         crate::external::open(&self.repaint, target_dir, move |e| {
-            format!("Could not reveal '{shown}' in file manager: {e}")
+            format!("Could not open the file manager on {shown}: {e}")
         });
+    }
+
+    /// Opens a system terminal in `folder`, and says why when it cannot: one message for the
+    /// toolbar, the palette, the menus (interface review 0.33, X14: three said it three ways).
+    pub(crate) fn open_system_terminal(&mut self, folder: &str) {
+        if let Err(e) = open_terminal(folder) {
+            self.set_status(format!("Could not open the terminal: {e}"));
+        }
     }
 
     fn load_commit_detail_view(&mut self, hash: &str) {
@@ -5450,6 +5481,11 @@ impl eframe::App for CtrlGitApp {
                 let _ = ctrlgit_core::config::save_config(&self.config);
             }
         }
+        // A copy made in a menu last frame says so; the menus that copy a full path read the root.
+        if let Some(said) = crate::buttons::take_copied(&ctx) {
+            self.set_status(said);
+        }
+        crate::buttons::set_shown_root(&ctx, &self.repo_root);
         // Before any shortcut: while the terminal has the keyboard, its keys go to the shell.
         self.terminal_state.capture_input(&ctx);
         let mut next_open_repo = None;
@@ -5638,7 +5674,7 @@ impl eframe::App for CtrlGitApp {
                             |ui| {
                                 show_all = ui
                                     .add(solid_button(SHOW_ALL_HIDDEN, Tone::Accent).min_size(vec2(0.0, 24.0)))
-                                    .on_hover_text("Unmute all hidden branches, tags, and stashes in the graph")
+                                    .on_hover_text("Show all hidden branches, tags and stashes in the graph again")
                                     .clicked();
                             },
                             |ui| {
@@ -5702,8 +5738,15 @@ impl eframe::App for CtrlGitApp {
         };
         self.side_panels = panel_widths::SidePanels {
             total: ui.available_width(),
-            left: (self.is_sidebar_visible() && !alone)
-                .then(|| self.config.sidebar_width.clamp(140.0, 600.0)),
+            left: (self.is_sidebar_visible() && !alone).then(|| {
+                let width = self.config.sidebar_width.clamp(140.0, 600.0);
+                // Settings' column has the width of its longest page name (D1).
+                if self.active_tab == AppTab::Settings {
+                    crate::settings::settings_column_width(ui, width)
+                } else {
+                    width
+                }
+            }),
             right,
         };
 
@@ -5760,12 +5803,19 @@ impl eframe::App for CtrlGitApp {
                 pos2(sb_rect.right() - 4.0, sb_rect.top()),
                 pos2(sb_rect.right() + 4.0, sb_rect.bottom()),
             );
+            // Settings' column is as wide as its longest page name (D1): the edge doesn't move
+            // it, nor the repository's sidebar, whose width is the one saved.
+            let resizable = self.active_tab != AppTab::Settings;
             let sb_sep_resp = ui.interact(
                 sb_sep_rect,
                 ui.make_persistent_id("sidebar_resize_splitter"),
-                Sense::click_and_drag(),
+                if resizable {
+                    Sense::click_and_drag()
+                } else {
+                    Sense::hover()
+                },
             );
-            if sb_sep_resp.hovered() || sb_sep_resp.dragged() {
+            if resizable && (sb_sep_resp.hovered() || sb_sep_resp.dragged()) {
                 ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
                 ui.painter().line_segment(
                     [
@@ -5946,8 +5996,6 @@ impl eframe::App for CtrlGitApp {
         }
         paint_drag_ghost(&ctx);
         crate::graph::canvas::paint_commit_drag_ghost(&ctx);
-
-        render_preferences_modal(&ctx, &mut self.preferences_modal, &mut self.config);
 
         if self.command_palette.is_open {
             let context = self.palette_context();
@@ -6268,7 +6316,7 @@ fn force_push_reason(
 ) -> String {
     match destination {
         Ok(to) if to.known => format!(
-            "Replaces '{0}' with '{branch}': the commits only '{0}' has are deleted from it. Force with Lease refuses when one of them was never in '{branch}' (someone else's), or when the remote changed since it was last fetched.",
+            "Replaces '{0}' with '{branch}': the commits only '{0}' has are deleted from it. Force Push with Lease refuses when one of them was never in '{branch}' (someone else's), or when the remote changed since it was last fetched.",
             to.tracking
         ),
         Ok(to) if to.remote_branch == branch => format!(
@@ -6436,6 +6484,13 @@ fn commits(count: i32) -> String {
     }
 }
 
+/// Whether `path` names the repository's own folder (`root` itself, or empty).
+fn candidate_is_root(root: &str, path: &str) -> bool {
+    path.is_empty()
+        || std::path::Path::new(path) == std::path::Path::new(root)
+        || path.trim_end_matches(['/', '\\']) == root.trim_end_matches(['/', '\\'])
+}
+
 /// Whether a status message tells of something done, to show it as good news rather than as
 /// plain information: "Push completed", "Changes committed", "Created tag 'v1'".
 fn is_success_status(message: &str) -> bool {
@@ -6453,6 +6508,7 @@ fn is_success_status(message: &str) -> bool {
                 "Reset ",
                 "Skipped ",
                 "Unlocked ",
+                "Locked ",
                 "Opened in ",
             ]
             .iter()
@@ -6597,7 +6653,7 @@ fn lfs_locked_push_message(error: &str) -> Option<String> {
         locked.join(", ")
     };
     Some(format!(
-        "Push stopped by Git LFS locks: {files}. Ask for them to be unlocked, or force-unlock them in Git LFS: View Locked Files"
+        "Push stopped by Git LFS locks: {files}. Ask for them to be unlocked, or force-unlock them in Git LFS: Manage Locks…"
     ))
 }
 
@@ -6762,7 +6818,7 @@ mod action_tests {
         assert_eq!(
             super::lfs_locked_push_message(error).as_deref(),
             Some(
-                "Push stopped by Git LFS locks: art/hero.psd - Alice, a b.bin - Bob. Ask for them to be unlocked, or force-unlock them in Git LFS: View Locked Files"
+                "Push stopped by Git LFS locks: art/hero.psd - Alice, a b.bin - Bob. Ask for them to be unlocked, or force-unlock them in Git LFS: Manage Locks…"
             )
         );
         assert_eq!(
@@ -7064,7 +7120,6 @@ mod tests {
         app.editor_file_path = Some("file.txt".into());
         app.editor_file_content = Some("changed contents\n".into());
         app.clone_repo_modal.is_open = true;
-        app.preferences_modal.is_open = true;
         app.prompt_modal = Some(PromptModal::ForcePushConfirm {
             branch: "feature".into(),
             reason: "Remote contains additional commits".into(),

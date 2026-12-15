@@ -876,7 +876,7 @@ fn refuse_plain_diff_as_commit(patch: &Path) -> AppResult<()> {
         return Err(AppError::General(
             "This patch has no author or commit message: it is a plain diff (git diff, a stash or \
              the working changes exported), not a commit exported with git format-patch. Apply \
-             it to the working copy instead."
+             it to the working tree instead."
                 .to_string(),
         ));
     }

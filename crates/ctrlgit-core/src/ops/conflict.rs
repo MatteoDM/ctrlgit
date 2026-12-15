@@ -645,7 +645,7 @@ pub fn save_conflict_resolution_with(
         && (metadata.file_type().is_symlink() || !metadata.is_file())
     {
         return Err(AppError::General(
-            "The built-in conflict editor only supports regular text files".to_string(),
+            "The built-in merge tool only supports regular text files".to_string(),
         ));
     }
     // The file being replaced, for its line endings: at most what a diff reads unasked.

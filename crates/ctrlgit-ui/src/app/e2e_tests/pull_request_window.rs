@@ -1182,7 +1182,7 @@ fn e2e_a_merge_request_clicked_in_the_sidebar_is_shown_and_found_by_its_number()
     );
 }
 
-/// A long title in a narrow window is cut with "…" in what *Checkout*, *Copy* and *Web* leave:
+/// A long title in a narrow window is cut with "…" in what *Check Out*, *Copy* and *Web* leave:
 /// it once went on under them, the buttons drawn over its text (Matteo, 09/12/2026). The whole
 /// title is shown on hover.
 #[test]
@@ -1210,7 +1210,7 @@ fn e2e_a_long_pull_request_title_leaves_its_buttons_their_room() {
                 .find(|hit| hit.text == title)
                 .unwrap_or_else(|| panic!("the title: {:?}", d.visible_labels()))
                 .clone();
-            for button in ["Checkout", "Copy", "Web"] {
+            for button in ["Check Out", "Copy", "Web"] {
                 let found = d.widget_matches(button);
                 let [widget] = found.as_slice() else {
                     panic!("one `{button}`: {:?}", d.visible_labels());

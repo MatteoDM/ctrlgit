@@ -43,7 +43,9 @@ or email where the service needs one, its server URL, so that CtrlGit can read i
   Email** (Bitbucket Cloud); **Organization** (Azure DevOps); **Server URL** and, on Azure DevOps Server, **Project
   Collection** (usually `DefaultCollection`) and **REST API Version**; **Preferred Remote Protocol** (**HTTPS (with
   token)** or **SSH (with keys)**). **Generate New Token in Browser...** opens the service's page with the scopes
-  filled in (GitHub: `/settings/tokens/new?scopes=repo,read:org,admin:public_key&description=CtrlGit`).
+  filled in (GitHub: `/settings/tokens/new?scopes=repo,read:org,admin:public_key&description=CtrlGit`). Under the
+  protocol, **SSH Key…** opens *Settings → SSH*, where the key is made and added to the account
+  (`ssh.add-key-to-account`; the one place for it, interface review 0.33, D2).
 - **Reads**: the keychain, once, on a thread of its own (*Reading the system keychain…* meanwhile).
 - **Thread**: window for the form; the keychain is written by the secrets' own thread (`secrets::flush` on exit
   waits up to 2 s).

@@ -257,8 +257,8 @@ impl CtrlGitApp {
                                         Ok(format!("Restored tracking for {} assume-unchanged and {} skip-worktree file(s)", c1, c2))
                                     });
                                 }
-                                InspectorAction::LfsLockFile(path) => self.lfs_lock(path, true),
-                                InspectorAction::LfsUnlockFile(path) => self.lfs_lock(path, false),
+                                InspectorAction::LfsLockFiles(paths) => self.lfs_lock(paths, true),
+                                InspectorAction::LfsUnlockFiles(paths) => self.lfs_lock(paths, false),
                                 InspectorAction::LfsTrackPattern(pattern) => {
                                     self.queue_local_job(&format!("Tracking '{pattern}' with Git LFS"), None, move |root| {
                                         ctrlgit_core::ops::lfs_track(root, &pattern)
@@ -1274,7 +1274,6 @@ impl CtrlGitApp {
 
                 render_file_editor_view(
                     ui,
-                    &self.repo_root,
                     file_path,
                     content,
                     self.editor_blame_result.as_ref(),
@@ -1532,6 +1531,12 @@ impl CtrlGitApp {
                         }
                         GraphAction::DeleteRemoteTagPrompt(tag) => {
                             self.confirm_delete_remote_tag(tag);
+                        }
+                        GraphAction::DeleteRemoteTagFrom { tag, remote } => {
+                            self.open_dialog(
+                                self.repo_root.clone(),
+                                PromptModal::DeleteRemoteTagConfirm { tag, remote },
+                            );
                         }
                         GraphAction::FetchRemoteTag { remote, tag } => {
                             self.restore_remote_tag(remote, tag);
@@ -1907,7 +1912,7 @@ impl CtrlGitApp {
         let (summary, description) = crate::inspector::panel_kit::split_message(&message);
         let done = commit_done_message(&summary, amend);
         // An amended commit that was pushed needs a force push, which is never automatic: the
-        // push git refuses is explained (`push_refusal`), and *Replace the Remote Branch* asks
+        // push git refuses is explained (`push_refusal`), and *Force Push* asks
         // before anything replaces the old commit.
         let follow_up = JobFollowUp::Commit {
             summary,

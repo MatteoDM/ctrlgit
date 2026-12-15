@@ -22,7 +22,7 @@ Clones only what is asked: without file contents or folders until needed (a part
   (`crates/ctrlgit-core/src/ops/clone.rs`).
 - **Implemented in**: `crates/ctrlgit-ui/src/modals/clone_repo.rs` (`CloneRepoModal::clone_options`); after a sparse
   clone, `keep_repo_health_checked` opens the Sparse Checkout window (`crates/ctrlgit-ui/src/app/large_repo.rs`).
-- **Entry points**: the repository window's *Clone* tab: **Download** (*Everything* / *Without file contents* /
+- **Entry points**: the Repositories window's *Clone* tab: **Download** (*Everything* / *Without file contents* /
   *Commits only*), **Sparse checkout: only the files at the top, then choose the folders (--sparse)**, **Shallow: only
   the last** N **commits**, **One branch (--single-branch)**.
 - **Offered when**: always in the *Clone* tab.
@@ -64,7 +64,7 @@ Chooses, from the folders of `HEAD`, which ones are in the working tree, turning
 - **Implemented in**: `CtrlGitApp::open_sparse_checkout`, `render_sparse_window` (`crates/ctrlgit-ui/src/app/large_repo.rs`),
   the window `crates/ctrlgit-ui/src/modals/sparse_checkout.rs`.
 - **Entry points**: *Repository → Sparse Checkout…*; **Choose Folders…** in the sidebar's Files tab when the checkout is
-  sparse; *Settings → Git & Identity → Large Repositories*, **Choose Folders…**; the command palette; by itself after a
+  sparse; *Settings → General → Large Repositories*, **Choose Folders…**; the command palette; by itself after a
   sparse clone.
 - **Commands**: `PaletteCommand::ChooseSparseFolders`
 - **Offered when**: the repository has a commit (palette: *The repository has no commit yet*).
@@ -139,7 +139,7 @@ Downloads the commits a shallow clone left out, so the history is whole.
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::fetch_full_history(root) -> AppResult<…>`
 - **Implemented in**: `CtrlGitApp::fetch_full_history` (`crates/ctrlgit-ui/src/app/large_repo.rs`).
-- **Entry points**: *Repository → Fetch Full History* (only in a shallow clone); *Settings → Git & Identity → Large
+- **Entry points**: *Repository → Fetch Full History* (only in a shallow clone); *Settings → General → Large
   Repositories*, **Fetch Full History**; the command palette.
 - **Commands**: `PaletteCommand::FetchFullHistory`
 - **Offered when**: the repository is a shallow clone with a remote (palette: *This repository has its whole
@@ -232,7 +232,7 @@ of opening every commit.
 - **Kind**: Operation
 - **Function**: `SpeedupAction::WriteCommitGraph.run(root) -> AppResult<String>` (`crates/ctrlgit-core/src/ops/speedups.rs`).
 - **Implemented in**: `CtrlGitApp::run_speedup` (`crates/ctrlgit-ui/src/app/large_repo.rs`).
-- **Entry points**: *Settings → Git & Identity → Large Repositories*, card **Commit-Graph**, **Write Commit-Graph Now**;
+- **Entry points**: *Settings → General → Large Repositories*, card **Commit-Graph**, **Write Commit-Graph Now**;
   the note's **Speed Up**; the command palette.
 - **Commands**: `PaletteCommand::WriteCommitGraph`
 - **Offered when**: the repository has a commit (palette: *The repository has no commit yet*).
@@ -271,7 +271,7 @@ out.
   (`crates/ctrlgit-core/src/ops/speedups.rs`).
 - **Implemented in**: `CtrlGitApp::run_speedup` (`crates/ctrlgit-ui/src/app/large_repo.rs`),
   `crates/ctrlgit-ui/src/settings/large_repos.rs`.
-- **Entry points**: *Settings → Git & Identity → Large Repositories*, card **Background Maintenance**: **Start for This
+- **Entry points**: *Settings → General → Large Repositories*, card **Background Maintenance**: **Start for This
   Repository** / **Stop for This Repository**; the note's **Speed Up**; the command palette (start only).
 - **Commands**: `PaletteCommand::StartMaintenance`
 - **Offered when**: git is 2.30 or later and maintenance does not run on the repository (palette: *Reading the
@@ -308,7 +308,7 @@ command with it off).
 - **Function**: `SpeedupAction::FsMonitor { scope, on }.run(root)` (`write_fsmonitor`, `crates/ctrlgit-core/src/ops/speedups.rs`);
   where it is set from `config_origins(root, "core.fsmonitor")`.
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/large_repos.rs` (card **File System Monitor**).
-- **Entry points**: *Settings → Git & Identity → Large Repositories*, card **File System Monitor** (search *fsmonitor*):
+- **Entry points**: *Settings → General → Large Repositories*, card **File System Monitor** (search *fsmonitor*):
   **Turn Off for This Repository**, **Turn Off Globally**, **Turn On for This Repository…**, **Turn On Globally…**.
 - **Offered when**: a repository is open; turning on says first when this git has no builtin monitor (*Turning it on:
   the Git CtrlGit runs has no builtin file system monitor (git version --build-options does not list
@@ -344,7 +344,7 @@ Shows whether git's untracked cache is on and changes it by hand; CtrlGit never 
 - **Function**: `SpeedupAction::UntrackedCache { scope, on }.run(root)` (`write_setting(root, "core.untrackedCache",
   scope, on)`).
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/large_repos.rs` (card **Untracked Cache**).
-- **Entry points**: *Settings → Git & Identity → Large Repositories*, card **Untracked Cache**: **Turn On for This
+- **Entry points**: *Settings → General → Large Repositories*, card **Untracked Cache**: **Turn On for This
   Repository**, **Turn On Globally (--global)**, **Turn Off for This Repository**.
 - **Offered when**: a repository is open.
 - **Plan**: `git config --local|--global core.untrackedCache true|false`.
@@ -373,7 +373,7 @@ How large the repository open is, what it has, and every speed-up with the git k
   (`crates/ctrlgit-ui/src/app/large_repo.rs`).
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/large_repos.rs`.
 - **Entry points**: *Repository → Large Repository Settings…*; the note's **Settings…**; *Preferences: Large
-  Repositories* in the palette; *Settings → Git & Identity*, section **Large Repositories**.
+  Repositories* in the palette; *Settings → General*, section **Large Repositories** (on Git & Identity before 0.33).
 - **Reads**: the health already read (`large-repo.health`); where `core.fsmonitor` is set, on a thread.
 - **Thread**: window (drawing what was read).
 - **After**: cards **Large Repositories** (*Turn Them All On*; *Nothing to propose: it has what makes git fast, or you
@@ -386,7 +386,7 @@ How large the repository open is, what it has, and every speed-up with the git k
 
 Acceptance:
 
-- [ ] *Repository → Large Repository Settings…* opens *Settings → Git & Identity* scrolled to **Large Repositories**.
+- [ ] *Repository → Large Repository Settings…* opens *Settings → General* scrolled to **Large Repositories**.
 - [ ] Each action names the git key it writes.
 - [ ] A shallow clone shows *A shallow clone: the history stops at some commits* and **Fetch Full History**.
 - [ ] With no repository open, the section says *Open a repository to see what it has*.

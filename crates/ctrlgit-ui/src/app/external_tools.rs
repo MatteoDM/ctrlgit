@@ -190,7 +190,7 @@ impl CtrlGitApp {
     }
 
     /// The conflicted file the palette's *Open Conflict in External Merge Tool* acts on: the
-    /// one in the merge editor, else the first one.
+    /// one in the merge tool, else the first one.
     pub(super) fn conflict_for_merge_tool(&self) -> Option<String> {
         if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
             return Some(editor.path.clone());

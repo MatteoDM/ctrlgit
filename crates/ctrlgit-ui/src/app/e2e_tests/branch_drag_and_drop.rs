@@ -10,7 +10,7 @@ const MERGE: &str = "\u{E280} Merge";
 const REBASE: &str = "\u{E026} Rebase";
 const PUSH: &str = "\u{E4C0} Push";
 const PUSH_UPSTREAM: &str = "\u{E2E2} Push";
-const FORCE_PUSH: &str = "\u{E4E0} Force Push (with lease)";
+const FORCE_PUSH: &str = "\u{E4E0} Force Push";
 const PULL_REQUEST: &str = "\u{E288} Create Pull Request";
 
 /// The window on `repo`, with an untracked file the drops never touch (the driver waits for a
@@ -208,7 +208,7 @@ fn branch_drag_and_drop__the_local_branch_dragged_behind_is_fast_forwarded() {
 /// A branch rewritten after it was pushed, dropped on its remote branch: they have diverged, so
 /// the plain pushes git would refuse are not offered and the menu says what to do; *Force Push
 /// (with lease)* opens **Confirm Force Push**, which says what it replaces, and pushes nothing
-/// until *Force with Lease* is clicked.
+/// until *Force Push with Lease* is clicked.
 #[test]
 fn branch_drag_and_drop__a_force_push_from_the_menu_asks_first() {
     run_isolated!(
@@ -244,7 +244,7 @@ fn branch_drag_and_drop__a_force_push_from_the_menu_asks_first() {
                     "'main' and 'origin/main' have diverged: merge or rebase first, or force push."
                 )
             );
-            d.click_label("\u{E4E0} Force Push (with lease) 'main' to 'origin/main'");
+            d.click_label("\u{E4E0} Force Push 'main' to 'origin/main'…");
             d.settle();
             match d.app.prompt_modal.as_ref() {
                 Some(PromptModal::ForcePushConfirm {
@@ -261,9 +261,12 @@ fn branch_drag_and_drop__a_force_push_from_the_menu_asks_first() {
                 }
                 _ => panic!("Confirm Force Push opens first"),
             }
-            assert!(!d.has("Force (--force)"), "no unleased push for the drop");
+            assert!(
+                !d.has("Force Push (--force)"),
+                "no unleased push for the drop"
+            );
             assert_eq!(git_stdout(&origin, &["rev-parse", "main"]).trim(), pushed);
-            d.click_label("Force with Lease (Safe)");
+            d.click_label("Force Push with Lease");
             d.run_until("the force push", |app| {
                 app.prompt_modal.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
             });
@@ -319,7 +322,7 @@ fn branch_drag_and_drop__a_branch_dropped_on_a_remote_row_acts_as_on_its_remote_
     );
 }
 
-/// Someone else's commits on the remote branch: *Force with Lease* refuses them, and what it says
+/// Someone else's commits on the remote branch: *Force Push with Lease* refuses them, and what it says
 /// points to a merge or a rebase, not to the plain `--force` the dialog does not offer here.
 #[test]
 fn branch_drag_and_drop__a_refused_force_push_says_to_merge_or_rebase_first() {
@@ -332,9 +335,9 @@ fn branch_drag_and_drop__a_refused_force_push_says_to_merge_or_rebase_first() {
             git(&me, &["commit", "-qm", "mine"]);
             let mut d = open(&me);
             d.drag_label_onto("Local branch main", "Remote branch origin/main");
-            d.click_label("\u{E4E0} Force Push (with lease) 'main' to 'origin/main'");
+            d.click_label("\u{E4E0} Force Push 'main' to 'origin/main'…");
             d.settle();
-            d.click_label("Force with Lease (Safe)");
+            d.click_label("Force Push with Lease");
             d.run_until("the force push refused", |app| {
                 app.prompt_modal.is_none() && app.local_jobs_pending == 0 && !app.is_refreshing
             });

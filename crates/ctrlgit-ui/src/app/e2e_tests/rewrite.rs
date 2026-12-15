@@ -78,8 +78,8 @@ fn e2e_graph_soft_reset_moves_the_branch_and_keeps_changes_staged() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("base");
-            d.click_label("\u{E038} Reset current branch to this...");
-            d.click_label("Soft (keep staged changes)");
+            d.click_label("\u{E038} Reset 'main' to Here");
+            d.click_label("Soft Reset (Keep Changes Staged)");
             d.run_until("the reset changes to show as staged", |app| {
                 app.repo_state
                     .as_ref()
@@ -105,8 +105,8 @@ fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
         let mut d = Driver::open(&repo);
 
         d.context_click_label("base");
-        d.click_label("\u{E038} Reset current branch to this...");
-        d.click_label("Hard (discard all changes)");
+        d.click_label("\u{E038} Reset 'main' to Here");
+        d.click_label("Hard Reset (Discard Changes)…");
         assert!(matches!(
             d.app.prompt_modal,
             Some(PromptModal::DestructiveConfirm {
@@ -118,9 +118,9 @@ fn e2e_hard_reset_is_cancelled_and_then_confirmed() {
         assert_eq!(head_hash(&repo), second);
 
         d.context_click_label("base");
-        d.click_label("\u{E038} Reset current branch to this...");
-        d.click_label("Hard (discard all changes)");
-        d.click_label("Hard reset");
+        d.click_label("\u{E038} Reset 'main' to Here");
+        d.click_label("Hard Reset (Discard Changes)…");
+        d.click_label("Hard Reset");
         d.run_until("the reset to finish", |app| {
             app.prompt_modal.is_none() && app.repo_state.as_ref().is_some_and(|r| r.changes == 0)
         });
@@ -190,8 +190,8 @@ fn e2e_hard_reset_confirmation_waits_for_the_guard_and_names_what_goes_to_the_bi
                 "{:?}",
                 d.visible_labels()
             );
-            assert_eq!(d.enabled("Hard reset"), Some(false));
-            d.click_label("Hard reset");
+            assert_eq!(d.enabled("Hard Reset"), Some(false));
+            d.click_label("Hard Reset");
             d.settle();
             assert!(d.app.prompt_modal.is_some(), "the click went through");
             d.click_label("Cancel");
@@ -200,8 +200,8 @@ fn e2e_hard_reset_confirmation_waits_for_the_guard_and_names_what_goes_to_the_bi
 
             // From the graph's menu: read, the files named, the button on.
             d.context_click_label("base");
-            d.click_label("\u{E038} Reset current branch to this...");
-            d.click_label("Hard (discard all changes)");
+            d.click_label("\u{E038} Reset 'main' to Here");
+            d.click_label("Hard Reset (Discard Changes)…");
             d.settle();
             let Some(PromptModal::DestructiveConfirm {
                 read: GuardRead::Read(Ok(read)),
@@ -224,7 +224,7 @@ fn e2e_hard_reset_confirmation_waits_for_the_guard_and_names_what_goes_to_the_bi
                     .contains("Undo puts those commits back, not the changes thrown away.")),
                 "{labels:?}"
             );
-            assert_eq!(d.enabled("Hard reset"), Some(true));
+            assert_eq!(d.enabled("Hard Reset"), Some(true));
             d.exercise_window("Hard Reset", &[]);
 
             // Cancel touches nothing.
@@ -240,7 +240,7 @@ fn e2e_hard_reset_confirmation_waits_for_the_guard_and_names_what_goes_to_the_bi
 
             // Confirmed: the files in the bin, the branch at the commit.
             ask_hard_reset(&mut d, &base);
-            d.click_label("Hard reset");
+            d.click_label("Hard Reset");
             d.run_until("the reset and its refresh", jobs_and_their_refresh_done);
             let status = status_text(&d.app);
             assert!(
@@ -274,8 +274,8 @@ fn e2e_hard_reset_from_the_reflog_asks_the_same_question() {
             d.click_label("Reflog");
             d.settle();
             d.context_click_label("base");
-            d.click_label("Reset to this Entry...");
-            d.click_label("Hard Reset (--hard - discard changes)...");
+            d.click_label("Reset 'main' to This Entry");
+            d.click_label("Hard Reset (Discard Changes)…");
             d.settle();
             let Some(PromptModal::DestructiveConfirm {
                 action: DestructiveAction::HardReset { hash },
@@ -293,7 +293,7 @@ fn e2e_hard_reset_from_the_reflog_asks_the_same_question() {
                 "{:?}",
                 d.visible_labels()
             );
-            d.click_label("Hard reset");
+            d.click_label("Hard Reset");
             d.run_until("the reset", jobs_and_their_refresh_done);
             assert_eq!(head_hash(&repo), base);
             assert_eq!(binned_contents(), ["bee changed\n"]);
@@ -344,8 +344,8 @@ fn e2e_hard_reset_confirmation_is_off_for_a_repository_in_its_way() {
                     .any(|label| label.contains("Nothing was reset")),
                 "{labels:?}"
             );
-            assert_eq!(d.enabled("Hard reset"), Some(false));
-            d.click_label("Hard reset");
+            assert_eq!(d.enabled("Hard Reset"), Some(false));
+            d.click_label("Hard Reset");
             d.settle();
             assert!(d.app.prompt_modal.is_some(), "the click went through");
             d.click_label("Cancel");
@@ -364,7 +364,7 @@ fn e2e_hard_reset_confirmation_is_off_for_a_repository_in_its_way() {
             fs::remove_dir_all(&nested).expect("move the repository away");
             let read = ask_hard_reset(&mut d, &with_nested);
             assert_eq!(read.preview.refusal, None);
-            assert_eq!(d.enabled("Hard reset"), Some(true));
+            assert_eq!(d.enabled("Hard Reset"), Some(true));
         }
     );
 }
@@ -394,7 +394,7 @@ fn e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away() {
                 status.starts_with(
                     "Reset failed: Nothing was reset: it would throw away 'dir/b.txt'"
                 ) && status.contains("the Hard Reset confirmation is off")
-                    && status.contains("Settings → Confirmations → Hard reset"),
+                    && status.contains("Settings → Confirmations → Hard Reset"),
                 "{status}"
             );
             assert!(super::super::is_failure_status(&status), "{status}");
@@ -473,7 +473,7 @@ fn e2e_hard_reset_names_a_staged_version_whose_file_is_back_at_head() {
                 "{:?}",
                 d.visible_labels()
             );
-            d.click_label("Hard reset");
+            d.click_label("Hard Reset");
             d.run_until("the reset", jobs_and_their_refresh_done);
             assert_eq!(head_hash(&repo), base);
             assert_eq!(git_stdout(&repo, &["show", ":a.txt"]), "one\n");
@@ -498,7 +498,7 @@ fn e2e_hard_reset_refuses_what_changed_since_its_question() {
             let read = ask_hard_reset(&mut d, &base);
             assert_eq!(read.preview.lost, ["dir/b.txt"]);
             fs::write(repo.join("a.txt"), "one\ntwo\nsaved after the question\n").expect("edit");
-            d.click_label("Hard reset");
+            d.click_label("Hard Reset");
             d.run_until("the reset to stop", jobs_and_their_refresh_done);
             let status = status_text(&d.app);
             assert!(
@@ -516,7 +516,7 @@ fn e2e_hard_reset_refuses_what_changed_since_its_question() {
 
             let read = ask_hard_reset(&mut d, &base);
             assert_eq!(read.preview.lost, ["a.txt", "dir/b.txt"]);
-            d.click_label("Hard reset");
+            d.click_label("Hard Reset");
             d.run_until("the reset", jobs_and_their_refresh_done);
             assert_eq!(head_hash(&repo), base);
             assert_eq!(binned_contents().len(), 2);
@@ -588,7 +588,7 @@ fn e2e_rebase_local_branch_onto_remote_branch_via_dnd() {
             // push git would refuse.
             assert!(d.has("\u{E026} Rebase 'feature' onto 'origin/main'"));
             assert!(d.has("\u{E280} Merge 'origin/main' into 'feature'"));
-            assert!(d.has("\u{E4E0} Force Push (with lease) 'feature' to 'origin/main'"));
+            assert!(d.has("\u{E4E0} Force Push 'feature' to 'origin/main'…"));
             assert!(!d.has("\u{E4C0} Push 'feature' to 'origin/main'"));
 
             // Click Rebase
@@ -2044,7 +2044,7 @@ fn e2e_drop_is_not_offered_while_a_stash_apply_left_conflicts() {
                     .as_ref()
                     .is_some_and(|r| !r.conflict_files.is_empty())
             });
-            // The conflict editor holds the middle: the commit is selected as a graph click does.
+            // The merge tool holds the middle: the commit is selected as a graph click does.
             d.app.selected_hashes = [rev(&repo, "HEAD~2")].into_iter().collect();
             d.settle();
             let said = crate::modals::command_palette::PaletteCommand::DropSelectedCommits

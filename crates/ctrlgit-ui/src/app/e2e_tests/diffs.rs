@@ -31,7 +31,7 @@ fn e2e_diff_style_setting_applies_now_and_after_a_restart() {
             assert_eq!(d.app.inspector_state.diff_mode, DiffMode::Unified);
 
             d.key(Key::Comma, Modifiers::CTRL);
-            d.click_label("Diff & Blame");
+            d.click_label("Diff, Blame & Merge");
             d.click_label("Side-by-Side (Split)");
             assert_eq!(d.app.config.diff_style, "side-by-side");
             d.settle();
@@ -681,7 +681,7 @@ fn e2e_diffs_and_refreshes_start_no_git_process() {
         d.key(Key::Escape, Modifiers::NONE);
 
         d.context_click_label("second");
-        d.click_label("\u{E478} Create Tag Here...");
+        d.click_label("\u{E478} Create Tag Here…");
         match d.app.prompt_modal.as_mut() {
             Some(PromptModal::CreateTag { name, .. }) => *name = "v1".into(),
             _ => panic!("expected the tag dialog"),

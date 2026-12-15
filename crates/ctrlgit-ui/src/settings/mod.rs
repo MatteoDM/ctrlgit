@@ -44,6 +44,8 @@ use ssh::*;
 pub(crate) use ssh::{PASSPHRASE_FIELDS, passphrase_field_id};
 use tools::*;
 use widgets::*;
+#[cfg(test)]
+pub(crate) use widgets::{Drawn, record_drawn};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsCategory {
@@ -93,25 +95,25 @@ impl SettingsCategory {
             SettingsCategory::GraphView => "Graph View",
             SettingsCategory::SubmodulesWorktrees => "Submodules & Worktrees",
             SettingsCategory::GitLfs => "Git LFS",
-            SettingsCategory::DiffBlame => "Diff & Blame",
+            SettingsCategory::DiffBlame => "Diff, Blame & Merge",
             SettingsCategory::Editor => "Editor & Line Endings",
             SettingsCategory::ExternalTools => "External Tools",
             SettingsCategory::Confirmations => "Confirmations",
             SettingsCategory::AiAssistant => "AI Assistant",
-            SettingsCategory::Shortcuts => "Shortcuts (Cheat Sheet)",
+            SettingsCategory::Shortcuts => "Keyboard Shortcuts",
         }
     }
 
     pub fn description(&self) -> &'static str {
         match self {
             SettingsCategory::General => {
-                "Core repository workflows, default actions, and workspace preferences"
+                "The git CtrlGit runs, pull, check out, refresh and fetch, cloning, discarded files, startup, recent repositories and large repositories"
             }
             SettingsCategory::Appearance => {
                 "Visual theme, panel dimensions, and layout configurations"
             }
             SettingsCategory::GitIdentity => {
-                "Git author signatures, email identity, branch naming conventions, and large repositories"
+                "The name and email of commits, signing, the commit template, credentials, hooks, trusted repositories and stacked branches"
             }
             SettingsCategory::Integrations => {
                 "Connect GitHub, GitLab, Bitbucket and Azure DevOps accounts and self-hosted servers, manage their tokens, and test connections"
@@ -138,13 +140,13 @@ impl SettingsCategory {
                 "The editor, diff tool and merge tool CtrlGit opens: presets, what is installed, and what will run"
             }
             SettingsCategory::Confirmations => {
-                "Ask before discarding changes, resetting, or deleting stashes"
+                "Ask before discarding changes, a hard reset, dropping or clearing stashes, or deleting a branch"
             }
             SettingsCategory::AiAssistant => {
                 "The provider, models and limits of AI commit messages and of Auto-resolve with AI"
             }
             SettingsCategory::Shortcuts => {
-                "Comprehensive cheatsheet of keyboard shortcuts and navigation gestures"
+                "Every key of the window and the mouse gestures: where each works and what it does"
             }
         }
     }
@@ -460,9 +462,9 @@ pub struct SettingsState {
     /// *Fetch Full History* of the Large Repositories section.
     pub request_fetch_full_history: bool,
     /// The Large Repositories section was asked for (the note, a menu, the palette): the
-    /// Git & Identity page scrolls to it once.
+    /// General page scrolls to it once.
     pub scroll_to_large_repos: bool,
-    /// Where that section starts in the Git & Identity page, as last drawn.
+    /// Where that section starts in the General page, as last drawn.
     pub large_repos_at: Option<f32>,
     /// *Apply* of the identity clicked, for the app to queue: `git config` writes, so it runs
     /// in the repository's queue, never on the UI thread.
@@ -872,6 +874,26 @@ impl SettingsState {
 /// The height of a category's row: fourteen of them and the footer fit a 1366×768 laptop.
 const CATEGORY_ROW_H: f32 = 29.0;
 
+/// How wide the Settings column is drawn: the longest page name whole, with its icon and the
+/// row's margins (interface review 0.33, D1), or the sidebar's width when that is wider. In a
+/// narrow window it takes at most a third of it, and the names are shortened with "…": the
+/// pages need the room more. A few layouts of short strings, which egui's galley cache keeps
+/// from one frame to the next.
+pub fn settings_column_width(ui: &Ui, sidebar_width: f32) -> f32 {
+    let longest = SettingsCategory::all()
+        .iter()
+        .map(|category| crate::fit::text_width(ui, category.title(), font_body()))
+        .fold(0.0_f32, f32::max);
+    // The row (`render_settings_categories`): 8 px short of the column, the icon 10 px in, 8 px
+    // to the title, 4 px after it; the panel's margins and the scroll bar around it.
+    let frame = ui.spacing().window_margin.sum().x + ui.spacing().scroll.bar_width;
+    let row = 8.0 + 10.0 + crate::theme::icon_px() + 8.0 + longest + 4.0;
+    (row + frame)
+        .ceil()
+        .min(ui.available_width() / 3.0)
+        .max(sidebar_width)
+}
+
 fn render_settings_categories(ui: &mut Ui, state: &mut SettingsState) {
     for cat in SettingsCategory::all() {
         let is_selected = state.active_category == *cat;
@@ -1262,7 +1284,7 @@ pub fn render_settings_content(
         // Asked for its Large Repositories section (the note, a menu, the palette): the page
         // goes there once it was drawn and knows where the section starts.
         if state.scroll_to_large_repos
-            && state.active_category == SettingsCategory::GitIdentity
+            && state.active_category == SettingsCategory::General
             && let Some(at) = state.large_repos_at
         {
             state.scroll_to_large_repos = false;
@@ -1297,8 +1319,15 @@ pub fn render_settings_content(
                     let mut scratch = config.clone();
                     widgets::begin_row_search(&hidden, None);
                     render_general_section(&mut hidden, &mut scratch, state, None);
+                    render_large_repos_section(&mut hidden, state, repo_root, None);
                     render_appearance_section(&mut hidden, &mut scratch, None);
                     render_git_identity_section(&mut hidden, &mut scratch, state, repo_root, None);
+                    // Every page, so a search finds the rows of each (interface review 0.33,
+                    // D5): Git LFS without its repository, which would read the locks.
+                    render_integrations_section(&mut hidden, &mut scratch, state, None);
+                    render_ssh_section(&mut hidden, &mut scratch, state, None);
+                    render_git_lfs_section(&mut hidden, &mut scratch, state, "", None);
+                    render_shortcuts_section(&mut hidden, None);
                     render_graph_view_section(&mut hidden, &mut scratch, None);
                     render_submodules_worktrees_section(
                         &mut hidden,
@@ -1317,7 +1346,6 @@ pub fn render_settings_content(
                         None,
                     );
                     render_confirmations_section(&mut hidden, &mut scratch, None);
-                    render_large_repos_section(&mut hidden, state, repo_root, None);
                     render_ai_assistant_section(&mut hidden, &mut scratch, state, repo_root, None);
                 }
                 widgets::begin_row_search(ui, Some(&filter_str));
@@ -1327,6 +1355,7 @@ pub fn render_settings_content(
                 ui.data_mut(|data| data.insert_temp(widgets::cards_drawn_id(), 0_usize));
 
                 changed |= render_general_section(ui, config, state, Some(&filter_str));
+                render_large_repos_section(ui, state, repo_root, Some(&filter_str));
                 changed |= render_appearance_section(ui, config, Some(&filter_str));
                 changed |=
                     render_git_identity_section(ui, config, state, repo_root, Some(&filter_str));
@@ -1341,7 +1370,6 @@ pub fn render_settings_content(
                     Some(&filter_str),
                 );
                 changed |= render_git_lfs_section(ui, config, state, repo_root, Some(&filter_str));
-                render_large_repos_section(ui, state, repo_root, Some(&filter_str));
                 changed |= render_diff_blame_section(ui, config, Some(&filter_str));
                 changed |= render_editor_section(ui, config, state, repo_root, Some(&filter_str));
                 changed |= render_external_tools_section(
@@ -1384,13 +1412,13 @@ pub fn render_settings_content(
                 match state.active_category {
                     SettingsCategory::General => {
                         changed |= render_general_section(ui, config, state, None);
+                        render_large_repos_section(ui, state, repo_root, None);
                     }
                     SettingsCategory::Appearance => {
                         changed |= render_appearance_section(ui, config, None);
                     }
                     SettingsCategory::GitIdentity => {
                         changed |= render_git_identity_section(ui, config, state, repo_root, None);
-                        render_large_repos_section(ui, state, repo_root, None);
                     }
                     SettingsCategory::Integrations => {
                         changed |= render_integrations_section(ui, config, state, None);

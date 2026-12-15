@@ -1,4 +1,4 @@
-//! The three-way conflict editor: both sides of each conflict, picked line by line, and the
+//! The three-way merge tool: both sides of each conflict, picked line by line, and the
 //! output they make, which can also be typed in. One module per part.
 
 use super::code_editor::SyntaxColours;

@@ -352,14 +352,15 @@ pub fn render_repo_tree_node(
         expanded_folders,
         &mut FolderHeights::default(),
         depth,
-        false,
+        None,
     ) {
         Some(RepoTreeAction::OpenFile(p) | RepoTreeAction::EditFile(p)) => Some(p),
         _ => None,
     }
 }
 
-/// `lfs`: the repository uses Git LFS, and the files' menus offer to lock them. `heights`
+/// `lfs`: the repository's LFS patterns when it uses Git LFS; the menus of the files they track
+/// offer to lock them (interface review 0.33, X15). `heights`
 /// keeps what the folders measured, given the shape of `expanded_folders` beforehand
 /// (`FolderHeights::shape`, `expanded_shape`).
 pub fn render_repo_tree_node_actions(
@@ -369,7 +370,7 @@ pub fn render_repo_tree_node_actions(
     expanded_folders: &mut HashSet<String>,
     heights: &mut FolderHeights,
     depth: usize,
-    lfs: bool,
+    lfs: Option<&ctrlgit_core::ops::LfsState>,
 ) -> Option<RepoTreeAction> {
     let mut selected = None;
 
@@ -422,7 +423,7 @@ pub fn render_repo_tree_node_actions(
                     crate::popup::close(ui);
                 }
                 ui.separator();
-                if ui.button("Open in Folder").clicked() {
+                if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
                     selected = Some(RepoTreeAction::RevealInFolder(p_clone.clone()));
                     crate::popup::close(ui);
                 }
@@ -434,10 +435,7 @@ pub fn render_repo_tree_node_actions(
                     crate::popup::close(ui);
                 }
                 ui.separator();
-                if ui.button("Copy Folder Path").clicked() {
-                    ui.ctx().copy_text(p_clone);
-                    crate::popup::close(ui);
-                }
+                crate::buttons::copy_path_items(ui, &p_clone);
             });
 
             // Chevron (arrow) icon
@@ -576,7 +574,7 @@ pub fn render_repo_tree_node_actions(
                 if crate::markdown::preview_entry(ui, &f_path) {
                     selected = Some(RepoTreeAction::PreviewMarkdown(f_path.clone()));
                 }
-                if ui.button("Open in Folder").clicked() {
+                if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
                     selected = Some(RepoTreeAction::RevealInFolder(f_path.clone()));
                     crate::popup::close(ui);
                 }
@@ -588,10 +586,10 @@ pub fn render_repo_tree_node_actions(
                     selected = Some(RepoTreeAction::FilterGraph(f_path.clone()));
                     crate::popup::close(ui);
                 }
-                if lfs {
+                if lfs.is_some_and(|lfs| ctrlgit_core::ops::lfs_tracks(lfs, &f_path)) {
                     ui.separator();
                     if ui
-                        .button("\u{E308} Lock (Git LFS)")
+                        .button(format!("\u{E308} {}", crate::labels::LOCK_LFS_FILE))
                         .on_hover_text(
                             "Lock the file on the LFS server so others can't push changes to it",
                         )
@@ -601,7 +599,7 @@ pub fn render_repo_tree_node_actions(
                         crate::popup::close(ui);
                     }
                     if ui
-                        .button("\u{E306} Unlock (Git LFS)")
+                        .button(format!("\u{E306} {}", crate::labels::UNLOCK_LFS_FILE))
                         .on_hover_text("Release your lock on the file")
                         .clicked()
                     {
@@ -610,10 +608,7 @@ pub fn render_repo_tree_node_actions(
                     }
                 }
                 ui.separator();
-                if ui.button("Copy File Path").clicked() {
-                    ui.ctx().copy_text(f_path.clone());
-                    crate::popup::close(ui);
-                }
+                crate::buttons::copy_path_items(ui, &f_path);
             });
         }
     }
@@ -755,7 +750,7 @@ pub(crate) fn commit_file_menu(
     {
         *action = Some(FileRowAction::OpenInDiffTool(file.clone()));
     }
-    if ui.button("Open in Folder").clicked() {
+    if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
         *action = Some(FileRowAction::RevealInFolder(file.path.clone()));
         crate::popup::close(ui);
     }
@@ -781,10 +776,7 @@ pub(crate) fn commit_file_menu(
         crate::popup::close(ui);
     }
     ui.separator();
-    if ui.button("Copy File Path").clicked() {
-        ui.ctx().copy_text(file.path.clone());
-        crate::popup::close(ui);
-    }
+    crate::buttons::copy_path_items(ui, &file.path);
 }
 
 /// A commit's file shown whole, as the commit has it (read-only), and the working tree's file
@@ -957,7 +949,7 @@ pub fn render_commit_tree_node(
                     }
                     let p = path.clone();
                     crate::popup::window_sized_context_menu(&resp, ("commit-folder", path), |ui| {
-                        if ui.button("Open in Folder").clicked() {
+                        if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
                             selected = Some(FileRowAction::RevealInFolder(p.clone()));
                             crate::popup::close(ui);
                         }
@@ -972,10 +964,7 @@ pub fn render_commit_tree_node(
                             crate::popup::close(ui);
                         }
                         ui.separator();
-                        if ui.button("Copy Folder Path").clicked() {
-                            ui.ctx().copy_text(p);
-                            crate::popup::close(ui);
-                        }
+                        crate::buttons::copy_path_items(ui, &p);
                     });
                 });
 
@@ -1209,7 +1198,7 @@ pub fn render_working_tree_node(
                             }
                         }
                         ui.separator();
-                        if ui.button("Open in Folder").clicked() {
+                        if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
                             action = Some(InspectorAction::RevealInFolder(p.clone()));
                             crate::popup::close(ui);
                         }
@@ -1234,10 +1223,7 @@ pub fn render_working_tree_node(
                             });
                         }
                         ui.separator();
-                        if ui.button("Copy Folder Path").clicked() {
-                            ui.ctx().copy_text(p);
-                            crate::popup::close(ui);
-                        }
+                        crate::buttons::copy_path_items(ui, &p);
                     });
                 });
 
@@ -1431,7 +1417,7 @@ pub fn render_working_tree_node(
                         if ui
                             .button(crate::buttons::danger_item(
                                 format!(
-                                    "Discard Changes in {} Selected Files...",
+                                    "Discard Changes in {} Selected Files…",
                                     relevant_selected.len()
                                 ),
                                 true,
@@ -1466,9 +1452,9 @@ pub fn render_working_tree_node(
                         gitlink.then_some(crate::inspector::SUBMODULE_FILES),
                         |ui| {
                             let stash_prompt_label = if multi {
-                                format!("Stash {} Selected Files...", stash_targets.len())
+                                format!("Stash {} Selected Files…", stash_targets.len())
                             } else {
-                                "Stash File...".to_string()
+                                "Stash File…".to_string()
                             };
                             if ui.button(stash_prompt_label).clicked() {
                                 action =
@@ -1519,7 +1505,7 @@ pub fn render_working_tree_node(
                             }
                         },
                     );
-                    if ui.button("Open in Folder").clicked() {
+                    if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
                         action = Some(InspectorAction::RevealInFolder(f_path.clone()));
                         crate::popup::close(ui);
                     }
@@ -1553,6 +1539,7 @@ pub fn render_working_tree_node(
                             crate::inspector::render_local_ignore_menu(
                                 ui,
                                 &f_path,
+                                &relevant_selected,
                                 assume_unchanged,
                                 skip_worktree,
                                 &mut action,
@@ -1561,23 +1548,13 @@ pub fn render_working_tree_node(
                                 ui,
                                 &active_root,
                                 &f_path,
+                                &relevant_selected,
                                 &mut action,
                             );
                         },
                     );
                     ui.separator();
-                    if ui.button("Copy Relative Path").clicked() {
-                        ui.ctx().copy_text(f_path.clone());
-                        crate::popup::close(ui);
-                    }
-                    if !active_root.is_empty() && ui.button("Copy Full Path").clicked() {
-                        let full = std::path::Path::new(&active_root)
-                            .join(&f_path)
-                            .to_string_lossy()
-                            .to_string();
-                        ui.ctx().copy_text(full);
-                        crate::popup::close(ui);
-                    }
+                    crate::buttons::copy_path_items(ui, &f_path);
                 },
             );
 

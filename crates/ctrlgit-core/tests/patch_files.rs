@@ -278,7 +278,7 @@ fn a_plain_diff_applied_as_a_commit_is_refused_before_git_am_runs() {
         .unwrap_err()
         .to_string();
     assert!(
-        refused.contains("Apply it to the working copy"),
+        refused.contains("Apply it to the working tree"),
         "{refused}"
     );
     assert!(

@@ -21,7 +21,7 @@ pub enum PushRequest {
     /// The current branch forced (`--force`, `--force-with-lease`), from *Force Push…*.
     Force { branch: String, flag: String },
     /// The current branch over its remote branch, leased on `tip`: the commit the user saw listed
-    /// in *Replace the Remote Branch* (`ops::push_replacing`).
+    /// in *Force Push* (`ops::push_replacing`).
     Replace {
         branch: String,
         remote_branch: String,

@@ -53,7 +53,7 @@ impl CtrlGitApp {
         }
     }
 
-    /// File > Create New Repository: the repository window on its *Init* tab.
+    /// File → Create New Repository: the Repositories window on its *Init* tab.
     pub fn open_init_dialog(&mut self) {
         self.open_clone_dialog();
         // A clone that runs keeps its tab: its progress and *Cancel* are there.

@@ -1,4 +1,4 @@
-//! The **Repository Management** window (Ctrl+Shift+O): *Open* a
+//! The **Repositories** window (Ctrl+Shift+O): *Open* a
 //! repository on this computer, *Clone* one — from a URL or from the account of a hosting
 //! service ([`super::hosting_browser`]) — and *Init* a new one ([`super::init_repo`]). The clone
 //! runs on a thread the app starts ([`RepoManagementAction::Clone`]), with its progress here and a
@@ -341,7 +341,7 @@ impl CloneRepoModal {
         let busy = self.busy();
         let mut action = None;
 
-        let mut window = egui::Window::new("Repository Management")
+        let mut window = egui::Window::new("Repositories")
             .id(egui::Id::unique("repository-management"))
             .collapsible(false)
             .resizable(false)

@@ -15,8 +15,8 @@ The guide describes them in [§4 Diff Viewer](../../USER_GUIDE.md#4-diff-viewer-
 [Comparing in an External Diff Tool](../../USER_GUIDE.md#comparing-in-an-external-diff-tool)),
 [§17 Visual Image & Hex Diffs](../../USER_GUIDE.md#17-visual-image--hex-diffs),
 [§21 Keyboard Arrow Navigation](../../USER_GUIDE.md#21-keyboard-arrow-navigation-in-diffs--lists) and
-[§11 Preferences & Settings](../../USER_GUIDE.md#11-preferences--settings) (Editor & Line Endings, Diff & Blame,
-External Tools).
+[§11 Preferences & Settings](../../USER_GUIDE.md#11-preferences--settings) (Editor & Line Endings, Diff, Blame &
+Merge, External Tools).
 
 ### `diff.show` — Show the diff of a changed file
 
@@ -72,7 +72,7 @@ whole file, with or without whitespace changes at the ends of lines.
 
 Acceptance:
 
-- [ ] Choosing *Side-by-Side (Split)* in *Settings → Diff & Blame* writes `ctrlgit.diff.style` = `side-by-side`, the
+- [ ] Choosing *Side-by-Side (Split)* in *Settings → Diff, Blame & Merge* writes `ctrlgit.diff.style` = `side-by-side`, the
       open diff switches at once, and a restart opens diffs side by side.
 - [ ] With *Collapse unchanged regions* off, a file of 400 lines with one change shows all 400 lines; **Show Changes
       Only** writes `ctrlgit.flowDiff.collapseUnchanged` = true and the diff is read again with `-U5`.
@@ -278,7 +278,7 @@ Wraps long lines in the diff, the file view, the editor and Compare instead of s
 - **Implemented in**: `crates/ctrlgit-ui/src/app/diffs.rs` (`toggle_word_wrap`), `app/shortcuts.rs` (`Alt+Z`),
   `toolbar.rs` (`wrap_toggle`), `app/top_bar.rs` (*View → Word Wrap*), `app/actions.rs`.
 - **Entry points**: the wrap button of the diff bar, the file view's bar and Compare's bar (*Word Wrap (Alt+Z)*);
-  `Alt+Z`; *View → Word Wrap*; *View: Toggle Word Wrap* in the palette; *Settings → Diff & Blame → Word wrap*.
+  `Alt+Z`; *View → Word Wrap*; *View: Toggle Word Wrap* in the palette; *Settings → Diff, Blame & Merge → Word wrap*.
 - **Commands**: `PaletteCommand::ToggleWordWrap`
 - **Offered when**: always in the palette (with or without a repository; it shows *On* / *Off*); `Alt+Z` while a diff,
   a file or Compare's diffs are on screen, no text field has the keyboard and no dialog, palette or menu is open.

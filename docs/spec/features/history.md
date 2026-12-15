@@ -240,10 +240,12 @@ The sidebar's **Files** tab: the tree of the files git tracks, to open one, filt
   (`app.rs`).
 - **Entry points**: the **Files** tab of the sidebar; a click on a file; the filter *Filter files...*; *Collapse All
   Folders* / *Expand All Folders*; **Reload Files**; a file's menu: *Open in CtrlGit*, *Edit in CtrlGit*
-  (`diff.edit-file`), *Open in <editor>* (`diff.open-in-editor`), *Open Markdown Preview*, *Open in Folder*, *Take
-  File from Branch…* (`changes.restore-file`), *Filter Graph by '<path>'* (`graph.path-filter`), LFS *Lock* / *Unlock*
-  (`lfs.` area), *Copy File Path*; a click on a folder, or its menu's *Expand Folder* / *Collapse Folder*; a folder's menu: *Open in Folder*, *Filter Graph by Folder
-  '<path>'*, *Copy Folder Path*; `Ctrl+P` opens a file by name (`app.quick-open`).
+  (`diff.edit-file`), *Open in <editor>* (`diff.open-in-editor`), *Open Markdown Preview*, *Reveal in File Manager*,
+  *Take File from Branch…* (`changes.restore-file`), *Filter Graph by '<path>'* (`graph.path-filter`), *Lock LFS File* /
+  *Unlock LFS File* (`lfs.lock`, only for a file a `.gitattributes` LFS pattern tracks), *Copy Relative Path*, *Copy
+  Full Path* (`app.context-menus`); a click on a folder, or its menu's *Expand Folder* / *Collapse Folder*; a folder's
+  menu: *Reveal in File Manager*, *Filter Graph by Folder '<path>'*, *Copy Relative Path*, *Copy Full Path*; `Ctrl+P`
+  opens a file by name (`app.quick-open`).
 - **Plan**: `git ls-files --stage -t -z`, leaving out skip-worktree entries and submodules (the files of the index, not
   untracked files).
 - **Thread**: the list is read on a thread (`ctrlgit-list-files`), again only on a repository switch, **Reload Files**
@@ -252,7 +254,7 @@ The sidebar's **Files** tab: the tree of the files git tracks, to open one, filt
 - **After**: the file opens in the file view, read-only, the working tree's copy (a file deleted on disk: as `HEAD` has
   it); the tree stays and the inspector steps aside. With a sparse checkout: *Sparse checkout: some folders only* and
   *Choose Folders…* (`large-repo.sparse-folders`). Every folder starts closed; the folders opened are kept for
-  each repository while CtrlGit runs (`RepoView`), across the Git Refs tab, the other tabs and other repositories,
+  each repository while CtrlGit runs (`RepoView`), across the Refs tab, the other tabs and other repositories,
   and start closed again after a restart. While the filter has text every folder with a match shows open, from a
   set of its own (`filter_folders`) that leaves the folders the user opened unchanged; emptied, the tree is as it was. A list read again (**Reload
   Files**, a sparse-checkout change, the return to the repository) keeps the open folders that are still there.
@@ -275,7 +277,7 @@ Acceptance:
 - [ ] A click on a file in **Files** opens it in the file view, keeps the tree and hides the inspector.
 - [ ] The filter of **Files** keeps its own text apart from the filter of **Refs**.
 - [ ] A folder's menu collapses and expands it.
-- [ ] Every folder starts closed; `dir` opened, then Git Refs and Files again, `dir` is still open.
+- [ ] Every folder starts closed; `dir` opened, then Refs and Files again, `dir` is still open.
 - [ ] With `dir` open, filtering by `o.txt` shows `other/o.txt` and not `dir`'s files; the filter cleared, `dir` is
       open and `other` closed.
 - [ ] With `dir` and `gone` open, `gone` removed and **Reload Files**, only `dir` stays open (`kept`, never opened,

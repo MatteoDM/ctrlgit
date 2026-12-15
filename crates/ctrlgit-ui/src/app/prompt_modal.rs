@@ -524,11 +524,11 @@ pub enum PromptModal {
     ForcePushConfirm {
         branch: String,
         reason: String,
-        /// Lease on a commit the user saw listed (*Replace the Remote Branch* for commits the
-        /// branch never had): *Force with Lease* then pushes with `ops::push_replacing`, in that
+        /// Lease on a commit the user saw listed (*Force Push* for commits the
+        /// branch never had): *Force Push with Lease* then pushes with `ops::push_replacing`, in that
         /// repository only.
         replace: Option<ForceReplace>,
-        /// The drop menu's force push of a local branch onto a remote branch: *Force with Lease*
+        /// The drop menu's force push of a local branch onto a remote branch: *Force Push with Lease*
         /// runs it, and there is no plain `--force` for it.
         dropped: Option<DroppedForcePush>,
     },
@@ -887,11 +887,11 @@ pub enum PatchSource {
 }
 
 pub(super) const STASH_PATCH_NOTE: &str = "A stash is saved as a plain diff of its changes against the commit it was made on, \
-     untracked files included. Apply it to a working copy (Apply Patch, git apply), not as a commit.";
+     untracked files included. Apply it to a working tree (Apply Patch, git apply), not as a commit.";
 pub(super) const MERGE_PATCH_NOTE: &str = "A merge commit is saved as a plain diff of its changes against its first parent. Apply \
-     it to a working copy (Apply Patch, git apply), not as a commit.";
+     it to a working tree (Apply Patch, git apply), not as a commit.";
 pub(super) const WORKING_PATCH_NOTE: &str =
-    "Staged and unstaged changes against HEAD, as a plain diff to apply to a working copy.";
+    "Staged and unstaged changes against HEAD, as a plain diff to apply to a working tree.";
 
 /// The file name of a patch: `prefix` and `subject` made safe for a file name, the subject at
 /// most 52 characters as `git format-patch` cuts it (a long subject made a name the file system
@@ -977,7 +977,7 @@ impl DialogRun {
     }
 }
 
-/// The *Pull* of *Push Rejected* and *Replace the Remote Branch*, into `branch`
+/// The *Pull* of *Push Rejected* and *Force Push*, into `branch`
 /// ([`super::push_refusal::pull_into`]): with autostash, asked about first when git's autostash
 /// would delete something (`app/git_autostash.rs`).
 fn pulling_into(
@@ -1541,7 +1541,7 @@ fn destructive_question_counting(
                 &hash[..7.min(hash.len())],
                 hard_reset_bin_note()
             ),
-            "Hard reset",
+            crate::labels::HARD_RESET_TITLE,
         ),
         DestructiveAction::DiscardSelectedPatch { file, .. } => (
             format!(
@@ -1562,11 +1562,11 @@ fn destructive_question_counting(
                 "Drop {}? Its changes will be permanently removed from the stash list.",
                 stash_ref
             ),
-            "Drop stash",
+            "Drop Stash",
         ),
         DestructiveAction::ClearStashes => (
             "Remove every stash entry? All stashed changes will be permanently lost.".to_string(),
-            "Clear stashes",
+            "Clear All Stashes",
         ),
         DestructiveAction::DropStashes { stash_refs } => (
             format!(
@@ -1574,7 +1574,7 @@ fn destructive_question_counting(
                 stash_refs.len(),
                 listed_names(stash_refs)
             ),
-            "Drop stashes",
+            "Drop Stashes",
         ),
         DestructiveAction::DeleteBranch { name } => (
             format!(
@@ -1650,7 +1650,7 @@ fn destructive_question_counting(
                     "Take {owner}'s Git LFS lock on '{path}' away? Changes {owner} is making to it can then conflict with yours."
                 )
             },
-            "Force unlock",
+            "Force Unlock",
         ),
         DestructiveAction::RestoreFile {
             rev,
@@ -1729,7 +1729,7 @@ pub(crate) fn restart_conflicts_question(what: &str) -> String {
         format!(
             "Put the conflict markers back in {what}? What you wrote or picked to resolve them, \
              saved or marked resolved, is lost: Move discarded files to the {bin} is off in \
-             Settings → Confirmations."
+             Settings → General → Discarded Files."
         )
     }
 }
@@ -1905,11 +1905,15 @@ fn is_alias_line(command: &ctrlgit_core::trust::RepoCommand) -> bool {
 /// harmless ones (the counter-review of 06/12/2026).
 pub(super) fn trust_lines(commands: &[ctrlgit_core::trust::RepoCommand]) -> Vec<String> {
     let line = |command: &ctrlgit_core::trust::RepoCommand| {
-        format!(
+        let shown = format!(
             "{}   {}",
             shown_trust_command(&command.source),
             shown_trust_command(&command.command)
-        )
+        );
+        match url_runs_why(command) {
+            Some(why) => format!("{shown}   ({why})"),
+            None => shown,
+        }
     };
     let mut lines: Vec<String> = commands
         .iter()
@@ -1923,6 +1927,22 @@ pub(super) fn trust_lines(commands: &[ctrlgit_core::trust::RepoCommand]) -> Vec<
         lines.push(format!("\u{2026} and {more} more aliases"));
     }
     lines
+}
+
+/// Why a remote's address is on the trust question's list, which reads as a list of commands:
+/// one that reads as an option, or a path or a scheme git does not know (`../remote.git`,
+/// `ext::…`), can make git run a program (interface review 0.33, E3: a relative URL looked like
+/// a mistake of the list).
+fn url_runs_why(command: &ctrlgit_core::trust::RepoCommand) -> Option<&'static str> {
+    let source = command.source.to_ascii_lowercase();
+    if !(source.ends_with(".url") || source.ends_with(".pushurl") || source.contains("insteadof")) {
+        return None;
+    }
+    Some(if command.command.trim_start().starts_with('-') {
+        "read as an option, it makes git run a program"
+    } else {
+        "a path or an unknown scheme can make git run a program"
+    })
 }
 
 /// The first sentence of the trust question for the repository `name`, from what its `commands`
@@ -2467,9 +2487,9 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         PromptModal::DropCommits(_) => "Drop Commits",
         PromptModal::AddWorktree(_) => "Add Worktree",
         PromptModal::LockWorktree { .. } => "Lock Worktree",
-        PromptModal::ForcePushConfirm { .. } => "Confirm Force Push",
+        PromptModal::ForcePushConfirm { .. } => crate::labels::FORCE_PUSH_TITLE,
         PromptModal::PushRejected { .. } => "Push Rejected",
-        PromptModal::ReplaceRemote { .. } => "Replace the Remote Branch",
+        PromptModal::ReplaceRemote { .. } => crate::labels::FORCE_PUSH_TITLE,
         PromptModal::SubmodulesNotPushed { .. } => "Submodule Commits Not Pushed",
         PromptModal::ResetLocalToRemote { ahead, behind, .. } if *ahead > 0 && *behind > 0 => {
             "Branch Has Diverged"
@@ -2825,7 +2845,7 @@ pub(super) fn render_prompt_modal(
                         ui.add_space(6.0);
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new("Open it only if you know where it comes from: a repository downloaded as an archive or copied from someone else could run anything. Trusted repositories are listed in Settings > Git & Identity.")
+                                egui::RichText::new("Open it only if you know where it comes from: a repository downloaded as an archive or copied from someone else could run anything. Trusted repositories are listed in Settings → Git & Identity → Trusted Repositories.")
                                     .font(font_small())
                                     .color(text_muted()),
                             )
@@ -3610,7 +3630,7 @@ pub(super) fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add_enabled(valid, solid_button("Create & Checkout", Tone::Accent)).clicked() {
+                                if ui.add_enabled(valid, solid_button(crate::labels::CREATE_AND_CHECK_OUT, Tone::Accent)).clicked() {
                                     *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone() });
                                     close = true;
                                 }
@@ -4261,7 +4281,7 @@ Commits on your local branches will not be affected."
                                 }
                                 ui.add_space(4.0);
                                 let force = egui::Button::new(
-                                    egui::RichText::new("Force Push…").font(font_small()).color(danger()),
+                                    egui::RichText::new(crate::labels::FORCE_PUSH).font(font_small()).color(warning()),
                                 )
                                 .fill(egui::Color32::TRANSPARENT);
                                 if ui.add(force).clicked() {
@@ -4355,9 +4375,9 @@ Commits on your local branches will not be affected."
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 let force_clicked = if own_unverified {
                                     // Maybe their own work from another computer: Pull comes first.
-                                    ui.add(egui::Button::new(egui::RichText::new("Force Push (with lease)").color(warning())))
+                                    ui.add(egui::Button::new(egui::RichText::new(crate::labels::FORCE_PUSH_WITH_LEASE).color(warning())))
                                 } else {
-                                    ui.add(solid_button("Force Push (with lease)", Tone::Warning))
+                                    ui.add(solid_button(crate::labels::FORCE_PUSH_WITH_LEASE, Tone::Warning))
                                 }
                                 .on_hover_text(format!("Replace '{remote_branch}' with '{branch}' (git push --force-with-lease)"))
                                 .clicked();
@@ -4459,7 +4479,7 @@ Commits on your local branches will not be affected."
                                 if !*current {
                                     ui.add_space(4.0);
                                     if ui
-                                        .button("Checkout Local")
+                                        .button("Check Out Local")
                                         .on_hover_text(format!("Check out '{branch}' as it is"))
                                         .clicked()
                                     {
@@ -4619,16 +4639,10 @@ Commits on your local branches will not be affected."
                             paint_codicon(ui.painter(), icon_rect, Codicon::Error, warning());
                             ui.vertical(|ui| {
                                 ui.label(
-                                    egui::RichText::new("Force Push Confirmation Required")
+                                    egui::RichText::new(format!("Force push '{branch}'?"))
                                         .font(font_heading())
                                         .strong()
                                         .color(warning()),
-                                );
-                                ui.label(
-                                    egui::RichText::new(format!("Branch: '{}'", branch))
-                                        .font(font_body())
-                                        .strong()
-                                        .color(text_bright()),
                                 );
                             });
                         });
@@ -4654,7 +4668,7 @@ Commits on your local branches will not be affected."
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn_safe = solid_button("Force with Lease (Safe)", Tone::Warning);
+                                let btn_safe = solid_button(crate::labels::FORCE_PUSH_WITH_LEASE, Tone::Warning);
 
                                 let safe_hover = match replace {
                                     _ if dropped.is_some() => "Overwrite the remote branch only if every commit on it is one your branch contained: refuses when someone else pushed commits you haven't fetched (--force-with-lease)".to_string(),
@@ -4692,7 +4706,7 @@ Commits on your local branches will not be affected."
                                 ui.add_space(4.0);
 
                                 let btn_force = egui::Button::new(
-                                    egui::RichText::new("Force (--force)")
+                                    egui::RichText::new(crate::labels::FORCE_PUSH_FORCE)
                                         .font(font_small())
                                         .color(danger()),
                                 )
@@ -4702,8 +4716,8 @@ Commits on your local branches will not be affected."
                                 // push the branch checked out, not the one dropped.
                                 if dropped.is_none() && ui.add(btn_force).on_hover_text("Unconditionally overwrite remote branch (--force)").clicked() {
                                     let request = PushRequest::Force { branch: branch.clone(), flag: "--force".to_string() };
-                                    // After *Replace the Remote Branch*, in the repository asked
-                                    // about only, as *Force with Lease* is.
+                                    // After *Force Push*, in the repository asked
+                                    // about only, as *Force Push with Lease* is.
                                     let root = replace.as_ref().map(|target| target.root.clone());
                                     *run = Some(DialogRun::Push { root, request, first: SubmodulesFirst::Check, on_branch: None });
                                     close = true;
@@ -4721,7 +4735,7 @@ Commits on your local branches will not be affected."
                                 .color(text_secondary()),
                             );
                         } else {
-                            ui.label(egui::RichText::new("Save working directory changes into Git stash").color(text_secondary()));
+                            ui.label(egui::RichText::new("Save the working tree's changes in a stash").color(text_secondary()));
                         }
                         ui.add_space(6.0);
                         ui.label("Stash Message (optional):");
@@ -4771,7 +4785,7 @@ Commits on your local branches will not be affected."
                             *run = DialogRun::job(queue(format!("Creating '{branch}'"), follow_up, move |root| {
                                 stash_branch(root, &branch, &stash)
                                     .map(|_| format!("Created and checked out '{branch}' from {stash}"))
-                                    .map_err(|e| format!("Branch from stash failed: {e}"))
+                                    .map_err(|e| format!("Could not create a branch from the stash: {e}"))
                             }));
                             close = true;
                         }
@@ -4787,7 +4801,7 @@ Commits on your local branches will not be affected."
                                     *run = DialogRun::job(queue(format!("Creating '{branch}'"), follow_up, move |root| {
                                         stash_branch(root, &branch, &stash)
                                             .map(|_| format!("Created and checked out '{branch}' from {stash}"))
-                                            .map_err(|e| format!("Branch from stash failed: {e}"))
+                                            .map_err(|e| format!("Could not create a branch from the stash: {e}"))
                                     }));
                                     close = true;
                                 }
@@ -5365,7 +5379,7 @@ Commits on your local branches will not be affected."
                         ui.add_space(8.0);
                         ui.label(egui::RichText::new("Application Mode:").strong());
                         ui.horizontal(|ui| {
-                            if ui.radio(!*as_commit, "Apply to Working Copy (git apply)").on_hover_text("Any patch: a plain diff (git diff, a stash or the working changes exported) or a commit's").clicked() {
+                            if ui.radio(!*as_commit, "Apply to the Working Tree (git apply)").on_hover_text("Any patch: a plain diff (git diff, a stash or the working changes exported) or a commit's").clicked() {
                                 *as_commit = false;
                             }
                             if ui.radio(*as_commit, "Apply as Commit (git am)").on_hover_text("A commit exported with git format-patch: committed again with its author and message").clicked() {
@@ -5657,7 +5671,7 @@ Commits on your local branches will not be affected."
                                                         status_update = Some("URL copied to clipboard".to_string());
                                                     }
                                                 }
-                                                if ui.small_button("Checkout").on_hover_text(format!("Checkout branch '{}'", pr.head_ref)).clicked() {
+                                                if ui.small_button(crate::labels::CHECK_OUT).on_hover_text(format!("Check out the branch '{}'", pr.head_ref)).clicked() {
                                                     let num = pr.number;
                                                     let prov = *provider;
                                                     let head = pr.head_ref.clone();
@@ -5933,6 +5947,30 @@ fn start_point_shown(at: &str) -> &str {
 mod trust_question_tests {
     use super::trust_question;
     use ctrlgit_core::trust::{CommandKind, RepoCommand};
+
+    /// A remote's address on the list says why it is there (interface review 0.33, E3): a
+    /// relative path looked like a mistake among the commands.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn repo_trust__a_remote_address_on_the_list_says_why_it_is_there() {
+        let line = |source: &str, value: &str| {
+            super::trust_lines(&[RepoCommand {
+                source: source.to_string(),
+                command: value.to_string(),
+                kind: CommandKind::Runs,
+            }])
+            .remove(0)
+        };
+        assert!(
+            line("remote.origin.url", "../remote.git")
+                .ends_with("(a path or an unknown scheme can make git run a program)")
+        );
+        assert!(
+            line("remote.origin.pushurl", "--receive-pack=evil")
+                .ends_with("(read as an option, it makes git run a program)")
+        );
+        assert!(!line("core.fsmonitor", "watch").contains('('));
+    }
 
     fn command(source: &str, kind: CommandKind) -> RepoCommand {
         RepoCommand {

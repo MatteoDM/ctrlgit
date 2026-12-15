@@ -166,10 +166,14 @@ node. A rule marked *Enforced* fails one of those commands; the workflows run th
 
 ## 7. Names
 
-- **R7.1** The documents use the terms of the [glossary](glossary.md), never a word of its **Avoid** column. *Source:
-  Eric Evans, the ubiquitous language; project choice.* *Enforced for `docs/spec/` and `docs/*.md`: `python
-  docs/spec/catalog.py docs/spec`. Target for the text of the interface: a check of the labels against the Avoid
-  column is to be added to the tests.*
+- **R7.1** The documents and the text of the interface use the terms of the [glossary](glossary.md), never a word of
+  its **Avoid** column (its *Action names* table included). *Source: Eric Evans, the ubiquitous language; project
+  choice.* *Enforced for `docs/spec/` and `docs/*.md`: `python docs/spec/catalog.py docs/spec`; for the string
+  literals of `crates/ctrlgit-ui/src` and `crates/ctrlgit-core/src`, outside the tests: `docs/spec/check.sh`
+  (`catalog.py --strings`) and the test
+  `app_menu_bar__no_text_of_the_interface_uses_a_word_the_glossary_avoids` (`crates/ctrlgit-ui/tests/action_names.rs`).
+  A literal that keeps an old word on purpose, as a word the palette's search still finds, says `glossary: old name`
+  in a comment. Both read a literal continued over several lines with `\` as one string.*
 - **R7.2** Settings keys are `ctrlgit.` followed by dotted camelCase words (`ctrlgit.lfs.autoPrune`); a new key goes
   in an area, `ctrlgit.<area>.<name>`, beside its neighbours. A renamed key keeps the old one readable
   (`#[serde(alias)]` or `migrate_config_object`). *Source: the `add-setting` skill, §1.* *Followed: all 114 keys of
@@ -260,8 +264,8 @@ node. A rule marked *Enforced* fails one of those commands; the workflows run th
   `queue_local_job` or `run_git_action_async`. *Source: the `feature-completeness` and `performance` skills.*
   *Followed.*
 - **R10.2** A shortcut's name is written once, in `crate::keys::Shortcut`, which names it for each platform; menus,
-  tooltips, the palette and the Shortcuts page take it from there, never from a `"Ctrl+…"` literal. A new shortcut is
-  added to `keys.rs`, `app/shortcuts.rs`, the Shortcuts page and the shortcut table of `README.md`. *Source: the
+  tooltips, the palette and the Keyboard Shortcuts page take it from there, never from a `"Ctrl+…"` literal. A new shortcut is
+  added to `keys.rs`, `app/shortcuts.rs`, the Keyboard Shortcuts page and the shortcut table of `README.md`. *Source: the
   `feature-completeness` skill, §2.* *Enforced: `every_shortcut_of_the_window_is_on_the_shortcuts_page`,
   `no_two_shortcuts_share_keys`, `shortcuts_are_named_for_each_platform` (`cargo test -p ctrlgit-ui`); no `"Ctrl+`
   literal outside `keys.rs` and the tests (searched); the README table by review.*
@@ -302,6 +306,25 @@ node. A rule marked *Enforced* fails one of those commands; the workflows run th
 - **R10.11** Texts written over two source lines keep the continuation `\`, so that no sentence carries the next
   line's indentation. *Source: review of 2026-11-21.* *Enforced:
   `no_text_has_the_indentation_of_a_lost_line_continuation_in_it` (`crates/ctrlgit-core/tests/source_texts.rs`).*
+- **R10.12** One action has one name everywhere: in its menus, its buttons, its dialogs, its palette entry, the guide
+  and the cards. The name is written once, as a constant or a function of `crates/ctrlgit-ui/src/labels.rs`, which
+  the code uses instead of a literal; the table of names, with the words they replaced, is the glossary's [*Action
+  names*](glossary.md#action-names). The palette's search still finds a renamed command by its old words. *Source:
+  interface review 0.33, B1 and B2 (checkout, force push, stash, reset, the file manager, the merge tool, LFS locks
+  and hiding in the graph had three to six names each).* *Enforced:
+  `app_menu_bar__one_action_has_one_name_in_menus_buttons_and_the_palette` (`crates/ctrlgit-ui/tests/action_names.rs`)
+  fails on a string literal that names one of these actions another way; a name it replaced is added to its list.*
+- **R10.13** The name of an action is written in Title Case: every word capitalized but the short ones (*a*, *an*,
+  *the*, *and*, *or*, *in*, *on*, *to*, *as*, *of*, *for*, *from*, *with*, *by*, *at*, *into*, *onto*) inside the name. It ends with
+  "…" (one character, U+2026) when the entry asks something first (a dialog or a confirmation before anything runs),
+  and has none when it acts at once; a submenu has none, and three dots are never written. An entry that deletes or
+  discards and asks first is red (`buttons::danger_item`); a force push, which rewrites the remote and asks first, is
+  in the warning color (`buttons::warning_item`). *Source: interface review 0.33, B1 and B2; decision of phase 6c
+  of the 0.33 plan.* *Enforced for the names of `labels.rs`:
+  `app_menu_bar__the_names_of_actions_follow_title_case_and_the_ellipsis_rule` (`crates/ctrlgit-ui/src/labels.rs`)
+  and `app_menu_bar__what_asks_before_deleting_is_red_and_a_force_push_in_the_warnings_color`
+  (`crates/ctrlgit-ui/tests/action_names.rs`). Followed (review) for the other entries: many still end with "..." or
+  write "commit(s)".*
 
 ## 11. Tests
 
@@ -435,7 +458,7 @@ Everything not in this table is checked by review.
 
 | Check | Command | Who runs it today | Rules |
 | --- | --- | --- | --- |
-| Tests (unit, core integration, e2e, source scans) | `cargo test --workspace --locked --no-fail-fast` | verify skill (Linux); `scripts/win.sh test` (Windows); the Test jobs once Actions runs | R2.3, R3.7, R4.3, R7.3, R9.5, R10.2–R10.5, R10.7, R10.8, R10.11, R14.1, R14.3–R14.5, R15.1, R15.2 |
+| Tests (unit, core integration, e2e, source scans) | `cargo test --workspace --locked --no-fail-fast` | verify skill (Linux); `scripts/win.sh test` (Windows); the Test jobs once Actions runs | R2.3, R3.7, R4.3, R7.1, R7.3, R9.5, R10.2–R10.5, R10.7, R10.8, R10.11–R10.13, R14.1, R14.3–R14.5, R15.1, R15.2 |
 | Formatting | `cargo fmt --all --check` | verify skill; the Lint job; the rustfmt hook formats on write | R12.1 |
 | Lints | `cargo clippy --workspace --all-targets --locked -- -D warnings` (with `clippy.toml`, `[workspace.lints]`); cross clippy for Windows and macOS; `scripts/win.sh clippy` | verify skill; the Lint job (Linux only) | R6.1, R10.9, R12.2 |
 | Lockfile | `--locked` on every cargo command | verify skill | R1.2 |
@@ -444,6 +467,7 @@ Everything not in this table is checked by review.
 | Crate graph | `cargo check` | every build | R1.4 |
 | Older and newer git | `scripts/test-guard-with-git.sh` | by hand, before a release and when a git is released | R9.7 |
 | Catalog: cards, links, glossary, roadmap | `docs/spec/check.sh` | the verify skill, step 6 | R2.7, R7.1 |
+| Catalog: words of the interface | `docs/spec/check.sh` (`--strings crates/ctrlgit-ui/src,crates/ctrlgit-core/src`: the string literals of the sources against the glossary's Avoid column) | the verify skill, step 6 | R7.1 |
 | Catalog: commands | `docs/spec/check.sh` (`--commands … --command-pattern '(PaletteCommand::[A-Z][a-z][A-Za-z]+)'`) | the verify skill, step 6 | R2.6 |
 | Catalog: settings | `docs/spec/check.sh` (`--settings crates/ctrlgit-core/src/config.rs`) | the verify skill, step 6 | R8.6 |
 | Catalog: tests named after cards | `docs/spec/check.sh --tests` | by hand; reports the debt | R11.1 (Target) |

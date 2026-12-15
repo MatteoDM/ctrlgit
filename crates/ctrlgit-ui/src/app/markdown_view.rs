@@ -289,7 +289,7 @@ impl CtrlGitApp {
         self.inspector_state.selected_file = Some(file.clone());
     }
 
-    /// Whether a diff or the conflict editor is on screen, not the file view over a row only
+    /// Whether a diff or the merge tool is on screen, not the file view over a row only
     /// marked in its list (a diff's Markdown preview, Previous / Next File in the file view).
     pub(super) fn diff_or_conflict_on_screen(&self) -> bool {
         self.inspector_state.selected_file.is_some()
@@ -314,7 +314,7 @@ impl CtrlGitApp {
         self.editor_blame_active = false;
     }
 
-    /// Whether the file view, not a diff (or the conflict editor), is on screen. Stepping files
+    /// Whether the file view, not a diff (or the merge tool), is on screen. Stepping files
     /// from the file view (Previous / Next File) keeps the file view and marks the file in the
     /// list, without its diff.
     pub(super) fn file_view_on_screen(&self) -> bool {

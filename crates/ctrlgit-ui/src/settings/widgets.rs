@@ -14,7 +14,20 @@ pub(super) fn card_frame<R>(
     subtitle: &str,
     add_contents: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    keyed_card_frame(ui, title, subtitle, Key::None, add_contents)
+}
+
+/// A card that is one setting (a list, a choice drawn its own way): its key in its title's
+/// tooltip.
+pub(super) fn keyed_card_frame<R>(
+    ui: &mut Ui,
+    title: &str,
+    subtitle: &str,
+    key: Key,
+    add_contents: impl FnOnce(&mut Ui) -> R,
+) -> R {
     ui.data_mut(|data| *data.get_temp_mut_or_default::<usize>(cards_drawn_id()) += 1);
+    record(|drawn| drawn.cards.push(title.to_string()));
     ui.add_space(6.0);
     // Raised out of the content well: the chrome's color.
     let frame = egui::Frame::new()
@@ -26,7 +39,7 @@ pub(super) fn card_frame<R>(
     frame
         .show(ui, |ui| {
             // Wrapped: a long title on one line widened the page past a narrow window.
-            ui.add(
+            let title = ui.add(
                 egui::Label::new(
                     egui::RichText::new(title)
                         .font(font_heading())
@@ -35,6 +48,7 @@ pub(super) fn card_frame<R>(
                 )
                 .wrap(),
             );
+            key_tooltip(title, key);
             if !subtitle.is_empty() {
                 ui.label(
                     egui::RichText::new(subtitle)
@@ -50,6 +64,90 @@ pub(super) fn card_frame<R>(
         .inner
 }
 
+/// Where a setting is kept, said in a tooltip on its title, the same way on every row (interface
+/// review 0.33, D4): a key of CtrlGit's `config.json`, or of git's configuration. `None` for a
+/// row that keeps nothing there (a secret in the keychain, an action).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Key<'a> {
+    App(&'a str),
+    /// A card that keeps several keys (the theme and its custom slots).
+    Apps(&'a [&'a str]),
+    Git(&'a str),
+    None,
+}
+
+impl Key<'_> {
+    /// The tooltip of the row's title.
+    pub(crate) fn tooltip(self) -> Option<String> {
+        match self {
+            Key::App(key) => Some(format!("{key} in config.json")),
+            Key::Apps(keys) => Some(format!("{} in config.json", keys.join(", "))),
+            Key::Git(key) => Some(format!("git config {key}")),
+            Key::None => None,
+        }
+    }
+}
+
+/// What a page drew: its cards' titles, its rows' titles and the keys of its rows. Recorded
+/// while a test asks ([`record_drawn`]): the test that the reference names every setting's
+/// page, and that every "Settings → Page → Card" a text writes is a real one, reads it.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Drawn {
+    pub cards: Vec<String>,
+    pub rows: Vec<String>,
+    pub keys: Vec<String>,
+}
+
+thread_local! {
+    static DRAWN: std::cell::RefCell<Option<Drawn>> = const { std::cell::RefCell::new(None) };
+}
+
+fn record(add: impl FnOnce(&mut Drawn)) {
+    DRAWN.with(|drawn| {
+        if let Some(drawn) = drawn.borrow_mut().as_mut() {
+            add(drawn);
+        }
+    });
+}
+
+/// Starts (`true`) or ends recording what the pages draw, and gives back what was recorded.
+#[cfg(test)]
+pub(crate) fn record_drawn(on: bool) -> Drawn {
+    DRAWN.with(|drawn| {
+        let mut drawn = drawn.borrow_mut();
+        let recorded = drawn.take().unwrap_or_default();
+        if on {
+            *drawn = Some(Drawn::default());
+        }
+        recorded
+    })
+}
+
+/// A row's title, with where the setting is kept in its tooltip.
+pub(super) fn title_label(ui: &mut Ui, title: &str, key: Key) {
+    let response = ui.label(
+        egui::RichText::new(title)
+            .font(font_body())
+            .strong()
+            .color(text_primary()),
+    );
+    record(|drawn| drawn.rows.push(title.trim_end_matches(':').to_string()));
+    key_tooltip(response, key);
+}
+
+/// Says where a setting is kept on a control that has no title of its own (a field under its
+/// row's title), or on a card's title.
+pub(super) fn key_tooltip(response: egui::Response, key: Key) {
+    record(|drawn| match key {
+        Key::App(key) | Key::Git(key) => drawn.keys.push(key.to_string()),
+        Key::Apps(keys) => drawn.keys.extend(keys.iter().map(|key| key.to_string())),
+        Key::None => {}
+    });
+    if let Some(tooltip) = key.tooltip() {
+        response.on_hover_text(tooltip);
+    }
+}
+
 /// A setting's title and description on the left, its control (`control_w` wide) at the right.
 /// When the text would get less than [`ROW_TEXT_MIN`] beside it (a narrow window, a large
 /// font), the control goes on the line below, at the right: a row wider than the page made the
@@ -58,17 +156,15 @@ pub(super) fn labeled_row(
     ui: &mut Ui,
     title: &str,
     desc: &str,
+    key: Key,
     control_w: f32,
     control: impl FnOnce(&mut Ui),
 ) {
+    // Its words, for the search: a row drawn without a helper of its own is found too.
+    let _ = row_shown(title, desc);
     let labels = |ui: &mut Ui| {
         ui.vertical(|ui| {
-            ui.label(
-                egui::RichText::new(title)
-                    .font(font_body())
-                    .strong()
-                    .color(text_primary()),
-            );
+            title_label(ui, title, key);
             if !desc.is_empty() {
                 ui.label(
                     egui::RichText::new(desc)
@@ -150,14 +246,20 @@ fn fractional_ends(range: &std::ops::RangeInclusive<f32>) -> [String; 2] {
     ]
 }
 
-pub(super) fn setting_toggle_row(ui: &mut Ui, title: &str, desc: &str, value: &mut bool) -> bool {
+pub(super) fn setting_toggle_row(
+    ui: &mut Ui,
+    title: &str,
+    desc: &str,
+    key: Key,
+    value: &mut bool,
+) -> bool {
     if !row_shown(title, desc) {
         return false;
     }
     let mut changed = false;
     // The switch's track, and a little room around it.
     let control_w = crate::toggles::track_size().x + 2.0 * ui.spacing().item_spacing.x + 4.0;
-    labeled_row(ui, title, desc, control_w, |ui| {
+    labeled_row(ui, title, desc, key, control_w, |ui| {
         if ui
             .add(crate::toggles::Switch::named(value, title))
             .changed()
@@ -172,6 +274,7 @@ pub(super) fn setting_slider_row(
     ui: &mut Ui,
     title: &str,
     desc: &str,
+    key: Key,
     value: &mut f32,
     range: std::ops::RangeInclusive<f32>,
     suffix: &str,
@@ -181,7 +284,7 @@ pub(super) fn setting_slider_row(
     }
     let mut changed = false;
     let control_w = slider_width(ui, fractional_ends(&range), suffix);
-    labeled_row(ui, title, desc, control_w, |ui| {
+    labeled_row(ui, title, desc, key, control_w, |ui| {
         let slider = egui::Slider::new(value, range).suffix(suffix);
         if ui.add(slider).changed() {
             changed = true;
@@ -194,19 +297,22 @@ pub(super) fn setting_u32_slider_row(
     ui: &mut Ui,
     title: &str,
     desc: &str,
+    key: Key,
     value: &mut u32,
     range: std::ops::RangeInclusive<u32>,
     suffix: &str,
 ) -> bool {
-    setting_u32_slider_row_scaled(ui, title, desc, value, range, suffix, false)
+    setting_u32_slider_row_scaled(ui, title, desc, key, value, range, suffix, false)
 }
 
 /// [`setting_u32_slider_row`] whose slider is logarithmic when `logarithmic`, for ranges over
 /// several orders of magnitude, where a linear one can't pick the small values.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn setting_u32_slider_row_scaled(
     ui: &mut Ui,
     title: &str,
     desc: &str,
+    key: Key,
     value: &mut u32,
     range: std::ops::RangeInclusive<u32>,
     suffix: &str,
@@ -221,7 +327,7 @@ pub(super) fn setting_u32_slider_row_scaled(
         [range.start().to_string(), range.end().to_string()],
         suffix,
     );
-    labeled_row(ui, title, desc, control_w, |ui| {
+    labeled_row(ui, title, desc, key, control_w, |ui| {
         let slider = egui::Slider::new(value, range)
             .suffix(suffix)
             .logarithmic(logarithmic);
@@ -236,6 +342,7 @@ pub(super) fn setting_text_row(
     ui: &mut Ui,
     title: &str,
     desc: &str,
+    key: Key,
     value: &mut String,
     placeholder: &str,
 ) -> bool {
@@ -244,7 +351,7 @@ pub(super) fn setting_text_row(
     }
     let mut changed = false;
     let field_w = 260.0_f32.min(ui.available_width());
-    labeled_row(ui, title, desc, field_w + 20.0, |ui| {
+    labeled_row(ui, title, desc, key, field_w + 20.0, |ui| {
         let edit = egui::TextEdit::singleline(value)
             .hint_text(placeholder)
             .desired_width(field_w);
@@ -262,13 +369,14 @@ pub(super) fn setting_list_row(
     ui: &mut Ui,
     title: &str,
     desc: &str,
+    key: Key,
     value: &mut Vec<String>,
     hint: &str,
 ) -> bool {
     if !row_shown(title, desc) {
         return false;
     }
-    setting_label(ui, title, desc);
+    setting_label(ui, title, desc, key);
     let id = ui.make_persistent_id(("setting_list", title));
     let mut text = ui
         .data(|d| d.get_temp::<String>(id))
@@ -431,13 +539,10 @@ pub(super) fn row_shown(title: &str, desc: &str) -> bool {
 }
 
 /// A setting's title and description on their own lines, for rows whose controls sit below.
-pub(super) fn setting_label(ui: &mut Ui, title: &str, desc: &str) {
-    ui.label(
-        egui::RichText::new(title)
-            .font(font_body())
-            .strong()
-            .color(text_primary()),
-    );
+pub(super) fn setting_label(ui: &mut Ui, title: &str, desc: &str, key: Key) {
+    // Its words, for the search: the card of a row drawn its own way is found by them too.
+    let _ = row_shown(title, desc);
+    title_label(ui, title, key);
     ui.label(
         egui::RichText::new(desc)
             .font(font_small())

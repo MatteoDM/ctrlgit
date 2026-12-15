@@ -20,8 +20,10 @@ state filter, drafts and CI marks, and reads them again on request.
   String>` (the app always asks `"all"` and filters in memory).
 - **Implemented in**: `crates/ctrlgit-ui/src/sidebar/mod.rs` (`render_sidebar`, the pull request section);
   `crates/ctrlgit-ui/src/app.rs` (`load_pull_requests_async`, `load_pull_requests_in`, `pull_requests_account_note`).
-- **Entry points**: the sidebar section; its refresh arrow; its menu **Refresh**; the palette, *Git: Refresh Pull
-  Requests*.
+- **Entry points**: the sidebar section; its refresh arrow; the right-click menu of its header, which holds what acts
+  on the whole list: **Browse All Pull Requests…**, **Refresh Pull Requests**, then **Pull Request & Cloud
+  Settings…** (*Merge Requests* on GitLab; the settings entry opens Cloud & Forge Integrations with the search `pull`;
+  interface review 0.33, B6); the palette, *Git: Refresh Pull Requests*.
 - **Commands**: `PaletteCommand::RefreshPullRequests`.
 - **Offered when**: pull requests are on and the repository has a remote on a hosting service.
 - **Reads**: GitHub: `gh pr list --json
@@ -35,8 +37,9 @@ state filter, drafts and CI marks, and reads them again on request.
   **All**, **Merged**, **Closed** and **Drafts**; *Show {next} more ({visible} of {total})* adds 25; **Browse
   All...** opens the dialog (`pr.checkout`). States: *Not loaded yet* with **Load Pull Requests**, *Loading...*,
   *(No pull requests)*, *(No {state} pull requests)* with *Show all ({total})*, an error with **Retry**. A row: click
-  shows it in the dialog, double-click checks it out; its menu: **Checkout**, **Browse All**, **Refresh**, **Open in
-  Browser**, **Copy URL**, **Copy Branch Name**, **Copy Title**. What leaves the computer: the repository's path on
+  shows it in the dialog, double-click checks it out; its menu acts on that pull request only: **Check Out Pull Request
+  #<n>**, **Open in Browser**, **Copy Pull Request URL**, **Copy Branch Name (<branch>)**, **Copy Title** (the list's
+  actions moved to the header). What leaves the computer: the repository's path on
   the service and the token, to that service (or to the CLI, which uses its own sign-in).
 - **Refuses**: the palette: "Open a repository first", "This repository has no remote", "Pull requests are off: turn
   them on in Settings → Cloud & Forge Integrations". An error names the CLI only when signing in to it would help:
@@ -66,6 +69,8 @@ Acceptance:
 - [ ] **Refresh Pull Requests** with pull requests off is dimmed with "Pull requests are off: turn them on in
       Settings → Cloud & Forge Integrations".
 - [ ] A Bitbucket Cloud repository without an account lists public pull requests and shows the note.
+- [ ] Right-clicking the **PULL REQUESTS** header offers *Browse All Pull Requests…*, *Refresh Pull Requests* and
+      *Pull Request & Cloud Settings…*; a row's menu has none of them.
 
 ### `pr.toggle` — Turn pull requests on or off
 
@@ -76,7 +81,7 @@ Turns every pull request request off (or on again), for users whose service shou
 - **Implemented in**: `crates/ctrlgit-ui/src/app.rs`; `crates/ctrlgit-ui/src/app/actions.rs` (the palette);
   `crates/ctrlgit-ui/src/settings/integrations.rs` (card **Pull Requests, Merge Requests & CI**, **Pull requests and
   merge requests**).
-- **Entry points**: the Settings toggle; the palette, *View: Toggle Pull Requests and Merge Requests* (shows On/Off).
+- **Entry points**: the Settings toggle; the palette, *View: Toggle Pull Requests* (shows On/Off).
 - **Commands**: `PaletteCommand::TogglePullRequests`.
 - **Offered when**: always (no repository needed).
 - **Thread**: window (saves `config.json`).
@@ -232,10 +237,10 @@ Checks out a pull request's branch locally, from the sidebar or from the dialog 
 - **Implemented in**: `crates/ctrlgit-ui/src/app/actions.rs` (`SidebarAction::CheckoutPullRequest`,
   `pull_request_checkout_run`, queued by `queue_asking_git_autostash`); `crates/ctrlgit-ui/src/app.rs`
   (`open_pull_requests_modal`); `crates/ctrlgit-ui/src/app/prompt_modal.rs` (`PromptModal::PullRequests`).
-- **Entry points**: a row's double-click or menu **Checkout** in the sidebar; **Checkout** in the dialog; the palette,
-  *Git: Browse & Check Out Pull Requests…*, which opens the dialog (search *Search by {sign}number, title, author,
-  branch...*, states **OPEN**, **MERGED**, **CLOSED**, **ALL**, **Refresh**, and **Web**, **Copy**, **Checkout** on
-  each).
+- **Entry points**: a row's double-click or menu **Check Out Pull Request #<n>** in the sidebar; **Checkout** in the
+  dialog; the palette, *Git: Browse & Check Out Pull Requests…*, which opens the dialog (search *Search by {sign}number,
+  title, author, branch...*, states **OPEN**, **MERGED**, **CLOSED**, **ALL**, **Refresh**, and **Web**, **Copy**,
+  **Checkout** on each).
 - **Commands**: `PaletteCommand::CheckoutPullRequest`.
 - **Offered when**: pull requests are on and the repository has a remote.
 - **Asks**: with uncommitted changes, the autostash question of `branch.checkout`.

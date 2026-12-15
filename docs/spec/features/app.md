@@ -43,6 +43,7 @@ beside what cannot run, and a second step for a command that needs a choice.
   `merge.into-current`, `rebase.onto`, `branch.delete`), recent repositories (`repo.open-recent`,
   `repo.open-in-background-tab`), categories (`repo.move-to-category`) and tabs (`repo.switch-tab`).
 - **Tested by**: `command_palette.rs::every_command_says_when_it_can_run`,
+  `command_palette.rs::app_command_palette__the_old_words_of_a_renamed_command_find_it`,
   `command_palette.rs::every_command_is_listed_once_with_a_category_and_its_own_title`,
   `command_palette.rs::app_command_palette__lists_what_cannot_run_last_and_says_why`, `command_palette.rs::a_pick_gives_back_the_value_chosen`,
   `e2e_tests/tools.rs::e2e_command_palette_and_quick_file_open`,
@@ -68,6 +69,9 @@ Acceptance:
 - [ ] In a window 700 points wide, *Git: Fast-forward Branch to Its Upstream…* that can't run shows its whole title;
       the footer says its reason before the count, both in the window, and a search matching one command says
       *1 command*.
+- [ ] A renamed command is found by its old words among the first three: `switch` finds *Git: Check Out Branch…*,
+      `mute` and `unmute` *View: Show All Hidden Branches, Tags and Stashes*, `view locked files` *Git LFS: Manage
+      Locks…*; `push` alone does not list *Git: Force Push…* first.
 
 ### `app.palette-ranking` — Order of the palette's commands
 
@@ -155,13 +159,21 @@ them.
   Wrap*, *First-Parent History*, *Markdown Preview*; A4). *Keyboard Shortcuts* is in *Help* alone (A2). The keys of
   the menus follow one rule: under a dialog, the palette or a menu they wait for it (`Ctrl+B`, `Ctrl+Shift+B`,
   `Ctrl+J`, ``Ctrl+` ``, `F5`, the zoom, `Alt+Z` and `Ctrl+Shift+V` too, as `Ctrl+H`, `Ctrl+,` and Undo did; C7); in
-  the terminal drawer only `Ctrl+Shift+P` and ``Ctrl+` `` pass, which the Shortcuts page says.
+  the terminal drawer only `Ctrl+Shift+P` and ``Ctrl+` `` pass, which the Keyboard Shortcuts page says. The names of
+  the actions in these menus, and in every other menu, button and palette entry, follow rules R10.12 and R10.13 of
+  the [code rules](../code-rules.md): one name for one action, from `crates/ctrlgit-ui/src/labels.rs` (the glossary's
+  *Action names*), in Title Case, with "…" when the entry asks first; what deletes is red, a force push in the warning
+  color; no text of the interface uses a word the glossary avoids (R7.1).
 - **Uses**: `app.show-graph`, `reflog.show`, `app.toggle-sidebar`, `app.toggle-inspector`, `app.git-console`,
   `app.terminal-drawer`.
 - **Tested by**: `e2e_tests/layout.rs::app_menu_bar__e2e_the_four_menus_stay_while_they_fit_and_view_ticks_what_is_on`,
   `e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`,
   `e2e_tests/layout.rs::e2e_file_opens_a_repository_once_and_help_checks_for_updates`,
-  `e2e_tests/layout.rs::app_menu_bar__e2e_the_window_keys_wait_under_a_dialog`.
+  `e2e_tests/layout.rs::app_menu_bar__e2e_the_window_keys_wait_under_a_dialog`,
+  `crates/ctrlgit-ui/src/labels.rs::app_menu_bar__the_names_of_actions_follow_title_case_and_the_ellipsis_rule`,
+  `crates/ctrlgit-ui/tests/action_names.rs::app_menu_bar__one_action_has_one_name_in_menus_buttons_and_the_palette`,
+  `action_names.rs::app_menu_bar__what_asks_before_deleting_is_red_and_a_force_push_in_the_warnings_color`,
+  `action_names.rs::app_menu_bar__no_text_of_the_interface_uses_a_word_the_glossary_avoids`.
 
 Acceptance:
 
@@ -171,6 +183,10 @@ Acceptance:
 - [ ] At 640 px *View* and *Help* are at the end of *File*, and the branch stays readable.
 - [ ] *View* ticks *Graph* while the graph is shown, *Reflog Explorer* (with `Ctrl+H`) while the Reflog is, *Git
       Console* while it is open; it has no *Keyboard Shortcuts*, which *Help* has.
+- [ ] No string literal of the interface names an action of the glossary's *Action names* another way, or uses a word
+      of its Avoid column outside a line marked `glossary: old name`.
+- [ ] *Drop Stash…*, *Clear All Stashes…* and *Hard Reset (Discard Changes)…* are drawn red, *Force Push…* and
+      *Force Push '<branch>'…* in the warning color.
 
 ### `app.toggle-sidebar` — Show or hide the sidebar
 
@@ -459,7 +475,7 @@ Acceptance:
 - [ ] *View: Play Startup Animation* plays seal 0, and the next run plays seal 1.
 - [ ] With the setting *Off*, *Play* still plays it and the setting stays `off`.
 - [ ] `Esc` during it starts its fade and leaves Settings open.
-- [ ] *Git: Create Branch…* run while it plays ends it, and the dialog with *Branch name* is shown.
+- [ ] *Git: Create New Branch…* run while it plays ends it, and the dialog with *Branch name* is shown.
 
 ### `app.update-check` — Check for a new version
 
@@ -606,9 +622,17 @@ the length of the name: a longer entry is cut and read whole on hover.
   font size, in proportion with *Interface Font Size*, and at most the window's width less 40 points; an entry or a
   label longer than that is cut with "…", and the pointer on it shows its whole text in a tooltip, after the entry's
   own tooltip if it has one (the pointer elsewhere in the menu, on a separator or its margin, shows none). A
-  menu taller than the window scrolls inside it, from its top each time it opens.
+  menu taller than the window scrolls inside it, from its top each time it opens. Every menu of a file has the same two
+  copies, **Copy Relative Path** and **Copy Full Path** (`buttons::copy_path_items`), and every copy says what it
+  copied in the status bar (`buttons::copy_with_status`): *Copied the relative path: <path>*, *Copied the full path:
+  <full path>*, and *Copied the remote's URL: <url>* for a remote's *Copy Remote URL* (interface review 0.33, X13: these
+  copied in silence, and *Copy File Path* copied the relative one). Every entry that reveals a file or a folder (the
+  menus, the action bar's Folder, the palette) says *Opened in the file manager: '<path>'* (*… the repository's folder*
+  for the root), and every one that opens a system terminal says *Could not open the terminal: <error>* when it cannot
+  (`reveal_path_in_folder`, `open_system_terminal` in `app.rs`; X14).
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/menus.rs::app_context_menus__a_remote_branch_and_a_long_path_keep_to_420_points_whole_on_hover`,
-  `e2e_tests/branches.rs::e2e_the_menu_of_a_long_named_branch_fits_the_narrowest_window`.
+  `e2e_tests/branches.rs::e2e_the_menu_of_a_long_named_branch_fits_the_narrowest_window`,
+  `e2e_tests/changes.rs::app_context_menus__a_files_menu_copies_both_paths_and_says_so`.
 
 Acceptance:
 
@@ -619,3 +643,5 @@ Acceptance:
       menu's margin beside it, it shows no tooltip.
 - [ ] At 800×600 and the largest font, a branch's menu with a long name stays inside the window and scrolls to
       *Delete Branch*.
+- [ ] On `dir/b.txt` in the Changes list, *Copy Relative Path* copies `dir/b.txt` and says *Copied the relative path:
+      dir/b.txt*; *Copy Full Path* copies the path under the repository's folder and says *Copied the full path: …*.

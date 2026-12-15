@@ -8,10 +8,10 @@ in these documents; `catalog.py` reports them.
 | --- | --- | --- | --- | --- |
 | repository | A git repository open in CtrlGit, by the folder of its working tree (or of a bare repository). | worktree (a second checkout of the same repository) | repo folder | `repo_root`, `RepoInfo` |
 | repository tab | One repository open in the window; several tabs can be open, one shown. | the Graph and Compare tabs of the top bar | | `RepoTab` (`app/repo_tabs.rs`) |
-| repository window | The dialog to open, clone or create a repository, with the hosting accounts. | Settings | repository manager | `modals/open_dialog.rs`, `clone_repo.rs`, `init_repo.rs` |
+| Repositories window | The dialog to open, clone or create a repository, with the hosting accounts (`Ctrl+Shift+O`). | Settings; the Repositories view | repository manager, Repository Management | `app/open_dialog.rs`, `clone_repo.rs`, `init_repo.rs` |
 | Repositories view | The list of the repositories opened before, grouped in categories. | recent repositories (the same list in a menu) | | `ToggleRepositoriesView` |
 | category | A named group of the Repositories view. | folder of branches in the sidebar | | `category` |
-| working tree | The files checked out, as they are on disk. | working changes (what differs from `HEAD`); "Working Copy" still appears in some UI texts, to be changed (D26 of the decisions) | | `WorkingState` |
+| working tree | The files checked out, as they are on disk. | working changes (what differs from `HEAD`) | working copy, working directory | `WorkingState` |
 | working changes | The changes of the working tree and the index against `HEAD`: the WIP row of the graph and the Unstaged, Staged and Conflicts lists. | a commit | | `WorkingState`, `FileChange` |
 | WIP row | The row on top of the graph that stands for the working changes. | a commit | | `WIP` row of the graph |
 | staged | In the index, ready to be committed. | committed | | `staged` |
@@ -24,7 +24,7 @@ in these documents; `catalog.py` reports them.
 | inspector | The right panel: the commit selected or the working changes, the diff, the file, blame, history, the merge tool. | Compare | details panel | `inspector/` |
 | sidebar | The left panel: the Refs and Files tabs. | the inspector | | `sidebar/` |
 | solo | Show in the graph only one branch and what it is based on. | hide | | `solo` |
-| hide | Leave a branch, tag or stash out of the graph, with its eye in the sidebar. | delete; the UI also says "Mute" for it (*Hide Branch in Graph (Mute)*) | | `hidden_refs`, `Scope::Muted` |
+| hide | Leave a branch, tag or stash out of the graph, with its eye in the sidebar (*Hide Branch 'x' in Graph*). The code still says "muted"; the palette finds the commands by "mute" too. | delete | mute | `hidden_refs`, `Scope::Muted` |
 | upstream | The remote branch a local branch tracks (`branch.<name>.merge`). | the remote | | `Upstream` |
 | remote | A named URL to another copy of the repository (`origin`). | the hosting service | | `RemoteDetail` |
 | hosting service | GitHub, GitLab, Bitbucket or Azure DevOps, where a remote lives; its API is reached with an account. | a remote | | `ForgeProvider`, `forge/`, `hosting/` |
@@ -34,7 +34,7 @@ in these documents; `catalog.py` reports them.
 | CI status | Whether the checks of a commit or a pull request passed, as the hosting service reports it. | hooks | | `ci_status/` |
 | operation | A merge, rebase, cherry-pick, revert or patch (`am`) that git stopped in the middle of, to be continued, skipped or aborted. | an action (anything the user does) | | `OperationDetail`, `operation_panel.rs` |
 | conflict | A file git could not merge, with conflict markers. | an operation (what produced it) | | `ConflictFile` |
-| merge tool | CtrlGit's own window to resolve the conflicts of a file, in the inspector. | external merge tool (a program set in Settings) | conflict editor | `inspector/conflict_merge/`, `ConflictEditorState` |
+| merge tool | CtrlGit's own window to resolve the conflicts of a file, in the inspector. | external merge tool (a program set in Settings) | conflict editor, merge editor | `inspector/conflict_merge/`, `ConflictEditorState` |
 | external merge tool | A program configured in Settings, or `git mergetool`'s, that resolves a conflict outside CtrlGit. | merge tool | | `mergetool.rs` |
 | diff tool | A program configured in Settings that shows a diff outside CtrlGit. | the diff viewer | | `difftool.rs` |
 | diff viewer | CtrlGit's own view of a diff, split or unified, in the inspector and in Compare. | diff tool | | `inspector/diff_view.rs` |
@@ -63,7 +63,7 @@ in these documents; `catalog.py` reports them.
 | AI provider | The service or local program that writes commit messages and resolves conflicts for CtrlGit: Claude, Gemini, OpenAI, Copilot, Ollama or a custom endpoint. | an account of a hosting service | | `ai.rs` |
 | Performance Report | The measure of CtrlGit on the repository shown, for a bug report. | the benchmarks of the test suite | | `perf_report.rs` |
 | action bar | The row of buttons under the top bar: Undo, Redo, Fetch, Pull, Push, Branch, Stash, Pop, Terminal, Editor, Folder, Search. | the top bar | | `toolbar.rs` |
-| first screen | What the window shows with no repository open: open, clone, create, and the recent repositories. | the repository window | | `repo.first-screen` |
+| first screen | What the window shows with no repository open: open, clone, create, and the recent repositories. | the Repositories window | | `repo.first-screen` |
 | git check | The check of the installed git and its version when CtrlGit starts, with its banner. | | | `app/git_check.rs` |
 | drawer | A panel that slides up at the bottom of the window: the Git Console or the terminal drawer. | a dialog | | `console.rs`, `terminal.rs` |
 | note above the graph | A message drawn above the graph with buttons (a hook that stopped an action, Git's view out of date). | status message | | `app/hooks.rs` |
@@ -123,3 +123,35 @@ in these documents; `catalog.py` reports them.
 | Reflog Explorer | The view of the reflog of `HEAD` or of a ref (`Ctrl+H`). | | | `reflog_view.rs` |
 | ref picker | The list of refs a view can show (Reflog Explorer, Compare). | | | `app/ref_picker.rs` |
 | Settings | The page of preferences (`Ctrl+,`). | `config.json` (where they are saved) | Preferences page | `settings/`, `AppConfig` |
+
+## Action names
+
+One action has one name, in every menu, button, dialog and palette entry that runs it (decision of phase 6c of the
+0.33 plan). The names are constants of `crates/ctrlgit-ui/src/labels.rs`; the code uses them, never a literal.
+`crates/ctrlgit-ui/tests/action_names.rs` fails when another name for one of these actions comes back (rule R10.12), and
+when a name that deletes or rewrites is drawn without its color (rule R10.13).
+
+Names are written in Title Case: every word capitalized but the short ones (*a*, *an*, *the*, *and*, *or*, *in*, *on*,
+*to*, *as*, *of*, *for*, *from*, *with*, *by*, *at*, *into*, *onto*) inside the name. A name ends with "…" exactly when the action opens a
+dialog that asks something before it runs, and never with three dots (rule R10.13).
+
+| Name | Action | In a branch's or commit's menu | Palette | Avoid |
+| --- | --- | --- | --- | --- |
+| Check Out Branch | check out a branch | Check Out 'x'; Check Out 'origin/x' as 'x' | Git: Check Out Branch… | Switch to Branch |
+| Check Out Tag (Detached HEAD) | check out a tag | Check Out Tag 'v1' (Detached HEAD) |  |  |
+| Check Out Commit (Detached HEAD) | check out a commit |  |  | Checkout Commit |
+| Create & Check Out | create a branch and check it out |  |  |  |
+| Force Push… | force push | Force Push 'x'…; Force Push 'x' to 'y'… | Git: Force Push… | Replace the Remote Branch |
+| Force Push with Lease; Force Push (--force) | the force push dialog's buttons |  |  | Force with Lease |
+| Apply Stash | apply a stash |  | Git: Apply Latest Stash |  |
+| Pop Stash | pop a stash |  | Git: Pop Latest Stash | Pop (apply & drop) |
+| Drop Stash… | drop a stash | Drop 3 Stashes… |  | Delete Stash |
+| Stash Changes…; Quick Stash (Include Untracked) | stash the working changes |  |  | Stash with message, Quick stash all changes |
+| Clear All Stashes… | clear the stashes |  |  |  |
+| Soft Reset (Keep Changes Staged); Mixed Reset (Keep Changes Unstaged); Hard Reset (Discard Changes)… | reset a branch | Reset 'x' to Here; Reset 'x' to This Entry (Reflog Explorer) |  | Reset current branch to this |
+| Reveal in File Manager | show a folder in the system's file manager |  |  | Open in Folder, Show in Explorer |
+| Open in Merge Tool; Reopen in Merge Tool | resolve a conflict in CtrlGit |  |  | Merge Editor, conflict editor |
+| Open in External Merge Tool | resolve a conflict in the external merge tool |  |  |  |
+| Lock LFS File; Unlock LFS File; Manage LFS Locks… | LFS locks | Lock 3 LFS Files | Git LFS: Manage Locks… | Lock (Git LFS), View Locked Files |
+| Copy Commit Link | copy the address of a commit's page on its service | Copy Commit Link | Git: Copy Commit Link (Its Page on the Service) | Copy Link |
+| Hide Branch 'x' in Graph; Show Branch 'x' in Graph (tags and stashes alike) | hide a ref in the graph |  | View: Show All Hidden Branches, Tags and Stashes (found by "unmute" too) | (Mute), Unmute |

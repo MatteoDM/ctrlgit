@@ -20,6 +20,11 @@ pub struct LfsLock {
 pub struct LfsState {
     pub installed: bool,
     pub has_lfs_attributes: bool,
+    /// Whether the Git directory has an LFS store (`.git/lfs/objects`): the repository uses LFS
+    /// even when its `filter=lfs` patterns are in a `.gitattributes` of a folder, which
+    /// [`get_lfs_local_state`] does not read.
+    #[serde(default)]
+    pub has_lfs_objects: bool,
     pub tracked_patterns: Vec<String>,
     pub locks: Vec<LfsLock>,
     /// Whether git runs the LFS filter (`filter.lfs.process` is set, by `git lfs install`):
@@ -60,16 +65,18 @@ pub fn lfs_next_to_git(git: &Path) -> Option<PathBuf> {
         .find(|candidate| candidate.is_file())
 }
 
-/// Reads LFS configuration from `.gitattributes` without spawning any subprocess or network call.
-/// Safe to call from UI context menus.
+/// Reads LFS configuration from the top-level `.gitattributes` (the one `git lfs track` and
+/// `untrack` write), and whether the Git directory has an LFS store, without spawning any
+/// subprocess or network call. Safe to call from UI context menus (through a cache: it reads
+/// the disk).
 pub fn get_lfs_local_state(root: &str) -> LfsState {
     let installed = is_lfs_installed();
-    let gitattrs = std::path::Path::new(root).join(".gitattributes");
+    let root = std::path::Path::new(root);
+    // In a linked worktree `.git` is a file, and the store is not looked for: its patterns are.
+    let git_dir = root.join(".git");
     let mut has_lfs_attributes = false;
     let mut tracked_patterns = Vec::new();
-    if gitattrs.is_file()
-        && let Ok(content) = std::fs::read_to_string(&gitattrs)
-    {
+    if let Ok(content) = std::fs::read_to_string(root.join(".gitattributes")) {
         for line in content.lines() {
             let trimmed = line.trim();
             if trimmed.starts_with('#') || trimmed.is_empty() {
@@ -89,9 +96,53 @@ pub fn get_lfs_local_state(root: &str) -> LfsState {
     LfsState {
         installed,
         has_lfs_attributes,
+        has_lfs_objects: git_dir.join("lfs").join("objects").is_dir(),
         tracked_patterns,
         ..LfsState::default()
     }
+}
+
+/// Whether `path` (relative to the repository root) matches one of the patterns LFS tracks in
+/// `state` (the top-level `.gitattributes`, as [`get_lfs_local_state`] reads it), the way git
+/// matches attributes. Case is folded where the file system usually folds it (Windows, macOS).
+/// Reads nothing: safe in a menu.
+pub fn lfs_tracks(state: &LfsState, path: &str) -> bool {
+    !lfs_tracked(state, std::iter::once(path)).is_empty()
+}
+
+/// The paths of `paths` that a pattern of `state` tracks ([`lfs_tracks`]), the patterns parsed
+/// once for all of them: a selection of thousands of files costs one parse per pattern.
+pub fn lfs_tracked<'a>(state: &LfsState, paths: impl IntoIterator<Item = &'a str>) -> Vec<String> {
+    let patterns: Vec<_> = state
+        .tracked_patterns
+        .iter()
+        .filter_map(|pattern| gix::glob::parse(pattern.as_bytes()))
+        .collect();
+    if patterns.is_empty() {
+        return Vec::new();
+    }
+    let case = if cfg!(any(windows, target_os = "macos")) {
+        gix::glob::pattern::Case::Fold
+    } else {
+        gix::glob::pattern::Case::Sensitive
+    };
+    paths
+        .into_iter()
+        .filter(|path| {
+            let path = path.replace('\\', "/");
+            let basename_start = path.rfind('/').map(|slash| slash + 1);
+            patterns.iter().any(|pattern| {
+                pattern.matches_repo_relative_path(
+                    path.as_str().into(),
+                    basename_start,
+                    Some(false),
+                    case,
+                    gix::glob::wildmatch::Mode::NO_MATCH_SLASH_LITERAL,
+                )
+            })
+        })
+        .map(str::to_string)
+        .collect()
 }
 
 /// The locks of `git lfs locks --json`, or of `--verify --json` (`{"ours": [..], "theirs": [..]}`),

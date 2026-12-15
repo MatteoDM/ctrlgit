@@ -334,7 +334,7 @@ pub fn render_add_worktree(
             )
             .wrap(),
         )
-        .on_hover_text("Settings → Submodules & Worktrees → Files for new worktrees");
+        .on_hover_text("Settings → Submodules & Worktrees → Files for New Worktrees");
     }
     ui.add_space(6.0);
     let problem = form.problem();

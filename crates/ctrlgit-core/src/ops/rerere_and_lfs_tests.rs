@@ -59,3 +59,24 @@ fn test_rerere_and_lfs_queries() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn lfs_lock__a_file_is_tracked_only_when_a_pattern_of_gitattributes_matches_it() {
+    let state = LfsState {
+        tracked_patterns: vec!["*.psd".into(), "assets/**".into(), "/top.bin".into()],
+        ..LfsState::default()
+    };
+    for (path, tracked) in [
+        ("hero.psd", true),
+        ("art/deep/hero.psd", true),
+        ("assets/sound/a.wav", true),
+        ("top.bin", true),
+        ("sub/top.bin", false),
+        ("readme.md", false),
+        ("art/hero.psd.txt", false),
+    ] {
+        assert_eq!(lfs_tracks(&state, path), tracked, "{path}");
+    }
+    assert!(!lfs_tracks(&LfsState::default(), "hero.psd"));
+}

@@ -394,7 +394,7 @@ fn bench_graph_navigation() {
     d.tessellate = false;
     d.step(Vec::new());
     assert!(
-        d.has("\u{E182} Checkout Commit (detached HEAD)"),
+        d.has("\u{E182} Check Out Commit (Detached HEAD)"),
         "the commit's context menu open"
     );
     d.tessellate = true;
@@ -1007,7 +1007,7 @@ fn bench_code_diff() {
     eprintln!("heap at the end: {:.1} MB", live_mb());
 }
 
-/// Clicks, frame times and git processes of the conflicts panel and the conflict editor, on a
+/// Clicks, frame times and git processes of the conflicts panel and the merge tool, on a
 /// merge stopped at many conflicts (`scripts/bench_repos.py conflicts`):
 /// `CTRLGIT_BENCH_REPO=/path cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflicts -- --ignored --nocapture`.
 #[test]

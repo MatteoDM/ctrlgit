@@ -564,7 +564,7 @@ impl CtrlGitApp {
     }
 
     /// Whether *Restart Conflicts* has something to put back: conflicts or an operation, and
-    /// something resolved (staged) or edited in the merge editor. A step a hook stopped that was
+    /// something resolved (staged) or edited in the merge tool. A step a hook stopped that was
     /// never in conflict has none: its staged files are the commit's changes. The banner's button
     /// and the palette's command alike.
     pub(super) fn conflicts_restartable(&self) -> bool {
@@ -586,7 +586,7 @@ impl CtrlGitApp {
     }
 
     /// Resets resolved or edited conflicts of the current commit back to their initial conflicted
-    /// state and reopens the conflict merge editor. In the repository's queue, as the other
+    /// state and reopens the merge tool. In the repository's queue, as the other
     /// writes: the window goes on while git puts the markers back (3 or 4 processes, each slow
     /// under an antivirus); the follow-up opens the first conflict
     /// (`after_conflicts_restarted`).
@@ -840,7 +840,7 @@ impl CtrlGitApp {
             return;
         };
         let tool = merge_tool_name(&command);
-        // The merge editor waits only if it shows this file (a conflict's menu may name another).
+        // The merge tool waits only if it shows this file (a conflict's menu may name another).
         if let Some(editor) = self
             .inspector_state
             .conflict_editor
@@ -868,7 +868,7 @@ impl CtrlGitApp {
         }
     }
 
-    /// The merge tool of `path` is no longer running: the merge editor stops waiting, only if it
+    /// The merge tool of `path` is no longer running: the merge tool stops waiting, only if it
     /// shows that file (review 2026-11-18, B8: a tool closed on one file freed another's editor,
     /// the same filter as when it starts).
     fn merge_tool_closed(&mut self, path: &str) {
@@ -1066,7 +1066,7 @@ impl CtrlGitApp {
     /// Goes to the first conflicted file as soon as git stops on it, not once the whole
     /// repository is read again, which takes seconds on a long history. The refresh then fills
     /// in the conflicts panel around it.
-    /// Once `resolved` are resolved, opens the next file in conflict in the merge editor (the
+    /// Once `resolved` are resolved, opens the next file in conflict in the merge tool (the
     /// first after them, else the first), or closes it when none is left. The list is the last refresh's, with no git on the UI thread;
     /// the index is read only when that list is older than the files just resolved (they are not
     /// in it: the refresh after git stopped at them has not landed yet).
@@ -1266,7 +1266,7 @@ impl CtrlGitApp {
     }
 
     /// The step of the operation in progress as last read (`operation_message_key`): what the
-    /// conflict editor's file was read at.
+    /// merge tool's file was read at.
     /// The step of a merge tool opened now: until the repository is read after a stop shown at
     /// once, the state in memory is the one before it, so the step is read with it next
     /// (`refresh_selected_working_diff`), not taken from there; else [`operation_step`].

@@ -488,7 +488,7 @@ fn render_header(
                     ),
                 ),
                 (None, _) => (
-                    "Open in External Merge Tool".to_string(),
+                    crate::labels::OPEN_IN_EXTERNAL_MERGE_TOOL.to_string(),
                     "No merge tool found: choose one in Settings → External Tools".to_string(),
                 ),
             };

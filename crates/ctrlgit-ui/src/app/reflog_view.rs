@@ -295,6 +295,16 @@ impl CtrlGitApp {
     }
 
     pub(super) fn render_reflog_view(&mut self, ui: &mut egui::Ui) {
+        // The branch a reset from an entry moves, and whether an operation is stopped (when a
+        // detached HEAD can be reset too, as from the graph).
+        let current_branch: Option<String> = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.branch.clone());
+        let operation_stopped = self
+            .repo_state
+            .as_ref()
+            .is_some_and(|repo| repo.operation.is_some());
         self.load_reflog_if_needed();
         self.poll_lost_commits();
         let lost = self.reflog_state.showing_lost();
@@ -873,7 +883,11 @@ impl CtrlGitApp {
                                 requested_action = Some(ReflogAction::ViewInGraph(full_h.clone()));
                                 crate::popup::close(ui);
                             }
-                            if ui.button(format!("Checkout Commit ({short_h})")).clicked() {
+                            if ui
+                                .button(crate::labels::CHECK_OUT_COMMIT)
+                                .on_hover_text(format!("Check out {short_h}, with no branch"))
+                                .clicked()
+                            {
                                 requested_action = Some(ReflogAction::Checkout(full_h.clone()));
                                 crate::popup::close(ui);
                             }
@@ -885,42 +899,45 @@ impl CtrlGitApp {
                                 crate::popup::close(ui);
                             }
                             ui.separator();
-                            ui.menu_button("Reset to this Entry...", |ui| {
-                                if ui
-                                    .button("Soft Reset (--soft - keep changes staged)")
-                                    .clicked()
-                                {
-                                    requested_action = Some(ReflogAction::Reset {
-                                        hash: full_h.clone(),
-                                        mode: "soft",
-                                    });
-                                    crate::popup::close(ui);
-                                }
-                                if ui
-                                    .button("Mixed Reset (--mixed - keep changes unstaged)")
-                                    .clicked()
-                                {
-                                    requested_action = Some(ReflogAction::Reset {
-                                        hash: full_h.clone(),
-                                        mode: "mixed",
-                                    });
-                                    crate::popup::close(ui);
-                                }
-                                if ui
-                                    .button(
-                                        egui::RichText::new(
-                                            "Hard Reset (--hard - discard changes)...",
-                                        )
-                                        .color(danger()),
-                                    )
-                                    .clicked()
-                                {
-                                    requested_action = Some(ReflogAction::Reset {
-                                        hash: full_h.clone(),
-                                        mode: "hard",
-                                    });
-                                    crate::popup::close(ui);
-                                }
+                            // As from the graph: the branch checked out moves, and with none
+                            // (HEAD detached) the reset is off and says why (B1, B6).
+                            let reset_why = (current_branch.is_none() && !operation_stopped)
+                                .then_some("HEAD is detached: check out a branch to reset it");
+                            crate::buttons::ui_or_why(ui, reset_why, |ui| {
+                                ui.menu_button(
+                                    crate::labels::reset_to_this_entry(
+                                        current_branch.as_deref().unwrap_or("HEAD"),
+                                    ),
+                                    |ui| {
+                                        if ui.button(crate::labels::SOFT_RESET).clicked() {
+                                            requested_action = Some(ReflogAction::Reset {
+                                                hash: full_h.clone(),
+                                                mode: "soft",
+                                            });
+                                            crate::popup::close(ui);
+                                        }
+                                        if ui.button(crate::labels::MIXED_RESET).clicked() {
+                                            requested_action = Some(ReflogAction::Reset {
+                                                hash: full_h.clone(),
+                                                mode: "mixed",
+                                            });
+                                            crate::popup::close(ui);
+                                        }
+                                        if ui
+                                            .button(crate::buttons::danger_item(
+                                                crate::labels::HARD_RESET,
+                                                true,
+                                            ))
+                                            .clicked()
+                                        {
+                                            requested_action = Some(ReflogAction::Reset {
+                                                hash: full_h.clone(),
+                                                mode: "hard",
+                                            });
+                                            crate::popup::close(ui);
+                                        }
+                                    },
+                                );
                             });
                             ui.separator();
                             if ui.button("Export Entry as Patch...").clicked() {

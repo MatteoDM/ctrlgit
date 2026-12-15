@@ -232,7 +232,10 @@ Forgets the linked worktrees whose folder was deleted outside git.
 - **Function**: `ctrlgit_core::ops::worktree_prune(root) -> AppResult<()>`
 - **Implemented in**: the palette arm (`crates/ctrlgit-ui/src/app/actions.rs:1776`) and `SidebarAction::PruneWorktrees`
   (`actions.rs:468`).
-- **Entry points**: the command palette; **Prune Worktrees** in the menu of a worktree whose folder is gone.
+- **Entry points**: the command palette; **Prune Worktrees** in the right-click menu of the **WORKTREES** section's
+  header, greyed with *No worktree has lost its folder: there is nothing to prune* when none has (it acts on every
+  worktree, so it is on the header: interface review 0.33, B6); and still in the menu of a worktree whose folder is
+  gone.
 - **Commands**: `PaletteCommand::PruneWorktrees`
 - **Offered when**: a repository is open (no other rule).
 - **Plan**: `git worktree prune`.
@@ -253,6 +256,7 @@ Acceptance:
       leaves the list.
 - [ ] A locked worktree whose folder is gone stays listed after the prune.
 - [ ] With nothing to prune, the command runs and changes nothing.
+- [ ] Right-clicking the **WORKTREES** header offers *Prune Worktrees*, greyed while every worktree has its folder.
 
 ### `worktree.graph-badge` — Worktree badge on a commit
 

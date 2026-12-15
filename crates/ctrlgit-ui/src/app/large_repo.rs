@@ -203,8 +203,8 @@ impl CtrlGitApp {
                     if ui
                         .button("Dismiss")
                         .on_hover_text(
-                            "Not again for this repository: Settings → Git & Identity keeps \
-                             every action",
+                            "Not again for this repository: Settings → General → Large Repositories \
+                             keeps every action",
                         )
                         .clicked()
                     {
@@ -217,9 +217,9 @@ impl CtrlGitApp {
             });
     }
 
-    /// Settings, on the Git & Identity page scrolled to its Large Repositories section.
+    /// Settings, on the General page scrolled to its Large Repositories section.
     pub(crate) fn open_large_repo_settings(&mut self) {
-        self.open_settings_page(crate::settings::SettingsCategory::GitIdentity);
+        self.open_settings_page(crate::settings::SettingsCategory::General);
         self.settings_state.scroll_to_large_repos = true;
     }
 

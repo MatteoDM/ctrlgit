@@ -27,8 +27,9 @@ the 0.32 plan).
 
 ### Beyond the cards
 
-- **Code rules checked from now**: R2.6 (palette ↔ cards), R8.6 (settings ↔ settings page) and R7.1 for the documents,
-  through `docs/spec/catalog.py` in the `verify` skill (R2.7 from *Target* to *Enforced*).
+- **Code rules checked from now**: R2.6 (palette ↔ cards), R8.6 (settings ↔ settings page) and R7.1 for the documents
+  and, since phase 6c of the 0.33 plan, for the strings of the interface, through `docs/spec/catalog.py` in the
+  `verify` skill (R2.7 from *Target* to *Enforced*).
 - **Decisions**: D1 (the Outcome shape is the target for new and changed code).
 - **Gaps closed**: R2.7 from *Target* to *Enforced* (done with the documents).
 
@@ -245,9 +246,10 @@ toggle, and runs the same code as the button.
 
 - **Risks**: RS11.
 - **Documents**: the user guide and the README changed in the same commits as the code.
-- **Decisions**: D26: the interface says *working tree*, never "Working Copy" (`patch.apply`, `patch.export-working`,
-  `stash.export-patch`; the merge-commit note of `patch.export` in M4). Once no interface text says it, "working copy"
-  joins the **Avoid** column of the [glossary](glossary.md).
+- **Decisions**: D26: the interface says *working tree*, never `"Working Copy"` (`patch.apply`, `patch.export-working`,
+  `stash.export-patch`; the merge-commit note of `patch.export` in M4). Done in phase 6c of the 0.33 plan: no
+  interface text says it, and `"working copy"` is in the **Avoid** column of the [glossary](glossary.md), checked on
+  the strings of the code too.
 
 ### Exit criteria
 

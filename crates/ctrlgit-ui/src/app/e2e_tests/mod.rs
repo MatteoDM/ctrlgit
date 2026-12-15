@@ -925,10 +925,13 @@ impl Driver {
 
     /// Whether the widget labelled `label` (the first one found) is on: `None` when there is
     /// none.
+    /// Whether the control with this label is on. A dialog's button that has its window's name
+    /// (*Hard Reset*) is the control, not the window.
     fn enabled(&self, label: &str) -> Option<bool> {
         self.widgets
             .iter()
-            .find(|widget| widget.label == label)
+            .filter(|widget| widget.label == label)
+            .min_by_key(|widget| widget.role == Role::Window)
             .map(|widget| !widget.disabled)
     }
 

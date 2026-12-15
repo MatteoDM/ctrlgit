@@ -716,9 +716,9 @@ pub(crate) fn refused_by_the_bin(root: &str, preview: WorkingTreePreview) -> Wor
                 refused_by_the_bin: true,
                 ..WorkingTreePreview::refused(format!(
                     "This can't run with the {bin}: it would not keep the files it throws away \
-                     ({why}). To go on without the {bin}, turn off Settings → Confirmations → \
-                     Move discarded files to the {bin} (the palette's Preferences: \
-                     Confirmations)."
+                     ({why}). To go on without the {bin}, turn off Settings → General → \
+                     Discarded Files → Move discarded files to the {bin} (the palette's \
+                     Preferences: General)."
                 ))
             }
         }

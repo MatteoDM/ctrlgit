@@ -156,8 +156,8 @@ pub enum InspectorAction {
     MarkResolved(Vec<String>),
     /// Restart conflict resolution (`None` = all conflicts of the current commit, `Some` = specific files).
     RestartConflicts(Option<Vec<String>>),
-    LfsLockFile(String),
-    LfsUnlockFile(String),
+    LfsLockFiles(Vec<String>),
+    LfsUnlockFiles(Vec<String>),
     LfsTrackPattern(String),
     LfsUntrackPattern(String),
     OpenLfsLocksModal,
@@ -241,7 +241,7 @@ pub struct InspectorState {
     /// ([`ctrlgit_core::types::WorkingState::nested_without_commit`]). Set by those reads only,
     /// kept while this repository is shown: the menu reads nothing.
     pub nested_reads: HashMap<String, Option<&'static str>>,
-    /// The step of the operation the conflict editor's file was read at
+    /// The step of the operation the merge tool's file was read at
     /// (`operation_panel::operation_message_key`): a skip or a continue that stops on the same
     /// file in conflict again is another step, whose conflict the editor reads anew.
     pub conflict_editor_step: Option<String>,
@@ -961,7 +961,10 @@ pub fn render_inspector(
                                                     staged: None,
                                                 });
                                         }
-                                        if ui.button("Open in Folder").clicked() {
+                                        if ui
+                                            .button(crate::labels::REVEAL_IN_FILE_MANAGER)
+                                            .clicked()
+                                        {
                                             requested_action = Some(
                                                 InspectorAction::RevealInFolder(f_path.clone()),
                                             );
@@ -980,10 +983,7 @@ pub fn render_inspector(
                                     crate::popup::close(ui);
                                 }
                                         ui.separator();
-                                        if ui.button("Copy File Path").clicked() {
-                                            ui.ctx().copy_text(f_path.clone());
-                                            crate::popup::close(ui);
-                                        }
+                                        crate::buttons::copy_path_items(ui, &f_path);
                                     },
                                 );
                             },
@@ -1013,8 +1013,15 @@ pub fn render_inspector(
                     // A stash: what can be done with it, and which one it is.
                     if let Some(stash) = stash {
                         let r = &stash.r#ref;
-                        if codicon_icon_button(ui, Codicon::Discard, 14.0, &format!("Drop {r}..."))
-                            .clicked()
+                        // An icon: its name says the action, the color is the icon's.
+                        if codicon_icon_button(
+                            ui,
+                            Codicon::Discard,
+                            14.0,
+                            crate::labels::DROP_STASH,
+                        )
+                        .on_hover_text(format!("{} ({r})", crate::labels::DROP_STASH_DOES))
+                        .clicked()
                         {
                             requested_action = Some(InspectorAction::DropStash(r.clone()));
                         }
@@ -1022,27 +1029,37 @@ pub fn render_inspector(
                             ui,
                             Codicon::GitBranch,
                             14.0,
-                            &format!("Create a Branch from {r}..."),
+                            crate::labels::BRANCH_FROM_STASH,
                         )
                         .clicked()
                         {
                             requested_action = Some(InspectorAction::BranchFromStash(r.clone()));
                         }
                         let pop = if compact {
-                            codicon_icon_button(ui, Codicon::StashPop, 14.0, "Pop: apply and drop")
+                            codicon_icon_button(
+                                ui,
+                                Codicon::StashPop,
+                                14.0,
+                                crate::labels::POP_STASH,
+                            )
                         } else {
-                            codicon_button(ui, Codicon::StashPop, "Pop")
-                                .on_hover_text(format!("Apply {r} and drop it"))
-                        };
+                            codicon_button(ui, Codicon::StashPop, crate::labels::POP_STASH)
+                        }
+                        .on_hover_text(format!("{} ({r})", crate::labels::POP_STASH_DOES));
                         if pop.clicked() {
                             requested_action = Some(InspectorAction::PopStash(r.clone()));
                         }
                         let apply = if compact {
-                            codicon_icon_button(ui, Codicon::Check, 14.0, "Apply: keep the stash")
+                            codicon_icon_button(
+                                ui,
+                                Codicon::Check,
+                                14.0,
+                                crate::labels::APPLY_STASH,
+                            )
                         } else {
-                            codicon_button(ui, Codicon::Check, "Apply")
-                                .on_hover_text(format!("Apply {r} and keep it"))
-                        };
+                            codicon_button(ui, Codicon::Check, crate::labels::APPLY_STASH)
+                        }
+                        .on_hover_text(format!("{} ({r})", crate::labels::APPLY_STASH_DOES));
                         if apply.clicked() {
                             requested_action = Some(InspectorAction::ApplyStash(r.clone()));
                         }
@@ -1486,8 +1503,8 @@ pub fn render_inspector(
                             }
                             crate::popup::window_sized_context_menu(&response, ("conflict-file", &file.path), |ui| {
                                 if ui
-                                    .button("Open in Merge Editor")
-                                    .on_hover_text("Resolve it in CtrlGit's 3-way merge editor")
+                                    .button(crate::labels::OPEN_IN_MERGE_TOOL)
+                                    .on_hover_text("Resolve it in CtrlGit's 3-way merge tool")
                                     .clicked()
                                 {
                                     requested_action =
@@ -1511,7 +1528,7 @@ pub fn render_inspector(
                                     }
                                     None => {}
                                 }
-                                if ui.button("Open in Folder").clicked() {
+                                if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
                                     requested_action =
                                         Some(InspectorAction::RevealInFolder(file.path.clone()));
                                     crate::popup::close(ui);
@@ -1526,10 +1543,7 @@ pub fn render_inspector(
                                     crate::popup::close(ui);
                                 }
                                 ui.separator();
-                                if ui.button("Copy File Path").clicked() {
-                                    ui.ctx().copy_text(file.path.clone());
-                                    crate::popup::close(ui);
-                                }
+                                crate::buttons::copy_path_items(ui, &file.path);
                             });
 
                             let badge_rect = Rect::from_min_size(
@@ -1881,7 +1895,7 @@ pub fn render_inspector(
                                     }
                                     if ui
                                         .button(crate::buttons::danger_item(
-                                            format!("Discard Changes in {} Selected Files...", unstaged_selected.len()),
+                                            format!("Discard Changes in {} Selected Files…", unstaged_selected.len()),
                                             true,
                                         ))
                                         .clicked()
@@ -1916,9 +1930,9 @@ pub fn render_inspector(
                                     }
                                 crate::buttons::ui_or_why(ui, gitlink.then_some(crate::inspector::SUBMODULE_FILES), |ui| {
                                     let stash_prompt_label = if multi {
-                                        format!("Stash {} Selected Files...", stash_targets.len())
+                                        format!("Stash {} Selected Files…", stash_targets.len())
                                     } else {
-                                        "Stash File...".to_string()
+                                        "Stash File…".to_string()
                                     };
                                     if ui.button(stash_prompt_label).clicked() {
                                         requested_action = Some(InspectorAction::StashFilesPrompt(stash_targets.clone()));
@@ -1967,7 +1981,7 @@ pub fn render_inspector(
                                         });
                                     }
                                 });
-                                if ui.button("Open in Folder").clicked() {
+                                if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
                                     requested_action = Some(InspectorAction::RevealInFolder(f_path.clone()));
                                     crate::popup::close(ui);
                                 }
@@ -1991,17 +2005,15 @@ pub fn render_inspector(
                                     render_local_ignore_menu(
                                         ui,
                                         &f_path,
+                                        &unstaged_selected,
                                         &repo.working.assume_unchanged,
                                         &repo.working.skip_worktree,
                                         &mut requested_action,
                                     );
-                                    render_lfs_menu(ui, &repo.root, &f_path, &mut requested_action);
+                                    render_lfs_menu(ui, &repo.root, &f_path, &unstaged_selected, &mut requested_action);
                                 });
                                 ui.separator();
-                                if ui.button("Copy File Path").clicked() {
-                                    ui.ctx().copy_text(f_path.clone());
-                                    crate::popup::close(ui);
-                                }
+                                crate::buttons::copy_path_items(ui, &f_path);
                             });
 
                             let s_rect = Rect::from_min_size(
@@ -2354,9 +2366,9 @@ pub fn render_inspector(
                                     }
                                 crate::buttons::ui_or_why(ui, gitlink.then_some(crate::inspector::SUBMODULE_FILES), |ui| {
                                     let stash_prompt_label = if multi {
-                                        format!("Stash {} Selected Files...", stash_targets.len())
+                                        format!("Stash {} Selected Files…", stash_targets.len())
                                     } else {
-                                        "Stash File...".to_string()
+                                        "Stash File…".to_string()
                                     };
                                     if ui.button(stash_prompt_label).clicked() {
                                         requested_action = Some(InspectorAction::StashFilesPrompt(stash_targets.clone()));
@@ -2405,7 +2417,7 @@ pub fn render_inspector(
                                         });
                                     }
                                 });
-                                if ui.button("Open in Folder").clicked() {
+                                if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
                                     requested_action = Some(InspectorAction::RevealInFolder(f_path.clone()));
                                     crate::popup::close(ui);
                                 }
@@ -2422,17 +2434,15 @@ pub fn render_inspector(
                                     render_local_ignore_menu(
                                         ui,
                                         &f_path,
+                                        &staged_selected,
                                         &repo.working.assume_unchanged,
                                         &repo.working.skip_worktree,
                                         &mut requested_action,
                                     );
-                                    render_lfs_menu(ui, &repo.root, &f_path, &mut requested_action);
+                                    render_lfs_menu(ui, &repo.root, &f_path, &staged_selected, &mut requested_action);
                                 });
                                 ui.separator();
-                                if ui.button("Copy File Path").clicked() {
-                                    ui.ctx().copy_text(f_path.clone());
-                                    crate::popup::close(ui);
-                                }
+                                crate::buttons::copy_path_items(ui, &f_path);
                             });
 
                             let s_rect = Rect::from_min_size(
@@ -2620,7 +2630,7 @@ pub fn render_inspector(
                     |ui| {
                         if !state.ai_commit_off
                             && ui.add_enabled(state.ai_commit_missing.is_none(), egui::Button::new("\u{E6A2} AI Generate"))
-                            .on_hover_text("Sends the staged changes, or the others if nothing is staged, to the recipient named in Settings > AI Assistant")
+                            .on_hover_text("Sends the staged changes, or the others if nothing is staged, to the recipient named in Settings → AI Assistant")
                             .on_disabled_hover_text(state.ai_commit_missing.unwrap_or_default())
                             .clicked()
                         {
@@ -3034,11 +3044,11 @@ pub(crate) fn commit_failure_hint(error: &str) -> Option<&'static str> {
         "unable to auto-detect email address",
     ]) {
         Some(
-            "Git doesn't know who you are yet: set your name and email in Settings > Git & Identity.",
+            "Git doesn't know who you are yet: set your name and email in Settings → Git & Identity.",
         )
     } else if said(&["gpg failed to sign", "No secret key", "error: gpg"]) {
         Some(
-            "The commit could not be signed: check the signing key in Settings > Git & Identity, or untick GPG Sign.",
+            "The commit could not be signed: check the signing key in Settings → Git & Identity → Commit Signing, or untick Sign.",
         )
     } else if said(&[
         "nothing to commit",
@@ -3568,14 +3578,11 @@ pub(crate) fn work_inside_submodule_menu(ui: &mut Ui, path: &str) -> Option<Insp
         crate::popup::close(ui);
     }
     ui.separator();
-    if ui.button("Open in Folder").clicked() {
+    if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
         action = Some(InspectorAction::RevealInFolder(path.to_string()));
         crate::popup::close(ui);
     }
-    if ui.button("Copy Relative Path").clicked() {
-        ui.ctx().copy_text(path.to_string());
-        crate::popup::close(ui);
-    }
+    crate::buttons::copy_path_items(ui, path);
     action
 }
 
@@ -3638,14 +3645,11 @@ pub(crate) fn nested_repository_menu(
         crate::popup::close(ui);
     }
     ui.separator();
-    if ui.button("Open in Folder").clicked() {
+    if ui.button(crate::labels::REVEAL_IN_FILE_MANAGER).clicked() {
         action = Some(InspectorAction::RevealInFolder(path.to_string()));
         crate::popup::close(ui);
     }
-    if ui.button("Copy Relative Path").clicked() {
-        ui.ctx().copy_text(path.to_string());
-        crate::popup::close(ui);
-    }
+    crate::buttons::copy_path_items(ui, path);
     action
 }
 
@@ -3886,11 +3890,24 @@ pub fn lfs_local_state_cached(ctx: &egui::Context, root: &str) -> ctrlgit_core::
     })
 }
 
-/// Context submenu for Git LFS file locking and pattern tracking.
+/// The files a menu of a file list acts on: the selection when the file clicked is in it and it
+/// has several, else the file clicked (interface review 0.33, B6).
+fn menu_targets(file_path: &str, selected: &[String]) -> Vec<String> {
+    if selected.len() > 1 && selected.iter().any(|p| p == file_path) {
+        selected.to_vec()
+    } else {
+        vec![file_path.to_string()]
+    }
+}
+
+/// Context submenu for Git LFS file locking and pattern tracking. Lock and Unlock act on the
+/// files selected that a pattern of `.gitattributes` tracks, and show only when there is one
+/// (interface review 0.33, B6 and X15).
 pub fn render_lfs_menu(
     ui: &mut Ui,
     root: &str,
     file_path: &str,
+    selected: &[String],
     requested_action: &mut Option<InspectorAction>,
 ) {
     if root.is_empty() {
@@ -3899,14 +3916,42 @@ pub fn render_lfs_menu(
     let cache_id = egui::Id::unique("ctrlgit_lfs_local_cache");
     let lfs = lfs_local_state_cached(ui.ctx(), root);
     if lfs.installed || lfs.has_lfs_attributes {
-        ui.menu_button("Git LFS...", |ui| {
-            if ui.button("\u{E308} Lock LFS File").clicked() {
-                *requested_action = Some(InspectorAction::LfsLockFile(file_path.to_string()));
-                crate::popup::close(ui);
-            }
-            if ui.button("\u{E306} Unlock LFS File").clicked() {
-                *requested_action = Some(InspectorAction::LfsUnlockFile(file_path.to_string()));
-                crate::popup::close(ui);
+        ui.menu_button(crate::labels::GIT_LFS_SUBMENU, |ui| {
+            // Only while the submenu is open, the patterns parsed once for the whole selection.
+            let tracked = ctrlgit_core::ops::lfs_tracked(
+                &lfs,
+                menu_targets(file_path, selected).iter().map(String::as_str),
+            );
+            if !tracked.is_empty() {
+                let (lock, unlock) = if tracked.len() == 1 {
+                    (
+                        crate::labels::LOCK_LFS_FILE.to_string(),
+                        crate::labels::UNLOCK_LFS_FILE.to_string(),
+                    )
+                } else {
+                    (
+                        crate::labels::lock_lfs_files(tracked.len()),
+                        crate::labels::unlock_lfs_files(tracked.len()),
+                    )
+                };
+                if ui
+                    .button(format!("\u{E308} {lock}"))
+                    .on_hover_text(
+                        "Lock on the LFS server, so that no one else can push changes to it",
+                    )
+                    .clicked()
+                {
+                    *requested_action = Some(InspectorAction::LfsLockFiles(tracked.clone()));
+                    crate::popup::close(ui);
+                }
+                if ui
+                    .button(format!("\u{E306} {unlock}"))
+                    .on_hover_text("Release your lock on the LFS server")
+                    .clicked()
+                {
+                    *requested_action = Some(InspectorAction::LfsUnlockFiles(tracked.clone()));
+                    crate::popup::close(ui);
+                }
             }
             if let Some(ext) = std::path::Path::new(file_path)
                 .extension()
@@ -3934,7 +3979,10 @@ pub fn render_lfs_menu(
                 }
             }
             ui.separator();
-            if ui.button("\u{E1CA} Manage LFS Locks...").clicked() {
+            if ui
+                .button(format!("\u{E1CA} {}", crate::labels::MANAGE_LFS_LOCKS))
+                .clicked()
+            {
                 *requested_action = Some(InspectorAction::OpenLfsLocksModal);
                 crate::popup::close(ui);
             }
@@ -3942,70 +3990,78 @@ pub fn render_lfs_menu(
     }
 }
 
-/// Context submenu to assume-unchanged or skip-worktree on files.
+/// Context submenu to assume-unchanged or skip-worktree on files: the files selected, or the one
+/// clicked (interface review 0.33, B6). An entry undoes a flag when every one of them has it.
 pub fn render_local_ignore_menu(
     ui: &mut Ui,
     file_path: &str,
+    selected: &[String],
     assume_unchanged: &[String],
     skip_worktree: &[String],
     requested_action: &mut Option<InspectorAction>,
 ) {
-    let is_assumed = assume_unchanged.iter().any(|p| p == file_path);
-    let is_skipped = skip_worktree.iter().any(|p| p == file_path);
+    let paths = menu_targets(file_path, selected);
+    // Sets: a selection of thousands of files against as many flagged ones, every frame the
+    // menu is open.
+    let has_all = |flagged: &[String]| {
+        let flagged: std::collections::HashSet<&str> = flagged.iter().map(String::as_str).collect();
+        paths.iter().all(|path| flagged.contains(path.as_str()))
+    };
+    let is_assumed = has_all(assume_unchanged);
+    let is_skipped = has_all(skip_worktree);
+    let title = if paths.len() > 1 {
+        format!("Local Ignore: {} Files", paths.len())
+    } else {
+        "Local Ignore (update-index)".to_string()
+    };
 
-    ui.menu_button("Local Ignore (update-index)", |ui| {
+    ui.menu_button(title, |ui| {
         if !is_assumed {
             if ui
                 .button("Assume Unchanged (--assume-unchanged)")
-                .on_hover_text(
-                    "Ignore local modifications to this file without modifying .gitignore",
-                )
+                .on_hover_text("Ignore local modifications without changing .gitignore")
                 .clicked()
             {
                 *requested_action = Some(InspectorAction::SetAssumeUnchanged {
-                    paths: vec![file_path.to_string()],
+                    paths: paths.clone(),
                     assume: true,
                 });
                 crate::popup::close(ui);
             }
-        } else {
-            if ui
-                .button("Stop Assuming Unchanged (--no-assume-unchanged)")
-                .on_hover_text("Resume normal tracking of local changes for this file")
-                .clicked()
-            {
-                *requested_action = Some(InspectorAction::SetAssumeUnchanged {
-                    paths: vec![file_path.to_string()],
-                    assume: false,
-                });
-                crate::popup::close(ui);
-            }
+        } else if ui
+            .button("Stop Assuming Unchanged (--no-assume-unchanged)")
+            .on_hover_text("Track local changes again")
+            .clicked()
+        {
+            *requested_action = Some(InspectorAction::SetAssumeUnchanged {
+                paths: paths.clone(),
+                assume: false,
+            });
+            crate::popup::close(ui);
         }
 
         if !is_skipped {
             if ui
                 .button("Skip Worktree (--skip-worktree)")
-                .on_hover_text("Tell Git this file should not be updated from worktree")
+                .on_hover_text("Tell git not to update these files from the working tree")
                 .clicked()
             {
                 *requested_action = Some(InspectorAction::SetSkipWorktree {
-                    paths: vec![file_path.to_string()],
+                    paths: paths.clone(),
                     skip: true,
                 });
                 crate::popup::close(ui);
             }
-        } else {
-            if ui
-                .button("Stop Skipping Worktree (--no-skip-worktree)")
-                .on_hover_text("Resume normal worktree tracking for this file")
-                .clicked()
-            {
-                *requested_action = Some(InspectorAction::SetSkipWorktree {
-                    paths: vec![file_path.to_string()],
-                    skip: false,
-                });
-                crate::popup::close(ui);
-            }
+        } else if ui
+            .button("Stop Skipping Worktree (--no-skip-worktree)")
+            .on_hover_text("Update these files from the working tree again")
+            .clicked()
+        {
+            *requested_action = Some(InspectorAction::SetSkipWorktree {
+                paths: paths.clone(),
+                skip: false,
+            });
+            crate::popup::close(ui);
         }
     });
 }

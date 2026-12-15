@@ -524,7 +524,7 @@ pub(super) fn git_autostash_question(
     } else {
         format!(
             "{they} would be lost for good: Move discarded files to the {bin} is off \
-             (Settings → Confirmations)."
+             (Settings → General → Discarded Files)."
         )
     };
     // Only a stash takes a file marked Assume Unchanged for unchanged: git's autostash keeps it.

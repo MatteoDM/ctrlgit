@@ -18,7 +18,7 @@ fn e2e_toolbar_branch_prompt_creates_and_checks_out_a_branch() {
             ));
 
             d.type_text("feature-e2e");
-            d.click_label("Create & Checkout");
+            d.click_label("Create & Check Out");
             d.run_until("the branch to be created", |app| {
                 app.prompt_modal.is_none()
                     && app.repo_state.as_ref().and_then(|r| r.branch.as_deref())
@@ -42,7 +42,7 @@ fn e2e_sidebar_checks_out_a_branch_from_its_context_menu() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("Local branch topic");
-            d.click_label("\u{E182} Checkout Branch");
+            d.click_label("\u{E182} Check Out Branch");
             d.run_until("the branch checkout to finish", |app| {
                 app.repo_state.as_ref().and_then(|r| r.branch.as_deref()) == Some("topic")
             });
@@ -309,9 +309,9 @@ fn e2e_graph_context_menu_creates_a_branch_at_a_commit() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("base");
-            d.click_label("\u{E3D4} Create Branch Here...");
+            d.click_label("\u{E3D4} Create Branch Here…");
             d.type_text("from-base");
-            d.click_label("Create & Checkout");
+            d.click_label("Create & Check Out");
             d.run_until("the branch to be created at the commit", |app| {
                 app.prompt_modal.is_none()
                     && app.repo_state.as_ref().and_then(|r| r.branch.as_deref())
@@ -357,7 +357,7 @@ fn e2e_graph_creates_a_tag_at_a_commit() {
         let mut d = Driver::open(&repo);
 
         d.context_click_label("base");
-        d.click_label("\u{E478} Create Tag Here...");
+        d.click_label("\u{E478} Create Tag Here…");
         d.type_text("v0.1-e2e");
         d.click_label("Create Tag");
         // The dialog closes at once and `git tag` runs in the background: wait for its result.
@@ -471,8 +471,9 @@ fn e2e_graph_branch_label_menu_renames_the_branch() {
 
         // The commit menu offers rename for each local branch on the commit.
         d.context_click_label("second");
+        d.click_label("\u{E278} Branches on This Commit");
         assert!(
-            d.has("\u{E3B4} Rename branch 'topic'..."),
+            d.has("\u{E3B4} Rename Branch 'topic'…"),
             "{:?}",
             d.visible_labels()
         );
@@ -483,7 +484,7 @@ fn e2e_graph_branch_label_menu_renames_the_branch() {
         let main = d.target("Branch label main").expect("main label");
         hover(&mut d, main);
         d.context_click_label("Branch label topic");
-        assert!(d.has("\u{E182} Checkout Branch"));
+        assert!(d.has("\u{E182} Check Out Branch"));
         assert!(d.has("\u{E4A6} Delete Branch..."));
         d.click_label("\u{E3B4} Rename Branch...");
         assert!(matches!(
@@ -992,7 +993,7 @@ fn e2e_annotated_and_signed_tag_creation_and_details() {
 
             // 1. Open CreateTag modal from commit context menu
             d.context_click_label("second");
-            d.click_label("\u{E478} Create Tag Here...");
+            d.click_label("\u{E478} Create Tag Here…");
             match d.app.prompt_modal.as_mut() {
                 Some(PromptModal::CreateTag { name, message, .. }) => {
                     *name = "v1.2.0".into();
@@ -1073,7 +1074,7 @@ fn e2e_sidebar_checks_out_a_tag() {
             .min_by(|a, b| a.x.total_cmp(&b.x))
             .unwrap_or_else(|| panic!("no tag in the sidebar: {:?}", d.visible_labels()));
         d.click_with(pos, PointerButton::Secondary);
-        d.click_label("\u{E182} Checkout Tag (detached)");
+        d.click_label("\u{E182} Check Out Tag (Detached HEAD)");
         d.run_until("the tag checkout", |app| {
             app.local_jobs_pending == 0
                 && app
@@ -1272,7 +1273,7 @@ fn e2e_the_refs_and_files_filters_keep_their_own_text() {
             );
             assert!(!d.has("c.txt"), "{:?}", d.visible_labels());
 
-            d.click_label("Git Refs");
+            d.click_label("Refs");
             d.settle();
             assert!(
                 !d.has("Filter refs..."),
@@ -1984,9 +1985,9 @@ fn e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("five lines");
-            d.click_label("\u{E3D4} Create Branch Here...");
+            d.click_label("\u{E3D4} Create Branch Here…");
             d.type_text("feature/carried");
-            d.click_label("Create & Checkout");
+            d.click_label("Create & Check Out");
             // The branch shows as soon as a refresh sees it, while the job still applies the
             // stash again: wait for the job too (it failed so under load).
             d.run_until("the branch to be checked out", |app| {
@@ -2175,7 +2176,8 @@ fn e2e_deleting_all_branches_on_a_commit_keeps_unmerged_ones_unless_forced() {
             let mut d = Driver::open(&repo);
             let open_dialog = |d: &mut Driver| {
                 d.context_click_label("side work");
-                d.click_label("\u{E4A6} Delete all local branches on this commit (2 branches)...");
+                d.click_label("\u{E278} Branches on This Commit");
+                d.click_label("\u{E4A6} Delete All 2 Local Branches…");
                 assert!(
                     matches!(
                         d.app.prompt_modal,
@@ -2235,7 +2237,8 @@ fn e2e_deleting_all_tags_on_a_commit_asks_first() {
         let mut d = Driver::open(&repo);
         let open_dialog = |d: &mut Driver| {
             d.context_click_label("base");
-            d.click_label("\u{E4A6} Delete all tags on this commit (2 tags)...");
+            d.click_label("\u{E478} Tags on This Commit");
+            d.click_label("\u{E4A6} Delete All 2 Tags…");
             assert!(
                 matches!(
                     d.app.prompt_modal,
@@ -2960,7 +2963,7 @@ fn e2e_range_diff_compares_a_rewritten_branch_with_its_previous_version() {
 /// Review 2026-11-18, A7: a branch's menu opened in the sidebar, then the list changes under it
 /// (another tool creates a branch that sorts above it, a refresh reads it): the menu still acts
 /// on the branch it was opened on. It used to belong to the row's place in the list, and
-/// *Checkout Branch* checked out the branch now there.
+/// *Check Out Branch* checked out the branch now there.
 #[test]
 fn e2e_a_branch_menu_acts_on_its_branch_when_the_list_changes_under_it() {
     run_isolated!(
@@ -2973,7 +2976,7 @@ fn e2e_a_branch_menu_acts_on_its_branch_when_the_list_changes_under_it() {
             d.settle_until_still();
             d.context_click_label("Local branch c-two");
             assert!(
-                d.has("\u{E182} Checkout Branch"),
+                d.has("\u{E182} Check Out Branch"),
                 "{:?}",
                 d.visible_labels()
             );
@@ -2986,8 +2989,8 @@ fn e2e_a_branch_menu_acts_on_its_branch_when_the_list_changes_under_it() {
                     .is_some_and(|r| r.branches.iter().any(|b| b.name == "a-new"))
             });
             d.settle_until_still();
-            assert!(d.has("\u{E182} Checkout Branch"), "the menu stays open");
-            d.click_label("\u{E182} Checkout Branch");
+            assert!(d.has("\u{E182} Check Out Branch"), "the menu stays open");
+            d.click_label("\u{E182} Check Out Branch");
             d.run_until("a checkout", |app| {
                 app.repo_state
                     .as_ref()
@@ -3058,7 +3061,7 @@ fn e2e_a_checkout_with_a_file_in_use_says_so_and_does_not_report_success() {
 
             let mut d = Driver::open(&repo);
             d.context_click_label("Local branch other");
-            d.click_label("\u{E182} Checkout Branch");
+            d.click_label("\u{E182} Check Out Branch");
             d.run_until(
                 "the checkout to finish and the repository to be read",
                 |app| {
@@ -3196,7 +3199,7 @@ fn e2e_the_submodules_follow_a_checkout_with_a_file_in_use_and_its_message_stays
                 app.config.submodules_update_after_checkout = true;
             });
             d.context_click_label("Local branch other");
-            d.click_label("\u{E182} Checkout Branch");
+            d.click_label("\u{E182} Check Out Branch");
             d.run_until("the checkout and the submodule update to finish", |app| {
                 app.local_jobs_pending == 0
                     && !app.is_refreshing
@@ -3288,10 +3291,10 @@ fn e2e_the_menu_of_a_long_named_branch_fits_the_narrowest_window() {
             let mut reached = false;
             // Over the menu's first entry: the menu stays where it is while its body scrolls.
             let over = d
-                .widget_matches("\u{E182} Checkout Branch")
+                .widget_matches("\u{E182} Check Out Branch")
                 .first()
                 .map(|w| w.center)
-                .unwrap_or_else(|| panic!("no Checkout entry: {:?}", d.visible_labels()));
+                .unwrap_or_else(|| panic!("no Check Out entry: {:?}", d.visible_labels()));
             for _ in 0..40 {
                 if let Some(w) = d.widget_matches(delete).first()
                     && screen.contains_rect(w.rect)
@@ -3357,7 +3360,8 @@ fn branch_delete__e2e_one_branch_is_asked_first_from_the_sidebar_and_the_graph()
 
             // The graph's commit menu: asked the same way.
             d.context_click_label("base");
-            d.click_label("\u{E4A6} Delete branch 'old'...");
+            d.click_label("\u{E278} Branches on This Commit");
+            d.click_label("\u{E4A6} Delete Branch 'old'…");
             assert!(asked(&d.app, "old"), "{:?}", d.app.prompt_modal);
             d.click_label("Delete branch");
             d.run_until("old deleted", |app| {
@@ -3428,6 +3432,103 @@ fn graph_hide_ref__e2e_the_hidden_bar_fits_700_px_with_one_eye() {
                 !d.texts.iter().any(|hit| hit.text.contains('\u{E220}')),
                 "one eye, painted"
             );
+        }
+    );
+}
+
+/// The menu of a commit starts with what is done every day; renaming and deleting the branches
+/// and tags on it are last, in their submenus, never at the top (interface review 0.33, X3).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_commit_menu__deletions_are_last_in_submenus_of_their_own() {
+    run_isolated!(
+        "graph_commit_menu__deletions_are_last_in_submenus_of_their_own",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "side", "side.txt");
+            git(&repo, &["branch", "extra", "side"]);
+            git(&repo, &["tag", "v-side", "side"]);
+            let mut d = Driver::open(&repo);
+            d.context_click_label("side work");
+            d.settle();
+            let y = |d: &Driver, label: &str| {
+                d.widget_matches(label)
+                    .first()
+                    .map(|w| w.center.y)
+                    .unwrap_or_else(|| panic!("no {label}: {:?}", d.visible_labels()))
+            };
+            let check_out = y(&d, &format!("\u{E182} {}", crate::labels::CHECK_OUT_COMMIT));
+            let branches = y(&d, "\u{E278} Branches on This Commit");
+            let tags = y(&d, "\u{E478} Tags on This Commit");
+            assert!(
+                check_out < branches && branches < tags,
+                "{check_out} {branches} {tags}"
+            );
+            // Nothing that deletes is on the menu itself.
+            let deletions: Vec<String> = d
+                .widgets
+                .iter()
+                .filter(|w| w.label.contains("Delete") || w.label.contains("Drop"))
+                .map(|w| w.label.clone())
+                .collect();
+            assert!(deletions.is_empty(), "{deletions:?}");
+            d.click_label("\u{E278} Branches on This Commit");
+            assert!(
+                d.has("\u{E4A6} Delete Branch 'extra'…"),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}
+
+/// The menu of a commit has only what acts on it (interface review 0.33, B6): no list of the
+/// stashes (it is on the row of the uncommitted changes), and with HEAD detached the reset is
+/// off and says why, since no branch would move.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_commit_menu__has_only_what_acts_on_the_commit() {
+    run_isolated!(
+        "graph_commit_menu__has_only_what_acts_on_the_commit",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-q", "--detach", "HEAD"]);
+            fs::write(repo.join("scratch.txt"), "scratch\n").expect("write scratch.txt");
+            let mut d = Driver::open(&repo);
+            d.context_click_label("base");
+            d.settle();
+            // The stashes go on the changes' row: none in a commit's menu, whatever its name.
+            assert!(
+                !d.visible_labels().iter().any(|l| l.contains("Stashes")),
+                "{:?}",
+                d.visible_labels()
+            );
+            let reset = format!("\u{E038} {}", crate::labels::reset_to_here("HEAD"));
+            assert_eq!(d.enabled(&reset), Some(false), "{:?}", d.visible_labels());
+            drop(d);
+
+            // Stopped in a rebase, HEAD is detached and a reset is how a commit is split.
+            fs::remove_file(repo.join("scratch.txt")).expect("remove scratch.txt");
+            git(&repo, &["checkout", "-q", "main"]);
+            let stopped = std::process::Command::new("git")
+                .arg("-C")
+                .arg(&repo)
+                .args(["rebase", "-q", "--exec", "false", "HEAD~1"])
+                .output()
+                .expect("run git rebase");
+            assert!(!stopped.status.success(), "the exec stops the rebase");
+            // A change for the driver to wait on, as for the first window.
+            fs::write(repo.join("scratch.txt"), "scratch\n").expect("write scratch.txt");
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase to be read", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.operation.is_some())
+            });
+            d.context_click_label("base");
+            d.settle();
+            assert_eq!(d.enabled(&reset), Some(true), "{:?}", d.visible_labels());
         }
     );
 }

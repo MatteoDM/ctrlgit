@@ -236,9 +236,9 @@ fn conflict_resolve__e2e_with_the_setting_off_the_panels_stay() {
 }
 
 #[test]
-fn conflict_resolve__e2e_the_setting_is_on_the_appearance_page() {
+fn conflict_resolve__e2e_the_setting_is_on_the_diff_blame_and_merge_page() {
     run_isolated!(
-        "conflict_resolve__e2e_the_setting_is_on_the_appearance_page",
+        "conflict_resolve__e2e_the_setting_is_on_the_diff_blame_and_merge_page",
         |area| {
             let repo = two_file_merge_conflict_repo(area);
             let mut d = Driver::open_with_config(&repo, fill_window_config());

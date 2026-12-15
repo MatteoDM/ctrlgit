@@ -25,7 +25,6 @@ use ctrlgit_ui::inspector::file_tree::{
 };
 use ctrlgit_ui::inspector::{InspectorState, MultiCommitDetail, render_inspector};
 use ctrlgit_ui::modals::clone_repo::CloneRepoModal;
-use ctrlgit_ui::modals::preferences::{PreferencesModalState, render_preferences_modal};
 use ctrlgit_ui::rebase_editor::{RebaseEditorKind, RebaseEditorState, render_rebase_editor};
 use ctrlgit_ui::settings::{
     SettingsCategory, SettingsState, render_settings_content, render_settings_sidebar,
@@ -330,7 +329,6 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
         );
         render_file_editor_view(
             ui,
-            "/tmp",
             "src/file.rs",
             &file_text,
             Some(&blame),
@@ -410,7 +408,6 @@ fn app_panels_settings_and_modals_render_headlessly() {
     clone_repo.set_destination_dir(area.clone());
     clone_repo.folder_name_input = "clone-target".into();
     assert_eq!(clone_repo.target_directory(), area.join("clone-target"));
-    let mut preferences = PreferencesModalState { is_open: true };
     let mut rebase_editor = RebaseEditorState::new(
         RebaseEditorKind::Branch {
             branch: "main".into(),
@@ -467,11 +464,6 @@ fn app_panels_settings_and_modals_render_headlessly() {
                 .render(&ctx, &mut config, &mut settings)
                 .is_none()
         );
-        assert!(!render_preferences_modal(
-            &ctx,
-            &mut preferences,
-            &mut config
-        ));
         assert!(render_rebase_editor(ui, &mut rebase_editor, true).is_none());
     });
 

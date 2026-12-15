@@ -280,7 +280,7 @@ pub fn reveal_button(ui: &mut Ui) -> bool {
         ui,
         Codicon::FolderOpen,
         ICON,
-        "Reveal in File Manager (Open in Folder)",
+        crate::labels::REVEAL_IN_FILE_MANAGER,
     )
     .clicked()
 }

@@ -97,14 +97,16 @@ The action bar's first remote button runs a fetch or a pull, as its arrow chose.
 
 - **Kind**: View
 - **Function**: the action bar in `crates/ctrlgit-ui/src/app.rs` (`ToolbarFetchMode`, `run_toolbar_fetch`).
-- **Entry points**: the **Fetch** / **Pull** button and the arrow beside it.
+- **Entry points**: the **Fetch** / **Pull** button and the arrow beside it; the same choice on *Settings → General →
+  Remote Updates*, row **Fetch button**.
 - **Offered when**: a repository is open.
 - **After**: the arrow's menu, titled *Select a default pull/fetch operation to execute when clicking this button*,
-  offers *Fetch All*, *Pull (as set in Settings)*, *Pull (fast-forward only)*, *Pull (rebase)*; a choice says *The
-  toolbar button now runs: <choice>* and is saved. Set to a pull the button reads *Pull*, *Pull ↓N* with commits to
+  offers *Fetch All*, *Pull (as set in Settings)*, *Pull (merge)*, *Pull (fast-forward only)*, *Pull (rebase)*
+  (`ToolbarFetchMode::menu_label`; *Pull (merge)* is new in 0.33); a choice says *The toolbar button now runs:
+  <choice>* and is saved. Set to a pull the button reads *Pull*, *Pull ↓N* with commits to
   pull; set to *Fetch All* it reads *Fetch*, and its tooltip says *N commit(s) to pull: choose a Pull from the arrow
   beside this button*.
-- **Settings**: `ctrlgit.toolbar.fetchAction` (`fetchAll`, `pull`, `pullFfOnly`, `pullRebase`).
+- **Settings**: `ctrlgit.toolbar.fetchAction` (`fetchAll`, `pull`, `pullMerge`, `pullFfOnly`, `pullRebase`).
 - **Uses**: `sync.fetch`, `sync.pull`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_fetch_button_arrow_chooses_the_default_operation`,
   `remotes.rs::e2e_the_toolbar_counts_the_commits_to_pull_and_to_push`.
@@ -115,6 +117,8 @@ Acceptance:
       button *Pull*.
 - [ ] Clicking it then runs `git pull --rebase`.
 - [ ] With 2 commits to pull and a pull chosen the button reads *Pull ↓2*.
+- [ ] Choosing *Pull (merge)*, from the arrow or from *Settings → General → Fetch button*, saves `pullMerge`; the
+      button then runs `git pull --no-rebase`.
 
 ### `sync.pull` — Pull
 
@@ -126,8 +130,8 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
 - **Implemented in**: `CtrlGitApp::start_pull` (`crates/ctrlgit-ui/src/app/hooks.rs`), with `GitAutostashRun::pull`
   (`app/git_autostash.rs`); `pull_with`, `configured_pull` (`crates/ctrlgit-ui/src/app.rs`).
 - **Entry points**: the action bar's button set to a pull (`sync.fetch-button`); the *Repository* menu's pull entry;
-  **Pull** in **Push Rejected** and **Replace the Remote Branch**; the palette.
-- **Commands**: `PaletteCommand::Pull` (*Git: Pull (as set in Settings → Pull mode)*), `PaletteCommand::PullMerge`
+  **Pull** in **Push Rejected** and in the **Force Push** dialog of a rewritten branch; the palette.
+- **Commands**: `PaletteCommand::Pull` (*Git: Pull (as Set in Settings → General)*), `PaletteCommand::PullMerge`
   (*Git: Pull (Merge)*), `PaletteCommand::PullRebase` (*Git: Pull (Rebase)*), `PaletteCommand::PullFastForwardOnly`
   (*Git: Pull (Fast-forward Only)*).
 - **Asks**: **Autostash Would Delete Files** (or **Autostash Can't Run**) when git's autostash would delete files the
@@ -212,7 +216,7 @@ Pushes the branch checked out to where git pushes it; a branch without upstream 
   and set upstream** in the branch's menu; *Commit and Push*; the palette.
 - **Commands**: `PaletteCommand::Push` (*Git: Push to Remote*).
 - **Offered when**: a branch is checked out. When it was rewritten here and its upstream has the old version, the
-  button reads **Force Push ↑N** and opens **Replace the Remote Branch** instead (`sync.push-refused`).
+  button reads **Force Push ↑N** and opens the **Force Push** dialog of `sync.push-refused` instead.
 - **Reads**: the submodules' recorded commits the remote lacks (`submodule.push-first`).
 - **Plan**: with an upstream `git push`; without, `git push --set-upstream <remote> refs/heads/<b>`, the remote chosen as
   `branch.<b>.pushRemote`, `remote.pushDefault`, `branch.<b>.remote`, then `origin` or the only remote.
@@ -220,7 +224,7 @@ Pushes the branch checked out to where git pushes it; a branch without upstream 
 - **Danger**: None: a push that would replace commits is refused by git and opens `sync.push-refused`.
 - **Undo**: not undone: a pushed commit is on the remote; Undo of a pushed commit says so.
 - **After**: *Push completed*; the button's count goes. git refusing for the upstream's name opens **Where to Push?**
-  (`sync.where-to-push`); a rejection opens **Push Rejected** or **Replace the Remote Branch**.
+  (`sync.where-to-push`); a rejection opens **Push Rejected** or the **Force Push** dialog (`sync.push-refused`).
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Core: *Cannot push from detached
   HEAD; check out a local branch first.*, *No remote is configured; add a remote before pushing.*, *This branch has no
   upstream and multiple remotes are configured. Set branch.<name>.pushRemote or remote.pushDefault.* Handler: "A Git
@@ -305,7 +309,7 @@ Acceptance:
 - [ ] The first choice pushes `feature` to `origin/main`; the second to `origin/feature`, which becomes its upstream.
 - [ ] *Cancel* pushes nothing.
 
-### `sync.push-refused` — A refused push: Push Rejected and Replace the Remote Branch
+### `sync.push-refused` — A refused push: Push Rejected and Force Push
 
 When the remote branch has commits the branch does not, CtrlGit fetches it, reads whose they are and asks what fits,
 never forcing silently.
@@ -315,11 +319,12 @@ never forcing silently.
   `ops::push_replacing(root, …) -> AppResult<()>` for the replacement.
 - **Implemented in**: `crates/ctrlgit-ui/src/app/push_refusal.rs` (`push_current`, `replace_failed`),
   `PromptModal::PushRejected` and `PromptModal::ReplaceRemote` (`app/prompt_modal.rs`).
-- **Entry points**: a rejected push of `sync.push`; the **Force Push ↑N** button (rewritten here, opens **Replace the
-  Remote Branch** without running git).
-- **Asks**: rewritten here, or commits all with the user's email: **Replace the Remote Branch** (*Leaves '<remote/b>'
-  (N commits):*, *Arrives: …*), **Force Push (with lease)**, **Compare…**, **Pull**, *Cancel (Esc)*; with commits from
-  another computer **Pull** is the main button and the force push asks first. Someone else's commits: **Push
+- **Entry points**: a rejected push of `sync.push`; the **Force Push ↑N** button (rewritten here, opens the **Force
+  Push** dialog without running git).
+- **Asks**: rewritten here, or commits all with the user's email: **Force Push** (*Leaves '<remote/b>' (N commits):*,
+  *Arrives: …*), **Force Push with Lease**, **Compare…**, **Pull**, *Cancel (Esc)*; with commits from another computer
+  **Pull** is the main button and **Force Push with Lease** asks first (`sync.force-push`). The dialog was called
+  `"Replace the Remote Branch"` before 0.33. Someone else's commits: **Push
   Rejected**, naming them with their authors, **Integrate and Replace** (`sync.integrate-and-replace`), **Pull**,
   **Force Push…** (`sync.force-push`), *Cancel (Esc)*.
 - **Reads**: the push target fetched first, from where the push goes (a `pushurl` when the remote has one); the commits
@@ -344,9 +349,9 @@ never forcing silently.
 
 Acceptance:
 
-- [ ] After an amend of a pushed commit the button reads *Force Push ↑1* and its click opens **Replace the Remote
-      Branch** before any git command.
-- [ ] **Force Push (with lease)** runs `git push --force-with-lease=refs/heads/<b>:<old sha>` and the remote then has
+- [ ] After an amend of a pushed commit the button reads *Force Push ↑1* and its click opens the **Force Push** dialog
+      before any git command.
+- [ ] **Force Push with Lease** runs `git push --force-with-lease=refs/heads/<b>:<old sha>` and the remote then has
       the new commit.
 - [ ] If someone pushed after the last fetch, nothing is replaced and the status says *Nothing pushed: … push again to
       see what is new there*.
@@ -371,7 +376,7 @@ remote branch.
 - **Danger**: Confirm: the dialog says what it does before it runs.
 - **Undo**: not undone; the cherry-picks are commits Undo takes back one by one before the push.
 - **After**: the remote has the new version with their commits on top. A conflict: *Integrating stopped on a
-  conflict*; resolve, continue, push again, and **Replace the Remote Branch** offers the force push.
+  conflict*; resolve, continue, push again, and the **Force Push** dialog offers the force push.
 - **Uses**: `pick.cherry-pick`, `conflict.resolve`, `operation.continue-operation`, `sync.push-refused`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::integrate_and_replace_reapplies_the_colleagues_commits_on_the_new_version`,
   `test_push_ops.rs::integrate_and_replace_stops_on_a_conflict_and_the_next_push_offers_to_replace`,
@@ -390,7 +395,7 @@ Acceptance:
 
 ### `sync.force-push` — Force push with lease
 
-Replaces the remote branch with the branch checked out, after a confirmation; *Force with Lease* refuses to delete
+Replaces the remote branch with the branch checked out, after a confirmation; *Force Push with Lease* refuses to delete
 commits the branch never had.
 
 - **Kind**: Operation
@@ -399,14 +404,16 @@ commits the branch never had.
 - **Implemented in**: `CtrlGitApp::open_force_push` and `force_push_reason` (`crates/ctrlgit-ui/src/app.rs`),
   `PromptModal::ForcePushConfirm` (`app/prompt_modal.rs`), `PushRequest::Force` (`app/submodule_push.rs`).
 - **Entry points**: **Force Push…** in the Push button's right-click menu and in the *Repository* menu (after a
-  separator, in the warning's color: X12); **Force Push
-  branch...** in a branch's menu; **Force Push…** in **Push Rejected**; *Force Push (with lease)* of the drop menu
-  (`branch.drag-and-drop`), which asks about the remote branch dropped on and has no plain `--force`; the palette.
-- **Commands**: `PaletteCommand::ForcePush` (*Git: Force Push Current Branch…*).
-- **Asks**: **Confirm Force Push**: *Force Push Confirmation Required*, then where it goes (*Replaces '<origin/b>' with
-  '<b>': the commits only '<origin/b>' has are deleted from it. Force with Lease refuses when one of them was never in
-  '<b>' (someone else's), or when the remote changed since it was last fetched.*), **Force with Lease (Safe)**,
-  **Force (--force)**, *Cancel (Esc)*. No setting turns it off.
+  separator, in the warning's color: X12); **Force Push '<b>'…** in a branch's menu; **Force Push…** in **Push
+  Rejected**; *Force Push '<b>' to '<origin/x>'…* of the drop menu (`branch.drag-and-drop`), which asks about the remote
+  branch dropped on and has no plain `--force`; **Force Push with Lease** of the **Force Push** dialog of
+  `sync.push-refused` when the remote's commits may be the user's from another computer; the palette. Every entry is
+  drawn in the warning's color (rule R10.13).
+- **Commands**: `PaletteCommand::ForcePush` (*Git: Force Push…*).
+- **Asks**: **Force Push**: *Force push '<b>'?*, then where it goes (*Replaces '<origin/b>' with '<b>': the commits
+  only '<origin/b>' has are deleted from it. Force Push with Lease refuses when one of them was never in '<b>' (someone
+  else's), or when the remote changed since it was last fetched.*), **Force Push with Lease**, **Force Push
+  (--force)**, *Cancel (Esc)*. No setting turns it off.
 - **Reads**: where the push goes (`push_destination`), on a thread, before the dialog opens.
 - **Plan**: `git push --force-with-lease=<remote ref>:<tip the branch contained>` (with `<remote>
   refs/heads/<b>:<remote ref>` when a branch is named), never a bare `--force-with-lease`; or `git push --force`.
@@ -419,9 +426,9 @@ commits the branch never had.
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: *Nothing was pushed:
   answer the dialog open first, then force push again*. Lease, before git runs, said as it is and as a failure (what
   matters first, for a status bar 1280 pixels wide): *Nothing pushed: '<origin/b>' has N commit(s) '<b>'
-  never had, which a force push would delete. Pull them first, or use Force (--force) if they must go.* After
-  *Replace the Remote Branch*, **Force (--force)** pushes in the repository asked about only, as **Force with Lease**
-  does: answered with another repository shown, *Nothing was pushed: the question was about <repository>, which is no
+  never had, which a force push would delete. Pull them first, or use Force Push (--force) if they must go.* After
+  the **Force Push** dialog of `sync.push-refused`, **Force Push (--force)** pushes in the repository asked about only,
+  as **Force Push with Lease** does: answered with another repository shown, *Nothing was pushed: the question was about <repository>, which is no
   longer shown; push again there*.
 - **Uses**: `submodule.push-first`, `sync.push-refused`, `hooks.retry-without-hooks`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::force_with_lease_refuses_when_the_remote_moved_since_the_last_fetch`,
@@ -436,13 +443,13 @@ commits the branch never had.
 
 Acceptance:
 
-- [ ] *Git: Force Push Current Branch…* opens **Confirm Force Push** and nothing is pushed before a button.
-- [ ] With a colleague's commit on the remote, **Force with Lease (Safe)** refuses with *Nothing pushed: … commit(s) by
+- [ ] *Git: Force Push…* opens **Force Push** and nothing is pushed before a button.
+- [ ] With a colleague's commit on the remote, **Force Push with Lease** refuses with *Nothing pushed: … commit(s) by
       someone else that '<b>' never had …*, red in the status bar and readable there at 1280 pixels, and the remote is
       unchanged.
-- [ ] **Force (--force)** of a confirmation that followed *Replace the Remote Branch* in another repository than the
-      one shown pushes nothing.
-- [ ] **Force (--force)** then replaces it and the status says *Force-pushed '<b>' (--force) successfully*.
+- [ ] **Force Push (--force)** of a confirmation that followed the **Force Push** dialog of `sync.push-refused` in
+      another repository than the one shown pushes nothing.
+- [ ] **Force Push (--force)** then replaces it and the status says *Force-pushed '<b>' (--force) successfully*.
 - [ ] A branch whose push goes to a fork names the fork's branch in the dialog.
 - [ ] On a detached HEAD the command is dimmed with "HEAD is not on a branch".
 

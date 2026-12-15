@@ -3,8 +3,8 @@
 //! ([`explain`]: `ops::fetch_push_target`, then `ops::explain_push_refusal`), and the answer
 //! picks the dialog:
 //!
-//! - the branch was rewritten here (amend, reword, rebase, reset, undo): **Replace the Remote
-//!   Branch**, whose main button force-pushes with a lease on the commit it lists — a pull would
+//! - the branch was rewritten here (amend, reword, rebase, reset, undo): **Force Push**,
+//!   whose main button force-pushes with a lease on the commit it lists — a pull would
 //!   bring the old version back;
 //! - the user's own commits the branch never had (another computer, a branch created again): the
 //!   same dialog with *Pull* first, replacing confirmed in *Confirm Force Push*;
@@ -81,7 +81,7 @@ pub(crate) fn readable(error: &str) -> &str {
 impl CtrlGitApp {
     /// The push of the branch checked out (the toolbar, the *Repository* and branch menus, the
     /// palette). When the refresh found it rewritten here ([`Self::rewritten_here`]),
-    /// **Replace the Remote Branch** opens at once and nothing runs: the dialog, which lists
+    /// **Force Push** opens at once and nothing runs: the dialog, which lists
     /// what leaves the remote, is the confirmation. Otherwise
     /// `git push`, whose refusal is explained ([`explain`]).
     pub(crate) fn push_current(&mut self) {
@@ -233,7 +233,7 @@ pub(crate) fn force_reason(refusal: &PushRefusal) -> String {
     };
     let dropped = listed.iter().any(|c| c.had);
     let lease = if dropped {
-        " Force with Lease lets through the ones you had and dropped."
+        " Force Push with Lease lets through the ones you had and dropped."
     } else {
         ""
     };
@@ -246,7 +246,7 @@ pub(crate) fn force_reason(refusal: &PushRefusal) -> String {
     )
 }
 
-/// The *Pull* of *Push Rejected* and *Replace the Remote Branch*: into `branch`, the one the
+/// The *Pull* of *Push Rejected* and *Force Push*: into `branch`, the one the
 /// dialog named, only while it is still checked out (code review of 2026-11-25, C2: a checkout
 /// queued behind the push made it pull into another branch). `HEAD`: a refusal that named none.
 pub(super) fn pull_into(
