@@ -31,6 +31,7 @@ in these documents; `catalog.py` reports them.
 | account | A sign-in to a hosting service, kept in Settings with its token in the keychain. | git's identity (name and email of commits) | | `account_credentials.rs` |
 | identity | The name and email git writes in commits (`user.name`, `user.email`). | account | | `Identity` |
 | pull request | A request to merge a branch, on GitHub, Bitbucket or Azure DevOps; on GitLab, a merge request. CtrlGit writes "pull request" for both. | a merge | | `PullRequestItem` |
+| Preview (service) | A hosting service CtrlGit has not been tried with on a real account yet (Bitbucket and Azure DevOps): a mark beside it where the service is chosen, with a note. | the Markdown preview; *Preview Merge and Rebase Conflicts* | | `HostingKind::is_preview` |
 | CI status | Whether the checks of a commit or a pull request passed, as the hosting service reports it. | hooks | | `ci_status/` |
 | operation | A merge, rebase, cherry-pick, revert or patch (`am`) that git stopped in the middle of, to be continued, skipped or aborted. | an action (anything the user does) | | `OperationDetail`, `operation_panel.rs` |
 | conflict | A file git could not merge, with conflict markers. | an operation (what produced it) | | `ConflictFile` |

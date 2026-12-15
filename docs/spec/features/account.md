@@ -24,6 +24,9 @@ Where the secrets of this area live, for every card below:
 
 Adds an account for a hosting service or a self-hosted server: its token (or Git Credential Manager), its user name
 or email where the service needs one, its server URL, so that CtrlGit can read its API and give git its token.
+Bitbucket (Cloud and Data Center) and Azure DevOps (and Azure DevOps Server), never tried with a real account, are
+marked *Preview* wherever the service is chosen (`HostingKind::is_preview`, criterion 5 of the 1.0; GitHub and
+GitLab.com were tried with real accounts in the 0.33, `docs/reviews/ACCOUNT_VERI_0.33.md`).
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::config::IntegrationsConfig` (the accounts: `github`, `gitlab`, `bitbucket`,
@@ -45,7 +48,10 @@ or email where the service needs one, its server URL, so that CtrlGit can read i
   token)** or **SSH (with keys)**). **Generate New Token in Browser...** opens the service's page with the scopes
   filled in (GitHub: `/settings/tokens/new?scopes=repo,read:org,admin:public_key&description=CtrlGit`). Under the
   protocol, **SSH Key…** opens *Settings → SSH*, where the key is made and added to the account
-  (`ssh.add-key-to-account`; the one place for it, interface review 0.33, D2).
+  (`ssh.add-key-to-account`; the one place for it, interface review 0.33, D2). A *Preview* service has the mark
+  **Preview** beside its tab and its server kind (`fit::preview_badge`, its meaning on hover) and, on its page and in
+  the clone window's connect form, the note *Preview: CtrlGit has not been tried with a real {label} account yet.
+  Cloning, pull requests and CI status may not work as described.* (`HostingKind::preview_note`).
 - **Reads**: the keychain, once, on a thread of its own (*Reading the system keychain…* meanwhile).
 - **Thread**: window for the form; the keychain is written by the secrets' own thread (`secrets::flush` on exit
   waits up to 2 s).
@@ -65,7 +71,9 @@ or email where the service needs one, its server URL, so that CtrlGit can read i
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_settings_cloud_and_forge_integrations`,
   `remotes.rs::e2e_settings_say_when_the_keychain_cannot_keep_a_token`,
   `repo_management.rs::e2e_repository_management_shows_the_form_of_an_account_not_connected`,
-  `settings.rs::account_connect__e2e_clear_token_and_remove_server_ask_first`.
+  `settings.rs::account_connect__e2e_clear_token_and_remove_server_ask_first`,
+  `settings.rs::account_connect__e2e_bitbucket_and_azure_devops_say_preview_where_the_service_is_chosen`,
+  `crates/ctrlgit-core/src/hosting/tests.rs::account_connect__only_bitbucket_and_azure_devops_are_preview`.
 
 Acceptance:
 
@@ -77,6 +85,8 @@ Acceptance:
 - [ ] **Clear Token…** asks first; **Clear Token** in the question leaves the badge **No token set**, **Cancel** keeps
       the token.
 - [ ] The clone window's **Connect {label}** form and the Settings tab edit the same account.
+- [ ] Bitbucket, Bitbucket Data Center, Azure DevOps and Azure DevOps Server show **Preview** in the clone window's
+      list, on their Settings tab or server kind, and their note on their page; GitHub and GitLab show neither.
 
 ### `account.sign-in-with-browser` — Sign in with Git Credential Manager
 
@@ -374,7 +384,8 @@ its URL.
 - **Entry points**: the clone window (`repo.clone`), one entry per cloud service and per server, or the form to add
   one.
 - **Thread**: background; closing the window frees the cache and stops the reads.
-- **After**: rows grouped by owner, the search keeps the best first; *No repositories here*; *Only the first {}
+- **After**: a *Preview* service (`account.connect`) has the mark **Preview** at the right of its row, its meaning on
+  hover; rows grouped by owner, the search keeps the best first; *No repositories here*; *Only the first {}
   repositories are listed: {} has more. Clone the others with their URL.* What leaves the computer: the account's
   token, to its service.
 - **Uses**: `account.connect`, `account.api-token`, `repo.clone`.

@@ -48,7 +48,7 @@ La 0.33 è la **candidata alla 1.0** del percorso in [`PROPOSTA_CRITERI_1_0.md`]
 | 6 | La revisione dell'interfaccia: il documento con le proposte (sola lettura) | L | fatta: [`REVISIONE_INTERFACCIA_0.33.md`](REVISIONE_INTERFACCIA_0.33.md), 52 punti (1 alto, 21 medi, 30 bassi) dalla finestra vera su Linux e Windows, due inventari dal codice e una contro-revisione; l'alto è X1 (la conferma del ramo remoto dal grafo dice *origin* per ogni remote); 29 punti in 6b, 18 in 6c, 5 in roadmap (più il resto di B1, B2 e M4) (decisioni del 14/12/2026) |
 | 6b | Le correzioni dell'interfaccia, prima parte: vicoli ciechi e verità, barra, palette e disposizione (29 punti) | L | fatta: i 29 punti, ognuno con un suo test (esiti in [`REVISIONE_INTERFACCIA_0.33.md`](REVISIONE_INTERFACCIA_0.33.md), *Esiti della 6b*); in più la palette riaperta dopo una scelta (il cursore prima del `> `); due contro-revisioni, i loro rilievi corretti; suite Linux 3242 test e Windows 3131, nessuno fallito, clippy pulito su tutti e due; 5 voci in roadmap (decisioni del 14/12/2026) |
 | 6c | Le correzioni dell'interfaccia, seconda parte: un'azione, un nome; Impostazioni, glossario e documenti (18 punti) | L | fatta: i 18 punti, ognuno con un suo test (esiti in [`REVISIONE_INTERFACCIA_0.33.md`](REVISIONE_INTERFACCIA_0.33.md), *Esiti della 6c*); i nomi in `labels.rs` con la tabella del glossario, le parole da evitare controllate anche nelle stringhe del codice; due contro-revisioni (codice, 13 rilievi; documenti, 11), tutti corretti; suite Linux 3263 test e Windows 3152, nessuno fallito, clippy pulito su tutti e due; 5 voci in roadmap (decisioni del 15/12/2026) |
-| 7 | Gli account veri: GitHub e GitLab.com; Azure DevOps e Bitbucket in *Preview* (criterio 5) | M | da fare |
+| 7 | Gli account veri: GitHub e GitLab.com; Azure DevOps e Bitbucket in *Preview* (criterio 5) | M | fatta: provati nella finestra vera, con un repository e un progetto usa e getta ([`ACCOUNT_VERI_0.33.md`](ACCOUNT_VERI_0.33.md)), *Test Connection*, clone dalla lista, elenco e filtri, checkout, *Create Pull Request…* (bozza e già aperta compresi) e CI su GitHub (con e senza `gh`) e GitLab.com (dalla REST); organizzazioni non provate (l'account non ne ha), `glab` non provato; un difetto trovato e corretto (la palette non trovava i comandi con *merge request*); Bitbucket e Azure DevOps marcati *Preview* dove si sceglie il servizio, con la nota, e nel README; una contro-revisione (1 medio, 8 minori, corretti tranne uno di solo stile); suite Linux 3266 test e Windows 3155, nessuno fallito, clippy pulito su tutti e due; 4 voci di roadmap aggiornate, 2 nuove (decisioni del 15/12/2026) |
 | 8 | Le prove dal vivo su Windows dei flussi di tutti i giorni (criterio 4), con ciò che resta del Cestino | M–L | da fare |
 | 9 | SmartScreen e `SHA256SUMS.txt` nella guida e nella pagina della release (criterio 9) | S | da fare |
 | 10 | La revisione mirata `v0.32.0..main`, poi `/release` lanciata da Matteo | M | da fare |
@@ -597,3 +597,15 @@ Cose che una sessione non può fare da sola. Ognuna dice la fase che l'aspetta:
     Commit*; i rimandi "Settings → Pagina → Sezione" li controlla un test contro ciò che le pagine disegnano, non
     delle costanti (il core non vede le costanti della UI); la colonna delle Impostazioni non supera un terzo della
     finestra.
+- 15/12/2026, fase 7 (Matteo):
+  - **GitHub**: un repository privato usa e getta, `ctrlgit-prova-account-033`, creato con `gh` sul suo account,
+    con PR, branch, status e un workflow banale;
+  - **organizzazioni**: non provate; l'account non ne ha e non se ne crea una apposta (in roadmap, con il suo
+    *Fatto quando*);
+  - **GitLab.com**: un progetto privato usa e getta, con un token di progetto (scope `api`, scadenza 14/01/2027)
+    da revocare alla fine;
+  - della fase (scelte mie, dette nel rapporto): *Preview* solo per Bitbucket e Azure DevOps (Cloud e server),
+    come la decisione dell'08/12/2026; GitHub Enterprise e GitLab Self-Managed restano senza segno, nella voce di
+    roadmap dei servizi mai provati. Il segno è un'etichetta *Preview* accanto al servizio (finestra del clone,
+    schede e tipi di server nelle Impostazioni) e una nota nel modulo; i comandi restano *Pull Request* come vuole
+    il glossario, e la palette li trova anche con *merge request*.

@@ -2045,3 +2045,96 @@ fn settings_open__no_description_promises_what_the_code_does_not_do() {
     }
     assert!(found.is_empty(), "{found:?}");
 }
+
+/// Bitbucket and Azure DevOps, never tried with a real account, say *Preview* wherever the
+/// service is chosen: the clone window's list and its connect form, the account tabs of
+/// Settings with their note, and the services of a self-hosted server. GitHub and GitLab don't.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn account_connect__e2e_bitbucket_and_azure_devops_say_preview_where_the_service_is_chosen() {
+    run_isolated!(
+        "account_connect__e2e_bitbucket_and_azure_devops_say_preview_where_the_service_is_chosen",
+        |area| {
+            ctrlgit_core::secrets::use_keychain(Box::new(FakeKeychain::default()));
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle_until_still();
+            let before = d.texts.clone();
+
+            // The clone window: Bitbucket.org, Bitbucket Data Center, Azure DevOps and Azure
+            // DevOps Server.
+            d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
+            d.settle();
+            assert_eq!(d.count_text("Preview"), 4, "{:?}", d.visible_labels());
+            d.click_label("Bitbucket.org");
+            d.settle();
+            assert!(
+                d.has_text_starting_with(
+                    "\u{E4E0} Preview: CtrlGit has not been tried with a real Bitbucket.org account yet."
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("GitLab.com");
+            d.settle();
+            assert!(d.has("Connect GitLab.com"), "{:?}", d.visible_labels());
+            assert!(
+                !d.has_text_starting_with("\u{E4E0} Preview:"),
+                "GitLab is no preview"
+            );
+            let problems = d.overlay_problems(&before);
+            assert!(problems.is_empty(), "{problems:#?}");
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // Settings: the Bitbucket and Azure DevOps tabs, and the note in their page.
+            d.app.active_tab = AppTab::Settings;
+            d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+            d.settle();
+            assert_eq!(d.count_text("Preview"), 2, "{:?}", d.visible_labels());
+            assert!(
+                !d.has_text_starting_with("Preview: CtrlGit"),
+                "GitHub is no preview"
+            );
+            // The mark right of the Azure DevOps tab.
+            let tab = text_rect(&d, "Azure DevOps");
+            let badge = d
+                .texts
+                .iter()
+                .filter(|hit| hit.text == "Preview" && hit.rect.left() >= tab.right())
+                .min_by(|a, b| a.rect.left().total_cmp(&b.rect.left()))
+                .expect("a Preview mark right of the Azure DevOps tab")
+                .rect
+                .center();
+            hover(&mut d, badge);
+            // egui shows a tooltip once the pointer rests for half a second.
+            for _ in 0..45 {
+                d.step(Vec::new());
+            }
+            assert!(
+                d.has_text_starting_with(
+                    "Preview: CtrlGit has not been tried with a real Azure DevOps account yet."
+                ),
+                "the mark says what it means on hover: {:?}",
+                d.visible_labels()
+            );
+            hover(&mut d, pos2(5.0, 5.0));
+            d.click_label("Azure DevOps");
+            d.settle();
+            assert!(
+                d.has_text_starting_with(
+                    "Preview: CtrlGit has not been tried with a real Azure DevOps account yet."
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // A self-hosted server: Bitbucket Data Center and Azure DevOps Server.
+            d.click_label("Self-hosted servers");
+            d.settle();
+            assert_eq!(d.count_text("Preview"), 4, "{:?}", d.visible_labels());
+            let problems = d.layout_problems();
+            assert!(problems.is_empty(), "{problems:#?}");
+        }
+    );
+}

@@ -88,6 +88,39 @@ impl HostingKind {
         }
     }
 
+    /// Not yet tried with a real account (criterion 5 of the 1.0): Bitbucket and Azure DevOps, in
+    /// the cloud and on a server of their own. The interface says *Preview* where the service is
+    /// chosen, with [`HostingKind::preview_note`].
+    pub fn is_preview(self) -> bool {
+        matches!(
+            self,
+            HostingKind::Bitbucket
+                | HostingKind::BitbucketDataCenter
+                | HostingKind::AzureDevOps
+                | HostingKind::AzureDevOpsServer
+        )
+    }
+
+    /// What *Preview* means, for a service where [`HostingKind::is_preview`] holds; empty for
+    /// the others. A constant: the interface asks for it every frame.
+    pub fn preview_note(self) -> &'static str {
+        match self {
+            HostingKind::Bitbucket => {
+                "Preview: CtrlGit has not been tried with a real Bitbucket.org account yet. Cloning, pull requests and CI status may not work as described."
+            }
+            HostingKind::BitbucketDataCenter => {
+                "Preview: CtrlGit has not been tried with a real Bitbucket Data Center account yet. Cloning, pull requests and CI status may not work as described."
+            }
+            HostingKind::AzureDevOps => {
+                "Preview: CtrlGit has not been tried with a real Azure DevOps account yet. Cloning, pull requests and CI status may not work as described."
+            }
+            HostingKind::AzureDevOpsServer => {
+                "Preview: CtrlGit has not been tried with a real Azure DevOps Server account yet. Cloning, pull requests and CI status may not work as described."
+            }
+            _ => "",
+        }
+    }
+
     /// A service in the cloud, with one built-in account; the others are servers of their own,
     /// with a URL.
     pub fn is_cloud(self) -> bool {

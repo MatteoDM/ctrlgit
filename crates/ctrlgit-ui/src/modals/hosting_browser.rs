@@ -25,6 +25,10 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+/// The name a service row keeps beside its *Preview* mark, at least: wide enough to tell the
+/// two Bitbucket and the two Azure DevOps services apart.
+const PREVIEW_TITLE_MIN: f32 = 90.0;
+
 /// The most the window keeps of what the services listed, in bytes: about 30 000 repositories.
 /// Past it, the listings not on screen go, the least recently shown first.
 pub const CACHE_BYTES: usize = 16 * 1024 * 1024;
@@ -661,9 +665,27 @@ impl HostingBrowser {
                     paint_codicon(&painter, icon_rect, icon, color);
                     let left = rect.left() + 28.0;
                     let width = rect.right() - 6.0 - left;
+                    let title_y = rect.top() + row_h * 0.32;
+                    // The *Preview* mark, with its meaning on hover; left out when it would leave
+                    // the name too short to tell Bitbucket.org from Bitbucket Data Center (a
+                    // narrow window), and then the whole row says it.
+                    let mut badge = 0.0;
+                    if let Some(kind) = service.kind().filter(|kind| kind.is_preview()) {
+                        let mark = fit::preview_badge_width(ui) + 6.0;
+                        let title = fit::text_width(ui, service.title(), font_body());
+                        if width - mark >= title.min(PREVIEW_TITLE_MIN) {
+                            let at =
+                                fit::paint_preview_badge(ui, &painter, rect.right() - 6.0, title_y);
+                            ui.interact(at, response.id.with("preview"), Sense::hover())
+                                .on_hover_text(kind.preview_note());
+                            badge = mark;
+                        } else {
+                            response.clone().on_hover_text(kind.preview_note());
+                        }
+                    }
                     fit::paint_elided(
                         &painter,
-                        pos2(left, rect.top() + row_h * 0.32),
+                        pos2(left, title_y),
                         egui::Align::Min,
                         service.title(),
                         font_body(),
@@ -672,7 +694,7 @@ impl HostingBrowser {
                         } else {
                             text_primary()
                         },
-                        width,
+                        width - badge,
                     );
                     fit::paint_elided(
                         &painter,
@@ -1135,6 +1157,16 @@ fn connect_pane(
             .strong()
             .color(text_bright()),
     );
+    if kind.is_preview() {
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(format!("\u{E4E0} {}", kind.preview_note()))
+                    .font(font_small())
+                    .color(warning()),
+            )
+            .wrap(),
+        );
+    }
     ui.add(
         egui::Label::new(
             egui::RichText::new(

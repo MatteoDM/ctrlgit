@@ -100,15 +100,30 @@ pub(super) fn render_integrations_section(
         "Tokens and servers for GitHub, GitLab, Bitbucket and Azure DevOps: pull requests, the repositories to clone, and HTTPS remotes",
         |ui| {
             ui.horizontal_wrapped(|ui| {
-                for (tab, label) in [
-                    (ForgeTab::GitHub, "GitHub"),
-                    (ForgeTab::GitLab, "GitLab"),
-                    (ForgeTab::Bitbucket, "Bitbucket"),
-                    (ForgeTab::AzureDevOps, "Azure DevOps"),
-                    (ForgeTab::Custom, "Self-hosted servers"),
+                for (tab, label, kind) in [
+                    (ForgeTab::GitHub, "GitHub", Some(HostingKind::GitHub)),
+                    (ForgeTab::GitLab, "GitLab", Some(HostingKind::GitLab)),
+                    (
+                        ForgeTab::Bitbucket,
+                        "Bitbucket",
+                        Some(HostingKind::Bitbucket),
+                    ),
+                    (
+                        ForgeTab::AzureDevOps,
+                        "Azure DevOps",
+                        Some(HostingKind::AzureDevOps),
+                    ),
+                    (ForgeTab::Custom, "Self-hosted servers", None),
                 ] {
                     let is_active = state.forge_active_tab == tab;
+                    let preview = kind.filter(|kind| kind.is_preview());
+                    if preview.is_some() {
+                        wrap_before_marked(ui, label);
+                    }
                     let resp = ui.selectable_label(is_active, egui::RichText::new(label).strong());
+                    if let Some(kind) = preview {
+                        crate::fit::preview_badge(ui, kind.preview_note());
+                    }
                     if resp.clicked() && !is_active {
                         state.forge_active_tab = tab;
                         state.forge_test_status = None;
@@ -168,6 +183,7 @@ fn render_cloud_account(
             account_badge(ui, account);
         });
     });
+    preview_status(ui, kind);
     ui.add_space(4.0);
 
     changed |= setting_toggle_row(
@@ -272,6 +288,50 @@ pub(crate) fn connect_account_form(
         changed |= token_row(ui, state, account, kind, true);
     }
     changed | (account.token != token_before)
+}
+
+/// What *Preview* means, under the title of a service not yet tried with a real account.
+pub(crate) fn preview_status(ui: &mut Ui, kind: HostingKind) {
+    if kind.is_preview() {
+        setting_status(ui, false, kind.preview_note());
+    }
+}
+
+/// In a wrapping row, starts a new line when the choice `label` and its *Preview* mark would not
+/// both fit on this one: the mark never begins a line away from its service.
+fn wrap_before_marked(ui: &mut Ui, label: &str) {
+    let spacing = ui.spacing();
+    let width = crate::fit::text_width(ui, label, egui::TextStyle::Button.resolve(ui.style()))
+        + spacing.button_padding.x * 2.0
+        + spacing.item_spacing.x * 2.0
+        + crate::fit::preview_badge_width(ui);
+    let at_line_start = ui.cursor().left() <= ui.max_rect().left() + 1.0;
+    if !at_line_start && ui.available_width() < width {
+        ui.end_row();
+    }
+}
+
+/// The service choices of a server, with the *Preview* mark of those not yet tried with a real
+/// account. Returns the one clicked.
+fn server_kind_choices(ui: &mut Ui, current: HostingKind) -> Option<HostingKind> {
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        for choice in SERVER_KINDS {
+            if choice.is_preview() {
+                wrap_before_marked(ui, choice.label());
+            }
+            if ui
+                .selectable_label(current == choice, choice.label())
+                .clicked()
+            {
+                clicked = Some(choice);
+            }
+            if choice.is_preview() {
+                crate::fit::preview_badge(ui, choice.preview_note());
+            }
+        }
+    });
+    clicked
 }
 
 fn account_badge(ui: &mut Ui, account: &ForgeAccountConfig) {
@@ -770,16 +830,13 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
                         None => {}
                     }
                 }
-                ui.horizontal_wrapped(|ui| {
-                    for choice in SERVER_KINDS {
-                        if ui.selectable_label(kind == choice, choice.label()).clicked()
-                            && kind != choice
-                        {
-                            server.kind = Some(choice);
-                            changed = true;
-                        }
-                    }
-                });
+                if let Some(choice) = server_kind_choices(ui, kind)
+                    && kind != choice
+                {
+                    server.kind = Some(choice);
+                    changed = true;
+                }
+                preview_status(ui, kind);
                 ui.add_space(4.0);
                 changed |= account_fields(ui, server, kind);
                 if kind == HostingKind::AzureDevOpsServer {
@@ -823,16 +880,9 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
             .strong()
             .color(text_primary()),
     );
-    ui.horizontal_wrapped(|ui| {
-        for choice in SERVER_KINDS {
-            if ui
-                .selectable_label(state.custom_kind_input == choice, choice.label())
-                .clicked()
-            {
-                state.custom_kind_input = choice;
-            }
-        }
-    });
+    if let Some(choice) = server_kind_choices(ui, state.custom_kind_input) {
+        state.custom_kind_input = choice;
+    }
     ui.horizontal(|ui| {
         let named_field = ui.add(
             egui::TextEdit::singleline(&mut state.custom_host_input)

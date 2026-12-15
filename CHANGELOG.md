@@ -13,6 +13,11 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 ## [Unreleased]
 
 ### Added
+- **Bitbucket and Azure DevOps say *Preview***: Bitbucket (Cloud and Data Center) and Azure DevOps (and
+  Azure DevOps Server), not yet tried with a real account, are marked *Preview* where the service is
+  chosen: the Clone window's list (with a note in their connect form), their tabs in *Settings → Cloud &
+  Forge Integrations* (with a note on their page) and their kinds under *Self-hosted servers*. The mark's
+  tooltip says what it means. GitHub and GitLab.com were tried with real accounts.
 - **Reset Output in the merge tool**: beside *Clear Selections*, it puts the whole Output back as it was
   when the file was opened (with what *Auto-resolve trivial conflicts* picked then), after asking, since
   picks have no undo; the file on disk is not touched. Also *Git: Reset the Merge Tool's Output…* in the
@@ -161,6 +166,10 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   whichever entry runs it.
 
 ### Fixed
+- **The palette finds the pull request commands by GitLab's name**: on GitLab, where the sidebar says
+  *Merge Requests*, typing *create merge request*, *check out merge request*, *refresh merge requests* or
+  *toggle merge requests* found nothing; it now finds *Create Pull Request…*, *Browse & Check Out Pull
+  Requests…*, *Refresh Pull Requests* and *Toggle Pull Requests*.
 - **The file manager opened twice** from the button of a file shown whole (blame and history views).
 - **The Performance Report's window fits the screen**: its table takes the height the screen leaves (on a
   1080p screen a small repository's report is read whole, it stopped at 440 points), shows a scroll bar

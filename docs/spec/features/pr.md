@@ -24,7 +24,7 @@ state filter, drafts and CI marks, and reads them again on request.
   on the whole list: **Browse All Pull Requests…**, **Refresh Pull Requests**, then **Pull Request & Cloud
   Settings…** (*Merge Requests* on GitLab; the settings entry opens Cloud & Forge Integrations with the search `pull`;
   interface review 0.33, B6); the palette, *Git: Refresh Pull Requests*.
-- **Commands**: `PaletteCommand::RefreshPullRequests`.
+- **Commands**: `PaletteCommand::RefreshPullRequests` (found by *refresh merge requests* too, GitLab's name).
 - **Offered when**: pull requests are on and the repository has a remote on a hosting service.
 - **Reads**: GitHub: `gh pr list --json
   number,title,headRefName,baseRefName,author,state,url,updatedAt,isDraft,headRefOid --limit 50 --state all` when
@@ -50,7 +50,8 @@ state filter, drafts and CI marks, and reads them again on request.
   `ctrlgit.integrations.pr_sidebar_limit` (25; 0 = **All (No limit)**), `ctrlgit.integrations.pr_include_drafts`
   (default on).
 - **Uses**: `pr.toggle`, `pr.auto-load`, `account.api-token`, `ci.marks`, `forge.service-of-remote`.
-- **Tested by**: `crates/ctrlgit-core/src/forge.rs::github_pull_requests_are_read_with_the_token_and_without_it_if_refused`,
+- **Tested by**: `crates/ctrlgit-ui/src/modals/command_palette.rs::pr_create__the_palette_finds_it_by_gitlabs_name`
+  (found by GitLab's name), `crates/ctrlgit-core/src/forge.rs::github_pull_requests_are_read_with_the_token_and_without_it_if_refused`,
   `forge.rs::a_pull_request_list_error_names_the_cli_only_when_signing_in_to_it_would_help`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_forge_pull_requests_listing_and_checkout`,
   `remotes.rs::e2e_bitbucket_pull_requests_come_from_the_server_of_an_account`,
@@ -82,7 +83,7 @@ Turns every pull request request off (or on again), for users whose service shou
   `crates/ctrlgit-ui/src/settings/integrations.rs` (card **Pull Requests, Merge Requests & CI**, **Pull requests and
   merge requests**).
 - **Entry points**: the Settings toggle; the palette, *View: Toggle Pull Requests* (shows On/Off).
-- **Commands**: `PaletteCommand::TogglePullRequests`.
+- **Commands**: `PaletteCommand::TogglePullRequests` (found by *toggle merge requests* too, GitLab's name).
 - **Offered when**: always (no repository needed).
 - **Thread**: window (saves `config.json`).
 - **Danger**: None. Turning off closes the **Create Pull Request** window, whose text is kept.
@@ -92,7 +93,8 @@ Turns every pull request request off (or on again), for users whose service shou
   still running is ignored, and nothing is sent.
 - **Settings**: `ctrlgit.forge.pullRequests` (default on).
 - **Uses**: `pr.list`, `pr.create`.
-- **Tested by**: `remotes.rs::e2e_pull_requests_off_send_nothing_and_load_only_when_asked`,
+- **Tested by**: `crates/ctrlgit-ui/src/modals/command_palette.rs::pr_create__the_palette_finds_it_by_gitlabs_name`
+  (found by GitLab's name), `remotes.rs::e2e_pull_requests_off_send_nothing_and_load_only_when_asked`,
   `remotes.rs::e2e_pull_requests_turned_off_mid_read_ignore_the_late_answer`,
   `crates/ctrlgit-ui/src/app/e2e_tests/pull_request_window.rs::e2e_create_pull_request_window_closes_when_pull_requests_are_turned_off`.
 
@@ -147,7 +149,7 @@ its commits and the repository's template, publishing the branch first when need
 - **Entry points**: a branch's right-click menu, **Create Pull Request…**; the drop menu of a branch dragged on
   another, **Create Pull Request ('{head}' → '{base}')…**; the **+** of the sidebar section; the palette, *Git: Create
   Pull Request…*.
-- **Commands**: `PaletteCommand::CreatePullRequest`.
+- **Commands**: `PaletteCommand::CreatePullRequest` (found by *create merge request* too, GitLab's name).
 - **Offered when**: pull requests are on, `HEAD` is on a branch, and a remote is on a hosting service; the **+** is
   disabled with *{Create X}: the repository has no commit yet* or *…: HEAD is not on a branch; check out a branch
   first*.
@@ -184,7 +186,8 @@ its commits and the repository's template, publishing the branch first when need
   `pull_request_window.rs::e2e_what_stops_a_merge_request_is_said_when_the_window_opens`,
   `pull_request_window.rs::e2e_a_branch_tracking_the_main_line_is_published_under_its_own_name`,
   `crates/ctrlgit-core/src/forge/create_pr_tests.rs::github_says_which_branch_is_missing_and_what_the_token_lacks`,
-  `create_pr_tests.rs::nothing_is_sent_without_a_token_or_with_the_same_branch_on_both_sides`.
+  `create_pr_tests.rs::nothing_is_sent_without_a_token_or_with_the_same_branch_on_both_sides`,
+  `crates/ctrlgit-ui/src/modals/command_palette.rs::pr_create__the_palette_finds_it_by_gitlabs_name`.
 
 Acceptance:
 
@@ -195,6 +198,8 @@ Acceptance:
 - [ ] A GitLab token without `api` is said before sending.
 - [ ] A pull request already open for the same branches is returned as *already open*, not an error.
 - [ ] The palette's command on a detached `HEAD` is dimmed with "HEAD is not on a branch".
+- [ ] Typing *create merge request* in the palette puts *Create Pull Request…* first; *check out merge request*,
+      *refresh merge requests* and *toggle merge requests* find the other pull request commands.
 
 ### `pr.proposal` — Title and description of a new pull request
 
@@ -241,7 +246,7 @@ Checks out a pull request's branch locally, from the sidebar or from the dialog 
   dialog; the palette, *Git: Browse & Check Out Pull Requests…*, which opens the dialog (search *Search by {sign}number,
   title, author, branch...*, states **OPEN**, **MERGED**, **CLOSED**, **ALL**, **Refresh**, and **Web**, **Copy**,
   **Checkout** on each).
-- **Commands**: `PaletteCommand::CheckoutPullRequest`.
+- **Commands**: `PaletteCommand::CheckoutPullRequest` (found by *check out merge request* too, GitLab's name).
 - **Offered when**: pull requests are on and the repository has a remote.
 - **Asks**: with uncommitted changes, the autostash question of `branch.checkout`.
 - **Plan**: first the CLI when installed: `gh pr checkout <n>`, `glab mr checkout <n>`, `az repos pr checkout --id
@@ -262,7 +267,8 @@ Checks out a pull request's branch locally, from the sidebar or from the dialog 
   '{remote}' (…)", "The pull request's source branch is not known: refresh the pull requests and try again"; a failure
   is *Failed to checkout PR #n* and *Nothing was checked out*.
 - **Uses**: `pr.list`, `branch.checkout`, `undo.undo`.
-- **Tested by**: `remotes.rs::e2e_forge_pull_requests_listing_and_checkout`,
+- **Tested by**: `crates/ctrlgit-ui/src/modals/command_palette.rs::pr_create__the_palette_finds_it_by_gitlabs_name`
+  (found by GitLab's name), `remotes.rs::e2e_forge_pull_requests_listing_and_checkout`,
   `pull_request_window.rs::e2e_a_merge_request_clicked_in_the_sidebar_is_shown_and_found_by_its_number`,
   `crates/ctrlgit-core/tests/forge_cli_environment.rs::the_pull_request_checkout_of_a_cli_runs_git_without_the_file_system_monitor`,
   `forge.rs::a_number_is_written_and_found_as_the_service_writes_it`.
