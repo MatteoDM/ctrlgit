@@ -49,7 +49,9 @@ can be reordered, reworded, squashed or dropped.
   (`--autostash`).
 - **Undo**: not by `undo.undo`: the last entry is a rebase (*Cannot undo "rebase (finish)" …*) or a cherry-pick
   (*Cannot undo "cherry-pick" …*); `reset.to-commit` on the commit before moves the branch back.
-- **After**: **Interactive cherry-pick completed.**; with a merge **Cherry-picked N commit(s), keeping parent N**. A
+- **After**: **Cherry-picked N commits onto <branch>.** (the commits HEAD has that it had not before, one `git rev-list`
+  on the job's thread), and the graph selects the commits made in place of those picked; with a merge **Cherry-picked
+  N commit(s), keeping parent N**, the selection left as it was. A
   conflict stops it (`operation.panel`): the editor's plan shows as a rebase there (*Rebase in progress*,
   **Continue Rebase**), a `git cherry-pick -m` as a cherry-pick (*Cherry-pick in progress*).
 - **Refuses**: *Could not read the selected commits: <error>*; **Cannot cherry-pick: <error>** (*'<hash>' is not a
@@ -65,6 +67,7 @@ can be reordered, reworded, squashed or dropped.
   `tests/ops_workflows_e2e.rs::a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent`,
   `tests/interactive_rebase_onto.rs::an_interactive_cherry_pick_of_900_commits_is_planned_in_four_short_commands`,
   `app/e2e_tests/diffs.rs::e2e_rebase_editor_cherry_picks_selected_commits_dropping_one`,
+  `app/e2e_tests/diffs.rs::pick_cherry_pick__e2e_the_commits_made_are_selected_and_counted`,
   `app/e2e_tests/rewrite.rs::e2e_cherry_pick_without_prompt_applies_right_away`,
   `tests/replay_git_versions.rs::pick_cherry_pick__keeps_the_graph_order_with_each_git`.
 - **Differs**: the plan is `git rebase -i --autostash HEAD` (`crates/ctrlgit-core/src/interactive_rebase.rs`), which

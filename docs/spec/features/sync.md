@@ -207,7 +207,8 @@ Pushes the branch checked out to where git pushes it; a branch without upstream 
 - **Function**: `ctrlgit_core::ops::push(root, None) -> AppResult<()>` (`push_with`), `ops::push_remote`.
 - **Implemented in**: `CtrlGitApp::push_current` (`crates/ctrlgit-ui/src/app/push_refusal.rs`), `start_push`
   (`PushRequest::Current`, `app/submodule_push.rs`); the result in `app/messages.rs`.
-- **Entry points**: the action bar's **Push ↑N** / **Publish**; *Repository → Push*; **Push to <upstream>** / **Push
+- **Entry points**: the action bar's **Push ↑N** / **Publish**; *Repository → Push* (*Publish* there too when the
+  branch has no upstream: A5); **Push to <upstream>** / **Push
   and set upstream** in the branch's menu; *Commit and Push*; the palette.
 - **Commands**: `PaletteCommand::Push` (*Git: Push to Remote*).
 - **Offered when**: a branch is checked out. When it was rewritten here and its upstream has the old version, the
@@ -397,7 +398,8 @@ commits the branch never had.
   `lease_on_integrated_tip`); `ops::push_destination` for the dialog.
 - **Implemented in**: `CtrlGitApp::open_force_push` and `force_push_reason` (`crates/ctrlgit-ui/src/app.rs`),
   `PromptModal::ForcePushConfirm` (`app/prompt_modal.rs`), `PushRequest::Force` (`app/submodule_push.rs`).
-- **Entry points**: **Force Push…** in the Push button's right-click menu and in the *Repository* menu; **Force Push
+- **Entry points**: **Force Push…** in the Push button's right-click menu and in the *Repository* menu (after a
+  separator, in the warning's color: X12); **Force Push
   branch...** in a branch's menu; **Force Push…** in **Push Rejected**; *Force Push (with lease)* of the drop menu
   (`branch.drag-and-drop`), which asks about the remote branch dropped on and has no plain `--force`; the palette.
 - **Commands**: `PaletteCommand::ForcePush` (*Git: Force Push Current Branch…*).
@@ -423,6 +425,7 @@ commits the branch never had.
   longer shown; push again there*.
 - **Uses**: `submodule.push-first`, `sync.push-refused`, `hooks.retry-without-hooks`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::force_with_lease_refuses_when_the_remote_moved_since_the_last_fetch`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/menus.rs::sync_force_push__e2e_the_repository_menu_sets_force_push_apart`,
   `test_push_ops.rs::force_with_lease_pushes_a_rewritten_branch_nobody_else_touched`,
   `test_push_ops.rs::force_with_lease_protects_a_branch_without_an_upstream`,
   `test_push_ops.rs::a_force_push_of_a_named_branch_pushes_it_where_git_does_and_only_while_checked_out`,

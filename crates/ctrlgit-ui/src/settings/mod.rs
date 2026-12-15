@@ -320,6 +320,10 @@ pub struct SettingsState {
     pub forge_test_status: Option<Result<String, String>>,
     /// Which account `forge_test_status` and `forge_test_loading` are about.
     pub forge_test_target: Option<ForgeTestTarget>,
+    /// The account whose saved token *Clear Token…* asks about.
+    pub confirm_clear_token: Option<ForgeTestTarget>,
+    /// The self-hosted server *Remove…* asks about.
+    pub confirm_remove_server: Option<usize>,
     pub forge_test_loading: bool,
     pub forge_test_rx: Option<crossbeam_channel::Receiver<ForgeTestAnswer>>,
     pub forge_show_token: bool,
@@ -481,6 +485,8 @@ impl Default for SettingsState {
             forge_active_tab: ForgeTab::GitHub,
             forge_test_status: None,
             forge_test_target: None,
+            confirm_clear_token: None,
+            confirm_remove_server: None,
             forge_test_loading: false,
             forge_test_rx: None,
             forge_show_token: false,
@@ -587,6 +593,8 @@ impl SettingsState {
             forge_active_tab: _,
             forge_test_status: _,
             forge_test_target: _,
+            confirm_clear_token: _,
+            confirm_remove_server: _,
             forge_test_loading: _,
             forge_test_rx: _,
             forge_show_token: _,

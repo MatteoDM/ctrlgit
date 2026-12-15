@@ -776,6 +776,9 @@ impl CtrlGitApp {
     /// resolved to commits first, so every diff then reads the same two commits and is cached
     /// by them; their diffs follow as the view asks for them.
     pub(super) fn start_compare(&mut self) {
+        if self.repo_root.is_empty() {
+            return;
+        }
         self.compare_last_key = Some((self.compare_base.clone(), self.compare_target.clone()));
         self.compare_epoch += 1;
         self.compare_files_loading = true;

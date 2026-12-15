@@ -639,7 +639,7 @@ fn e2e_tools_live_in_the_action_bar_and_the_commit_header_does_not_overlap() {
             let repo = fixture_repo(area);
             let mut d = Driver::open_with(&repo, |app| app.config.inspector_width = 260.0);
 
-            for label in ["Folder", "Search", "Terminal"] {
+            for label in ["Folder", "Search", "Open in Terminal"] {
                 let in_bar = d
                     .widget_matches(label)
                     .iter()
@@ -3266,7 +3266,7 @@ fn e2e_staging_a_file_a_filter_makes_equal_to_the_index_is_no_alarm() {
 }
 
 /// When git's view of the working tree is found out of date, a note says so above the graph,
-/// and its *Refresh Git's View* makes `git status` (in a terminal too) right again.
+/// and its *Repair Git's File Status* makes `git status` (in a terminal too) right again.
 #[test]
 fn e2e_repository_health_refreshes_gits_view() {
     run_isolated!("e2e_repository_health_refreshes_gits_view", |area| {
@@ -3288,7 +3288,7 @@ fn e2e_repository_health_refreshes_gits_view() {
         );
         assert_eq!(untracked_listed(&d.app), ["dir/new.txt"]);
 
-        d.click_label("Refresh Git's View");
+        d.click_label(crate::app::top_bar::REPAIR_GIT_FILE_STATUS);
         d.run_until("the refresh of git's view", |app| {
             let status = status_text(app);
             status.contains("up to date") || status.contains("Could not")
@@ -5475,6 +5475,71 @@ fn e2e_section_buttons_of_a_selection_stay_inside_a_narrow_inspector() {
                     let problems = d.layout_problems();
                     assert!(problems.is_empty(), "inspector {width}: {problems:#?}");
                 }
+            }
+        }
+    );
+}
+
+/// *Open This Version* in a commit's file menu shows the file as the commit has it, read-only;
+/// the editors' entries say they open the working tree's file (interface review 0.33, B3).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn history_file_as_committed__e2e_open_this_version_from_the_file_menu_edits_nothing() {
+    run_isolated!(
+        "history_file_as_committed__e2e_open_this_version_from_the_file_menu_edits_nothing",
+        |area| {
+            let repo = fixture_repo(area);
+            // The working tree's a.txt says something else than the commit's.
+            fs::write(repo.join("a.txt"), "changed since\n").expect("edit a.txt");
+            let mut d = Driver::open(&repo);
+            d.click_label("second");
+            d.run_until("the commit's files", |app| app.commit_detail.is_some());
+            d.settle();
+            d.context_click_label("a.txt");
+            d.settle();
+            assert!(d.has("Edit Working-Tree File"), "{:?}", d.visible_labels());
+            assert!(!d.has("Edit in CtrlGit"));
+            d.click_label("Open This Version");
+            d.run_until("the diff", |app| app.inspector_state.diff_content.is_some());
+            d.settle();
+            assert!(d.app.diff_file_mode, "the file is shown whole");
+            assert!(d.has("two"), "{:?}", d.visible_labels());
+            assert!(!d.has("changed since"), "not the working tree's file");
+            assert!(d.app.editors.is_empty(), "a committed file is not edited");
+        }
+    );
+}
+
+/// The palette's archive export says what it exports: the current branch, or the commit
+/// selected in the graph, which it then exports (interface review 0.33, B3).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn patch_export_archive__e2e_the_palette_exports_the_commit_selected() {
+    run_isolated!(
+        "patch_export_archive__e2e_the_palette_exports_the_commit_selected",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+            d.settle();
+            assert_eq!(
+                PaletteCommand::ExportArchive.title_in(&d.app.palette_context()),
+                "Git: Export Current Branch as Archive (.zip / .tar.gz)…"
+            );
+            d.click_label("base");
+            d.run_until("the commit selected", |app| app.commit_detail.is_some());
+            d.settle();
+            assert_eq!(
+                PaletteCommand::ExportArchive.title_in(&d.app.palette_context()),
+                crate::modals::command_palette::EXPORT_SELECTED_COMMIT_ARCHIVE
+            );
+            d.app.execute_palette_command(PaletteCommand::ExportArchive);
+            d.settle();
+            match &d.app.prompt_modal {
+                Some(PromptModal::ExportArchive { tree_ish, .. }) => assert_eq!(tree_ish, &base),
+                _ => panic!("expected Export Archive"),
             }
         }
     );

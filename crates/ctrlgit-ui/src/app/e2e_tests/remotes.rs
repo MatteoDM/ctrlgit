@@ -1,4 +1,5 @@
 //! Push, pull, fetch, clone, and the questions git and ssh ask (credentials).
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 use super::*;
 
@@ -2100,7 +2101,10 @@ fn e2e_settings_cloud_and_forge_integrations() {
         // Clearing a token removes it from the keychain.
         d.click_label("Azure DevOps");
         d.settle();
-        d.click_label("\u{E4A6} Clear Token");
+        d.click_label("\u{E4A6} Clear Token…");
+        d.settle();
+        // Asked first (interface review 0.33, B4).
+        d.click_label("Clear Token");
         d.settle();
         ctrlgit_core::secrets::flush(Duration::from_secs(10));
         assert_eq!(keychain.get("forge:dev.azure.com"), None);
@@ -2456,6 +2460,75 @@ fn e2e_a_renamed_remote_keeps_its_hidden_branches_hidden() {
     );
 }
 
+/// The graph's *Delete remote branch* asks the question the sidebar asks, which names the remote
+/// the branch goes from: it said "origin" for every remote (interface review of 0.33, X1).
+#[test]
+fn branch_delete_remote__e2e_the_graph_asks_as_the_sidebar_and_names_the_remote() {
+    run_isolated!(
+        "branch_delete_remote__e2e_the_graph_asks_as_the_sidebar_and_names_the_remote",
+        |area| {
+            let (_origin, me) = origin_and_clone(area, "me");
+            let upstream = area.join("upstream.git");
+            git(
+                area,
+                &[
+                    "init",
+                    "--bare",
+                    "-q",
+                    "-b",
+                    "main",
+                    upstream.to_str().expect("UTF-8"),
+                ],
+            );
+            git(
+                &me,
+                &[
+                    "remote",
+                    "add",
+                    "upstream",
+                    upstream.to_str().expect("UTF-8"),
+                ],
+            );
+            git(&me, &["push", "-q", "upstream", "main:feature"]);
+            git(&me, &["fetch", "-q", "upstream"]);
+            fs::write(me.join("scratch.txt"), "untracked\n").expect("write scratch.txt");
+            let mut d = Driver::open(&me);
+            d.run_until("upstream/feature", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.remote_branches
+                        .iter()
+                        .any(|b| b.name == "upstream/feature")
+                })
+            });
+            d.context_click_label("base");
+            d.click_label("\u{E4A6} Delete remote branch 'upstream/feature' from upstream...");
+            assert!(
+                d.has(
+                    "Delete branch 'feature' on remote 'upstream'? Everyone who fetches from \
+                       'upstream' will lose it; local branches are kept."
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                !d.has_text_starting_with("Are you sure"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(remote_refs(&upstream), ["refs/heads/feature"]);
+            d.context_click_label("base");
+            d.click_label("\u{E4A6} Delete remote branch 'upstream/feature' from upstream...");
+            d.click_label("Delete remote branch");
+            d.run_until("feature to go from upstream", |app| {
+                app.local_jobs_pending == 0 && status_text(app).starts_with("Deleted remote")
+            });
+            assert_eq!(remote_refs(&upstream), Vec::<String>::new());
+        }
+    );
+}
+
 #[test]
 fn e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation() {
     run_isolated!(
@@ -2499,18 +2572,21 @@ fn e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation() {
             d.click_label("\u{E4A6} Delete remote branch 'origin/topic1' from origin...");
             assert!(
                 matches!(
-                    d.app.prompt_modal,
-                    Some(PromptModal::DeleteRemoteBranchConfirm { .. })
+                    &d.app.prompt_modal,
+                    Some(PromptModal::DestructiveConfirm {
+                        action: DestructiveAction::DeleteRemoteBranches { names },
+                        ..
+                    }) if names == &["origin/topic1".to_string()]
                 ),
                 "{:?}",
                 d.visible_labels()
             );
-            d.click_label("Cancel (Esc)");
+            d.key(Key::Escape, Modifiers::NONE);
             d.settle();
             assert!(has_ref("refs/heads/topic1"));
             d.context_click_label("base");
             d.click_label("\u{E4A6} Delete remote branch 'origin/topic1' from origin...");
-            d.click_label("Delete from Remote");
+            d.click_label("Delete remote branch");
             d.run_until("topic1 to go", |app| {
                 app.local_jobs_pending == 0
                     && app.repo_state.as_ref().is_some_and(|r| {
@@ -3265,9 +3341,12 @@ fn e2e_wide_dialogs_keep_their_title_bar_over_their_content() {
                     },
                 ),
                 (
-                    "Confirm Delete Remote Branch",
-                    PromptModal::DeleteRemoteBranchConfirm {
-                        name: "origin/alxsa-tiff-sub-8-bit-fix".into(),
+                    "Delete Remote Branch",
+                    PromptModal::DestructiveConfirm {
+                        action: DestructiveAction::DeleteRemoteBranches {
+                            names: vec!["origin/alxsa-tiff-sub-8-bit-fix".into()],
+                        },
+                        read: crate::app::prompt_modal::GuardRead::NotAsked,
                     },
                 ),
                 (

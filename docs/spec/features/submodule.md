@@ -19,7 +19,9 @@ checked out, or is in the middle of something.
 - **Implemented in**: `crates/ctrlgit-ui/src/sidebar/mod.rs` (SUBMODULES section), `crates/ctrlgit-core/src/repo.rs`
   (`submodule_read_interval`, `submodule_looks`), `crates/ctrlgit-ui/src/app/refresh.rs` (`read_submodules_next_time`).
 - **Entry points**: the sidebar's **Refs** tab, section **SUBMODULES** with its count and its **+** (*Add
-  submodule...*, `submodule.add`); a row's `⋮` button or right click opens its menu; a click, a double click or `Enter`
+  submodule...*, `submodule.add`); a row's `⋮` button or right click opens its menu: *Open*, *Update*, *Edit*, *Sync URL*,
+  the paths (*Copy Relative Path* copies the path and says *Copied path: <path>*), then *Deinitialize* and, red,
+  *Discard Submodule Changes…* and *Delete This Submodule…*; a click, a double click or `Enter`
   on a row opens the submodule (`submodule.open`). Below the rows, **Sync all** and **Update all**.
 - **Reads**: the gitlinks of the index (a `.gitmodules` section without a gitlink is no submodule), `.gitmodules`,
   each submodule's HEAD and branch; with *Show submodule status* on, each checked-out submodule's working tree in
@@ -41,7 +43,9 @@ checked out, or is in the middle of something.
   `submodule_management.rs::the_ignore_setting_of_a_submodule_is_followed_as_git_status_does`,
   `submodule_management.rs::the_interval_of_the_submodules_status_is_followed`,
   `crates/ctrlgit-core/tests/submodule_orphan_entry.rs::a_gitmodules_entry_with_no_gitlink_is_no_submodule`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_submodule_row_shows_its_changes_and_its_commits_ahead_and_behind`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_submodule_row_shows_its_changes_and_its_commits_ahead_and_behind`,
+  `submodules.rs::submodule_status__e2e_copy_relative_path_copies_the_path_and_says_so`,
+  `submodules.rs::submodule_status__e2e_the_menu_starts_with_open_and_ends_with_delete`.
 
 Acceptance:
 

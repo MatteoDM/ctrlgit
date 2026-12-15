@@ -193,9 +193,11 @@ ctrlgit-app/
 | :--- | :--- | :--- |
 | **Quick File Open** | `Ctrl + P` | Global: fuzzy find and open repository file |
 | **Command Palette** | `Ctrl + Shift + P` | Global: Git actions, view toggles, commands |
-| **New / Close Repo Tab** | `Ctrl + T` / `Ctrl + W` | Global: multi-repository workspace tabs |
+| **New Tab** | `Ctrl + T` | Global: a tab with the first screen; the repository opened from it takes its place |
+| **Close** | `Ctrl + W` | The file shown, else the tab (a repository's only tab stays) |
+| **Quit** | `Ctrl + Q` | Global: asks first about work that would be lost |
 | **Switch Repo Tab** | `Ctrl + Tab` / `Ctrl + Shift + Tab` | Global: cycle active repository tab |
-| **Toggle Reflog Timeline** | `Ctrl + H` | Global: inspect reflog history and restore |
+| **Reflog Explorer** | `Ctrl + H` | Global: inspect reflog history and restore |
 | **Navigate Files / Lists** | `↑` / `↓` | Inspector / Diff Viewer / Reflog / Compare / Settings |
 | **Previous / Next File** | `Alt + ↑` / `Alt + ↓` | Diff Viewer / File View / Compare |
 | **Stage / Unstage the File Shown, Then the Next** | `Space` | Working Changes |
@@ -212,15 +214,15 @@ ctrlgit-app/
 | **Open Repository** | `Ctrl + O` | Global |
 | **Repository Management (Clone)** | `Ctrl + Shift + O` | Global: Open / Clone / Init, clone from a URL or from a hosting account |
 | **Zoom In / Out / Reset** | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Global |
-| **Toggle Diagnostic Console** | `Ctrl + \`` or `Ctrl + J` | Global |
+| **Toggle Git Console** | `Ctrl + J` | Global |
+| **Toggle Terminal Drawer** | ``Ctrl + ` `` | Global, also from the shell |
 | **Open / Exit Settings** | `Ctrl + ,` | Global |
 | **Toggle Sidebar** | `Ctrl + Shift + B` | Global |
 | **Toggle Inspector** | `Ctrl + B` | Global |
 | **Close Modal / Exit Settings** | `Esc` | Global |
-| **Return to the Main Repository** | `Alt + Left` / mouse back | Submodule, with no diff or file open (one open closes first) |
+| **Back** | `Alt + Left` / mouse back | Diff, file, merge tool or Settings: closes it; Markdown preview: the links followed, then the diff it was opened from; submodule with nothing of these open: the main repository |
 | **Toggle Word Wrap** | `Alt + Z` | Diff / File view / Compare |
 | **Toggle Markdown Preview** | `Ctrl + Shift + V` | File view / Diff of a `.md` file |
-| **Back Along the Preview's Links** | `Alt + Left` / mouse back | Markdown preview: the links followed, then the diff it was opened from |
 | **Scroll the Preview** | `↑` / `↓`, `Page Up` / `Page Down`, `Home` / `End` | Markdown preview, under the pointer or after a click in it |
 | **Select Text** | Drag, `Shift + Arrows`, double-click a word (`Esc` clears it) | Diff / File view |
 | **Copy / Select All** | `Ctrl + C` / `Ctrl + A` | Diff / File view / Compare |
@@ -434,6 +436,7 @@ The file is written by the Settings view (and saved again on exit); every key is
   "ctrlgit.diffTool.command": "",
   "ctrlgit.confirm.hardReset": true,
   "ctrlgit.confirm.discardAll": true,
+  "ctrlgit.confirm.deleteBranch": true,
   "ctrlgit.forge.ciStatus": true,
   "ctrlgit.forge.pullRequests": true,
   "ctrlgit.forge.pullRequestsAutoLoad": true,

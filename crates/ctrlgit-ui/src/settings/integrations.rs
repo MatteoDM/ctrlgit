@@ -481,8 +481,14 @@ fn sign_in_button(
         return;
     }
     let missing = matches!(state.gcm.installed, Some(Err(_)));
-    let button = ui
-        .add_enabled(!missing && running.is_none(), egui::Button::new(label))
+    let why = if missing {
+        Some("Git Credential Manager is not installed")
+    } else if running.is_some() {
+        Some("A sign-in is running in the browser")
+    } else {
+        None
+    };
+    let button = crate::buttons::add_or_why(ui, why, egui::Button::new(label))
         .on_hover_text(
             "Git Credential Manager opens the sign-in in your browser and keeps the token, as it does for git's HTTPS remotes",
         );
@@ -630,7 +636,11 @@ fn test_row(
     let mine = state.forge_test_target == Some(target);
     ui.horizontal(|ui| {
         if state.forge_test_loading && mine {
-            ui.add_enabled(false, egui::Button::new("Testing Connection..."));
+            crate::buttons::add_or_why(
+                ui,
+                Some("Testing the connection…"),
+                egui::Button::new("Testing Connection..."),
+            );
             ui.spinner();
             ui.label(
                 egui::RichText::new(format!("Connecting to {}...", kind.label()))
@@ -640,12 +650,16 @@ fn test_row(
         } else {
             let signed_in_with_gcm = account.auth == AccountAuth::CredentialManager;
             let has_token = !account.token.trim().is_empty();
-            let test_btn = ui
-                .add_enabled(
-                    (has_token || signed_in_with_gcm) && !state.forge_test_loading,
-                    egui::Button::new("\u{E2DE} Test Connection"),
-                )
-                .on_hover_text("Ask the service who the token belongs to");
+            let why = if state.forge_test_loading {
+                Some("Another connection is being tested")
+            } else if !(has_token || signed_in_with_gcm) {
+                Some("Paste a token, or sign in with the browser, first")
+            } else {
+                None
+            };
+            let test_btn =
+                crate::buttons::add_or_why(ui, why, egui::Button::new("\u{E2DE} Test Connection"))
+                    .on_hover_text("Ask the service who the token belongs to");
             if test_btn.clicked() {
                 state.forge_test_loading = true;
                 state.forge_test_status = None;
@@ -661,14 +675,11 @@ fn test_row(
             if has_token
                 && !signed_in_with_gcm
                 && ui
-                    .button("\u{E4A6} Clear Token")
-                    .on_hover_text("Remove the saved token")
+                    .button("\u{E4A6} Clear Token…")
+                    .on_hover_text("Remove the saved token, after asking")
                     .clicked()
             {
-                account.token.clear();
-                if mine {
-                    state.forge_test_status = None;
-                }
+                state.confirm_clear_token = Some(target);
             }
         }
         if mine && let Some(answer) = &state.forge_test_status {
@@ -678,6 +689,25 @@ fn test_row(
             }
         }
     });
+    // Asked first: a token cleared has to be made again on the service (interface review
+    // 0.33, B4).
+    if state.confirm_clear_token == Some(target) {
+        let question = format!(
+            "Clear the saved token? It is not revoked on {}: to use this account again, paste it or make a new one there.",
+            kind.label()
+        );
+        match crate::buttons::inline_question(ui, &question, "Clear Token") {
+            Some(true) => {
+                account.token.clear();
+                state.confirm_clear_token = None;
+                if mine {
+                    state.forge_test_status = None;
+                }
+            }
+            Some(false) => state.confirm_clear_token = None,
+            None => {}
+        }
+    }
 }
 
 /// The self-hosted servers, each with its service, URL and token, and the form that adds one.
@@ -713,8 +743,8 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
                     ("forge-server-head", index),
                     160.0,
                     |ui| {
-                        if ui.small_button("\u{E4F6} Remove").clicked() {
-                            remove = Some(index);
+                        if ui.small_button("\u{E4F6} Remove…").clicked() {
+                            state.confirm_remove_server = Some(index);
                         }
                         let label = if *enabled { "Enabled" } else { "Disabled" };
                         if ui.selectable_label(*enabled, label).clicked() {
@@ -727,6 +757,20 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
                             .on_hover_text(&title);
                     },
                 );
+                if state.confirm_remove_server == Some(index) {
+                    let question = format!(
+                        "Remove the server {}? Its address, token and settings go from CtrlGit; the token is not revoked on the server.",
+                        server.host
+                    );
+                    match crate::buttons::inline_question(ui, &question, "Remove Server") {
+                        Some(true) => {
+                            remove = Some(index);
+                            state.confirm_remove_server = None;
+                        }
+                        Some(false) => state.confirm_remove_server = None,
+                        None => {}
+                    }
+                }
                 ui.horizontal_wrapped(|ui| {
                     for choice in SERVER_KINDS {
                         if ui.selectable_label(kind == choice, choice.label()).clicked()
@@ -772,6 +816,7 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
         state.forge_test_status = None;
         state.forge_test_rx = None;
         state.forge_test_loading = false;
+        state.confirm_clear_token = None;
         state.ssh.server_removed(index);
         changed = true;
     }
@@ -903,14 +948,19 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
                 "The PULL REQUESTS section of the sidebar, Create Pull Request and Check Out Pull Request (ctrlgit.forge.pullRequests). Off, CtrlGit sends no request for them",
                 &mut config.pull_requests_enabled,
             );
-            ui.add_enabled_ui(config.pull_requests_enabled, |ui| {
-                changed |= setting_toggle_row(
-                    ui,
-                    "Load the list automatically",
-                    "Read the pull requests when a repository opens and at each refresh (ctrlgit.forge.pullRequestsAutoLoad). Off, only when you click Refresh in their section or run Git: Refresh Pull Requests",
-                    &mut config.pull_requests_auto_load,
-                );
-            });
+            crate::buttons::ui_or_why(
+                ui,
+                (!config.pull_requests_enabled)
+                    .then_some("Pull requests are off: turn them on above"),
+                |ui| {
+                    changed |= setting_toggle_row(
+                        ui,
+                        "Load the list automatically",
+                        "Read the pull requests when a repository opens and at each refresh (ctrlgit.forge.pullRequestsAutoLoad). Off, only when you click Refresh in their section or run Git: Refresh Pull Requests",
+                        &mut config.pull_requests_auto_load,
+                    );
+                },
+            );
             changed |= setting_toggle_row(
                 ui,
                 "CI Status",

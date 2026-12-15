@@ -537,6 +537,10 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.confirm.clearStashes", default = "default_true")]
     pub confirm_clear_stashes: bool,
 
+    /// Ask before deleting one local branch (`git branch -d`, which keeps a branch not merged).
+    #[serde(rename = "ctrlgit.confirm.deleteBranch", default = "default_true")]
+    pub confirm_delete_branch: bool,
+
     /// Push after each commit: *Push* beside the commit button.
     #[serde(rename = "ctrlgit.commit.pushAfterCommit", default = "default_false")]
     pub commit_push_after: bool,
@@ -1605,6 +1609,7 @@ impl Default for AppConfig {
             confirm_hard_reset: default_true(),
             confirm_drop_stash: default_true(),
             confirm_clear_stashes: default_true(),
+            confirm_delete_branch: default_true(),
             commit_push_after: default_false(),
             pull_autostash: default_true(),
             checkout_autostash: default_true(),
@@ -2998,6 +3003,14 @@ mod tests {
         );
         assert!(!config.lfs_auto_prune);
         assert_eq!(config.lfs_prune_older_than_days, 30);
+    }
+
+    #[test]
+    fn older_config_files_ask_before_deleting_a_branch() {
+        let (config, _) = parse_config(r#"{"ctrlgit.confirm.dropStash": false}"#);
+        assert!(config.confirm_delete_branch);
+        let (config, _) = parse_config(r#"{"ctrlgit.confirm.deleteBranch": false}"#);
+        assert!(!config.confirm_delete_branch);
     }
 
     #[test]

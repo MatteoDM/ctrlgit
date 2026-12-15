@@ -3119,3 +3119,61 @@ fn e2e_a_submodule_is_opened_and_deinitialized_from_the_palette() {
         }
     );
 }
+
+/// *Copy Relative Path* of a submodule copies its path and says it copied a path, not a
+/// branch name (interface review 0.33, B3).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn submodule_status__e2e_copy_relative_path_copies_the_path_and_says_so() {
+    run_isolated!(
+        "submodule_status__e2e_copy_relative_path_copies_the_path_and_says_so",
+        |area| {
+            let f = fixture(area);
+            let mut d = Driver::open(&f.parent);
+            d.settle();
+            d.run_until("the submodule", |app| submodule(app, "deps/lib").is_some());
+            d.settle();
+            d.click_label("Submodule actions: deps/lib");
+            d.settle();
+            d.click_label("\u{E1CA} Copy Relative Path");
+            d.settle();
+            assert_eq!(d.copied.as_deref(), Some("deps/lib"));
+            assert_eq!(status_text(&d.app), "Copied path: deps/lib");
+        }
+    );
+}
+
+/// A submodule's menu starts with what is done every day (open, update, edit) and ends with
+/// what discards or deletes (red: seen in the window) (interface review 0.33, X10).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn submodule_status__e2e_the_menu_starts_with_open_and_ends_with_delete() {
+    run_isolated!(
+        "submodule_status__e2e_the_menu_starts_with_open_and_ends_with_delete",
+        |area| {
+            let f = fixture(area);
+            let mut d = Driver::open(&f.parent);
+            d.settle();
+            d.run_until("the submodule", |app| submodule(app, "deps/lib").is_some());
+            d.settle();
+            d.click_label("Submodule actions: deps/lib");
+            d.settle();
+            let order = [
+                "\u{E256} Open This Submodule",
+                "\u{E094} Update deps/lib",
+                "\u{E3B4} Edit deps/lib\u{2026}",
+                "\u{E1CA} Copy Relative Path",
+                "\u{E08A} Discard Submodule Changes\u{2026}",
+                "\u{E4A6} Delete This Submodule\u{2026}",
+            ];
+            let tops: Vec<f32> = order
+                .iter()
+                .map(|label| text_rect(&d, label).top())
+                .collect();
+            assert!(
+                tops.windows(2).all(|pair| pair[0] < pair[1]),
+                "{order:?} at {tops:?}"
+            );
+        }
+    );
+}

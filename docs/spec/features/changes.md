@@ -604,7 +604,7 @@ Acceptance:
 - [ ] A `.gitignore` with CRLF line endings gets the new line with `\r\n`.
 - [ ] *All '*.log' Files* hides every untracked `.log` file from Unstaged after the refresh.
 
-### `changes.refresh-git-view` — Refresh Git's view of the working tree
+### `changes.refresh-git-view` — Repair Git's file status
 
 Rewrites the index from the files, without git's untracked cache and file system monitor, when `git status` lists
 files that are gone or misses new ones; for CtrlGit and for git in a terminal.
@@ -614,10 +614,11 @@ files that are gone or misses new ones; for CtrlGit and for git in a terminal.
   (`crates/ctrlgit-core/src/ops/git_view.rs`).
 - **Implemented in**: `crates/ctrlgit-ui/src/app/git_view.rs`: `refresh_git_view`, `render_git_view_note`; the
   *Repository* menu (`app/top_bar.rs`).
-- **Entry points**: the note above the graph **Git's view of the working tree is out of date** with **Refresh Git's
-  View** and **Dismiss**; **Refresh Git's View** in the *Repository* menu; the command palette.
-- **Commands**: `PaletteCommand::RefreshGitView` (*Git: Refresh Git's View of the Working Tree (git status without its
-  caches)*).
+- **Entry points**: the note above the graph **Git's view of the working tree is out of date** with **Repair Git's File
+  Status** and **Dismiss**; **Repair Git's File Status** in the *Repository* menu, in the maintenance group beside
+  *Large Repository Settings…* (it was *Refresh Git's View*, beside F5's *Refresh*: interface review 0.33, A6); the
+  command palette.
+- **Commands**: `PaletteCommand::RefreshGitView` (*Git: Repair Git's File Status (git status without its caches)*).
 - **Offered when**: always with a repository open; the note when the refresh found `git status` out of date
   (`WorkingState::git_view_out_of_date`, with a sparse index).
 - **Plan**: `git -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain` with
@@ -639,7 +640,7 @@ files that are gone or misses new ones; for CtrlGit and for git in a terminal.
 
 Acceptance:
 
-- [ ] After a folder's mtime is put back over a deleted untracked file, *Git: Refresh Git's View…* makes `git status
+- [ ] After a folder's mtime is put back over a deleted untracked file, *Git: Repair Git's File Status…* makes `git status
       --porcelain` stop listing it.
 - [ ] It runs `git -c core.fsmonitor=false -c core.untrackedCache=false status --porcelain` and leaves
       `core.untrackedCache` and `core.fsmonitor` as they were.

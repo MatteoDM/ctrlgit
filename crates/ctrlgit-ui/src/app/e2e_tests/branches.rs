@@ -64,7 +64,8 @@ fn e2e_sidebar_deletes_a_merged_branch_from_its_context_menu() {
             let mut d = Driver::open(&repo);
 
             d.context_click_label("Local branch old");
-            d.click_label("\u{E4A6} Delete Branch");
+            d.click_label("\u{E4A6} Delete Branch...");
+            d.click_label("Delete branch");
             d.run_until("the branch to disappear from the sidebar state", |app| {
                 app.repo_state
                     .as_ref()
@@ -483,7 +484,7 @@ fn e2e_graph_branch_label_menu_renames_the_branch() {
         hover(&mut d, main);
         d.context_click_label("Branch label topic");
         assert!(d.has("\u{E182} Checkout Branch"));
-        assert!(d.has("\u{E4A6} Delete Branch"));
+        assert!(d.has("\u{E4A6} Delete Branch..."));
         d.click_label("\u{E3B4} Rename Branch...");
         assert!(matches!(
             d.app.prompt_modal,
@@ -1734,7 +1735,7 @@ fn e2e_muted_branches_and_rerere_info() {
         );
 
         // 4. Unmute all elements via banner
-        d.click_label("\u{E220} Show All (Unmute All)");
+        d.click_label(crate::app::SHOW_ALL_HIDDEN);
         d.run_until("all elements to be unmuted", |app| {
             !app.is_refreshing
                 && app.muted_branches.is_empty()
@@ -3283,7 +3284,7 @@ fn e2e_the_menu_of_a_long_named_branch_fits_the_narrowest_window() {
             }
 
             // Delete Branch, the last entries, reached with the wheel.
-            let delete = "\u{E4A6} Delete Branch";
+            let delete = "\u{E4A6} Delete Branch...";
             let mut reached = false;
             // Over the menu's first entry: the menu stays where it is while its body scrolls.
             let over = d
@@ -3315,6 +3316,118 @@ fn e2e_the_menu_of_a_long_named_branch_fits_the_narrowest_window() {
                 ));
             }
             assert!(problems.is_empty(), "{problems:#?}");
+        }
+    );
+}
+
+/// One branch deleted from the sidebar or from the graph's commit menu is asked first, as
+/// several are, red in both; with *Delete branch* off in Confirmations it goes at once
+/// (interface review 0.33, X2).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn branch_delete__e2e_one_branch_is_asked_first_from_the_sidebar_and_the_graph() {
+    run_isolated!(
+        "branch_delete__e2e_one_branch_is_asked_first_from_the_sidebar_and_the_graph",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "old", "HEAD~1"]);
+            git(&repo, &["branch", "older", "HEAD~1"]);
+            let mut d = Driver::open(&repo);
+            let asked = |app: &CtrlGitApp, name: &str| {
+                matches!(
+                    &app.prompt_modal,
+                    Some(PromptModal::DestructiveConfirm {
+                        action: crate::app::prompt_modal::DestructiveAction::DeleteBranch { name: n },
+                        ..
+                    }) if n == name
+                )
+            };
+
+            // The sidebar: asked, and Cancel keeps it.
+            d.context_click_label("Local branch old");
+            d.click_label("\u{E4A6} Delete Branch...");
+            assert!(asked(&d.app, "old"), "{:?}", d.app.prompt_modal);
+            assert!(d.has(
+                "Delete branch 'old'? Git deletes it only when its commits are merged; if they \
+                 are not, you are asked again before Force Delete."
+            ));
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(git_stdout(&repo, &["branch", "--list", "old"]).contains("old"));
+
+            // The graph's commit menu: asked the same way.
+            d.context_click_label("base");
+            d.click_label("\u{E4A6} Delete branch 'old'...");
+            assert!(asked(&d.app, "old"), "{:?}", d.app.prompt_modal);
+            d.click_label("Delete branch");
+            d.run_until("old deleted", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branches.iter().all(|b| b.name != "old"))
+            });
+
+            // Turned off: at once.
+            d.app.config.confirm_delete_branch = false;
+            d.context_click_label("Local branch older");
+            d.click_label("\u{E4A6} Delete Branch...");
+            assert!(d.app.prompt_modal.is_none(), "not asked when turned off");
+            d.run_until("older deleted", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branches.iter().all(|b| b.name != "older"))
+            });
+        },
+    );
+}
+
+/// At 700 px the bar of what the graph hides keeps its sentence left of *Show All*, cut with
+/// "…" and whole on hover, with one eye (interface review 0.33, F2: the text ran under the
+/// button, and an eye in the text made two).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_hide_ref__e2e_the_hidden_bar_fits_700_px_with_one_eye() {
+    run_isolated!(
+        "graph_hide_ref__e2e_the_hidden_bar_fits_700_px_with_one_eye",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["branch", "feature-xyz"]);
+            let mut d = Driver::open(&repo);
+            d.viewport = vec2(700.0, 800.0);
+            let ctx = d.ctx.clone();
+            d.app
+                .handle_branch_action(&ctx, BranchAction::ToggleMute("feature-xyz".to_string()));
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::ToggleHideTags);
+            d.app
+                .handle_sidebar_action(&ctx, SidebarAction::ToggleHideStashes);
+            d.run_until("all hidden", |app| {
+                !app.is_refreshing && app.hide_tags && app.hide_stashes
+            });
+            d.settle_until_still();
+            let button = d
+                .widget_matches(crate::app::SHOW_ALL_HIDDEN)
+                .first()
+                .map(|w| w.rect)
+                .unwrap_or_else(|| panic!("Show All: {:?}", d.visible_labels()));
+            let sentence = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.starts_with("Elements hidden in graph"))
+                .unwrap_or_else(|| panic!("the sentence: {:?}", d.visible_labels()));
+            assert!(
+                sentence.rect.right() <= button.left(),
+                "the sentence {:?} stops before the button {:?}",
+                sentence.rect,
+                button
+            );
+            assert!(
+                !d.texts.iter().any(|hit| hit.text.contains('\u{E220}')),
+                "one eye, painted"
+            );
         }
     );
 }

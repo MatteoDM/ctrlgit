@@ -3,6 +3,33 @@
 
 use super::*;
 
+/// The tab of the first screen, in [`CtrlGitApp::open_repo_tabs`]: no repository
+/// ([`CtrlGitApp::open_new_tab`]).
+pub(crate) const NEW_TAB: &str = "";
+
+/// Why Ctrl+W leaves a repository's only tab, and why the palette can't close it.
+pub(crate) const ONLY_TAB: &str =
+    "Only one tab is open, and it stays: Close closes the file shown, or a tab when there are more";
+
+/// Why Ctrl+T opens no other new tab.
+pub(crate) const NEW_TAB_SHOWN: &str =
+    "This tab is a new one already: open, clone or create a repository from it";
+
+/// Why Ctrl+T opens no tab on the first screen, before any repository is open.
+pub(crate) const FIRST_SCREEN_SHOWN: &str =
+    "The first screen is shown: open, clone or create a repository from it";
+
+/// Why *New Tab* opens nothing: the first screen is shown already, in a new tab or before any.
+pub(crate) fn why_no_new_tab(tabs: &[String], root: &str) -> Option<&'static str> {
+    if !root.is_empty() {
+        None
+    } else if tabs.iter().any(|tab| tab == NEW_TAB) {
+        Some(NEW_TAB_SHOWN)
+    } else {
+        Some(FIRST_SCREEN_SHOWN)
+    }
+}
+
 impl CtrlGitApp {
     /// File > Open Repository (Ctrl+O): the system's folder dialog, from the folder that holds
     /// the open repository, where its neighbours are. The pick arrives on `folder_pick_rx`.
@@ -63,6 +90,13 @@ impl CtrlGitApp {
 
     pub fn close_repo_tab(&mut self, index: usize) {
         if index >= self.open_repo_tabs.len() {
+            return;
+        }
+        // A repository's only tab is not closed (no question asked about leaving it): closing it
+        // opened the folder dialog (interface review 0.33, X7). The new tab alone goes, and the
+        // first screen stays.
+        if self.open_repo_tabs.len() == 1 && self.open_repo_tabs[index] != NEW_TAB {
+            self.set_status(ONLY_TAB);
             return;
         }
         let is_active = self.open_repo_tabs[index] == self.repo_root;
@@ -145,7 +179,11 @@ impl CtrlGitApp {
         }
         let is_active = self.open_repo_tabs[index] == self.repo_root;
         if self.open_repo_tabs.len() <= 1 {
-            self.open_repository_dialog();
+            if self.open_repo_tabs[index] == NEW_TAB {
+                self.open_repo_tabs.clear();
+            } else {
+                self.set_status(ONLY_TAB);
+            }
             return;
         }
         let removed = self.open_repo_tabs.remove(index);
@@ -183,6 +221,33 @@ impl CtrlGitApp {
         // Saved now, whatever opens next: a tab closed is not reopened at the next start.
         self.remember_open_tabs();
         let _ = ctrlgit_core::config::save_config(&self.config);
+    }
+
+    /// *File → New Tab* (Ctrl+T, the tab bar's +): a tab with the first screen, from which a
+    /// repository is opened, cloned or created in its place (interface review 0.33, C4). The
+    /// repository left keeps its tab, as a switch to another tab leaves it.
+    pub fn open_new_tab(&mut self) {
+        if let Some(why) = why_no_new_tab(&self.open_repo_tabs, &self.repo_root) {
+            self.set_status(why);
+            return;
+        }
+        self.open_repository(NEW_TAB.to_string());
+    }
+
+    /// Ctrl+W: the file shown closes first, then the tab; a repository's only tab stays, and
+    /// the status bar says why (interface review 0.33, X7).
+    pub(super) fn close_view_or_tab(&mut self, next_close_tab: &mut Option<usize>) {
+        if self.editor_file_path.is_some() {
+            self.close_file_view();
+        } else if let Some(pos) = self
+            .open_repo_tabs
+            .iter()
+            .position(|r| r == &self.repo_root)
+        {
+            *next_close_tab = Some(pos);
+        } else {
+            self.set_status("Nothing to close: no file or tab is open");
+        }
     }
 
     pub fn next_repo_tab(&mut self) {
@@ -657,15 +722,23 @@ impl CtrlGitApp {
             self.trust_at_startup = false;
             self.reads_pending = self.reads_pending.saturating_sub(1);
         }
+        // The new tab (`NEW_TAB`): the first screen, with nothing to read, trust or watch.
+        let blank = path == NEW_TAB;
+        if blank && self.repo_root.is_empty() {
+            return;
+        }
         // A repository deleted or moved since it was listed: forget it and stay on the current
         // one, or, if that is gone too, open the first listed repository that still exists. A
         // `.git` that is there but leads nowhere (a dangling link) is not gone: trusted, it
         // opens as an empty `.git` folder does ([`has_dot_git`]).
-        if !has_dot_git(&path) {
+        if !blank && !has_dot_git(&path) {
             self.config.remove_repo(&path);
             let _ = ctrlgit_core::config::save_config(&self.config);
             let message = format!("{path} is no longer a Git repository; removed from the list");
-            let current_is_valid = has_dot_git(&self.repo_root);
+            // The new tab shown is as valid as a repository: it stays, with the first screen.
+            let current_is_valid = has_dot_git(&self.repo_root)
+                || (self.repo_root.is_empty()
+                    && self.open_repo_tabs.iter().any(|tab| tab == NEW_TAB));
             if !current_is_valid {
                 let fallback = self
                     .config
@@ -688,13 +761,17 @@ impl CtrlGitApp {
             self.set_status(message);
             return;
         }
-        let path = canonical_path(std::path::Path::new(&path))
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or(path);
+        let path = if blank {
+            path
+        } else {
+            canonical_path(std::path::Path::new(&path))
+                .map(|p| p.to_string_lossy().to_string())
+                .unwrap_or(path)
+        };
 
         // Nothing of a repository that runs commands of its own is read before the user trusts
         // it: the current repository stays open meanwhile.
-        if path != self.repo_root {
+        if !blank && path != self.repo_root {
             match self.trust_known(&path) {
                 Some((_, true)) => {}
                 Some((key, false)) => {
@@ -714,11 +791,26 @@ impl CtrlGitApp {
             .take()
             .filter(|(target, left)| *target == path && *left == self.repo_root)
             .and_then(|(_, left)| self.open_repo_tabs.iter().position(|tab| *tab == left));
+        // A repository opened from the new tab takes its place, as a page opened from a
+        // browser's new tab does. One that has a tab already is shown there, and the new tab
+        // stays where it is: so it does when another tab is clicked, `Ctrl+Tab` or picked in
+        // the palette, as a browser's new tab stays, whatever opens it (a question, a trust
+        // check) on the way.
+        let new_tab = (!blank && self.repo_root.is_empty() && !self.open_repo_tabs.contains(&path))
+            .then(|| self.open_repo_tabs.iter().position(|tab| tab == NEW_TAB))
+            .flatten();
+        if let Some(index) = new_tab {
+            self.open_repo_tabs[index] = path.clone();
+        }
         if !path.is_empty() && !self.open_repo_tabs.contains(&path) {
             match replaced {
                 Some(index) => self.open_repo_tabs[index] = path.clone(),
                 None => self.open_repo_tabs.push(path.clone()),
             }
+        }
+        if blank && !self.open_repo_tabs.iter().any(|tab| tab == NEW_TAB) {
+            // At the end, as a browser's Ctrl+T.
+            self.open_repo_tabs.push(NEW_TAB.to_string());
         }
 
         // A commit message edited for the operation in progress waits for the return.
@@ -821,8 +913,9 @@ impl CtrlGitApp {
         self.hex_diff_state.reset_cache();
         self.hex_diff_override = None;
         self.ai_generating = false;
+        // No git asked about the new tab's no repository (F1).
         self.inspector_state.gpg_sign =
-            ctrlgit_core::ops::is_commit_gpgsign_enabled(&self.repo_root);
+            !blank && ctrlgit_core::ops::is_commit_gpgsign_enabled(&self.repo_root);
         self.inspector_state.gpg_sign_toggled = false;
         self.redo_available = false;
         self.selected_hashes.clear();
@@ -895,6 +988,18 @@ impl CtrlGitApp {
         // Invalidate previous in-flight refreshes
         self.refresh_epoch += 1;
         let epoch = self.refresh_epoch;
+        if blank {
+            // The first screen: nothing to read or watch, and not a repository to remember.
+            self.repo_state = None;
+            self.is_refreshing = false;
+            self.working_read_at = None;
+            self.refresh_cursor = None;
+            self.pending_full_refresh = false;
+            self._watcher_handle = None;
+            self.remember_open_tabs();
+            let _ = ctrlgit_core::config::save_config(&self.config);
+            return;
+        }
         self.is_refreshing = true;
         self.refresh_started_at = Instant::now();
         // The list of changes shown next is the cache's, or none: read again before it is

@@ -2695,7 +2695,8 @@ fn e2e_a_hooks_retry_is_in_the_palette() {
         assert!(
             PaletteCommand::ContinueWithoutHooks
                 .unavailable(&context)
-                .is_some_and(|why| why.contains("Git: Retry Without Hooks")),
+                // The command as the palette lists it (interface review 0.33, C8).
+                .is_some_and(|why| why.contains("Git: Retry Without pre-rebase runs again")),
             "{:?}",
             PaletteCommand::ContinueWithoutHooks.unavailable(&context)
         );

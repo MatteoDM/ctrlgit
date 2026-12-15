@@ -176,7 +176,8 @@ impl TerminalDrawerState {
     }
 
     /// While the terminal has the keyboard, takes this frame's keys, text and clipboard events
-    /// out of the input, so Escape, Ctrl+Z and the other shortcuts reach the shell, not CtrlGit.
+    /// out of the input, so Escape, Ctrl+Z and the other shortcuts reach the shell, not CtrlGit;
+    /// but for the two the window keeps ([`window_keeps`]): the palette and the drawer's own key.
     pub fn capture_input(&mut self, ctx: &egui::Context) {
         if !self.is_open || !ctx.memory(|m| m.has_focus(Self::id())) {
             return;
@@ -185,6 +186,9 @@ impl TerminalDrawerState {
             let mut kept = Vec::with_capacity(input.events.len());
             for event in input.events.drain(..) {
                 match event {
+                    Event::Key { key, modifiers, .. } if window_keeps(key, modifiers) => {
+                        kept.push(event)
+                    }
                     Event::Key { .. }
                     | Event::Text(_)
                     | Event::Paste(_)
@@ -420,6 +424,15 @@ fn resolve_color(color: vt100::Color, default: Color32, bold: bool) -> Color32 {
         vt100::Color::Idx(i) => ansi_color(i),
         vt100::Color::Rgb(r, g, b) => Color32::from_rgb(r, g, b),
     }
+}
+
+/// The keys the window keeps while the terminal has the keyboard (interface review 0.33, C7,
+/// X6): the command palette (Ctrl+Shift+P) and the terminal drawer's own key (Ctrl+`), to
+/// close it. Neither means anything to a shell.
+pub(crate) fn window_keeps(key: Key, modifiers: Modifiers) -> bool {
+    let palette = key == Key::P && modifiers.command && modifiers.shift && !modifiers.alt;
+    let drawer = key == Key::Backtick && modifiers.ctrl && !modifiers.shift && !modifiers.alt;
+    palette || drawer
 }
 
 /// Bytes a key sends to the shell, as xterm sends them.

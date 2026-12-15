@@ -1,6 +1,6 @@
 //! git's view of the working tree: when the refresh finds `git status` disagreeing with the
 //! files (`ctrlgit_core::git::status_choice`, its untracked cache out of date), a note above
-//! the graph says so, and *Refresh Git's View* (`ops::refresh_git_view`) rewrites the index so
+//! the graph says so, and *Repair Git's File Status* (`ops::refresh_git_view`) rewrites the index so
 //! that git — CtrlGit's and the one in a terminal — sees the files again. Also in the
 //! *Repository* menu and the palette, for git in a terminal whose caches CtrlGit doesn't read.
 
@@ -74,7 +74,10 @@ impl CtrlGitApp {
                 ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     if ui
-                        .add(solid_button("Refresh Git's View", Tone::Accent))
+                        .add(solid_button(
+                            super::top_bar::REPAIR_GIT_FILE_STATUS,
+                            Tone::Accent,
+                        ))
                         .on_hover_text(
                             "Rewrite the index from the files (git status without its untracked \
                              cache and file system monitor): git, here and in a terminal, sees \

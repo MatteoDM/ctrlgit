@@ -219,7 +219,8 @@ amend or a force push changed.
   upstream not gone); **Compare…** in the refused-push dialog (`sync.push`); the palette, for the branch checked out.
 - **Commands**: `PaletteCommand::RangeDiffPrevious` (*Git: Range-Diff Current Branch with Its Previous Version…*),
   `PaletteCommand::RangeDiffUpstream` (*Git: Range-Diff Current Branch with Its Upstream… (after a force push)*).
-- **Offered when**: the repository has a commit and `HEAD` is on a branch; with an upstream for the second.
+- **Offered when**: the repository has a commit and `HEAD` is on a branch; with an upstream for the second, not gone
+  from its remote.
 - **Asks**: the window *Range-Diff*: *Old version* (`<branch>@{1}`, or the upstream), *New version* (the branch),
   *Since* (the main line: a local `main`, `master`, `trunk` or `develop`, its remote branch when the local one is
   behind, else the same on a remote; empty, where they part); **Compare** or `Enter`.
@@ -233,18 +234,18 @@ amend or a force push changed.
   closes the window and selects the commit (the new side's, else the old). `↑`/`↓` move through the pairs; `Esc`
   closes. The window closes when the repository shown changes.
 - **Refuses**: the palette: *The repository has no commit yet*, *HEAD is not on a branch*, *The current branch has no
-  upstream*. No previous version: *'<branch>' has no earlier version in its reflog here (<error>)*. Nothing on either
+  upstream*, *The current branch's upstream is gone from the remote: nothing to compare with*. No previous version: *'<branch>' has no earlier version in its reflog here (<error>)*. Nothing on either
   side: *No commits on either side*. Git's error: its first `fatal:` or `error:` line. A revision starting with `-` is
   refused.
 - **Uses**: `compare.show`, `graph.select-commit`, `sync.push`.
 - **Tested by**: `crates/ctrlgit-core/tests/range_diff.rs::a_rebased_branch_is_compared_with_its_version_before_the_rebase`,
   `crates/ctrlgit-core/src/ops/range_diff.rs::tests::rows_and_interdiffs_are_read`,
   `crates/ctrlgit-ui/src/modals/range_diff.rs::tests::the_first_changed_pair_is_shown_and_the_summary_counts_each_kind`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_range_diff_compares_a_rewritten_branch_with_its_previous_version`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_range_diff_compares_a_rewritten_branch_with_its_previous_version`,
+  `crates/ctrlgit-ui/src/modals/command_palette.rs::app_command_palette__groups_follow_the_menus_and_reasons_name_what_is_listed`.
 - **Differs**: the guide says the previous version is the one before the branch's last rewrite and that a branch
   nothing rewrote has none; the code uses `<branch>@{1}`, the reflog's previous entry, which a plain commit, a pull or
-  a reset also makes (`app/range_diff.rs:78-80`). *Git: Range-Diff Current Branch with Its Upstream…* is offered when
-  the upstream is gone, then does nothing and says nothing (`app/actions.rs:996-997`, `1983`).
+  a reset also makes (`app/range_diff.rs:78-80`).
 
 Acceptance:
 

@@ -1,6 +1,6 @@
 # The catalog of features
 
-Every feature, one card each, 332 in all. The template and the rules of the cards are in the
+Every feature, one card each, 335 in all. The template and the rules of the cards are in the
 feature contract. This index is written by `catalog.py --index`: change a status here in the commit that
 earns it, and run the script again after adding or renaming a card; the statuses are kept. A card with a
 **Differs** line is *Differs*; when the line goes, it becomes *Documented*. The milestone is the roadmap's.
@@ -9,7 +9,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | --- | --- | --- |
 | [account.md](account.md) | Hosting accounts and credentials | 10 |
 | [ai.md](ai.md) | AI assistant | 7 |
-| [app.md](app.md) | The window and its tools | 16 |
+| [app.md](app.md) | The window and its tools | 18 |
 | [bisect.md](bisect.md) | Bisect | 4 |
 | [branch.md](branch.md) | Branches | 17 |
 | [changes.md](changes.md) | Working changes | 14 |
@@ -32,7 +32,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [rebase.md](rebase.md) | Rebase | 5 |
 | [reflog.md](reflog.md) | Reflog and lost commits | 10 |
 | [remote.md](remote.md) | Remotes | 7 |
-| [repo.md](repo.md) | Repositories | 22 |
+| [repo.md](repo.md) | Repositories | 23 |
 | [reset.md](reset.md) | Reset | 3 |
 | [settings.md](settings.md) | Settings | 12 |
 | [ssh.md](ssh.md) | SSH keys, connections, passphrases and known hosts | 8 |
@@ -77,18 +77,20 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`app.command-palette`](app.md#appcommand-palette--command-palette) | Command palette | View | — | Documented |
 | [`app.palette-ranking`](app.md#apppalette-ranking--order-of-the-palettes-commands) | Order of the palette's commands | Derivation | — | Documented |
 | [`app.quick-open`](app.md#appquick-open--quick-file-open) | Quick file open | View | — | Documented |
+| [`app.menu-bar`](app.md#appmenu-bar--the-menus-of-the-title-bar) | The menus of the title bar | View | — | Documented |
 | [`app.toggle-sidebar`](app.md#apptoggle-sidebar--show-or-hide-the-sidebar) | Show or hide the sidebar | Operation | M5 | Differs |
 | [`app.toggle-inspector`](app.md#apptoggle-inspector--show-or-hide-the-inspector) | Show or hide the inspector | Operation | M5 | Differs |
 | [`app.show-graph`](app.md#appshow-graph--show-the-graph) | Show the graph | Operation | — | Documented |
 | [`app.show-working-changes`](app.md#appshow-working-changes--show-the-working-changes) | Show the working changes | Operation | M1 | Differs |
 | [`app.zoom`](app.md#appzoom--zoom-the-interface) | Zoom the interface | Operation | — | Documented |
 | [`app.git-console`](app.md#appgit-console--git-console) | Git Console | View | M6 | Differs |
-| [`app.terminal-drawer`](app.md#appterminal-drawer--integrated-terminal) | Integrated terminal | View | M5 | Differs |
+| [`app.terminal-drawer`](app.md#appterminal-drawer--integrated-terminal) | Integrated terminal | View | M5 | Documented |
 | [`app.status-message`](app.md#appstatus-message--status-message) | Status message | View | — | Documented |
 | [`app.startup-animation`](app.md#appstartup-animation--startup-animation) | Startup animation | View | — | Documented |
 | [`app.update-check`](app.md#appupdate-check--check-for-a-new-version) | Check for a new version | Read | — | Documented |
 | [`app.material-file-icons`](app.md#appmaterial-file-icons--material-file-and-folder-icons) | Material file and folder icons | Derivation | — | Documented |
 | [`app.window-state`](app.md#appwindow-state--window-size-position-and-panel-widths-kept) | Window size, position and panel widths kept | Operation | — | Documented |
+| [`app.quit`](app.md#appquit--quit-ctrlgit) | Quit CtrlGit | Operation | — | Documented |
 | [`app.context-menus`](app.md#appcontext-menus--right-click-menus-that-name-what-they-act-on) | Right-click menus that name what they act on | View | — | Documented |
 
 ## Bisect
@@ -114,7 +116,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`branch.rename`](branch.md#branchrename--rename-a-branch) | Rename a branch | Operation | — | Documented |
 | [`branch.delete`](branch.md#branchdelete--delete-a-local-branch) | Delete a local branch | Operation | — | Documented |
 | [`branch.delete-several`](branch.md#branchdelete-several--delete-several-local-branches-together) | Delete several local branches together | Operation | — | Documented |
-| [`branch.delete-remote`](branch.md#branchdelete-remote--delete-a-branch-on-its-remote) | Delete a branch on its remote | Operation | M1 | Differs |
+| [`branch.delete-remote`](branch.md#branchdelete-remote--delete-a-branch-on-its-remote) | Delete a branch on its remote | Operation | M1 | Documented |
 | [`branch.set-upstream`](branch.md#branchset-upstream--set-the-upstream-of-a-branch-without-pushing) | Set the upstream of a branch without pushing | Operation | — | Documented |
 | [`branch.unset-upstream`](branch.md#branchunset-upstream--stop-a-branch-tracking-its-upstream) | Stop a branch tracking its upstream | Operation | — | Documented |
 | [`branch.fast-forward`](branch.md#branchfast-forward--fast-forward-a-branch) | Fast-forward a branch | Operation | — | Documented |
@@ -139,7 +141,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`changes.manage-locally-ignored`](changes.md#changesmanage-locally-ignored--locally-ignored-files-dialog) | Locally Ignored Files dialog | View | — | Documented |
 | [`changes.clear-locally-ignored`](changes.md#changesclear-locally-ignored--clear-every-assume-unchanged-or-skip-worktree-mark) | Clear every assume-unchanged or skip-worktree mark | Operation | M5 | Differs |
 | [`changes.add-to-gitignore`](changes.md#changesadd-to-gitignore--add-a-file-extension-or-folder-to-gitignore) | Add a file, extension or folder to .gitignore | Operation | — | Documented |
-| [`changes.refresh-git-view`](changes.md#changesrefresh-git-view--refresh-gits-view-of-the-working-tree) | Refresh Git's view of the working tree | Operation | — | Documented |
+| [`changes.refresh-git-view`](changes.md#changesrefresh-git-view--repair-gits-file-status) | Repair Git's file status | Operation | — | Documented |
 
 ## CI status
 
@@ -408,6 +410,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`repo.tab-bar`](repo.md#repotab-bar--repository-tabs) | Repository tabs | View | — | Documented |
 | [`repo.switch-tab`](repo.md#reposwitch-tab--show-another-repository-tab) | Show another repository tab | Operation | — | Documented |
 | [`repo.close-tab`](repo.md#repoclose-tab--close-a-repository-tab) | Close a repository tab | Operation | — | Documented |
+| [`repo.new-tab`](repo.md#reponew-tab--new-tab) | New tab | Operation | — | Documented |
 | [`repo.reopen-tabs`](repo.md#reporeopen-tabs--tabs-reopened-at-startup) | Tabs reopened at startup | Derivation | — | Documented |
 | [`repo.repositories-view`](repo.md#reporepositories-view--repositories-view) | Repositories view | View | — | Documented |
 | [`repo.move-to-category`](repo.md#repomove-to-category--move-a-repository-to-a-category) | Move a repository to a category | Operation | — | Documented |
@@ -472,7 +475,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`stash.apply`](stash.md#stashapply--apply-a-stash-and-keep-it) | Apply a stash and keep it | Operation | M1 | Differs |
 | [`stash.pop`](stash.md#stashpop--pop-a-stash) | Pop a stash | Operation | M1 | Differs |
 | [`stash.apply-file`](stash.md#stashapply-file--apply-one-file-from-a-stash) | Apply one file from a stash | Operation | — | Documented |
-| [`stash.drop`](stash.md#stashdrop--drop-one-or-several-stashes) | Drop one or several stashes | Operation | M4 | Differs |
+| [`stash.drop`](stash.md#stashdrop--drop-one-or-several-stashes) | Drop one or several stashes | Operation | M4 | Documented |
 | [`stash.clear`](stash.md#stashclear--clear-all-stashes) | Clear all stashes | Operation | — | Documented |
 | [`stash.branch`](stash.md#stashbranch--create-a-branch-from-a-stash) | Create a branch from a stash | Operation | M4 | Differs |
 | [`stash.export-patch`](stash.md#stashexport-patch--export-a-stash-as-a-patch) | Export a stash as a patch | Operation | M6 | Differs |
@@ -522,7 +525,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
 | [`tag.create`](tag.md#tagcreate--create-a-tag) | Create a tag | Operation | — | Documented |
-| [`tag.delete`](tag.md#tagdelete--delete-a-tag-here) | Delete a tag here | Operation | M4 | Differs |
+| [`tag.delete`](tag.md#tagdelete--delete-a-tag-here) | Delete a tag here | Operation | M4 | Documented |
 | [`tag.delete-remote`](tag.md#tagdelete-remote--delete-a-tag-on-the-remote) | Delete a tag on the remote | Operation | M1 | Differs |
 | [`tag.push`](tag.md#tagpush--push-tags) | Push tags | Operation | M4 | Differs |
 | [`tag.checkout`](tag.md#tagcheckout--check-out-a-tag) | Check out a tag | Operation | — | Documented |

@@ -2676,10 +2676,8 @@ fn selection_menu(
                 }
             };
             let mut item = |ui: &mut Ui, text: String, action: DiffAction| {
-                if ui
-                    .add_enabled(changes > 0, egui::Button::new(text))
-                    .clicked()
-                {
+                let why = (changes == 0).then_some("Select lines of the diff first");
+                if crate::buttons::add_or_why(ui, why, egui::Button::new(text)).clicked() {
                     *requested_action = Some(action);
                     crate::popup::close(ui);
                 }
@@ -2713,12 +2711,12 @@ fn selection_menu(
             ui.separator();
         }
         let selected = state.view.selected(view.doc);
-        if ui
-            .add_enabled(
-                selected.is_some(),
-                egui::Button::new("Copy").shortcut_text(crate::keys::Shortcut::Copy.label()),
-            )
-            .clicked()
+        if crate::buttons::add_or_why(
+            ui,
+            selected.is_none().then_some("Select text first"),
+            egui::Button::new("Copy").shortcut_text(crate::keys::Shortcut::Copy.label()),
+        )
+        .clicked()
         {
             if let Some(text) = selected {
                 ui.ctx().copy_text(text);
@@ -2737,7 +2735,10 @@ fn selection_menu(
         }
         if state.view.selection.is_some_and(|s| !s.is_empty()) || !state.picked_lines.is_empty() {
             ui.separator();
-            if ui.button("Deselect (Esc)").clicked() {
+            if ui
+                .button(crate::keys::Shortcut::Escape.hint("Deselect"))
+                .clicked()
+            {
                 *requested_action = Some(DiffAction::ClearSelection);
                 crate::popup::close(ui);
             }

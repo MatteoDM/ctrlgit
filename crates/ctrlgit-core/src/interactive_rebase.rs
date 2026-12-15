@@ -1128,6 +1128,20 @@ fn commits_out_of_plan(
     }
 }
 
+/// The commits HEAD has and `before` has not, newest first: those a cherry-pick from `before`
+/// just made on the branch checked out. One `git rev-list`.
+pub fn commits_since(root: &str, before: &str) -> AppResult<Vec<String>> {
+    crate::ops::not_an_option(before, "revision")?;
+    Ok(
+        git_exec(root, &["rev-list", &format!("{before}..HEAD"), "--"])?
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(str::to_string)
+            .collect(),
+    )
+}
+
 /// Runs `steps` as one interactive rebase. Uncommitted changes are stashed meanwhile. When a
 /// commit conflicts, or a command fails, the rebase stops there, in progress, and the error
 /// says so; at an `edit` step it stops without an error, as git does.

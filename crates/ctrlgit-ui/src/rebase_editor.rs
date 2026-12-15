@@ -209,21 +209,46 @@ impl RebaseEditorState {
     /// Sets the commits of `hashes` to Drop, as the plan the editor opens with (Reset comes
     /// back to it), and selects them: *Review in Rebase Editor…* of *Drop Commits*.
     pub fn preset_drops(&mut self, hashes: &HashSet<String>) {
+        self.preset(hashes, RebaseAction::Drop);
+    }
+
+    /// Sets the commits of `hashes` but the oldest to Squash, which melds each into the one
+    /// before it and so all into the oldest, as the plan the editor opens with, and selects
+    /// them: *Squash N Commits…* of the graph's menu.
+    pub fn preset_squash(&mut self, hashes: &HashSet<String>) {
+        // The rows are newest first: the oldest is the last of them.
+        let oldest = self
+            .rows
+            .iter()
+            .rev()
+            .find(|row| hashes.contains(&row.commit.hash))
+            .map(|row| row.commit.hash.clone());
+        let squashed: HashSet<String> = hashes
+            .iter()
+            .filter(|hash| Some(*hash) != oldest.as_ref())
+            .cloned()
+            .collect();
+        self.preset(&squashed, RebaseAction::Squash);
+    }
+
+    /// Sets the commits of `hashes` to `action` in the plan the editor opens with, and selects
+    /// them.
+    fn preset(&mut self, hashes: &HashSet<String>, action: RebaseAction) {
         for row in self.rows.iter_mut().chain(self.original.iter_mut()) {
             if hashes.contains(&row.commit.hash) {
-                row.action = RebaseAction::Drop;
+                row.action = action;
             }
         }
-        let dropped: Vec<usize> = (0..self.rows.len())
+        let chosen: Vec<usize> = (0..self.rows.len())
             .filter(|&index| hashes.contains(&self.rows[index].commit.hash))
             .collect();
-        if let Some(&first) = dropped.first() {
+        if let Some(&first) = chosen.first() {
             self.selected = first;
             self.anchor = first;
             self.reveal = true;
         }
-        self.marked = if dropped.len() > 1 {
-            dropped
+        self.marked = if chosen.len() > 1 {
+            chosen
                 .iter()
                 .map(|&index| self.rows[index].commit.hash.clone())
                 .collect()
@@ -467,12 +492,28 @@ fn outlined_button(
     )
 }
 
-fn command_key() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "⌘"
-    } else {
-        "Ctrl"
-    }
+/// The editor's keys, one a line for a hover, each named by [`Shortcut`].
+fn shortcut_list() -> String {
+    use crate::keys::Shortcut as K;
+    let key = |shortcut: K, what: &str| format!("{} {what}", shortcut.label());
+    [
+        key(K::RebasePick, "Pick"),
+        key(K::RebaseReword, "Reword"),
+        key(K::RebaseEdit, "Edit"),
+        key(K::RebaseSquash, "Squash"),
+        key(K::RebaseFixup, "Fixup"),
+        key(K::RebaseFixupMessage, "Fixup -C"),
+        format!("{} / Delete / Backspace Drop", K::RebaseDrop.label()),
+        key(K::RebaseExec, "Run command after"),
+        key(K::RebaseMoveUp, "Move Up"),
+        key(K::RebaseMoveDown, "Move Down"),
+        format!(
+            "{} Select several",
+            crate::keys::platform_text("Ctrl/Shift + Click")
+        ),
+        "Drag a row to reorder".to_string(),
+    ]
+    .join("   ")
 }
 
 /// `keys_free`: no dialog, palette, menu or list (an action box's) is on top, whose keys these
@@ -579,10 +620,7 @@ pub fn render_rebase_editor(
     // a line: Reset and Autosquash go in a menu beside Cancel, two lines of buttons instead of
     // four, which took the commits' room in a window 400 points high.
     let compact = total < button_widths[0] + button_widths[1] + ui.spacing().item_spacing.x;
-    let cmd = command_key();
-    let list = format!(
-        "P Pick   R Reword   E Edit   S Squash   F Fixup   C Fixup -C   D / Delete / Backspace Drop   X Run command after   {cmd}+↑ Move Up   {cmd}+↓ Move Down   {cmd}/Shift+Click Select several   Drag a row to reorder"
-    );
+    let list = shortcut_list();
     // One a line, for a hover.
     let shortcut_list = list.replace("   ", "\n");
     let shortcuts = |ui: &mut egui::Ui| {

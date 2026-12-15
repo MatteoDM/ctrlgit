@@ -86,6 +86,11 @@ pub enum AppTab {
 
 /// Height of the title bar's row, which the primary tabs fill.
 const TOP_BAR_HEIGHT: f32 = 28.0;
+
+/// What Undo takes back, in one sentence for its button, its menu entry and the Shortcuts page,
+/// from the card `undo.undo` and `ops::undo`: the Shortcuts page promised staging, which it
+/// never undid (interface review of 0.33, E1).
+pub const UNDO_DOES: &str = "Undo the last commit, amend, reset, checkout or drop of commits";
 const UI_ZOOM_STEP: f32 = 0.1;
 const UI_ZOOM_DEFAULT: f32 = 1.0;
 
@@ -138,6 +143,9 @@ pub(crate) enum PickAsker {
     /// The default clone folder of Settings.
     DefaultCloneFolder,
 }
+
+/// The commits an interactive cherry-pick made, newest first, given by its job when it ends.
+pub(crate) type PickedCommits = std::sync::Arc<std::sync::OnceLock<Vec<String>>>;
 
 /// What the UI does after a local Git job succeeds.
 pub enum JobFollowUp {
@@ -1138,6 +1146,9 @@ pub struct CtrlGitApp {
     files_inspector_override: Option<bool>,
     /// Set after an Undo; Redo restores it until another Git action runs.
     pub redo_available: bool,
+    /// The interactive cherry-pick running in a repository (its root) and, once it has finished,
+    /// the commits it made, newest first: the graph selects them (interface review 0.33, F3).
+    pub(crate) picked_commits: Option<(String, PickedCommits)>,
     /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
     applied_theme: Option<crate::theme::ThemeColors>,
     /// The hosting accounts last given to git (`account_credentials`), so they are given again
@@ -1758,6 +1769,7 @@ impl CtrlGitApp {
             editor_from_files: false,
             files_inspector_override: None,
             redo_available: false,
+            picked_commits: None,
             applied_theme: None,
             applied_accounts: None,
             applied_zoom: initial_zoom,
@@ -2467,17 +2479,7 @@ impl CtrlGitApp {
         let name = remote_name.to_string();
         self.queue_local_job(&format!("Pruning remote '{name}'"), None, move |root| {
             ctrlgit_core::ops::prune_remote(root, &name)
-                .map(|out| {
-                    if out.trim().is_empty() {
-                        format!("Pruned remote '{name}': up to date")
-                    } else {
-                        format!(
-                            "Pruned remote '{name}':
-{}",
-                            out.trim()
-                        )
-                    }
-                })
+                .map(|out| prune_said(&name, &out))
                 .map_err(|e| format!("Error pruning remote '{name}': {e}"))
         });
     }
@@ -2839,6 +2841,7 @@ impl CtrlGitApp {
                 self.config.confirm_drop_stash
             }
             DestructiveAction::ClearStashes => self.config.confirm_clear_stashes,
+            DestructiveAction::DeleteBranch { .. } => self.config.confirm_delete_branch,
             // Several refs at once, or a branch others share: always asked.
             DestructiveAction::DeleteBranches { .. }
             | DestructiveAction::DeleteTags { .. }
@@ -2966,6 +2969,18 @@ impl CtrlGitApp {
         action: DestructiveAction,
         shown: Option<ctrlgit_core::ops::WorkingTreePreview>,
     ) {
+        // One branch: its own job, whose refusal of a branch not merged offers `-D`.
+        if let DestructiveAction::DeleteBranch { name } = &action {
+            if let Some(QueuedJob {
+                label,
+                follow_up,
+                job,
+            }) = delete_branch_job(name)
+            {
+                self.queue_local_job_in(root, &label, follow_up, job);
+            }
+            return;
+        }
         let follow_up = match &action {
             // Keep the file open on what is left of its diff; close it when nothing is.
             DestructiveAction::DiscardSelectedPatch { file, .. }
@@ -3035,13 +3050,23 @@ impl CtrlGitApp {
                     .and_then(|branch| branch.upstream.as_ref())
                     .map_or((0, 0), |upstream| (upstream.ahead, upstream.behind));
 
-                let undo_button = toolbar_button(ui, Codicon::Undo, "Undo", has_repo, compact)
-                    .on_hover_text(crate::keys::Shortcut::Undo.hint("Undo the last commit, reset or checkout"));
+                // A button that can't act says why on hover, with the palette's reason
+                // (interface review of 0.33, A5, A7, X5); dimmed buttons said nothing.
+                let sync = self.sync_context();
+                let why = |command: PaletteCommand| command.unavailable(&sync);
+                let tip = |why: Option<&'static str>, normal: String| match why {
+                    Some(why) => why.to_string(),
+                    None => normal,
+                };
+                let undo_why = why(PaletteCommand::Undo);
+                let undo_button = toolbar_button(ui, Codicon::Undo, "Undo", undo_why.is_none(), compact)
+                    .on_hover_text(tip(undo_why, crate::keys::Shortcut::Undo.hint(UNDO_DOES)));
                 if undo_button.clicked() {
                     self.run_undo();
                 }
-                let redo_button = toolbar_button(ui, Codicon::Redo, "Redo", self.redo_available, compact)
-                    .on_hover_text(crate::keys::Shortcut::Redo.hint("Redo what the last Undo reverted"));
+                let redo_why = why(PaletteCommand::Redo);
+                let redo_button = toolbar_button(ui, Codicon::Redo, "Redo", redo_why.is_none(), compact)
+                    .on_hover_text(tip(redo_why, crate::keys::Shortcut::Redo.hint("Redo what the last Undo reverted")));
                 if redo_button.clicked() {
                     self.run_redo();
                 }
@@ -3072,16 +3097,22 @@ impl CtrlGitApp {
                     ),
                     (false, _) => mode.menu_label().to_string(),
                 };
+                let fetch_why = why(match mode {
+                    ToolbarFetchMode::FetchAll => PaletteCommand::Fetch,
+                    ToolbarFetchMode::Pull => PaletteCommand::Pull,
+                    ToolbarFetchMode::PullFfOnly => PaletteCommand::PullFastForwardOnly,
+                    ToolbarFetchMode::PullRebase => PaletteCommand::PullRebase,
+                });
                 let fetch_button = toolbar_button_with(
                     ui,
                     icon,
                     &fetch_text,
                     label,
-                    has_repo,
+                    fetch_why.is_none(),
                     compact,
                     behind > 0 && pulls,
                 )
-                .on_hover_text(fetch_tooltip);
+                .on_hover_text(tip(fetch_why, fetch_tooltip));
                 if fetch_button.clicked() {
                     self.run_toolbar_fetch(mode);
                 }
@@ -3170,32 +3201,35 @@ impl CtrlGitApp {
                     ),
                     None => (push_label, push_tooltip, (ahead > 0).then(crate::theme::info)),
                 };
+                let push_why = why(PaletteCommand::Push);
                 let push_button = toolbar_button_tinted(
                     ui,
                     Codicon::RepoPush,
                     &push_label,
                     &push_label,
-                    has_repo,
+                    push_why.is_none(),
                     compact,
                     tint,
                 )
-                .on_hover_text(&push_tooltip);
+                .on_hover_text(tip(push_why, push_tooltip));
                 if push_button.clone().clicked() {
                     self.push_current();
                 }
                 crate::popup::context_menu(&push_button, "toolbar-push", |ui| {
-                    if ui.button("Push To…").clicked() {
-                        self.open_push_to(false);
-                        crate::popup::close(ui);
-                    }
-                    if ui.button("Force Push…").clicked() {
-                        self.open_force_push(None);
-                        crate::popup::close(ui);
+                    let context = self.sync_context();
+                    for (command, label) in [
+                        (PaletteCommand::PushTo, "Push To…"),
+                        (PaletteCommand::ForcePush, "Force Push…"),
+                    ] {
+                        if top_bar::command_entry(ui, &context, command, label, None, None) {
+                            self.execute_palette_command(command);
+                        }
                     }
                 });
 
-                let branch_button = toolbar_button(ui, Codicon::GitBranch, "Branch", has_repo, compact)
-                    .on_hover_text("Create a branch at HEAD");
+                let branch_why = why(PaletteCommand::CreateBranch);
+                let branch_button = toolbar_button(ui, Codicon::GitBranch, "Branch", branch_why.is_none(), compact)
+                    .on_hover_text(tip(branch_why, "Create a branch at HEAD".to_string()));
                 if branch_button.clicked() {
                     self.open_dialog(self.repo_root.clone(), PromptModal::CreateBranch {
                         at: "HEAD".to_string(),
@@ -3275,8 +3309,10 @@ impl CtrlGitApp {
                 }
 
                 ui.separator();
-                let terminal_button = toolbar_button(ui, Codicon::Terminal, "Terminal", has_repo, compact)
-                    .on_hover_text("Open a system terminal in the repository root");
+                // Named as the Repository menu's entry: the status bar's *Terminal* is the
+                // terminal drawer (interface review of 0.33, X6).
+                let terminal_button = toolbar_button(ui, Codicon::Terminal, "Open in Terminal", has_repo, compact)
+                    .on_hover_text(tip(why(PaletteCommand::OpenInTerminal), "Open a system terminal in the repository root".to_string()));
                 if terminal_button.clicked()
                     && let Err(e) = open_terminal(&self.repo_root) {
                         self.set_status(format!("Failed to open terminal: {}", e));
@@ -3290,7 +3326,7 @@ impl CtrlGitApp {
                     }
                 }
                 let folder_button = toolbar_button(ui, Codicon::FolderOpen, "Folder", has_repo, compact)
-                    .on_hover_text("Open the repository folder in the file manager");
+                    .on_hover_text(tip(why(PaletteCommand::RevealInFileManager), "Open the repository folder in the file manager".to_string()));
                 if folder_button.clicked() {
                     self.set_status("Opened repository in file manager");
                     crate::external::open(ui.ctx(), &self.repo_root, |e| {
@@ -3617,8 +3653,9 @@ impl CtrlGitApp {
         );
     }
 
-    /// [`Self::open_branch_rebase_editor_ext`], `hashes` starting as `preset` (Reword, Drop).
-    fn open_branch_rebase_editor_with(
+    /// [`Self::open_branch_rebase_editor_ext`], `hashes` starting as `preset` (Reword, Drop,
+    /// Squash: all but the oldest of them).
+    pub(crate) fn open_branch_rebase_editor_with(
         &mut self,
         hashes: &[String],
         preset: Option<ctrlgit_core::interactive_rebase::RebaseAction>,
@@ -3638,6 +3675,7 @@ impl CtrlGitApp {
     ) {
         let reword = preset == Some(ctrlgit_core::interactive_rebase::RebaseAction::Reword);
         let drop = preset == Some(ctrlgit_core::interactive_rebase::RebaseAction::Drop);
+        let squash = preset == Some(ctrlgit_core::interactive_rebase::RebaseAction::Squash);
         let Some(branch) = self
             .repo_state
             .as_ref()
@@ -3700,6 +3738,9 @@ impl CtrlGitApp {
                 );
                 if drop {
                     editor.preset_drops(&preset);
+                }
+                if squash {
+                    editor.preset_squash(&preset);
                 }
                 if autosquash {
                     editor.apply_autosquash();
@@ -3845,6 +3886,14 @@ impl CtrlGitApp {
                 ("rebase", "Nothing was rebased")
             }
         };
+        // A cherry-pick says how many commits it made and where, and the graph selects them
+        // (interface review 0.33, F3): read on the job's thread, before and after.
+        let picked: Option<PickedCommits> =
+            matches!(editor.kind, RebaseEditorKind::CherryPick { .. })
+                .then(|| std::sync::Arc::new(std::sync::OnceLock::new()));
+        if let Some(cell) = &picked {
+            self.picked_commits = Some((self.repo_root.clone(), cell.clone()));
+        }
         // `git rebase -i --autostash`: asked about first when git's autostash would delete
         // something (`app/git_autostash.rs`).
         let root = self.repo_root.clone();
@@ -3870,11 +3919,33 @@ impl CtrlGitApp {
                         hooks::acts_on_what_is_checked_out_now(root);
                     }
                 }
+                let before = picked
+                    .as_ref()
+                    .map(|_| ctrlgit_core::ops::checked_out(root));
                 match run_interactive_rebase(root, &target, &steps) {
-                    Ok(RebaseOutcome::Finished { moved }) => Ok(format!(
-                        "{label} completed.{}",
-                        branch_tools::stacked_note(&moved)
-                    )),
+                    Ok(RebaseOutcome::Finished { moved }) => {
+                        let made = match (&picked, &before) {
+                            (Some(cell), Some(before)) => before.tip.as_deref().and_then(|tip| {
+                                let commits =
+                                    ctrlgit_core::interactive_rebase::commits_since(root, tip)
+                                        .ok()?;
+                                let _ = cell.set(commits.clone());
+                                Some((commits.len(), before.branch.clone()))
+                            }),
+                            _ => None,
+                        };
+                        Ok(match made {
+                            Some((count, branch)) => format!(
+                                "Cherry-picked {count} commit{} onto {}.{}",
+                                if count == 1 { "" } else { "s" },
+                                branch.as_deref().unwrap_or("HEAD"),
+                                branch_tools::stacked_note(&moved)
+                            ),
+                            None => {
+                                format!("{label} completed.{}", branch_tools::stacked_note(&moved))
+                            }
+                        })
+                    }
                     Ok(RebaseOutcome::StoppedToEdit(commit)) => Ok(format!(
                         "Stopped at {commit} to edit it: amend the commit (or commit more), then Continue"
                     )),
@@ -4789,14 +4860,9 @@ impl CtrlGitApp {
             ));
             return;
         }
-        if let Some(QueuedJob {
-            label,
-            follow_up,
-            job,
-        }) = delete_branch_job(&name)
-        {
-            self.queue_local_job(&label, follow_up, job);
-        }
+        // Asked first, as every delete is (`ctrlgit.confirm.deleteBranch`; interface review
+        // 0.33, X2).
+        self.request_destructive(DestructiveAction::DeleteBranch { name });
     }
 
     pub fn checkout_branch(&mut self, branch_or_ref: &str) {
@@ -5524,8 +5590,10 @@ impl eframe::App for CtrlGitApp {
             if self.solo_ref.is_none() && elements_hidden {
                 let mut parts = Vec::new();
                 if !self.muted_branches.is_empty() {
-                    let count = self.muted_branches.len();
-                    parts.push(format!("{count} branch(es)"));
+                    parts.push(match self.muted_branches.len() {
+                        1 => "1 branch".to_string(),
+                        count => format!("{count} branches"),
+                    });
                 }
                 if self.hide_tags {
                     parts.push(match self.muted_tags.len() {
@@ -5533,8 +5601,10 @@ impl eframe::App for CtrlGitApp {
                         shown => format!("all tags but {shown}"),
                     });
                 } else if !self.muted_tags.is_empty() {
-                    let count = self.muted_tags.len();
-                    parts.push(format!("{count} tag(s)"));
+                    parts.push(match self.muted_tags.len() {
+                        1 => "1 tag".to_string(),
+                        count => format!("{count} tags"),
+                    });
                 }
                 if self.hide_stashes {
                     parts.push(match self.muted_stashes.len() {
@@ -5542,8 +5612,10 @@ impl eframe::App for CtrlGitApp {
                         shown => format!("all stashes but {shown}"),
                     });
                 } else if !self.muted_stashes.is_empty() {
-                    let count = self.muted_stashes.len();
-                    parts.push(format!("{count} stash(es)"));
+                    parts.push(match self.muted_stashes.len() {
+                        1 => "1 stash".to_string(),
+                        count => format!("{count} stashes"),
+                    });
                 }
                 let hidden_summary = parts.join(", ");
                 egui::Panel::top("muted_banner")
@@ -5554,36 +5626,47 @@ impl eframe::App for CtrlGitApp {
                             .inner_margin(egui::Margin::symmetric(10, 6)),
                     )
                     .show(ui, |ui| {
-                        ui.horizontal(|ui| {
-                            let (icon_rect, _) = ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
-                            paint_codicon(ui.painter(), icon_rect, Codicon::EyeClosed, warning());
-                            ui.label(
-                                egui::RichText::new(format!("\u{E220} Elements hidden in graph: {hidden_summary}"))
-                                    .strong()
-                                    .color(warning()),
-                            );
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let exit = ui
-                                    .add(
-                                        solid_button("\u{E220} Show All (Unmute All)", Tone::Accent)
-                                            .min_size(vec2(0.0, 24.0)),
+                        // The button first, the sentence in the room it leaves, cut with "…" and
+                        // whole on hover; one eye, painted (interface review 0.33, F2: at 700 px
+                        // the text ran under the button, and an eye in the text made two).
+                        let text = format!("Elements hidden in graph: {hidden_summary}");
+                        let mut show_all = false;
+                        crate::fit::row_with_trailing(
+                            ui,
+                            "muted_banner",
+                            ui_px(120.0),
+                            |ui| {
+                                show_all = ui
+                                    .add(solid_button(SHOW_ALL_HIDDEN, Tone::Accent).min_size(vec2(0.0, 24.0)))
+                                    .on_hover_text("Unmute all hidden branches, tags, and stashes in the graph")
+                                    .clicked();
+                            },
+                            |ui| {
+                                ui.horizontal(|ui| {
+                                    let (icon_rect, _) =
+                                        ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
+                                    paint_codicon(ui.painter(), icon_rect, Codicon::EyeClosed, warning());
+                                    ui.add(
+                                        egui::Label::new(egui::RichText::new(&text).strong().color(warning()))
+                                            .truncate(),
                                     )
-                                    .on_hover_text("Unmute all hidden branches, tags, and stashes in the graph");
-                                if exit.clicked() {
-                                    self.muted_branches.clear();
-                                    self.muted_tags.clear();
-                                    self.muted_stashes.clear();
-                                    self.hide_tags = false;
-                                    self.hide_stashes = false;
-                                    self.sidebar_state.muted_branches.clear();
-                                    self.sidebar_state.muted_tags.clear();
-                                    self.sidebar_state.muted_stashes.clear();
-                                    self.sidebar_state.hide_tags = false;
-                                    self.sidebar_state.hide_stashes = false;
-                                    self.refresh_state();
-                                }
-                            });
-                        });
+                                    .on_hover_text(&text);
+                                });
+                            },
+                        );
+                        if show_all {
+                            self.muted_branches.clear();
+                            self.muted_tags.clear();
+                            self.muted_stashes.clear();
+                            self.hide_tags = false;
+                            self.hide_stashes = false;
+                            self.sidebar_state.muted_branches.clear();
+                            self.sidebar_state.muted_tags.clear();
+                            self.sidebar_state.muted_stashes.clear();
+                            self.sidebar_state.hide_tags = false;
+                            self.sidebar_state.hide_stashes = false;
+                            self.refresh_state();
+                        }
                     });
             }
         }
@@ -5752,6 +5835,11 @@ impl eframe::App for CtrlGitApp {
                 self.selected_hashes.insert("WORKTREE".to_string());
                 self.commit_detail = None;
                 self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
+            }
+            // No repository: the first screen, as the Graph tab shows it; git is not asked
+            // about a repository that isn't there (interface review of 0.33, F1).
+            AppTab::Compare | AppTab::Reflog if self.repo_root.is_empty() => {
+                egui::CentralPanel::default().show(ui, |ui| self.render_first_screen(ui));
             }
             AppTab::Compare => {
                 egui::CentralPanel::default().show(ui, |ui| self.render_compare_view(ui));
@@ -6704,9 +6792,48 @@ mod action_tests {
     }
 }
 
+/// The button of the bar that says what the graph hides: it shows all of it again.
+pub(crate) const SHOW_ALL_HIDDEN: &str = "Show All";
+
+/// What *Prune Stale Branches* did, from `git remote prune`'s `* [pruned] <remote>/<branch>`
+/// lines: it runs without asking, as git's own command does, and says how many branches it
+/// took and which (interface review 0.33, B4).
+pub(crate) fn prune_said(remote: &str, out: &str) -> String {
+    let pruned: Vec<&str> = out
+        .lines()
+        .filter_map(|line| line.split_once("[pruned]").map(|(_, name)| name.trim()))
+        .filter(|name| !name.is_empty())
+        .collect();
+    match pruned.len() {
+        0 => format!(
+            "Nothing to prune: every remote branch of '{remote}' listed here is still on it"
+        ),
+        1 => format!("Pruned 1 stale branch of '{remote}': {}", pruned[0]),
+        n => format!(
+            "Pruned {n} stale branches of '{remote}': {}",
+            pruned.join(", ")
+        ),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn remote_prune__says_how_many_branches_went_and_which() {
+        let out = "Pruning origin\nURL: /tmp/x\n * [pruned] origin/a\n * [pruned] origin/b\n";
+        assert_eq!(
+            super::prune_said("origin", out),
+            "Pruned 2 stale branches of 'origin': origin/a, origin/b"
+        );
+        assert_eq!(
+            super::prune_said("origin", " * [pruned] origin/a\n"),
+            "Pruned 1 stale branch of 'origin': origin/a"
+        );
+        assert!(super::prune_said("origin", "").starts_with("Nothing to prune"));
+    }
     use ctrlgit_core::repo::assemble_repo_state;
     use std::fs;
     use std::process::Command;
@@ -7556,6 +7683,9 @@ mod repo_work;
 mod restore_file;
 mod submodule_push;
 mod submodules;
+#[cfg(test)]
+pub(crate) use repo_tabs::{FIRST_SCREEN_SHOWN, NEW_TAB_SHOWN};
+pub(crate) use repo_tabs::{ONLY_TAB, why_no_new_tab};
 pub(crate) use repo_work::run_caught;
 mod code_search;
 mod line_history;
@@ -7572,7 +7702,10 @@ pub use prompt_modal::*;
 use ref_picker::render_ref_picker;
 pub use reflog_view::ReflogState;
 pub use submodule_push::{PushRequest, SubmodulesFirst};
-use tabs::{editor_tab_label, render_compare_tab, render_primary_tab, tab_item_width};
+use tabs::{
+    editor_tab_label, render_compare_tab, render_primary_tab, render_primary_tab_hover,
+    tab_item_width,
+};
 pub(crate) use tabs::{render_tab_item, top_bar_zone};
 #[cfg(test)]
 mod e2e_tests;

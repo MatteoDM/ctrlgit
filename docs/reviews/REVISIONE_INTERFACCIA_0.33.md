@@ -980,6 +980,151 @@ Stima della proposta:
 
 In punti: 29 nella 6b, 18 nella 6c (16 righe: X3 + B6 ed E2 + X16 sono due punti ciascuna), 5 in roadmap; 52 in tutto.
 
+## Esiti della 6b
+
+Fase 6b, 15/12/2026: i 29 punti dei gruppi 1 e 2, ciascuno con un suo test che senza la correzione fallisce. Le
+scelte lasciate aperte dalle proposte le ha fatte Matteo il 14/12/2026 (in *Le decisioni* di
+[`PIANO_0_33.md`](PIANO_0_33.md)); le due mie sono segnate *(scelta mia)*.
+
+**Gruppo 1**
+- **X1**: il grafo fa la domanda della sidebar, con il nome del remote (*Delete branch 'feature' on remote
+  'upstream'?…*). Test `remotes.rs::branch_delete_remote__e2e_the_graph_asks_as_the_sidebar_and_names_the_remote`.
+- **F1**: *Compare*, *Reflog* e il terminale senza repository non lanciano git; dicono che serve un repository. Test
+  `repo_first_screen__e2e_compare_reflog_and_terminal_start_no_git_without_a_repository`.
+- **A5**: nel menu *Repository* *Fetch*, *Pull* e *Push* sono spenti con il motivo senza remote, come nella palette.
+  *Push* diventa *Publish* (senza "…") per un ramo senza upstream, come la barra *(scelta mia)*. Test
+  `menus.rs::sync_pull__e2e_the_repository_menu_says_why_fetch_pull_and_push_cant_run`.
+- **X5**: *Pull* senza upstream è spento con "The current branch has no upstream: Pull From… or Set Upstream…" nella
+  palette, nel menu e nel tooltip della barra. Stesso test di A5, più i test della palette.
+- **A7**: le voci spente della barra e dei menu contestuali hanno il motivo al passaggio del mouse. Test
+  `tests/disabled_reasons.rs::app_context_menus__no_entry_is_off_without_a_reason`, che legge il codice. Non coperti: i
+  dialoghi (`prompt_modal` 17, `clone_repo` 6, `init_repo` 3, …), messi in [`../ROADMAP.md`](../ROADMAP.md).
+- **C5**: a palette vuota i comandi che non possono partire sono in fondo, spenti, con il motivo (decisione *In fondo,
+  spenti*). Cambia la regola §1 della skill `feature-completeness` e la scheda `app.command-palette`. Test
+  `app_command_palette__lists_what_cannot_run_last_and_says_why`.
+- **E1**: Undo è descritto in un modo solo: un commit, un amend, un reset, un checkout, un drop di commit. Il
+  bottone, il menu e la pagina delle scorciatoie dicono la stessa cosa. La revisione parlava di "drop dello stash";
+  il core e la scheda dicono drop di commit, e vale quello. Test
+  `undo_undo__the_shortcuts_page_says_what_undo_undoes` e
+  `menus.rs::undo_undo__e2e_the_button_the_menu_and_the_shortcuts_page_say_what_it_undoes`.
+- **B3**: ogni voce fa quello che dice.
+  - *Copy Commit Message* copia il messaggio intero, accanto a *Copy Subject*.
+  - *Reset Columns* (decisione).
+  - *Open This Version* nel menu dei file di un commit.
+  - *Copy Path* del sottomodulo.
+  - *Quick Stash (Include Untracked)*.
+  - *Open First Changed File*.
+  - L'archivio dalla palette prende il commit selezionato, e il titolo lo dice (decisione).
+  - Test: `graph_commit_menu__e2e_copy_commit_message_copies_the_whole_message`,
+    `graph_columns__e2e_reset_columns_shows_the_columns_turned_off`,
+    `history_file_as_committed__e2e_open_this_version_from_the_file_menu_edits_nothing`, `patch_export_archive__e2e_the_palette_exports_the_commit_selected`,
+    `submodule_status__e2e_copy_relative_path_copies_the_path_and_says_so`.
+  - *Open in CtrlGit* del menu dei file di un commit resta com'è: non era chiesto.
+- **B5**: con più commit selezionati restano solo le voci che agiscono su tutti (decisione *Spariscono*): in cima
+  *Cherry-Pick*, *Revert*, *Squash N Commits…* (solo se consecutivi sul ramo, nell'editor del rebase) e *Copy N Commit
+  Hashes*. Test `graph_commit_menu__e2e_several_commits_selected_offer_only_what_acts_on_them_all`.
+- **F3**: dopo il cherry-pick sono selezionati i commit nuovi (decisione), e lo stato dice *Cherry-picked N commits
+  onto <ramo>*. Test `pick_cherry_pick__e2e_the_commits_made_are_selected_and_counted`. Il cherry-pick di un merge
+  (`-m`) non sposta la selezione: va in roadmap.
+- **X2**: eliminare un ramo solo chiede, in rosso (decisione *Chiede, rosso*). C'è una nuova riga in *Settings →
+  Confirmations* (`ctrlgit.confirm.deleteBranch`), accesa all'inizio. Sono rosse, con `danger_item`, le voci che
+  distruggono: *Delete Branch…*, *Discard Changes…*, *Discard Changes in Folder…*, *Delete Tag*, *Remove Remote…*,
+  *Clear all stashes*, *Remove Worktree…* (le tre), *Discard* e *Delete* del sottomodulo (le ultime quattro dopo la
+  contro-revisione). Il colore non ha un test: il driver dei test non legge i colori. Test `branch_delete__e2e_one_branch_is_asked_first_from_the_sidebar_and_the_graph` e
+  `config::older_config_files_ask_before_deleting_a_branch`.
+- **X6**: `` Ctrl+` `` apre il terminale in basso e `Ctrl+J` la console. Dal terminale `Ctrl+Shift+P` e `` Ctrl+` ``
+  arrivano alla finestra. Test `app_terminal_drawer__e2e_ctrl_backtick_opens_the_drawer_and_ctrl_j_the_console`.
+- **X7**: `Ctrl+W` chiude il file mostrato, poi la scheda. L'unica scheda di un repository resta, e lo stato dice
+  perché. *File* ha *Close File* / *Close Tab*. Test `repo_close_tab__e2e_ctrl_w_with_one_tab_closes_the_file_and_says_why_the_tab_stays`.
+- **X8**: il nome in alto usa il codice della palette: mostra la vista *Repositories*, con la sidebar se è nascosta,
+  e la nasconde al secondo clic. Il tooltip dice *Show/Hide the Repositories view*. Test
+  `repo_repositories_view__e2e_the_name_in_the_title_bar_shows_it_with_the_sidebar`.
+
+**Gruppo 2**
+- **A1**: i quattro menu restano sulla barra finché ci stanno: il lato sinistro misura i titoli più 100 pt per il
+  ramo. Test `app_menu_bar__e2e_the_four_menus_stay_while_they_fit_and_view_ticks_what_is_on` a 1280 e
+  1024 px. È nuova la scheda `app.menu-bar`.
+- **C1** (parte 6b):
+  - *Git: Drop Stash…* e *Git: Delete Tag…*: si sceglie, poi la domanda del menu;
+  - *Preferences: General*, *Graph View* ed *Editor & Line Endings*.
+  - Test `palette.rs::stash_drop__e2e_the_palette_drops_a_stash_and_deletes_a_tag_asking_first`.
+  - Trovato di passaggio e corretto: la palette riaperta dopo una scelta lasciava il cursore prima del `> `, e
+    scrivendo cercava i file. Lo copre lo stesso test.
+  - Il resto di M4 (e un comando per *Quick Stash*) va in roadmap.
+- **A2**: *Keyboard Shortcuts* solo in *Help*; lo controlla il test del menu *View* (A1).
+- **A4**: *View* spunta ciò che è acceso (sidebar, inspector, console, terminale, a capo). Stesso test di A1.
+- **A6**: *Refresh Git's View* diventa *Repair Git's File Status*, senza "…" perché parte subito e non chiede niente
+  *(scelta mia)*, nella palette e sopra il grafo. Test
+  `palette.rs::e2e_the_palette_refreshes_gits_view_for_git_in_a_terminal`, che ora scrive il nome nuovo. Il messaggio del core "Could not refresh Git's View" resta: è un
+  nome di 6c (B1).
+- **B4**: le cancellazioni chiedono dove la proposta lo diceva.
+  - *Delete Category…* di una categoria con repository chiede sotto la riga, e dice dove vanno; una vuota va subito.
+  - *Clear Token…* e *Remove…* di un server chiedono.
+  - *Prune Stale Branches* non chiede (come `git remote prune`), ma dice quanti rami e quali.
+  - Test `repo_categories__e2e_deleting_a_category_with_repositories_asks_where_they_go`,
+    `account_connect__e2e_clear_token_and_remove_server_ask_first`, `remote_prune__says_how_many_branches_went_and_which`.
+  - *Forget Host* resta senza domanda: non era nella proposta, e l'host si riapprende alla prossima connessione.
+- **C2**: il piede della palette conta al singolare (*1 command*), dice quanti non possono partire e il motivo della
+  riga selezionata. Nella riga titolo e tasto vengono prima, e il motivo prende lo spazio che resta. Test
+  `app_command_palette__the_footer_counts_in_the_singular_and_says_what_cant_run` e
+  `palette.rs::app_command_palette__e2e_a_long_reason_leaves_the_title_whole_and_the_count_in_view` (700 px).
+- **C3**: ogni tasto mostrato viene da `keys.rs`. Ci sono 20 varianti nuove: Redo e zoom alternativi, Esc, F7, Shift+F7,
+  Shift+Enter, Space, bisect, editor del rebase. `KeyScope` controlla i doppioni per ambito, su tutte e due le
+  piattaforme. Test `settings_shortcuts__no_text_writes_ctrl_by_hand`, che legge il codice. Le etichette *Cancel
+  (Esc)* restano scritte a mano: Esc è uguale ovunque.
+- **C4**:
+  - `Ctrl+T` apre una scheda vuota *New Tab* con la prima schermata (decisione *Scheda vuota, M*), come il **+** e
+    *File → New Tab*.
+  - Il repository aperto da lì prende il suo posto.
+  - *File → Quit* ha `Ctrl+Q`.
+  - La pagina delle scorciatoie ha una riga sola per *Back*.
+  - Dopo la contro-revisione: cambiare scheda (`Ctrl+Tab`, un clic sulla barra, la palette) lascia la scheda nuova
+    dov'è (prima spariva); la sostituisce solo un repository che non ha già una scheda; *Tabs: Close Tab* della palette fa quello che fa `Ctrl+W`, di cui mostra il tasto (prima chiudeva
+    sempre la scheda); sulla prima schermata senza schede *New Tab* dice che la prima schermata è già mostrata;
+    `Ctrl+Q` su macOS solo con ⌘.
+  - Test `repo_new_tab__e2e_ctrl_t_shows_the_first_screen_and_a_repository_takes_its_place`,
+    `app_quit__e2e_ctrl_q_closes_the_window_as_file_quit`.
+  - `Ctrl+F` in due contesti non era nella proposta: resta.
+- **C7**: sotto un dialogo, la palette o un menu aspettano anche `Ctrl+B`, `Ctrl+Shift+B`, `Ctrl+J`, `` Ctrl+` ``, `F5`,
+  lo zoom, `Alt+Z` e `Ctrl+Shift+V`. La pagina delle scorciatoie dice la regola. Test
+  `layout.rs::app_menu_bar__e2e_the_window_keys_wait_under_a_dialog`. Mentre si scrive in un campo questi tasti
+  restano attivi: la proposta parlava dei dialoghi, e i campi di testo non usano `Ctrl+B`, F5 o lo zoom, come nelle
+  altre applicazioni (la contro-revisione l'ha notato). In roadmap, *Bassa priorità*.
+- **C8**:
+  - *Repository: Reveal in File Manager*, *Open in System Terminal*, *Open in External Editor* (decisione *Solo quei
+    tre*).
+  - *Preferences: Toggle Settings* e *Preferences: Git LFS*.
+  - *Recycle Bin* su Windows, *Trash* altrove.
+  - Il motivo di *Continue Without Hooks* nomina il titolo elencato.
+  - *Range-Diff … with Its Upstream* è spento con il motivo quando l'upstream non c'è più.
+  - Test `app_command_palette__groups_follow_the_menus_and_reasons_name_what_is_listed`.
+- **F2**: la barra dei nascosti sta in 700 px. Il pulsante viene prima, la frase si tronca con "…" ed è intera al
+  passaggio del mouse; un occhio solo, *Show All*, plurali veri. Test
+  `branches.rs::graph_hide_ref__e2e_the_hidden_bar_fits_700_px_with_one_eye`.
+- **X10**: il menu del sottomodulo comincia con *Open*, *Update* ed *Edit*; in fondo *Deinitialize* e poi *Discard* e
+  *Delete*, rossi (*Deinitialize* no: git rifiuta da solo quando il sottomodulo ha lavoro non salvato). Test `submodule_status__e2e_the_menu_starts_with_open_and_ends_with_delete`.
+- **X11**: *View* comincia con *Graph*, *Compare* e *Reflog Explorer* (`Ctrl+H`), e le schede hanno un tooltip. Il
+  Reflog si chiama *Reflog Explorer* ovunque. Stesso test di A1.
+- **X12**: *Force Push…* nel menu *Repository* viene dopo un separatore, nel colore dell'avviso. Test
+  `menus.rs::sync_force_push__e2e_the_repository_menu_sets_force_push_apart`.
+
+**La contro-revisione della 6b** (un revisore indipendente sul diff e su questo documento, 15/12/2026): nessun
+blocco, sette rilievi.
+1. La scheda nuova spariva al primo cambio di scheda: corretto, con il test della scheda nuova esteso.
+2. X2 non colorava *Delete Tag*, *Remove Worktree…* (tre voci) e *Discard Changes in Folder…*: corretto.
+3. *Tabs: Close Tab* mostrava `Ctrl+W` ma chiudeva sempre la scheda; *New Tab* senza schede diceva "This tab is a new
+   one already": corretti, con il test di X7 e quello di F1 estesi.
+4. C7 non ferma i tasti mentre si scrive: lasciato, perché la proposta parlava dei dialoghi (vedi C7).
+5. `Ctrl+Q` chiudeva anche con Control su macOS: ora solo ⌘.
+6. Sei commenti `///` rimasti sopra la funzione sbagliata: rimessi al loro posto.
+7. La domanda di X1 per un nome senza remote diceva "on remote ''": ora "on its push remote", con un test.
+
+Un secondo revisore sulle correzioni ha trovato che il segnale usato per il rilievo 1 (la scheda scelta) non copriva
+la scelta dalla palette, la chiusura di una scheda con il controllo di fiducia e un valore rimasto dopo *Don't Open*.
+La regola è diventata senza stato: la scheda nuova la sostituisce solo un repository che non ha già una scheda. Con
+la scheda nuova mostrata, un repository della lista sparito non apre più un altro repository al suo posto; *Tabs:
+Close Tab* usa lo stesso controllo del menu *File*.
+
 ## Su Windows
 
 Ciò che si vede su Windows coincide con Linux:

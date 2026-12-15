@@ -1851,7 +1851,7 @@ pub fn find_bar(
                             ui,
                             12.0,
                             true,
-                            "Previous Match (Shift+Enter)",
+                            &crate::keys::Shortcut::PreviousMatch.hint("Previous Match"),
                             "Next Match (Enter)",
                         ) {
                             Some(true) => action = Some(FindAction::Next),

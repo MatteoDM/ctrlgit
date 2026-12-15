@@ -419,8 +419,8 @@ fn e2e_individual_tag_and_stash_muting() {
             "v1.0.0 must reappear"
         );
 
-        // 4. Click Show All (Unmute All) to restore stash
-        d.click_label("\u{E220} Show All (Unmute All)");
+        // 4. Click Show All to restore stash
+        d.click_label(crate::app::SHOW_ALL_HIDDEN);
         d.run_until("all items to be unmuted", |app| {
             !app.is_refreshing && app.muted_stashes.is_empty() && app.muted_tags.is_empty()
         });
@@ -535,7 +535,7 @@ fn e2e_single_tags_and_stashes_show_again_after_hide_all() {
             let stashes: Vec<&String> = d.app.graph_state.stashes_by_hash.keys().collect();
             assert_eq!(stashes, [&stash_one.hash], "only the stash shown again");
             assert!(
-                d.has("\u{E220} Elements hidden in graph: all tags but 1, all stashes but 1"),
+                d.has("Elements hidden in graph: all tags but 1, all stashes but 1"),
                 "{:?}",
                 d.visible_labels()
             );

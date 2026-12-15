@@ -3,7 +3,7 @@
 Moving the branch checked out to another commit (soft and mixed, which keep the files, and hard, which makes the
 staging area and the files the commit's), and checking out a commit without a branch (detached `HEAD`). The guide
 describes them in [Resetting the branch to a commit](../../USER_GUIDE.md#resetting-the-branch-to-a-commit) and
-[Git Reflog Recovery Timeline](../../USER_GUIDE.md#16-git-reflog-recovery-timeline). The `keep` mode exists in the core
+[Reflog Explorer](../../USER_GUIDE.md#16-reflog-explorer). The `keep` mode exists in the core
 function and is what Undo, a drop of the last commits and *Reset Local to Here* (`branch.`) run; no reset entry of the
 graph offers it. Checking out a branch is `branch.checkout`.
 

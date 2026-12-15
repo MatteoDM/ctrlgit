@@ -352,16 +352,21 @@ Deletes a branch; a branch with commits found nowhere else is deleted only after
 - **Function**: `ctrlgit_core::ops::delete_branch(root, name, force) -> AppResult<()>`
 - **Implemented in**: `CtrlGitApp::delete_local_branch` and `delete_branch_job` (`crates/ctrlgit-ui/src/app.rs`), the
   follow-up `JobFollowUp::DeleteBranch` (`app/messages.rs`), dialog `PromptModal::DeleteBranchConfirm`.
-- **Entry points**: **Delete Branch** and **Force Delete (-D)...** in a local branch's menu (not the current one);
-  **Delete branch '<b>'** in a commit's menu; the palette.
+- **Entry points**: **Delete Branch...** and **Force Delete (-D)...** in a local branch's menu (not the current one);
+  **Delete branch '<b>'...** in a commit's menu and **Delete local branch '<b>'...** in a ref label's; the palette. Each
+  is red, as every entry that deletes or discards.
+- **Settings**: `ctrlgit.confirm.deleteBranch` (on: asks first).
 - **Commands**: `PaletteCommand::DeleteBranch` (*Git: Delete Branch…*, second step *Delete branch (asks first when it
   is not merged)*, the local branches but the current one).
-- **Asks**: nothing for a merged branch. When git says *not fully merged*, or from **Force Delete (-D)...**: **Confirm
+- **Asks**: **Delete Branch**, *Delete branch '<b>'? Git deletes it only when its commits are merged; if they are not,
+  you are asked again before Force Delete.*, **Delete branch** or **Cancel** (`request_destructive`, unless
+  `ctrlgit.confirm.deleteBranch` is off). When git says *not fully merged*, or from **Force Delete (-D)...**: **Confirm
   Force Delete Branch**, *Branch '<b>' is not fully merged*, **Force Delete (-D)** or *Cancel (Esc)*.
 - **Plan**: `git branch -d <name>`; after the confirmation `git branch -D <name>`.
 - **Thread**: background, queued.
-- **Danger**: Confirm for an unmerged branch, because its commits then stay only in the reflog; none for a merged one
-  (`-d` keeps any branch whose commits are found nowhere else).
+- **Danger**: Confirm (the setting turns off only the first question): for an unmerged branch the second question is
+  always asked, because its commits then stay only in the reflog (`-d` keeps any branch whose commits are found
+  nowhere else).
 - **Undo**: not undone; the commits of a deleted branch are found with `reflog.show` or `reflog.lost-commits`.
 - **After**: *Deleted branch '<b>'* or *Force-deleted branch '<b>'*; a soloed branch deleted ends solo.
 - **Refuses**: palette: "The repository has no commit yet", "No branch to delete but the current one". Handler:
@@ -369,12 +374,15 @@ Deletes a branch; a branch with commits found nowhere else is deleted only after
   <message>*, *Failed to force-delete branch: <message>*.
 - **Uses**: `branch.delete-several`, `reflog.lost-commits`.
 - **Tested by**: `e2e_tests/branches.rs::e2e_sidebar_deletes_a_merged_branch_from_its_context_menu`,
+  `branches.rs::branch_delete__e2e_one_branch_is_asked_first_from_the_sidebar_and_the_graph`,
+  `crates/ctrlgit-core/src/config.rs::older_config_files_ask_before_deleting_a_branch`,
   `branches.rs::e2e_solo_mode_ends_when_the_branch_is_deleted`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
 
 Acceptance:
 
-- [ ] Deleting a merged branch runs `git branch -d <b>` without a question and says *Deleted branch '<b>'*.
+- [ ] Deleting a merged branch asks **Delete Branch** first, from the sidebar and from the graph alike, then runs
+      `git branch -d <b>` and says *Deleted branch '<b>'*; with `ctrlgit.confirm.deleteBranch` off it runs at once.
 - [ ] Deleting a branch with commits found nowhere else opens **Confirm Force Delete Branch**; **Force Delete (-D)**
       runs `git branch -D <b>`.
 - [ ] *Cancel (Esc)* there leaves the branch.
@@ -418,9 +426,9 @@ Deletes a branch on the remote it belongs to; the local branch of the same name 
   `PromptModal::DeleteRemoteBranchConfirm` (graph, `app/graph_tab.rs`, `app/prompt_modal.rs`).
 - **Entry points**: the menu of a remote branch's row (one, or several picked: **Delete <n> … on the remote**) and of
   its chip in the graph.
-- **Asks**: sidebar: *Delete branch '<origin/b>' on its remote? Everyone who fetches will lose it; local branches are
-  kept.* Graph: **Confirm Delete Remote Branch**, *Delete Remote Branch '<origin/b>'?*, **Delete from Remote** or
-  *Cancel (Esc)*.
+- **Asks**: from the sidebar and the graph the same question (interface review 0.33, X1): **Delete Remote Branch**,
+  *Delete branch '<b>' on remote '<remote>'? Everyone who fetches from '<remote>' will lose it; local branches are
+  kept.*, **Delete remote branch** or *Cancel (Esc)*; for several, *Delete N branches on their remotes (…)?*.
 - **Plan**: `git push <remote> --delete refs/heads/<b>` (in full, never a tag of the same name).
 - **Thread**: background.
 - **Danger**: Destructive, because the branch goes for everyone who fetches; always asked.
@@ -429,9 +437,9 @@ Deletes a branch on the remote it belongs to; the local branch of the same name 
 - **Uses**: `account.credential-prompt`, `ssh.passphrase-prompt`.
 - **Tested by**: `e2e_tests/remotes.rs::e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation`,
   `crates/ctrlgit-core/tests/branch_ops.rs::deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`,
-  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
-- **Differs**: the graph's confirmation says *Are you sure you want to delete branch '<b>' on the remote origin
-  server?* whatever the remote (`app/prompt_modal.rs:4686`): for `upstream/b` it names the wrong remote.
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
+  `e2e_tests/remotes.rs::branch_delete_remote__e2e_the_graph_asks_as_the_sidebar_and_names_the_remote`,
+  `crates/ctrlgit-ui/src/app/prompt_modal.rs::branch_delete_remote__the_question_splits_the_name_as_the_delete_does`.
 
 Acceptance:
 

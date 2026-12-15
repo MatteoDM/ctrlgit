@@ -2175,9 +2175,11 @@ pub fn local_branch_menu(
     );
     if !branch.current {
         ui.separator();
+        // Red, and asked first (`ctrlgit.confirm.deleteBranch`), wherever it is offered
+        // (interface review 0.33, X2).
         item(
             ui,
-            "\u{E4A6} Delete Branch".into(),
+            crate::buttons::danger_item("\u{E4A6} Delete Branch...", true).into(),
             BranchAction::Delete(name.clone()),
         );
         item(

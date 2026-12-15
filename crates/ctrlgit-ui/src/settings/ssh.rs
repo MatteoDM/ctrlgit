@@ -651,7 +651,10 @@ fn connection_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut Settings
         "What ssh does with a server it has never seen (Local SSH agent and CtrlGit's key; System leaves it to your ssh configuration)",
     );
     let checking = HostKeyChecking::from_setting(&config.ssh_strict_host_key_checking);
-    ui.add_enabled_ui(mode != SshMode::System, |ui| {
+    let why = (mode == SshMode::System).then_some(
+        "System leaves it to your ssh configuration: choose Local SSH agent or CtrlGit's key",
+    );
+    crate::buttons::ui_or_why(ui, why, |ui| {
         ui.horizontal_wrapped(|ui| {
             for choice in [
                 HostKeyChecking::Ask,
@@ -796,13 +799,15 @@ fn key_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) 
     ui.add_space(4.0);
     let public_line = ssh.key().map(|key| key.public_line.clone());
     ui.horizontal_wrapped(|ui| {
-        if ui
-            .add_enabled(
-                public_line.is_some(),
-                egui::Button::new("\u{E1CA} Copy Public Key"),
-            )
-            .on_hover_text("Copy the public key, to paste it in a service's SSH keys page")
-            .clicked()
+        if crate::buttons::add_or_why(
+            ui,
+            public_line
+                .is_none()
+                .then_some("No key yet: generate one, or choose an existing one"),
+            egui::Button::new("\u{E1CA} Copy Public Key"),
+        )
+        .on_hover_text("Copy the public key, to paste it in a service's SSH keys page")
+        .clicked()
             && let Some(line) = &public_line
         {
             ui.ctx().copy_text(line.clone());
@@ -953,7 +958,7 @@ fn generate_form(ui: &mut Ui, ssh: &mut SshPageState) {
                 crate::icons::name_field(ui, &field, label);
             });
         };
-        ui.add_enabled_ui(!generating, |ui| {
+        crate::buttons::ui_or_why(ui, generating.then_some("Generating the key…"), |ui| {
             field(
                 ui,
                 "Save as",
@@ -977,16 +982,21 @@ fn generate_form(ui: &mut Ui, ssh: &mut SshPageState) {
         }
         ui.horizontal(|ui| {
             if generating {
-                ui.add_enabled(false, egui::Button::new("Generating…"));
+                crate::buttons::add_or_why(
+                    ui,
+                    Some("Generating the key…"),
+                    egui::Button::new("Generating…"),
+                );
                 ui.spinner();
             } else {
-                if ui
-                    .add_enabled(
-                        !mismatch && !form.path.trim().is_empty(),
-                        egui::Button::new("Generate"),
-                    )
-                    .clicked()
-                {
+                let why = if form.path.trim().is_empty() {
+                    Some("Say where to save the key")
+                } else if mismatch {
+                    Some("The two passphrases differ")
+                } else {
+                    None
+                };
+                if crate::buttons::add_or_why(ui, why, egui::Button::new("Generate")).clicked() {
                     start = true;
                 }
                 if ui.button("Cancel").clicked() {
@@ -1205,13 +1215,14 @@ fn known_hosts_card(ui: &mut Ui, state: &mut SettingsState) {
             )
             .on_hover_text("Also a host whose line is hashed, which the list can't name");
         crate::icons::name_field(ui, &named_field, "Host to forget");
-        if ui
-            .add_enabled(
-                !ssh.remove_input.trim().is_empty() && ssh.removing.is_none(),
-                egui::Button::new("Forget Host"),
-            )
-            .clicked()
-        {
+        let why = if ssh.removing.is_some() {
+            Some("Forgetting a host…")
+        } else if ssh.remove_input.trim().is_empty() {
+            Some("Type the host to forget")
+        } else {
+            None
+        };
+        if crate::buttons::add_or_why(ui, why, egui::Button::new("Forget Host")).clicked() {
             remove = Some(ssh.remove_input.trim().to_string());
             ssh.remove_input.clear();
         }

@@ -779,7 +779,8 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
                     d.context_click_label(&branch_row)
                 });
                 overlay(&mut d, "delete dialog", &|d| {
-                    d.click_label("\u{E4A6} Delete Branch");
+                    d.click_label("\u{E4A6} Delete Branch...");
+                    d.click_label("Delete branch");
                     // `git branch -d` runs in the background and refuses; the dialog follows.
                     d.run_until("the delete dialog", |app| {
                         matches!(
@@ -1447,4 +1448,74 @@ fn e2e_the_palette_plays_the_startup_animation() {
         d.run_until("the animation gone", |app| app.splash.is_none());
         assert!(d.has("Branch name"), "{:?}", d.visible_labels());
     });
+}
+
+/// *Clear Token…* and a server's *Remove…* ask first, in place: a token cleared has to be made
+/// again on the service (interface review 0.33, B4).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn account_connect__e2e_clear_token_and_remove_server_ask_first() {
+    run_isolated!(
+        "account_connect__e2e_clear_token_and_remove_server_ask_first",
+        |area| {
+            ctrlgit_core::secrets::use_keychain(Box::new(FakeKeychain::default()));
+            let repo = fixture_repo(area);
+            let mut config = CtrlGitConfig::default();
+            config.integrations.github.token = "gh-sample-token".into();
+            config
+                .integrations
+                .custom_hosts
+                .push(ctrlgit_core::config::ForgeAccountConfig {
+                    host: "git.example.internal".into(),
+                    kind: Some(ctrlgit_core::hosting::HostingKind::GitLab),
+                    ..ctrlgit_core::config::ForgeAccountConfig::default()
+                });
+            let mut d = Driver::open_with_config(&repo, config);
+            d.app.active_tab = AppTab::Settings;
+            d.app.settings_state.active_category = crate::settings::SettingsCategory::Integrations;
+            d.run_until("the Git Credential Manager check", |app| {
+                app.settings_state.gcm.installed.is_some()
+            });
+            d.settle();
+
+            d.click_label("\u{E4A6} Clear Token…");
+            d.settle();
+            assert_eq!(
+                d.app.config.integrations.github.token, "gh-sample-token",
+                "asked first"
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.starts_with("Clear the saved token? It is not revoked on")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Clear Token");
+            d.settle();
+            assert!(d.app.config.integrations.github.token.is_empty());
+
+            d.click_label("Self-hosted servers");
+            d.settle();
+            d.click_label("\u{E4F6} Remove…");
+            d.settle();
+            assert_eq!(
+                d.app.config.integrations.custom_hosts.len(),
+                1,
+                "asked first"
+            );
+            d.click_label("Cancel");
+            d.settle();
+            assert_eq!(
+                d.app.config.integrations.custom_hosts.len(),
+                1,
+                "Cancel keeps it"
+            );
+            d.click_label("\u{E4F6} Remove…");
+            d.settle();
+            d.click_label("Remove Server");
+            d.settle();
+            assert!(d.app.config.integrations.custom_hosts.is_empty());
+        }
+    );
 }

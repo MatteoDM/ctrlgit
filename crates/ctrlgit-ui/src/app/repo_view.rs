@@ -145,7 +145,10 @@ impl CtrlGitApp {
     ) -> (usize, (HashSet<String>, Option<String>)) {
         let mut left = self.take_repo_view();
         left.graph_top = top;
-        self.repo_views.insert(self.repo_root.clone(), left);
+        // The new tab's first screen has no view to keep.
+        if !self.repo_root.is_empty() {
+            self.repo_views.insert(self.repo_root.clone(), left);
+        }
         let mut view = self.repo_views.remove(next).unwrap_or_default();
         let commit_limit = view.commit_limit;
         let selection = (

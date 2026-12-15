@@ -63,10 +63,22 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Search and execute Git operations, view toggles, and repository commands",
     },
     ShortcutDef {
-        keys: Keys::Of(&[Shortcut::NewTab, Shortcut::CloseTab]),
-        action: "New / Close Repository Tab",
+        keys: Keys::Of(&[Shortcut::NewTab]),
+        action: "New Tab",
         context: "Global",
-        description: "Open another repository in a new top-bar tab (as Open Repository and the tab bar's +), or close the active tab",
+        description: "A tab with the first screen, as the tab bar's +: the repository opened, cloned or created from it takes its place",
+    },
+    ShortcutDef {
+        keys: Keys::Of(&[Shortcut::CloseTab]),
+        action: "Close",
+        context: "File / Global",
+        description: "Close the file shown; with none, close the tab (a repository's only tab stays open)",
+    },
+    ShortcutDef {
+        keys: Keys::Of(&[Shortcut::Quit]),
+        action: "Quit",
+        context: "Global",
+        description: "Close CtrlGit, as File → Quit: work that would be lost is asked about first",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::NextTab, Shortcut::PreviousTab]),
@@ -76,15 +88,15 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::Reflog]),
-        action: "Toggle Reflog Timeline",
+        action: "Reflog Explorer",
         context: "Global",
-        description: "Open or close the Git Reflog recovery timeline to inspect and restore previous HEAD states",
+        description: "Show the Reflog Explorer, or go back to the graph from it: inspect and restore previous HEAD states",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::ToggleInspector, Shortcut::ToggleSidebar]),
         action: "Toggle Inspector / Sidebar",
         context: "Global",
-        description: "Show or hide the right-hand Inspector panel (Ctrl+B) or left-hand Sidebar (Ctrl+Shift+B)",
+        description: "Show or hide the right-hand Inspector panel (the first keys) or the left-hand Sidebar (the second)",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::Refresh]),
@@ -96,19 +108,25 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Of(&[Shortcut::Undo]),
         action: "Undo Git Action",
         context: "Global",
-        description: "Revert the most recent staging, commit, or branch action",
+        description: crate::app::UNDO_DOES,
     },
     ShortcutDef {
-        keys: Keys::Of(&[Shortcut::Redo]),
+        keys: Keys::Of(&[Shortcut::Redo, Shortcut::RedoAlternate]),
         action: "Redo Git Action",
         context: "Global",
-        description: "Restore what the last Undo reverted (Ctrl+Shift+Z works too)",
+        description: "Restore what the last Undo reverted (either keys)",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::Find]),
         action: "Find",
         context: "Diff / File / Merge tool / Graph",
-        description: "In a diff, a file or the merge tool: the find bar (match case, whole word, regular expression, Enter / Shift+Enter); elsewhere: search commits by message, author or SHA",
+        description: "In a diff, a file or the merge tool: the find bar (match case, whole word, regular expression; Enter goes to the next match); elsewhere: search commits by message, author or SHA",
+    },
+    ShortcutDef {
+        keys: Keys::Of(&[Shortcut::PreviousMatch]),
+        action: "Previous Match",
+        context: "Find bar",
+        description: "Go back to the match before, as Enter goes to the next one; in the graph's search also ↑ (↓ for the next)",
     },
     ShortcutDef {
         keys: Keys::Text("↑ / ↓  ·  Page Up / Page Down  ·  Home / End"),
@@ -129,13 +147,18 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "With the pointer over the commit list, when its lanes are wider than the Graph column (a trackpad's sideways swipe works too)",
     },
     ShortcutDef {
-        keys: Keys::Text("↑ / ↓  ·  Enter  ·  Esc"),
+        keys: Keys::Text("↑ / ↓  ·  Enter"),
         action: "Move Through the Refs",
         context: "Sidebar",
         description: "After a click on a branch, tag, worktree or stash: select the row above or below (its commit shows in the graph), Enter checks it out (or opens the worktree), Esc gives the keys back to the graph",
     },
     ShortcutDef {
-        keys: Keys::Of(&[Shortcut::ZoomIn, Shortcut::ZoomOut, Shortcut::ActualSize]),
+        keys: Keys::Of(&[
+            Shortcut::ZoomIn,
+            Shortcut::ZoomInAlternate,
+            Shortcut::ZoomOut,
+            Shortcut::ActualSize,
+        ]),
         action: "Zoom In / Out / Reset",
         context: "Global",
         description: "Scale the whole window by 10% steps, or back to 100%",
@@ -144,10 +167,16 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Of(&[Shortcut::ToggleConsole]),
         action: "Toggle Git Console",
         context: "Global",
-        description: "Open or close bottom drawer with git command output and logs (Ctrl+` works too)",
+        description: "Open or close bottom drawer with git command output and logs",
     },
     ShortcutDef {
-        keys: Keys::Text("Escape"),
+        keys: Keys::Of(&[Shortcut::ToggleTerminal]),
+        action: "Toggle Terminal Drawer",
+        context: "Global",
+        description: "Open or close the integrated terminal at the repository root (a shell of its own, not the system terminal)",
+    },
+    ShortcutDef {
+        keys: Keys::Of(&[Shortcut::Escape]),
         action: "Exit / Cancel / Return",
         context: "Global",
         description: "Exit Settings, close center diff preview, dismiss modals, or clear multi-selection",
@@ -156,13 +185,13 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Text("Mouse Back"),
         action: "Back to Graph",
         context: "Diff / File / Settings / Markdown preview",
-        description: "One step back a click (Thumb / Extra button 1): close the diff, the file or the merge tool shown, or exit Settings; in the Markdown preview, back along the links followed first, then to the diff it was opened from. Alt+Left does the same when no text field has the keys",
+        description: "One step back a click (Thumb / Extra button 1): close the diff, the file or the merge tool shown, or exit Settings; in the Markdown preview, back along the links followed first, then to the diff it was opened from. The keys of Back (the next row) do the same when no text field has them",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::ReturnToParent]),
-        action: "Return to the Main Repository",
-        context: "Submodule / Worktree",
-        description: "From a submodule opened in CtrlGit, open the repository that contains it again; a diff or a file shown closes first (the mouse's back button works too)",
+        action: "Back",
+        context: "Diff / File / Settings / Submodule",
+        description: "As the mouse's back button: close the diff, the file or the merge tool shown, or exit Settings; in the Markdown preview, back along the links followed, then to the diff it was opened from; in a submodule opened in CtrlGit with nothing of these shown, open the repository that contains it again",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::WordWrap]),
@@ -175,12 +204,6 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         action: "Toggle Markdown Preview",
         context: "File / Diff of a .md file",
         description: "Show a Markdown file as it reads, with its links and images, or its source",
-    },
-    ShortcutDef {
-        keys: Keys::Of(&[Shortcut::ReturnToParent]),
-        action: "Back Along the Preview's Links",
-        context: "Markdown preview",
-        description: "Go back to the page shown before the last link followed in the preview, then to the diff the preview was opened from (the mouse's back button works too)",
     },
     ShortcutDef {
         keys: Keys::Text("↑ / ↓  ·  Page Up / Page Down  ·  Home / End"),
@@ -213,7 +236,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Save the file being edited, or the merge tool's Output",
     },
     ShortcutDef {
-        keys: Keys::Text("Space"),
+        keys: Keys::Of(&[Shortcut::StageAndNext]),
         action: "Stage / Unstage the File Shown",
         context: "Working Changes",
         description: "Stage the unstaged file shown (or the files selected), or unstage a staged one, and show the next file of the list",
@@ -225,7 +248,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Step directly to the previous or next changed file across diff viewer, file viewer, and compare streams",
     },
     ShortcutDef {
-        keys: Keys::Text("Shift + F7  /  F7"),
+        keys: Keys::Of(&[Shortcut::PreviousChange, Shortcut::NextChange]),
         action: "Previous / Next Change",
         context: "Diff / Compare / Merge Tool",
         description: "Jump to the previous or next block of changed lines; in Compare it goes on through the following files, in the merge tool through the conflicts, also from the Output and the find bar",
@@ -267,13 +290,28 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "Open contextual actions for branches, tags, commits, submodules, or worktrees",
     },
     ShortcutDef {
-        keys: Keys::Text("P / R / E / S / F / C / D / X  ·  Ctrl + ↑ / ↓"),
+        keys: Keys::Of(&[
+            Shortcut::RebasePick,
+            Shortcut::RebaseReword,
+            Shortcut::RebaseEdit,
+            Shortcut::RebaseSquash,
+            Shortcut::RebaseFixup,
+            Shortcut::RebaseFixupMessage,
+            Shortcut::RebaseDrop,
+            Shortcut::RebaseExec,
+            Shortcut::RebaseMoveUp,
+            Shortcut::RebaseMoveDown,
+        ]),
         action: "Rebase: Pick / Reword / Edit / Squash / Fixup / Fixup -C / Drop / Run, Move",
         context: "Rebase Editor",
         description: "Set the action of the selected rows (Ctrl/Shift + Click or Shift + ↑ / ↓ select several; Delete or Backspace drops them), or move the row up and down, in the interactive rebase editor",
     },
     ShortcutDef {
-        keys: Keys::Text("G / B / S"),
+        keys: Keys::Of(&[
+            Shortcut::BisectGood,
+            Shortcut::BisectBad,
+            Shortcut::BisectSkip,
+        ]),
         action: "Bisect: Good / Bad / Skip",
         context: "Bisect",
         description: "Answer for the commit being tested while the Bisect view is open",
@@ -307,7 +345,11 @@ pub(super) fn render_shortcuts_section(ui: &mut Ui, filter: Option<&str>) {
     card_frame(
         ui,
         "Keyboard & Navigation Shortcuts",
-        "Quick reference cheatsheet for productivity shortcuts",
+        &format!(
+            "Global keys wait while a dialog, the palette or a menu is open; in the terminal drawer only {} and {} pass",
+            Shortcut::CommandPalette.label(),
+            Shortcut::ToggleTerminal.label()
+        ),
         |ui| {
             // One entry per shortcut: its keys and where it works on a line (wrapping when
             // they are many), then what it does, wrapped. The three-column table never wrapped
@@ -335,7 +377,8 @@ pub(super) fn render_shortcuts_section(ui: &mut Ui, filter: Option<&str>) {
                 );
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(sc.description)
+                        // "Ctrl + Click" is "⌘ + Click" on macOS.
+                        egui::RichText::new(crate::keys::platform_text(sc.description))
                             .font(font_small())
                             .color(text_muted()),
                     )
@@ -419,4 +462,22 @@ fn render_key_chips(ui: &mut Ui, keys_str: &str) {
             }
         }
     });
+}
+
+#[cfg(test)]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+mod tests {
+    use super::*;
+
+    /// The page says what Undo takes back in the card's words, as its button and menu entry do:
+    /// it promised to undo staging, and called it *revert* (interface review of 0.33, E1).
+    #[test]
+    fn undo_undo__the_shortcuts_page_says_what_undo_undoes() {
+        let undo = SHORTCUTS
+            .iter()
+            .find(|def| matches!(def.keys, Keys::Of([Shortcut::Undo])))
+            .expect("Undo's row");
+        assert_eq!(undo.description, crate::app::UNDO_DOES);
+        assert!(!undo.description.contains("staging"));
+    }
 }

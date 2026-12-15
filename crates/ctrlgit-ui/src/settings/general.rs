@@ -16,6 +16,8 @@ pub(super) fn render_confirmations_section(
             "discard",
             "reset",
             "stash",
+            "branch",
+            "delete",
             "destructive",
             "ask",
             "trash",
@@ -62,6 +64,12 @@ pub(super) fn render_confirmations_section(
                     "Clear all stashes",
                     "Confirm before removing every stash entry",
                     &mut config.confirm_clear_stashes,
+                );
+                changed |= setting_toggle_row(
+                    ui,
+                    "Delete branch",
+                    "Confirm before deleting a local branch. Git deletes only a branch whose commits are merged; one that is not asks again before Force Delete",
+                    &mut config.confirm_delete_branch,
                 );
                 changed |= setting_toggle_row(
                     ui,

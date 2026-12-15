@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// Why the AI settings below the switch are off.
+const AI_OFF: &str = "AI is off: turn on Use AI above";
+
 pub(super) fn render_ai_assistant_section(
     ui: &mut Ui,
     config: &mut CtrlGitConfig,
@@ -52,7 +55,7 @@ pub(super) fn render_ai_assistant_section(
 
     changed |= render_ai_switches(ui, config);
     // Off, the rest stays readable but can't be changed by mistake: nothing uses it.
-    ui.add_enabled_ui(config.ai.enabled, |ui| {
+    crate::buttons::ui_or_why(ui, (!config.ai.enabled).then_some(AI_OFF), |ui| {
         changed |= render_ai_provider_cards(ui, config, state, repo_root);
     });
     changed
@@ -72,7 +75,7 @@ fn render_ai_switches(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
                 "Off, CtrlGit shows no AI button and sends nothing to an AI (ctrlgit.ai enabled)",
                 &mut config.ai.enabled,
             );
-            ui.add_enabled_ui(config.ai.enabled, |ui| {
+            crate::buttons::ui_or_why(ui, (!config.ai.enabled).then_some(AI_OFF), |ui| {
                 changed |= setting_toggle_row(
                     ui,
                     "AI commit messages",
@@ -225,7 +228,7 @@ fn render_ai_provider_cards(
 
             ui.horizontal(|ui| {
                 if state.ai_test_loading {
-                    ui.add_enabled(false, egui::Button::new("Testing..."));
+                    crate::buttons::add_or_why(ui, Some("Testing the connection…"), egui::Button::new("Testing..."));
                     ui.spinner();
                     ui.label(egui::RichText::new("Connecting to provider...").font(font_small()).color(text_dim()));
                 } else {
@@ -695,14 +698,12 @@ fn render_model_list_status(ui: &mut Ui, config: &CtrlGitConfig, state: &mut Set
     let key = ai_models_key(&config.ai);
     ui.horizontal_wrapped(|ui| {
         let asking = asking_for(state, &key);
-        let refresh = ui
-            .add_enabled(
-                !asking,
-                egui::Button::new("\u{E094} Refresh Models").small(),
-            )
-            .on_hover_text(
-                "Ask the provider again for the models it offers to this key or program",
-            );
+        let refresh = crate::buttons::add_or_why(
+            ui,
+            asking.then_some("Asking the provider for its models…"),
+            egui::Button::new("\u{E094} Refresh Models").small(),
+        )
+        .on_hover_text("Ask the provider again for the models it offers to this key or program");
         if refresh.clicked() {
             ask_for_models(ui.ctx(), &config.ai, state);
         }

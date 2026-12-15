@@ -6,6 +6,27 @@ use super::*;
 use ctrlgit_core::ops::AutostashSetting;
 
 impl CtrlGitApp {
+    /// Whether the Repositories view is on screen: chosen, in a sidebar shown.
+    pub(super) fn repositories_view_shown(&self) -> bool {
+        self.sidebar_state.show_repo_manager && self.is_sidebar_visible()
+    }
+
+    /// *View: Toggle Repositories View* and a click on the repository's name in the title bar:
+    /// hides the view on screen, else shows it, with the sidebar when that is hidden. A view
+    /// chosen in a hidden sidebar was turned off, and nothing showed (interface review 0.33, X8).
+    pub(super) fn toggle_repositories_view(&mut self) {
+        if self.repositories_view_shown() {
+            self.sidebar_state.show_repo_manager = false;
+        } else {
+            self.sidebar_state.show_repo_manager = true;
+            if !self.is_sidebar_visible() {
+                self.toggle_sidebar();
+            }
+        }
+    }
+}
+
+impl CtrlGitApp {
     /// Runs a sidebar action as a click in the sidebar would: from the inspector's and the
     /// palette's entries that do what a sidebar menu does, and for tests that skip the menus.
     pub(crate) fn handle_sidebar_action(&mut self, ctx: &egui::Context, action: SidebarAction) {
@@ -370,6 +391,10 @@ impl CtrlGitApp {
             SidebarAction::CopyBranchName(name) => {
                 ctx.copy_text(name.clone());
                 self.set_status(format!("Copied branch name: {}", name));
+            }
+            SidebarAction::CopyPath(path) => {
+                ctx.copy_text(path.clone());
+                self.set_status(format!("Copied path: {path}"));
             }
             SidebarAction::CopyTagName(name) => {
                 ctx.copy_text(name.clone());
@@ -1036,6 +1061,23 @@ impl CtrlGitApp {
         .and(self.inspector_state.conflict_editor.as_ref())
     }
 
+    /// The part of [`Self::palette_context`] the action bar's Fetch, Pull and Push need, read
+    /// on every frame from the branch list alone (no file list walked): their reasons are the
+    /// palette's (interface review of 0.33, A5, X5).
+    pub(crate) fn sync_context(&self) -> PaletteContext {
+        let repo = self.repo_state.as_ref();
+        PaletteContext {
+            has_repo: repo.is_some(),
+            has_commits: repo.is_some_and(|r| r.head.is_some()),
+            on_branch: repo.is_some_and(|r| r.head.is_some() && r.branch.is_some()),
+            has_remotes: repo.is_some_and(|r| !r.remotes.is_empty()),
+            has_upstream: repo
+                .is_some_and(|r| r.branches.iter().any(|b| b.current && b.upstream.is_some())),
+            redo_available: self.redo_available,
+            ..PaletteContext::default()
+        }
+    }
+
     /// What the command palette needs to know of the window to say which commands can run:
     /// read from what the app already holds, never git or the disk (it runs every frame the
     /// palette is open).
@@ -1067,6 +1109,7 @@ impl CtrlGitApp {
                     || !r.working.conflicts.is_empty()
             }),
             has_stashes: repo.is_some_and(|r| !r.stashes.is_empty()),
+            has_tags: repo.is_some_and(|r| !r.tags.is_empty()),
             has_submodules: repo.is_some_and(|r| !r.submodules.is_empty()),
             changed_submodules: repo.is_some_and(|r| {
                 r.submodules
@@ -1192,6 +1235,13 @@ impl CtrlGitApp {
                 .map(|_| "Needs Git 2.38 or newer (git merge-tree --write-tree)"),
             has_upstream: repo
                 .is_some_and(|r| r.branches.iter().any(|b| b.current && b.upstream.is_some())),
+            no_new_tab: crate::app::why_no_new_tab(&self.open_repo_tabs, &self.repo_root),
+            file_open: self.editor_file_path.is_some(),
+            upstream_gone: repo.is_some_and(|r| {
+                r.branches
+                    .iter()
+                    .any(|b| b.current && b.upstream.as_ref().is_some_and(|u| u.gone))
+            }),
             has_message_history: !self
                 .inspector_state
                 .message_history
@@ -1334,6 +1384,10 @@ impl CtrlGitApp {
                 self.handle_branch_action(ctx, BranchAction::InteractiveRebaseCurrentOnto(value))
             }
             PickKind::DeleteBranch => self.delete_local_branch(value),
+            PickKind::DropStash => {
+                self.request_destructive(DestructiveAction::DropStash { stash_ref: value });
+            }
+            PickKind::DeleteTag => self.request_destructive(self.delete_tags(vec![value])),
             PickKind::OpenRecent => self.open_repository(value),
             PickKind::OpenRecentHere => self.open_repository_here(value),
             PickKind::OpenRecentInBackground => self.open_repository_in_background(value),
@@ -1423,6 +1477,48 @@ impl CtrlGitApp {
                 self.command_palette.open_pick(
                     PickKind::InteractiveRebaseCurrentOnto,
                     title,
+                    items,
+                );
+            }
+            PaletteCommand::DropStash => {
+                let items = self
+                    .repo_state
+                    .as_ref()
+                    .map(|repo| {
+                        repo.stashes
+                            .iter()
+                            .map(|stash| PickItem {
+                                label: stash.message.clone(),
+                                detail: stash.r#ref.clone(),
+                                value: stash.r#ref.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.command_palette.open_pick(
+                    PickKind::DropStash,
+                    "Drop a stash (asks first)",
+                    items,
+                );
+            }
+            PaletteCommand::DeleteTag => {
+                let items = self
+                    .repo_state
+                    .as_ref()
+                    .map(|repo| {
+                        repo.tags
+                            .iter()
+                            .map(|tag| PickItem {
+                                label: tag.name.clone(),
+                                detail: tag.hash.chars().take(7).collect(),
+                                value: tag.name.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.command_palette.open_pick(
+                    PickKind::DeleteTag,
+                    "Delete a local tag (asks first; the remotes keep theirs)",
                     items,
                 );
             }
@@ -1653,12 +1749,7 @@ impl CtrlGitApp {
                     .collect();
                 self.command_palette.open_pick(kind, title, items);
             }
-            PaletteCommand::ToggleRepositoriesView => {
-                self.sidebar_state.show_repo_manager = !self.sidebar_state.show_repo_manager;
-                if self.sidebar_state.show_repo_manager && !self.is_sidebar_visible() {
-                    self.toggle_sidebar();
-                }
-            }
+            PaletteCommand::ToggleRepositoriesView => self.toggle_repositories_view(),
             PaletteCommand::MoveRepoToCategory => {
                 let items = self
                     .config
@@ -1719,6 +1810,15 @@ impl CtrlGitApp {
             }
             PaletteCommand::OpenDiffSettings => {
                 self.open_settings_page(crate::settings::SettingsCategory::DiffBlame)
+            }
+            PaletteCommand::OpenGeneralSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::General)
+            }
+            PaletteCommand::OpenGraphSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::GraphView)
+            }
+            PaletteCommand::OpenEditorSettings => {
+                self.open_settings_page(crate::settings::SettingsCategory::Editor)
             }
             PaletteCommand::ToggleMermaidDiagrams => self.toggle_mermaid_diagrams(),
             PaletteCommand::ToggleAi => {
@@ -1820,7 +1920,12 @@ impl CtrlGitApp {
                 }
             }
             PaletteCommand::ToggleTerminal => {
-                self.terminal_state.is_open = !self.terminal_state.is_open;
+                // No repository: no folder to start the shell in (Ctrl+` comes here too).
+                if self.repo_root.is_empty() && !self.terminal_state.is_open {
+                    self.set_status(crate::modals::command_palette::NO_REPO);
+                    return;
+                }
+                self.terminal_state.toggle();
                 if self.terminal_state.is_open {
                     self.console_state.is_open = false;
                 }
@@ -2033,11 +2138,16 @@ impl CtrlGitApp {
                 self.open_export_working_patch_prompt(false);
             }
             PaletteCommand::ExportArchive => {
-                let tree_ish = self
-                    .repo_state
-                    .as_ref()
-                    .and_then(|r| r.branch.clone())
-                    .unwrap_or_else(|| "HEAD".to_string());
+                // The commit selected in the graph, as the title says; else the current branch.
+                let selected = self.selected_commits_to_drop();
+                let tree_ish = match selected.as_slice() {
+                    [commit] => commit.clone(),
+                    _ => self
+                        .repo_state
+                        .as_ref()
+                        .and_then(|r| r.branch.clone())
+                        .unwrap_or_else(|| "HEAD".to_string()),
+                };
                 self.open_export_archive_prompt(&tree_ish);
             }
             PaletteCommand::CheckoutPullRequest => {
@@ -2229,12 +2339,12 @@ impl CtrlGitApp {
             PaletteCommand::AiGenerateCommitMessage => {
                 self.trigger_ai_commit_generation();
             }
+            PaletteCommand::NewTab => self.open_new_tab(),
+            // What Ctrl+W does, whose key the row shows: the file first, then the tab.
             PaletteCommand::CloseRepoTab => {
-                if let Some(pos) = self
-                    .open_repo_tabs
-                    .iter()
-                    .position(|r| r == &self.repo_root)
-                {
+                let mut close = None;
+                self.close_view_or_tab(&mut close);
+                if let Some(pos) = close {
                     self.close_repo_tab(pos);
                 }
             }

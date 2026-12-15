@@ -156,15 +156,25 @@ fn e2e_the_palette_offers_only_what_opens_a_repository_without_one() {
                     .any(|command| command.title().contains("New Repository Tab")),
                 "{listed:?}"
             );
-            assert!(!listed.contains(&PaletteCommand::Push));
-            assert!(!listed.contains(&PaletteCommand::Commit));
+            // What can't run comes after, dimmed with its reason (interface review 0.33, C5).
+            let rows = &d.app.command_palette.matching_commands;
+            let first_dimmed = rows
+                .iter()
+                .position(|row| row.unavailable.is_some())
+                .unwrap_or(rows.len());
             assert!(
-                d.app
-                    .command_palette
-                    .matching_commands
+                rows[first_dimmed..]
                     .iter()
-                    .all(|row| row.unavailable.is_none())
+                    .all(|row| row.unavailable.is_some())
             );
+            for command in [PaletteCommand::Push, PaletteCommand::Commit] {
+                let row = rows.iter().find(|row| row.command == command).unwrap();
+                assert_eq!(
+                    row.unavailable,
+                    Some("Open a repository first"),
+                    "{command:?}"
+                );
+            }
 
             // Searched for, it is there with the reason.
             d.app.command_palette.query = "> push to remote".into();
@@ -825,7 +835,7 @@ fn e2e_the_palette_opens_a_repository_here_or_behind_and_moves_it_to_a_category(
     );
 }
 
-/// *Refresh Git's View* from the palette (typed, Enter) and the Repository menu, for git in a
+/// *Repair Git's File Status* from the palette (typed, Enter) and the Repository menu, for git in a
 /// terminal: without a sparse index CtrlGit never reads `git status`, so it doesn't know git's
 /// untracked cache is out of date, and still offers to repair it.
 #[test]
@@ -840,7 +850,7 @@ fn e2e_the_palette_refreshes_gits_view_for_git_in_a_terminal() {
             let context = d.app.palette_context();
             assert_eq!(PaletteCommand::RefreshGitView.unavailable(&context), None);
 
-            palette_with(&mut d, "Refresh Git's View");
+            palette_with(&mut d, "Repair Git's File Status");
             d.key(Key::Enter, Modifiers::default());
             d.run_until("the refresh of git's view", |app| {
                 status_text(app).contains("Git's view of the working tree is up to date")
@@ -901,6 +911,138 @@ fn e2e_the_palette_turns_on_neither_the_untracked_cache_nor_the_monitor() {
                 "nothing was written"
             );
             assert_eq!(git_config_origins(&repo, "core.fsmonitor"), "");
+        }
+    );
+}
+
+/// The palette drops a stash and deletes a tag, which only a right click reached, asking first
+/// as their menus do; *Preferences:* opens General, Graph View and Editor & Line Endings
+/// (interface review 0.33, C1: "stash drop" found no command).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn stash_drop__e2e_the_palette_drops_a_stash_and_deletes_a_tag_asking_first() {
+    run_isolated!(
+        "stash_drop__e2e_the_palette_drops_a_stash_and_deletes_a_tag_asking_first",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["tag", "v1"]);
+            std::fs::write(repo.join("a.txt"), "stashed\n").unwrap();
+            // Only a.txt: the other change stays, which `Driver::open` waits for.
+            git(
+                &repo,
+                &[
+                    "stash",
+                    "push",
+                    "-q",
+                    "-m",
+                    "work in progress",
+                    "--",
+                    "a.txt",
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.run_until("the stash and the tag read", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.stashes.is_empty() && !r.tags.is_empty())
+            });
+
+            palette_with(&mut d, "Git: Drop Stash");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(d.app.command_palette.pick_kind, Some(PickKind::DropStash));
+            assert!(d.has("work in progress"), "{:?}", d.visible_labels());
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(
+                d.dialog_title().as_deref(),
+                Some("Drop Stash"),
+                "asked first"
+            );
+            d.click_label("Drop stash");
+            d.run_until("the stash dropped", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.stashes.is_empty())
+            });
+            assert!(git_stdout(&repo, &["stash", "list"]).trim().is_empty());
+
+            palette_with(&mut d, "Git: Delete Tag");
+            // Typed after the "> " again, after the pick before: it searched files.
+            assert_eq!(d.app.command_palette.query, "> Git: Delete Tag");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert_eq!(d.app.command_palette.pick_kind, Some(PickKind::DeleteTag));
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.prompt_modal.is_some(), "asked first");
+            assert_eq!(git_stdout(&repo, &["tag"]).trim(), "v1", "not yet deleted");
+
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            for (query, category) in [
+                (
+                    "preferences general",
+                    crate::settings::SettingsCategory::General,
+                ),
+                (
+                    "preferences graph view",
+                    crate::settings::SettingsCategory::GraphView,
+                ),
+                (
+                    "preferences editor",
+                    crate::settings::SettingsCategory::Editor,
+                ),
+            ] {
+                d.app.active_tab = AppTab::Graph;
+                palette_with(&mut d, query);
+                d.key(Key::Enter, Modifiers::NONE);
+                d.settle();
+                assert_eq!(d.app.active_tab, AppTab::Settings, "{query}");
+                assert_eq!(d.app.settings_state.active_category, category, "{query}");
+            }
+        }
+    );
+}
+
+/// In a window 700 points wide, a command that can't run keeps its whole title: its reason took
+/// the row and cut it to "Git: Fast-forward Branc…". The footer says the reason of the row
+/// selected, counts in the singular and says how many can't run (interface review 0.33, C2).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_command_palette__e2e_a_long_reason_leaves_the_title_whole_and_the_count_in_view() {
+    run_isolated!(
+        "app_command_palette__e2e_a_long_reason_leaves_the_title_whole_and_the_count_in_view",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.viewport = vec2(700.0, 800.0);
+            d.settle_until_still();
+            palette_with(&mut d, "Git: Fast-forward Branch to Its Upstream");
+            d.settle();
+            let title = "Git: Fast-forward Branch to Its Upstream…";
+            assert!(
+                d.texts.iter().any(|hit| hit.text == title),
+                "the title whole: {:?}",
+                d.visible_labels()
+            );
+            let window = Rect::from_min_size(Pos2::ZERO, d.viewport);
+            let count = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.contains("can't run now") || hit.text.ends_with("command"))
+                .unwrap_or_else(|| panic!("the count: {:?}", d.visible_labels()));
+            assert!(window.contains_rect(count.rect), "the count in view");
+            // The footer's line, the count's: the reason of the row selected, before it.
+            let footer_reason = d
+                .texts
+                .iter()
+                .filter(|hit| hit.text.starts_with("No branch is behind"))
+                .map(|hit| hit.rect)
+                .find(|rect| (rect.center().y - count.rect.center().y).abs() < 4.0)
+                .unwrap_or_else(|| panic!("the reason in the footer: {:?}", d.visible_labels()));
+            assert!(
+                footer_reason.right() <= count.rect.left(),
+                "the reason stops before the count"
+            );
         }
     );
 }

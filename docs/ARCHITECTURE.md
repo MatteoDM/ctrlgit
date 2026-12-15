@@ -80,7 +80,7 @@ ctrlgit/
     │   │   │   ├── clone.rs      # Cloning
     │   │   │   ├── conflict.rs   # Conflicts: versions, resolving, markers left, line endings, rerere
     │   │   │   ├── diff.rs       # Diffs of the working tree, of commits and of a comparison
-    │   │   │   ├── git_view.rs   # Refresh Git's View: the index rewritten without git's caches
+    │   │   │   ├── git_view.rs   # Repair Git's File Status: the index rewritten without git's caches
     │   │   │   ├── gitignore.rs  # Adding paths to .gitignore
     │   │   │   ├── grep.rs       # Search Code: git grep at a commit, streamed, with a limit
     │   │   │   ├── init.rs       # Creating a repository (Init): git init -b, files, first commit, remote, push -u
@@ -152,7 +152,7 @@ ctrlgit/
         │   │   ├── external_tools.rs # The external diff tool on a file, a commit, a stash, a range or Compare, and the external merge tool, on a thread of their own
         │   │   ├── git_check.rs  # Which git is installed, read once
         │   │   ├── git_autostash.rs # The question before an action that sets the changes aside and puts them back (git's autostash)
-        │   │   ├── git_view.rs   # The note on git's out-of-date view and Refresh Git's View
+        │   │   ├── git_view.rs   # The note on git's out-of-date view and Repair Git's File Status
         │   │   ├── graph_search.rs # Graph search (Ctrl+F) and the path filter
         │   │   ├── graph_tab.rs  # The Graph tab: the inspector and the central view
         │   │   ├── half_done.rs  # A checkout stopped halfway by Cancel: Put Back, or Finish Checking Out
@@ -323,7 +323,7 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   read that times git is a sandwich, in process → `git status` → in process: when the two
   in-process reads agree and git differs, git's untracked cache is out of date, git is not used
   there until two sandwiches in a row agree, the read shown is the in-process one, and
-  `WorkingState::git_view_out_of_date` puts a note above the graph whose *Refresh Git's View*
+  `WorkingState::git_view_out_of_date` puts a note above the graph whose *Repair Git's File Status*
   (`ops::refresh_git_view`) rewrites the index without git's caches. Tested in
   `tests/status_choice.rs` and `tests/refresh_git_view.rs`. Every git CtrlGit starts runs with
   `core.fsmonitor=false` (`exec::ignore_fsmonitor` in `git_command`, and the clone; not `git

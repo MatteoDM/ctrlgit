@@ -1,4 +1,5 @@
 //! Repositories and tabs: opening, trust, groups, quitting.
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 use super::*;
 use crate::app::repo_tab_bar::HIDDEN_TABS_MENU;
@@ -868,11 +869,11 @@ fn e2e_what_a_repository_hides_comes_back_with_it_in_another_tab_and_after_a_res
             assert!(
                 d.texts
                     .iter()
-                    .any(|hit| hit.text.contains("Elements hidden in graph: 1 branch(es)"))
+                    .any(|hit| hit.text.contains("Elements hidden in graph: 1 branch"))
             );
 
             // Shown again and saved: a restart shows it.
-            d.click_label("\u{E220} Show All (Unmute All)");
+            d.click_label(crate::app::SHOW_ALL_HIDDEN);
             d.run_until("everything shown", |app| {
                 !app.is_refreshing && shows("hidden work")(app)
             });
@@ -1153,6 +1154,74 @@ fn e2e_a_repository_left_before_it_was_looked_at_does_not_open_later() {
             assert!(d.app.prompt_modal.is_none(), "nothing is asked");
             assert_eq!(d.app.repo_root, first);
             assert_eq!(d.app.reads_pending, 0);
+        },
+    );
+}
+
+/// With no repository Compare and Reflog show the first screen, as the Graph tab does, and ask
+/// git nothing: they started git in no folder and showed its error in red, with a *Try Again*
+/// that could not work; the terminal drawer is off, and says why (interface review of 0.33, F1).
+#[test]
+fn repo_first_screen__e2e_compare_reflog_and_terminal_start_no_git_without_a_repository() {
+    run_isolated!(
+        "repo_first_screen__e2e_compare_reflog_and_terminal_start_no_git_without_a_repository",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.app.repo_state = None;
+            d.app.repo_root.clear();
+            d.settle();
+            let before = last_git_command_id();
+
+            // The Reflog's key, then the tabs.
+            d.key(Key::H, Modifiers::COMMAND);
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Reflog);
+            assert!(d.has("No repository open"), "{:?}", d.visible_labels());
+            d.click_label("Graph");
+            for tab in ["Compare", "Reflog"] {
+                d.click_label(tab);
+                d.settle();
+                assert!(
+                    d.has("No repository open"),
+                    "{tab}: {:?}",
+                    d.visible_labels()
+                );
+                assert!(d.has("Open a Repository…"), "{tab}");
+            }
+            assert_eq!(
+                PaletteCommand::ToggleTerminal.unavailable(&d.app.palette_context()),
+                Some(crate::modals::command_palette::NO_REPO)
+            );
+            // No tab yet: New Tab says the first screen is shown, not that a new tab is.
+            assert_eq!(
+                PaletteCommand::NewTab.unavailable(&d.app.palette_context()),
+                Some(crate::app::FIRST_SCREEN_SHOWN)
+            );
+            d.key(Key::T, Modifiers::COMMAND);
+            d.settle();
+            assert_eq!(status_text(&d.app), crate::app::FIRST_SCREEN_SHOWN);
+            let terminal = d
+                .widgets
+                .iter()
+                .filter(|w| w.label == "Terminal")
+                .max_by(|a, b| a.center.y.total_cmp(&b.center.y))
+                .map(|w| (w.center, w.disabled))
+                .expect("the status bar's Terminal");
+            assert!(
+                terminal.1,
+                "the terminal drawer is off without a repository"
+            );
+            d.click(terminal.0);
+            d.settle();
+            assert!(!d.app.terminal_state.is_open);
+            assert!(!d.has_text_starting_with("Could not compare"));
+            let elsewhere: Vec<String> = ctrlgit_core::get_git_command_log()
+                .into_iter()
+                .filter(|entry| entry.id > before && Path::new(&entry.repo_path) != repo)
+                .map(|entry| format!("{} in '{}'", entry.command, entry.repo_path))
+                .collect();
+            assert_eq!(elsewhere, Vec::<String>::new());
         },
     );
 }
@@ -2346,7 +2415,8 @@ fn tab_bar_problems(d: &Driver, step: &str, arrow: bool) -> Vec<String> {
             "{step}: the tab shown `{active}` is not on the bar"
         ));
     }
-    let plus = crate::keys::Shortcut::NewTab.hint("Open repository in a new tab");
+    let plus =
+        crate::keys::Shortcut::NewTab.hint("New tab: open, clone or create a repository in it");
     let last_tab = tabs.iter().map(|(_, r)| r.right()).fold(0.0, f32::max);
     for (name, wanted) in [(plus.as_str(), true), (HIDDEN_TABS_MENU, arrow)] {
         let found = d.widgets.iter().find(|w| w.label == name);
@@ -3251,6 +3321,333 @@ fn e2e_the_first_screen_shows_its_ways_in_at_the_windows_smallest_size() {
             d.settle_until_still();
             d.click_label("Clone a Repository…");
             assert!(d.app.clone_repo_modal.is_open);
+        }
+    );
+}
+
+/// `Ctrl+T` opens a tab with the first screen, as the Shortcuts page says, not the folder dialog
+/// (`Ctrl+O`): the repository left keeps its tab, and the one opened from the new tab takes its
+/// place (interface review 0.33, C4).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_new_tab__e2e_ctrl_t_shows_the_first_screen_and_a_repository_takes_its_place() {
+    run_isolated!(
+        "repo_new_tab__e2e_ctrl_t_shows_the_first_screen_and_a_repository_takes_its_place",
+        |area| {
+            let repo1 = fixture_repo(area);
+            let repo2 = area.join("second_repo");
+            fs::create_dir_all(&repo2).unwrap();
+            git(&repo2, &["init", "-q", "-b", "main"]);
+            git(&repo2, &["config", "user.name", "Test User"]);
+            git(&repo2, &["config", "user.email", "test@example.com"]);
+            git(&repo2, &["commit", "-q", "--allow-empty", "-m", "second"]);
+            let repo2 = canonical_path(&repo2)
+                .unwrap()
+                .to_string_lossy()
+                .to_string();
+            let mut d = Driver::open(&repo1);
+            d.settle();
+            let repo1 = d.app.repo_root.clone();
+            let repo2_name = "second_repo (main)".to_string();
+            let dialogs = crate::dialog::DIALOGS_REQUESTED.with(|count| count.get());
+
+            d.key(Key::T, Modifiers::COMMAND);
+            d.settle_until_still();
+            assert!(
+                d.app.repo_root.is_empty(),
+                "the new tab shows no repository"
+            );
+            assert_eq!(
+                d.app.open_repo_tabs,
+                vec![repo1.clone(), String::new()],
+                "the repository left keeps its tab; the new one is last"
+            );
+            assert_eq!(
+                crate::dialog::DIALOGS_REQUESTED.with(|count| count.get()),
+                dialogs,
+                "no folder dialog"
+            );
+            assert!(d.has("Open a Repository…"), "{:?}", d.visible_labels());
+            assert!(
+                d.has("New Tab"),
+                "the tab is named: {:?}",
+                d.visible_labels()
+            );
+            assert!(!d.app.config.open_repo_tabs.contains(&String::new()));
+
+            // A second Ctrl+T says why it opens nothing.
+            d.key(Key::T, Modifiers::COMMAND);
+            d.settle();
+            assert_eq!(status_text(&d.app), crate::app::NEW_TAB_SHOWN);
+            assert_eq!(d.app.open_repo_tabs.len(), 2);
+
+            // Opened from the new tab, a repository takes its place.
+            d.app.open_repository(repo2.clone());
+            d.settle_until_still();
+            assert_eq!(d.app.repo_root, repo2);
+            assert_eq!(d.app.open_repo_tabs, vec![repo1.clone(), repo2.clone()]);
+
+            // A repository already in a tab is shown there (opened from the new tab, picked in
+            // the palette's tab list), and the new tab stays, as a browser's.
+            d.click_label("File");
+            d.click_label("New Tab");
+            d.settle_until_still();
+            assert!(d.app.repo_root.is_empty());
+            d.app.open_repository(repo1.clone());
+            d.settle_until_still();
+            assert_eq!(d.app.repo_root, repo1);
+            assert_eq!(
+                d.app.open_repo_tabs,
+                vec![repo1.clone(), repo2.clone(), String::new()]
+            );
+
+            // The palette's New Tab shows the new tab there is, and adds none.
+            d.app.execute_palette_command(PaletteCommand::NewTab);
+            d.settle_until_still();
+            assert!(d.app.repo_root.is_empty());
+            assert_eq!(d.app.open_repo_tabs.len(), 3);
+
+            // Switching to another tab and back leaves the new tab where it is, as a browser's.
+            d.key(Key::Tab, Modifiers::CTRL);
+            d.settle_until_still();
+            assert_eq!(d.app.repo_root, repo1);
+            assert_eq!(
+                d.app.open_repo_tabs,
+                vec![repo1.clone(), repo2.clone(), String::new()],
+                "a switch keeps the new tab"
+            );
+            d.key(Key::Tab, Modifiers::CTRL | Modifiers::SHIFT);
+            d.settle_until_still();
+            assert!(d.app.repo_root.is_empty(), "back on the new tab");
+            // The tab on the bar, not the recent repository the first screen lists.
+            let tab = d
+                .widget_matches(&repo2_name)
+                .into_iter()
+                .map(|w| w.rect.center())
+                .min_by(|a, b| a.y.total_cmp(&b.y))
+                .unwrap_or_else(|| panic!("no tab: {:?}", d.visible_labels()));
+            d.click(tab);
+            d.settle_until_still();
+            assert_eq!(d.app.repo_root, repo2);
+            assert_eq!(
+                d.app.open_repo_tabs.len(),
+                3,
+                "a click on a tab keeps it too"
+            );
+            d.key(Key::Tab, Modifiers::CTRL);
+            d.settle_until_still();
+            assert!(d.app.repo_root.is_empty());
+            d.key(Key::W, Modifiers::COMMAND);
+            d.settle_until_still();
+            assert_eq!(d.app.open_repo_tabs, vec![repo1.clone(), repo2.clone()]);
+            assert!(!d.app.repo_root.is_empty(), "a repository is shown again");
+        }
+    );
+}
+
+/// `Ctrl+W` closes the file shown, then the tab; with one tab it closes only the file, and
+/// then says why the tab stays: it opened the folder dialog (interface review 0.33, X7).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_close_tab__e2e_ctrl_w_with_one_tab_closes_the_file_and_says_why_the_tab_stays() {
+    run_isolated!(
+        "repo_close_tab__e2e_ctrl_w_with_one_tab_closes_the_file_and_says_why_the_tab_stays",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let root = d.app.repo_root.clone();
+            let dialogs = crate::dialog::DIALOGS_REQUESTED.with(|count| count.get());
+            d.app.open_file_in_editor("a.txt".to_string());
+            d.settle_until_still();
+            assert!(d.app.editor_file_path.is_some());
+            d.click_label("File");
+            assert!(d.has("Close File"), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            d.key(Key::W, Modifiers::COMMAND);
+            d.settle_until_still();
+            assert!(d.app.editor_file_path.is_none(), "the file closes first");
+            assert_eq!(d.app.open_repo_tabs, vec![root.clone()]);
+
+            // The palette's Close, which shows Ctrl+W, does what Ctrl+W does: the file first.
+            d.app.open_file_in_editor("a.txt".to_string());
+            d.settle_until_still();
+            let context = d.app.palette_context();
+            assert_eq!(
+                PaletteCommand::CloseRepoTab.title_in(&context),
+                crate::modals::command_palette::CLOSE_FILE_TITLE
+            );
+            assert_eq!(PaletteCommand::CloseRepoTab.unavailable(&context), None);
+            d.app.execute_palette_command(PaletteCommand::CloseRepoTab);
+            d.settle_until_still();
+            assert!(
+                d.app.editor_file_path.is_none(),
+                "the palette closes the file too"
+            );
+            assert_eq!(d.app.open_repo_tabs, vec![root.clone()]);
+            assert_eq!(
+                PaletteCommand::CloseRepoTab.unavailable(&d.app.palette_context()),
+                Some(crate::app::ONLY_TAB)
+            );
+
+            d.key(Key::W, Modifiers::COMMAND);
+            d.settle_until_still();
+            assert_eq!(
+                d.app.open_repo_tabs,
+                vec![root.clone()],
+                "the only tab stays"
+            );
+            assert_eq!(d.app.repo_root, root);
+            assert_eq!(
+                crate::dialog::DIALOGS_REQUESTED.with(|count| count.get()),
+                dialogs,
+                "no folder dialog"
+            );
+            assert_eq!(status_text(&d.app), crate::app::ONLY_TAB);
+
+            d.click_label("File");
+            let entry = format!("Close Tab {}", crate::keys::Shortcut::CloseTab.label());
+            assert_eq!(d.enabled(&entry), Some(false), "off, saying why");
+        }
+    );
+}
+
+/// The repository's name in the title bar shows the Repositories view, with the sidebar when it
+/// is hidden, as *View: Toggle Repositories View* does; a second click hides it. The click
+/// turned the view on in a hidden sidebar, and nothing showed (interface review 0.33, X8).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_repositories_view__e2e_the_name_in_the_title_bar_shows_it_with_the_sidebar() {
+    run_isolated!(
+        "repo_repositories_view__e2e_the_name_in_the_title_bar_shows_it_with_the_sidebar",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.app.toggle_sidebar();
+            d.settle_until_still();
+            assert!(!d.app.is_sidebar_visible());
+            let name = |d: &Driver| {
+                d.texts
+                    .iter()
+                    .filter(|hit| hit.text == "repo")
+                    .map(|hit| hit.rect.center())
+                    .min_by(|a, b| a.y.total_cmp(&b.y))
+                    .expect("the repository's name in the title bar")
+            };
+            let at = name(&d);
+            d.click(at);
+            d.settle_until_still();
+            assert!(d.app.is_sidebar_visible(), "the sidebar comes back");
+            assert!(d.app.sidebar_state.show_repo_manager);
+            assert!(d.has("Back to repository"), "{:?}", d.visible_labels());
+
+            let at = name(&d);
+            d.click(at);
+            d.settle_until_still();
+            assert!(
+                !d.app.sidebar_state.show_repo_manager,
+                "a second click hides it"
+            );
+        }
+    );
+}
+
+/// `Ctrl+Q` quits as *File → Quit* does, its key shown there (interface review 0.33, C4); not
+/// from a text field or under a dialog.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_quit__e2e_ctrl_q_closes_the_window_as_file_quit() {
+    run_isolated!(
+        "app_quit__e2e_ctrl_q_closes_the_window_as_file_quit",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.click_label("File");
+            let quit = format!("Quit {}", crate::keys::Shortcut::Quit.label());
+            assert_eq!(d.enabled(&quit), Some(true), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(!d.close_asked);
+
+            d.key(Key::Q, Modifiers::COMMAND);
+            d.settle();
+            assert!(d.close_asked, "Ctrl+Q asks the window to close");
+        }
+    );
+}
+
+/// *Delete Category…* of a category with repositories asks under its row and says where they
+/// go; *Cancel* keeps it (interface review 0.33, B4: it went at once, with no Undo).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_categories__e2e_deleting_a_category_with_repositories_asks_where_they_go() {
+    run_isolated!(
+        "repo_categories__e2e_deleting_a_category_with_repositories_asks_where_they_go",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            open_repositories_view(&mut d);
+            let held = vec![d.app.repo_root.clone()];
+            d.app.config.repo_groups = vec![
+                ctrlgit_core::config::RepoGroup {
+                    name: "Mine".into(),
+                    repos: held.clone(),
+                },
+                ctrlgit_core::config::RepoGroup {
+                    name: "Work".into(),
+                    repos: Vec::new(),
+                },
+            ];
+            d.settle();
+            let first = "Mine".to_string();
+
+            let open_menu = |d: &mut Driver| {
+                d.click_label(&format!("Category Options: {first}"));
+                d.settle();
+            };
+            open_menu(&mut d);
+            d.click_label("\u{E4A6} Delete Category…");
+            d.settle();
+            let question = format!(
+                "Delete the category '{first}'? Its repository moves to 'Work'; nothing is removed from disk."
+            );
+            assert!(d.has(&question), "{:?}", d.visible_labels());
+            assert_eq!(d.app.config.repo_groups.len(), 2, "not deleted yet");
+            d.click_label("Cancel");
+            d.settle();
+            assert!(!d.has(&question));
+            assert_eq!(d.app.config.repo_groups.len(), 2, "Cancel keeps it");
+
+            open_menu(&mut d);
+            d.click_label("\u{E4A6} Delete Category…");
+            d.settle();
+            d.click_label("Delete Category");
+            d.settle();
+            assert_eq!(d.app.config.repo_groups.len(), 1);
+            assert_eq!(d.app.config.repo_groups[0].name, "Work");
+            assert_eq!(d.app.config.repo_groups[0].repos, held, "moved to Work");
+
+            // An empty category has nothing to ask about.
+            d.app
+                .config
+                .repo_groups
+                .push(ctrlgit_core::config::RepoGroup {
+                    name: "Empty".into(),
+                    repos: Vec::new(),
+                });
+            d.settle();
+            d.click_label("Category Options: Empty");
+            d.settle();
+            d.click_label("\u{E4A6} Delete Category");
+            d.settle();
+            assert!(
+                !d.app.config.repo_groups.iter().any(|g| g.name == "Empty"),
+                "gone at once"
+            );
         }
     );
 }

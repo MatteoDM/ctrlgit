@@ -437,6 +437,8 @@ struct Driver {
     clock: f64,
     /// The text the app last put on the clipboard (Ctrl+C, a Copy menu entry).
     copied: Option<String>,
+    /// Whether the app asked the window to close (*File → Quit*, Ctrl+Q).
+    close_asked: bool,
     /// The pointer's shape the last frame asked for.
     cursor: egui::CursorIcon,
 }
@@ -540,6 +542,7 @@ impl Driver {
             tessellate: false,
             clock: 0.0,
             copied: None,
+            close_asked: false,
             cursor: egui::CursorIcon::Default,
         }
     }
@@ -597,6 +600,11 @@ impl Driver {
                 self.copied = Some(text.clone());
             }
         }
+        self.close_asked |= output
+            .viewport_output
+            .values()
+            .flat_map(|viewport| &viewport.commands)
+            .any(|command| matches!(command, egui::ViewportCommand::Close));
         if self.tessellate {
             // A benchmark times what the window does, not the test's own bookkeeping below.
             let shapes = std::mem::take(&mut output.shapes);

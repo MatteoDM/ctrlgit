@@ -40,6 +40,10 @@ pub enum DestructiveAction {
         stash_refs: Vec<String>,
     },
     ClearStashes,
+    /// One local branch: `git branch -d`, which refuses one not merged and then offers `-D`.
+    DeleteBranch {
+        name: String,
+    },
     /// Local branches picked together; `git branch -d` keeps the ones not merged.
     DeleteBranches {
         names: Vec<String>,
@@ -706,9 +710,6 @@ pub enum PromptModal {
     DeleteBranchConfirm {
         name: String,
         unmerged: bool,
-    },
-    DeleteRemoteBranchConfirm {
-        name: String,
     },
     DeleteRemoteTagConfirm {
         tag: String,
@@ -1575,6 +1576,12 @@ fn destructive_question_counting(
             ),
             "Drop stashes",
         ),
+        DestructiveAction::DeleteBranch { name } => (
+            format!(
+                "Delete branch '{name}'? Git deletes it only when its commits are merged; if they are not, you are asked again before Force Delete."
+            ),
+            "Delete branch",
+        ),
         DestructiveAction::DeleteBranches { names } => (
             format!(
                 "Delete {} local branches ({})? Branches not merged yet are kept: delete those one by one with Force Delete.",
@@ -1607,10 +1614,19 @@ fn destructive_question_counting(
         ),
         DestructiveAction::DeleteRemoteBranches { names } => (
             if names.len() == 1 {
-                format!(
-                    "Delete branch '{}' on its remote? Everyone who fetches will lose it; local branches are kept.",
-                    names[0]
-                )
+                // The remote by its name, from the remote branch's: the graph's old question said
+                // "origin" whatever the remote (interface review of 0.33, X1).
+                match remote_and_branch(&names[0]) {
+                    // No remote in the name: git's push remote, as `delete_remote_branch` picks.
+                    ("", branch) => format!(
+                        "Delete branch '{branch}' on its push remote? Everyone who fetches from it \
+                         will lose it; local branches are kept."
+                    ),
+                    (remote, branch) => format!(
+                        "Delete branch '{branch}' on remote '{remote}'? Everyone who fetches from \
+                         '{remote}' will lose it; local branches are kept."
+                    ),
+                }
             } else {
                 format!(
                     "Delete {} branches on their remotes ({})? Everyone who fetches will lose them; local branches are kept.",
@@ -1949,6 +1965,17 @@ fn discard_error(failed: &str, error: ctrlgit_core::AppError) -> String {
     }
 }
 
+/// The remote and the branch of remote branch `name` (`upstream/feature` → `upstream`,
+/// `feature`), split as `ops::delete_remote_branch` splits it.
+pub(crate) fn remote_and_branch(name: &str) -> (&str, &str) {
+    let name = name.trim();
+    let clean = name
+        .strip_prefix("refs/remotes/")
+        .or_else(|| name.strip_prefix("remotes/"))
+        .unwrap_or(name);
+    clean.split_once('/').unwrap_or(("", clean))
+}
+
 /// The first few of `names`, for a question about all of them.
 pub(super) fn listed_names(names: &[String]) -> String {
     let shown: Vec<&str> = names.iter().map(String::as_str).take(4).collect();
@@ -2128,6 +2155,11 @@ pub(super) fn run_destructive(
                 stash_drop(repo_root, r).map_err(|e| e.to_string())
             })
         }
+        // Run as its own job, which offers `-D` when git refuses (`queue_destructive_in`).
+        DestructiveAction::DeleteBranch { name } => match delete_branch(repo_root, name, false) {
+            Ok(_) => format!("Deleted branch '{name}'"),
+            Err(e) => format!("Failed to delete branch: {e}"),
+        },
         DestructiveAction::DeleteBranches { names } => {
             run_each(names, "Deleted branches:", |name| {
                 delete_branch(repo_root, name, false).map_err(|e| e.to_string())
@@ -2386,6 +2418,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
             DestructiveAction::DropStash { .. } => "Drop Stash",
             DestructiveAction::DropStashes { .. } => "Drop Stashes",
             DestructiveAction::ClearStashes => "Clear All Stashes",
+            DestructiveAction::DeleteBranch { .. } => "Delete Branch",
             DestructiveAction::DeleteBranches { .. } => "Delete Branches",
             DestructiveAction::DeleteTags { names, .. } if names.len() == 1 => "Delete Tag",
             DestructiveAction::DeleteTags { .. } => "Delete Tags",
@@ -2496,7 +2529,6 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
                 "Delete Branch"
             }
         }
-        PromptModal::DeleteRemoteBranchConfirm { .. } => "Confirm Delete Remote Branch",
         PromptModal::DeleteRemoteTagConfirm { .. } => "Confirm Delete Remote Tag",
         PromptModal::DeleteAllBranchesConfirm { .. } => "Delete All Branches on Commit",
         PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
@@ -4837,63 +4869,6 @@ Commits on your local branches will not be affected."
                             });
                         }
                     }
-                    PromptModal::DeleteRemoteBranchConfirm { name } => {
-                        dialog_body(ui, "delete-remote", |ui| {
-                            ui.horizontal(|ui| {
-                                let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
-                                // Wrapped: on one line, a long name widened the dialog past its
-                                // title bar.
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("Delete Remote Branch '{}'?", name))
-                                            .font(font_heading())
-                                            .strong()
-                                            .color(warning()),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-                            ui.add_space(8.0);
-                            ui.separator();
-                            ui.add_space(8.0);
-
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "Are you sure you want to delete branch '{}' on the remote origin server?",
-                                    name
-                                ))
-                                .font(font_body())
-                                .color(text_primary()),
-                            );
-                            ui.add_space(4.0);
-                            ui.label(
-                                egui::RichText::new("\u{E4E0} Warning: This will delete the branch from the remote repository (git push --delete) for all collaborators.")
-                                    .font(font_small())
-                                    .color(text_muted()),
-                            );
-
-                        });
-                        ui.add_space(14.0);
-                        ui.horizontal(|ui| {
-                            if safe_choice(ui, "Cancel (Esc)", focus_now) {
-                                close = true;
-                            }
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                let btn_delete = solid_button("Delete from Remote", Tone::Danger);
-
-                                if ui.add(btn_delete).clicked() {
-                                    let name = name.clone();
-                                    *run = DialogRun::job(queue(format!("Deleting remote branch '{name}'"), None, move |root| {
-                                        delete_remote_branch(root, &name)
-                                            .map(|_| format!("Deleted remote branch '{name}'"))
-                                            .map_err(|e| format!("Failed to delete remote branch: {e}"))
-                                    }));
-                                    close = true;
-                                }
-                            });
-                        });
-                    }
                     PromptModal::DeleteRemoteTagConfirm { tag, remote } => {
                         dialog_body(ui, "delete-remote", |ui| {
                             ui.horizontal(|ui| {
@@ -6433,5 +6408,27 @@ mod tests {
             "origin has it: the next fetch brings it back (git fetches the tags of the commits it \
              gets); until then it is listed as a remote tag."
         );
+    }
+}
+
+#[cfg(test)]
+mod remote_branch_name_tests {
+    use super::remote_and_branch;
+
+    /// The question names the remote the branch is deleted on, as `delete_remote_branch` splits
+    /// the name; one with no remote in it is left to git's push remote (interface review 0.33, X1).
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn branch_delete_remote__the_question_splits_the_name_as_the_delete_does() {
+        assert_eq!(
+            remote_and_branch("upstream/feature/x"),
+            ("upstream", "feature/x")
+        );
+        assert_eq!(
+            remote_and_branch("refs/remotes/origin/main"),
+            ("origin", "main")
+        );
+        assert_eq!(remote_and_branch(" origin/main "), ("origin", "main"));
+        assert_eq!(remote_and_branch("main"), ("", "main"));
     }
 }

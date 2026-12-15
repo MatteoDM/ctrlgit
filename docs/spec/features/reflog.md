@@ -3,7 +3,7 @@
 The Reflog Explorer: where `HEAD` or a branch pointed, when and who moved it, and the actions on each entry (check it
 out, give it a branch, reset to it, export it, copy it, show it in the graph); and the lost commits, commits nothing
 points to any more, such as dropped stashes, with **Restore to Stash List**. The guide describes them in
-[§16 Git Reflog Recovery Timeline](../../USER_GUIDE.md#16-git-reflog-recovery-timeline) and
+[§16 Reflog Explorer](../../USER_GUIDE.md#16-reflog-explorer) and
 [Lost commits and dropped stashes](../../USER_GUIDE.md#lost-commits-and-dropped-stashes). The entry actions run the
 same code as the graph's: their cards are in the branch, reset and patch areas, named here.
 
@@ -18,8 +18,9 @@ commit a reset, an amend or a rebase left behind.
   (`git/parse.rs`); the view `CtrlGitApp::render_reflog_view` (`crates/ctrlgit-ui/src/app/reflog_view.rs`).
 - **Implemented in**: `load_reflog_if_needed`, `show_reflog_entries` (`app/reflog_view.rs`); the palette arm in
   `app/actions.rs`; `Ctrl+H` in `app/shortcuts.rs`.
-- **Entry points**: the **Reflog** tab of the top bar; `Ctrl+H` (`Shortcut::Reflog`, *Toggle Reflog Timeline*), which
-  goes back to the graph when the Reflog is shown; the palette. In the view: `↑`/`↓` select an entry, a click shows
+- **Entry points**: the **Reflog** tab of the top bar (tooltip *Reflog Explorer (Ctrl+H)*); *View → Reflog Explorer*
+  (ticked while shown); `Ctrl+H` (`Shortcut::Reflog`, *Reflog Explorer* on the Shortcuts page), which goes back to the
+  graph when the Reflog is shown; the palette. One name everywhere: *Reflog Explorer* (interface review 0.33, X11). In the view: `↑`/`↓` select an entry, a click shows
   its commit in the inspector, `Enter` or a double-click shows it in the graph (`reflog.view-in-graph`), right-click
   for the entry's actions; *Filter reflog...*; the refresh button (*Reload Reflog*).
 - **Commands**: `PaletteCommand::OpenReflog` (*View: Open Reflog Explorer*).
