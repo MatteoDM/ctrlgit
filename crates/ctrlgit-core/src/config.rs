@@ -560,7 +560,8 @@ pub struct AppConfig {
     pub pull_mode: String,
 
     /// What the toolbar's Fetch button runs: "fetchAll", "pull" (as `pull_mode` says),
-    /// "pullFfOnly" or "pullRebase". Chosen from the arrow next to the button.
+    /// "pullMerge", "pullFfOnly" or "pullRebase". Chosen from the arrow next to the button, or
+    /// in Settings → General → Remote Updates.
     #[serde(
         rename = "ctrlgit.toolbar.fetchAction",
         default = "default_toolbar_fetch_action"
@@ -629,14 +630,14 @@ pub struct AppConfig {
     #[serde(rename = "ctrlgit.editor.autoOpen", default = "default_false")]
     pub auto_open_in_editor: bool,
 
-    /// Font size of code in the diff viewer, blame view and conflict editor.
+    /// Font size of code in the diff viewer, blame view and merge tool.
     #[serde(
         rename = "ctrlgit.editor.fontSize",
         default = "default_editor_font_size"
     )]
     pub editor_font_size: f32,
 
-    /// Columns a tab advances to in the diff viewer, blame view and conflict editor.
+    /// Columns a tab advances to in the diff viewer, blame view and merge tool.
     #[serde(rename = "ctrlgit.editor.tabSize", default = "default_editor_tab_size")]
     pub editor_tab_size: u32,
 
@@ -676,7 +677,7 @@ pub struct AppConfig {
 
     /// The repositories whose note "Git can be faster here" (a large repository without a
     /// commit-graph, background maintenance or the file system monitor) was dismissed: their
-    /// working tree, as the app opened it. The note shows once; Settings → Git & Identity → Large Repositories
+    /// working tree, as the app opened it. The note shows once; Settings → General → Large Repositories
     /// still has every action.
     #[serde(rename = "ctrlgit.repo.speedupNoteDismissed", default)]
     pub speedup_note_dismissed: Vec<String>,
@@ -1310,7 +1311,7 @@ impl AppConfig {
 
         if !matches!(
             self.toolbar_fetch_action.as_str(),
-            "fetchAll" | "pull" | "pullFfOnly" | "pullRebase"
+            "fetchAll" | "pull" | "pullMerge" | "pullFfOnly" | "pullRebase"
         ) {
             self.toolbar_fetch_action = default_toolbar_fetch_action();
             repaired = true;

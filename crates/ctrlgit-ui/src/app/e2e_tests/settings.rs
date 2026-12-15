@@ -96,7 +96,7 @@ fn e2e_settings_can_disable_a_confirmation_and_the_action_runs_directly() {
 
             d.key(Key::Comma, Modifiers::CTRL);
             d.click_label("Confirmations");
-            d.click_label("Discard all changes");
+            d.click_label("Discard All Changes");
             assert!(!d.app.config.confirm_discard_all);
             assert!(
                 d.app.config.confirm_discard_files,
@@ -805,7 +805,7 @@ fn e2e_menus_dialogs_and_settings_survive_very_long_names() {
                 for category in [
                     "General",
                     "Git & Identity",
-                    "Diff & Blame",
+                    "Diff, Blame & Merge",
                     "Editor & Line Endings",
                 ] {
                     d.click_label(category);
@@ -1091,7 +1091,11 @@ fn e2e_a_settings_search_finds_rows_by_their_words_and_shows_only_them() {
             d.type_text("sidebar");
             d.settle();
             assert!(d.has("Show Left Sidebar"), "{:?}", d.visible_labels());
-            assert!(d.has("Hide Left Sidebar in File Views"));
+            assert!(
+                d.has("Right Inspector Default Width"),
+                "{:?}",
+                d.visible_labels()
+            );
 
             // No search: every row again.
             d.click_label("Clear filter");
@@ -1518,4 +1522,526 @@ fn account_connect__e2e_clear_token_and_remove_server_ask_first() {
             assert!(d.app.config.integrations.custom_hosts.is_empty());
         }
     );
+}
+
+/// What each Settings page draws (its cards, its rows' titles and keys), page by page.
+fn settings_pages_drawn(d: &mut Driver) -> Vec<(&'static str, crate::settings::Drawn)> {
+    d.key(Key::Comma, Modifiers::CTRL);
+    assert_eq!(d.app.active_tab, AppTab::Settings);
+    let mut pages = Vec::new();
+    for &page in crate::settings::SettingsCategory::all() {
+        d.app.settings_state.active_category = page;
+        d.settle();
+        crate::settings::record_drawn(true);
+        d.settle();
+        pages.push((page.title(), crate::settings::record_drawn(false)));
+    }
+    pages
+}
+
+/// The rows of the table *Every setting* of `docs/spec/features/settings.md`: each key with the
+/// pages its Section names (none for *not shown*).
+fn settings_reference() -> Vec<(String, Vec<String>)> {
+    let reference = fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/spec/features/settings.md"),
+    )
+    .expect("read settings.md");
+    let mut rows = Vec::new();
+    for line in reference.lines().filter(|l| l.starts_with("| `ctrlgit.")) {
+        let cells: Vec<&str> = line.trim_matches('|').split(" | ").collect();
+        let key = cells[0].trim().trim_matches('`').to_string();
+        let section = cells[2].trim();
+        if section.starts_with("*not shown*") {
+            rows.push((key, Vec::new()));
+            continue;
+        }
+        // "SSH, Git & Identity (**Use CtrlGit's SSH Key**)": the pages, without what is in
+        // parentheses; a page's own name may have a comma ("Diff, Blame & Merge").
+        let mut outside = String::new();
+        let mut depth = 0;
+        for c in section.chars() {
+            match c {
+                '(' => depth += 1,
+                ')' => depth -= 1,
+                _ if depth == 0 => outside.push(c),
+                _ => {}
+            }
+        }
+        let mut titles: Vec<&str> = crate::settings::SettingsCategory::all()
+            .iter()
+            .map(|page| page.title())
+            .collect();
+        titles.sort_by_key(|title| std::cmp::Reverse(title.len()));
+        let mut pages = Vec::new();
+        for title in titles {
+            if let Some(at) = outside.find(title) {
+                outside.replace_range(at..at + title.len(), "");
+                pages.push(title.to_string());
+            }
+        }
+        assert!(
+            outside.trim_matches([',', ' ']).is_empty(),
+            "{key}: '{section}' names a page that is not one: '{outside}'"
+        );
+        rows.push((key, pages));
+    }
+    assert!(rows.len() > 100, "the table was read: {}", rows.len());
+    rows
+}
+
+/// Every setting the reference says is on a page is there, and only there, with its key in a
+/// tooltip, the same on every row (interface review 0.33, D2 and D4); every key a row shows is
+/// one of the reference; no description writes a key in its sentence.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn settings_open__every_setting_is_on_the_page_the_reference_names_with_its_key_in_a_tooltip() {
+    run_isolated!(
+        "settings_open__every_setting_is_on_the_page_the_reference_names_with_its_key_in_a_tooltip",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            let pages = settings_pages_drawn(&mut d);
+            let reference = settings_reference();
+            let shown_on = |key: &str| -> Vec<&str> {
+                pages
+                    .iter()
+                    .filter(|(_, drawn)| {
+                        drawn
+                            .keys
+                            .iter()
+                            .any(|k| k == key || k.starts_with(&format!("{key}.")))
+                    })
+                    .map(|(page, _)| *page)
+                    .collect()
+            };
+            let mut wrong = Vec::new();
+            for (key, wanted) in &reference {
+                let mut shown = shown_on(key);
+                shown.sort();
+                let mut wanted: Vec<&str> = wanted.iter().map(String::as_str).collect();
+                wanted.sort();
+                if shown != wanted {
+                    wrong.push(format!(
+                        "{key}: the reference says {wanted:?}, drawn on {shown:?}"
+                    ));
+                }
+            }
+            for (page, drawn) in &pages {
+                for key in drawn.keys.iter().filter(|k| k.starts_with("ctrlgit.")) {
+                    if !reference
+                        .iter()
+                        .any(|(k, _)| key == k || key.starts_with(&format!("{k}.")))
+                    {
+                        wrong.push(format!("{page}: {key} is no key of the reference"));
+                    }
+                }
+            }
+            // The key is in the tooltip, never in the sentence.
+            let settings = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings");
+            for entry in fs::read_dir(&settings).unwrap() {
+                let path = entry.unwrap().path();
+                if path.file_name().is_some_and(|n| n == "tests.rs") {
+                    continue;
+                }
+                for (at, line) in fs::read_to_string(&path).unwrap().lines().enumerate() {
+                    if line.contains("(ctrlgit.")
+                        && line.contains('"')
+                        && !line.trim().starts_with("//")
+                    {
+                        wrong.push(format!(
+                            "{}:{}: a key in a description",
+                            path.display(),
+                            at + 1
+                        ));
+                    }
+                }
+            }
+            assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+        }
+    );
+}
+
+/// The string literals of a Rust source, without comments, each with its line: a text written
+/// over several lines with `\` is one text.
+fn string_literals(source: &str) -> Vec<(usize, String)> {
+    let chars: Vec<char> = source.chars().collect();
+    let mut out = Vec::new();
+    let mut line = 1;
+    let mut at = 0;
+    while at < chars.len() {
+        let c = chars[at];
+        let next = chars.get(at + 1).copied();
+        if c == '\n' {
+            line += 1;
+            at += 1;
+        } else if c == '/' && next == Some('/') {
+            while at < chars.len() && chars[at] != '\n' {
+                at += 1;
+            }
+        } else if c == '/' && next == Some('*') {
+            while at + 1 < chars.len() && !(chars[at] == '*' && chars[at + 1] == '/') {
+                line += usize::from(chars[at] == '\n');
+                at += 1;
+            }
+            at += 2;
+        } else if c == '\'' {
+            // A character ('"', '\n', '→'), or a lifetime ('a), which has no closing quote.
+            if next == Some('\\') {
+                at += 2;
+                while at < chars.len() && chars[at] != '\'' {
+                    at += 1;
+                }
+                at += 1;
+            } else if chars.get(at + 2) == Some(&'\'') {
+                at += 3;
+            } else {
+                at += 1;
+            }
+        } else if c == 'r'
+            && (next == Some('"') || next == Some('#'))
+            && !chars
+                .get(at.wrapping_sub(1))
+                .is_some_and(|p| p.is_alphanumeric() || *p == '_')
+        {
+            let mut hashes = 0;
+            let mut i = at + 1;
+            while chars.get(i) == Some(&'#') {
+                hashes += 1;
+                i += 1;
+            }
+            if chars.get(i) != Some(&'"') {
+                at += 1;
+                continue;
+            }
+            let start_line = line;
+            let mut text = String::new();
+            i += 1;
+            loop {
+                if i >= chars.len() {
+                    break;
+                }
+                if chars[i] == '"' && (0..hashes).all(|h| chars.get(i + 1 + h) == Some(&'#')) {
+                    i += 1 + hashes;
+                    break;
+                }
+                line += usize::from(chars[i] == '\n');
+                text.push(chars[i]);
+                i += 1;
+            }
+            out.push((start_line, text));
+            at = i;
+        } else if c == '"' {
+            let start_line = line;
+            let mut text = String::new();
+            at += 1;
+            while at < chars.len() && chars[at] != '"' {
+                if chars[at] == '\\' {
+                    match chars.get(at + 1) {
+                        // The continuation: the next line's indentation is not in the text
+                        // (after `\r\n` too: the Windows checkout's line endings).
+                        Some('\n') | Some('\r') => {
+                            line += 1;
+                            at += 2;
+                            if chars.get(at - 1) == Some(&'\r') && chars.get(at) == Some(&'\n') {
+                                at += 1;
+                            }
+                            while chars.get(at).is_some_and(|c| *c == ' ' || *c == '\t') {
+                                at += 1;
+                            }
+                            continue;
+                        }
+                        Some(escaped) => {
+                            text.push('\\');
+                            text.push(*escaped);
+                            at += 2;
+                            continue;
+                        }
+                        None => break,
+                    }
+                }
+                line += usize::from(chars[at] == '\n');
+                text.push(chars[at]);
+                at += 1;
+            }
+            at += 1;
+            out.push((start_line, text));
+        } else {
+            at += 1;
+        }
+    }
+    out
+}
+
+/// Every "Settings → Page → Card" a text of CtrlGit writes names a page, and a card or a row of
+/// that page, as they are drawn (interface review 0.33, D5): a reference to a place that is not
+/// there is a dead end written down.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn settings_open__every_reference_to_settings_names_a_page_and_a_card_that_exist() {
+    run_isolated!(
+        "settings_open__every_reference_to_settings_names_a_page_and_a_card_that_exist",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            let pages = settings_pages_drawn(&mut d);
+            let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+            let mut files = Vec::new();
+            fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
+                for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+                    let path = entry.path();
+                    if path.is_dir() {
+                        rust_files(&path, out);
+                    } else if path.extension().is_some_and(|e| e == "rs") {
+                        out.push(path);
+                    }
+                }
+            }
+            rust_files(&crates.join("ctrlgit-core/src"), &mut files);
+            rust_files(&crates.join("ctrlgit-ui/src"), &mut files);
+            let longest = |text: &str, names: &mut dyn Iterator<Item = &str>| -> Option<usize> {
+                names
+                    .filter(|name| !name.is_empty() && text.starts_with(name))
+                    .map(str::len)
+                    .max()
+            };
+            let mut wrong = Vec::new();
+            let mut checked = 0;
+            for file in files
+                .iter()
+                .filter(|f| !f.components().any(|c| c.as_os_str() == "e2e_tests"))
+            {
+                let source = fs::read_to_string(file).unwrap();
+                for (line, text) in string_literals(&source) {
+                    for (at, _) in text.match_indices("Settings → ") {
+                        let rest = &text[at + "Settings → ".len()..];
+                        if rest.starts_with('{') {
+                            continue;
+                        }
+                        checked += 1;
+                        let place = format!("{}:{line}: {text}", file.display());
+                        let Some((page, drawn)) = pages
+                            .iter()
+                            .filter(|(page, _)| rest.starts_with(page))
+                            .max_by_key(|(page, _)| page.len())
+                        else {
+                            wrong.push(format!("{place}\n    no page"));
+                            continue;
+                        };
+                        // A row the sentence names is on the page it names, not on another
+                        // (a setting moved: "Move discarded files … is off (Settings → …)").
+                        let start = |row: &str| -> String { row.chars().take(20).collect() };
+                        for (other, other_drawn) in pages.iter().filter(|(other, _)| other != page)
+                        {
+                            for row in other_drawn.rows.iter().filter(|row| row.len() >= 16) {
+                                let start = start(row);
+                                if text.contains(&start)
+                                    && !drawn.rows.iter().any(|mine| mine.starts_with(&start))
+                                {
+                                    wrong.push(format!("{place}\n    '{row}' is on {other}"));
+                                }
+                            }
+                        }
+                        let mut rest = &rest[page.len()..];
+                        while let Some(deeper) = rest.strip_prefix(" → ") {
+                            if deeper.starts_with('{') {
+                                break;
+                            }
+                            let mut names =
+                                drawn.cards.iter().chain(&drawn.rows).map(String::as_str);
+                            // A name with a value in it ("… to the {bin}"): its text up to the
+                            // value.
+                            if let Some((fixed, _)) = deeper.split_once('{')
+                                && !fixed.contains(" → ")
+                            {
+                                if !names.any(|name| name.starts_with(fixed)) {
+                                    wrong.push(format!("{place}\n    no card or row on {page}"));
+                                }
+                                break;
+                            }
+                            match longest(deeper, &mut names) {
+                                Some(len) => rest = &deeper[len..],
+                                None => {
+                                    wrong.push(format!("{place}\n    no card or row on {page}"));
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if text.contains("Settings > ") {
+                        wrong.push(format!(
+                            "{}:{line}: write Settings → , not >",
+                            file.display()
+                        ));
+                    }
+                }
+            }
+            assert!(checked > 50, "the references were read: {checked}");
+            assert!(
+                wrong.is_empty(),
+                "{} wrong:\n{}",
+                wrong.len(),
+                wrong.join("\n")
+            );
+        }
+    );
+}
+
+/// The search of Settings finds the rows of every page, those of Cloud & Forge Integrations,
+/// SSH, Git LFS and Keyboard Shortcuts too (interface review 0.33, D5).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn settings_open__the_search_finds_the_rows_of_every_page() {
+    run_isolated!(
+        "settings_open__the_search_finds_the_rows_of_every_page",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            // A row found by the words of its description, which no card has as keywords.
+            for (page, row, words) in [
+                (
+                    "Cloud & Forge Integrations",
+                    "Load the list automatically",
+                    "at each refresh",
+                ),
+                ("SSH", "Strict host key checking", "never seen"),
+                ("Git LFS", "Prune retention period (days)", "this-many days"),
+                ("General", "Fetch button", "arrow beside it"),
+            ] {
+                d.key(Key::Comma, Modifiers::CTRL);
+                d.app.settings_state.search_query = words.into();
+                d.settle();
+                d.settle();
+                assert!(
+                    d.has(row),
+                    "{page}: '{row}' not found: {:?}",
+                    d.visible_labels()
+                );
+                d.app.settings_state.search_query.clear();
+                d.key(Key::Escape, Modifiers::NONE);
+            }
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.app.settings_state.search_query = "command palette".into();
+            d.settle();
+            // A row of the page, not its name in the column.
+            assert!(d.has("Command Palette"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// The Settings column has the width of its longest page name: none is cut, whatever width the
+/// sidebar of the repository was given and at the largest interface text (interface review
+/// 0.33, D1: "Cloud & Forge Integra…" and "Submodules & Worktr…" at 1600 px).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn settings_open__every_page_name_is_whole_in_the_column() {
+    run_isolated!(
+        "settings_open__every_page_name_is_whole_in_the_column",
+        |area| {
+            let repo = fixture_repo(area);
+            let largest = *ctrlgit_core::config::UI_FONT_SIZE_RANGE.end();
+            for (sidebar, font) in [(160.0, None), (240.0, None), (160.0, Some(largest))] {
+                let mut d = Driver::open_with(&repo, |app| app.config.sidebar_width = sidebar);
+                if let Some(font) = font {
+                    d.app.config.ui_font_size = font;
+                    crate::theme::set_ui_font_size(&d.ctx, font);
+                }
+                d.key(Key::Comma, Modifiers::CTRL);
+                d.settle();
+                for page in crate::settings::SettingsCategory::all() {
+                    assert!(
+                        d.texts.iter().any(|t| t.text == page.title()
+                            && (t.rect.intersect(t.clip).width() - t.rect.width()).abs() < 0.5),
+                        "sidebar {sidebar}, font {font:?}: '{}' is not whole: {:?}",
+                        page.title(),
+                        d.texts.iter().map(|t| t.text.as_str()).collect::<Vec<_>>()
+                    );
+                }
+                // Its edge moves neither it nor the repository's sidebar (the counter-review).
+                if font.is_none() {
+                    let edge = d.app.perf_sidebar_rect.expect("the column").right();
+                    d.drag(pos2(edge, 400.0), pos2(edge + 120.0, 400.0));
+                    d.settle();
+                    assert_eq!(d.app.config.sidebar_width, sidebar);
+                }
+                // Back on the graph, the sidebar is the width it was given.
+                d.key(Key::Comma, Modifiers::CTRL);
+                d.settle();
+                assert!(
+                    (d.app.side_panels.left_drawn() - sidebar).abs() < 1.0,
+                    "{}",
+                    d.app.side_panels.left_drawn()
+                );
+            }
+        }
+    );
+}
+
+/// The window *CtrlGit Preferences*, drawn at every frame and opened only by the tests, is gone
+/// with its file (interface review 0.33, D6): Settings is the one page of preferences.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn settings_open__there_is_one_page_of_preferences() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    assert!(!src.join("modals/preferences.rs").exists());
+    let mut found = Vec::new();
+    let mut stack = vec![src];
+    while let Some(dir) = stack.pop() {
+        for entry in fs::read_dir(dir).unwrap().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e == "rs")
+                && !path.components().any(|c| c.as_os_str() == "e2e_tests")
+            {
+                let text = fs::read_to_string(&path).unwrap();
+                for word in [
+                    "CtrlGit Preferences",
+                    "PreferencesModalState",
+                    "render_preferences_modal",
+                ] {
+                    if text.contains(word) {
+                        found.push(format!("{}: {word}", path.display()));
+                    }
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// The Git LFS page has one button that pulls the LFS files (interface review 0.33, D2:
+/// *Download Them* and *Pull LFS Files* did the same).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn lfs_pull__the_git_lfs_page_has_one_button_that_pulls() {
+    let page =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings/lfs.rs"))
+            .unwrap();
+    assert_eq!(page.matches("Some(LfsAction::Pull)").count(), 1);
+    assert!(!page.contains("Download Them"));
+}
+
+/// What a description of the Settings promised and the code did not do (interface review 0.33,
+/// D5): dates shown relative, a zoom only at startup, an autostash only for a rebase, a diff
+/// that went with no confirmation whatever Ask before sending said.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn settings_open__no_description_promises_what_the_code_does_not_do() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings");
+    let mut found = Vec::new();
+    for entry in fs::read_dir(dir).unwrap().flatten() {
+        let text = fs::read_to_string(entry.path()).unwrap();
+        for false_text in [
+            "relative or formatted",
+            "window at startup",
+            "before rebase and restore",
+            "It goes with no confirmation",
+            "below the main toolbar",
+            "Preview / Source",
+            "Editor → Font size",
+            "Help > ",
+        ] {
+            if text.contains(false_text) {
+                found.push(format!("{}: {false_text}", entry.path().display()));
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:?}");
 }

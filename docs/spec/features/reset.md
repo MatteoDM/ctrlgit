@@ -18,10 +18,12 @@ between the two stay staged (soft) or unstaged (mixed).
 - **Implemented in**: `crates/ctrlgit-ui/src/app/graph_tab.rs` (`GraphAction::Reset`),
   `crates/ctrlgit-ui/src/app/reflog_view.rs` (`ReflogAction::Reset`), the menus of
   `crates/ctrlgit-ui/src/graph/canvas.rs`.
-- **Entry points**: a commit's right-click menu in the graph **Reset current branch to this...** → **Soft (keep
-  staged changes)** or **Mixed (keep unstaged changes)**; a reflog entry's **Reset to this Entry...** → **Soft Reset
-  (--soft - keep changes staged)** or **Mixed Reset (--mixed - keep changes unstaged)** (`reflog.show`).
-- **Offered when**: on every commit row of the graph and every reflog entry; also on a detached `HEAD`, which moves.
+- **Entry points**: a commit's right-click menu in the graph **Reset '<branch>' to Here** → **Soft Reset (Keep Changes
+  Staged)** or **Mixed Reset (Keep Changes Unstaged)**; a reflog entry's **Reset '<branch>' to This Entry** → the same
+  two (`reflog.reset`).
+- **Offered when**: on every commit row of the graph and every reflog entry while a branch is checked out; with `HEAD`
+  detached the submenu is greyed with *HEAD is detached: check out a branch to reset it* (interface review 0.33, B6),
+  but not while a rebase or another operation is stopped there (`git reset HEAD^` at an `edit` stop splits a commit).
 - **Asks**: nothing: it runs at once.
 - **Plan**: `git reset --soft <commit>` or `git reset --mixed <commit>`.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
@@ -40,9 +42,9 @@ between the two stay staged (soft) or unstaged (mixed).
 
 Acceptance:
 
-- [ ] **Soft (keep staged changes)** on the parent of `HEAD` runs `git reset --soft <parent>`, says **Reset (soft) to
+- [ ] **Soft Reset (Keep Changes Staged)** on the parent of `HEAD` runs `git reset --soft <parent>`, says **Reset (soft) to
       <short hash>**, and the last commit's changes are staged.
-- [ ] **Mixed (keep unstaged changes)** runs `git reset --mixed <commit>` and leaves the changes unstaged, files
+- [ ] **Mixed Reset (Keep Changes Unstaged)** runs `git reset --mixed <commit>` and leaves the changes unstaged, files
       untouched.
 - [ ] Neither asks a question.
 - [ ] `Ctrl+Z` afterwards puts the branch back on its old tip and says *Undid the reset*.
@@ -59,16 +61,18 @@ what no commit holds goes to the system's bin first.
 - **Implemented in**: `crates/ctrlgit-ui/src/app.rs` (`request_destructive`, `confirm_destructive`,
   `ask_destructive`), `crates/ctrlgit-ui/src/app/prompt_modal.rs` (`DestructiveAction::HardReset`, the
   `DestructiveConfirm` dialog and its run).
-- **Entry points**: a commit's right-click menu in the graph **Reset current branch to this...** → **Hard (discard all
-  changes)**; a reflog entry's **Reset to this Entry...** → **Hard Reset (--hard - discard changes)...**.
-- **Offered when**: on every commit row of the graph and every reflog entry.
+- **Entry points**: a commit's right-click menu in the graph **Reset '<branch>' to Here** → **Hard Reset (Discard
+  Changes)…** (red); a reflog entry's **Reset '<branch>' to This Entry** → the same.
+- **Offered when**: on every commit row of the graph and every reflog entry while a branch is checked out; with `HEAD`
+  detached the submenu is greyed with *HEAD is detached: check out a branch to reset it*, but not while an operation is
+  stopped there.
 - **Asks**: **Hard Reset**: *Hard reset the current branch to <short hash>? The branch, the staged changes and the
   files become that commit's: uncommitted changes are thrown away, and the commits after it leave the branch. Undo
   puts those commits back, not the changes thrown away.* followed by *The files as they are now go to the
   <Recycle Bin|Trash>, where you can restore them.* (or *Move discarded files to the <bin> is off: what is thrown away
   is lost for good.*). It opens at once with *Checking what the reset throws away…*; once the read is here it names
   the files thrown away (the first eight, then how many more), staged versions no file holds, what stays and why, and
-  any refusal. **Hard reset** turns on only then (hover when refused: *The reset can't run as it is: the note above
+  any refusal. **Hard Reset** turns on only then (hover when refused: *The reset can't run as it is: the note above
   says why*); **Cancel** runs nothing.
 - **Reads**: on a thread, what the reset would throw away, bin or keep (`plan_hard_reset`); read again before the
   first command.
@@ -84,7 +88,7 @@ what no commit holds goes to the system's bin first.
   there.
 - **Refuses**: with the question off: *Nothing was reset: it would throw away <names>, which no commit holds, and the
   Hard Reset confirmation is off, so nothing was asked. Commit it, or stash it with the untracked files included,
-  first; or turn the confirmation on (Settings → Confirmations → Hard reset, the palette's Preferences: Confirmations)
+  first; or turn the confirmation on (Settings → Confirmations → Hard Reset, the palette's Preferences: Confirmations)
   to see what goes and be asked.* (*them* for several). In the question (and in the status message with it off): a
   Git repository in a folder the reset would delete or write into, a file marked Skip Worktree or Assume Unchanged
   with local changes the commit changes; a change since the question that it did not name: the reset stops with
@@ -100,8 +104,8 @@ what no commit holds goes to the system's bin first.
 
 Acceptance:
 
-- [ ] **Hard (discard all changes)** opens **Hard Reset** at once with *Checking what the reset throws away…* and
-      **Hard reset** disabled until the read arrives.
+- [ ] **Hard Reset (Discard Changes)…** opens **Hard Reset** at once with *Checking what the reset throws away…* and
+      **Hard Reset** disabled until the read arrives.
 - [ ] **Cancel** leaves the branch, the index and the files as they were.
 - [ ] With a modified `a.txt`, the question names `a.txt`; confirming moves it to the bin, runs `git -c
       submodule.recurse=false reset --hard -q <commit>`, and says **Reset (hard) to <short hash>** ending with the bin.
@@ -120,8 +124,8 @@ Checks out a commit of the graph without a branch, to look at or build that vers
   (`crates/ctrlgit-core/src/ops/branch.rs`), through `checkout_with_autostash` when `ctrlgit.checkout.autostash` is on.
 - **Implemented in**: `crates/ctrlgit-ui/src/app.rs` (`checkout_branch`, `checkout_branch_in`),
   `crates/ctrlgit-ui/src/app/graph_tab.rs` (`GraphAction::Checkout`).
-- **Entry points**: a commit's right-click menu in the graph **Checkout Commit (detached HEAD)** (hover *Checkout raw
-  commit hash directly without a branch*); a reflog entry's **Checkout** (`reflog.show`).
+- **Entry points**: a commit's right-click menu in the graph **Check Out Commit (Detached HEAD)** (hover *Check out
+  this commit, with no branch*); a reflog entry's **Check Out Commit (Detached HEAD)** (`reflog.checkout`).
 - **Offered when**: on every commit row.
 - **Asks**: nothing; when git's `merge.autoStash` would make the checkout stash and something would be deleted,
   **Autostash Would Delete Files**.
@@ -145,7 +149,7 @@ Checks out a commit of the graph without a branch, to look at or build that vers
 
 Acceptance:
 
-- [ ] **Checkout Commit (detached HEAD)** on a commit runs `git checkout <hash>` and `git symbolic-ref HEAD` then
+- [ ] **Check Out Commit (Detached HEAD)** on a commit runs `git checkout <hash>` and `git symbolic-ref HEAD` then
       fails (detached).
 - [ ] With a local change git would overwrite and `ctrlgit.checkout.autostash` on, the change is stashed, the commit
       checked out and the change applied again.

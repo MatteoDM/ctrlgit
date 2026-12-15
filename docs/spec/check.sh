@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the specification against itself and the code: every card well formed, no dangling identifier, no word the
-# glossary avoids, every palette command on one card (R2.6), every setting on the settings page (R8.6), every card
+# glossary avoids (in the documents and in the strings of the sources), every palette command on one card (R2.6), every setting on the settings page (R8.6), every card
 # that differs planned in the roadmap. Rewrites the catalog's index (features/README.md), keeping its statuses.
 #
 #   docs/spec/check.sh            the checks of the verify skill
@@ -23,4 +23,5 @@ python3 docs/spec/catalog.py docs/spec --index --fix-eol --ignore "$ignore" \
     --command-pattern '(PaletteCommand::[A-Z][a-z][A-Za-z]+)' \
     --settings crates/ctrlgit-core/src/config.rs \
     --setting-pattern 'rename = "(ctrlgit\.[^"]+)"' \
+    --strings crates/ctrlgit-ui/src,crates/ctrlgit-core/src \
     "${extra[@]}"

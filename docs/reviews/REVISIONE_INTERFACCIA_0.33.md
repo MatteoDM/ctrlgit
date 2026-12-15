@@ -1125,6 +1125,193 @@ La regola è diventata senza stato: la scheda nuova la sostituisce solo un repos
 la scheda nuova mostrata, un repository della lista sparito non apre più un altro repository al suo posto; *Tabs:
 Close Tab* usa lo stesso controllo del menu *File*.
 
+## Esiti della 6c
+
+Fase 6c, 15/12/2026: i 18 punti del gruppo 3, ciascuno con un suo test che senza la correzione fallisce. Le scelte
+lasciate aperte le ha fatte Matteo il 15/12/2026 (tutte le consigliate, in *Decisioni prese* di
+[`PIANO_0_33.md`](PIANO_0_33.md)); le mie sono segnate *(scelta mia)*.
+
+**Un'azione, un nome**
+- **B1**: i nomi dei gruppi più visti sono scritti una volta, in `crates/ctrlgit-ui/src/labels.rs`, con la tabella
+  in `docs/spec/glossary.md`, sezione *Action names*.
+  - *Check Out Branch / Tag / Commit*, *Create & Check Out*; nella palette *Git: Check Out Branch…*, che "switch"
+    trova ancora.
+  - *Force Push…*, e *Force Push 'x'…* nel menu del ramo; il dialogo ha *Force Push with Lease* e *Force Push
+    (--force)*.
+  - *Apply Stash*, *Pop Stash*, *Drop Stash…*, *Apply/Pop Latest Stash*, *Stash Changes…*, *Quick Stash
+    (Include Untracked)*, *Clear All Stashes…*; "keep" e "remove" nel tooltip.
+  - *Soft / Mixed / Hard Reset* nel sottomenu *Reset 'main' to Here* (nel Reflog *to This Entry*).
+  - *Reveal in File Manager*, *Open in Merge Tool* / *Open in External Merge Tool*, *Lock LFS File*, *Unlock LFS
+    File*, *Manage LFS Locks…*; *Hide/Show … in Graph* senza "(Mute)", che la palette trova ancora.
+  - *Copy Commit Link* nel menu del grafo, nella scheda del commit e nella palette (E2).
+  - La palette cerca anche le parole vecchie (`search_words`); una parola intera sale in cima come un titolo.
+  - Test `tests/action_names.rs::app_menu_bar__one_action_has_one_name_in_menus_buttons_and_the_palette`: due voci
+    che chiamano la stessa azione con nomi diversi lo fanno fallire (una lista di nomi vecchi, uno per riga).
+    Poi `command_palette.rs::app_command_palette__the_old_words_of_a_renamed_command_find_it`.
+- **B2**: i nomi di `labels.rs` sono in Title Case con le parole piccole minuscole, e hanno "…" solo se chiedono
+  qualcosa prima di agire. Ciò che cancella è rosso, un force push ha il colore dell'avviso. Regole nuove
+  R10.12 e R10.13 in `docs/spec/code-rules.md`. Test `labels.rs::app_menu_bar__the_names_of_actions_follow_title_case_and_the_ellipsis_rule`
+  e `tests/action_names.rs::app_menu_bar__what_asks_before_deleting_is_red_and_a_force_push_in_the_warnings_color`.
+  Il passaggio "..." → "…" di tutte le altre voci dell'app va in roadmap con il resto di B1/B2.
+
+**Ordine dei menu**
+- **X3**: il menu del commit comincia con le azioni di ogni giorno. Rinomine e cancellazioni stanno in fondo, nei
+  sottomenu *Branches on This Commit* e *Tags on This Commit* *(scelta mia: i nomi)*. Test
+  `branches.rs::graph_commit_menu__deletions_are_last_in_submenus_of_their_own`.
+- **B6**:
+  - *Stashes (n)* solo sulla riga delle modifiche;
+  - *Reset 'x' to Here* spento con HEAD staccato, con il motivo;
+  - *Hide … in Graph* dopo le altre voci di tag e stash, prima delle cancellazioni;
+  - le voci della lista delle pull request nell'intestazione della sezione, *Prune Worktrees* in quella di
+    WORKTREES (e ancora sulla riga di un worktree senza cartella);
+  - i separatori doppi uniti;
+  - *Local Ignore* e *Git LFS* su tutta la selezione (decisione *Su tutta la selezione*): "Local Ignore: N Files".
+  - Test `branches.rs::graph_commit_menu__has_only_what_acts_on_the_commit` e
+    `changes.rs::changes_mark_locally_ignored__local_ignore_acts_on_the_whole_selection`. Le intestazioni di
+    PULL REQUESTS e WORKTREES non hanno un test loro: in roadmap.
+
+**Impostazioni**
+- **D1**: la colonna delle Impostazioni è larga quanto il nome più lungo, misurato (decisione), al più un terzo
+  della finestra; nelle finestre strette i nomi si accorciano con "…". Test
+  `settings.rs::settings_open__every_page_name_is_whole_in_the_column` (due larghezze della sidebar e il carattere
+  più grande).
+- **D2**:
+  - una sola riga per impostazione: la sezione *Merge Tool* in *Diff, Blame & Merge* (il nuovo nome della pagina);
+    le due righe doppie di *Appearance* tolte;
+  - *Export/Import* solo nel piede;
+  - le chiavi SSH solo in *SSH*: ogni account di *Cloud & Forge Integrations* ha un pulsante *SSH Key…* che porta
+    lì, e la chiave si genera con *Generate SSH Key…*;
+  - un solo pulsante LFS, *Pull LFS Files*;
+  - *Move discarded files to the Trash* (sezione *Discarded Files*), *Large Repositories* e la scelta del
+    pulsante *Fetch* (con *Pull (merge)*, anche nella freccia e nella palette) in *General*;
+  - *Git & Identity* e le altre pagine dicono ciò che contengono;
+  - l'editor esterno resta in *External Tools* *(scelta mia)*: *Editor & Line Endings* parla del testo.
+  - Test: le chiavi di ogni pagina contro la colonna *Section* di `docs/spec/features/settings.md` (D4), più
+    `settings.rs::lfs_pull__the_git_lfs_page_has_one_button_that_pulls` e il test di `ssh.rs` sulla chiave
+    generata da un account, riscritto.
+- **D3**: la pagina si chiama *Keyboard Shortcuts* come la voce di *Help*; via "Reflog Timeline", "Repository
+  Management", "Up / Down", "Escape", "center diff". Test
+  `settings/shortcuts.rs::settings_shortcuts__the_page_has_one_name_and_the_words_of_the_interface`.
+- **D4**: la chiave è nel tooltip del titolo di ogni riga (decisione), "`ctrlgit.x` in config.json" o "git config x";
+  nessuna descrizione la scrive più. Test
+  `settings.rs::settings_open__every_setting_is_on_the_page_the_reference_names_with_its_key_in_a_tooltip`: disegna
+  ogni pagina, raccoglie le chiavi dei tooltip e le confronta con la tabella di `settings.md`. Così ogni
+  impostazione mostrata ha la sua chiave ed è nella pagina che la tabella dice.
+- **D5**:
+  - le descrizioni dicono ciò che il codice fa: la data non è relativa, lo zoom vale subito, l'autostash vale anche
+    per il merge, *Ask before sending* mostra il diff;
+  - i rimandi "Settings → Pagina → Sezione" usano i nomi veri, con "→" e mai ">". Un test li confronta con le
+    pagine, le sezioni e le righe disegnate, non con costanti *(scelta mia)*: il core non può usare le costanti
+    della UI, e il test vale anche per le frasi scritte a mano;
+  - la ricerca copre le 14 pagine, comprese le righe disegnate senza un aiuto di `widgets.rs`.
+  - Test `settings_open__every_reference_to_settings_names_a_page_and_a_card_that_exist`,
+    `settings_open__the_search_finds_the_rows_of_every_page`,
+    `settings_open__no_description_promises_what_the_code_does_not_do`.
+- **D6**: `modals/preferences.rs` tolto, con i suoi test. Test `settings_open__there_is_one_page_of_preferences`.
+
+**Testi e documenti**
+- **E2**: le parole del glossario.
+  - La scheda *Refs*, non "Git Refs".
+  - La finestra di `Ctrl+Shift+O` si chiama *Repositories* (decisione), nel titolo, nella guida, nel README e
+    nelle schede; il glossario la chiama *Repositories window*.
+  - *Copy Commit Link* ovunque.
+  - La guida dava già `Ctrl+J` per la console (6b, X6); il README chiamava la console "Diagnostic Console" e la
+    pagina "Settings → Shortcuts": corretti.
+- **X16**:
+  - "Git Console", non "Git Console & Diagnostics";
+  - *working tree* al posto di "Working Copy" e "working directory": il glossario le mette in *Avoid*, e la
+    decisione D26 è chiusa;
+  - *View: Toggle Pull Requests*;
+  - il controllo: `docs/spec/catalog.py --strings` guarda le stringhe di `ctrlgit-ui` e `ctrlgit-core` fuori dai
+    test (lo chiama `docs/spec/check.sh`); una riga che tiene un nome vecchio apposta, come parola di ricerca, lo
+    dice con `// glossary: old name`. Test Rust con la stessa regola:
+    `tests/action_names.rs::app_menu_bar__no_text_of_the_interface_uses_a_word_the_glossary_avoids`.
+- **E3**: accanto all'indirizzo di un remote, il dialogo di fiducia dice perché è in lista: "(a path or an unknown
+  scheme can make git run a program)" oppure "(read as an option, it makes git run a program)". Test
+  `prompt_modal.rs::repo_trust__a_remote_address_on_the_list_says_why_it_is_there`.
+- **E4**:
+  - `settings.md`: lo schema, il numero delle righe delle scorciatoie, la ricerca;
+  - la guida: *Startup & Updates*, *Default clone directory*, la pagina dei worktree che non c'era;
+  - i titoli della palette in `app.md` e `changes.md`;
+  - la barra in alto di `product.md`, con *View*, *Help* e *Reflog*.
+  - Lo controlla `docs/spec/check.sh` per ciò che può (comandi, impostazioni, parole).
+- **X13**: un aiuto `buttons::copy_with_status`. Ogni copia di un menu dice nello stato ciò che ha copiato: *Copy
+  Remote URL*, il percorso di un repository e di un worktree, il ramo e il titolo di una pull request, i nomi
+  scelti. Le altre lo dicevano già. La console, il diff e il blame copiano il testo selezionato come un Ctrl+C,
+  senza messaggio. Ogni menu di file o cartella ha *Copy Relative Path* e *Copy Full Path*
+  (`buttons::copy_path_items`): anche le tre cartelle dell'albero dei file, trovate dalla contro-revisione.
+  Test `changes.rs::app_context_menus__a_files_menu_copies_both_paths_and_says_so`.
+- **X14**: una funzione per azione: `reveal_path_in_folder` ("Opened in the file manager: …") e
+  `open_system_terminal` ("Could not open the terminal: …", decisione mia). Le chiamano la barra, la palette, i
+  menu e la sidebar. Trovato di passaggio: il pulsante della vista blame apriva la cartella due volte. Stesso test
+  di X13.
+- **X15**:
+  - la palette sa se git-lfs c'è e se il repository usa LFS (`lfs_installed`, `uses_lfs`, letto al più ogni due
+    secondi da `.gitattributes`, senza processi), e i quattro comandi LFS dicono perché non possono partire;
+  - *Lock LFS File* solo per i file di un pattern tracciato (`ops::lfs_tracks`, con `gix::glob`);
+  - un nome solo, *Manage LFS Locks…*;
+  - test `command_palette.rs::lfs_pull__the_palette_says_why_the_lfs_commands_cant_run` e
+    `rerere_and_lfs_tests.rs::lfs_lock__a_file_is_tracked_only_when_a_pattern_of_gitattributes_matches_it`.
+- **B8**: un tag che ha solo un remote si cancella da ognuno dei remote che lo hanno, qualunque nome abbiano
+  (*Delete Tag from 'upstream'…*). Test
+  `remote_tags.rs::tag_delete__a_tag_only_a_remote_has_is_deleted_from_that_remote_whatever_its_name`.
+
+**La contro-revisione** (un revisore indipendente sul codice, 13 rilievi, tutti corretti qui):
+1. la palette: "push" metteva *Force Push…* in cima, perché ogni parte delle parole di ricerca contava come il nome
+   vecchio intero. Ora conta solo una frase intera (`is_an_old_name`), e il test ha i casi contrari ("push",
+   "view", "files", "branch", "to");
+2. trascinare il bordo della colonna delle Impostazioni cambiava la larghezza della sidebar del repository: ora in
+   Impostazioni il bordo è fermo (nel test di D1);
+3. *Reset 'HEAD' to Here* era spento anche fermi in un rebase, dove `git reset HEAD^` è il modo di dividere un
+   commit: con un'operazione in corso resta acceso, dal grafo e dal Reflog (nel test di B6, con un rebase fermo);
+4. tre testi rimandavano ancora a dove le impostazioni stavano prima (*Move discarded files…* in *Confirmations*,
+   *Large Repositories* in *Git & Identity*): corretti, e il test dei rimandi ora controlla anche che una riga
+   nominata sia nella pagina nominata;
+5. "usa LFS" si leggeva solo dal `.gitattributes` in cima: conta anche l'archivio `.git/lfs/objects`
+   (`LfsState::has_lfs_objects`);
+6. il motivo "git-lfs non c'è" diceva di riaprire il repository: ora dice di riavviare CtrlGit (il controllo vale per
+   tutto il processo);
+7. il menu LFS leggeva i pattern per ogni file a ogni frame anche a sottomenu chiuso: ora solo a sottomenu aperto,
+   con i pattern letti una volta (`ops::lfs_tracked`); *Local Ignore* confronta con insiemi, non liste;
+8. X13 diceva più del codice: le tre cartelle dell'albero dei file hanno ora *Copy Relative/Full Path*, e le copie
+   di repository, worktree, pull request e nomi scelti lo dicono nello stato;
+9. test più stretti: "Stashes" senza "(", una riga vera delle scorciatoie nella ricerca, gli spazi di "Up  /  Down";
+10. il commento di `is_success_status` era finito su un'altra funzione;
+11. la ricerca delle Impostazioni, disegnando la pagina Git LFS senza repository, buttava una lettura in corso: ora
+    senza repository disegna solo le righe;
+12. "repository window" in due punti diventa *Repositories window*; *Create Branch Here…* e *Create Tag Here…* senza
+    i tre punti;
+13. il pulsante *SSH Key…* durante una ricerca non mostrava nulla, e c'era anche per account che non possono
+    prendere una chiave: ora toglie la ricerca, e c'è solo dove la pagina SSH elenca l'account.
+
+Dal lavoro sui documenti, anche: il controllo delle parole del glossario (`catalog.py --strings` e il test Rust)
+legge intera una stringa spezzata con `\`, e così ha trovato "working copy" in un messaggio del core
+(`ops/patch.rs`), corretto; il suggerimento del force push dice *Force Push (--force)* come il pulsante.
+
+**La revisione dei documenti** (un secondo revisore indipendente, sui documenti confrontati con il codice, 11
+rilievi, tutti corretti): nomi di righe rinominate rimasti con il nome vecchio (*Merge Tool Fills the Window*,
+*Check Out with Autostash*, *Show Stash and Pop*, *Drop Stash*, *Clear All Stashes*), i motivi LFS citati come
+prima, il README con *Replace the Remote Branch*, *Checkout Branch* e le voci vecchie dello stash, rimandi a righe
+del codice spostate, la regola della larghezza della colonna, *into* e *onto* nelle parole piccole, la riga *Copy
+Commit Link* nella tabella dei nomi. Nel codice, uno solo: il menu di un submodule aveva *Copy Relative Path* senza
+*Copy Full Path*, ora le ha tutte e due.
+
+**Le verifiche**: la suite su Linux (3263 test) e su Windows (3152), nessuno fallito, sull'albero finale; clippy
+`-D warnings` pulito su tutti e due; `cargo fmt --check`; `docs/spec/check.sh` senza problemi. Il primo giro su
+Windows ha trovato due difetti dei test, non dell'app: il test dei rimandi non leggeva le stringhe continuate con
+`\` sulle righe CRLF della copia Windows, e quello dell'ingranaggio buttava un frame con una texture nuova di egui
+(un carattere disegnato la prima volta) senza scartarla.
+
+**Trovati e non fatti** (in [`../ROADMAP.md`](../ROADMAP.md), voce *L'interfaccia: ciò che la revisione della 0.33
+rimanda*, *Dalla 6c*):
+- il passaggio "..." → "…" e il Title Case delle altre voci dell'app (il resto di B1/B2), con il test dei nomi
+  esteso a ogni voce;
+- un test e2e per le intestazioni di PULL REQUESTS e WORKTREES;
+- i messaggi delle copie restano neutri nello stato, non verdi: da decidere.
+- il menu LFS non vede i pattern di un `.gitattributes` dentro una cartella: per quei file *Lock LFS File* non c'è;
+- un test e2e per l'eliminazione di un tag dal menu dell'etichetta nel grafo (`GraphAction::DeleteRemoteTagFrom`;
+  quello della sidebar c'è).
+
 ## Su Windows
 
 Ciò che si vede su Windows coincide con Linux:

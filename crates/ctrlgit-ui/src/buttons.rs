@@ -194,6 +194,12 @@ pub fn danger_item(label: impl Into<String>, enabled: bool) -> egui::RichText {
     egui::RichText::new(label).color(if enabled { danger() } else { text_muted() })
 }
 
+/// The label of a menu entry that rewrites what a remote has (a force push): in the warning's
+/// color (interface review 0.33, X12 and B2), muted while it can't run. The entry asks first.
+pub fn warning_item(label: impl Into<String>, enabled: bool) -> egui::RichText {
+    egui::RichText::new(label).color(if enabled { warning() } else { text_muted() })
+}
+
 /// A question asked in place, under what it is about, framed in the warning color: the
 /// question, then *Cancel* and `yes`. `Some(true)` on `yes`, `Some(false)` on *Cancel*, `None`
 /// while it waits. For what is removed from CtrlGit's own lists (a category, a server, a
@@ -223,4 +229,63 @@ pub fn inline_question(ui: &mut egui::Ui, question: &str, yes: &str) -> Option<b
             });
         });
     answer
+}
+
+/// Where [`copy_with_status`] leaves what the status bar says, for the app to show.
+const COPIED: &str = "ctrlgit-copied";
+/// The root of the repository shown, for [`copy_path_items`].
+const SHOWN_ROOT: &str = "ctrlgit-shown-root";
+
+/// Copies `text` and says so in the status bar, as every copy does (interface review 0.33, X13:
+/// *Copy Remote URL* and *Copy File Path* copied in silence).
+pub fn copy_with_status(ctx: &egui::Context, text: String, said: String) {
+    ctx.copy_text(text);
+    ctx.data_mut(|d| d.insert_temp(egui::Id::unique(COPIED), said));
+    ctx.request_repaint();
+}
+
+/// What the last [`copy_with_status`] said, once.
+pub fn take_copied(ctx: &egui::Context) -> Option<String> {
+    ctx.data_mut(|d| d.remove_temp::<String>(egui::Id::unique(COPIED)))
+}
+
+/// Keeps the root of the repository shown, for the menus that copy a full path: written when
+/// it changes, an `Arc` cloned otherwise.
+pub fn set_shown_root(ctx: &egui::Context, root: &str) {
+    ctx.data_mut(|d| {
+        let id = egui::Id::unique(SHOWN_ROOT);
+        if d.get_temp::<std::sync::Arc<str>>(id).as_deref() != Some(root) {
+            d.insert_temp(id, std::sync::Arc::<str>::from(root));
+        }
+    });
+}
+
+/// *Copy Relative Path* and *Copy Full Path* of a file or folder of the repository shown, the
+/// same two entries in every menu that copies a path (interface review 0.33, X13: *Copy File
+/// Path* copied the relative one).
+pub fn copy_path_items(ui: &mut egui::Ui, path: &str) {
+    if ui.button("Copy Relative Path").clicked() {
+        copy_with_status(
+            ui.ctx(),
+            path.to_string(),
+            format!("Copied the relative path: {path}"),
+        );
+        crate::popup::close(ui);
+    }
+    let root = ui
+        .ctx()
+        .data(|d| d.get_temp::<std::sync::Arc<str>>(egui::Id::unique(SHOWN_ROOT)))
+        .unwrap_or_default();
+    if !root.is_empty() && ui.button("Copy Full Path").clicked() {
+        let full = std::path::Path::new(&*root)
+            .join(path)
+            .to_string_lossy()
+            .to_string();
+        copy_with_status(
+            ui.ctx(),
+            full.clone(),
+            format!("Copied the full path: {full}"),
+        );
+        crate::popup::close(ui);
+    }
 }

@@ -1,6 +1,6 @@
 //! Very large repositories: a partial and sparse clone from the Clone tab, the folders of a
 //! sparse checkout chosen from the tree (palette, Repository menu, Files tab), and the note
-//! that proposes git's speed-ups once, with Settings → Git & Identity → Large Repositories.
+//! that proposes git's speed-ups once, with Settings → General → Large Repositories.
 
 use super::*;
 use crate::modals::PaletteCommand;
@@ -230,7 +230,7 @@ fn e2e_a_large_repository_gets_one_note_that_speeds_it_up() {
     );
 }
 
-/// Settings → Git & Identity → Large Repositories names the git keys and runs each action; the palette has its
+/// Settings → General → Large Repositories names the git keys and runs each action; the palette has its
 /// page and says when maintenance already runs.
 #[test]
 fn e2e_large_repository_settings_name_the_keys_and_apply_them() {
@@ -261,7 +261,7 @@ fn e2e_large_repository_settings_name_the_keys_and_apply_them() {
             d.settle();
             assert_eq!(
                 d.app.settings_state.active_category,
-                crate::settings::SettingsCategory::GitIdentity
+                crate::settings::SettingsCategory::General
             );
             for shown in [
                 "Write Commit-Graph Now",

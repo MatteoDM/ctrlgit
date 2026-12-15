@@ -1159,7 +1159,7 @@ pub fn font_code() -> FontId {
     FontId::monospace(12.5 * ui_font_scale())
 }
 
-// Code shown in the diff viewer, blame view and conflict editor follows the
+// Code shown in the diff viewer, blame view and merge tool follows the
 // `ctrlgit.editor.fontSize` / `ctrlgit.editor.tabSize` settings, applied every frame.
 static EDITOR_FONT_SIZE_BITS: AtomicU32 = AtomicU32::new(0x4160_0000); // 14.0f32
 static EDITOR_TAB_SIZE: AtomicUsize = AtomicUsize::new(4);

@@ -80,7 +80,7 @@ fn tag_delete__a_tag_deleted_from_the_graph_stays_as_the_remotes_after_a_failed_
             d.settle();
             expand_labels(&mut d, "Branch label main");
             d.context_click_label("Tag label release-1");
-            d.click_label("\u{E4A6} Delete tag 'release-1' (local)");
+            d.click_label("\u{E4A6} Delete Tag 'release-1'…");
             d.settle();
             let question = dialog_text_with(&d, "Delete tag 'release-1'");
             assert!(
@@ -121,7 +121,7 @@ fn tag_delete__the_question_says_when_the_remotes_tags_were_never_read() {
             d.settle();
             expand_labels(&mut d, "Branch label main");
             d.context_click_label("Tag label release-1");
-            d.click_label("\u{E4A6} Delete tag 'release-1' (local)");
+            d.click_label("\u{E4A6} Delete Tag 'release-1'…");
             d.settle();
             let question = dialog_text_with(&d, "Delete tag 'release-1'");
             assert!(
@@ -213,5 +213,45 @@ fn tag_remote_tags__a_published_tag_has_a_cloud_and_a_moved_one_a_warning() {
             assert!(d.icon_in(CLOUD, row_of(&d, "published")));
             assert!(d.icon_in(WARNING, row_of(&d, "moved")));
         },
+    );
+}
+
+/// A tag only a remote has offers to delete it from each remote that has it, whatever the
+/// remote's name (interface review 0.33, B8: before, only from one called `origin`).
+#[test]
+fn tag_delete__a_tag_only_a_remote_has_is_deleted_from_that_remote_whatever_its_name() {
+    run_isolated!(
+        "tag_delete__a_tag_only_a_remote_has_is_deleted_from_that_remote_whatever_its_name",
+        |area| {
+            let (_origin, me) = origin_and_clone(area, "me");
+            git(&me, &["remote", "rename", "origin", "upstream"]);
+            git(&me, &["tag", "release-1"]);
+            git(&me, &["push", "-q", "upstream", "release-1"]);
+            ctrlgit_core::ops::fetch(&me.to_string_lossy(), false).expect("fetch");
+            git(&me, &["tag", "-d", "release-1"]);
+            let mut d = open(&me);
+            d.run_until("upstream's tags", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.remote_only_tags.iter().any(|t| t.name == "release-1"))
+            });
+            d.settle();
+            d.context_click_label("Remote tag release-1");
+            assert!(
+                d.has("\u{E4A6} Delete Tag from 'upstream'…"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("\u{E4A6} Delete Tag from 'upstream'…");
+            assert!(
+                matches!(
+                    &d.app.prompt_modal,
+                    Some(PromptModal::DeleteRemoteTagConfirm { tag, remote })
+                        if tag == "release-1" && remote == "upstream"
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
     );
 }

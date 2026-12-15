@@ -184,11 +184,15 @@ fn e2e_compare_steps_files_and_toggles_whole_file_and_whitespace() {
 
             // The file list's context menus, as in the Files explorer.
             d.context_click_label("ws.txt");
-            assert!(d.has("Copy File Path"), "{:?}", d.visible_labels());
+            assert!(
+                d.has("Copy Relative Path") && d.has("Copy Full Path"),
+                "{:?}",
+                d.visible_labels()
+            );
             d.click_label("Go to Diff");
             assert_eq!(selected(&d.app).as_deref(), Some("dir/ws.txt"));
             d.context_click_label("dir");
-            assert!(d.has("Copy Folder Path"), "{:?}", d.visible_labels());
+            assert!(d.has("Copy Relative Path"), "{:?}", d.visible_labels());
             d.click_label("Collapse Folder");
             assert!(d.app.compare_closed_folders.contains("dir"));
             assert!(
@@ -878,7 +882,14 @@ fn e2e_file_view_and_compare_view_built_in_editor_and_context_menus() {
             open_compare(&mut d);
             d.context_click_label("a.txt");
             assert!(d.has("Edit in CtrlGit"), "{:?}", d.visible_labels());
-            assert!(d.has("Open in Folder"), "{:?}", d.visible_labels());
+            // The file bar's button and the menu's entry, one name.
+            assert_eq!(
+                d.widget_matches(crate::labels::REVEAL_IN_FILE_MANAGER)
+                    .len(),
+                2,
+                "{:?}",
+                d.visible_labels()
+            );
             assert!(d.has("Filter Graph by 'a.txt'"), "{:?}", d.visible_labels());
 
             d.click_label("Edit in CtrlGit");

@@ -59,9 +59,9 @@ Copies the address of a commit's page on its service, to paste in a chat or an i
 - **Function**: `ctrlgit_core::autolinks::commit_url(info, sha)`.
 - **Implemented in**: `crates/ctrlgit-ui/src/app/commit_links.rs` (`copy_commit_link`);
   `crates/ctrlgit-ui/src/graph/canvas.rs` (**Copy Commit Link**); `crates/ctrlgit-ui/src/inspector/commit_info.rs`
-  (**Copy Link**).
+  (**Copy Commit Link**); one name, `labels::COPY_COMMIT_LINK` (rule R10.12).
 - **Entry points**: a commit's right-click menu in the graph, **Copy Commit Link**; the **Links** row of the commit's
-  card, **Copy Link**; the palette, *Git: Copy Link of Commit on Its Service*.
+  card, **Copy Commit Link** (it was `Copy Link`); the palette, *Git: Copy Commit Link (Its Page on the Service)*.
 - **Commands**: `PaletteCommand::CopyCommitLink`.
 - **Offered when**: as `forge.open-commit`.
 - **Thread**: window (in memory).

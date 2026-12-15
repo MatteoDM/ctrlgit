@@ -271,7 +271,7 @@ fn links_row(
 }
 
 /// The card's button that copies the address of the commit's page.
-pub const COPY_LINK: &str = "Copy Link";
+pub const COPY_LINK: &str = crate::labels::COPY_COMMIT_LINK;
 
 const MESSAGE_MIN_HEIGHT: f32 = 32.0;
 const MESSAGE_MAX_HEIGHT: f32 = 1200.0;

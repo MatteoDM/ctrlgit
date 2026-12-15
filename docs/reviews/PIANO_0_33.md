@@ -47,7 +47,7 @@ La 0.33 è la **candidata alla 1.0** del percorso in [`PROPOSTA_CRITERI_1_0.md`]
 | 5 | I minori tecnici e le misure della 0.32: *Performance Report*, lettura dello stato, git dalla 2.39, tre misure sul nodo Windows | M | fatta: la finestra del *Performance Report* alta quanto lo schermo lascia, con la barra; `scrub` dei percorsi con le barre raddoppiate; i decimali al bordo del 90 %; NaN dà *FAIL*; nessun thread di ricerca per un indice piccolo (60 sottomoduli: 66–69 → 49–51 ms, 0.31.0 47–49); la causa nel log del ripiego; il tag di un tag con ogni git; la costante della 2.54; `ctrlgit-ui` nella matrice con la 2.39.5; il minore 29 nei *Limiti noti*. Misure ([`MISURA_FASE5_0.33.md`](MISURA_FASE5_0.33.md)): 0.31.0 contro 0.30.1 era disposizione (allineati, 2–6 ms), voce chiusa; la finestra durante il refresh resta (varianti misurate, Matteo lascia com'è); l'Hard Reset resta, con la causa dell'albero toccato trovata. La contro-revisione ha trovato un *panic* del walk riportato come *Interrupted* (corretto, con il suo test), il commento della costante 2.54 che si prendeva quello della funzione e una frase della scheda del tag (corretti) |
 | 6 | La revisione dell'interfaccia: il documento con le proposte (sola lettura) | L | fatta: [`REVISIONE_INTERFACCIA_0.33.md`](REVISIONE_INTERFACCIA_0.33.md), 52 punti (1 alto, 21 medi, 30 bassi) dalla finestra vera su Linux e Windows, due inventari dal codice e una contro-revisione; l'alto è X1 (la conferma del ramo remoto dal grafo dice *origin* per ogni remote); 29 punti in 6b, 18 in 6c, 5 in roadmap (più il resto di B1, B2 e M4) (decisioni del 14/12/2026) |
 | 6b | Le correzioni dell'interfaccia, prima parte: vicoli ciechi e verità, barra, palette e disposizione (29 punti) | L | fatta: i 29 punti, ognuno con un suo test (esiti in [`REVISIONE_INTERFACCIA_0.33.md`](REVISIONE_INTERFACCIA_0.33.md), *Esiti della 6b*); in più la palette riaperta dopo una scelta (il cursore prima del `> `); due contro-revisioni, i loro rilievi corretti; suite Linux 3242 test e Windows 3131, nessuno fallito, clippy pulito su tutti e due; 5 voci in roadmap (decisioni del 14/12/2026) |
-| 6c | Le correzioni dell'interfaccia, seconda parte: un'azione, un nome; Impostazioni, glossario e documenti (18 punti) | L | da fare |
+| 6c | Le correzioni dell'interfaccia, seconda parte: un'azione, un nome; Impostazioni, glossario e documenti (18 punti) | L | fatta: i 18 punti, ognuno con un suo test (esiti in [`REVISIONE_INTERFACCIA_0.33.md`](REVISIONE_INTERFACCIA_0.33.md), *Esiti della 6c*); i nomi in `labels.rs` con la tabella del glossario, le parole da evitare controllate anche nelle stringhe del codice; due contro-revisioni (codice, 13 rilievi; documenti, 11), tutti corretti; suite Linux 3263 test e Windows 3152, nessuno fallito, clippy pulito su tutti e due; 5 voci in roadmap (decisioni del 15/12/2026) |
 | 7 | Gli account veri: GitHub e GitLab.com; Azure DevOps e Bitbucket in *Preview* (criterio 5) | M | da fare |
 | 8 | Le prove dal vivo su Windows dei flussi di tutti i giorni (criterio 4), con ciò che resta del Cestino | M–L | da fare |
 | 9 | SmartScreen e `SHA256SUMS.txt` nella guida e nella pagina della release (criterio 9) | S | da fare |
@@ -584,3 +584,16 @@ Cose che una sessione non può fare da sola. Ognuna dice la fase che l'aspetta:
   - **C4**: `Ctrl+T` apre una scheda vuota *New Tab* con la prima schermata (misura M);
   - della fase (scelte mie, dette nel rapporto): *Repair Git's File Status* senza "…", perché parte subito; *Push*
     del menu diventa *Publish* per un ramo senza upstream, come la barra.
+- 15/12/2026, fase 6c (Matteo, sulle scelte che le proposte lasciavano aperte, tutte le consigliate):
+  - **B1**: la tabella dei nomi del glossario (*Action names*): *Check Out* in due parole ovunque, *Force Push…*,
+    *Apply / Pop / Drop Stash*, *Soft / Mixed / Hard Reset* sotto *Reset 'x' to Here*, *Reveal in File Manager*,
+    *Open in Merge Tool* (lo strumento di CtrlGit) e *Open in External Merge Tool* (il programma), *Lock / Unlock
+    LFS File* e *Manage LFS Locks…*; le parole vecchie restano parole di ricerca della palette;
+  - **B6**: *Local Ignore* e *Git LFS* agiscono su tutta la selezione, e il menu dice quanti file;
+  - **D1**: la colonna delle Impostazioni è larga quanto il nome più lungo, misurato;
+  - **D4**: la chiave in un tooltip su ogni riga, con un test che nessuna resti senza;
+  - della fase (scelte mie, dette nel rapporto): l'editor esterno resta in *External Tools*; il terminale dice
+    "Could not open the terminal: …"; i sottomenu del commit si chiamano *Branches on This Commit* e *Tags on This
+    Commit*; i rimandi "Settings → Pagina → Sezione" li controlla un test contro ciò che le pagine disegnano, non
+    delle costanti (il core non vede le costanti della UI); la colonna delle Impostazioni non supera un terzo della
+    finestra.

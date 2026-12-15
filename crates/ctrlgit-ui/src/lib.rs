@@ -16,6 +16,7 @@ pub mod graph;
 pub mod icons;
 pub mod inspector;
 pub mod keys;
+pub mod labels;
 pub mod markdown;
 pub mod modals;
 pub mod popup;

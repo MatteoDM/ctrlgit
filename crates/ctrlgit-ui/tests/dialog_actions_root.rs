@@ -70,7 +70,7 @@ const STOPS: &[(&str, &str)] = &[
     ),
     (
         "open_next_conflict",
-        "shows the next conflict of the repository shown in the merge editor",
+        "shows the next conflict of the repository shown in the merge tool",
     ),
 ];
 

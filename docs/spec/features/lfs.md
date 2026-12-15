@@ -25,7 +25,8 @@ checked-out commit were never downloaded.
   track files.*; *Git LFS is configured in this repository (.gitattributes)* or *Git LFS is not yet active in this
   repository: track a pattern below to start.*; *Git doesn't run the LFS filter here (git lfs install was never run):
   tracked files would be committed whole and checked out as pointers.*; *<n> LFS file(s) in the checked-out commit ·
-  <n> not downloaded (only pointers in the working tree)* with **Download Them** (`lfs.pull`).
+  <n> not downloaded (only pointers in the working tree): Pull LFS Files below downloads them*, which points to the
+  page's one **Pull LFS Files** button (`lfs.pull`).
 - **Refuses**: without `git-lfs`, every button of the page is off.
 - **Uses**: `settings.open`, `lfs.install`, `lfs.pull`.
 - **Tested by**: `crates/ctrlgit-core/tests/lfs_ops.rs::the_lfs_state_counts_files_and_pull_downloads_the_missing_ones`,
@@ -77,9 +78,16 @@ Downloads the LFS files of the checked-out commit that are only pointers in the 
 - **Function**: `ctrlgit_core::ops::lfs_pull(root) -> AppResult<String>`, run by `LfsAction::Pull`.
 - **Implemented in**: `CtrlGitApp::queue_lfs_action` (`crates/ctrlgit-ui/src/app.rs:4151`), the palette arm
   (`crates/ctrlgit-ui/src/app/actions.rs`), `crates/ctrlgit-ui/src/settings/lfs.rs`.
-- **Entry points**: *Settings → Git LFS*, **Download Them** and **Pull LFS Files**; the command palette.
+- **Entry points**: *Settings → Git LFS*, **Pull LFS Files** (the one button that pulls; the line of the files not
+  downloaded, *· N not downloaded (only pointers in the working tree): Pull LFS Files below downloads them*, points to
+  it); the command palette.
 - **Commands**: `PaletteCommand::LfsPull`
-- **Offered when**: a repository is open (no other palette rule); the page's buttons need `git-lfs`.
+- **Offered when**: a repository is open, `git-lfs` is installed and the repository uses Git LFS. The palette says why
+  not, for this command and the other three Git LFS commands (*Git LFS: Manage Locks…*, *Prune Local LFS Objects*,
+  *Fetch All LFS Objects*), before git refuses: *Git LFS is not installed: install it (git-lfs), then restart
+  CtrlGit* or *This repository does not use Git LFS: no pattern of .gitattributes has filter=lfs, and it has no LFS
+  files* (a pattern of the top-level `.gitattributes` or the store `.git/lfs/objects` counts) (interface review
+  0.33, X15). The page's buttons need `git-lfs`.
 - **Plan**: `git lfs pull`.
 - **Thread**: background (the repository's job queue; **Cancel** stops it).
 - **Danger**: None: git-lfs writes only files that are pointers.
@@ -88,18 +96,18 @@ Downloads the LFS files of the checked-out commit that are only pointers in the 
 - **Refuses**: *LFS pull failed: <error>*.
 - **Uses**: `lfs.status`.
 - **Tested by**: `crates/ctrlgit-core/tests/lfs_ops.rs::the_lfs_state_counts_files_and_pull_downloads_the_missing_ones`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_settings_lfs_actions_run_on_the_job_queue`.
-- **Differs**: the four Git LFS palette commands (*View Locked Files…*, *Prune Local LFS Objects*, *Pull LFS Files for
-  Current Branch*, *Fetch All LFS Objects*) have no rule in `PaletteCommand::unavailable`, so they are offered without
-  `git-lfs` installed and fail with git's own *'lfs' is not a git command*, where the Settings page turns its buttons
-  off (`crates/ctrlgit-ui/src/modals/command_palette.rs:923-1245`, `crates/ctrlgit-ui/src/settings/lfs.rs:70`): the
-  `feature-completeness` skill wants the prerequisite said before the action fails.
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_settings_lfs_actions_run_on_the_job_queue`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::lfs_pull__the_git_lfs_page_has_one_button_that_pulls`,
+  `crates/ctrlgit-ui/src/modals/command_palette.rs::lfs_pull__the_palette_says_why_the_lfs_commands_cant_run`.
 
 Acceptance:
 
 - [ ] *Git LFS: Pull LFS Files for Current Branch (git lfs pull)* runs `git lfs pull` and says *LFS pull completed*.
 - [ ] Afterwards the file that was a pointer holds its content and the count of files not downloaded is 0.
 - [ ] A pull that fails says *LFS pull failed:* with git-lfs's error.
+- [ ] *Settings → Git LFS* has one button that pulls, **Pull LFS Files**.
+- [ ] Without `git-lfs`, the four Git LFS commands of the palette are dimmed with *Git LFS is not installed: …*; in a
+      repository with no LFS pattern, with *This repository does not use Git LFS: …*.
 
 ### `lfs.fetch-all` — Fetch all LFS objects
 
@@ -226,10 +234,11 @@ The files locked on the LFS server, who holds each lock and since when, with **U
   (`crates/ctrlgit-ui/src/app/prompt_modal.rs`).
 - **Implemented in**: `CtrlGitApp::open_lfs_locks` (`crates/ctrlgit-ui/src/app.rs`), `crates/ctrlgit-ui/src/app/prompt_modal.rs`,
   card **Git LFS File Locks** of `crates/ctrlgit-ui/src/settings/lfs.rs`.
-- **Entry points**: the command palette; **Manage LFS Locks...** in a changed file's *Git LFS...* menu; *Settings → Git
+- **Entry points**: the command palette (its old words, `view locked files`, still find it); **Manage LFS Locks…** in a changed file's *Git LFS* submenu; *Settings → Git
   LFS*, card **Git LFS File Locks** (with a button to ask the server again).
-- **Commands**: `PaletteCommand::ViewLfsLocks`
-- **Offered when**: a repository is open (no other palette rule; see `lfs.pull`).
+- **Commands**: `PaletteCommand::ViewLfsLocks` (*Git LFS: Manage Locks…*).
+- **Offered when**: a repository is open, `git-lfs` is installed and the repository uses Git LFS; otherwise the palette
+  says why, as for `lfs.pull`.
 - **Reads**: `git lfs locks --verify --json` (which says which locks are one's own), or `git lfs locks --json` when the
   server cannot verify; on a thread, once per opening.
 - **Thread**: background (`ctrlgit-lfs-locks`): the dialog opens once the server answered.
@@ -239,11 +248,12 @@ The files locked on the LFS server, who holds each lock and since when, with **U
 - **Refuses**: *Could not read Git LFS locks: <error>*.
 - **Uses**: `lfs.lock`, `lfs.force-unlock`.
 - **Tested by**: `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::lfs_locks_say_whose_they_are_when_the_server_verifies_them`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs`,
+  `crates/ctrlgit-ui/src/modals/command_palette.rs::app_command_palette__the_old_words_of_a_renamed_command_find_it`.
 
 Acceptance:
 
-- [ ] *Git LFS: View Locked Files…* says *Reading Git LFS locks…* and opens **Git LFS Locks** once `git lfs locks`
+- [ ] *Git LFS: Manage Locks…* says *Reading Git LFS locks…* and opens **Git LFS Locks** once `git lfs locks`
       answered, off the window's thread.
 - [ ] A lock of one's own shows *(you)* and **Unlock**; another's shows **Force Unlock…**.
 - [ ] With no lock, the dialog says *No files currently locked.*
@@ -251,27 +261,40 @@ Acceptance:
 
 ### `lfs.lock` — Lock or unlock a file on the Git LFS server
 
-Takes a lock on a file before changing it, so that others are told, or releases one's own lock.
+Takes a lock on a file before changing it, so that others are told, or releases one's own lock; on several files
+selected at once.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::lfs_lock(root, path)`, `ops::lfs_unlock(root, path, false)`.
-- **Implemented in**: `CtrlGitApp::lfs_lock` (`crates/ctrlgit-ui/src/app.rs:2196`), `LfsAction::Unlock { force: false }`
+- **Function**: `ctrlgit_core::ops::lfs_lock(root, path)`, `ops::lfs_unlock(root, path, false)`; whether a file is
+  tracked, `ops::lfs_tracks(state, path)` (a pattern of `.gitattributes` with `filter=lfs` matches it).
+- **Implemented in**: `CtrlGitApp::lfs_lock` (`crates/ctrlgit-ui/src/app.rs`), `render_lfs_menu`
+  (`crates/ctrlgit-ui/src/inspector/mod.rs`), `LfsAction::Unlock { force: false }`
   (`crates/ctrlgit-ui/src/settings/mod.rs`), the **Unlock** of `PromptModal::LfsLocks`.
-- **Entry points**: the Files tab's file menu **Lock (Git LFS)** / **Unlock (Git LFS)**; a changed file's **Git LFS...**
-  → **Lock LFS File** / **Unlock LFS File**; **Unlock** in the locks dialog and in *Settings → Git LFS*.
-- **Offered when**: LFS is installed or used in the repository.
-- **Plan**: `git lfs lock <path>`; `git lfs unlock <path>`.
+- **Entry points**: the Files tab's file menu **Lock LFS File** / **Unlock LFS File**; a changed file's **Git LFS**
+  submenu → **Lock LFS File** / **Unlock LFS File**, or **Lock N LFS Files** / **Unlock N LFS Files** on the files
+  selected when the file clicked is one of several selected; **Unlock** in the locks dialog and in *Settings → Git
+  LFS*.
+- **Offered when**: the *Git LFS* submenu when LFS is installed or used in the repository; its lock entries, and those
+  of the Files tab, only for the files a pattern of `.gitattributes` tracks (the others of a selection are left out;
+  interface review 0.33, X15).
+- **Plan**: `git lfs lock <path>`; `git lfs unlock <path>`; one each for several files, in one job, the first refusal
+  stopping it.
 - **Thread**: background (the repository's job queue).
 - **Danger**: None.
 - **Undo**: not by Undo; each is the other's reverse.
-- **After**: *Locked LFS file '<path>'*; *Unlocked LFS file '<path>'* (menu), *Unlocked '<path>'* (dialog, Settings).
-- **Refuses**: *Failed to lock '<path>': <error>*; *Failed to unlock '<path>': <error>*; *Unlock failed: <error>*.
+- **After**: *Locked LFS file '<path>'*, *Locked N LFS files*; *Unlocked LFS file '<path>'* (menu), *Unlocked
+  '<path>'* (dialog, Settings).
+- **Refuses**: *Failed to lock '<path>': <error>* (with *(N done before it)* when it stopped after some files);
+  *Failed to unlock '<path>': <error>*; *Unlock failed: <error>*.
 - **Uses**: `lfs.locks`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs`,
+  `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::lfs_lock__a_file_is_tracked_only_when_a_pattern_of_gitattributes_matches_it`.
 
 Acceptance:
 
-- [ ] **Lock (Git LFS)** on `art/hero.psd` runs `git lfs lock art/hero.psd` and says *Locked LFS file 'art/hero.psd'*.
+- [ ] A file no `.gitattributes` LFS pattern matches has no *Lock LFS File* in its menus; `art/hero.psd` under
+      `*.psd filter=lfs` has it.
+- [ ] **Lock LFS File** on `art/hero.psd` runs `git lfs lock art/hero.psd` and says *Locked LFS file 'art/hero.psd'*.
 - [ ] **Unlock** on one's own lock in the dialog runs `git lfs unlock <path>` without a question.
 - [ ] A lock the server refuses says *Failed to lock '<path>':* with its error.
 
@@ -318,7 +341,7 @@ How a push that git-lfs refuses because it changes files others locked is said.
   - each `* <path> - <owner> (refs: …)` line of git-lfs gives one entry *<path> - <owner>*; none found gives *files
     someone else locked*;
   - the message is *Push stopped by Git LFS locks: <entries>. Ask for them to be unlocked, or force-unlock them in Git
-    LFS: View Locked Files*;
+    LFS: Manage Locks…*;
   - any other refusal (`[rejected]`, a remote with work of its own) is left to the push's other messages.
 - **Uses**: `sync.push`, `lfs.locks`, `lfs.force-unlock`.
 - **Tested by**: `crates/ctrlgit-ui/src/app.rs::a_push_stopped_by_lfs_locks_names_the_files_and_their_owners`,
@@ -327,7 +350,7 @@ How a push that git-lfs refuses because it changes files others locked is said.
 Acceptance:
 
 - [ ] A push refused with two locked files says *Push stopped by Git LFS locks: art/hero.psd - Alice, a b.bin - Bob.
-      Ask for them to be unlocked, or force-unlock them in Git LFS: View Locked Files*.
+      Ask for them to be unlocked, or force-unlock them in Git LFS: Manage Locks…*.
 - [ ] An error without *Cannot update locked files* gets no LFS message.
 - [ ] *Integrate and Replace* refused by locks says the same.
 

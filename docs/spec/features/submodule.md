@@ -613,7 +613,7 @@ Clones and checks out the submodules of a repository, and theirs, as part of its
 - **Function**: `ctrlgit_core::ops::CloneOptions { recurse_submodules, .. }.args()`, run by
   `ctrlgit_core::ops::clone_repository_with_progress`.
 - **Implemented in**: `crates/ctrlgit-ui/src/modals/clone_repo.rs` (`CloneRepoModal::clone_options`).
-- **Entry points**: the repository window's *Clone* tab, **Clone submodules too (--recurse-submodules)**.
+- **Entry points**: the Repositories window's *Clone* tab, **Clone submodules too (--recurse-submodules)**.
 - **Offered when**: always in the *Clone* tab, ticked by the setting when the window opens.
 - **Plan**: `git clone --progress --recurse-submodules … -- <url> <folder>`.
 - **Thread**: background (the clone, cancellable).

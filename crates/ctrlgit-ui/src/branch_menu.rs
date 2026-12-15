@@ -146,7 +146,7 @@ impl DropAction {
             } => {
                 let target = format!("{remote}/{remote_branch}");
                 if *force {
-                    format!("\u{E4E0} Force Push (with lease) '{local}' to '{target}'")
+                    format!("\u{E4E0} {}", crate::labels::force_push_to(local, &target)) // warning_item where the drop menu draws it
                 } else if *set_upstream {
                     format!("\u{E2E2} Push '{local}' and set upstream to '{target}'")
                 } else {
@@ -160,7 +160,10 @@ impl DropAction {
                 remote_branch,
                 local_name,
             } => {
-                format!("\u{E182} Check out '{local_name}' (tracking '{remote_branch}')")
+                format!(
+                    "\u{E182} {}",
+                    crate::labels::check_out_as(remote_branch, local_name)
+                )
             }
             DropAction::CreatePullRequest { head, base } => {
                 format!("\u{E288} Create Pull Request ('{head}' → '{base}')…")
@@ -925,9 +928,9 @@ pub fn remote_branch_menu(
     let local = ctrlgit_core::ops::local_name_of_remote_branch(name);
     let local_exists = repo.branches.iter().any(|b| b.name == local);
     let checkout_label = if local_exists {
-        format!("\u{E182} Checkout '{local}'")
+        format!("\u{E182} {}", crate::labels::check_out(local))
     } else {
-        format!("\u{E182} Checkout as '{local}' (tracking '{name}')")
+        format!("\u{E182} {}", crate::labels::check_out_as(name, local))
     };
     item(
         ui,
@@ -938,7 +941,7 @@ pub fn remote_branch_menu(
     if let Some(branch) = local_to_reset(repo, name) {
         item(
             ui,
-            egui::RichText::new(format!("\u{E038} Reset Local '{}' to Here...", branch.name))
+            egui::RichText::new(format!("\u{E038} Reset Local '{}' to Here…", branch.name))
                 .color(warning())
                 .into(),
             "Move the local branch to this remote branch, dropping commits only it has: after a rebase or force push on the remote",
@@ -1000,13 +1003,13 @@ pub fn remote_branch_menu(
     ui.separator();
     item(
         ui,
-        "\u{E3D4} Create Branch Here...".into(),
+        "\u{E3D4} Create Branch Here…".into(),
         "",
         BranchAction::CreateBranchPrompt(revision.clone()),
     );
     item(
         ui,
-        "\u{E478} Create Tag Here...".into(),
+        "\u{E478} Create Tag Here…".into(),
         "",
         BranchAction::CreateTagPrompt(revision.clone()),
     );
@@ -1032,9 +1035,9 @@ pub fn remote_branch_menu(
         );
     }
     let mute_label = if muted {
-        "\u{E220} Show Branch in Graph (Unmute)"
+        "\u{E220} Show Branch in Graph"
     } else {
-        "\u{E220} Hide Branch in Graph (Mute)"
+        "\u{E220} Hide Branch in Graph"
     };
     item(
         ui,
@@ -1699,7 +1702,14 @@ pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuO
             egui::containers::menu::menu_style(ui.style_mut());
             ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
                 for action in &menu.actions {
-                    let mut button = ui.button(action.label());
+                    // A force push in the warning's color, as in every menu (B2).
+                    let text: egui::WidgetText =
+                        if matches!(action, DropAction::Push { force: true, .. }) {
+                            crate::buttons::warning_item(action.label(), true).into()
+                        } else {
+                            action.label().into()
+                        };
+                    let mut button = ui.button(text);
                     if let Some(branch) = action.checks_out(menu.current.as_deref()) {
                         button = button.on_hover_text(format!("Checks out '{branch}' first"));
                     }
@@ -1993,7 +2003,11 @@ pub fn local_branch_menu(
         if let Some(upstream) = &branch.upstream {
             item(
                 ui,
-                "\u{E4E0} Force Push branch...".into(),
+                crate::buttons::warning_item(
+                    format!("\u{E4E0} {}", crate::labels::force_push_branch(name)),
+                    true,
+                )
+                .into(),
                 BranchAction::ForcePushPrompt(name.clone()),
             );
             if !upstream.gone {
@@ -2010,7 +2024,7 @@ pub fn local_branch_menu(
     } else {
         item(
             ui,
-            "\u{E182} Checkout Branch".into(),
+            format!("\u{E182} {}", crate::labels::CHECK_OUT_BRANCH).into(),
             BranchAction::Checkout(name.clone()),
         );
         // Behind its upstream with nothing of its own: brought up to date without a checkout
@@ -2118,12 +2132,12 @@ pub fn local_branch_menu(
     ui.separator();
     item(
         ui,
-        "\u{E3D4} Create Branch Here...".into(),
+        "\u{E3D4} Create Branch Here…".into(),
         BranchAction::CreateBranchPrompt(name.clone()),
     );
     item(
         ui,
-        "\u{E478} Create Tag Here...".into(),
+        "\u{E478} Create Tag Here…".into(),
         BranchAction::CreateTagPrompt(name.clone()),
     );
     item(
@@ -2147,13 +2161,13 @@ pub fn local_branch_menu(
     if is_muted(repo, name) {
         item(
             ui,
-            "\u{E220} Show Branch in Graph (Unmute)".into(),
+            "\u{E220} Show Branch in Graph".into(),
             BranchAction::ToggleMute(name.clone()),
         );
     } else {
         item(
             ui,
-            "\u{E220} Hide Branch in Graph (Mute)".into(),
+            "\u{E220} Hide Branch in Graph".into(),
             BranchAction::ToggleMute(name.clone()),
         );
     }

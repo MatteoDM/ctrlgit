@@ -102,7 +102,7 @@ Acceptance:
 - [ ] With *Push* ticked and one file staged, the button reads *Commit and push changes to 1 file*, and after the
       click the remote branch has the new commit.
 - [ ] An amend of a pushed commit with *Push* ticked reads *Amend Last Commit and Push…*; after the amend the push is
-      refused and *Replace the Remote Branch* opens; nothing is forced until it is chosen.
+      refused and the **Force Push** dialog of `sync.push-refused` opens; nothing is forced until it is chosen.
 - [ ] Without a remote the palette command is dimmed with *This repository has no remote*.
 - [ ] Ticking *Push* writes `ctrlgit.commit.pushAfterCommit: true` and the next start has it ticked.
 

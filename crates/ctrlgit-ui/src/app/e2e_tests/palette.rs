@@ -183,7 +183,7 @@ fn e2e_the_palette_offers_only_what_opens_a_repository_without_one() {
             assert!(d.has("Open a repository first"));
             d.key(Key::Escape, Modifiers::NONE);
 
-            // Create New Repository opens Repository Management on Init.
+            // Create New Repository opens the Repositories window on Init.
             d.app.execute_palette_command(PaletteCommand::InitRepo);
             d.settle();
             assert!(d.app.clone_repo_modal.is_open);
@@ -241,7 +241,7 @@ fn e2e_commit_and_push_pushes_once_the_commit_is_made() {
 }
 
 /// *Amend Last Commit and Push…* of a commit already on the remote: the amend is made, the
-/// push git refuses is explained, and *Replace the Remote Branch* asks before anything is
+/// push git refuses is explained, and *Force Push* asks before anything is
 /// forced; never a Pull, which would bring the old commit back.
 #[test]
 fn e2e_an_amended_pushed_commit_asks_to_replace_the_remote_after_the_commit() {
@@ -288,7 +288,7 @@ fn e2e_an_amended_pushed_commit_asks_to_replace_the_remote_after_the_commit() {
                 "{:?}",
                 d.visible_labels()
             );
-            d.click_label("Force Push (with lease)");
+            d.click_label("Force Push with Lease");
             d.run_until("the force push", |app| {
                 app.local_jobs_pending == 0 && app.prompt_modal.is_none()
             });
@@ -958,7 +958,7 @@ fn stash_drop__e2e_the_palette_drops_a_stash_and_deletes_a_tag_asking_first() {
                 Some("Drop Stash"),
                 "asked first"
             );
-            d.click_label("Drop stash");
+            d.click_label("Drop Stash");
             d.run_until("the stash dropped", |app| {
                 app.repo_state
                     .as_ref()

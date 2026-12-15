@@ -26,10 +26,12 @@ right, to review a branch or a range at once.
   typing), the change steps (*Previous Change (Shift+F7)* / *Next Change (F7)*), *Collapse All Files*, *Unified Diff* /
   *Side-by-Side Diff*, *Word Wrap* (`Alt+Z`), *Show Full File* / *Show Changes Only*, *Show Leading/Trailing Whitespace
   Differences*, *Edit File (Ctrl+S saves)* (`compare.edit-file`), *Filter Graph by this File* (`graph.path-filter`),
-  *Reveal in File Manager (Open in Folder)*; a file's menu: *Go to Diff*, *Edit in CtrlGit*, *Open in <editor>*, *Open
-  in Diff Tool*, *Open in Folder*, *Filter Graph by '<path>'*, *Restore as in '<label>'* (`changes.restore-file`),
-  *Copy File Path*; a folder's: *Collapse Folder*, *Open in Folder*, *Restore Folder as in '<label>' (N files)*,
-  *Filter Graph by Folder '<path>'*, *Copy Folder Path*; a file header's: *Collapse File*, and the file's entries.
+  *Reveal in File Manager*; a file's menu: *Go to Diff*, *Edit in CtrlGit*, *Open in <editor>*, *Open in Diff Tool*,
+  *Reveal in File Manager*, *Filter Graph by '<path>'*, *Restore as in '<label>'* (`changes.restore-file`), *Copy
+  Relative Path*, *Copy Full Path*; a folder's: *Collapse Folder*, *Reveal in File Manager*, *Restore Folder as in
+  '<label>' (N files)*, *Filter Graph by Folder '<path>'*, *Copy Relative Path*, *Copy Full Path*; a file header's:
+  *Collapse File*, and the file's entries. Each copy says what it copied in the status bar (*Copied the relative
+  path: <path>*, *Copied the full path: <path>*; `app.context-menus`).
 - **Commands**: `PaletteCommand::OpenCompare` (*View: Compare Branches, Tags or Commits*).
 - **Offered when**: a repository is open.
 - **Reads**: the two revisions resolved to commits, then the changed files (`compare.pick-revisions`), then the diffs in

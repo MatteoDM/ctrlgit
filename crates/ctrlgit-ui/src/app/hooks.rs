@@ -704,9 +704,7 @@ impl CtrlGitApp {
             stop.who()
         );
         if label == "Integrating" && stop.operation != HookedOperation::Push {
-            status.push_str(
-                "; once the cherry-pick is continued, push again to replace the remote branch",
-            );
+            status.push_str("; once the cherry-pick is continued, Force Push again");
         }
         // One look at the disk, once, after the failure: is something left in progress?
         let in_progress =

@@ -231,6 +231,11 @@ pub struct PaletteContext {
     pub has_message_history: bool,
     /// The graph follows only first parents (`ctrlgit.graph.firstParent`).
     pub first_parent: bool,
+    /// `git-lfs` was found (once, at the first ask: `ops::is_lfs_installed`).
+    pub lfs_installed: bool,
+    /// The repository has a pattern of `.gitattributes` with `filter=lfs` (read at most every
+    /// two seconds, no process).
+    pub uses_lfs: bool,
     /// Why the lines shown can't have their history read (none selected, not committed), or
     /// `None` when they can.
     pub line_history: Option<&'static str>,
@@ -736,18 +741,39 @@ impl PaletteCommand {
         }
     }
 
+    /// Other words the command is found by, which its title does not use: the name it had
+    /// before, or git's own word (interface review 0.33, B1 and E2), each phrase after a ", ".
+    /// Empty for most.
+    pub fn search_words(&self) -> &'static str {
+        match self {
+            PaletteCommand::SwitchBranch => "switch, switch to branch", // glossary: old name
+            PaletteCommand::ForcePush => "force push current branch",
+            PaletteCommand::UnmuteAllBranches => "unmute, mute", // glossary: old name
+            PaletteCommand::ViewLfsLocks => "view locked files", // glossary: old name
+            _ => "",
+        }
+    }
+
+    /// Whether `typed` is one of the phrases of `search_words` whole: the command's old name,
+    /// which ranks it as high as a title would. A part of a phrase ("push", "view") does not.
+    fn is_an_old_name(&self, typed: &str) -> bool {
+        self.search_words()
+            .split(", ")
+            .any(|phrase| !phrase.is_empty() && phrase == typed)
+    }
+
     pub fn title(&self) -> &'static str {
         match self {
             PaletteCommand::Fetch => "Git: Fetch All Remotes",
-            PaletteCommand::Pull => "Git: Pull (as set in Settings → Pull mode)",
+            PaletteCommand::Pull => "Git: Pull (as Set in Settings → General)",
             PaletteCommand::PullMerge => "Git: Pull (Merge)",
             PaletteCommand::PullRebase => "Git: Pull (Rebase)",
             PaletteCommand::PullFastForwardOnly => "Git: Pull (Fast-forward Only)",
             PaletteCommand::PullFrom => "Git: Pull From…",
             PaletteCommand::Push => "Git: Push to Remote",
             PaletteCommand::PushTo => "Git: Push To…",
-            PaletteCommand::ForcePush => "Git: Force Push Current Branch…",
-            PaletteCommand::SwitchBranch => "Git: Switch to Branch…",
+            PaletteCommand::ForcePush => crate::labels::PALETTE_FORCE_PUSH,
+            PaletteCommand::SwitchBranch => crate::labels::PALETTE_CHECK_OUT_BRANCH,
             PaletteCommand::CreateBranch => "Git: Create New Branch…",
             PaletteCommand::RenameCurrentBranch => "Git: Rename Current Branch…",
             PaletteCommand::DeleteBranch => "Git: Delete Branch…",
@@ -768,7 +794,7 @@ impl PaletteCommand {
             PaletteCommand::OpenCommitOnService => {
                 "Git: Open Commit on GitHub / GitLab / Bitbucket / Azure DevOps"
             }
-            PaletteCommand::CopyCommitLink => "Git: Copy Link of Commit on Its Service",
+            PaletteCommand::CopyCommitLink => "Git: Copy Commit Link (Its Page on the Service)",
             PaletteCommand::CreateTag => "Git: Create New Tag…",
             PaletteCommand::Commit => "Git: Commit Staged Changes",
             PaletteCommand::CommitAndPush => "Git: Commit Staged Changes and Push",
@@ -781,7 +807,7 @@ impl PaletteCommand {
             PaletteCommand::StashSave => "Git: Stash Changes…",
             PaletteCommand::StashStaged => "Git: Stash Staged Changes Only",
             PaletteCommand::StashPop => "Git: Pop Latest Stash",
-            PaletteCommand::StashApplyLatest => "Git: Apply Latest Stash (keep it)",
+            PaletteCommand::StashApplyLatest => "Git: Apply Latest Stash",
             PaletteCommand::ExportLatestStashPatch => "Git: Export Latest Stash as Patch…",
             PaletteCommand::DropStash => "Git: Drop Stash…",
             PaletteCommand::ClearStashes => "Git: Clear All Stashes…",
@@ -840,13 +866,7 @@ impl PaletteCommand {
                 "Preferences: Cloud & Forge Integrations (Accounts, CI Status, Links)"
             }
             PaletteCommand::OpenSshSettings => "Preferences: SSH Keys and Connections",
-            // The bin as the system names it (`ctrlgit_core::trash::bin_name`).
-            PaletteCommand::OpenConfirmationsSettings if cfg!(windows) => {
-                "Preferences: Confirmations (Discard to the Recycle Bin)"
-            }
-            PaletteCommand::OpenConfirmationsSettings => {
-                "Preferences: Confirmations (Discard to the Trash)"
-            }
+            PaletteCommand::OpenConfirmationsSettings => "Preferences: Confirmations",
             PaletteCommand::OpenSubmodulesSettings => {
                 "Preferences: Submodules & Worktrees (Submodule Status)"
             }
@@ -903,7 +923,7 @@ impl PaletteCommand {
             PaletteCommand::RefreshPullRequests => "Git: Refresh Pull Requests",
             PaletteCommand::RefreshCiStatus => "Git: Refresh CI Status",
             PaletteCommand::ToggleCiStatus => "View: Toggle CI Status of Commits and Pull Requests",
-            PaletteCommand::TogglePullRequests => "View: Toggle Pull Requests and Merge Requests",
+            PaletteCommand::TogglePullRequests => "View: Toggle Pull Requests",
             PaletteCommand::TogglePullRequestsAutoLoad => {
                 "View: Toggle Automatic Loading of Pull Requests"
             }
@@ -914,8 +934,16 @@ impl PaletteCommand {
             PaletteCommand::OpenExternalToolsSettings => {
                 "Preferences: External Tools (Editor, Diff Tool, Merge Tool)"
             }
-            PaletteCommand::OpenDiffSettings => "Preferences: Diff, Blame and Markdown Preview",
-            PaletteCommand::OpenGeneralSettings => "Preferences: General",
+            PaletteCommand::OpenDiffSettings => {
+                "Preferences: Diff, Blame & Merge (Merge Tool, Markdown Preview)"
+            }
+            // The bin as the system names it (`ctrlgit_core::trash::bin_name`).
+            PaletteCommand::OpenGeneralSettings if cfg!(windows) => {
+                "Preferences: General (Pull, Fetch, Discard to the Recycle Bin)"
+            }
+            PaletteCommand::OpenGeneralSettings => {
+                "Preferences: General (Pull, Fetch, Discard to the Trash)"
+            }
             PaletteCommand::OpenGraphSettings => "Preferences: Graph View",
             PaletteCommand::OpenEditorSettings => "Preferences: Editor & Line Endings",
             PaletteCommand::ToggleMaterialFileIcons => {
@@ -944,7 +972,7 @@ impl PaletteCommand {
                 "Git: Keep Base Version of the Open Conflict"
             }
             PaletteCommand::UnmuteAllBranches => "View: Show All Hidden Branches, Tags and Stashes",
-            PaletteCommand::ViewLfsLocks => "Git LFS: View Locked Files…",
+            PaletteCommand::ViewLfsLocks => crate::labels::PALETTE_MANAGE_LFS_LOCKS,
             PaletteCommand::LfsPrune => {
                 "Git LFS: Prune Local LFS Objects (keeps the retention period of Settings)"
             }
@@ -1078,6 +1106,14 @@ impl PaletteCommand {
         }
         let in_operation = c.operation.is_some();
         match self {
+            // Said before git refuses with "'lfs' is not a git command" (interface review 0.33,
+            // X15).
+            ViewLfsLocks | LfsPrune | LfsPull | LfsFetchAll if !c.lfs_installed => {
+                Some("Git LFS is not installed: install it (git-lfs), then restart CtrlGit")
+            }
+            ViewLfsLocks | LfsPrune | LfsPull | LfsFetchAll if !c.uses_lfs => Some(
+                "This repository does not use Git LFS: no pattern of .gitattributes has filter=lfs, and it has no LFS files",
+            ),
             Fetch | PruneRemotes | CheckoutPullRequest | RefreshPullRequests if !c.has_remotes => {
                 Some(NO_REMOTE)
             }
@@ -1757,6 +1793,33 @@ impl CommandPaletteModal {
                 None => scored.push((score, *command, title.clone())),
             }
         }
+        // And by the other words of `search_words` ("switch", "mute"), which the titles left: one
+        // of its phrases typed whole ranks as high as the best title found, since it is the
+        // command's old name; a part of one ranks as the words match.
+        let best = scored.iter().map(|(score, _, _)| *score).max().unwrap_or(0);
+        let typed = pattern.trim().to_lowercase();
+        let worded: Vec<(PaletteCommand, std::borrow::Cow<'static, str>)> = PaletteCommand::ALL
+            .iter()
+            .filter(|command| !command.search_words().is_empty())
+            .map(|&command| (command, command.title_in(context)))
+            .collect();
+        for (score, (command, title)) in
+            ctrlgit_core::fuzzy_search(&worded, pattern, |(command, _)| command.search_words())
+        {
+            // A part of them ranks below every title the words matched: "view" finds the View
+            // commands first, *Manage LFS Locks* after them.
+            let score = if command.is_an_old_name(&typed) {
+                score.max(best)
+            } else if best > 0 {
+                score.min(best - 1)
+            } else {
+                score
+            };
+            match scored.iter_mut().find(|(_, found, _)| found == command) {
+                Some(found) => found.0 = found.0.max(score),
+                None => scored.push((score, *command, title.clone())),
+            }
+        }
         scored.sort_by(|(score_a, _, title_a), (score_b, _, title_b)| {
             score_b.cmp(score_a).then_with(|| title_a.cmp(title_b))
         });
@@ -2376,8 +2439,9 @@ mod tests {
                 .title()
                 .starts_with("Preferences: ")
         );
+        // The bin is on General since the interface review's D2 (0.33).
         assert!(
-            PaletteCommand::OpenConfirmationsSettings
+            PaletteCommand::OpenGeneralSettings
                 .title()
                 .contains(ctrlgit_core::trash::bin_name())
         );
@@ -2489,7 +2553,50 @@ mod tests {
             compare_shown: true,
             working_file_shown: true,
             merge_tool_missing: false,
+            lfs_installed: true,
+            uses_lfs: true,
         }
+    }
+
+    /// The Git LFS commands say why they can't run before git refuses: without `git-lfs`, and
+    /// in a repository that does not use it (interface review 0.33, X15).
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn lfs_pull__the_palette_says_why_the_lfs_commands_cant_run() {
+        let lfs = [
+            PaletteCommand::ViewLfsLocks,
+            PaletteCommand::LfsPrune,
+            PaletteCommand::LfsPull,
+            PaletteCommand::LfsFetchAll,
+        ];
+        let context = everything();
+        for command in lfs {
+            assert_eq!(command.unavailable(&context), None, "{command:?}");
+        }
+        let missing = PaletteContext {
+            lfs_installed: false,
+            uses_lfs: false,
+            ..everything()
+        };
+        let unused = PaletteContext {
+            uses_lfs: false,
+            ..everything()
+        };
+        for command in lfs {
+            assert!(
+                command
+                    .unavailable(&missing)
+                    .is_some_and(|why| why.starts_with("Git LFS is not installed")),
+                "{command:?}"
+            );
+            assert!(
+                command
+                    .unavailable(&unused)
+                    .is_some_and(|why| why.contains("does not use Git LFS")),
+                "{command:?}"
+            );
+        }
+        assert_eq!(PaletteCommand::LfsOpenSettings.unavailable(&missing), None);
     }
 
     #[test]
@@ -2546,6 +2653,50 @@ mod tests {
             PaletteCommand::Fetch.title_in(&context),
             "Git: Fetch All Remotes"
         );
+    }
+
+    /// The old words of a renamed command still find it (interface review 0.33, B1): "switch"
+    /// finds Check Out Branch, "mute" and "unmute" Show All Hidden, "view locked files" Manage
+    /// LFS Locks; the titles say the names of the glossary.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn app_command_palette__the_old_words_of_a_renamed_command_find_it() {
+        let mut palette = CommandPaletteModal::new();
+        palette.set_context(PaletteContext {
+            operation: None,
+            ..everything()
+        });
+        let found = |pattern: &str, command: PaletteCommand| {
+            let rows = palette.command_rows(pattern);
+            let at = rows.iter().position(|row| row.command == command);
+            assert!(
+                at.is_some_and(|at| at < 3),
+                "{pattern}: {:?}",
+                rows.iter()
+                    .take(5)
+                    .map(|row| (row.command.title(), row.unavailable))
+                    .collect::<Vec<_>>()
+            );
+            true
+        };
+        assert!(found("switch", PaletteCommand::SwitchBranch));
+        assert!(found("unmute", PaletteCommand::UnmuteAllBranches));
+        assert!(found("mute", PaletteCommand::UnmuteAllBranches));
+        assert!(found("view locked files", PaletteCommand::ViewLfsLocks));
+        // A part of an old name is not one: the words of a title still come first.
+        let first = |pattern: &str| palette.command_rows(pattern)[0].command;
+        assert_ne!(first("push"), PaletteCommand::ForcePush);
+        assert_ne!(first("view"), PaletteCommand::ViewLfsLocks);
+        assert_ne!(first("files"), PaletteCommand::ViewLfsLocks);
+        assert_ne!(first("branch"), PaletteCommand::ForcePush);
+        assert_ne!(first("to"), PaletteCommand::SwitchBranch);
+        for command in PaletteCommand::ALL {
+            let title = command.title().to_lowercase();
+            assert!(
+                !title.contains("switch to branch") && !title.contains("mute"),
+                "{title}"
+            );
+        }
     }
 
     /// A command renamed for the operation in progress is found by its new title as high as

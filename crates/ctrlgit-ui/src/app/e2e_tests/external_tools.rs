@@ -164,8 +164,8 @@ fn e2e_open_in_diff_tool_from_the_menus_and_the_palette() {
     );
 }
 
-/// A conflicted file's menu offers CtrlGit's merge editor and the external merge tool by name;
-/// the external one resolves the file when it closes, without the merge editor.
+/// A conflicted file's menu offers CtrlGit's merge tool and the external merge tool by name;
+/// the external one resolves the file when it closes, without the merge tool.
 #[cfg(unix)]
 #[test]
 fn e2e_a_conflicted_file_menu_opens_the_external_merge_tool() {
@@ -182,7 +182,7 @@ fn e2e_a_conflicted_file_menu_opens_the_external_merge_tool() {
             d.settle();
             crate::tool_probe::settle();
             d.settle();
-            // The merge editor's own button, if it opened by itself, is not the menu's.
+            // The merge tool's own button, if it opened by itself, is not the menu's.
             let before: Vec<Pos2> = d
                 .widgets
                 .iter()
@@ -196,7 +196,7 @@ fn e2e_a_conflicted_file_menu_opens_the_external_merge_tool() {
             // the answer came after the frames above.
             crate::tool_probe::settle();
             d.settle();
-            assert!(d.has("Open in Merge Editor"), "{:?}", d.visible_labels());
+            assert!(d.has("Open in Merge Tool"), "{:?}", d.visible_labels());
             let entry = d
                 .widgets
                 .iter()
@@ -219,7 +219,7 @@ fn e2e_a_conflicted_file_menu_opens_the_external_merge_tool() {
 }
 
 /// A conflicted file that is a symbolic link (here to a file outside the repository) is not
-/// merged in a tool, as `git mergetool` asks for a side instead: the merge editor's *Open in
+/// merged in a tool, as `git mergetool` asks for a side instead: the merge tool's *Open in
 /// <tool>* is off and says why, and the conflict's menu entry says so in the status bar without
 /// running the tool, which wrote through the link.
 #[cfg(unix)]
@@ -238,7 +238,7 @@ fn e2e_a_conflicted_symbolic_link_is_not_opened_in_the_merge_tool() {
             });
             d.run_until("the merge to be detected", in_merge_with_conflicts);
             d.click_label("C conflict.txt");
-            d.run_until("the merge editor", |app| {
+            d.run_until("the merge tool", |app| {
                 app.inspector_state.conflict_editor.is_some()
             });
             crate::tool_probe::settle();

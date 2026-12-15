@@ -216,7 +216,7 @@ fn e2e_console_resize_handle_stays_reachable_at_minimum_height() {
             let drawer_top = |d: &Driver| {
                 d.texts
                     .iter()
-                    .find(|hit| hit.text == "Git Console & Diagnostics")
+                    .find(|hit| hit.text == "Git Console")
                     .map(|hit| hit.clip.min.y)
                     .expect("console title")
             };

@@ -431,7 +431,7 @@ fn start_upload(
 
 /// Whether `account` can be asked to take a key: enabled, and signed in — or, for Azure DevOps,
 /// whose page needs no token, with its organization or server set.
-fn can_take_a_key(kind: HostingKind, account: &ForgeAccountConfig) -> bool {
+pub(super) fn can_take_a_key(kind: HostingKind, account: &ForgeAccountConfig) -> bool {
     let set_up = match kind {
         HostingKind::AzureDevOps => !account.username.trim().is_empty(),
         HostingKind::AzureDevOpsServer => !account.host.trim().is_empty(),
@@ -572,6 +572,7 @@ fn connection_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut Settings
         ui,
         "Connect with",
         "Applies to every git CtrlGit starts: fetch, pull, push, clone, submodules",
+        Key::App("ctrlgit.ssh.mode"),
     );
     ui.horizontal_wrapped(|ui| {
         for (choice, hover) in [
@@ -649,6 +650,7 @@ fn connection_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut Settings
         ui,
         "Strict host key checking",
         "What ssh does with a server it has never seen (Local SSH agent and CtrlGit's key; System leaves it to your ssh configuration)",
+        Key::App("ctrlgit.ssh.strictHostKeyChecking"),
     );
     let checking = HostKeyChecking::from_setting(&config.ssh_strict_host_key_checking);
     let why = (mode == SshMode::System).then_some(
@@ -682,9 +684,11 @@ fn connection_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut Settings
 
 /// A path field with *Browse…*, written to `value` when left after an edit (Enter or a click
 /// elsewhere).
+#[allow(clippy::too_many_arguments)]
 fn path_row(
     ui: &mut Ui,
     title: &str,
+    key: Key,
     input: &mut String,
     value: &mut String,
     hint: &str,
@@ -692,12 +696,7 @@ fn path_row(
     dialog_title: &str,
 ) -> bool {
     let mut changed = false;
-    ui.label(
-        egui::RichText::new(title)
-            .font(font_body())
-            .strong()
-            .color(text_primary()),
-    );
+    title_label(ui, title, key);
     ui.horizontal(|ui| {
         let response = ui
             .add(
@@ -745,6 +744,7 @@ fn key_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) 
     changed |= path_row(
         ui,
         "Private key",
+        Key::App("ctrlgit.ssh.privateKeyPath"),
         &mut ssh.private_input,
         &mut config.ssh_private_key_path,
         "~/.ssh/id_ed25519",
@@ -759,6 +759,7 @@ fn key_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) 
     changed |= path_row(
         ui,
         "Public key",
+        Key::App("ctrlgit.ssh.publicKeyPath"),
         &mut ssh.public_input,
         &mut config.ssh_public_key_path,
         &public_hint,
@@ -815,7 +816,7 @@ fn key_card(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsState) 
         }
         if ssh.generate.is_none()
             && ui
-                .button("\u{E2D6} Generate New Key…")
+                .button("\u{E2D6} Generate SSH Key…")
                 .on_hover_text("Make a new ed25519 key pair in ~/.ssh and use it")
                 .clicked()
         {
@@ -844,6 +845,7 @@ fn passphrase_rows(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
         ui,
         "Key passphrases",
         "For every key ssh asks about, in every mode: remembered only once it opens the key, given to ssh for that key alone (the background fetch included), never written to a file of CtrlGit's. Also chosen in the dialog that asks it.",
+        Key::App("ctrlgit.ssh.passphraseStorage"),
     );
     ui.horizontal_wrapped(|ui| {
         for choice in PassphraseStorage::ALL {

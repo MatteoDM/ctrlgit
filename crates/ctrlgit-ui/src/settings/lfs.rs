@@ -41,23 +41,28 @@ pub(super) fn render_git_lfs_section(
 ) -> bool {
     let mut changed = false;
 
-    if let Some(rx) = &state.lfs_state_rx
-        && let Ok((root, lfs)) = rx.try_recv()
-    {
-        state.lfs_state_rx = None;
-        if root == repo_root {
-            state.cached_lfs_state = Some((root, lfs));
+    // Without a repository (the search draws every page hidden, D5) the rows only: nothing is
+    // read, and a read in flight is left for the page drawn.
+    if !repo_root.is_empty() {
+        if let Some(rx) = &state.lfs_state_rx
+            && let Ok((root, lfs)) = rx.try_recv()
+        {
+            state.lfs_state_rx = None;
+            if root == repo_root {
+                state.cached_lfs_state = Some((root, lfs));
+            }
         }
-    }
-    // Locks and downloads change elsewhere too: the page reads them again each time it opens.
-    let pass = ui.ctx().cumulative_pass_nr();
-    let reopened = pass > state.lfs_page_seen_pass + 1;
-    state.lfs_page_seen_pass = pass;
-    if !repo_root.is_empty()
-        && state.lfs_state_rx.is_none()
-        && (reopened || state.cached_lfs_state.as_ref().map(|(r, _)| r.as_str()) != Some(repo_root))
-    {
-        refresh_lfs_state(state, repo_root, ui.ctx());
+        // Locks and downloads change elsewhere too: the page reads them again each time it
+        // opens.
+        let pass = ui.ctx().cumulative_pass_nr();
+        let reopened = pass > state.lfs_page_seen_pass + 1;
+        state.lfs_page_seen_pass = pass;
+        if state.lfs_state_rx.is_none()
+            && (reopened
+                || state.cached_lfs_state.as_ref().map(|(r, _)| r.as_str()) != Some(repo_root))
+        {
+            refresh_lfs_state(state, repo_root, ui.ctx());
+        }
     }
     let local_lfs = state
         .cached_lfs_state
@@ -155,25 +160,15 @@ pub(super) fn render_git_lfs_section(
                             .color(text_dim()),
                         );
                         if local_lfs.files_not_downloaded > 0 {
+                            // One button pulls them, under Manual Cache Maintenance (interface
+                            // review 0.33, D2: a second button here did the same).
                             ui.label(
                                 egui::RichText::new(format!(
-                                    "· {} not downloaded (only pointers in the working tree)",
+                                    "· {} not downloaded (only pointers in the working tree): Pull LFS Files below downloads them",
                                     local_lfs.files_not_downloaded
                                 ))
                                 .color(warning()),
                             );
-                            if crate::buttons::add_or_why(
-                                ui,
-                                lfs_why,
-                                egui::Button::new("\u{E20C} Download Them"),
-                            )
-                            .on_hover_text(
-                                "Downloads the LFS files of the checked-out commit (git lfs pull)",
-                            )
-                            .clicked()
-                            {
-                                clicked = Some(LfsAction::Pull);
-                            }
                         }
                     });
                 }
@@ -204,12 +199,14 @@ pub(super) fn render_git_lfs_section(
                     ui,
                     "Auto-prune old LFS objects",
                     "After a background fetch or a pull, delete the local LFS objects the retention period no longer keeps",
+                    Key::App("ctrlgit.lfs.autoPrune"),
                     &mut config.lfs_auto_prune,
                 );
                 changed |= setting_u32_slider_row(
                     ui,
                     "Prune retention period (days)",
                     "Pruning keeps the LFS objects of recent history: the commits of the this-many days before each branch's latest commit (on branches changed in that time), the checked-out commit and commits not pushed yet",
+                    Key::App("ctrlgit.lfs.pruneOlderThanDays"),
                     &mut config.lfs_prune_older_than_days,
                     1..=180,
                     " days",
@@ -237,7 +234,7 @@ pub(super) fn render_git_lfs_section(
                         }
                     }
 
-                    if crate::buttons::add_or_why(ui, lfs_why, egui::Button::new("\u{E20C} Pull LFS Files")).on_hover_text("Downloads Git LFS objects for the currently checked-out commit").clicked() {
+                    if crate::buttons::add_or_why(ui, lfs_why, egui::Button::new("\u{E20C} Pull LFS Files")).on_hover_text("Downloads the LFS files of the checked-out commit (git lfs pull)").clicked() {
                         if repo_root.is_empty() {
                             state.feedback_message = Some(("No repository open".to_string(), Instant::now()));
                         } else {
@@ -397,7 +394,7 @@ pub(super) fn render_git_lfs_section(
                     }
                 });
                 ui.label(
-                    egui::RichText::new("Lock a file from its context menu in the file lists (Git LFS… → Lock LFS File).")
+                    egui::RichText::new("Lock a file from its context menu in the file lists (Git LFS → Lock LFS File).")
                         .font(font_small())
                         .color(text_muted()),
                 );

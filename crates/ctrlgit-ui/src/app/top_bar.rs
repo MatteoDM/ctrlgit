@@ -338,11 +338,12 @@ impl CtrlGitApp {
                                     .add_enabled(
                                         why.is_none(),
                                         egui::Button::new(
-                                            egui::RichText::new("Force Push…").color(warning()),
+                                            egui::RichText::new(crate::labels::FORCE_PUSH)
+                                                .color(warning()),
                                         ),
                                     )
                                     .on_hover_text(
-                                        "Replace the remote branch with the current branch (with lease, or --force)",
+                                        "Push the current branch over the remote one, dropping the commits only the remote has (with lease, or --force)",
                                     )
                                     .on_disabled_hover_text(why.unwrap_or_default());
                                 if force.clicked() {
@@ -409,7 +410,7 @@ impl CtrlGitApp {
                                     ui,
                                     run,
                                     PaletteCommand::RevealInFileManager,
-                                    "Reveal in File Manager",
+                                    crate::labels::REVEAL_IN_FILE_MANAGER,
                                     None,
                                     None,
                                 );
@@ -1051,7 +1052,12 @@ pub(super) fn command_entry(
     hover: Option<&str>,
 ) -> bool {
     let why = command.unavailable(context);
-    let button = egui::Button::new(label);
+    // A force push in the warning's color wherever it is listed (interface review 0.33, B2).
+    let button = if command == PaletteCommand::ForcePush {
+        egui::Button::new(crate::buttons::warning_item(label, why.is_none()))
+    } else {
+        egui::Button::new(label)
+    };
     let button = match keys {
         Some(keys) => button.shortcut_text(keys.label()),
         None => button,

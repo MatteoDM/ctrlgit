@@ -19,7 +19,7 @@ commit a reset, an amend or a rebase left behind.
 - **Implemented in**: `load_reflog_if_needed`, `show_reflog_entries` (`app/reflog_view.rs`); the palette arm in
   `app/actions.rs`; `Ctrl+H` in `app/shortcuts.rs`.
 - **Entry points**: the **Reflog** tab of the top bar (tooltip *Reflog Explorer (Ctrl+H)*); *View → Reflog Explorer*
-  (ticked while shown); `Ctrl+H` (`Shortcut::Reflog`, *Reflog Explorer* on the Shortcuts page), which goes back to the
+  (ticked while shown); `Ctrl+H` (`Shortcut::Reflog`, *Reflog Explorer* on the Keyboard Shortcuts page), which goes back to the
   graph when the Reflog is shown; the palette. One name everywhere: *Reflog Explorer* (interface review 0.33, X11). In the view: `↑`/`↓` select an entry, a click shows
   its commit in the inspector, `Enter` or a double-click shows it in the graph (`reflog.view-in-graph`), right-click
   for the entry's actions; *Filter reflog...*; the refresh button (*Reload Reflog*).
@@ -109,7 +109,8 @@ Checks out the entry's commit, leaving `HEAD` detached, to look at the repositor
 - **Function**: `ctrlgit_core::ops::checkout(root, ref_name) -> AppResult<String>` (`crates/ctrlgit-core/src/ops/branch.rs`),
   or its autostash form.
 - **Implemented in**: `CtrlGitApp::checkout_branch` (`app.rs`), as `branch.checkout`.
-- **Entry points**: *Checkout Commit (<short>)* in an entry's menu, of the reflog or of a lost commit.
+- **Entry points**: *Check Out Commit (Detached HEAD)* in an entry's menu, of the reflog or of a lost commit (hover
+  *Check out <short>, with no branch*).
 - **Plan**: `git checkout <hash>`, with git's autostash when `ctrlgit.checkout.autostash` is on.
 - **Thread**: *background*, queued in the repository (*Checking out '<hash>'*).
 - **Danger**: None: uncommitted changes are carried or git refuses.
@@ -122,7 +123,7 @@ Checks out the entry's commit, leaving `HEAD` detached, to look at the repositor
 
 Acceptance:
 
-- [ ] *Checkout Commit* on `HEAD@{1}` runs `git checkout <full hash>` and leaves `HEAD` detached there.
+- [ ] *Check Out Commit (Detached HEAD)* on `HEAD@{1}` runs `git checkout <full hash>` and leaves `HEAD` detached there.
 - [ ] `Ctrl+Z` after it goes back to the branch, *Undid branch checkout*.
 - [ ] With conflicting uncommitted changes and autostash off, git's refusal is shown and nothing moves.
 
@@ -162,12 +163,13 @@ Moves the current branch back (or forward) to where an entry says it was, soft, 
   for soft and mixed; `hard_reset_asked` / `hard_reset_unasked` for hard.
 - **Implemented in**: the `ReflogAction` reset arms (`app/reflog_view.rs`), the same as the graph's
   `GraphAction::Reset` (`app/graph_tab.rs`) and `request_destructive(DestructiveAction::HardReset { hash })`.
-- **Entry points**: *Reset to this Entry...* in an entry's menu: *Soft Reset (--soft - keep changes staged)*, *Mixed
-  Reset (--mixed - keep changes unstaged)*, *Hard Reset (--hard - discard changes)...*.
+- **Entry points**: *Reset '<branch>' to This Entry* in an entry's menu: *Soft Reset (Keep Changes Staged)*, *Mixed
+  Reset (Keep Changes Unstaged)*, *Hard Reset (Discard Changes)…*; greyed with *HEAD is detached: check out a branch to
+  reset it* when no branch is checked out and no operation is stopped.
 - **Asks**: hard only: what it throws away is read first (*Checking what the reset throws away…*), then *Hard reset the
   current branch to <short>? The branch, the staged changes and the files become that commit's: uncommitted changes are
   thrown away, and the commits after it leave the branch. Undo puts those commits back, not the changes thrown away.*;
-  **Hard reset**.
+  **Hard Reset**.
 - **Plan**: `git reset --soft <hash>`, `git reset --mixed <hash>`, `git -c submodule.recurse=false reset --hard <hash>`.
 - **Thread**: *background*, queued in the repository (*Resetting*).
 - **Danger**: soft and mixed: None (the changes stay). Hard: Destructive, because the uncommitted changes are thrown
@@ -181,9 +183,9 @@ Moves the current branch back (or forward) to where an entry says it was, soft, 
 
 Acceptance:
 
-- [ ] *Hard Reset (--hard - discard changes)...* on the entry of `HEAD~1` opens the same question as the graph's,
+- [ ] *Hard Reset (Discard Changes)…* on the entry of `HEAD~1` opens the same question as the graph's,
       listing `dir/b.txt` as thrown away.
-- [ ] **Hard reset** moves `HEAD` to that commit and the changed file goes to the bin.
+- [ ] **Hard Reset** moves `HEAD` to that commit and the changed file goes to the bin.
 - [ ] *Soft Reset* runs `git reset --soft <hash>` without asking and says *Reset (soft) to <short>*.
 - [ ] `Ctrl+Z` after a reset says *Undid the reset* and puts the branch back.
 

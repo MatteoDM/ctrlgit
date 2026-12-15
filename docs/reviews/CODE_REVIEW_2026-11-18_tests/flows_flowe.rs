@@ -1353,7 +1353,7 @@ fn flowe_the_menu_of_a_deep_row_knows_whether_it_is_on_head() {
 }
 
 /// Right-clicks the row `index` rows down, optionally has a commit arrive on top from outside
-/// while the menu is open, then clicks "Create Branch Here...": the commit the prompt is for.
+/// while the menu is open, then clicks "Create Branch Here…": the commit the prompt is for.
 fn create_branch_from_menu(area: &Path, index: usize, arrive: bool) -> (String, String, Vec<String>) {
     let repo = line_repo(area, 2500, &[]);
     let mut d = Driver::open_with_config(&repo, config_with(1000));
@@ -1368,7 +1368,7 @@ fn create_branch_from_menu(area: &Path, index: usize, arrive: bool) -> (String, 
     let before = loaded(&d);
     d.click_with(at, PointerButton::Secondary);
     d.settle();
-    assert!(d.has("\u{E3D4} Create Branch Here..."), "{:?}", d.visible_labels());
+    assert!(d.has("\u{E3D4} Create Branch Here…"), "{:?}", d.visible_labels());
     if arrive {
         // A commit made in a terminal, picked up by the watcher, while the menu is open.
         gitd(&repo, &["commit", "-q", "--allow-empty", "-m", "outside"]);
@@ -1386,11 +1386,11 @@ fn create_branch_from_menu(area: &Path, index: usize, arrive: bool) -> (String, 
     d.settle();
     println!("rows {before} -> {}", loaded(&d));
     assert!(
-        d.has("\u{E3D4} Create Branch Here..."),
+        d.has("\u{E3D4} Create Branch Here…"),
         "the menu is still open: {:?}",
         d.visible_labels()
     );
-    d.click_label("\u{E3D4} Create Branch Here...");
+    d.click_label("\u{E3D4} Create Branch Here…");
     d.settle();
     let at_hash = match &d.app.prompt_modal {
         Some(PromptModal::CreateBranch { at, .. }) => at.clone(),
@@ -1424,7 +1424,7 @@ fn flowe_a_menu_entry_acts_on_the_row_clicked_when_a_page_arrives() {
 
 /// Finding: the commit menu belongs to the row's position (`allocate_exact_size` gives the
 /// row an auto id), not to its commit. A commit arriving on top while the menu is open moves
-/// every row down one, and "Create Branch Here..." then acts on the commit now in that slot.
+/// every row down one, and "Create Branch Here…" then acts on the commit now in that slot.
 #[test]
 fn flowe_a_menu_entry_acts_on_the_row_clicked_after_the_rows_move() {
     run_isolated!(

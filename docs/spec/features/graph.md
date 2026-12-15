@@ -154,8 +154,8 @@ lane's colour to the commit, so that many names do not push the message away.
   branch whose upstream is on the same commit shows a cloud in its chip instead of a second chip. `+N` says how many
   more. Narrowed, the name is shortened with "…" (the counter keeps its room), then only its icon, then only the count.
   On a chip: click selects the commit (`graph.select-commit`); double-click checks out a local branch, a remote branch
-  or a tag (`branch.checkout`, `tag.` area); right-click opens the branch, tag or HEAD menu (*Create Branch Here...*,
-  *Create Tag Here...* on a detached `HEAD`); dragging a branch chip onto another branch offers merge, rebase, push or
+  or a tag (`branch.checkout`, `tag.` area); right-click opens the branch, tag or HEAD menu (*Create Branch Here…*,
+  *Create Tag Here…* on a detached `HEAD`); dragging a branch chip onto another branch offers merge, rebase, push or
   compare (`branch.` drag and drop); a click on a tag only on a remote brings it back (`tag.` area).
   The list of a commit's labels opens over its cell when the pointer is on the cell; it stays open while the pointer
   is on it or the menu of one of its labels is open, and it is the only one open: the pointer on another commit's
@@ -182,7 +182,7 @@ Acceptance:
 - [ ] `main` (checked out), `topic` and a tag on one commit show the chip of `main` and *2 more labels*; the pointer
       on it lists `topic` too.
 - [ ] `main` with `origin/main` on the same commit shows one chip with a cloud, no `origin/main` chip.
-- [ ] A detached `HEAD` shows a `HEAD` chip first; its right-click menu has *Create Branch Here...* and *Create Tag
+- [ ] A detached `HEAD` shows a `HEAD` chip first; its right-click menu has *Create Branch Here…* and *Create Tag
       Here...*.
 - [ ] Narrowed to 22 px, a commit with three labels shows only its count; with one label, its icon.
 - [ ] Unticking *Branch / Tag* in the headers' menu sets `ctrlgit.graph.showRefs` to false, removes the header
@@ -585,8 +585,10 @@ what it hides.
   the eyes in `crates/ctrlgit-ui/src/sidebar/mod.rs`.
 - **Entry points**: the eye of a local branch, remote branch, tag, remote-only tag or stash row (shown on hover); the
   section eyes of LOCAL, REMOTE, each remote, each branch folder, TAGS and STASHES; *Hide Branch in Graph* / *Show
-  Branch in Graph* in a branch's menu, the same for a tag or a stash; *Hide Stash '<ref>' in Graph* on a stash row of
-  the graph.
+  Branch in Graph* in a branch's menu; *Hide Tag '<t>' in Graph* / *Show Tag '<t>' in Graph* in a tag's menu (sidebar,
+  local or remote tag, and graph) and *Hide Stash 'stash@{N}' in Graph* / *Show Stash …* in a stash's (sidebar, and the
+  stash row of the graph): near the end of the tag and stash menus, after a separator, before what deletes (interface
+  review 0.33, B6). The palette finds *View: Show All Hidden Branches, Tags and Stashes* by `mute` and `unmute` too.
 - **Plan**: the history is read again from the refs not hidden (on standard input), `--tags` or the tags shown one by
   one, `HEAD`, and the stashes shown; no `--exclude`.
 - **Thread**: *background* (the refresh thread).
@@ -629,7 +631,8 @@ Shows again everything the eyes hid in the repository, in one step.
 - **Function**: none in the core: it empties the hidden refs and reads the repository again.
 - **Implemented in**: the `PaletteCommand::UnmuteAllBranches` arm of `execute_palette_command` (`app/actions.rs`); the
   banner's button (`app.rs`); `remember_hidden_refs` (`app/refresh.rs`) saves the empty set.
-- **Entry points**: the hidden-refs banner's **Show All**; the palette.
+- **Entry points**: the hidden-refs banner's **Show All**; the palette, where the code's old words, `mute` and
+  `unmute`, still find it.
 - **Commands**: `PaletteCommand::UnmuteAllBranches` (*View: Show All Hidden Branches, Tags and Stashes*).
 - **Offered when**: something is hidden; the banner is not shown while solo is on.
 - **Thread**: *background* (the refresh thread).
@@ -642,7 +645,8 @@ Shows again everything the eyes hid in the repository, in one step.
 - **Settings**: `ctrlgit.graph.hiddenRefs`.
 - **Uses**: `graph.hide-ref`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/repos.rs::e2e_what_a_repository_hides_comes_back_with_it_in_another_tab_and_after_a_restart`,
-  `e2e_tests/branches.rs::e2e_muted_branches_and_rerere_info`.
+  `e2e_tests/branches.rs::e2e_muted_branches_and_rerere_info`,
+  `crates/ctrlgit-ui/src/modals/command_palette.rs::app_command_palette__the_old_words_of_a_renamed_command_find_it`.
 
 Acceptance:
 
@@ -660,43 +664,66 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
 - **Implemented in**: the `GraphAction` arms of `render_graph_center` (`app/graph_tab.rs`).
 - **Entry points**: right-click a commit row (a stash row adds its stash entries first); `Delete` on selected commits
   drops them (`rebase.drop-commits`).
-- **After**: the entries, by area: checkout, delete and rename of the branches and tags on the commit
-  (`branch.checkout`, `branch.delete`, `branch.rename`, `tag.delete`); *Fast-forward '<current>' to this commit*
-  (`branch.fast-forward`); *Open First Changed File* (`diff.show`); *Open Commit in Diff Tool*
-  (`diff.open-in-diff-tool`); *Checkout Commit (detached HEAD)* (`reset.` area); *Edit commit message...*
-  (`commit.reword`); *Interactive rebase from here...* (`rebase.interactive`); *Drop Commit...*
-  (`rebase.drop-commits`); fixup, squash and autosquash (`rebase.` area); *Create Branch Here...* (`branch.create`);
-  *Create Tag Here...* (`tag.create`); *Merge into '<current>'* (`merge.into-current`); *Rebase '<current>' onto this*
-  (`rebase.onto`); *Reset current branch to this...* (`reset.to-commit`); *Cherry-Pick N commit(s)...*
-  (`pick.cherry-pick`); *Revert N commit(s)* (`pick.revert`); *Compare these two commits*, *Compare with HEAD*,
-  *Compare with Working Tree* (`compare.two-commits`); *Git Bisect* (`bisect.start`); *Stashes...* (`stash.` area);
-  *Export Commit* (`patch.export`, `patch.export-archive`); *Search Code at This Commit…* (`history.search-code`);
-  *Copy Commit Hash (SHA)*, *Copy Commit Message* (the whole message), *Copy Subject*; *Open Commit on <service>*, *Copy Commit Link*
-  (`forge.open-commit`). An entry that cannot run is greyed with its reason, such as *A merge commit can't be dropped:
-  revert it instead*. With several commits selected and the menu on one of them, it says *N commits selected* and
-  offers only what acts on them all, first *Cherry-Pick N commit(s)...*, *Revert N commit(s)*, *Squash N Commits...*
-  (the interactive rebase editor with the newer ones set to Squash into the oldest; greyed unless they follow each
-  other on the branch checked out) and, after the rewrites (*Edit messages of N commits...*, *Drop N Commits...*) and
-  *Compare these two commits* for two, *Copy N Commit Hashes* (one per line, newest first; *Copied N commit hashes*);
-  no entry that acts on one commit. *Copy Commit Message* copies the whole message, read once (*Copied commit message*);
-  *Copy Subject* its first line (*Copied commit subject*).
+- **After**: the actions of every day first, what renames and deletes last, in submenus of their own, never at the top
+  (interface review 0.33, X3). In order, each group after a separator: on a stash row, *Stash: stash@{N}*, its message,
+  *Apply Stash*, *Pop Stash*, *Branch from Stash…*, *Export Stash as Patch…* (`stash.` area); *Open First Changed
+  File* (*… of the Stash*; `diff.show`), *Open Commit in Diff Tool* (`diff.open-in-diff-tool`); what is on the commit,
+  to check out: *Current branch: <b>* (a label), *Check Out '<b>'* for each other local branch (`branch.checkout`),
+  *Check Out '<b>' (Fast-Forward to '<origin/b>')* or *Check Out '<origin/b>' as '<b>'* for a remote branch
+  (`branch.track-remote`), *Check Out Tag '<t>' (Detached HEAD)* (`tag.checkout`), *Check Out Commit (Detached HEAD)*
+  (`reset.checkout-commit`); *Fast-forward '<current>' to this commit* and *Fast-forward '<current>' to
+  '<origin/current>'* (`branch.fast-forward`); *Create Branch Here…* (`branch.create`), *Create Tag Here…*
+  (`tag.create`); *Merge into '<current>'* (`merge.into-current`), *Rebase '<current>' onto this* (`rebase.onto`), not
+  on a commit the branch contains; *Cherry-Pick 1 commit(s)...* (`pick.cherry-pick`), *Revert 1 commit(s)*
+  (`pick.revert`), *Reset '<branch>' to Here* ▸ *Soft Reset (Keep Changes Staged)*, *Mixed Reset (Keep Changes
+  Unstaged)*, *Hard Reset (Discard Changes)…* (`reset.to-commit`, `reset.hard`), greyed with HEAD detached and no operation stopped:
+  *HEAD is detached: check out a branch to reset it*; *Edit commit message...* (`commit.reword`), *Interactive rebase from
+  here...* (`rebase.interactive`), *Drop Commit...* (red, `rebase.drop-commits`), fixup, squash and autosquash
+  (`rebase.` area); *Compare with HEAD*, *Compare with Working Tree* (`compare.two-commits`); *Git Bisect* ▸
+  (`bisect.start`); *Export Commit* ▸ (`patch.export`, `patch.export-archive`), *Search Code at This Commit…*
+  (`history.search-code`); *Copy Commit Hash (SHA)*, *Copy Commit Message* (the whole message), *Copy Subject*; *Open
+  Commit on <service>*, *Copy Commit Link* (`forge.open-commit`, the same name as the commit's card and the palette);
+  then, last: **Branches on This Commit** ▸ with *Rename Branch '<b>'…* and *Delete Branch '<b>'…* for each local
+  branch (no delete for the one checked out; `branch.rename`, `branch.delete`), *Delete All N Local Branches…* with two
+  or more to delete, *Reset Local '<b>' to '<origin/b>'…* (warning color, `branch.reset-local-to-remote`) and *Delete Remote
+  Branch '<origin/b>'…* (`branch.delete-remote`) for each remote branch; **Tags on This Commit** ▸ with *Delete Tag
+  '<t>'…* and *Delete Tag '<t>' from Remote…* for each tag and *Delete All N Tags…* with two or more (`tag.delete`,
+  `tag.delete-remote`); on a stash row, *Hide Stash 'stash@{N}' in Graph* (`graph.hide-ref`) and *Drop Stash…*
+  (`stash.drop`). Every entry that deletes is red. The *Stashes (n)* submenu, with *Pop Latest Stash* and *Apply Latest
+  Stash*, is on the uncommitted-changes (WIP) row's menu only, not on a commit's. An entry that cannot run is greyed
+  with its reason, such as *A merge commit can't be dropped: revert it instead*. With several commits selected and the
+  menu on one of them, it says *N commits selected* and offers only what acts on them all, first *Cherry-Pick N
+  commit(s)...*, *Revert N commit(s)*, *Squash N Commits...* (the interactive rebase editor with the newer ones set to
+  Squash into the oldest; greyed unless they follow each other on the branch checked out) and, after the rewrites
+  (*Edit messages of N commits...*, *Drop N Commits...*) and *Compare these two commits* for two, *Copy N Commit
+  Hashes* (one per line, newest first; *Copied N commit hashes*); no entry that acts on one commit. *Copy Commit
+  Message* copies the whole message, read once (*Copied commit message*); *Copy Subject* its first line (*Copied commit
+  subject*).
 - **Thread**: whether a commit is on the current branch is answered from the loaded rows, else asked once on a thread
   (*Finding out whether this commit is on the current branch…* meanwhile) and kept for 64 commits.
 - **Uses**: the cards named above.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_menu`,
   `graph.rs::graph_commit_menu__e2e_several_commits_selected_offer_only_what_acts_on_them_all`,
   `graph.rs::graph_commit_menu__e2e_copy_commit_message_copies_the_whole_message`,
-  `crates/ctrlgit-ui/src/graph/canvas.rs::two_compared_commits_go_from_the_older_to_the_newer`.
+  `crates/ctrlgit-ui/src/graph/canvas.rs::two_compared_commits_go_from_the_older_to_the_newer`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::graph_commit_menu__deletions_are_last_in_submenus_of_their_own`,
+  `branches.rs::graph_commit_menu__has_only_what_acts_on_the_commit`.
 
 Acceptance:
 
+- [ ] On a commit with a branch and a tag, no entry before the last group renames or deletes; *Delete Branch '<b>'…*
+      is in **Branches on This Commit** and *Delete Tag '<t>'…* in **Tags on This Commit**.
+- [ ] A commit's menu has no *Stashes (n)*; the WIP row's has it.
+- [ ] With HEAD detached, *Reset 'HEAD' to Here* is greyed and says *HEAD is detached: check out a branch to reset it*;
+      stopped in a rebase, it is not.
 - [ ] With two commits selected, the menu offers *Compare these two commits*.
 - [ ] With three commits selected, the menu on one of them offers *Cherry-Pick 3 commit(s)...*, *Revert 3 commit(s)*,
-      *Squash 3 Commits...* and *Copy 3 Commit Hashes*, and neither *Reset current branch to this...* nor *Checkout
-      Commit (detached HEAD)*.
+      *Squash 3 Commits...* and *Copy 3 Commit Hashes*, and neither *Reset '<branch>' to Here* nor *Check Out Commit
+      (Detached HEAD)*.
 - [ ] *Squash 3 Commits...* on three commits in a row opens the rebase editor with the newer two set to Squash; on two
       commits apart it is greyed with *Select commits next to each other on the branch to squash them*.
 - [ ] *Copy Commit Message* on a commit with a body copies subject and body.
 - [ ] On a merge commit, *Drop Commit...* is greyed with *A merge commit can't be dropped: revert it instead*.
 - [ ] *Search Code at This Commit…* opens Search Code on that commit.
-- [ ] On a stash row, the menu starts with *Stash: stash@{0}* and its stash entries.
+- [ ] On a stash row, the menu starts with *Stash: stash@{0}* and its stash entries, and ends with *Hide Stash
+      'stash@{0}' in Graph* and *Drop Stash…*.

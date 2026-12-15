@@ -40,7 +40,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
   - If a local branch already exists: checks out `XXX` and runs `git merge --ff-only origin/XXX` to cleanly align local and remote branches without merge commit clutter.
 - **Stash Rows**: A stash has no label: its row has a purple node, a dashed line and its message, what was typed first and what Git added after it.
   - **Left-Click**: Shows the stash in the inspector.
-  - **Right-Click**: Opens dedicated stash actions (*Hide Stash in Graph (Mute)*, *Apply*, *Pop*, *Branch from…*, *Drop*), above the entries of its commit.
+  - **Right-Click**: Opens dedicated stash actions (*Apply Stash*, *Pop Stash*, *Branch from…*, then *Hide Stash in Graph*, and *Drop Stash…* last), above the entries of its commit.
 - **Interactive Tag Badges**: Warning-yellow badges with one-click checkout.
 - **Remote Tags**: Tags that exist on a remote but not locally (e.g. deleted only locally) appear as dashed badges with a cloud icon in the graph and the sidebar, ready to restore or delete from the remote.
 - **Worktree Badges**: Cyan chips displaying linked worktrees with quick jump.
@@ -74,7 +74,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
 - **Sidebar Stashes Section**: Always-visible collapsible section showing the stash count (including `0`), an empty-state hint, a `+` quick-stash action, and a clear-all control when stashes exist.
 
 ### ☁️ Clone and Create on Your Hosting Accounts
-- **Repository Management** (`Ctrl + Shift + O`): *Open*, *Clone* and *Init* tabs.
+- **The Repositories window** (`Ctrl + Shift + O`): *Open*, *Clone* and *Init* tabs.
 - **Clone** lists *Clone with URL* and every hosting service: GitHub.com, GitHub Enterprise, GitLab.com, GitLab Self-Managed, Bitbucket.org, Bitbucket Data Center, Azure DevOps and Azure DevOps Server. A connected account shows its organizations, groups (subgroups indented), workspaces, projects or collections, and their repositories grouped by owner, group or project, with a fuzzy search, private and archived marks, HTTPS or SSH, the folder to clone into and the submodules option.
 - **Init** a new repository: the first branch from git's `init.defaultBranch` (else `main`), a `.gitignore` from any of github/gitignore's templates (searched, several at once), a license from choosealicense.com with your name and the year, a README and a first commit; its remote typed, or created on one of your accounts (your account, an organization, a group, a workspace or a project; private or public) and pushed with `git push -u`. The templates are built in: offline, behind any proxy.
 - **Connect an account in place**: a token, a server's URL, or *Sign in with browser* through Git Credential Manager (GitHub.com, Bitbucket.org, Azure DevOps) — the same form as *Settings → Cloud & Forge Integrations*.
@@ -84,7 +84,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
 - **Light on the network and the memory**: every request runs off the UI thread and can be cancelled, the lists draw only the rows in view (thousands of repositories), and what the services listed is kept in a bounded cache, emptied by *Refresh* and freed when the window closes.
 
 ### 🛡️ Safety & Guardrails
-- **Never-Automatic Force Push**: a push Git rejects is explained before anything is forced. When every commit only the remote has is yours and was part of your branch (an amend, a reword, a rebase, a reset), **Replace the Remote Branch** lists them and offers *Force Push (with lease)*, *Compare…* or *Pull*, and the toolbar's Push already reads **Force Push ↑N**; when someone else pushed, **Push Rejected** names their commits and authors and offers *Pull*, *Integrate and Replace* (their commits re-applied on top of yours, then a leased force push) or *Force Push…*, whose confirmation says which of their commits it would delete. A force push is leased (`--force-with-lease`) unless you choose *Force*, and it pushes only the branch it names, while that branch is checked out. See [the User Guide, section 7](docs/USER_GUIDE.md#7-safe-force-push-with-lease).
+- **Never-Automatic Force Push**: a push Git rejects is explained before anything is forced. When every commit only the remote has is yours and was part of your branch (an amend, a reword, a rebase, a reset), the **Force Push** dialog lists them and offers *Force Push with Lease*, *Compare…* or *Pull*, and the toolbar's Push already reads **Force Push ↑N**; when someone else pushed, **Push Rejected** names their commits and authors and offers *Pull*, *Integrate and Replace* (their commits re-applied on top of yours, then a leased force push) or *Force Push…*, whose confirmation says which of their commits it would delete. A force push is leased (`--force-with-lease`) unless you choose *Force*, and it pushes only the branch it names, while that branch is checked out. See [the User Guide, section 7](docs/USER_GUIDE.md#7-safe-force-push-with-lease).
 - **UTF-8 Multibyte Boundary Protection**: Safe string slicing guarantees preventing CLI logging panics when parsing non-ASCII or multibyte character output.
 - **Safe Terminal Spawning**: Launches native external terminals (`kitty`, `alacritty`, `wezterm`, `gnome-terminal`, `xterm`, etc.) via detached process groups without blocking or crashing the parent UI.
 
@@ -102,7 +102,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
   - **Cheap live refresh**: History is rebuilt only when refs actually move (detected from the filesystem); otherwise a refresh is a single `git status`, and remotes are fetched in the background every 5 minutes.
   - **External Directory Reveal**: One-click reveal of repository root in the system file manager.
   - **Terminal Launcher**: Launches configured terminal in the repo root.
-  - **Diagnostic Console Drawer**: Bottom sliding drawer showing a live, searchable log of all executed Git commands, exit codes, execution times, and stdout/stderr output.
+  - **Git Console**: a bottom sliding drawer showing a live, searchable log of all executed Git commands, exit codes, execution times, and stdout/stderr output.
 - **Dual-Tab Left Sidebar**:
   - **Refs Tab**:
     - **Repositories**: Active repository info, quick recent-repo switcher, and group categories with lag-free category creation.
@@ -116,7 +116,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
     - **Conflicts**: Per-file cyan status badges; select a conflicted file to open the central three-way editor.
   - **File Explorer Tab**: Complete filesystem tree of the repository with whole-row clicking and double-click to reveal.
 - **Settings & Preferences View**:
-  - Dedicated full-workbench settings interface with search and categorized navigation (General, Appearance, Git & Identity, Cloud & Forge Integrations, SSH, Graph View, Submodules & Worktrees, Git LFS, Diff & Blame, Editor & Line Endings, External Tools, Confirmations, AI Assistant, Shortcuts).
+  - Dedicated full-workbench settings interface with search and categorized navigation (General, Appearance, Git & Identity, Cloud & Forge Integrations, SSH, Graph View, Submodules & Worktrees, Git LFS, Diff, Blame & Merge, Editor & Line Endings, External Tools, Confirmations, AI Assistant, Keyboard Shortcuts); the search finds the rows of every page, and each setting's name shows its key on hover.
   - Persisted to standard OS configuration paths (`~/.config/ctrlgit/config.json`).
 
 ---
@@ -171,7 +171,7 @@ ctrlgit-app/
 │           │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
 │           │   ├── file_tree.rs  # Hierarchical stage tree & flat file list
 │           │   └── mod.rs        # Commit detail, multi-commit compare, stage controls
-│           ├── modals/           # Repository Management (Open / Clone / Init, hosting accounts), palette, preferences
+│           ├── modals/           # the Repositories window (Open / Clone / Init, hosting accounts), palette
 │           ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
 │           ├── settings/         # Settings content, categories, shortcuts, and filter search
 │           ├── sidebar/          # Dual-tab sidebar (Refs tree and File Explorer)
@@ -212,7 +212,7 @@ ctrlgit-app/
 | **Undo Last Git Action** | `Ctrl + Z` | Global |
 | **Redo Undone Git Action** | `Ctrl + Shift + Z` / `Ctrl + Y` | Global |
 | **Open Repository** | `Ctrl + O` | Global |
-| **Repository Management (Clone)** | `Ctrl + Shift + O` | Global: Open / Clone / Init, clone from a URL or from a hosting account |
+| **Repositories window (Clone)** | `Ctrl + Shift + O` | Global: Open / Clone / Init, clone from a URL or from a hosting account |
 | **Zoom In / Out / Reset** | `Ctrl + +` / `Ctrl + -` / `Ctrl + 0` | Global |
 | **Toggle Git Console** | `Ctrl + J` | Global |
 | **Toggle Terminal Drawer** | ``Ctrl + ` `` | Global, also from the shell |
@@ -237,7 +237,7 @@ ctrlgit-app/
 | **Move Through the Refs** | `↑` / `↓`, `Enter` to check out, `Esc` to leave | Sidebar, after a click on a branch, tag, worktree or stash |
 | **Pick Several Refs** | `Ctrl + Click` / `Shift + Click`, then `Delete` | Sidebar (Stashes, Local, Remote, Tags) |
 | **Edit a File from Compare** | Pencil in the bar or file header; `Ctrl + S` saves, `Esc` back | Compare |
-| **Checkout Branch** | Left-Click Branch Chip | Commit Graph |
+| **Check Out Branch** | Left-Click Branch Chip | Commit Graph |
 | **Inspect Stash Diff** | Left-Click Stash Row | Commit Graph |
 | **Stash Actions Menu** | Right-Click Stash Row | Commit Graph |
 | **Select Diff Lines** | Left Click + Drag | Diff Viewer |
@@ -247,7 +247,7 @@ ctrlgit-app/
 | **Back to Graph** | Mouse Button 4 / `Alt + Left` | One step a click: closes the diff, the file or the merge tool shown; exits Settings; in a submodule, the parent repository |
 | **Skip the Startup Animation** | Any key, click or wheel turn | Startup: it reaches nothing under the animation |
 
-The in-app cheat sheet lives under *Settings → Shortcuts*. On macOS `Ctrl` is `⌘`, `Alt` is `⌥` and
+The in-app list is *Settings → Keyboard Shortcuts* (*Help → Keyboard Shortcuts*). On macOS `Ctrl` is `⌘`, `Alt` is `⌥` and
 `Shift` is `⇧`: the menus, the command palette and the cheat sheet write the keys that way there.
 
 ---

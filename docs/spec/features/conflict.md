@@ -20,8 +20,9 @@ Lists the files git left in conflict, each with a cyan `C` badge, and opens the 
   *Conflicted Files* and *Resolved Files* of the operation panel (`inspector/operation_panel.rs`), the bar under the
   action bar (`app/conflicts.rs`).
 - **Entry points**: a click on a conflicted file opens it in the merge tool (`conflict.resolve`); its right-click
-  menu: *Open in Merge Editor*, *Open in <tool>* (`conflict.open-in-merge-tool`), *Open in Folder*, *Mark resolved*
-  (`conflict.mark-resolved`), *Copy File Path*; **Mark all resolved** in the operation panel; **Resolve Conflicts (N)**
+  menu: *Open in Merge Tool*, *Open in <tool>* (*Open in External Merge Tool* when the program has no name;
+  `conflict.open-in-merge-tool`), *Edit in CtrlGit*, *Open in <editor>*, *Reveal in File Manager*, *Mark resolved*
+  (`conflict.mark-resolved`), *Copy Relative Path*, *Copy Full Path* (`app.context-menus`); **Mark all resolved** in the operation panel; **Resolve Conflicts (N)**
   in the bar, which opens the next conflicted file; **Restart Conflicts** in the bar (`conflict.restart`).
 - **Reads**: the unmerged paths with the repository's state, on the refresh's thread; nothing per frame.
 - **Thread**: window, drawing what the refresh read.
@@ -86,8 +87,9 @@ resolution by picking lines and conflicts or by typing, then save it.
 - **Reads**: the three versions and the working file on a thread when the file opens; the syntax colours in the
   background. Nothing per frame.
 - **Thread**: background read; the picks and the Output are the window's own state.
-- **Settings**: `ctrlgit.conflicts.fillWindow` (default on: *Merge Tool Fills the Window*, the left sidebar and the
-  inspector step aside while the merge tool is open; `Ctrl+Shift+B` and `Ctrl+B` show them for this time; read from
+- **Settings**: `ctrlgit.conflicts.fillWindow` (default on: *Merge Tool Fills the Window*, card **Merge Tool** of
+  *Settings → Diff, Blame & Merge*, with the next one; the left sidebar and the inspector step aside while the merge
+  tool is open; `Ctrl+Shift+B` and `Ctrl+B` show them for this time; read from
   `ctrlgit.conflicts.hideSidebar`, the key before 0.32), `ctrlgit.conflicts.autoResolve`
   (default off: *Auto-resolve trivial conflicts*, picks on opening the conflicts with no doubt),
   `ctrlgit.conflicts.panesShare` (default 0.5: the height of A and B against the Output, set by dragging the divider,
@@ -115,7 +117,7 @@ resolution by picking lines and conflicts or by typing, then save it.
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_the_last_file_resolved_brings_the_panels_back`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_abort_brings_the_panels_back`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_with_the_setting_off_the_panels_stay`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_the_setting_is_on_the_appearance_page`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_the_setting_is_on_the_diff_blame_and_merge_page`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_narrow_header_never_draws_the_count_over_the_buttons`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_stash_in_conflict_fills_the_window_and_esc_brings_the_panels_back`,
   `crates/ctrlgit-ui/src/app/e2e_tests/stop_view.rs::operation_panel__a_merge_stopped_on_conflicts_fills_the_window_under_its_bar`,
@@ -127,8 +129,8 @@ resolution by picking lines and conflicts or by typing, then save it.
   `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_drag_from_the_line_numbers_selects_nothing`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_line_parts_the_output_numbers_from_the_text_scrolled_sideways`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/scroll.rs::conflict_resolve__scrolling_down_past_the_end_never_draws_the_text_back`.
-- **Differs**: `Ctrl+S` does not save the Output, though the README's shortcuts table (`README.md:207`, *File being
-  edited / Compare / Merge tool's Output*) and the Shortcuts page (`crates/ctrlgit-ui/src/settings/shortcuts.rs:212`,
+- **Differs**: `Ctrl+S` does not save the Output, though the README's shortcuts table (`README.md:209`, *File being
+  edited / Compare / Merge tool's Output*) and the Keyboard Shortcuts page (`crates/ctrlgit-ui/src/settings/shortcuts.rs:236`,
   "Save the file being edited, or the merge tool's Output") promise it: only the file editor takes the key
   (`crates/ctrlgit-ui/src/inspector/code_editor.rs:921`), and `inspector/conflict_merge/` and `app/shortcuts.rs` have
   no handler for it.

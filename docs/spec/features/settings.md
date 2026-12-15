@@ -97,7 +97,7 @@ Writes the whole configuration back to `config.json` each time it changes, and o
 - **Function**: `ctrlgit_core::config::save_config(config: &AppConfig) -> AppResult<()>`, through
   `export_config_to_string(config) -> AppResult<String>` and `write_atomic_json(path, json)`
   (`crates/ctrlgit-core/src/config.rs`); the secrets through `ctrlgit_core::secrets::save(config)`.
-- **Implemented in**: `render_settings_content` (`crates/ctrlgit-ui/src/settings/mod.rs:1414`, once a frame in which a
+- **Implemented in**: `render_settings_content` (`crates/ctrlgit-ui/src/settings/mod.rs:1101`, once a frame in which a
   row changed) and `SettingsState::saved`; every handler that changes `self.config` outside Settings (a panel toggle,
   the end of a splitter drag, the Fetch button's mode, a column width once the mouse button is up, the passphrase
   dialog's choice, …); `CtrlGitApp::on_exit` (`crates/ctrlgit-ui/src/app.rs:6118`).
@@ -129,7 +129,7 @@ Writes the whole configuration back to `config.json` each time it changes, and o
     (`config.rs:2113-2114`).
   - A slider of the Settings page (zoom, font sizes, scroll speed, widths, intervals) writes `config.json` in every
     frame its value changes while it is dragged, on the window's thread
-    (`settings/widgets.rs:186`, `228`; `settings/mod.rs:1414`), where the panel splitters save once, on release
+    (`settings/widgets.rs:186`, `228`; `settings/mod.rs:1101`), where the panel splitters save once, on release
     (`app.rs:5671`).
   - Outside Settings the result of a save is dropped (`let _ = save_config(…)`, for example `app.rs:3099`, `3950`,
     `5352`): a change that could not be written is gone at the next start and nothing says so.
@@ -145,8 +145,9 @@ Acceptance:
 
 ### `settings.open` — The Settings page
 
-The page of preferences, which takes the place of the workbench: its categories, a search across all of them, and
-the commands that open a given category.
+The one page of preferences, which takes the place of the workbench: its categories, a search across all of them, and
+the commands that open a given category. The window that the code still had for preferences
+(`"CtrlGit Preferences"`), never opened, is gone (interface review 0.33).
 
 - **Kind**: View
 - **Function**: `render_settings_sidebar(ui, state, config)` and
@@ -158,20 +159,21 @@ the commands that open a given category.
 - **Entry points**: `Ctrl+,` (`⌘,` on macOS), in and out again; the gear at the right of the top bar (*Settings
   (Ctrl+,)*, inside Settings *Exit Settings (Ctrl+,)*); *File → Settings*; the command palette; the buttons of other
   features that send to a category (the commit box's **Set Name and Email…**, **Choose a Signing Key…** and **Commit
-  Template Settings…**, the PULL REQUESTS section, which opens Cloud & Forge Integrations with the search `pull`, the
-  speed-up note, which opens Git & Identity at its Large Repositories section).
+  Template Settings…**, the PULL REQUESTS header's *<Pull Request> & Cloud Settings…* and the section's **Add Account…**, which open
+  Cloud & Forge Integrations with the search `pull`, an account card's **SSH Key…**, which opens SSH, the speed-up
+  note and *Repository → Large Repository Settings…*, which open General at its Large Repositories section).
 - **Commands**: `PaletteCommand::OpenSettings` (*Preferences: Toggle Settings*, Ctrl+, in and out again),
   `PaletteCommand::OpenIdentitySettings` (*Preferences: Git Identity, Commit Signing and Template*),
   `PaletteCommand::OpenAccountsSettings` (*Preferences: Cloud & Forge Integrations (Accounts, CI Status, Links)*),
   `PaletteCommand::OpenSshSettings` (*Preferences: SSH Keys and Connections*),
-  `PaletteCommand::OpenConfirmationsSettings` (*Preferences: Confirmations (Discard to the Recycle Bin)* on Windows, *… to the
-  Trash)* elsewhere),
+  `PaletteCommand::OpenConfirmationsSettings` (*Preferences: Confirmations*),
   `PaletteCommand::OpenSubmodulesSettings` (*Preferences: Submodules & Worktrees (Submodule Status)*),
   `PaletteCommand::OpenThemeSettings` (*Preferences: Color Theme and Appearance (Zoom, Scroll Speed)*),
   `PaletteCommand::OpenAiSettings` (*Preferences: AI Assistant*),
   `PaletteCommand::OpenExternalToolsSettings` (*Preferences: External Tools (Editor, Diff Tool, Merge Tool)*),
-  `PaletteCommand::OpenDiffSettings` (*Preferences: Diff, Blame and Markdown Preview*),
-  `PaletteCommand::OpenGeneralSettings` (*Preferences: General*),
+  `PaletteCommand::OpenDiffSettings` (*Preferences: Diff, Blame & Merge (Merge Tool, Markdown Preview)*),
+  `PaletteCommand::OpenGeneralSettings` (*Preferences: General (Pull, Fetch, Discard to the Recycle Bin)* on Windows,
+  *Preferences: General (Pull, Fetch, Discard to the Trash)* elsewhere),
   `PaletteCommand::OpenGraphSettings` (*Preferences: Graph View*),
   `PaletteCommand::OpenEditorSettings` (*Preferences: Editor & Line Endings*),
   `PaletteCommand::OpenLargeRepoSettings` (*Preferences: Large Repositories (Speed-Ups, Sparse Checkout)*),
@@ -179,17 +181,34 @@ the commands that open a given category.
 - **Offered when**: always, with or without a repository (none of these commands has an unavailable reason);
   `Ctrl+,` does nothing while a dialog, the palette or a menu is open.
 - **What it shows**: on the left *Settings*, *Preferences & Options*, the field *Filter settings...*, the fourteen
-  categories in this order: **General**, **Appearance**, **Git & Identity** (ending with its Large Repositories
-  section), **Cloud & Forge Integrations**, **SSH**, **Graph View**, **Submodules & Worktrees**, **Git LFS**, **Diff &
-  Blame**, **Editor & Line Endings**, **External Tools**, **Confirmations**, **AI Assistant**, **Shortcuts (Cheat
-  Sheet)**; under them a button that opens the configuration folder (*Open the configuration folder in the file
-  manager*), *CtrlGit v<version> · Schema v3*, **Export…**, **Import…** and **Reset Defaults**. On the right
-  **Exit Settings (Esc)**, *Settings › <category>* with the category's description, then its cards. Each category
-  opens at its top.
-- **Search**: the words typed filter every category at once (*Showing search results for '<words>'*): a card shows
-  when its keywords match, or when the title or description of one of its rows does, and a card found by its rows alone
-  shows only those rows; the first search draws every page once, invisibly, to learn their rows. Nothing found: *No
-  setting matches*, *Try a word of its name, such as "font", "fetch" or "confirm".* and **Clear Search**.
+  categories in this order: **General**, **Appearance**, **Git & Identity**, **Cloud & Forge Integrations**, **SSH**,
+  **Graph View**, **Submodules & Worktrees**, **Git LFS**, **Diff, Blame & Merge**, **Editor & Line Endings**,
+  **External Tools**, **Confirmations**, **AI Assistant**, **Keyboard Shortcuts**; under them a button that opens the
+  configuration folder (*Open the configuration folder in the file manager*), *CtrlGit v<version> · Schema v4*
+  (`CONFIG_SCHEMA_VERSION`), **Export…**, **Import…** and **Reset Defaults**. The column is as wide as the longest page
+  name with its icon (`settings_column_width`), at most a third of the window (where the names are shortened with
+  "…"), and never narrower than the sidebar; its edge doesn't move it. On the right **Exit Settings (Esc)**, *Settings › <category>* with
+  the category's description, then its cards. Each category opens at its top. Where the cards moved in 0.33 (interface
+  review, D1–D5): **General** has, besides its own cards, *Remote Updates* with the row **Fetch button**
+  (`ctrlgit.toolbar.fetchAction`: *Fetch All*, *Pull (as set in Settings)*, *Pull (merge)*, *Pull (fast-forward
+  only)*, *Pull (rebase)*, the choices of the arrow beside the action bar's Fetch; `ToolbarFetchMode`, whose `pullMerge`
+  is new), *Discarded Files* with *Move discarded files to the Recycle Bin* (*Trash* off Windows; it was on
+  Confirmations), and at its end the **Large Repositories** section (it was at the end of Git & Identity); **Diff,
+  Blame & Merge** (it was *Diff & Blame*) has the card **Merge Tool**, *Auto-resolve trivial conflicts* and *Merge Tool
+  Fills the Window*, for CtrlGit's own merge tool (the rows of the latter were on Appearance too, and are gone from
+  there); the *Settings Backup & Portability* card of General is gone, **Export…** and **Import…** stay under the
+  categories; the key of an account is added on the SSH page only (`ssh.add-key-to-account`), each account card of
+  Cloud & Forge Integrations has **SSH Key…** to go there; Git LFS has one button that pulls, **Pull LFS Files**
+  (`lfs.pull`).
+- **Rows**: the title of every setting's row has a tooltip with its key, *ctrlgit.<key> in config.json* for CtrlGit's
+  own (`Key::App`, `Key::Apps`), *git config <key>* for git's (`Key::Git`); no description writes a CtrlGit key (`ctrlgit.…`): git's own keys
+  stay where a description explains them (*gpg.format*, *commit.template*).
+- **Search**: the words typed filter every category at once (*Showing search results for '<words>'*), every page
+  included, Cloud & Forge Integrations, SSH, Git LFS and Keyboard Shortcuts too: a card shows when its keywords match,
+  or when the title or description of one of its rows does, and a card found by its rows alone shows only those rows;
+  the first search draws every page once, invisibly, to learn their rows (Git LFS without the repository, which would
+  read the locks). Nothing found: *No setting matches*, *Try a word of its name, such as "font", "fetch" or "confirm".*
+  and **Clear Search**.
 - **Leaving**: `Esc` (a dialog open over Settings closes first), `Ctrl+,`, the gear, **Exit Settings (Esc)**, *File →
   Exit Settings*, the mouse's back button or `Alt+←`; leaving closes the question of **Reset Defaults**.
 - **Thread**: *window*, drawing from the configuration in memory; the external tools are looked up off the window's
@@ -204,10 +223,16 @@ the commands that open a given category.
   `app/e2e_tests/large_repos.rs::e2e_large_repository_settings_name_the_keys_and_apply_them`,
   `crates/ctrlgit-ui/src/settings/tests.rs::test_settings_categories_coverage`,
   `app/e2e_tests/palette.rs::stash_drop__e2e_the_palette_drops_a_stash_and_deletes_a_tag_asking_first` (*Preferences:
-  General*, *Graph View*, *Editor & Line Endings*).
+  General*, *Graph View*, *Editor & Line Endings*),
+  `settings.rs::settings_open__every_setting_is_on_the_page_the_reference_names_with_its_key_in_a_tooltip`,
+  `settings.rs::settings_open__every_reference_to_settings_names_a_page_and_a_card_that_exist`,
+  `settings.rs::settings_open__the_search_finds_the_rows_of_every_page`,
+  `settings.rs::settings_open__every_page_name_is_whole_in_the_column`,
+  `settings.rs::settings_open__there_is_one_page_of_preferences`,
+  `settings.rs::settings_open__no_description_promises_what_the_code_does_not_do`.
 - **Differs**: drawing Settings runs git on the window's thread. The first time the Git & Identity, Submodules &
   Worktrees and Editor & Line Endings pages are drawn for a repository, or at the first search, which draws them
-  invisibly (`settings/mod.rs:1266`), each card reads its git setting at both levels with `git config --get`:
+  invisibly (`settings/mod.rs:1316`), each card reads its git setting at both levels with `git config --get`:
   `rebase.updateRefs`, `push.recurseSubmodules` and `core.autocrlf`, six git processes in one frame
   (`settings/git.rs:130-132`, `225-227`, `704-706`).
 
@@ -222,8 +247,13 @@ Acceptance:
 - [ ] Typing `file views` shows *Hide Left Sidebar in File Views* but not *Show Left Sidebar*; typing `sidebar` shows
       both.
 - [ ] Typing `zzqqxx` shows *No setting matches*; **Clear Search** empties the field.
-- [ ] *Preferences: Large Repositories (Speed-Ups, Sparse Checkout)* opens Git & Identity scrolled to *Large
-      Repositories*.
+- [ ] *Preferences: Large Repositories (Speed-Ups, Sparse Checkout)* opens General scrolled to *Large Repositories*.
+- [ ] Hovering the title of *Auto-Prune* shows *ctrlgit.fetch.autoPrune in config.json*; that of *Sign every commit*,
+      *git config commit.gpgSign*.
+- [ ] Typing a word of a row of Cloud & Forge Integrations, SSH, Git LFS or Keyboard Shortcuts shows that row.
+- [ ] Every page name is whole in the column of a 1366-pixel window.
+- [ ] The **Fetch button** row of General offers five choices; picking *Pull (merge)* writes
+      `ctrlgit.toolbar.fetchAction` = `pullMerge`.
 
 ### `settings.shortcuts` — Keyboard shortcuts cheat sheet
 
@@ -234,22 +264,24 @@ The list of every shortcut of the window and of the gestures, with where each wo
   (`crates/ctrlgit-ui/src/settings/shortcuts.rs`).
 - **Implemented in**: `SettingsCategory::Shortcuts`; the `PaletteCommand::OpenShortcuts` arm
   (`app/actions.rs`), *Help → Keyboard Shortcuts* (`app/top_bar.rs`).
-- **Entry points**: the category **Shortcuts (Cheat Sheet)**; *Help → Keyboard Shortcuts*; the command palette.
+- **Entry points**: the category **Keyboard Shortcuts** (one name for the page, the Help entry and the palette;
+  interface review 0.33, D3); *Help → Keyboard Shortcuts*; the command palette.
 - **Commands**: `PaletteCommand::OpenShortcuts` (*Preferences: Keyboard Shortcuts*).
 - **Offered when**: always.
-- **What it shows**: one card, *Keyboard & Navigation Shortcuts*, with 46 entries: the keys as chips, as `keys.rs`
-  names them for the platform (`Ctrl+,`, `⌘,`), the context (*Global*, *Splitters*, *Startup*, …), the action and what
-  it does, its `Ctrl` written `⌘` on macOS. Every key the window reads is a `Shortcut` of `keys.rs`: those of one view
-  (`KeyScope`: F7 and Shift+F7 in a diff, Space in Working Changes, G / B / S in Bisect, the rebase editor's letters,
-  Shift+Enter in a find bar) and the second keys of Redo (`Ctrl+Shift+Z`) and Zoom In (`Ctrl+=`); every tooltip or
-  label that names a key takes it from there. The Settings search filters the entries; with none matching, the card
-  is not drawn.
+- **What it shows**: one card, *Keyboard Shortcuts*, with 46 entries (`ShortcutDef`), in the words of the interface: the
+  keys as chips, as `keys.rs` names them for the platform (`Ctrl+,`, `⌘,`), the context (*Global*, *Splitters*,
+  *Startup*, …), the action and what it does, its `Ctrl` written `⌘` on macOS. Every key the window reads is a
+  `Shortcut` of `keys.rs`: those of one view (`KeyScope`: F7 and Shift+F7 in a diff, Space in Working Changes, G / B / S
+  in Bisect, the rebase editor's letters, Shift+Enter in a find bar) and the second keys of Redo (`Ctrl+Shift+Z`) and
+  Zoom In (`Ctrl+=`); every tooltip or label that names a key takes it from there. The Settings search filters the
+  entries; with none matching, the card is not drawn.
 - **Thread**: *window*, from constants.
 - **Uses**: `settings.open`.
 - **Tested by**: `crates/ctrlgit-ui/src/settings/tests.rs::every_shortcut_of_the_window_is_on_the_shortcuts_page`,
   `settings/tests.rs::test_shortcuts_definitions`, `crates/ctrlgit-ui/src/keys.rs::shortcuts_are_named_for_each_platform`,
   `keys.rs::no_two_shortcuts_share_keys`, `app/e2e_tests/layout.rs::e2e_the_view_menu_does_what_its_keys_do`,
-  `keys.rs::settings_shortcuts__no_text_writes_ctrl_by_hand`.
+  `keys.rs::settings_shortcuts__no_text_writes_ctrl_by_hand`,
+  `crates/ctrlgit-ui/src/settings/shortcuts.rs::settings_shortcuts__the_page_has_one_name_and_the_words_of_the_interface`.
 
 Acceptance:
 
@@ -257,8 +289,8 @@ Acceptance:
 - [ ] Two shortcuts share keys only in two views of their own (S skips in Bisect and squashes in the rebase editor),
       never with a key of the window; no literal of `ctrlgit-ui` outside `keys.rs` and the tests writes `Ctrl+`.
 - [ ] The first entry is *Open / Exit Settings* with `Ctrl+,` (`⌘,` on macOS).
-- [ ] *Help → Keyboard Shortcuts* shows Settings on **Shortcuts (Cheat Sheet)**.
-- [ ] A search that no shortcut matches draws no *Keyboard & Navigation Shortcuts* card.
+- [ ] *Help → Keyboard Shortcuts* shows Settings on **Keyboard Shortcuts**.
+- [ ] A search that no shortcut matches draws no *Keyboard Shortcuts* card.
 
 ### `settings.export` — Export the settings to a file
 
@@ -270,7 +302,8 @@ Saves every setting, the three custom themes included, to a JSON file of the use
 - **Implemented in**: `SettingsState::export_settings_to_path` (`settings/mod.rs`); the picker opened in
   `crates/ctrlgit-ui/src/app.rs` (`request_export_settings_picker`) and its answer in `app/messages.rs`.
 - **Entry points**: **Export…** under the categories (*Export all settings and custom themes to a versioned JSON
-  file*); **Export Settings to File…** on General → *Settings Backup & Portability*.
+  file*), the one place for it: the card *Settings Backup & Portability* of General, which repeated it, is gone
+  (interface review 0.33).
 - **Asks**: the system's save dialog, *Export CtrlGit Settings*, named `ctrlgit-settings.json`, starting in the
   configuration folder.
 - **Plan**: no git; the same text as `settings.save` (sanitized, version-stamped, no secret), written to
@@ -308,8 +341,8 @@ Replaces the settings with those of a JSON file exported before or shared by som
 - **Implemented in**: `SettingsState::import_settings_from_path` (`settings/mod.rs`), which applies the zoom, theme,
   fonts and tab size and saves; the picker in `crates/ctrlgit-ui/src/app.rs` and its answer in `app/messages.rs`,
   which rebuilds the sidebar's open sections.
-- **Entry points**: **Import…** under the categories (*Import settings and custom themes from a JSON file*); **Import
-  Settings from File…** on General → *Settings Backup & Portability*.
+- **Entry points**: **Import…** under the categories (*Import settings and custom themes from a JSON file*), the one
+  place for it (the card *Settings Backup & Portability* of General is gone, interface review 0.33).
 - **Asks**: the system's open dialog, *Import CtrlGit Settings*, starting in the configuration folder.
 - **Reads**: the file; it goes through the same migrations, key-by-key reading and bounds as `settings.read`. When the
   file has no recent repositories, categories, last repository or open tabs, the current ones are kept.
@@ -582,8 +615,8 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.ai.repositoryInstructions` | `{}`, left out when empty | AI Assistant | What the AI keeps in mind on the conflicts of a repository, by its path | `conflict.resolve-with-ai` |
 | `ctrlgit.appVersion` | the running version | *not shown* (the footer shows the running one) | The CtrlGit that last saved or exported the file | `settings.read`, `settings.save`, `settings.export` |
 | `ctrlgit.avatars.download` | `true` | Graph View | Download the authors' pictures (Gravatar, GitHub); off, initials and no email leaves the computer | `graph.avatars`, `forge.avatars` |
-| `ctrlgit.blame.enabled` | `true` | Diff & Blame | Show the blame toggle in the diff and file views | `history.blame` |
-| `ctrlgit.blame.ignoreWhitespaceAndMoves` | `false` | Diff & Blame | Blame with `-w -M` | `history.blame` |
+| `ctrlgit.blame.enabled` | `true` | Diff, Blame & Merge | Show the blame toggle in the diff and file views | `history.blame` |
+| `ctrlgit.blame.ignoreWhitespaceAndMoves` | `false` | Diff, Blame & Merge | Blame with `-w -M` | `history.blame` |
 | `ctrlgit.branches.openIn` | `checkout` | *not shown* | Read into `RepoState::open_branches` (`types.rs:751`) and used nowhere | `settings.read` |
 | `ctrlgit.checkout.autostash` | `true` | General | A checkout git refuses over uncommitted changes stashes them, checks out and applies them back; off, it fails as with git | `branch.checkout`, `branch.checkout-with-changes`, `branch.create`, `branch.track-remote`, `branch.reset-local-to-remote`, `reflog.checkout`, `reset.checkout-commit`, `tag.checkout` |
 | `ctrlgit.cherryPick.promptConfirmation` | `true` | General | Review the commits in the cherry-pick editor before they are applied | `pick.cherry-pick` |
@@ -598,15 +631,15 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.confirm.discardSelectedLines` | `true` | Confirmations | Ask before discarding selected lines | `changes.discard-lines` |
 | `ctrlgit.confirm.dropStash` | `true` | Confirmations | Ask before dropping a stash | `stash.drop` |
 | `ctrlgit.confirm.hardReset` | `true` | Confirmations | Ask before a hard reset; off, a reset that would lose uncommitted work is refused | `reset.hard`, `reflog.reset` |
-| `ctrlgit.conflicts.autoResolve` | `false` | Diff & Blame | The merge tool picks a side when both sides agree or only one changed | `conflict.resolve` |
-| `ctrlgit.conflicts.fillWindow` | `true` | Appearance (*Merge Tool Fills the Window*), Diff & Blame | The merge tool fills the window: the sidebar and the inspector step aside while it is open; read from `ctrlgit.conflicts.hideSidebar` in files saved before 0.32 | `conflict.resolve`, `app.toggle-sidebar`, `app.toggle-inspector` |
+| `ctrlgit.conflicts.autoResolve` | `false` | Diff, Blame & Merge (*Merge Tool*) | The merge tool picks a side when both sides agree or only one changed | `conflict.resolve` |
+| `ctrlgit.conflicts.fillWindow` | `true` | Diff, Blame & Merge (*Merge Tool*) | The merge tool fills the window: the sidebar and the inspector step aside while it is open; read from `ctrlgit.conflicts.hideSidebar` in files saved before 0.32 | `conflict.resolve`, `app.toggle-sidebar`, `app.toggle-inspector` |
 | `ctrlgit.conflicts.panesShare` | `0.5` (0.1–0.9) | *not shown* (the merge tool's splitter) | The share of the merge tool's height for its panes | `conflict.resolve` |
-| `ctrlgit.diff.hideSidebar` | `true` | Appearance, Diff & Blame | Hide the sidebar while a diff, a file, its history or Compare fills the centre | `diff.show`, `app.toggle-sidebar` |
-| `ctrlgit.diff.ignoreTrimWhitespace` | `false` | Diff & Blame (*Show leading/trailing whitespace differences*, the other way round) | Hide changes that are only whitespace at the start or end of lines | `diff.show`, `compare.show`, `history.file-history` |
-| `ctrlgit.diff.style` | `unified` | Diff & Blame | `unified` or `side-by-side` | `diff.show`, `compare.show` |
-| `ctrlgit.diff.wordWrap` | `false` | Diff & Blame | Wrap long lines in the diff and file views and in Compare | `diff.word-wrap`, `diff.file-view`, `diff.edit-file`, `compare.show`, `history.file-history` |
+| `ctrlgit.diff.hideSidebar` | `true` | Diff, Blame & Merge | Hide the sidebar while a diff, a file, its history or Compare fills the centre | `diff.show`, `app.toggle-sidebar` |
+| `ctrlgit.diff.ignoreTrimWhitespace` | `false` | Diff, Blame & Merge (*Show leading/trailing whitespace differences*, the other way round) | Hide changes that are only whitespace at the start or end of lines | `diff.show`, `compare.show`, `history.file-history` |
+| `ctrlgit.diff.style` | `unified` | Diff, Blame & Merge | `unified` or `side-by-side` | `diff.show`, `compare.show` |
+| `ctrlgit.diff.wordWrap` | `false` | Diff, Blame & Merge | Wrap long lines in the diff and file views and in Compare | `diff.word-wrap`, `diff.file-view`, `diff.edit-file`, `compare.show`, `history.file-history` |
 | `ctrlgit.diffTool.command` | empty: git's `diff.tool`, else the first preset installed | External Tools | The diff tool, with `$LOCAL` and `$REMOTE` | `diff.open-in-diff-tool`, `diff.open-folders-in-diff-tool` |
-| `ctrlgit.discard.moveToTrash` | `true` | Confirmations | Discarded files go to the Recycle Bin / Trash first | `changes.discard`, `changes.discard-all`, `changes.discard-lines`, `changes.restore-file`, `conflict.use-side`, `conflict.keep-base`, `conflict.restart`, `reset.hard`, `stash.save`, `stash.undo-apply`, `submodule.discard`, `submodule.deinit`, `submodule.delete` |
+| `ctrlgit.discard.moveToTrash` | `true` | General (*Discarded Files*) | Discarded files go to the Recycle Bin / Trash first | `changes.discard`, `changes.discard-all`, `changes.discard-lines`, `changes.restore-file`, `conflict.use-side`, `conflict.keep-base`, `conflict.restart`, `reset.hard`, `stash.save`, `stash.undo-apply`, `submodule.discard`, `submodule.deinit`, `submodule.delete` |
 | `ctrlgit.editor.autoOpen` | `false` | External Tools | Open the external editor when a repository opens | `repo.open`, `repo.open-in-editor` |
 | `ctrlgit.editor.command` | `code` | External Tools | The external editor | `repo.open-in-editor`, `diff.open-in-editor`, `repo.open` |
 | `ctrlgit.editor.fontSize` | `14` (9–24) | Editor & Line Endings | Size of code in the diff viewer, blame and merge tool | `diff.show`, `diff.file-view`, `diff.edit-file`, `settings.interface-text` |
@@ -614,12 +647,12 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.editor.tabSize` | `4` (1–8) | Editor & Line Endings | Columns a tab advances to | `diff.show`, `diff.file-view`, `diff.edit-file` |
 | `ctrlgit.fetch.autoIntervalMinutes` | `5` (0 off, at most 1440; Settings 0–60) | General | Minutes between background fetches | `sync.background-fetch` |
 | `ctrlgit.fetch.autoPrune` | `true` | General | Every fetch and pull passes `--prune`; off, git's `fetch.prune` decides | `sync.fetch`, `sync.background-fetch`, `sync.pull`, `sync.pull-from`, `remote.fetch` |
-| `ctrlgit.fileBlame.age.enabled` | `true` | Diff & Blame | The blame's age heat-map | `history.blame-age` |
-| `ctrlgit.fileBlame.age.oldAfterDays` | `730` (1–36,500; Settings 30–3650) | Diff & Blame | Days after which a line counts as old | `history.blame-age` |
+| `ctrlgit.fileBlame.age.enabled` | `true` | Diff, Blame & Merge | The blame's age heat-map | `history.blame-age` |
+| `ctrlgit.fileBlame.age.oldAfterDays` | `730` (1–36,500; Settings 30–3650) | Diff, Blame & Merge | Days after which a line counts as old | `history.blame-age` |
 | `ctrlgit.fileBlame.age.oldColor` | `#316dca` | *not shown* (the file only) | Color of the oldest lines | `history.blame-age` |
 | `ctrlgit.fileBlame.age.recentColor` | `#e5534b` | *not shown* (the file only) | Color of the newest lines | `history.blame-age` |
-| `ctrlgit.files.treeView` | `true` | Diff & Blame (*Default File List*) | Lists of changed files as a tree of folders, else one path per file | `compare.show`, `changes.show` |
-| `ctrlgit.flowDiff.collapseUnchanged` | `true` | Diff & Blame | Collapse the unchanged regions of a diff | `diff.show`, `diff.read-file-diff`, `compare.show` |
+| `ctrlgit.files.treeView` | `true` | Diff, Blame & Merge (*Default File List*) | Lists of changed files as a tree of folders, else one path per file | `compare.show`, `changes.show` |
+| `ctrlgit.flowDiff.collapseUnchanged` | `true` | Diff, Blame & Merge | Collapse the unchanged regions of a diff | `diff.show`, `diff.read-file-diff`, `compare.show` |
 | `ctrlgit.forge.autolinks` | `[]` | Cloud & Forge Integrations | Link rules for commit messages: a prefix and an address with `<num>` | `forge.message-links` |
 | `ctrlgit.forge.ciStatus` | `true` | Cloud & Forge Integrations | Show the CI status of commits, branches and pull requests | `ci.status`, `ci.marks`, `ci.toggle` |
 | `ctrlgit.forge.pullRequests` | `true` | Cloud & Forge Integrations | The pull requests: list, create, check out; off, no request is sent for them | `pr.list`, `pr.toggle`, `pr.create`, `branch.drag-and-drop` |
@@ -651,7 +684,7 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.lastOpenedRepo` | none | *not shown* | The repository shown when the window last switched, opened at startup | `repo.open`, `repo.reopen-tabs`, `repo.remove-from-list` |
 | `ctrlgit.lfs.autoPrune` | `false` | Git LFS | Prune the LFS cache after a fetch | `lfs.auto-prune` |
 | `ctrlgit.lfs.pruneOlderThanDays` | `30` (1–3650; Settings 1–180) | Git LFS | Age of the LFS objects a prune removes | `lfs.prune`, `lfs.auto-prune` |
-| `ctrlgit.markdown.mermaidDiagrams` | `true` | Diff & Blame (*Markdown Preview*) | Draw Mermaid blocks as diagrams | `diff.markdown-preview`, `diff.mermaid-diagrams` |
+| `ctrlgit.markdown.mermaidDiagrams` | `true` | Diff, Blame & Merge (*Markdown Preview*) | Draw Mermaid blocks as diagrams | `diff.markdown-preview`, `diff.mermaid-diagrams` |
 | `ctrlgit.mergeTool.command` | empty: the first preset installed | External Tools | The external merge tool, with `$BASE`, `$LOCAL`, `$REMOTE` and `$MERGED` | `conflict.open-in-merge-tool` |
 | `ctrlgit.openRepoTabs` | `[]` | *not shown* | The repository tabs open, in order | `repo.reopen-tabs`, `repo.open`, `repo.open-in-background-tab`, `repo.close-tab`, `repo.remove-from-list` |
 | `ctrlgit.pull.autostash` | `true` | General | Pull with `--autostash` | `sync.pull`, `sync.pull-from` |
@@ -669,14 +702,14 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.ssh.mode` | `system` | SSH (*Connect with*) | `system`, `localAgent` or `ctrlgitKey` | `ssh.connection-mode`, `ssh.generate-key` |
 | `ctrlgit.ssh.passphraseStorage` | `ask` | SSH | What becomes of the key's passphrase: `ask`, `session` or `keychain` | `ssh.passphrase-prompt`, `ssh.remember-passphrase` |
 | `ctrlgit.ssh.privateKeyPath` | empty | SSH | The private key of `ctrlgitKey` | `ssh.key`, `ssh.connection-mode`, `ssh.generate-key` |
-| `ctrlgit.ssh.publicKeyPath` | empty | SSH, Git & Identity (**Use CtrlGit's SSH Key**) | Its public key, shown, copied and given to the services | `ssh.key`, `ssh.connection-mode`, `ssh.generate-key`, `commit.sign` |
+| `ctrlgit.ssh.publicKeyPath` | empty | SSH | Its public key, shown, copied and given to the services | `ssh.key`, `ssh.connection-mode`, `ssh.generate-key`, `commit.sign` |
 | `ctrlgit.ssh.strictHostKeyChecking` | `ask` | SSH | An unknown host: `ask`, `acceptNew` or `yes` | `ssh.connection-mode`, `ssh.known-host-prompt` |
 | `ctrlgit.startup.reopenTabs` | `true` | General (*Startup & Updates*) | Reopen the last session's tabs at startup | `repo.reopen-tabs` |
 | `ctrlgit.submodules.recurse` | `true` | Submodules & Worktrees | Update submodules recursively | `submodule.update`, `submodule.update-from-remote` |
 | `ctrlgit.submodules.showStatusBadges` | `true` | Submodules & Worktrees (*Show submodule status*) | The submodules' status in the sidebar | `submodule.status`, `submodule.url-drift` |
 | `ctrlgit.submodules.statusIntervalSeconds` | `5` (5–3600) | Submodules & Worktrees | Seconds between reads of the submodules' changes | `submodule.status` |
 | `ctrlgit.submodules.updateAfterCheckout` | `false` | Submodules & Worktrees | `git submodule update` after a checkout, initialised submodules only | `branch.checkout`, `branch.create`, `submodule.update` |
-| `ctrlgit.toolbar.fetchAction` | `fetchAll` | *not shown* (the arrow of the Fetch button) | What the Fetch button runs: `fetchAll`, `pull`, `pullFfOnly` or `pullRebase` | `sync.fetch-button` |
+| `ctrlgit.toolbar.fetchAction` | `fetchAll` | General (*Fetch button*, the same as the arrow beside the Fetch button) | What the Fetch button runs: `fetchAll`, `pull` (as `ctrlgit.pull.mode` says), `pullMerge`, `pullFfOnly` or `pullRebase` | `sync.fetch-button` |
 | `ctrlgit.ui.customTheme` | `{}` | Appearance (*Theme*) | Colors of the custom slot `custom` (*Custom 1*), its name and lanes | `settings.theme` |
 | `ctrlgit.ui.customTheme2` | `{}` | Appearance (*Theme*) | Colors of the slot `custom-2` | `settings.theme` |
 | `ctrlgit.ui.customTheme3` | `{}` | Appearance (*Theme*) | Colors of the slot `custom-3` | `settings.theme` |
@@ -708,9 +741,9 @@ and renamed or moved (`settings.read`): `ctrlgit.theme`, `ctrlgit.zoomFactor`, `
 | git: `gpg.format`, `user.signingKey`, `commit.gpgSign` | Git & Identity (*Commit Signing*) | `commit.sign`, `commit.setup-note` |
 | git: `commit.template` | Git & Identity (*Commit Template*) | `commit.template` |
 | git: `rebase.updateRefs` | Git & Identity (*Stacked Branches on Rebase*) | `rebase.update-refs` |
-| git: `core.fsmonitor` | Git & Identity → *Large Repositories* | `large-repo.fsmonitor`, `large-repo.settings` |
-| git: `core.untrackedCache` | Git & Identity → *Large Repositories* | `large-repo.untracked-cache`, `large-repo.settings` |
-| git: `maintenance.repo` (`git maintenance start`, `unregister`), `maintenance.auto`, `maintenance.strategy` | Git & Identity → *Large Repositories* (*Background Maintenance*) | `large-repo.maintenance`, `large-repo.settings` |
+| git: `core.fsmonitor` | General → *Large Repositories* | `large-repo.fsmonitor`, `large-repo.settings` |
+| git: `core.untrackedCache` | General → *Large Repositories* | `large-repo.untracked-cache`, `large-repo.settings` |
+| git: `maintenance.repo` (`git maintenance start`, `unregister`), `maintenance.auto`, `maintenance.strategy` | General → *Large Repositories* (*Background Maintenance*) | `large-repo.maintenance`, `large-repo.settings` |
 | git: `push.recurseSubmodules` | Submodules & Worktrees (*Submodules on Push*) | `submodule.push-first` |
 | git: `core.autocrlf` | Editor & Line Endings (*Git Line Ending Conversion*) | `settings.autocrlf` |
 | git: `filter.lfs.*` (`git lfs install --local`) | Git LFS | `lfs.install` |

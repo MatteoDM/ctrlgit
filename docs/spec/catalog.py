@@ -31,9 +31,13 @@ Usage:
     python catalog.py <docs folder> [--features features] [--index] [--fix-eol] [--ignore a.b,c.d]
                       [--glossary path] [--roadmap path] [--sources folder,folder] [--tests folder,folder]
                       [--commands file,file] [--command-pattern regex] [--settings file] [--setting-pattern regex]
+                      [--strings folder,folder]
 
 The glossary is the first `*glossary*.md` of the docs folder, unless `--glossary` names another. Its table needs a
 column headed `Avoid`, with the words to avoid comma separated; the first column is the term to use instead.
+`--strings` checks the words to avoid in the string literals of the sources too (what the interface writes), outside
+comments and tests; a line that keeps an old name on purpose (a word the search still finds) says `glossary: old name`
+in a comment.
 
 Exit code 0 when nothing is wrong, 1 when something is, 2 when the folder is not there.
 Only the standard library is used.
@@ -171,6 +175,52 @@ def words_to_avoid(glossary: Path) -> dict[str, str]:
             if word and word not in ("-", "—", "none"):
                 avoid[word] = term
     return avoid
+
+
+STRING = re.compile(r'"((?:[^"\\\n]|\\.)*)"')
+
+
+def find_avoided_in_strings(folders: list[Path], avoid: dict[str, str]) -> dict[str, list[str]]:
+    """Where each avoided word is in a string literal of the sources (`.rs`, `.ts`, `.js`, `.py`), outside comments,
+    test folders and the test modules at the end of a file."""
+    patterns = {word: re.compile(r"(?<![\w-])" + plural(word) + r"(?![\w-])", re.IGNORECASE) for word in avoid}
+    found: dict[str, list[str]] = {}
+    for folder in folders:
+        for file in sorted(folder.rglob("*")):
+            if file.suffix not in (".rs", ".ts", ".js", ".py") or not file.is_file():
+                continue
+            if any(part in ("tests", "e2e_tests", "test", "__tests__") for part in file.relative_to(folder).parts):
+                continue
+            text = read_text(file)
+            tests = re.search(r"^#\[cfg\(test\)\]\s*\n(?:#\[[^\n]*\n)*mod ", text, re.MULTILINE)
+            if tests:
+                text = text[:tests.start()]
+            for number, line in joined_lines(text):
+                if line.lstrip().startswith(("//", "#", "*")) or "glossary: old name" in line:
+                    continue
+                for literal in STRING.findall(line):
+                    for word, pattern in patterns.items():
+                        if pattern.search(literal):
+                            found.setdefault(word, []).append(f"{file.relative_to(folder).as_posix()}:{number}")
+    return found
+
+
+def joined_lines(text: str) -> list[tuple[int, str]]:
+    """The lines of `text` numbered from 1, a line that ends with `\\` (a string literal continued) joined to the
+    next, as the string reads: its words are checked whole."""
+    joined: list[tuple[int, str]] = []
+    pending: tuple[int, str] | None = None
+    for number, line in enumerate(text.splitlines(), start=1):
+        if pending:
+            number, line = pending[0], pending[1] + line.lstrip()
+            pending = None
+        if line.rstrip().endswith("\\") and not line.rstrip().endswith("\\\\"):
+            pending = (number, line.rstrip()[:-1])
+            continue
+        joined.append((number, line))
+    if pending:
+        joined.append(pending)
+    return joined
 
 
 def plural(word: str) -> str:
@@ -473,6 +523,8 @@ def main() -> int:
     parser.add_argument("--sources", default="", help="the folders of the sources, comma separated: elements and "
                         "error codes")
     parser.add_argument("--tests", default="", help="the folders of the tests, comma separated")
+    parser.add_argument("--strings", default="", help="the folders whose string literals are checked for the words "
+                        "to avoid, comma separated")
     parser.add_argument("--commands", default="", help="the files that register the commands, comma separated")
     parser.add_argument("--command-pattern", default=COMMAND, help="a regex whose group 1 is a registered command")
     parser.add_argument("--settings", type=Path, help="the file that declares the settings")
@@ -525,6 +577,11 @@ def main() -> int:
         checked = [path for path in documents if path.resolve() != glossary.resolve()]
         for word, places in sorted(find_avoided(checked, avoid).items()):
             print(f"AVOID \"{word}\" (the glossary says {avoid[word]}): "
+                  f"{', '.join(places[:5])}{' ...' if len(places) > 5 else ''}")
+            problems += 1
+        folders = [Path(item.strip()) for item in arguments.strings.split(",") if item.strip()]
+        for word, places in sorted(find_avoided_in_strings(folders, avoid).items()):
+            print(f"AVOID \"{word}\" in a string of the sources (the glossary says {avoid[word]}): "
                   f"{', '.join(places[:5])}{' ...' if len(places) > 5 else ''}")
             problems += 1
     elif arguments.glossary is not None:

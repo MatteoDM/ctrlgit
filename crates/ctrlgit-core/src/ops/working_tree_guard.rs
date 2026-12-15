@@ -3507,7 +3507,7 @@ fn bin_refused(root: &str, files: &[String], nothing_done: &str, error: &str) ->
         .map(String::as_str)
         .collect();
     let off = format!(
-        "turn off Settings → Confirmations → Move discarded files to the {bin} (the palette's Preferences: Confirmations)"
+        "turn off Settings → General → Discarded Files → Move discarded files to the {bin} (the palette's Preferences: General)"
     );
     AppError::General(match taken.as_slice() {
         [] => format!(

@@ -43,7 +43,7 @@ fn e2e_a_key_made_while_settings_is_left_is_still_used() {
         |area| {
             let mut d = Driver::open(&fixture_repo(area));
             open_ssh_page(&mut d);
-            d.click_label("\u{E2D6} Generate New Key…");
+            d.click_label("\u{E2D6} Generate SSH Key…");
             let private = area.join(".ssh").join("ctrlgit_ed25519");
             {
                 let form = d
@@ -121,7 +121,7 @@ fn e2e_the_ssh_page_generates_a_key_and_git_connects_with_it() {
             assert!(d.has("No key chosen"));
             assert_eq!(d.toggled("System (ssh as configured)"), Some(true));
 
-            d.click_label("\u{E2D6} Generate New Key…");
+            d.click_label("\u{E2D6} Generate SSH Key…");
             let private = area.join(".ssh").join("ctrlgit_ed25519");
             let public = area.join(".ssh").join("ctrlgit_ed25519.pub");
             {
@@ -213,7 +213,7 @@ fn e2e_the_ssh_page_generates_a_key_and_git_connects_with_it() {
             assert!(!d.has_text_starting_with("Asked once"));
 
             // A second key never takes the first one's name.
-            d.click_label("\u{E2D6} Generate New Key…");
+            d.click_label("\u{E2D6} Generate SSH Key…");
             assert_eq!(
                 PathBuf::from(&d.app.settings_state.ssh.generate.as_ref().unwrap().path),
                 area.join(".ssh").join("ctrlgit_ed25519_2")
@@ -389,19 +389,37 @@ fn e2e_a_key_generated_from_an_account_is_added_to_it() {
             }
             let mut d = Driver::open_with_config(&fixture_repo(area), config);
             d.key(Key::Comma, Modifiers::CTRL);
+            // The account's card sends to the SSH page, where the keys are (interface review
+            // 0.33, D2).
             d.click_label("Cloud & Forge Integrations");
             d.click_label("Self-hosted servers");
             d.settle();
+            assert!(
+                d.widget_matches("\u{E2D6} Add SSH Key to GitHub Enterprise")
+                    .is_empty()
+            );
+            let mut links: Vec<Pos2> = d
+                .widget_matches("\u{E2D6} SSH Key…")
+                .iter()
+                .map(|w| w.center)
+                .collect();
+            links.sort_by(|a, b| a.y.total_cmp(&b.y));
+            assert_eq!(links.len(), 2, "one per server: {:?}", d.visible_labels());
+            d.click(links[0]);
+            assert_eq!(d.app.settings_state.active_category, SettingsCategory::Ssh);
+            d.viewport = vec2(1440.0, 1800.0);
+            d.settle();
 
-            // No key yet: each account offers to make one, on the SSH page; the first server's.
+            // No key yet: each account offers to make one; the first server's.
             let mut generates: Vec<Pos2> = d
                 .widget_matches("\u{E2D6} Generate SSH Key…")
                 .iter()
                 .map(|w| w.center)
                 .collect();
             generates.sort_by(|a, b| a.y.total_cmp(&b.y));
-            assert_eq!(generates.len(), 2, "{:?}", d.visible_labels());
-            d.click(generates[0]);
+            // The key card's, then one per account.
+            assert_eq!(generates.len(), 3, "{:?}", d.visible_labels());
+            d.click(generates[1]);
             assert_eq!(d.app.settings_state.active_category, SettingsCategory::Ssh);
             assert!(d.app.settings_state.ssh.generate.is_some());
             // The form opens under the key card: the whole page in view.
@@ -428,8 +446,7 @@ fn e2e_a_key_generated_from_an_account_is_added_to_it() {
                 "{body}"
             );
 
-            // With a key, the account's card adds it directly.
-            d.click_label("Cloud & Forge Integrations");
+            // With a key, each account adds it directly.
             d.settle();
             assert!(
                 !d.widget_matches("\u{E2D6} Add SSH Key to GitHub Enterprise")

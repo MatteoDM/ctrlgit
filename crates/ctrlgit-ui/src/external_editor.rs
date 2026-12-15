@@ -249,8 +249,11 @@ pub fn merge_tool_entry(ui: &mut Ui) -> bool {
     let state = merge_tool_state(ui.ctx());
     let (label, reason) = match &state {
         Some(Ok(name)) => (format!("Open in {name}"), None),
-        Some(Err(why)) => ("Open in External Merge Tool".to_string(), Some(why.clone())),
-        None => ("Open in External Merge Tool".to_string(), None),
+        Some(Err(why)) => (
+            crate::labels::OPEN_IN_EXTERNAL_MERGE_TOOL.to_string(),
+            Some(why.clone()),
+        ),
+        None => (crate::labels::OPEN_IN_EXTERNAL_MERGE_TOOL.to_string(), None),
     };
     let response = ui
         .add_enabled(reason.is_none(), egui::Button::new(label))

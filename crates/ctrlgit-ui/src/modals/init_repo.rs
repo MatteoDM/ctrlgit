@@ -1,4 +1,4 @@
-//! The *Init* tab of the Repository Management window: a folder and a
+//! The *Init* tab of the Repositories window: a folder and a
 //! name, the first branch (git's `init.defaultBranch`, else `main`), a `.gitignore` made of
 //! templates found by a search, a license, a README, the first commit, and a remote — an
 //! address typed, or a new repository created on one of the accounts of Settings

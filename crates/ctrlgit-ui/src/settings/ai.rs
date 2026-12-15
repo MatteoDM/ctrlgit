@@ -72,7 +72,8 @@ fn render_ai_switches(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
             changed |= setting_toggle_row(
                 ui,
                 "Use AI",
-                "Off, CtrlGit shows no AI button and sends nothing to an AI (ctrlgit.ai enabled)",
+                "Off, CtrlGit shows no AI button and sends nothing to an AI",
+                Key::App("ctrlgit.ai.enabled"),
                 &mut config.ai.enabled,
             );
             crate::buttons::ui_or_why(ui, (!config.ai.enabled).then_some(AI_OFF), |ui| {
@@ -80,18 +81,21 @@ fn render_ai_switches(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
                     ui,
                     "AI commit messages",
                     "AI Generate in the commit box, and AI: Generate Commit Message in the palette",
+                    Key::App("ctrlgit.ai.commit_messages"),
                     &mut config.ai.commit_messages,
                 );
                 changed |= setting_toggle_row(
                     ui,
                     "Auto-resolve conflicts with AI",
-                    "Auto-resolve with AI in the merge editor",
+                    "Auto-resolve with AI in the merge tool",
+                    Key::App("ctrlgit.ai.conflicts"),
                     &mut config.ai.conflicts,
                 );
                 changed |= setting_toggle_row(
                     ui,
                     "Ask before sending",
                     "Show what goes and to whom before every request, for commit messages and conflicts alike. Off, a request goes at once, unless what it sends may hold a password or a key",
+                    Key::App("ctrlgit.ai.ask_before_sending"),
                     &mut config.ai.ask_before_sending,
                 );
             });
@@ -162,6 +166,7 @@ fn render_ai_provider_cards(
                     ui,
                     "API Endpoint URL",
                     "Base URL of the provider (e.g. http://127.0.0.1:11434 for Ollama, https://api.openai.com/v1, or custom proxy)",
+                    Key::App("ctrlgit.ai.endpoint"),
                     &mut config.ai.endpoint,
                     "http://127.0.0.1:11434",
                 );
@@ -182,6 +187,7 @@ fn render_ai_provider_cards(
                     ui,
                     "API Key / Secret Token",
                     &format!("Authentication key for API access{env_note}"),
+                    Key::None,
                     field_w + 20.0,
                     |ui| {
                         let mut key_input = config.ai.api_key.clone();
@@ -276,6 +282,7 @@ fn render_ai_provider_cards(
                 ui,
                 "Commit Message Convention",
                 "Structure and formatting rules applied to generated commit message",
+                Key::App("ctrlgit.ai.prompt_style"),
             );
             ui.horizontal_wrapped(|ui| {
                 for s in ctrlgit_core::AiPromptStyle::all() {
@@ -290,7 +297,8 @@ fn render_ai_provider_cards(
             changed |= setting_u32_slider_row_scaled(
                 ui,
                 "Diff Sent, at Most",
-                "A longer diff is cut there and the AI is told it was, with the list of files whole. It goes with no confirmation",
+                "A longer diff is cut there and the AI is told it was, with the list of files whole. Ask before sending shows it as it goes",
+                Key::App("ctrlgit.ai.commit_max_diff_kb"),
                 &mut config.ai.commit_max_diff_kb,
                 ctrlgit_core::ai::AI_COMMIT_DIFF_KB_RANGE,
                 " KB",
@@ -300,6 +308,7 @@ fn render_ai_provider_cards(
                 ui,
                 "Wait for an Answer",
                 "Also what Test Connection waits. This request cannot be cancelled",
+                Key::App("ctrlgit.ai.commit_timeout_seconds"),
                 &mut config.ai.commit_timeout_seconds,
                 ctrlgit_core::ai::AI_COMMIT_TIMEOUT_SECONDS_RANGE,
                 " s",
@@ -311,6 +320,7 @@ fn render_ai_provider_cards(
                     ui,
                     "Max Response Tokens",
                     "For the commit message. Conflicts ask for what their length needs",
+                    Key::App("ctrlgit.ai.max_tokens"),
                     &mut config.ai.max_tokens,
                     50..=4000,
                     " tokens",
@@ -320,6 +330,7 @@ fn render_ai_provider_cards(
                         ui,
                         "Temperature",
                         "Lower values are more repeatable. Conflicts never go above 0.2",
+                        Key::App("ctrlgit.ai.temperature"),
                         &mut config.ai.temperature,
                         0.0..=1.0,
                         "",
@@ -347,6 +358,7 @@ fn render_ai_provider_cards(
                 ui,
                 "Text Sent, at Most",
                 "For the conflicts of one file, both sides and the lines around them. Above it nothing goes. They go in requests of about 20 KB, one after the other",
+                Key::App("ctrlgit.ai.conflict_max_kb"),
                 &mut config.ai.conflict_max_kb,
                 ctrlgit_core::ai::AI_CONFLICT_KB_RANGE,
                 " KB",
@@ -356,6 +368,7 @@ fn render_ai_provider_cards(
                 ui,
                 "Wait for Each Request",
                 "After this long it stops: the answers that came back stay, the other conflicts stay open. A model on this computer can need more",
+                Key::App("ctrlgit.ai.conflict_timeout_seconds"),
                 &mut config.ai.conflict_timeout_seconds,
                 ctrlgit_core::ai::AI_CONFLICT_TIMEOUT_SECONDS_RANGE,
                 " s",
@@ -367,6 +380,7 @@ fn render_ai_provider_cards(
                 ui,
                 "Instructions for All Repositories",
                 "What the AI has to keep in mind on every conflict. Up to 2000 characters",
+                Key::App("ctrlgit.ai.conflict_instructions"),
             );
             let field = ui.add(
                 egui::TextEdit::multiline(&mut config.ai.conflict_instructions)
@@ -382,6 +396,7 @@ fn render_ai_provider_cards(
                     ui,
                     "Instructions for This Repository",
                     "Added to the ones above. Kept in your settings: no branch can change them",
+                    Key::App("ctrlgit.ai.repositoryInstructions"),
                 );
                 let mut own = config
                     .ai_repository_instructions
@@ -526,57 +541,64 @@ fn model_row(
     let mut changed = false;
     let button_w = if lists { ui_px(24.0) } else { 0.0 };
     let field_w = 260.0_f32.min(ui.available_width() - button_w).max(80.0);
-    labeled_row(ui, title, desc, field_w + button_w + 20.0, |ui| {
-        if lists {
-            // Named for what it lists ("Models for Model Identifier"), the tooltip too.
-            let arrow = codicon_icon_button(
-                ui,
-                Codicon::ChevronDown,
-                16.0,
-                &format!("Models for {title}"),
-            );
-            let popup_id = egui::Id::unique(("ctrlgit-ai-models", which));
-            // A click that closes the list asks nothing.
-            let opening = arrow.clicked() && !egui::Popup::is_id_open(ui.ctx(), popup_id);
-            if opening {
-                state.ai_models_filter.clear();
-                // A list is kept; a refusal is asked again, the key or the server fixed.
-                let listed = matches!(state.ai_models.get(&key), Some(Ok(_)));
-                if !listed && !asking_for(state, &key) {
-                    ask_for_models(ui.ctx(), &config.ai, state);
-                }
-            }
-            egui::Popup::menu(&arrow)
-                .id(popup_id)
-                // A model closes it when chosen; the filter and the scroll bar do not.
-                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-                .show(|ui| {
-                    let current = match which {
-                        ModelField::Messages => config.ai.model.trim().to_string(),
-                        ModelField::Conflicts => config.ai.conflict_model.trim().to_string(),
-                    };
-                    if let Some(chosen) = models_list(ui, state, &key, &current) {
-                        match which {
-                            ModelField::Messages => config.ai.model = chosen,
-                            ModelField::Conflicts => config.ai.conflict_model = chosen,
-                        }
-                        changed = true;
-                        crate::popup::close(ui);
+    labeled_row(
+        ui,
+        title,
+        desc,
+        Key::App("ctrlgit.ai.model"),
+        field_w + button_w + 20.0,
+        |ui| {
+            if lists {
+                // Named for what it lists ("Models for Model Identifier"), the tooltip too.
+                let arrow = codicon_icon_button(
+                    ui,
+                    Codicon::ChevronDown,
+                    16.0,
+                    &format!("Models for {title}"),
+                );
+                let popup_id = egui::Id::unique(("ctrlgit-ai-models", which));
+                // A click that closes the list asks nothing.
+                let opening = arrow.clicked() && !egui::Popup::is_id_open(ui.ctx(), popup_id);
+                if opening {
+                    state.ai_models_filter.clear();
+                    // A list is kept; a refusal is asked again, the key or the server fixed.
+                    let listed = matches!(state.ai_models.get(&key), Some(Ok(_)));
+                    if !listed && !asking_for(state, &key) {
+                        ask_for_models(ui.ctx(), &config.ai, state);
                     }
-                });
-        }
-        let value = match which {
-            ModelField::Messages => &mut config.ai.model,
-            ModelField::Conflicts => &mut config.ai.conflict_model,
-        };
-        let field = ui.add(
-            egui::TextEdit::singleline(value)
-                .hint_text(hint)
-                .desired_width(field_w),
-        );
-        crate::icons::name_field(ui, &field, title);
-        changed |= field.changed();
-    });
+                }
+                egui::Popup::menu(&arrow)
+                    .id(popup_id)
+                    // A model closes it when chosen; the filter and the scroll bar do not.
+                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        let current = match which {
+                            ModelField::Messages => config.ai.model.trim().to_string(),
+                            ModelField::Conflicts => config.ai.conflict_model.trim().to_string(),
+                        };
+                        if let Some(chosen) = models_list(ui, state, &key, &current) {
+                            match which {
+                                ModelField::Messages => config.ai.model = chosen,
+                                ModelField::Conflicts => config.ai.conflict_model = chosen,
+                            }
+                            changed = true;
+                            crate::popup::close(ui);
+                        }
+                    });
+            }
+            let value = match which {
+                ModelField::Messages => &mut config.ai.model,
+                ModelField::Conflicts => &mut config.ai.conflict_model,
+            };
+            let field = ui.add(
+                egui::TextEdit::singleline(value)
+                    .hint_text(hint)
+                    .desired_width(field_w),
+            );
+            crate::icons::name_field(ui, &field, title);
+            changed |= field.changed();
+        },
+    );
     if changed {
         state.ai_test_status = None;
         // Chosen here: the user's, whatever a file of an older version said of it.

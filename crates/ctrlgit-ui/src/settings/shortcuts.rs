@@ -1,4 +1,4 @@
-//! *Shortcuts*: the cheat sheet of every keyboard shortcut.
+//! *Keyboard Shortcuts*: every key of the window and the mouse gestures.
 
 use super::*;
 use crate::keys::Shortcut;
@@ -36,7 +36,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Of(&[Shortcut::Settings]),
         action: "Open / Exit Settings",
         context: "Global",
-        description: "Toggle full-workbench application preferences and configuration",
+        description: "Show Settings in place of the repository, or go back to it",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::OpenRepository]),
@@ -48,7 +48,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Of(&[Shortcut::CloneRepository]),
         action: "Clone Repository",
         context: "Global",
-        description: "Repository Management on its Clone tab: from a URL or from a hosting account, with progress and cancel",
+        description: "The Repositories window on its Clone tab: from a URL or from a hosting account, with progress and cancel",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::GoToFile]),
@@ -179,7 +179,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Of(&[Shortcut::Escape]),
         action: "Exit / Cancel / Return",
         context: "Global",
-        description: "Exit Settings, close center diff preview, dismiss modals, or clear multi-selection",
+        description: "Exit Settings, close the diff or the file shown, close a dialog, or clear a multi-selection",
     },
     ShortcutDef {
         keys: Keys::Text("Mouse Back"),
@@ -212,10 +212,10 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         description: "With the pointer over the preview, or after a click in it: a line, a screen, or the top and the end of the page",
     },
     ShortcutDef {
-        keys: Keys::Text("Up  /  Down"),
+        keys: Keys::Text("↑ / ↓"),
         action: "Navigate Files / Lists / Commits",
         context: "Global / Inspector / Reflog",
-        description: "Step through files in Inspector and Diff preview, entries in Reflog, categories in Settings, or commits in Graph",
+        description: "Step through the files of the inspector and of the diff shown, the entries of the Reflog Explorer, the pages of Settings, or the commits of the graph",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::Commit]),
@@ -344,7 +344,7 @@ pub(super) fn render_shortcuts_section(ui: &mut Ui, filter: Option<&str>) {
     }
     card_frame(
         ui,
-        "Keyboard & Navigation Shortcuts",
+        "Keyboard Shortcuts",
         &format!(
             "Global keys wait while a dialog, the palette or a menu is open; in the terminal drawer only {} and {} pass",
             Shortcut::CommandPalette.label(),
@@ -479,5 +479,40 @@ mod tests {
             .expect("Undo's row");
         assert_eq!(undo.description, crate::app::UNDO_DOES);
         assert!(!undo.description.contains("staging"));
+    }
+
+    /// The page has one name, the one of Help's entry, and its rows the words of the interface
+    /// (interface review 0.33, D3: four names, "Reflog Timeline", "Up / Down" beside "↑ / ↓").
+    #[test]
+    fn settings_shortcuts__the_page_has_one_name_and_the_words_of_the_interface() {
+        assert_eq!(SettingsCategory::Shortcuts.title(), "Keyboard Shortcuts");
+        let source = include_str!("shortcuts.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let menu = include_str!("../app/top_bar.rs");
+        assert!(menu.contains("ui.button(\"Keyboard Shortcuts\")"));
+        for old in ["Cheat Sheet", "Keyboard & Navigation"] {
+            assert!(!source.contains(&format!("\"{old}")), "{old}");
+        }
+        for def in SHORTCUTS {
+            let keys = match def.keys {
+                Keys::Text(text) => text,
+                _ => "",
+            };
+            for text in [def.action, def.context, def.description, keys] {
+                // Spaces as drawn: "Up  /  Down" is the same words.
+                let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                for avoided in [
+                    "Reflog Timeline",
+                    "Repository Management",
+                    "Up / Down",
+                    "Escape",
+                    "center diff",
+                ] {
+                    assert!(!text.contains(avoided), "{text}");
+                }
+            }
+        }
     }
 }

@@ -1,4 +1,5 @@
 use crate::branch_menu::{BranchAction, branch_drag_and_drop, local_branch_menu};
+use crate::labels;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommitDragPayload {
@@ -597,9 +598,7 @@ fn ref_label_chip(
                 }));
             }
             crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
-                action = action
-                    .take()
-                    .or(remote_branch_menu(ui, repo, rb, row, state))
+                action = action.take().or(remote_branch_menu(ui, repo, rb, state))
             });
             if resp.double_clicked() {
                 // In full when a local branch has its name, which git takes first.
@@ -611,7 +610,7 @@ fn ref_label_chip(
         }
         RefLabel::Tag(t, _) => {
             crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
-                action = action.take().or(tag_menu(ui, t, row, state))
+                action = action.take().or(tag_menu(ui, t, row))
             });
             if resp.double_clicked() {
                 action = Some(GraphAction::CheckoutTag(t.name.clone()));
@@ -875,7 +874,6 @@ fn remote_branch_menu(
     ui: &mut Ui,
     repo: &RepoState,
     rb: &NamedRef,
-    row: &Row,
     state: &GraphCanvasState,
 ) -> Option<GraphAction> {
     ui.set_min_width(240.0);
@@ -893,14 +891,10 @@ fn remote_branch_menu(
             .map(GraphAction::Branch);
     ui.separator();
     if ui
-        .button(
-            egui::RichText::new(format!(
-                "\u{E4A6} Delete remote branch '{}' from {}...",
-                rb.name,
-                rb.name.split('/').next().unwrap_or("its remote")
-            ))
-            .color(danger()),
-        )
+        .button(crate::buttons::danger_item(
+            format!("\u{E4A6} Delete Remote Branch '{}'…", rb.name),
+            true,
+        ))
         .on_hover_text(format!(
             "Permanently delete branch '{}' on remote server (git push --delete)",
             rb.name
@@ -909,46 +903,6 @@ fn remote_branch_menu(
     {
         action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
         crate::popup::close(ui);
-    }
-    action = delete_local_branches_items(ui, row, state).or(action);
-    if let Some(tags) = state.tags_by_hash.get(row.hash.as_str())
-        && !tags.is_empty()
-    {
-        ui.separator();
-        ui.label(
-            egui::RichText::new("Tags on this commit:")
-                .font(font_small())
-                .color(text_dim()),
-        );
-        for t in tags {
-            if ui
-                .button(
-                    egui::RichText::new(format!("\u{E4A6} Delete tag '{}'", t.name))
-                        .color(danger()),
-                )
-                .clicked()
-            {
-                action = Some(GraphAction::DeleteTag(t.name.clone()));
-                crate::popup::close(ui);
-            }
-        }
-        if tags.len() > 1 {
-            let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
-            if ui
-                .button(
-                    egui::RichText::new(format!("\u{E4A6} Delete all tags ({})...", tags.len()))
-                        .color(danger())
-                        .strong(),
-                )
-                .clicked()
-            {
-                action = Some(GraphAction::DeleteAllTagsPrompt {
-                    commit_hash: row.hash.clone(),
-                    tags: tag_names,
-                });
-                crate::popup::close(ui);
-            }
-        }
     }
     action
 }
@@ -966,74 +920,19 @@ fn head_menu(ui: &mut Ui, row: &Row) -> Option<GraphAction> {
         );
     });
     ui.separator();
-    if ui.button("\u{E3D4} Create Branch Here...").clicked() {
+    if ui.button("\u{E3D4} Create Branch Here…").clicked() {
         action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
         crate::popup::close(ui);
     }
-    if ui.button("\u{E478} Create Tag Here...").clicked() {
+    if ui.button("\u{E478} Create Tag Here…").clicked() {
         action = Some(GraphAction::CreateTagPrompt(row.hash.clone()));
         crate::popup::close(ui);
     }
     action
 }
 
-/// "Delete local branch" for each branch on the commit but the checked-out one, and all of them.
-fn delete_local_branches_items(
-    ui: &mut Ui,
-    row: &Row,
-    state: &GraphCanvasState,
-) -> Option<GraphAction> {
-    let mut action = None;
-    let branches = state.branches_by_hash.get(row.hash.as_str())?;
-    let deletable: Vec<String> = branches
-        .iter()
-        .filter(|b| !b.current)
-        .map(|b| b.name.clone())
-        .collect();
-    if deletable.is_empty() {
-        return None;
-    }
-    ui.separator();
-    ui.label(
-        egui::RichText::new("Local branches on this commit:")
-            .font(font_small())
-            .color(text_dim()),
-    );
-    for name in &deletable {
-        if ui
-            .button(
-                egui::RichText::new(format!("\u{E4A6} Delete local branch '{name}'..."))
-                    .color(danger()),
-            )
-            .clicked()
-        {
-            action = Some(GraphAction::DeleteBranch(name.clone()));
-            crate::popup::close(ui);
-        }
-    }
-    if deletable.len() > 1
-        && ui
-            .button(
-                egui::RichText::new(format!(
-                    "\u{E4A6} Delete all local branches ({})...",
-                    deletable.len()
-                ))
-                .color(danger())
-                .strong(),
-            )
-            .clicked()
-    {
-        action = Some(GraphAction::DeleteAllBranchesPrompt {
-            commit_hash: row.hash.clone(),
-            branches: deletable,
-        });
-        crate::popup::close(ui);
-    }
-    action
-}
-
 /// The menu of a tag's label.
-fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row, state: &GraphCanvasState) -> Option<GraphAction> {
+fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row) -> Option<GraphAction> {
     let mut action = None;
     let mut item = |ui: &mut Ui, text: egui::RichText, then: GraphAction| {
         if ui.button(text).clicked() {
@@ -1047,75 +946,60 @@ fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row, state: &GraphCanvasState) -> O
             .font(font_heading())
             .color(warning()),
     );
-    item(
-        ui,
-        format!("\u{E220} Hide Tag '{}' in Graph (Mute)", t.name).into(),
-        GraphAction::ToggleMuteTag(t.name.clone()),
-    );
     ui.separator();
+    // Only what acts on this tag (interface review 0.33, X3): the other refs of the commit are
+    // in the commit's menu. Hiding comes last but for deleting.
     item(
         ui,
-        format!("Checkout tag '{}' (detached HEAD)", t.name).into(),
+        format!("\u{E182} {}", crate::labels::CHECK_OUT_TAG).into(),
         GraphAction::CheckoutTag(t.name.clone()),
     );
     item(
         ui,
-        format!("\u{E278} Create branch from '{}'...", t.name).into(),
+        format!("\u{E278} Create Branch from '{}'…", t.name).into(),
         GraphAction::CreateBranchPrompt(row.hash.clone()),
     );
     item(
         ui,
-        format!("\u{E4C0} Push tag '{}'", t.name).into(),
+        format!("\u{E4C0} Push Tag '{}'", t.name).into(),
         GraphAction::PushTag(t.name.clone()),
     );
     item(
         ui,
-        "\u{E1CA} View Tag Details...".into(),
+        "\u{E1CA} View Tag Details…".into(),
         GraphAction::ViewTagDetails(t.name.clone()),
     );
     item(
         ui,
-        "\u{E00C} Export Archive (.zip/.tar.gz)...".into(),
+        "\u{E00C} Export Archive (.zip/.tar.gz)…".into(),
         GraphAction::ExportArchive(t.name.clone()),
     );
     item(
         ui,
-        "\u{E1CA} Copy tag name".into(),
+        "\u{E1CA} Copy Tag Name".into(),
         GraphAction::CopyTagName(t.name.clone()),
     );
     ui.separator();
     item(
         ui,
-        egui::RichText::new(format!("\u{E4A6} Delete tag '{}' (local)", t.name)).color(danger()),
+        format!("\u{E220} Hide Tag '{}' in Graph", t.name).into(),
+        GraphAction::ToggleMuteTag(t.name.clone()),
+    );
+    ui.separator();
+    item(
+        ui,
+        crate::buttons::danger_item(format!("\u{E4A6} Delete Tag '{}'…", t.name), true),
         GraphAction::DeleteTag(t.name.clone()),
     );
     item(
         ui,
-        egui::RichText::new(format!("\u{E4A6} Delete tag '{}' from remote...", t.name))
-            .color(danger()),
+        crate::buttons::danger_item(
+            format!("\u{E4A6} Delete Tag '{}' from Remote…", t.name),
+            true,
+        ),
         GraphAction::DeleteRemoteTagPrompt(t.name.clone()),
     );
-    if let Some(tags) = state
-        .tags_by_hash
-        .get(row.hash.as_str())
-        .filter(|tags| tags.len() > 1)
-    {
-        ui.separator();
-        item(
-            ui,
-            egui::RichText::new(format!(
-                "\u{E4A6} Delete all tags on this commit ({} tags)...",
-                tags.len()
-            ))
-            .color(danger())
-            .strong(),
-            GraphAction::DeleteAllTagsPrompt {
-                commit_hash: row.hash.clone(),
-                tags: tags.iter().map(|tag| tag.name.clone()).collect(),
-            },
-        );
-    }
-    delete_local_branches_items(ui, row, state).or(action)
+    action
 }
 
 /// The menu of the label of a tag that exists only on a remote.
@@ -1152,20 +1036,26 @@ fn remote_tag_menu(ui: &mut Ui, t: &RemoteTag) -> Option<GraphAction> {
         });
         crate::popup::close(ui);
     }
-    if ui.button("\u{E1CA} Copy tag name").clicked() {
+    if ui.button("\u{E1CA} Copy Tag Name").clicked() {
         action = Some(GraphAction::CopyTagName(t.name.clone()));
         crate::popup::close(ui);
     }
-    if t.remotes.iter().any(|remote| remote == "origin") {
+    // From each remote that has it, whatever its name (interface review 0.33, B8).
+    if !t.remotes.is_empty() {
         ui.separator();
+    }
+    for remote in &t.remotes {
         if ui
-            .button(
-                egui::RichText::new(format!("\u{E4A6} Delete tag '{}' from remote...", t.name))
-                    .color(danger()),
-            )
+            .button(crate::buttons::danger_item(
+                format!("\u{E4A6} Delete Tag from '{remote}'…"),
+                true,
+            ))
             .clicked()
         {
-            action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
+            action = Some(GraphAction::DeleteRemoteTagFrom {
+                tag: t.name.clone(),
+                remote: remote.clone(),
+            });
             crate::popup::close(ui);
         }
     }
@@ -1654,6 +1544,11 @@ pub enum GraphAction {
     ToggleMuteTag(String),
     ToggleMuteStash(String),
     DeleteRemoteTagPrompt(String),
+    /// A tag only a remote has, deleted from that remote (interface review 0.33, B8).
+    DeleteRemoteTagFrom {
+        tag: String,
+        remote: String,
+    },
     DeleteAllBranchesPrompt {
         commit_hash: String,
         branches: Vec<String>,
@@ -3250,16 +3145,16 @@ pub fn render_graph_canvas(
                         // A submodule listed for the work inside it is not stashed, exported
                         // or discarded here.
                         if repo.own_changes() > 0 {
-                            if ui.button("\u{E00C} Quick Stash (Include Untracked)").on_hover_text("Stash all changes including untracked files").clicked() {
+                            if ui.button(format!("\u{E00C} {}", labels::QUICK_STASH)).on_hover_text(labels::QUICK_STASH_DOES).clicked() {
                                 requested_action = Some(GraphAction::StashChanges);
                                 crate::popup::close(ui);
                             }
                             if !repo.working.staged.is_empty()
-                                && ui.button("\u{E00C} Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
+                                && ui.button(format!("\u{E00C} {}", labels::STASH_STAGED_ONLY)).on_hover_text("Stash only the staged changes (git stash --staged)").clicked() {
                                     requested_action = Some(GraphAction::StashStaged);
                                     crate::popup::close(ui);
                                 }
-                            if ui.button("\u{E00C} Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
+                            if ui.button(format!("\u{E00C} {}", labels::STASH_CHANGES)).on_hover_text("Stash with a message, and choose what goes in").clicked() {
                                 requested_action = Some(GraphAction::StashPrompt);
                                 crate::popup::close(ui);
                             }
@@ -3267,30 +3162,30 @@ pub fn render_graph_canvas(
 
                         if !repo.stashes.is_empty() {
                             ui.separator();
-                            if ui.button("\u{EE54} Pop latest stash (stash@{0})").on_hover_text("Apply latest stash to working directory and remove it").clicked() {
+                            if ui.button(format!("\u{EE54} {}", labels::POP_LATEST_STASH)).on_hover_text(format!("Apply stash@{{0}} and remove it from the list: {}", repo.stashes[0].message)).clicked() {
                                 requested_action = Some(GraphAction::PopStash("stash@{0}".into()));
                                 crate::popup::close(ui);
                             }
-                            if ui.button("\u{E010} Apply latest stash (stash@{0})").on_hover_text("Apply latest stash to working directory and keep it").clicked() {
+                            if ui.button(format!("\u{E010} {}", labels::APPLY_LATEST_STASH)).on_hover_text(format!("Apply stash@{{0}} and keep it in the list: {}", repo.stashes[0].message)).clicked() {
                                 requested_action = Some(GraphAction::ApplyStash("stash@{0}".into()));
                                 crate::popup::close(ui);
                             }
                             ui.menu_button(format!("\u{E00C} Stashes ({})", repo.stashes.len()), |ui| {
                                 for s in &repo.stashes {
                                     ui.menu_button(format!("{} - {}", s.r#ref, s.message), |ui| {
-                                        if ui.button("\u{E010} Apply").on_hover_text("Apply stash to working tree and keep it").clicked() {
+                                        if ui.button(format!("\u{E010} {}", labels::APPLY_STASH)).on_hover_text(labels::APPLY_STASH_DOES).clicked() {
                                             requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
                                             crate::popup::close(ui);
                                         }
-                                        if ui.button("\u{EE54} Pop").on_hover_text("Apply stash to working tree and remove it").clicked() {
+                                        if ui.button(format!("\u{EE54} {}", labels::POP_STASH)).on_hover_text(labels::POP_STASH_DOES).clicked() {
                                             requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
                                             crate::popup::close(ui);
                                         }
-                                        if ui.button("\u{E278} Branch from stash...").on_hover_text("Create new branch from this stash").clicked() {
+                                        if ui.button(format!("\u{E278} {}", labels::BRANCH_FROM_STASH)).on_hover_text("Create a branch from this stash and check it out").clicked() {
                                             requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
                                             crate::popup::close(ui);
                                         }
-                                        if ui.button(egui::RichText::new("\u{E4A6} Drop").color(danger())).on_hover_text("Delete this stash").clicked() {
+                                        if ui.button(crate::buttons::danger_item(format!("\u{E4A6} {}", labels::DROP_STASH), true)).on_hover_text(labels::DROP_STASH_DOES).clicked() {
                                             requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
                                             crate::popup::close(ui);
                                         }
@@ -3534,7 +3429,8 @@ pub fn render_graph_canvas(
                         return;
                     }
 
-                    // If this commit is a stash, show dedicated Stash actions at the very top!
+                    // A stash's row: its own actions first. Hiding and dropping it are at the end, with
+                    // what deletes (interface review 0.33, X3).
                     let stash_opt = state.stashes_by_hash.get(row.hash.as_str());
                     if let Some(stashes) = stash_opt {
                         for s in stashes {
@@ -3545,187 +3441,114 @@ pub fn render_graph_canvas(
                             });
                             ui.label(egui::RichText::new(&s.message).font(font_small()).color(text_dim()));
                             ui.add_space(4.0);
-
-                            if ui.button(format!("\u{E220} Hide Stash '{}' in Graph (Mute)", s.r#ref)).clicked() {
-                                requested_action = Some(GraphAction::ToggleMuteStash(s.hash.clone()));
-                                crate::popup::close(ui);
-                            }
-                            if ui.button(format!("\u{E010} Apply '{}' (keep stash)", s.r#ref)).on_hover_text("Apply changes to working tree and keep stash in stash list").clicked() {
+                            if ui.button(format!("\u{E010} {}", labels::APPLY_STASH)).on_hover_text(labels::APPLY_STASH_DOES).clicked() {
                                 requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
                                 crate::popup::close(ui);
                             }
-                            if ui.button(format!("\u{EE54} Pop '{}' (apply & remove)", s.r#ref)).on_hover_text("Apply changes to working tree and remove from stash list").clicked() {
+                            if ui.button(format!("\u{EE54} {}", labels::POP_STASH)).on_hover_text(labels::POP_STASH_DOES).clicked() {
                                 requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
                                 crate::popup::close(ui);
                             }
-                            if ui.button(format!("\u{E278} Branch from '{}'...", s.r#ref)).on_hover_text("Create and checkout a new branch from this stash").clicked() {
+                            if ui.button(format!("\u{E278} {}", labels::BRANCH_FROM_STASH)).on_hover_text("Create a branch from this stash and check it out").clicked() {
                                 requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
                                 crate::popup::close(ui);
                             }
-                            if ui.button(format!("\u{EE52} Export '{}' as Patch...", s.r#ref)).on_hover_text("Save its changes, untracked files included, as a patch file to apply to a working copy").clicked() {
+                            if ui.button(format!("\u{EE52} {}", labels::EXPORT_STASH_AS_PATCH)).on_hover_text("Save its changes, untracked files included, as a patch file to apply to a working tree").clicked() {
                                 requested_action = Some(GraphAction::ExportCommitPatch(s.hash.clone()));
-                                crate::popup::close(ui);
-                            }
-                            if ui.button(egui::RichText::new(format!("\u{E4A6} Drop '{}' (delete stash)", s.r#ref)).color(danger())).on_hover_text("Permanently discard this stash").clicked() {
-                                requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
                                 crate::popup::close(ui);
                             }
                             ui.separator();
                         }
                     }
 
-                    // Branch, Remote & Tag Actions on this commit
+                    let view_diff_label = if stash_opt.is_some() {
+                        "\u{E23A} Open First Changed File of the Stash"
+                    } else {
+                        "\u{E23A} Open First Changed File"
+                    };
+                    if ui.button(view_diff_label).clicked() {
+                        requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
+                        crate::popup::close(ui);
+                    }
+                    let no_folders = crate::external_editor::diff_tool_folders_reason(ui.ctx());
+                    if crate::external_editor::diff_tool_entry(
+                        ui,
+                        OPEN_COMMIT_IN_DIFF_TOOL,
+                        no_folders.as_deref(),
+                    ) {
+                        requested_action = Some(GraphAction::OpenCommitInDiffTool {
+                            hash: row.hash.clone(),
+                            parents: row.parents.clone(),
+                        });
+                    }
+                    ui.separator();
+                    // What is on this commit, to check out. Renaming and deleting it are in the
+                    // submenus at the end (interface review 0.33, X3).
                     let local_branches = state.branches_by_hash.get(row.hash.as_str());
                     let remote_branches = state.remote_branches_by_hash.get(row.hash.as_str());
                     let tags_on_commit = state.tags_by_hash.get(row.hash.as_str());
                     let is_detached_here = state.detached_head.as_deref() == Some(row.hash.as_str());
-
-                    if is_detached_here || local_branches.is_some() || remote_branches.is_some() || tags_on_commit.is_some() {
-                        if is_detached_here {
-                            ui.label(egui::RichText::new("\u{E182} Current: HEAD (detached)").font(font_body()).color(success()));
-                        }
-                        // 1. Local branches section
-                        if let Some(branches) = local_branches {
-                            let deletable_branches: Vec<String> = branches
-                                .iter()
-                                .filter(|b| !b.current)
-                                .map(|b| b.name.clone())
-                                .collect();
-
-                            for b in branches {
-                                if b.current {
-                                    ui.label(egui::RichText::new(format!("\u{E182} Current branch: {}", b.name)).font(font_body()).color(success()));
-                                } else {
-                                    if ui.button(format!("\u{E182} Checkout branch '{}'", b.name)).clicked() {
-                                        requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
-                                        crate::popup::close(ui);
-                                    }
-                                    if ui.button(egui::RichText::new(format!("\u{E4A6} Delete branch '{}'...", b.name)).color(danger())).clicked() {
-                                        requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
-                                        crate::popup::close(ui);
-                                    }
-                                }
-                                if ui.button(format!("\u{E3B4} Rename branch '{}'...", b.name)).clicked() {
-                                    requested_action = Some(GraphAction::Branch(BranchAction::RenamePrompt(b.name.clone())));
-                                    crate::popup::close(ui);
-                                }
-                            }
-
-                            if deletable_branches.len() > 1 {
-                                ui.add_space(2.0);
-                                if ui.button(egui::RichText::new(format!("\u{E4A6} Delete all local branches on this commit ({} branches)...", deletable_branches.len())).color(danger()).strong())
-                                    .on_hover_text("Delete all non-checked-out local branches pointing to this commit")
-                                    .clicked()
-                                {
-                                    requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
-                                        commit_hash: row.hash.clone(),
-                                        branches: deletable_branches,
-                                    });
-                                    crate::popup::close(ui);
-                                }
-                            }
-                        }
-
-                        // 2. Remote branches section (origin, upstream, etc.)
-                        if let Some(r_branches) = remote_branches {
-                            for rb in r_branches {
-                                let short_name = if let Some(idx) = rb.name.find('/') {
-                                    &rb.name[idx + 1..]
-                                } else {
-                                    &rb.name
-                                };
-
-                                let local_exists = repo.branches.iter().any(|b| b.name == short_name);
-                                // Checked out and not behind it, there is nothing to check out or align.
-                                let nothing_to_align = repo.branch.as_deref() == Some(short_name)
-                                    && repo.head.as_deref().is_some_and(|head| {
-                                        state.is_ancestor(repo, &rb.hash, head) == Some(true)
-                                    });
-                                if nothing_to_align {
-                                } else if local_exists {
-                                    if ui.button(format!("\u{E182} Checkout '{}' (align with '{}')", short_name, rb.name))
-                                        .on_hover_text("Checkout local branch and fast-forward to remote")
-                                        .clicked()
-                                    {
-                                        requested_action = Some(GraphAction::CheckoutBranch(crate::branch_menu::branch_revision(repo, &rb.name, true)));
-                                        crate::popup::close(ui);
-                                    }
-                                } else {
-                                    if ui.button(format!("\u{E182} Checkout '{}' (create tracking branch '{}')", rb.name, short_name))
-                                        .on_hover_text("Create local tracking branch and checkout")
-                                        .clicked()
-                                    {
-                                        requested_action = Some(GraphAction::CheckoutBranch(crate::branch_menu::branch_revision(repo, &rb.name, true)));
-                                        crate::popup::close(ui);
-                                    }
-                                }
-                                // After a rebase or force push on the remote, the local branch can
-                                // only be moved there by a reset.
-                                if let Some(local) = crate::branch_menu::local_to_reset(repo, &rb.name)
-                                    && ui
-                                        .button(egui::RichText::new(format!("\u{E038} Reset Local '{}' to '{}'...", local.name, rb.name)).color(warning()))
-                                        .on_hover_text("Move the local branch to the remote one, dropping commits only it has")
-                                        .clicked()
-                                {
-                                    requested_action = Some(GraphAction::Branch(BranchAction::ResetLocalToRemote(crate::branch_menu::branch_revision(repo, &rb.name, true))));
-                                    crate::popup::close(ui);
-                                }
-
-                                if ui.button(egui::RichText::new(format!("\u{E4A6} Delete remote branch '{}' from {}...", rb.name, rb.name.split('/').next().unwrap_or("its remote"))).color(danger()))
-                                    .on_hover_text(format!("Delete remote branch '{}' on remote server (git push --delete)", rb.name))
-                                    .clicked()
-                                {
-                                    requested_action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
-                                    crate::popup::close(ui);
-                                }
-                            }
-                        }
-
-                        // 3. Tags section on this commit
-                        if let Some(tags) = tags_on_commit {
-                            for t in tags {
-                                if ui.button(format!("\u{E182} Checkout tag '{}'", t.name))
-                                    .on_hover_text("Checkout tag commit (detached HEAD)")
-                                    .clicked()
-                                {
-                                    requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
-                                    crate::popup::close(ui);
-                                }
-                                if ui.button(egui::RichText::new(format!("\u{E4A6} Delete tag '{}'", t.name)).color(danger()))
-                                    .on_hover_text(format!("Delete local tag '{}'", t.name))
-                                    .clicked()
-                                {
-                                    requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
-                                    crate::popup::close(ui);
-                                }
-                                if ui.button(egui::RichText::new(format!("\u{E4A6} Delete tag '{}' from remote...", t.name)).color(danger()))
-                                    .on_hover_text(format!("Delete tag '{}' on the remote this branch pushes to (git push <remote> --delete)", t.name))
-                                    .clicked()
-                                {
-                                    requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
-                                    crate::popup::close(ui);
-                                }
-                            }
-
-                            if tags.len() > 1 {
-                                let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
-                                ui.add_space(2.0);
-                                if ui.button(egui::RichText::new(format!("\u{E4A6} Delete all tags on this commit ({} tags)...", tags.len())).color(danger()).strong())
-                                    .on_hover_text("Delete all tags pointing to this commit")
-                                    .clicked()
-                                {
-                                    requested_action = Some(GraphAction::DeleteAllTagsPrompt {
-                                        commit_hash: row.hash.clone(),
-                                        tags: tag_names,
-                                    });
-                                    crate::popup::close(ui);
-                                }
-                            }
-                        }
-
-                        ui.separator();
+                    if is_detached_here {
+                        ui.label(egui::RichText::new("\u{E182} Current: HEAD (detached)").font(font_body()).color(success()));
                     }
-
+                    if let Some(branches) = local_branches {
+                        for b in branches {
+                            if b.current {
+                                ui.label(egui::RichText::new(format!("\u{E182} Current branch: {}", b.name)).font(font_body()).color(success()));
+                            } else if ui.button(format!("\u{E182} {}", labels::check_out(&b.name))).clicked() {
+                                requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
+                                crate::popup::close(ui);
+                            }
+                        }
+                    }
+                    if let Some(r_branches) = remote_branches {
+                        for rb in r_branches {
+                            let short_name = if let Some(idx) = rb.name.find('/') {
+                                &rb.name[idx + 1..]
+                            } else {
+                                &rb.name
+                            };
+                            let local_exists = repo.branches.iter().any(|b| b.name == short_name);
+                            // Checked out and not behind it, there is nothing to check out or align;
+                            // a local branch of that name on this commit has its entry above.
+                            let nothing_to_align = repo.branch.as_deref() == Some(short_name)
+                                && repo.head.as_deref().is_some_and(|head| {
+                                    state.is_ancestor(repo, &rb.hash, head) == Some(true)
+                                });
+                            let local_here = local_branches.is_some_and(|branches| branches.iter().any(|b| b.name == short_name));
+                            if nothing_to_align || local_here {
+                            } else if local_exists {
+                                if ui.button(format!("\u{E182} {} (Fast-Forward to '{}')", labels::check_out(short_name), rb.name))
+                                    .on_hover_text(format!("Check out '{short_name}' and fast-forward it to '{}'", rb.name))
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::CheckoutBranch(crate::branch_menu::branch_revision(repo, &rb.name, true)));
+                                    crate::popup::close(ui);
+                                }
+                            } else if ui.button(format!("\u{E182} {}", labels::check_out_as(&rb.name, short_name)))
+                                .on_hover_text(format!("Create the local branch '{short_name}', tracking '{}', and check it out", rb.name))
+                                .clicked()
+                            {
+                                requested_action = Some(GraphAction::CheckoutBranch(crate::branch_menu::branch_revision(repo, &rb.name, true)));
+                                crate::popup::close(ui);
+                            }
+                        }
+                    }
+                    if let Some(tags) = tags_on_commit {
+                        for t in tags {
+                            if ui.button(format!("\u{E182} {}", labels::check_out_tag(&t.name)))
+                                .on_hover_text("Check out the tag's commit, with no branch")
+                                .clicked()
+                            {
+                                requested_action = Some(GraphAction::CheckoutTag(t.name.clone()));
+                                crate::popup::close(ui);
+                            }
+                        }
+                    }
+                    if ui.button(format!("\u{E182} {}", labels::CHECK_OUT_COMMIT)).on_hover_text("Check out this commit, with no branch").clicked() {
+                        requested_action = Some(GraphAction::Checkout(row.hash.clone()));
+                        crate::popup::close(ui);
+                    }
                     // Fast-Forward Actions
                     if let Some(ref current) = repo.branch {
                         // Only where the branch is behind the commit: diverged, `--ff-only` refuses.
@@ -3755,28 +3578,12 @@ pub fn render_graph_canvas(
                         }
                     }
 
-                    let view_diff_label = if stash_opt.is_some() {
-                        "\u{E23A} Open First Changed File of the Stash"
-                    } else {
-                        "\u{E23A} Open First Changed File"
-                    };
-                    if ui.button(view_diff_label).clicked() {
-                        requested_action = Some(GraphAction::OpenCommitDiff(row.hash.clone()));
+                    if ui.button("\u{E3D4} Create Branch Here…").clicked() {
+                        requested_action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
                         crate::popup::close(ui);
                     }
-                    let no_folders = crate::external_editor::diff_tool_folders_reason(ui.ctx());
-                    if crate::external_editor::diff_tool_entry(
-                        ui,
-                        OPEN_COMMIT_IN_DIFF_TOOL,
-                        no_folders.as_deref(),
-                    ) {
-                        requested_action = Some(GraphAction::OpenCommitInDiffTool {
-                            hash: row.hash.clone(),
-                            parents: row.parents.clone(),
-                        });
-                    }
-                    if ui.button("\u{E182} Checkout Commit (detached HEAD)").on_hover_text("Checkout raw commit hash directly without a branch").clicked() {
-                        requested_action = Some(GraphAction::Checkout(row.hash.clone()));
+                    if ui.button("\u{E478} Create Tag Here…").clicked() {
+                        requested_action = Some(GraphAction::CreateTagPrompt(row.hash.clone()));
                         crate::popup::close(ui);
                     }
                     // Whether the commit is on the checked-out branch, the rewrite entries' bar:
@@ -3821,6 +3628,64 @@ pub fn render_graph_canvas(
                     } else {
                         None
                     };
+                    ui.separator();
+                    // A commit the branch already contains has nothing to merge or rebase onto.
+                    let contained = on_branch;
+                    if let Some(ref current) = repo.branch
+                        && !contained
+                    {
+                        if ui.button(format!("\u{E280} Merge into '{}'", current)).clicked() {
+                            requested_action = Some(GraphAction::Merge(row.hash.clone()));
+                            crate::popup::close(ui);
+                        }
+                        if ui.button(format!("\u{E026} Rebase '{}' onto this", current)).clicked() {
+                            requested_action = Some(GraphAction::Rebase(row.hash.clone()));
+                            crate::popup::close(ui);
+                        }
+                    }
+                    ui.separator();
+                    let selection: Vec<String> = vec![row.hash.clone()];
+                    // "..." only when a window opens first: the cherry-pick editor, or the choice of
+                    // parent a merge needs; a revert of ordinary commits runs at once.
+                    let has_merge = repo
+                        .rows
+                        .iter()
+                        .any(|row| row.parents.len() > 1 && selection.contains(&row.hash));
+                    if ui.button(format!("\u{E830} Cherry-Pick {} commit(s)...", selection.len())).clicked() {
+                        requested_action = Some(GraphAction::CherryPick(selection.clone()));
+                        crate::popup::close(ui);
+                    }
+                    let revert_label = format!("\u{E08A} Revert {} commit(s){}", selection.len(), if has_merge { "..." } else { "" });
+                    if ui.button(revert_label).clicked() {
+                        requested_action = Some(GraphAction::Revert(selection.clone()));
+                        crate::popup::close(ui);
+                    }
+                    // Reset moves the branch checked out: with none (HEAD detached) it is off, and says
+                    // why (interface review 0.33, B6). Not while a rebase or another operation is
+                    // stopped there: `git reset HEAD^` at an `edit` stop is how a commit is split.
+                    let reset_why = (repo.branch.is_none() && repo.operation.is_none())
+                        .then_some("HEAD is detached: check out a branch to reset it");
+                    let reset_title = format!(
+                        "\u{E038} {}",
+                        labels::reset_to_here(repo.branch.as_deref().unwrap_or("HEAD"))
+                    );
+                    crate::buttons::ui_or_why(ui, reset_why, |ui| {
+                        ui.menu_button(reset_title, |ui| {
+                            if ui.button(labels::SOFT_RESET).on_hover_text("git reset --soft: the changes of the commits after it stay staged").clicked() {
+                                requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "soft".into() });
+                                crate::popup::close(ui);
+                            }
+                            if ui.button(labels::MIXED_RESET).on_hover_text("git reset --mixed: the changes of the commits after it stay in the working tree, unstaged").clicked() {
+                                requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "mixed".into() });
+                                crate::popup::close(ui);
+                            }
+                            if ui.button(crate::buttons::danger_item(labels::HARD_RESET, true)).on_hover_text("git reset --hard: the changes of the commits after it and the uncommitted ones are thrown away, after asking").clicked() {
+                                requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "hard".into() });
+                                crate::popup::close(ui);
+                            }
+                        });
+                    });
+                    ui.separator();
                     if maybe_on_branch
                         && ui
                             .add_enabled(on_branch, egui::Button::new("\u{E3B4} Edit commit message..."))
@@ -3887,60 +3752,7 @@ pub fn render_graph_canvas(
                             crate::popup::close(ui);
                         }
                     }
-                    if ui.button("\u{E3D4} Create Branch Here...").clicked() {
-                        requested_action = Some(GraphAction::CreateBranchPrompt(row.hash.clone()));
-                        crate::popup::close(ui);
-                    }
-                    if ui.button("\u{E478} Create Tag Here...").clicked() {
-                        requested_action = Some(GraphAction::CreateTagPrompt(row.hash.clone()));
-                        crate::popup::close(ui);
-                    }
                     ui.separator();
-                    // A commit the branch already contains has nothing to merge or rebase onto.
-                    let contained = on_branch;
-                    if let Some(ref current) = repo.branch
-                        && !contained
-                    {
-                        if ui.button(format!("\u{E280} Merge into '{}'", current)).clicked() {
-                            requested_action = Some(GraphAction::Merge(row.hash.clone()));
-                            crate::popup::close(ui);
-                        }
-                        if ui.button(format!("\u{E026} Rebase '{}' onto this", current)).clicked() {
-                            requested_action = Some(GraphAction::Rebase(row.hash.clone()));
-                            crate::popup::close(ui);
-                        }
-                    }
-                    ui.menu_button("\u{E038} Reset current branch to this...", |ui| {
-                        if ui.button("Soft (keep staged changes)").clicked() {
-                            requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "soft".into() });
-                            crate::popup::close(ui);
-                        }
-                        if ui.button("Mixed (keep unstaged changes)").clicked() {
-                            requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "mixed".into() });
-                            crate::popup::close(ui);
-                        }
-                        if ui.button("Hard (discard all changes)").clicked() {
-                            requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "hard".into() });
-                            crate::popup::close(ui);
-                        }
-                    });
-                    ui.separator();
-                    let selection: Vec<String> = vec![row.hash.clone()];
-                    // "..." only when a window opens first: the cherry-pick editor, or the choice of
-                    // parent a merge needs; a revert of ordinary commits runs at once.
-                    let has_merge = repo
-                        .rows
-                        .iter()
-                        .any(|row| row.parents.len() > 1 && selection.contains(&row.hash));
-                    if ui.button(format!("\u{E830} Cherry-Pick {} commit(s)...", selection.len())).clicked() {
-                        requested_action = Some(GraphAction::CherryPick(selection.clone()));
-                        crate::popup::close(ui);
-                    }
-                    let revert_label = format!("\u{E08A} Revert {} commit(s){}", selection.len(), if has_merge { "..." } else { "" });
-                    if ui.button(revert_label).clicked() {
-                        requested_action = Some(GraphAction::Revert(selection.clone()));
-                        crate::popup::close(ui);
-                    }
                     {
                         let short = row.hash[..7.min(row.hash.len())].to_string();
                         // Everything between this commit and the one checked out, in the Compare tab.
@@ -4015,71 +3827,6 @@ pub fn render_graph_canvas(
                     });
                     ui.separator();
 
-                    // Stashes section for working directory changes or popping existing stashes
-                    if (repo.own_changes() > 0 || !repo.stashes.is_empty()) && stash_opt.is_none() {
-                        ui.menu_button("\u{E00C} Stashes...", |ui| {
-                            if repo.own_changes() > 0 {
-                                if ui.button("\u{E00C} Quick Stash (Include Untracked)").on_hover_text("Stash all changes including untracked files").clicked() {
-                                    requested_action = Some(GraphAction::StashChanges);
-                                    crate::popup::close(ui);
-                                }
-                                if !repo.working.staged.is_empty()
-                                    && ui.button("\u{E00C} Stash staged changes only").on_hover_text("Stash only index/staged changes (--staged)").clicked() {
-                                        requested_action = Some(GraphAction::StashStaged);
-                                        crate::popup::close(ui);
-                                    }
-                                if ui.button("\u{E00C} Stash with message / options...").on_hover_text("Open prompt to enter stash message and custom flags").clicked() {
-                                    requested_action = Some(GraphAction::StashPrompt);
-                                    crate::popup::close(ui);
-                                }
-                                if !repo.stashes.is_empty() {
-                                    ui.separator();
-                                }
-                            }
-                            if !repo.stashes.is_empty() {
-                                if ui.button("\u{EE54} Pop latest stash (stash@{0})").on_hover_text("Apply latest stash and remove it").clicked() {
-                                    requested_action = Some(GraphAction::PopStash("stash@{0}".into()));
-                                    crate::popup::close(ui);
-                                }
-                                if ui.button("\u{E010} Apply latest stash (stash@{0})").on_hover_text("Apply latest stash and keep it").clicked() {
-                                    requested_action = Some(GraphAction::ApplyStash("stash@{0}".into()));
-                                    crate::popup::close(ui);
-                                }
-                                ui.separator();
-                                for s in &repo.stashes {
-                                    ui.menu_button(format!("{} - {}", s.r#ref, s.message), |ui| {
-                                        if ui.button("\u{E010} Apply").clicked() {
-                                            requested_action = Some(GraphAction::ApplyStash(s.r#ref.clone()));
-                                            crate::popup::close(ui);
-                                        }
-                                        if ui.button("\u{EE54} Pop").clicked() {
-                                            requested_action = Some(GraphAction::PopStash(s.r#ref.clone()));
-                                            crate::popup::close(ui);
-                                        }
-                                        if ui.button("\u{E278} Branch from stash...").clicked() {
-                                            requested_action = Some(GraphAction::BranchFromStashPrompt(s.r#ref.clone()));
-                                            crate::popup::close(ui);
-                                        }
-                                        if ui.button("\u{EE52} Export as Patch...").clicked() {
-                                            requested_action = Some(GraphAction::ExportCommitPatch(s.hash.clone()));
-                                            crate::popup::close(ui);
-                                        }
-                                        if ui.button(egui::RichText::new("\u{E4A6} Drop").color(danger())).clicked() {
-                                            requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
-                                            crate::popup::close(ui);
-                                        }
-                                        ui.separator();
-                                        if ui.button("\u{E23A} Open First Changed File").clicked() {
-                                            requested_action = Some(GraphAction::OpenCommitDiff(s.hash.clone()));
-                                            crate::popup::close(ui);
-                                        }
-                                    });
-                                }
-                            }
-                        });
-                        ui.separator();
-                    }
-                    ui.separator();
                     // One row for both: the menu already reaches the bottom of a laptop's window.
                     ui.menu_button("\u{EE52} Export Commit", |ui| {
                         if ui.button("As Patch...").clicked() {
@@ -4122,6 +3869,110 @@ pub fn render_graph_canvas(
                         if ui.button(COPY_COMMIT_LINK).clicked() {
                             requested_action = Some(GraphAction::CopyCommitLink(row.hash.clone()));
                             crate::popup::close(ui);
+                        }
+                    }
+                    // Last and apart: renaming and deleting what is on this commit (interface review
+                    // 0.33, X3), never at the top of the menu of every day.
+                    if local_branches.is_some() || remote_branches.is_some() || tags_on_commit.is_some() || stash_opt.is_some() {
+                        ui.separator();
+                    }
+                    if local_branches.is_some() || remote_branches.is_some() {
+                        ui.menu_button("\u{E278} Branches on This Commit", |ui| {
+                            if let Some(branches) = local_branches {
+                                for b in branches {
+                                    if ui.button(format!("\u{E3B4} Rename Branch '{}'…", b.name)).clicked() {
+                                        requested_action = Some(GraphAction::Branch(BranchAction::RenamePrompt(b.name.clone())));
+                                        crate::popup::close(ui);
+                                    }
+                                    if !b.current && ui.button(crate::buttons::danger_item(format!("\u{E4A6} Delete Branch '{}'…", b.name), true)).clicked() {
+                                        requested_action = Some(GraphAction::DeleteBranch(b.name.clone()));
+                                        crate::popup::close(ui);
+                                    }
+                                }
+                                let deletable_branches: Vec<String> = branches
+                                    .iter()
+                                    .filter(|b| !b.current)
+                                    .map(|b| b.name.clone())
+                                    .collect();
+                                if deletable_branches.len() > 1
+                                    && ui.button(crate::buttons::danger_item(format!("\u{E4A6} Delete All {} Local Branches…", deletable_branches.len()), true))
+                                        .on_hover_text("Delete every local branch on this commit but the one checked out")
+                                        .clicked()
+                                {
+                                    requested_action = Some(GraphAction::DeleteAllBranchesPrompt {
+                                        commit_hash: row.hash.clone(),
+                                        branches: deletable_branches,
+                                    });
+                                    crate::popup::close(ui);
+                                }
+                            }
+                            if let Some(r_branches) = remote_branches {
+                                for rb in r_branches {
+                                    // After a rebase or force push on the remote, the local branch can
+                                    // only be moved there by a reset.
+                                    if let Some(local) = crate::branch_menu::local_to_reset(repo, &rb.name)
+                                        && ui
+                                            .button(crate::buttons::warning_item(format!("\u{E038} Reset Local '{}' to '{}'…", local.name, rb.name), true))
+                                            .on_hover_text("Move the local branch to the remote one, dropping commits only it has")
+                                            .clicked()
+                                    {
+                                        requested_action = Some(GraphAction::Branch(BranchAction::ResetLocalToRemote(crate::branch_menu::branch_revision(repo, &rb.name, true))));
+                                        crate::popup::close(ui);
+                                    }
+                                    if ui.button(crate::buttons::danger_item(format!("\u{E4A6} Delete Remote Branch '{}'…", rb.name), true))
+                                        .on_hover_text(format!("Delete '{}' on the remote (git push --delete)", rb.name))
+                                        .clicked()
+                                    {
+                                        requested_action = Some(GraphAction::DeleteRemoteBranchPrompt(rb.name.clone()));
+                                        crate::popup::close(ui);
+                                    }
+                                }
+                            }
+                        });
+                    }
+                    if let Some(tags) = tags_on_commit {
+                        ui.menu_button("\u{E478} Tags on This Commit", |ui| {
+                            for t in tags {
+                                if ui.button(crate::buttons::danger_item(format!("\u{E4A6} Delete Tag '{}'…", t.name), true))
+                                    .on_hover_text(format!("Delete the local tag '{}'", t.name))
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::DeleteTag(t.name.clone()));
+                                    crate::popup::close(ui);
+                                }
+                                if ui.button(crate::buttons::danger_item(format!("\u{E4A6} Delete Tag '{}' from Remote…", t.name), true))
+                                    .on_hover_text(format!("Delete tag '{}' on the remote this branch pushes to (git push <remote> --delete)", t.name))
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::DeleteRemoteTagPrompt(t.name.clone()));
+                                    crate::popup::close(ui);
+                                }
+                            }
+                            if tags.len() > 1 {
+                                let tag_names: Vec<String> = tags.iter().map(|t| t.name.clone()).collect();
+                                if ui.button(crate::buttons::danger_item(format!("\u{E4A6} Delete All {} Tags…", tags.len()), true))
+                                    .on_hover_text("Delete every tag on this commit")
+                                    .clicked()
+                                {
+                                    requested_action = Some(GraphAction::DeleteAllTagsPrompt {
+                                        commit_hash: row.hash.clone(),
+                                        tags: tag_names,
+                                    });
+                                    crate::popup::close(ui);
+                                }
+                            }
+                        });
+                    }
+                    if let Some(stashes) = stash_opt {
+                        for s in stashes {
+                            if ui.button(format!("\u{E220} Hide Stash '{}' in Graph", s.r#ref)).clicked() {
+                                requested_action = Some(GraphAction::ToggleMuteStash(s.hash.clone()));
+                                crate::popup::close(ui);
+                            }
+                            if ui.button(crate::buttons::danger_item(format!("\u{E4A6} {}", labels::DROP_STASH), true)).on_hover_text(format!("Remove {} from the list, after asking", s.r#ref)).clicked() {
+                                requested_action = Some(GraphAction::DropStash(s.r#ref.clone()));
+                                crate::popup::close(ui);
+                            }
                         }
                     }
                 });

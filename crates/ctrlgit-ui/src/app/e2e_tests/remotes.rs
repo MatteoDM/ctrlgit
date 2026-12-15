@@ -68,7 +68,7 @@ fn e2e_clone_modal_opens_from_shortcut_and_cancels() {
 }
 
 /// A branch rewritten here after it was pushed (a soft reset and a new commit, as for a squash):
-/// the toolbar's Push says *Force Push ↑1*, and its click opens *Replace the Remote Branch* at
+/// the toolbar's Push says *Force Push ↑1*, and its click opens *Force Push* at
 /// once, without running git: force with lease first, the old commits listed. A pull would
 /// bring them back.
 #[test]
@@ -119,12 +119,7 @@ fn e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch() {
                 "no git before the choice"
             );
             let labels = d.visible_labels();
-            for wanted in [
-                "Force Push (with lease)",
-                "Compare…",
-                "Pull",
-                "Cancel (Esc)",
-            ] {
+            for wanted in ["Force Push with Lease", "Compare…", "Pull", "Cancel (Esc)"] {
                 assert!(d.has(wanted), "{wanted}: {labels:?}");
             }
             assert!(
@@ -149,7 +144,7 @@ fn e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch() {
                 "nothing is pushed before the choice"
             );
 
-            d.click_label("Force Push (with lease)");
+            d.click_label("Force Push with Lease");
             d.run_until("the force push", |app| {
                 app.local_jobs_pending == 0 && app.prompt_modal.is_none()
             });
@@ -200,7 +195,7 @@ fn e2e_a_colleagues_commit_on_the_old_version_is_integrated_before_replacing_it(
             d.settle();
             d.click_label("Force Push ↑1");
             d.settle();
-            d.click_label("Force Push (with lease)");
+            d.click_label("Force Push with Lease");
             d.run_until("the stale lease", |app| {
                 app.local_jobs_pending == 0 && status_text(app).contains("It is fetched now")
             });
@@ -335,7 +330,7 @@ fn e2e_integrate_stopped_by_a_conflict_says_to_push_again_and_then_replaces() {
                     .any(|l| l.contains("already re-applied in 'main'")),
                 "{labels:?}"
             );
-            d.click_label("Force Push (with lease)");
+            d.click_label("Force Push with Lease");
             d.run_until("the force push", |app| {
                 app.local_jobs_pending == 0 && app.prompt_modal.is_none()
             });
@@ -383,7 +378,7 @@ fn e2e_own_commits_from_another_computer_are_pulled_first_and_replaced_only_when
                     .any(|l| l.contains("Pushed from another computer? Pull them")),
                 "{labels:?}"
             );
-            d.click_label("Force Push (with lease)");
+            d.click_label("Force Push with Lease");
             d.settle();
             assert!(
                 matches!(
@@ -1287,11 +1282,11 @@ fn e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here() {
             d.settle();
             d.context_click_label("Remote branch origin/feature");
             assert!(
-                d.has("\u{E038} Reset Local 'feature' to Here..."),
+                d.has("\u{E038} Reset Local 'feature' to Here…"),
                 "{:?}",
                 d.visible_labels()
             );
-            d.click_label("\u{E182} Checkout 'feature'");
+            d.click_label("\u{E182} Check Out 'feature'");
             assert!(
                 matches!(
                     d.app.prompt_modal,
@@ -1305,7 +1300,7 @@ fn e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here() {
                 "a plain checkout would leave feature where it is: {:?}",
                 d.app.prompt_modal
             );
-            assert!(d.has("Checkout Local"));
+            assert!(d.has("Check Out Local"));
 
             d.click_label("Reset Local to Here");
             d.run_until("feature reset to origin/feature", |app| {
@@ -1441,7 +1436,7 @@ fn e2e_a_remote_branch_beside_a_local_branch_of_its_name_is_the_one_acted_on() {
                 .commit_row(&remote[..7], "remote.txt work")
                 .expect("the remote branch's commit in the graph");
             d.click_with(row, PointerButton::Secondary);
-            d.click_label("\u{E182} Checkout 'origin/feature' (create tracking branch 'feature')");
+            d.click_label("\u{E182} Check Out 'origin/feature' as 'feature'");
             d.run_until("feature checked out from the commit's menu", |app| {
                 app.local_jobs_pending == 0 && current_branch_is("feature")(app)
             });
@@ -2501,7 +2496,8 @@ fn branch_delete_remote__e2e_the_graph_asks_as_the_sidebar_and_names_the_remote(
                 })
             });
             d.context_click_label("base");
-            d.click_label("\u{E4A6} Delete remote branch 'upstream/feature' from upstream...");
+            d.click_label("\u{E278} Branches on This Commit");
+            d.click_label("\u{E4A6} Delete Remote Branch 'upstream/feature'…");
             assert!(
                 d.has(
                     "Delete branch 'feature' on remote 'upstream'? Everyone who fetches from \
@@ -2519,7 +2515,8 @@ fn branch_delete_remote__e2e_the_graph_asks_as_the_sidebar_and_names_the_remote(
             d.settle();
             assert_eq!(remote_refs(&upstream), ["refs/heads/feature"]);
             d.context_click_label("base");
-            d.click_label("\u{E4A6} Delete remote branch 'upstream/feature' from upstream...");
+            d.click_label("\u{E278} Branches on This Commit");
+            d.click_label("\u{E4A6} Delete Remote Branch 'upstream/feature'…");
             d.click_label("Delete remote branch");
             d.run_until("feature to go from upstream", |app| {
                 app.local_jobs_pending == 0 && status_text(app).starts_with("Deleted remote")
@@ -2569,7 +2566,8 @@ fn e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation() {
 
             // One branch, from the graph's menu.
             d.context_click_label("base");
-            d.click_label("\u{E4A6} Delete remote branch 'origin/topic1' from origin...");
+            d.click_label("\u{E278} Branches on This Commit");
+            d.click_label("\u{E4A6} Delete Remote Branch 'origin/topic1'…");
             assert!(
                 matches!(
                     &d.app.prompt_modal,
@@ -2585,7 +2583,8 @@ fn e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation() {
             d.settle();
             assert!(has_ref("refs/heads/topic1"));
             d.context_click_label("base");
-            d.click_label("\u{E4A6} Delete remote branch 'origin/topic1' from origin...");
+            d.click_label("\u{E278} Branches on This Commit");
+            d.click_label("\u{E4A6} Delete Remote Branch 'origin/topic1'…");
             d.click_label("Delete remote branch");
             d.run_until("topic1 to go", |app| {
                 app.local_jobs_pending == 0
@@ -2683,7 +2682,7 @@ fn e2e_force_push_with_lease_refuses_a_colleagues_work_and_force_overwrites_it()
                 d.app
                     .handle_branch_action(&ctx, BranchAction::ForcePushPrompt("main".to_string()));
                 d.settle();
-                assert!(d.has("Confirm Force Push"), "{:?}", d.visible_labels());
+                assert!(d.has("Force Push"), "{:?}", d.visible_labels());
             };
 
             open_dialog(&mut d);
@@ -2694,7 +2693,7 @@ fn e2e_force_push_with_lease_refuses_a_colleagues_work_and_force_overwrites_it()
 
             // The lease holds: the colleague's commit was never fetched, let alone integrated.
             open_dialog(&mut d);
-            d.click_label("Force with Lease (Safe)");
+            d.click_label("Force Push with Lease");
             d.run_until("the refused push", |app| {
                 app.local_jobs_pending == 0 && app.prompt_modal.is_none()
             });
@@ -2703,7 +2702,7 @@ fn e2e_force_push_with_lease_refuses_a_colleagues_work_and_force_overwrites_it()
             assert_eq!(origin_log(), "colleague work\nbase\n");
 
             open_dialog(&mut d);
-            d.click_label("Force (--force)");
+            d.click_label("Force Push (--force)");
             d.run_until("the forced push", |app| {
                 app.local_jobs_pending == 0 && status_text(app).starts_with("Force-pushed")
             });
@@ -2801,7 +2800,15 @@ fn e2e_a_commit_opens_on_its_service_and_its_message_links_its_references() {
             d.settle();
             assert!(d.has("On GitHub"), "{:?}", d.visible_labels());
             d.click_label("#12");
-            d.click_label("ABC-7");
+            // On its text: wrapped to the next line (the row is wider with *Copy Commit Link*),
+            // its widget's rectangle starts on the line above.
+            let jira = d
+                .texts
+                .iter()
+                .find(|t| t.text == "ABC-7")
+                .map(|t| t.rect.center())
+                .expect("ABC-7 drawn");
+            d.click(jira);
             assert_eq!(
                 crate::external::take_opened(),
                 [
@@ -3266,7 +3273,7 @@ fn e2e_wide_dialogs_keep_their_title_bar_over_their_content() {
             let pull = (PullMode::Merge, PullOptions::default());
             let dialogs = [
                 (
-                    "Replace the Remote Branch",
+                    "Force Push",
                     PromptModal::ReplaceRemote {
                         root: d.app.repo_root.clone(),
                         refusal: ctrlgit_core::ops::PushRefusal {
@@ -3530,8 +3537,8 @@ fn e2e_a_force_push_or_pull_asked_for_a_branch_never_acts_on_one_checked_out_sin
             );
             d.click_label("Force Push…");
             d.settle();
-            assert!(d.has("Branch: 'main'"), "{:?}", d.visible_labels());
-            d.click_label("Force (--force)");
+            assert!(d.has("Force push 'main'?"), "{:?}", d.visible_labels());
+            d.click_label("Force Push (--force)");
             d.run_until("the force push refused", |app| {
                 nothing_runs(app)
                     && status_text(app)
@@ -3616,7 +3623,7 @@ fn e2e_a_forks_force_push_confirmation_names_the_fork_it_replaces() {
                 reason.starts_with("Replaces 'fork/main' with 'main'"),
                 "the confirmation names what it replaces: {reason}"
             );
-            d.click_label("Force with Lease (Safe)");
+            d.click_label("Force Push with Lease");
             d.run_until("the force push", |app| {
                 nothing_runs(app) && app.prompt_modal.is_none()
             });

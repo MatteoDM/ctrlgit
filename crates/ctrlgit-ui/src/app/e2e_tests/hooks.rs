@@ -1346,7 +1346,7 @@ fn e2e_the_editor_says_no_hooks_run_when_they_are_skipped() {
     );
 }
 
-/// *Replace the Remote Branch* refused by `pre-push`: *Force push without hooks* keeps the exact
+/// *Force Push* refused by `pre-push`: *Force push without hooks* keeps the exact
 /// lease the user saw, so a remote branch moved meanwhile is never overwritten.
 #[test]
 fn e2e_a_replace_refused_by_pre_push_keeps_its_lease_without_hooks() {
@@ -1658,7 +1658,7 @@ fn e2e_integrate_and_replace_stopped_by_prepare_commit_msg_is_said_in_the_panel(
                 Some(vec!["JIRA: no ticket key".to_string()])
             );
             assert!(
-                status_text(&d.app).contains("push again to replace the remote branch"),
+                status_text(&d.app).contains("once the cherry-pick is continued, Force Push again"),
                 "{}",
                 status_text(&d.app)
             );

@@ -55,7 +55,6 @@ pub struct TextRequests {
 /// Central File Editor / Viewer supporting full code inspection and interactive Git Blame toggle
 pub fn render_file_editor_view(
     ui: &mut Ui,
-    repo_root: &str,
     file_path: &str,
     content: &Arc<str>,
     blame_result: Option<&FileBlameResult>,
@@ -70,7 +69,6 @@ pub fn render_file_editor_view(
     view_state: &mut CodeViewState,
     other_body: &mut dyn FnMut(&mut Ui),
 ) {
-    let full_path = std::path::Path::new(repo_root).join(file_path);
     let total_lines = line_count(ui, content);
     let has_text = !is_raster_image_path(file_path);
 
@@ -137,14 +135,9 @@ pub fn render_file_editor_view(
                 if crate::toolbar::filter_graph_button(ui) {
                     requests.filter_graph = true;
                 }
+                // The app reveals it, as every other entry does (it opened the folder twice).
                 if crate::toolbar::reveal_button(ui) {
                     requests.reveal_in_folder = true;
-                    let dir = full_path
-                        .parent()
-                        .unwrap_or(std::path::Path::new(repo_root));
-                    crate::external::open(ui.ctx(), dir, |error| {
-                        format!("Could not open folder: {error}")
-                    });
                 }
                 if requests.edit_active {
                     ui.separator();

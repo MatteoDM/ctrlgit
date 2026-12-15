@@ -42,6 +42,13 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   header menu; *Quick Stash (Include Untracked)*; *Open First Changed File* of a commit or a stash; *Copy
   Path* in a submodule's menu.
 - **A *Delete branch* confirmation** in *Settings → Confirmations*, on at first.
+- **The Fetch button's choice in Settings**: *Settings → General → Remote Updates → Fetch button* picks what
+  it runs, as the arrow beside it does, and both offer *Pull (merge)* too (also *Git: Pull (Merge)* in the
+  palette).
+- **Copy Relative Path and Copy Full Path** in every menu of a file or a folder, and every copy (a remote's
+  URL included) says in the status bar what it copied.
+- **Every setting says where it is kept**: the tooltip of its title names its key (`ctrlgit.… in
+  config.json`, or `git config …`).
 
 ### Changed
 - **Back to a tab at the same stop, the merge tool is as you left it**: closed, it stays closed; open, it
@@ -119,8 +126,42 @@ publishes the section matching the tag as the GitHub release notes and stops if 
 - **A submodule's menu** starts with *Open*, *Update* and *Edit*; *Discard* and *Delete* come last, in red.
 - **The bar of what the graph hides** fits a window 700 pixels wide: its sentence is cut with "…" and whole
   on hover, with one eye, and the button reads *Show All*.
+- **One action, one name**, in the menus, the buttons, the palette and the guide: *Check Out Branch* / *Tag* /
+  *Commit* (two words), *Force Push…*, *Apply Stash*, *Pop Stash*, *Drop Stash…*, *Stash Changes…*, *Quick
+  Stash (Include Untracked)*, *Soft*, *Mixed* and *Hard Reset* under *Reset 'main' to Here*, *Reveal in File
+  Manager*, *Open in Merge Tool*, *Lock LFS File*, *Unlock LFS File*, *Manage LFS Locks…*, *Hide … in Graph*
+  without "(Mute)", *Copy Commit Link*. The palette still finds the old words ("switch", "mute", "view
+  locked files"). Entries are in Title Case, with "…" only when they ask something first.
+- **The menu of a commit starts with what is done every day**; renaming and deleting the branches and tags
+  on it are last, in the submenus *Branches on This Commit* and *Tags on This Commit*. *Stashes* is on the
+  row of the uncommitted changes only, *Reset* is off with HEAD detached (and says why), unless a rebase or another operation is stopped there, *Hide … in Graph*
+  comes after the other entries of a tag or a stash, the pull requests' list actions are on the PULL
+  REQUESTS header and *Prune Worktrees* on the WORKTREES header.
+- **Local Ignore and Git LFS act on every file selected**, as the menu counts them; *Lock LFS File* shows
+  only for a file a pattern of `.gitattributes` tracks.
+- **A tag only a remote has is deleted from each remote that has it**, whatever its name: the menu offered
+  it only when a remote was called `origin`.
+- **Settings in their place**: *Diff & Blame* is *Diff, Blame & Merge*, with a *Merge Tool* card (its rows
+  were on Appearance too); *Move discarded files to the Trash* is on *General* (*Discarded Files*), with
+  *Large Repositories*; the SSH key is added to accounts on the *SSH* page alone (each account has a link
+  there), made with *Generate SSH Key…*; the Git LFS page has one *Pull LFS Files*; Export and Import are in
+  the footer only. *Shortcuts (Cheat Sheet)* is *Keyboard Shortcuts*, as in *Help*.
+- **The Settings column shows every page's name whole**, and its search finds the rows of every page
+  (Cloud & Forge Integrations, SSH, Git LFS and Keyboard Shortcuts were left out).
+- **Settings descriptions say what the code does**, and every "Settings → Page → Card" a text names
+  exists: the date column is not relative, the zoom applies at once, the autostash serves merge as well,
+  *Ask before sending* shows the diff sent.
+- **The words of the glossary**: the *Refs* tab, the *Git Console*, the *Repositories* window (`Ctrl+Shift+O`),
+  the *working tree*, *View: Toggle Pull Requests*.
+- **The trust question says why a remote's address is listed**: a path or an unknown scheme, or one that
+  reads as an option, can make git run a program.
+- **The Git LFS commands of the palette say why they can't run** (git-lfs missing, or a repository that does
+  not use it) instead of failing with git's "'lfs' is not a git command".
+- **One message per action**: "Opened in the file manager: …" and "Could not open the terminal: …",
+  whichever entry runs it.
 
 ### Fixed
+- **The file manager opened twice** from the button of a file shown whole (blame and history views).
 - **The Performance Report's window fits the screen**: its table takes the height the screen leaves (on a
   1080p screen a small repository's report is read whole, it stopped at 440 points), shows a scroll bar
   whenever it is cut off, and in a small window at a high zoom no longer goes past the top of the screen.

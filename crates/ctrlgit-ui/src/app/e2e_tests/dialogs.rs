@@ -121,7 +121,7 @@ fn e2e_a_branch_name_git_would_refuse_is_said_while_typing() {
                 "the field still has the keyboard"
             );
             assert!(!d.has("A name can't contain spaces: use \"-\" or \"_\""));
-            d.click_label("Create & Checkout");
+            d.click_label("Create & Check Out");
             d.run_until("the branch to be created", |app| {
                 app.repo_state
                     .as_ref()
@@ -807,7 +807,7 @@ fn e2e_stay_on_quit_keeps_the_dialog_that_was_open() {
         d.run_until("the apply to stop at its conflict", |app| {
             app.git_actions.is_empty() && !app.is_refreshing && app.undoable_stash_apply().is_some()
         });
-        d.run_until("the merge editor", |app| {
+        d.run_until("the merge tool", |app| {
             app.inspector_state.conflict_editor.is_some()
         });
         d.settle_until_still();
@@ -1283,8 +1283,8 @@ fn e2e_a_read_in_flight_does_not_refuse_the_same_click_in_the_next_repository() 
     );
 }
 
-/// *Confirm Force Push* after *Replace the Remote Branch* in A, answered with B shown: its
-/// *Force (--force)* pushes nothing, in A or in B, as *Force with Lease* does (the roadmap's
+/// *Confirm Force Push* after *Force Push* in A, answered with B shown: its
+/// *Force (--force)* pushes nothing, in A or in B, as *Force Push with Lease* does (the roadmap's
 /// *Confirm Force Push con un lease su un commit mostrato*). Before, it pushed the branch of the
 /// repository shown. The dialog's own binding (a switch closes it) is left aside here, as in
 /// the test below: this is the check of the answer itself.
@@ -1317,7 +1317,7 @@ fn sync_force_push__the_plain_force_of_a_question_about_another_repository_pushe
             });
             d.app.prompt_modal_root = Some(b.to_string_lossy().into_owned());
             d.settle();
-            d.click_label("Force (--force)");
+            d.click_label("Force Push (--force)");
             d.run_until("the answer", jobs_and_their_refresh_done);
             assert_eq!(git_stdout(&origin, &["rev-parse", "main"]), before);
             let said = status_text(&d.app);
@@ -1353,7 +1353,7 @@ fn e2e_a_dialog_of_a_repository_no_longer_shown_runs_nothing() {
             d.app.prompt_modal = Some(create("from-a"));
             d.app.prompt_modal_root = Some(a.to_string_lossy().into_owned());
             d.settle();
-            d.click_label("Create & Checkout");
+            d.click_label("Create & Check Out");
             d.settle();
             d.run_until("the jobs", jobs_and_their_refresh_done);
             assert!(d.app.prompt_modal.is_none(), "the dialog stayed open");
@@ -1374,7 +1374,7 @@ fn e2e_a_dialog_of_a_repository_no_longer_shown_runs_nothing() {
             d.app
                 .open_dialog(b.to_string_lossy().into_owned(), create("from-b"));
             d.settle();
-            d.click_label("Create & Checkout");
+            d.click_label("Create & Check Out");
             d.run_until("the branch of B", current_branch_is("from-b"));
             d.run_until("the jobs", jobs_and_their_refresh_done);
             assert!(local_branches(&b).contains(&"from-b".to_string()));

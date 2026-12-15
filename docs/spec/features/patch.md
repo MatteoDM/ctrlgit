@@ -20,7 +20,7 @@ commits it with its author and message (`git am`).
 - **Commands**: `PaletteCommand::ApplyPatch`
 - **Offered when**: a repository is open.
 - **Asks**: **Apply Patch from File**: *Patch file path:* (empty, **Browse...**), *Application Mode:* with "Apply to
-  Working Copy (git apply)" (the default) or "Apply as Commit (git am)", *3-Way Merge fallback (--3way)* (on), *Stage
+  the Working Tree (git apply)" (the default) or "Apply as Commit (git am)", *3-Way Merge fallback (--3way)* (on), *Stage
   changes into index (--index)* (off, for `git apply` only), **Test Patch Cleanliness (apply --check)**
   (`patch.check`); **Apply Patch**.
 - **Reads**: for `git am`, the first 1 KB of the file (a plain diff is refused) and `git diff --cached --name-only
@@ -44,7 +44,7 @@ commits it with its author and message (`git am`).
   (git: No changes -- Patch already applied)*.
 - **Refuses**: "Failed to apply patch: …", among them "This patch has no author or commit message: it is a plain diff
   (git diff, a stash or the working changes exported), not a commit exported with git format-patch. Apply it to the
-  working copy instead."; "Staged changes stop git am (<files>): commit, unstage or stash them, then apply the patch as
+  working tree instead."; "Staged changes stop git am (<files>): commit, unstage or stash them, then apply the patch as
   a commit."; a 3-way merge stopped by unstaged changes: "… The 3-way merge was not tried: it needs the files the patch
   changes without unstaged changes. Stage or stash them, then apply the patch again."
 - **Uses**: `patch.check`, `conflict.list`, `conflict.restart`, `operation.skip`, `operation.abort`.
@@ -54,9 +54,6 @@ commits it with its author and message (`git am`).
   `ctrlgit-core/tests/patch_files.rs::a_3_way_merge_stopped_by_unstaged_changes_says_what_to_do`,
   `ctrlgit-core/tests/patch_files.rs::a_patch_already_applied_is_said_to_commit_nothing`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly`.
-- **Differs**: the radio says *Apply to Working Copy (git apply)* (`app/prompt_modal.rs`) and a commit refused as a
-  plain diff says "apply it to the working copy instead" (`ops/patch.rs`), where the window and the glossary say
-  *working tree* (decision D26).
 
 Acceptance:
 
@@ -137,9 +134,7 @@ commits again), a merge as its changes against its first parent, a stash as its 
   `changes.rs::patch_export_archive__e2e_the_palette_exports_the_commit_selected`.
 - **Differs**: there is no palette command to export `HEAD` (or the selected commit) as a patch, a target that needs no
   mouse (`feature-completeness` rule 1); the patch group of `PaletteCommand::ALL`,
-  `crates/ctrlgit-ui/src/modals/command_palette.rs:587-589`, has Apply, the working changes and the archive only. The
-  note for a merge commit (`MERGE_PATCH_NOTE`) says "Apply it to a working copy", where the window and the glossary
-  say *working tree* (decision D26).
+  `crates/ctrlgit-ui/src/modals/command_palette.rs:587-589`, has Apply, the working changes and the archive only.
 
 Acceptance:
 
@@ -164,7 +159,7 @@ staging or changing anything.
 - **Commands**: `PaletteCommand::ExportWorkingPatch`
 - **Offered when**: the working tree has staged or unstaged changes.
 - **Asks**: **Export Patch**: *Target: Working Tree Changes* with "Staged and unstaged changes against HEAD, as a plain
-  diff to apply to a working copy.", *Include untracked files (N)* (on), naming a nested repository left out, *Patch
+  diff to apply to a working tree.", *Include untracked files (N)* (on), naming a nested repository left out, *Patch
   destination file path:* (`working.patch` in the repository's top folder); **Export Patch**.
 - **Reads**: `git ls-files --others --exclude-standard -z` (the untracked files, to name and count them).
 - **Plan**: a scratch index (`GIT_INDEX_FILE`, a copy of the index), `git add --intent-to-add -- . ':(exclude,literal)
@@ -183,8 +178,6 @@ staging or changing anything.
   `ctrlgit-core/tests/patch_files.rs::nothing_to_export_is_said_and_no_empty_file_is_written`,
   `ctrlgit-core/tests/patch_files.rs::a_nested_repository_is_left_out_of_the_working_tree_patch`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_the_working_changes_export_says_and_lets_untracked_files_out`.
-- **Differs**: the dialog's note says "a plain diff to apply to a working copy" (`app/prompt_modal.rs`), where the
-  window and the glossary say *working tree* (decision D26).
 
 Acceptance:
 

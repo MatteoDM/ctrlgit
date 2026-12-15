@@ -318,7 +318,7 @@ pub fn hard_reset_unasked(root: &str, hash: &str) -> AppResult<Discarded> {
             "Nothing was reset: it would throw away {}, which no commit holds, and the Hard \
              Reset confirmation is off, so nothing was asked. Commit {it}, or stash {it} with \
              the untracked files included, first; or turn the confirmation on (Settings → \
-             Confirmations → Hard reset, the palette's Preferences: Confirmations) to see what \
+             Confirmations → Hard Reset, the palette's Preferences: Confirmations) to see what \
              goes and be asked.",
             super::working_tree_guard::quoted_names(&names)
         )));

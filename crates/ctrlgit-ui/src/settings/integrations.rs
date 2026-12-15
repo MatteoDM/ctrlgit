@@ -130,9 +130,8 @@ pub(super) fn render_integrations_section(
                     return;
                 }
             };
-            let public_key = ssh::public_key_path(config);
             if let Some(account) = config.integrations.cloud_account_mut(kind) {
-                changed |= render_cloud_account(ui, state, account, kind, &public_key);
+                changed |= render_cloud_account(ui, state, account, kind);
             }
         },
     );
@@ -157,7 +156,6 @@ fn render_cloud_account(
     state: &mut SettingsState,
     account: &mut ForgeAccountConfig,
     kind: HostingKind,
-    public_key: &str,
 ) -> bool {
     let mut changed = false;
     ui.horizontal(|ui| {
@@ -176,6 +174,7 @@ fn render_cloud_account(
         ui,
         "Enable Integration",
         "Pull requests, the repositories to clone and the token for HTTPS remotes of this service",
+        Key::App("ctrlgit.integrations"),
         &mut account.enabled,
     );
     ui.add_space(4.0);
@@ -192,14 +191,9 @@ fn render_cloud_account(
         changed |= token_row(ui, state, account, kind, true);
     }
     changed |= protocol_row(ui, account);
-    ssh::account_key_row(
-        ui,
-        state,
-        ForgeTestTarget::Cloud(kind),
-        kind,
-        account,
-        public_key,
-    );
+    if super::ssh::can_take_a_key(kind, account) {
+        ssh_key_link(ui, state);
+    }
     ui.add_space(4.0);
     ui.separator();
     ui.add_space(8.0);
@@ -218,6 +212,7 @@ fn account_fields(ui: &mut Ui, account: &mut ForgeAccountConfig, kind: HostingKi
                 ui,
                 "Atlassian Account Email",
                 "Bitbucket's REST API takes an API token with the email of its account",
+                Key::App("ctrlgit.integrations"),
                 &mut account.username,
                 "you@example.com",
             );
@@ -227,6 +222,7 @@ fn account_fields(ui: &mut Ui, account: &mut ForgeAccountConfig, kind: HostingKi
                 ui,
                 "Organization",
                 "Its name, or its URL (dev.azure.com/<organization>); with a token for all your organizations it can stay empty",
+                Key::App("ctrlgit.integrations"),
                 &mut account.username,
                 "my-organization",
             );
@@ -237,6 +233,7 @@ fn account_fields(ui: &mut Ui, account: &mut ForgeAccountConfig, kind: HostingKi
                 ui,
                 "Server URL",
                 "With the path it is served under, if any (https://tfs.corp/tfs)",
+                Key::App("ctrlgit.integrations"),
                 &mut account.host,
                 "https://git.company.com",
             );
@@ -245,6 +242,7 @@ fn account_fields(ui: &mut Ui, account: &mut ForgeAccountConfig, kind: HostingKi
                     ui,
                     "Project Collection",
                     "The collection the projects are in",
+                    Key::App("ctrlgit.integrations"),
                     &mut account.collection,
                     "DefaultCollection",
                 );
@@ -254,7 +252,7 @@ fn account_fields(ui: &mut Ui, account: &mut ForgeAccountConfig, kind: HostingKi
     changed
 }
 
-/// The form that connects `account` on `kind` from the Repository Management window: the same
+/// The form that connects `account` on `kind` from the Repositories window: the same
 /// rows as its card here — what the service needs besides the token, the token with where to
 /// create it, and *Sign in with browser* where Git Credential Manager can.
 pub(crate) fn connect_account_form(
@@ -409,6 +407,7 @@ fn signed_in_with_gcm_row(
         ui,
         "Signed in with Git Credential Manager",
         "Through the browser. Git Credential Manager keeps the token; CtrlGit holds it in memory while it runs, never in its keychain entries or config.json.",
+        Key::App("ctrlgit.integrations"),
     );
     if let Some(reason) = gcm::unsupported_reason(kind) {
         setting_status(ui, false, reason);
@@ -608,6 +607,7 @@ fn protocol_row(ui: &mut Ui, account: &mut ForgeAccountConfig) -> bool {
         ui,
         "Preferred Remote Protocol",
         "Protocol used when cloning or setting up new remotes",
+        Key::App("ctrlgit.integrations"),
         control_w,
         |ui| {
             let is_ssh = account.preferred_protocol == "ssh";
@@ -728,7 +728,6 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
     secrets_storage_status(ui);
     ui.add_space(8.0);
 
-    let public_key = ssh::public_key_path(config);
     let mut remove = None;
     for (index, server) in config.integrations.custom_hosts.iter_mut().enumerate() {
         let token_before = server.token.clone();
@@ -788,20 +787,16 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
                         ui,
                         "REST API Version",
                         "Found by Test Connection (2.0 for TFS 2015 … 7.1 for Azure DevOps Server 2022); change it only if the server needs an older one",
+                        Key::App("ctrlgit.integrations"),
                         &mut server.api_version,
                         "found when tested",
                     );
                 }
                 changed |= token_row(ui, state, server, kind, false);
                 changed |= protocol_row(ui, server);
-                ssh::account_key_row(
-                    ui,
-                    state,
-                    ForgeTestTarget::Server(index),
-                    kind,
-                    server,
-                    &public_key,
-                );
+                if super::ssh::can_take_a_key(kind, server) {
+                    ssh_key_link(ui, state);
+                }
                 test_row(ui, state, ForgeTestTarget::Server(index), kind, server);
             });
         });
@@ -879,10 +874,11 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
 fn render_autolinks(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
     let mut changed = false;
     ui.add_space(16.0);
-    card_frame(
+    keyed_card_frame(
         ui,
         "Links in Commit Messages",
-        "#123 links to the repository's pull request or issue, !45 to a GitLab merge request. Add a rule for Jira keys such as ABC-123, or any other tracker (ctrlgit.forge.autolinks)",
+        "#123 links to the repository's pull request or issue, !45 to a GitLab merge request. Add a rule for Jira keys such as ABC-123, or any other tracker",
+        Key::App("ctrlgit.forge.autolinks"),
         |ui| {
             let mut remove = None;
             for (index, rule) in config.forge_autolinks.iter_mut().enumerate() {
@@ -945,7 +941,8 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
             changed |= setting_toggle_row(
                 ui,
                 "Pull requests and merge requests",
-                "The PULL REQUESTS section of the sidebar, Create Pull Request and Check Out Pull Request (ctrlgit.forge.pullRequests). Off, CtrlGit sends no request for them",
+                "The PULL REQUESTS section of the sidebar, Create Pull Request…, and the list of pull requests to browse and check out. Off, CtrlGit sends no request for them",
+                Key::App("ctrlgit.forge.pullRequests"),
                 &mut config.pull_requests_enabled,
             );
             crate::buttons::ui_or_why(
@@ -956,7 +953,8 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
                     changed |= setting_toggle_row(
                         ui,
                         "Load the list automatically",
-                        "Read the pull requests when a repository opens and at each refresh (ctrlgit.forge.pullRequestsAutoLoad). Off, only when you click Refresh in their section or run Git: Refresh Pull Requests",
+                        "Read the pull requests when a repository opens and at each refresh. Off, only with Refresh in the menu of their section, or Git: Refresh Pull Requests",
+                        Key::App("ctrlgit.forge.pullRequestsAutoLoad"),
                         &mut config.pull_requests_auto_load,
                     );
                 },
@@ -964,7 +962,8 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
             changed |= setting_toggle_row(
                 ui,
                 "CI Status",
-                "Show the CI status (GitHub checks, GitLab pipelines, Azure DevOps statuses) beside the commits, branches and pull requests (ctrlgit.forge.ciStatus)",
+                "Show the CI status (GitHub checks, GitLab pipelines, Azure DevOps statuses) beside the commits, branches and pull requests",
+                Key::App("ctrlgit.forge.ciStatus"),
                 &mut config.forge_ci_status,
             );
             ui.add_space(8.0);
@@ -983,6 +982,7 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
                 ui,
                 "Default Status Filter",
                 "Default state shown in the sidebar PULL REQUESTS section on startup",
+                Key::App("ctrlgit.integrations.pr_state_filter"),
                 control_w,
                 |ui| {
                     for (val, label) in states {
@@ -1012,6 +1012,7 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
                 ui,
                 "Sidebar Display Limit",
                 "Maximum number of pull requests displayed before showing 'Show more'",
+                Key::App("ctrlgit.integrations.pr_sidebar_limit"),
                 control_w,
                 |ui| {
                     for (lim, label) in limits {
@@ -1062,4 +1063,19 @@ fn render_pull_request_display(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool 
     );
 
     changed
+}
+
+/// The SSH key of an account is added on the SSH page, the one place of the keys (interface
+/// review 0.33, D2: *Add SSH Key* was on both pages, and the key made with two names). Shown
+/// for an account that can take one (`ssh::can_take_a_key`), as the SSH page lists them.
+fn ssh_key_link(ui: &mut Ui, state: &mut SettingsState) {
+    if ui
+        .button("\u{E2D6} SSH Key…")
+        .on_hover_text("Settings → SSH → Add the Key to Your Accounts: make a key, or add yours to this account")
+        .clicked()
+    {
+        state.active_category = SettingsCategory::Ssh;
+        // A search would keep its results on screen: the page goes in its place.
+        state.search_query.clear();
+    }
 }

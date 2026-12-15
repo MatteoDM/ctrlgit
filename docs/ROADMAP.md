@@ -136,7 +136,7 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   ciò che fa il pulsante, `gh`/`glab`/`az` fuori dalla *Git Console*. Dopo M4. **M.**
 - [ ] **M6 — La guida dice il vero** ([M6](spec/roadmap.md#m6--the-guide-tells-the-truth)): 22 schede, il
   rischio RS11. Per ognuna si sceglie se cambiare il codice o la guida; ci sono anche i testi che dicono
-  "Working Copy" invece di *working tree* (D26). **M.**
+  `"Working Copy"` invece di *working tree* (D26). **M.**
 - [ ] **Il confronto di tutte le 330 schede con il codice** (dalla fase 6 della 0.32, decisione di Matteo
   del 13/12/2026: dopo, quando lo decide). La fase 6 ha controllato le 86 schede *Differs*, le regole
   *Target* e i rischi, non le altre 244 schede riga per riga (funzione, punti d'ingresso, comandi git,
@@ -214,7 +214,7 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   - righe con un testo intero e poi i pulsanti a destra, che con un testo lungo li coprono (trovate
     nella fase 4 della 0.31, che ha corretto la finestra delle PR, *Locally Ignored Files* e *Recent
     Repositories*): la barra dei rami nascosti in cima al grafo (`app.rs`, "Elements hidden in
-    graph: …" con *Show All (Unmute All)*) e il piede della palette (`command_palette.rs`, il motivo
+    graph: …" con `"Show All (Unmute All)"`) e il piede della palette (`command_palette.rs`, il motivo
     di un comando spento con il conto a destra), entrambe con testi limitati;
   - dalla revisione mirata della 0.31 ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md)), tutti **S**: minore 14, dopo un cherry-pick di 250
     commit il pannello resta su "250 Commits Selected" di prima, con l'intestazione tagliata ("250
@@ -258,6 +258,9 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md); la 6c fa il test dei nomi. Ciò che Matteo ha rimandato è
   la voce qui sotto.
 
+  **Stato, 15/12/2026**: la 6b e la 6c sono fatte (esiti nella revisione, *Esiti della 6b* e *Esiti della 6c*). La
+  voce si chiude con la 0.33; ciò che resta è nella voce qui sotto.
+
 - [ ] **L'interfaccia: ciò che la revisione della 0.33 rimanda** (Matteo, 14/12/2026; i punti di
   [`reviews/REVISIONE_INTERFACCIA_0.33.md`](reviews/REVISIONE_INTERFACCIA_0.33.md)).
   - **A3, *Help***: *About CtrlGit* (versione, git usata, cartelle delle impostazioni e del log, con
@@ -294,6 +297,21 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
       *Repository* ("Reposit"), già prima della 6b (foto `L05-hidden-banner-700.png` della revisione). A1 piega
       *View* e *Help* dentro *File*; a quella larghezza servirebbe piegare anche *Repository*, o accorciare le schede.
       **S.**
+  - **Dalla 6c** (15/12/2026, esiti nella revisione), ciò che la fase ha lasciato:
+    - **Il resto di B1/B2, in concreto**: fuori dai nomi di `labels.rs` molte voci hanno ancora "..." (tre punti)
+      al posto di "…" e maiuscole miste (*Rename Branch...*, *Delete Branch...*, *Edit commit message...* in
+      alcuni menu). Il test `tests/action_names.rs` guarda solo i nomi della tabella: va esteso a ogni voce di
+      menu, con la regola R10.13. **M.**
+    - **Le intestazioni di PULL REQUESTS e WORKTREES**: le voci della lista spostate lì (B6) non hanno un test e2e
+      loro. **S.**
+    - **I messaggi delle copie** ("Copied the relative path: …") restano neutri nello stato, non verdi:
+      `is_success_status` non li conta fra i successi. Da decidere se lo sono. **S.**
+    - **LFS e i `.gitattributes` delle cartelle**: `get_lfs_local_state` legge solo quello in cima, e *Lock LFS File*
+      manca per un file tracciato da un `.gitattributes` di una cartella (la palette vede comunque il repository
+      LFS dal suo archivio). Leggerli senza un processo, con la cache, o chiedere `git check-attr` all'apertura del
+      menu. **S.**
+    - **Il tag di un remote dal grafo**: l'eliminazione da un remote dal menu dell'etichetta nel grafo
+      (`GraphAction::DeleteRemoteTagFrom`) non ha un test e2e suo; quella dalla sidebar sì. **S.**
 
   **Fatto quando** ogni punto è fatto con il suo test e la sua scheda, o Matteo lo toglie.
 
@@ -1084,7 +1102,7 @@ Pull request e CI (dallo stesso piano):
   con lo stesso nome (menu, trascinamento, palette, Compare, *Add Worktree*, *Reset Local to Here*,
   *Set Upstream…*) e i tag nel confronto. Restano:
   - *Take File from Branch…* di un ramo locale `b` con un tag `b` prende il file del tag: la lista
-    è quella di *Switch to branch*, dove `refs/heads/b` staccherebbe HEAD;
+    è quella di *Check Out Branch*, dove `refs/heads/b` staccherebbe HEAD;
   - *Range-Diff*: `new` (un ramo locale) accanto a un tag con il suo nome, e la base che sceglie
     da sé (`range_diff_base`, per esempio `origin/main`) accanto a un ramo locale `origin/main`.
   - dalla [`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md) (minori 1–4), tutti
@@ -1866,7 +1884,7 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   contro-revisione ha mostrato che "i suoi commit sono ancora su un altro ramo remoto" non basta: un
   `git pull` con merge mette nello stesso posto i commit pushati su questo stesso ramo, e il ramo
   remoto può essere stato cancellato sul server. (Le due fasi del force push sono fatte: dialogo
-  *Replace the Remote Branch*, *Push Rejected* con i commit e gli autori, *Force Push ↑N*, *Integrate
+  `Replace the Remote Branch`, *Push Rejected* con i commit e gli autori, *Force Push ↑N*, *Integrate
   and Replace*, *Commit and Push* dopo l'amend; i 16 scenari validati da Matteo sono nell'artifact
   "Force push in CtrlGit".)
 - **Il menu di un repository annidato non fidato** (i suoi comandi girerebbero a una lettura)

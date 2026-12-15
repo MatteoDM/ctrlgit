@@ -328,7 +328,7 @@ impl CtrlGitApp {
                             if console_btn
                                 .on_hover_text(
                                     crate::keys::Shortcut::ToggleConsole
-                                        .hint("Toggle Git Console & Diagnostics"),
+                                        .hint("Toggle Git Console"),
                                 )
                                 .clicked()
                             {

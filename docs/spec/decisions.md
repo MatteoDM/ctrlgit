@@ -156,9 +156,10 @@ own in the Git directory (`ctrlgit-stash-applied`, [data.md](data.md)).
 
 ## D9 — A force push is leased by default, never automatic, and never the first answer to a rejected push
 
-*Force with Lease* passes an explicit lease and checks that the remote's tip it replaces was part of the branch here
+`"Force with Lease"` (now *Force Push with Lease*) passes an explicit lease and checks that the remote's tip it replaces was part of the branch here
 (what `--force-if-includes` checks, with any git). A rejected push is explained first: when every commit only the
-remote has is the user's and was rewritten here, *Replace the Remote Branch* offers the leased force push; otherwise
+remote has is the user's and was rewritten here, `"Replace the Remote Branch"` (now the **Force Push** dialog) offers
+the leased force push; otherwise
 *Push Rejected* offers *Pull* first and forcing as a second, explicit choice.
 
 Why: the background fetch updates the remote-tracking branches, so a plain `--force-with-lease` would overwrite
@@ -409,7 +410,7 @@ covers the libraries but not the binary.
 ## D25 — A force push from the drop menu asks first
 
 *Force Push (with lease)* of the drop menu (`branch.drag-and-drop`) opens **Confirm Force Push**, which says which
-remote branch it replaces; *Force with Lease* there runs the push leased on a tip the branch contained, and the plain
+remote branch it replaces; `"Force with Lease"` there runs the push leased on a tip the branch contained, and the plain
 `--force` of that dialog is not offered for it.
 
 Why: §7 of the guide promises an explicit confirmation before any destructive push, and every other entry asks; a
@@ -422,17 +423,17 @@ Cost: one more click for a force push started by a drag.
 
 *Matteo, 12/12/2026 (0.32, phase 3; was Q13).*
 
-## D26 — The interface says *working tree*, never "Working Copy"
+## D26 — The interface says *working tree*, never `"Working Copy"`
 
 The files checked out are the *working tree* in every text of the window, the README, the guide and these documents: the radio
-*Apply to Working Copy (git apply)* of **Apply Patch from File** and the notes of the patch exports become *working
+`"Apply to Working Copy (git apply)"` of **Apply Patch from File** and the notes of the patch exports become *working
 tree* (`patch.apply`, `patch.export`, `patch.export-working`, `stash.export-patch`). Once no text of the interface says
-it, "working copy" joins the **Avoid** column of the [glossary](glossary.md).
+it, `"working copy"` joins the **Avoid** column of the [glossary](glossary.md).
 
 Why: it is git's word (`git help glossary`, `git worktree`), the glossary's and the rest of the window's; two words for
 one thing make a reader look for two things.
 
-Rejected: "working copy" everywhere (the word of Subversion and of some clients; it would change the glossary, the
+Rejected: `"working copy"` everywhere (the word of Subversion and of some clients; it would change the glossary, the
 guide and most of the window).
 
 Cost: a handful of texts and their tests change (milestone M6, M4 for `patch.export`).

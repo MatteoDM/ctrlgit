@@ -93,8 +93,8 @@ fn e2e_sidebar_drop_stash_is_confirmed_before_it_runs() {
             assert!(git_stdout(&repo, &["stash", "list"]).contains("to drop"));
 
             d.context_click_label("Stash stash@{0}");
-            d.click_label("\u{E4A6} Drop Stash");
-            d.click_label("Drop stash");
+            d.click_label("\u{E4A6} Drop Stash…");
+            d.click_label("Drop Stash");
             // The drop runs in the background after the dialog closes: wait for its result.
             d.run_until("the stash to be dropped", |app| {
                 app.prompt_modal.is_none()
@@ -165,7 +165,7 @@ fn e2e_stash_of_only_untracked_files_lists_shows_and_applies_them() {
             // The sidebar stepped aside for the diff: back to the graph to reach the stash.
             d.key(Key::Escape, Modifiers::NONE);
             d.context_click_label("Stash stash@{0}");
-            d.click_label("\u{E010} Apply Stash (keep in list)");
+            d.click_label("\u{E010} Apply Stash");
             d.run_until("the stash to be applied", |app| !app.git_action_running());
             assert_eq!(
                 fs::read_to_string(repo.join("notes.txt")).expect("restored untracked file"),
@@ -248,7 +248,11 @@ fn e2e_stash_file_menu_applies_one_file_and_keeps_the_stash() {
             });
             d.settle();
             d.context_click_label("a.txt");
-            assert!(d.has("Copy File Path"), "labels: {:?}", d.visible_labels());
+            assert!(
+                d.has("Copy Relative Path"),
+                "labels: {:?}",
+                d.visible_labels()
+            );
             assert!(
                 !d.has("Apply This File from Stash"),
                 "labels: {:?}",
@@ -270,7 +274,7 @@ fn e2e_clear_all_stashes_asks_before_removing_everything() {
             fs::write(repo.join("dir/b.txt"), "bee changed\n").expect("recreate change");
             let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
 
-            d.click_label("Clear all stashes");
+            d.click_label("Clear All Stashes…");
             assert!(matches!(
                 d.app.prompt_modal,
                 Some(PromptModal::DestructiveConfirm {
@@ -284,7 +288,7 @@ fn e2e_clear_all_stashes_asks_before_removing_everything() {
                 "nothing removed yet"
             );
 
-            d.click_label("Clear stashes");
+            d.click_label("Clear All Stashes");
             // The dialog closes at once; `git stash clear` runs on the local job queue, and
             // reading the stash list while it deletes the ref fails on Windows.
             d.run_until("the stashes to be cleared", |app| {
@@ -603,18 +607,14 @@ fn e2e_selective_stash_stashes_only_selected_files_in_flat_and_tree_modes() {
 
             // Right-click f1.txt and verify selective stash + editor + folder actions appear
             d.context_click_label("f1.txt");
-            assert!(
-                d.has("Stash 3 Selected Files..."),
-                "{:?}",
-                d.visible_labels()
-            );
+            assert!(d.has("Stash 3 Selected Files…"), "{:?}", d.visible_labels());
             assert!(
                 d.has("Quick Stash 3 Selected Files"),
                 "{:?}",
                 d.visible_labels()
             );
             assert!(d.has("Edit in CtrlGit"), "{:?}", d.visible_labels());
-            assert!(d.has("Open in Folder"), "{:?}", d.visible_labels());
+            assert!(d.has("Reveal in File Manager"), "{:?}", d.visible_labels());
 
             // Click Quick Stash 3 Selected Files
             d.click_label("Quick Stash 3 Selected Files");
@@ -630,7 +630,7 @@ fn e2e_selective_stash_stashes_only_selected_files_in_flat_and_tree_modes() {
             });
             d.settle();
 
-            // Now test Stash File... modal on f4.txt alone
+            // Now test Stash File… modal on f4.txt alone
             d.app.inspector_state.selected_files.clear();
             d.app
                 .inspector_state
@@ -638,8 +638,8 @@ fn e2e_selective_stash_stashes_only_selected_files_in_flat_and_tree_modes() {
                 .insert("f4.txt".to_string());
             d.settle();
             d.context_click_label("f4.txt");
-            assert!(d.has("Stash File..."), "{:?}", d.visible_labels());
-            d.click_label("Stash File...");
+            assert!(d.has("Stash File…"), "{:?}", d.visible_labels());
+            d.click_label("Stash File…");
             assert!(matches!(
                 d.app.prompt_modal,
                 Some(PromptModal::StashSave { paths: Some(ref p), .. }) if p == &vec!["f4.txt".to_string()]
@@ -674,9 +674,9 @@ fn e2e_with_checkout_autostash_off_git_refuses_as_it_would() {
             d.app.config.checkout_autostash = false;
 
             d.context_click_label("base");
-            d.click_label("\u{E3D4} Create Branch Here...");
+            d.click_label("\u{E3D4} Create Branch Here…");
             d.type_text("refused");
-            d.click_label("Create & Checkout");
+            d.click_label("Create & Check Out");
             d.run_until("git to refuse", |app| {
                 app.local_jobs_pending == 0
                     && app
@@ -710,7 +710,7 @@ fn e2e_settings_turn_auto_prune_and_checkout_autostash_off() {
 
             d.key(Key::Comma, Modifiers::CTRL);
             d.click_label("General");
-            d.click_label("Checkout with autostash");
+            d.click_label("Check Out with Autostash");
             assert!(!d.app.config.checkout_autostash);
             d.click_label("\u{E30C} Filter settings...");
             d.type_text("prune");
@@ -770,7 +770,7 @@ fn e2e_sidebar_picked_stashes_are_dropped_together() {
             Some(PromptModal::DestructiveConfirm { action: DestructiveAction::DropStashes { stash_refs }, .. })
                 if stash_refs == &["stash@{1}", "stash@{2}"]
         ));
-        d.click_label("Drop stashes");
+        d.click_label("Drop Stashes");
         d.run_until("the stashes to be dropped", |app| {
             app.prompt_modal.is_none()
                 && app
@@ -810,7 +810,7 @@ fn e2e_a_stash_and_its_files_are_named_where_they_are_shown() {
                 d.visible_labels()
             );
             assert!(
-                d.has("Apply") && d.has("Drop stash@{0}..."),
+                d.has("Apply Stash") && d.has("Drop Stash…"),
                 "{:?}",
                 d.visible_labels()
             );
@@ -989,7 +989,7 @@ fn e2e_a_stash_exported_from_its_menu_is_its_changes_and_applies_beside_unstaged
 
             // The graph's row of the stash: its message.
             d.context_click_label("my stash");
-            d.click_label("\u{EE52} Export 'stash@{0}' as Patch...");
+            d.click_label("\u{EE52} Export Stash as Patch…");
             assert!(
                 d.has_text_starting_with("Stash stash@{0} ("),
                 "{:?}",
@@ -1056,7 +1056,7 @@ fn e2e_a_stash_exported_from_its_menu_is_its_changes_and_applies_beside_unstaged
             );
 
             // To the working copy, with the dialog's defaults: beside the unstaged change.
-            d.click_label("Apply to Working Copy (git apply)");
+            d.click_label("Apply to the Working Tree (git apply)");
             d.click_label("Test Patch Cleanliness (apply --check)");
             d.settle();
             assert!(

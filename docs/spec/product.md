@@ -39,8 +39,9 @@ so that the cards can say where a feature is, and the [catalog](features/README.
 └──────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-- **Top bar**: the *File* and *Repository* menus, the repository and branch names (the repository name opens the
-  repository window), the *Graph* and *Compare* tabs, the repository tabs, the Settings gear and the panel toggles.
+- **Top bar**: the *File*, *Repository*, *View* and *Help* menus (gathered under *File* when the window is too narrow),
+  the repository and branch names (the repository name shows the Repositories view), the *Graph*, *Compare* and
+  *Reflog* tabs, the repository tabs, the Settings gear and the panel toggles.
 - **Action bar**: Undo and Redo, Fetch (its arrow picks Fetch or a pull mode), Pull, Push (right-click for *Push To…*),
   Branch, Stash, Pop, Terminal, Editor, Folder and Search; while git runs, a spinner with the command's name and
   **Cancel**.
@@ -57,12 +58,12 @@ so that the cards can say where a feature is, and the [catalog](features/README.
 - **Drawers** (bottom): the integrated **Terminal** and the **Git Console**, the log of every git command run.
 - **Status bar**: the status message (a failure stays 15 seconds and opens the Git Console when clicked), the zoom,
   the Terminal and Git Console toggles.
-- **Dialogs**: the repository window (Open, Clone, Init, hosting accounts), Create Pull Request, Add Worktree, Sparse
+- **Dialogs**: the Repositories window (Open, Clone, Init, hosting accounts), Create Pull Request, Add Worktree, Sparse
   Checkout, Range-Diff, Search Code, the prompts of each operation, and the confirmations of destructive ones.
 - **Command palette** (`Ctrl+Shift+P`): every action by name, with why it cannot run now; `Ctrl+P` opens a file.
-- **Settings** (`Ctrl+,`): a page that replaces the workbench, with the sections General, Confirmations, Git &
-  Identity, Editor & Line Endings, Submodules & Worktrees, Appearance, Graph View, Diff & Blame, External Tools,
-  Cloud & Forge Integrations, SSH, AI Assistant, Git LFS, Large Repositories and Shortcuts.
+- **Settings** (`Ctrl+,`): a page that replaces the workbench, with the pages General (Large Repositories at its
+  end), Appearance, Git & Identity, Cloud & Forge Integrations, SSH, Graph View, Submodules & Worktrees, Git LFS,
+  Diff, Blame & Merge, Editor & Line Endings, External Tools, Confirmations, AI Assistant and Keyboard Shortcuts.
 
 ## Settings
 

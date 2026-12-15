@@ -268,6 +268,12 @@ impl CtrlGitApp {
             SidebarAction::DeleteRemoteTagPrompt(tag) => {
                 self.confirm_delete_remote_tag(tag);
             }
+            SidebarAction::DeleteRemoteTagFrom { tag, remote } => {
+                self.open_dialog(
+                    self.repo_root.clone(),
+                    PromptModal::DeleteRemoteTagConfirm { tag, remote },
+                );
+            }
             SidebarAction::DeleteTag(name) => {
                 self.request_destructive(self.delete_tags(vec![name]));
             }
@@ -322,11 +328,7 @@ impl CtrlGitApp {
             SidebarAction::RevealPath(path) => {
                 self.reveal_path_in_folder(&path);
             }
-            SidebarAction::TerminalPath(path) => {
-                if let Err(e) = open_terminal(&path) {
-                    self.set_status(format!("Error opening terminal: {}", e));
-                }
-            }
+            SidebarAction::TerminalPath(path) => self.open_system_terminal(&path),
             SidebarAction::EditorPath(path) => {
                 if let Err(e) = ctrlgit_core::open_in_editor(&path, &self.config.editor_command) {
                     self.set_status(format!("Error opening editor: {}", e));
@@ -527,7 +529,7 @@ impl CtrlGitApp {
                 self.editor_from_files = true;
             }
             SidebarAction::OpenFileExternally(path) => self.open_file_in_external_editor(&path),
-            SidebarAction::LfsLock { path, lock } => self.lfs_lock(path, lock),
+            SidebarAction::LfsLock { path, lock } => self.lfs_lock(vec![path], lock),
             SidebarAction::TakeFileFromBranch(path) => self.take_file_from_branch(path),
             SidebarAction::OpenSparseCheckout => self.open_sparse_checkout(),
             SidebarAction::FilterGraphByPath(path) => {
@@ -680,10 +682,10 @@ impl CtrlGitApp {
             BranchAction::ToggleMute(branch) => {
                 if self.muted_branches.contains(&branch) {
                     self.muted_branches.remove(&branch);
-                    self.set_status(format!("Unmuted branch '{branch}' in graph"));
+                    self.set_status(format!("Showing branch '{branch}' in the graph again"));
                 } else {
                     self.muted_branches.insert(branch.clone());
-                    self.set_status(format!("Muted branch '{branch}' in graph"));
+                    self.set_status(format!("Hid branch '{branch}' in the graph"));
                 }
                 self.sidebar_state.muted_branches = self.muted_branches.clone();
                 self.refresh_state();
@@ -989,7 +991,7 @@ impl CtrlGitApp {
             } => {
                 let replaced = format!("{remote}/{remote_branch}");
                 let reason = format!(
-                    "Replaces '{replaced}' with '{local}': the commits only '{replaced}' has are deleted from it. Force with Lease refuses when one of them was never in '{local}' (someone else's), or when the remote changed since it was last fetched."
+                    "Replaces '{replaced}' with '{local}': the commits only '{replaced}' has are deleted from it. Force Push with Lease refuses when one of them was never in '{local}' (someone else's), or when the remote changed since it was last fetched."
                 );
                 let root = self.repo_root.clone();
                 self.open_dialog(
@@ -1079,14 +1081,23 @@ impl CtrlGitApp {
     }
 
     /// What the command palette needs to know of the window to say which commands can run:
-    /// read from what the app already holds, never git or the disk (it runs every frame the
-    /// palette is open).
+    /// read from what the app already holds, never git (it runs every frame the palette is
+    /// open). The one disk read is LFS's: `.gitattributes` and the store, at most every two
+    /// seconds (`lfs_local_state_cached`), and whether git-lfs is there, once per process.
     pub(crate) fn palette_context(&self) -> PaletteContext {
         let repo = self.repo_state.as_ref();
         let forge_remote = repo.is_some_and(crate::branch_menu::has_forge_remote);
         let health = self.repo_health();
         let to_drop = self.selected_commits_to_drop();
+        let lfs_installed = ctrlgit_core::ops::is_lfs_installed();
+        let uses_lfs = lfs_installed
+            && repo.is_some_and(|r| {
+                let lfs = crate::inspector::lfs_local_state_cached(&self.repaint, &r.root);
+                lfs.has_lfs_attributes || lfs.has_lfs_objects
+            });
         PaletteContext {
+            lfs_installed,
+            uses_lfs,
             has_repo: repo.is_some(),
             has_commits: repo.is_some_and(|r| r.head.is_some()),
             on_branch: repo.is_some_and(|r| r.head.is_some() && r.branch.is_some()),
@@ -1456,8 +1467,11 @@ impl CtrlGitApp {
             PaletteCommand::ForcePush => self.open_force_push(None),
             PaletteCommand::SwitchBranch => {
                 let items = self.branch_pick_items(true, true);
-                self.command_palette
-                    .open_pick(PickKind::SwitchBranch, "Switch to branch", items);
+                self.command_palette.open_pick(
+                    PickKind::SwitchBranch,
+                    crate::labels::CHECK_OUT_BRANCH,
+                    items,
+                );
             }
             PaletteCommand::MergeIntoCurrent => {
                 let items = self.branch_pick_items(true, true);
@@ -1771,17 +1785,11 @@ impl CtrlGitApp {
             PaletteCommand::InitRepo => self.open_init_dialog(),
             PaletteCommand::RevealInFileManager => {
                 let root = self.repo_root.clone();
-                self.set_status(format!("Opened '{root}' in file manager"));
-                let shown = root.clone();
-                let ctx = self.repaint.clone();
-                crate::external::open(&ctx, root, move |e| {
-                    format!("Could not reveal '{shown}' in file manager: {e}")
-                });
+                self.reveal_path_in_folder(&root);
             }
             PaletteCommand::OpenInTerminal => {
-                if let Err(e) = open_terminal(&self.repo_root) {
-                    self.set_status(format!("Could not open a terminal: {e}"));
-                }
+                let root = self.repo_root.clone();
+                self.open_system_terminal(&root);
             }
             PaletteCommand::OpenInEditor => self.open_repository_in_external_editor(),
             PaletteCommand::OpenIdentitySettings => {
@@ -2254,7 +2262,7 @@ impl CtrlGitApp {
                 self.sidebar_state.muted_stashes.clear();
                 self.sidebar_state.hide_tags = false;
                 self.sidebar_state.hide_stashes = false;
-                self.set_status("Unmuted all branches, tags, and stashes in graph");
+                self.set_status("Showing all hidden branches, tags and stashes in the graph again");
                 self.refresh_state();
             }
             PaletteCommand::ViewLfsLocks => {
