@@ -596,7 +596,7 @@ fn flowb_finish_after_a_cancel_whose_autostash_conflicts_is_undone() {
             d.run_until("the question", |app| {
                 matches!(
                     app.prompt_modal,
-                    Some(PromptModal::UndoStashApplyConfirm(_))
+                    Some(PromptModal::UndoStashApplyConfirm(..))
                 )
             });
             d.settle_until_still();

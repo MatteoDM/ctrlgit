@@ -296,6 +296,9 @@ fn gitmodules_note(ui: &mut egui::Ui, what: &str, run: &mut Option<DialogRun>) -
 pub struct SubmoduleDiscardForm {
     pub path: String,
     pub preview: Option<Result<SubmoduleDiscardPreview, String>>,
+    /// What the bin would make of what the discard gives it, read with `preview`: without and
+    /// with its untracked files (`remove_untracked` picks one).
+    pub bin: [ctrlgit_core::ops::BinRead; 2],
     pub remove_untracked: bool,
     /// The number of the read whose answer it waits for ([`preview_id`]).
     pub reading: u64,
@@ -310,8 +313,12 @@ fn next_reading() -> u64 {
     NEXT_READING.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
 }
 
-/// What the preview of a discard read, waiting for its dialog.
-type PreviewAnswer = Option<Result<SubmoduleDiscardPreview, String>>;
+/// What the preview of a discard read, waiting for its dialog, with what the bin would make of
+/// what it gives it ([`SubmoduleDiscardForm::bin`]).
+type PreviewAnswer = Option<(
+    Result<SubmoduleDiscardPreview, String>,
+    [ctrlgit_core::ops::BinRead; 2],
+)>;
 
 /// Where the preview of the discard read number `reading` waits for its dialog.
 fn preview_id(reading: u64) -> egui::Id {
@@ -326,6 +333,10 @@ type LostAnswer = Option<Result<ctrlgit_core::ops::SubmoduleWorkLost, String>>;
 /// `.git` folder inside the submodule that the deletion moves there; `Ok(None)` when it has none,
 /// an error when it cannot be deleted safely.
 type CloneAnswer = Option<Result<Option<(String, bool)>, String>>;
+
+/// What *Delete Submodule* reads when it opens: what is lost, its clone, and what the bin would
+/// make of what the deletion gives it ([`SubmoduleDeleteForm::bin`]).
+type DeleteAnswer = (LostAnswer, CloneAnswer, [ctrlgit_core::ops::BinRead; 2]);
 
 /// Where what deleting a submodule loses, read number `reading`, waits for its dialog.
 fn lost_id(reading: u64) -> egui::Id {
@@ -343,6 +354,9 @@ pub struct SubmoduleDeleteForm {
     pub lost: LostAnswer,
     /// The folder of its clone, read with `lost`: `None` while it is read.
     pub clone: CloneAnswer,
+    /// What the bin would make of what the deletion gives it, read with `lost`: without and with
+    /// its clone (`remove_clone` picks one).
+    pub bin: [ctrlgit_core::ops::BinRead; 2],
     pub remove_clone: bool,
     /// The number of the read whose answer it waits for ([`lost_id`]).
     pub reading: u64,
@@ -364,9 +378,16 @@ pub struct SubmoduleDeinitForm {
     /// Whether git refuses it without *Force*, read with `lost` (`ops::deinit_needs_force`: also a
     /// HEAD or a staged commit other than the one recorded, which `lost` does not count).
     pub needs_force: bool,
+    /// What the bin would make of what *Force* gives it, read with `lost` (without *Force* git
+    /// deletes at most what it does with it).
+    pub bin: ctrlgit_core::ops::BinRead,
     /// The number of the read whose answer it waits for ([`deinit_lost_id`]).
     pub reading: u64,
 }
+
+/// What *Deinitialize Submodule* reads when it opens: what is lost, whether git refuses it
+/// without *Force*, and what the bin would make of what *Force* gives it.
+type DeinitAnswer = (LostAnswer, bool, ctrlgit_core::ops::BinRead);
 
 /// Where what deinitializing a submodule loses, read number `reading`, waits for its dialog.
 fn deinit_lost_id(reading: u64) -> egui::Id {
@@ -464,6 +485,7 @@ impl CtrlGitApp {
             PromptModal::DiscardSubmodule(Box::new(SubmoduleDiscardForm {
                 path: path.to_string(),
                 preview: None,
+                bin: Default::default(),
                 remove_untracked: false,
                 reading,
             })),
@@ -473,8 +495,32 @@ impl CtrlGitApp {
             root,
             "submodule changes",
             move |root| {
-                ctrlgit_core::ops::submodule_discard_preview(root, &read_path)
-                    .map_err(|e| e.to_string())
+                let preview = ctrlgit_core::ops::submodule_discard_preview(root, &read_path)
+                    .map_err(|e| e.to_string());
+                // What the bin would make of it, said before the click (Windows verification of
+                // 2026-12-02, section 9), from this read; with its untracked files only when it
+                // has some.
+                let bins = match &preview {
+                    Ok(read) => {
+                        let bin = |remove_untracked| {
+                            ctrlgit_core::ops::submodule_discard_bin(
+                                root,
+                                &read_path,
+                                read,
+                                remove_untracked,
+                            )
+                        };
+                        let without = bin(false);
+                        let with = if read.untracked.is_empty() {
+                            without.clone()
+                        } else {
+                            bin(true)
+                        };
+                        [without, with]
+                    }
+                    Err(_) => Default::default(),
+                };
+                (preview, bins)
             },
             move |app, preview| {
                 let waits = |modal: &PromptModal| {
@@ -516,6 +562,7 @@ impl CtrlGitApp {
                 name: name.clone(),
                 lost: None,
                 clone: None,
+                bin: Default::default(),
                 remove_clone: false,
                 reading,
                 gitmodules_unstaged,
@@ -529,14 +576,29 @@ impl CtrlGitApp {
                     .map_err(|e| e.to_string());
                 // The clone of this working tree, as the deletion finds it (in a linked
                 // worktree under its own Git directory), named as it is.
-                let clone = ctrlgit_core::ops::submodule_clone_to_delete(root, &path, &name)
+                let found = ctrlgit_core::ops::submodule_clone_to_delete(root, &path, &name);
+                // What the bin would make of what the deletion gives it: what `deinit -f` deletes
+                // of its folder, then its clone with it when that is ticked, checked as a whole
+                // (Windows verification of 2026-12-02, section 9).
+                let work = ctrlgit_core::ops::bin_read(
+                    root,
+                    &ctrlgit_core::ops::WorkingTreeAction::Deinit {
+                        path: path.clone(),
+                        force: true,
+                    },
+                );
+                let with_clone = match &found {
+                    Ok(Some(clone)) => work.with_also(std::slice::from_ref(&clone.dir)),
+                    _ => work.clone(),
+                };
+                let clone = found
                     .map(|clone| {
                         clone.map(|clone| (shown_clone_dir(root, &clone.dir), clone.moved_there))
                     })
                     .map_err(|e| e.to_string());
-                (lost, clone)
+                (lost, clone, [work, with_clone])
             },
-            move |app, (lost, clone)| {
+            move |app, (lost, clone, bin)| {
                 let waits = |modal: &PromptModal| {
                     matches!(modal, PromptModal::DeleteSubmodule(form) if form.reading == reading)
                 };
@@ -544,7 +606,7 @@ impl CtrlGitApp {
                     return;
                 }
                 app.repaint.data_mut(|d| {
-                    d.insert_temp::<(LostAnswer, CloneAnswer)>(id, (Some(lost), Some(clone)))
+                    d.insert_temp::<DeleteAnswer>(id, (Some(lost), Some(clone), bin))
                 });
                 app.repaint.request_repaint();
             },
@@ -569,6 +631,7 @@ impl CtrlGitApp {
                 force: false,
                 lost: None,
                 needs_force: false,
+                bin: Default::default(),
                 reading,
             })),
         );
@@ -577,17 +640,27 @@ impl CtrlGitApp {
             move |root| {
                 let lost = ctrlgit_core::ops::submodule_uncommitted(root, &path)
                     .map_err(|e| e.to_string());
-                (lost, ctrlgit_core::ops::deinit_needs_force(root, &path))
+                // What the bin would make of what `deinit -f` deletes (Windows verification of
+                // 2026-12-02, section 9).
+                let bin = ctrlgit_core::ops::bin_read(
+                    root,
+                    &ctrlgit_core::ops::WorkingTreeAction::Deinit {
+                        path: path.clone(),
+                        force: true,
+                    },
+                );
+                (lost, ctrlgit_core::ops::deinit_needs_force(root, &path), bin)
             },
-            move |app, (lost, needs_force)| {
+            move |app, (lost, needs_force, bin)| {
                 let waits = |modal: &PromptModal| {
                     matches!(modal, PromptModal::DeinitSubmodule(form) if form.reading == reading)
                 };
                 if !app.a_dialog_waits(waits) {
                     return;
                 }
-                app.repaint
-                    .data_mut(|d| d.insert_temp::<(LostAnswer, bool)>(id, (Some(lost), needs_force)));
+                app.repaint.data_mut(|d| {
+                    d.insert_temp::<DeinitAnswer>(id, (Some(lost), needs_force, bin))
+                });
                 app.repaint.request_repaint();
             },
         );
@@ -1217,10 +1290,13 @@ pub(super) fn render_discard_submodule(
         *close = true;
     }
     let path = form.path.clone();
-    if form.preview.is_none() {
-        form.preview = ui
+    if form.preview.is_none()
+        && let Some((preview, bin)) = ui
             .data_mut(|d| d.remove_temp::<PreviewAnswer>(preview_id(form.reading)))
-            .flatten();
+            .flatten()
+    {
+        form.preview = Some(preview);
+        form.bin = bin;
     }
     let preview = match &form.preview {
         None => {
@@ -1394,7 +1470,12 @@ pub(super) fn render_discard_submodule(
     if let Some(kept) = kept {
         sentence(ui, kept, text_secondary());
     }
-    if !preview.changed.is_empty() || (form.remove_untracked && !preview.untracked.is_empty()) {
+    // A bin that would not keep what goes: said in place of the bin's promise, and nothing runs
+    // (Windows verification of 2026-12-02, section 9); or how long the bin takes.
+    let bin_refusal = bin_said(ui, &form.bin[usize::from(form.remove_untracked)], "discard");
+    if bin_refusal.is_none()
+        && (!preview.changed.is_empty() || (form.remove_untracked && !preview.untracked.is_empty()))
+    {
         sentence(ui, discard_note(), text_muted());
     }
     ui.add_space(10.0);
@@ -1403,7 +1484,9 @@ pub(super) fn render_discard_submodule(
             *close = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let in_the_way = preview.untracked_in_the_way(&path, form.remove_untracked);
+            let in_the_way = preview
+                .untracked_in_the_way(&path, form.remove_untracked)
+                .or(bin_refusal);
             if ui
                 .add_enabled(
                     in_the_way.is_none(),
@@ -1531,6 +1614,44 @@ fn work_lost_words(lost: &ctrlgit_core::ops::SubmoduleWorkLost) -> String {
     }
 }
 
+/// What a submodule dialog says of the bin from `bin` (`prompt_modal::bin_read_note`), `noun`
+/// being its action: a refusal in red, returned for its button's tooltip; or how long the bin
+/// takes.
+fn bin_said(ui: &mut egui::Ui, bin: &ctrlgit_core::ops::BinRead, noun: &str) -> Option<String> {
+    let (note, refused) = super::prompt_modal::bin_read_note(bin, noun)?;
+    ui.add_space(4.0);
+    sentence(ui, note.clone(), if refused { danger() } else { warning() });
+    let name = ctrlgit_core::trash::bin_name();
+    refused.then(|| {
+        if bin.not_checked {
+            format!(
+                "The {noun} can't run as it is: what the {name} would keep could not be checked"
+            )
+        } else {
+            format!("The {noun} can't run as it is: the {name} would not keep its files")
+        }
+    })
+}
+
+/// Why a submodule dialog promises nothing of the bin for what goes (`BinRead::refusal`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum BinWithheld {
+    /// The bin is promised (or off): no refusal.
+    No,
+    /// The bin would not keep the files.
+    Refused,
+    /// What the bin would keep could not be checked.
+    NotChecked,
+}
+
+fn withheld(bin: &ctrlgit_core::ops::BinRead) -> BinWithheld {
+    match (&bin.refusal, bin.not_checked) {
+        (None, _) => BinWithheld::No,
+        (Some(_), false) => BinWithheld::Refused,
+        (Some(_), true) => BinWithheld::NotChecked,
+    }
+}
+
 /// Where discarded files go, as the other discards say it.
 fn discard_note() -> String {
     if ctrlgit_core::trash::discards_go_to_trash() {
@@ -1575,12 +1696,15 @@ pub(super) fn render_delete_submodule(
         text_bright(),
     );
     if form.lost.is_none()
-        && let Some((lost, clone)) =
-            ui.data_mut(|d| d.remove_temp::<(LostAnswer, CloneAnswer)>(lost_id(form.reading)))
+        && let Some((lost, clone, bin)) =
+            ui.data_mut(|d| d.remove_temp::<DeleteAnswer>(lost_id(form.reading)))
     {
         form.lost = lost;
         form.clone = clone;
+        form.bin = bin;
     }
+    // The bin would not keep what goes: no promise of it (said below, with why).
+    let bin_refused = withheld(&form.bin[usize::from(form.remove_clone)]);
     match &form.lost {
         None => {
             ui.add_space(4.0);
@@ -1598,7 +1722,14 @@ pub(super) fn render_delete_submodule(
         // -f` deletes them (code review 2026-12-01, C4).
         Some(Ok(lost)) if !lost.not_checked_out.is_empty() => {
             ui.add_space(4.0);
-            let fate = if ctrlgit_core::trash::discards_go_to_trash() {
+            let fate = if bin_refused == BinWithheld::Refused {
+                format!("are not kept by the {}", ctrlgit_core::trash::bin_name())
+            } else if bin_refused == BinWithheld::NotChecked {
+                format!(
+                    "may not be kept by the {} (it could not be checked)",
+                    ctrlgit_core::trash::bin_name()
+                )
+            } else if ctrlgit_core::trash::discards_go_to_trash() {
                 format!("go to the {} first", ctrlgit_core::trash::bin_name())
             } else {
                 "are deleted with it".to_string()
@@ -1621,7 +1752,7 @@ pub(super) fn render_delete_submodule(
                 format!(
                     "{} What no commit holds goes with its folder, {}: {}.",
                     Codicon::Warning.glyph(),
-                    work_fate(),
+                    work_fate(bin_refused),
                     work_lost_words(lost)
                 ),
                 warning(),
@@ -1701,21 +1832,28 @@ pub(super) fn render_delete_submodule(
     {
         form.gitmodules_unstaged = false;
     }
+    let bin_refusal = bin_said(ui, &form.bin[usize::from(form.remove_clone)], "deletion");
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         if safe_choice(ui, "Cancel", focus_now) {
             *close = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let why_not = if form.gitmodules_unstaged {
+                Some(
+                    "Stage .gitmodules first: git rm refuses to delete a submodule while it has \
+                     changes that are not staged"
+                        .to_string(),
+                )
+            } else {
+                bin_refusal
+            };
             if ui
                 .add_enabled(
-                    !form.gitmodules_unstaged,
+                    why_not.is_none(),
                     solid_button("Delete Submodule", Tone::Danger),
                 )
-                .on_disabled_hover_text(
-                    "Stage .gitmodules first: git rm refuses to delete a submodule while it has \
-                     changes that are not staged",
-                )
+                .on_disabled_hover_text(why_not.unwrap_or_default())
                 .clicked()
             {
                 let (path, name, remove_clone) =
@@ -1764,8 +1902,20 @@ pub(super) fn render_delete_submodule(
 
 /// Where the work a submodule's folder holds goes when `deinit` deletes the folder, as the
 /// setting is now: the bin, or nowhere (code review 2026-12-01b, M2).
-fn work_fate() -> String {
-    if ctrlgit_core::trash::discards_go_to_trash() {
+/// `withheld`: the bin would not keep it, or that could not be checked
+/// (`prompt_modal::bin_read_note`), which the dialog says below: the bin is then no promise.
+fn work_fate(withheld: BinWithheld) -> String {
+    if withheld == BinWithheld::Refused {
+        format!(
+            "which the {} would not keep",
+            ctrlgit_core::trash::bin_name()
+        )
+    } else if withheld == BinWithheld::NotChecked {
+        format!(
+            "which the {} may not keep (it could not be checked)",
+            ctrlgit_core::trash::bin_name()
+        )
+    } else if ctrlgit_core::trash::discards_go_to_trash() {
         format!("to the {} first", ctrlgit_core::trash::bin_name())
     } else {
         "deleted for good".to_string()
@@ -1794,15 +1944,18 @@ pub(super) fn render_deinit_submodule(
         text_bright(),
     );
     if form.lost.is_none()
-        && let Some((lost, needs_force)) =
-            ui.data_mut(|d| d.remove_temp::<(LostAnswer, bool)>(deinit_lost_id(form.reading)))
+        && let Some((lost, needs_force, bin)) =
+            ui.data_mut(|d| d.remove_temp::<DeinitAnswer>(deinit_lost_id(form.reading)))
     {
         form.lost = lost;
         form.needs_force = needs_force;
+        form.bin = bin;
     }
     // Whether git refuses it without Force, as git decides it (`git rm -qn`): uncommitted work,
     // another commit checked out or staged, files in the folder of one not checked out.
     let refused_without_force = form.needs_force;
+    // The bin would not keep what goes: no promise of it (said below, with why).
+    let bin_refused = withheld(&form.bin);
     match &form.lost {
         None => {
             ui.add_space(4.0);
@@ -1818,8 +1971,21 @@ pub(super) fn render_deinit_submodule(
         }
         Some(Ok(lost)) if !lost.not_checked_out.is_empty() => {
             ui.add_space(4.0);
-            let what = if form.force {
-                format!("which Force deletes: these go {}:", work_fate())
+            let what = if form.force && bin_refused == BinWithheld::Refused {
+                format!(
+                    "which Force deletes, and the {} would not keep:",
+                    ctrlgit_core::trash::bin_name()
+                )
+            } else if form.force && bin_refused == BinWithheld::NotChecked {
+                format!(
+                    "which Force deletes, and the {} may not keep (it could not be checked):",
+                    ctrlgit_core::trash::bin_name()
+                )
+            } else if form.force {
+                format!(
+                    "which Force deletes: these go {}:",
+                    work_fate(BinWithheld::No)
+                )
             } else {
                 "which git refuses to delete without Force:".to_string()
             };
@@ -1863,7 +2029,7 @@ pub(super) fn render_deinit_submodule(
                 format!(
                     "{} What no commit holds goes with its folder{even}, {}: {}.",
                     Codicon::Warning.glyph(),
-                    work_fate(),
+                    work_fate(bin_refused),
                     work_lost_words(lost)
                 )
             };
@@ -1895,20 +2061,33 @@ pub(super) fn render_deinit_submodule(
         "Force (--force: delete its uncommitted work too)",
     ));
     let blocked = refused_without_force && !form.force;
+    // Without Force git refuses what would need the bin then: said once Force is ticked, or when
+    // git deletes it all the same (its ignored files).
+    let bin_refusal = if blocked {
+        None
+    } else {
+        bin_said(ui, &form.bin, "deinitialization")
+    };
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         if safe_choice(ui, "Cancel", focus_now) {
             *close = true;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let why_not = if blocked {
+                Some(
+                    "Tick Force: git refuses to delete uncommitted work without --force"
+                        .to_string(),
+                )
+            } else {
+                bin_refusal
+            };
             if ui
                 .add_enabled(
-                    !blocked,
+                    why_not.is_none(),
                     solid_button("Deinitialize Submodule", Tone::Danger),
                 )
-                .on_disabled_hover_text(
-                    "Tick Force: git refuses to delete uncommitted work without --force",
-                )
+                .on_disabled_hover_text(why_not.unwrap_or_default())
                 .clicked()
             {
                 let (path, force) = (form.path.clone(), form.force);
@@ -2153,5 +2332,24 @@ mod tests {
         assert_eq!(url_change_note(&stale, &stale), None);
         let remote_only = state("/r", &[("a", "new", drift(None))]);
         assert_eq!(url_change_note(&before, &remote_only), None);
+    }
+
+    /// A read of the bin that failed keeps the submodule dialogs' buttons off and says it could
+    /// not be checked, never that the bin would not keep the work (second counter-review of the
+    /// 0.33 plan, phase 8).
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn submodule_delete__a_bin_read_that_failed_is_said_as_not_checked() {
+        use ctrlgit_core::ops::BinRead;
+        let failed = BinRead::not_checked("boom");
+        assert_eq!(withheld(&failed), BinWithheld::NotChecked);
+        assert!(work_fate(withheld(&failed)).contains("could not be checked"));
+        let refused = BinRead {
+            refusal: Some("This can't run with the bin".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(withheld(&refused), BinWithheld::Refused);
+        assert!(work_fate(withheld(&refused)).contains("would not keep"));
+        assert_eq!(withheld(&BinRead::default()), BinWithheld::No);
     }
 }

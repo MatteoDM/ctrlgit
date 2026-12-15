@@ -2347,12 +2347,17 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
         };
         InprocResult::Ok((items, entries))
     })?;
+    // The untracked repositories the walk found, each a candidate for a type change below.
+    let mut walked_repositories: Vec<Vec<u8>> = Vec::new();
     for entry in walked_entries {
         use gix::dir::entry::{Kind, Status};
         if entry.status != Status::Untracked {
             continue;
         }
         let mut path = entry.rela_path.to_vec();
+        if matches!(entry.disk_kind, Some(Kind::Repository)) {
+            walked_repositories.push(path.clone());
+        }
         if matches!(entry.disk_kind, Some(Kind::Directory | Kind::Repository)) {
             path.push(b'/');
         }
@@ -2449,6 +2454,63 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
             tracked.entry(path).or_insert(*b"  ")[1] = b'M';
         }
     }
+    // A file of the index where a repository now stands (a clone made where a file was): git
+    // never lists `f/` as untracked, its name being in the index (`index_name_is_other`; the
+    // index only: after `git rm f` git lists `D  f` and `?? f/`), and calls the file a type
+    // change, ` T f`, when the repository's HEAD names a commit (`check_removed`, which looks at
+    // no ignore rule), else deleted; gitoxide had ` D f` and `?? f/` (Windows verification of the
+    // 0.33 plan, phase 8).
+    if !walked_repositories.is_empty() {
+        use gix::bstr::ByteSlice;
+        untracked.retain(|listed| {
+            listed.strip_suffix(b"/").is_none_or(|folder| {
+                !walked_repositories
+                    .iter()
+                    .any(|repo| repo.as_slice() == folder)
+                    || index.entry_by_path(folder.as_bstr()).is_none()
+            })
+        });
+    }
+    // Each file deleted from the working tree is looked at once, also where the walk saw nothing
+    // (an ignored folder) or did not run (untracked files hidden); each folder above is looked at
+    // once for all the files it held, as after deleting a whole folder.
+    let deleted: Vec<Vec<u8>> = tracked
+        .iter()
+        .filter(|(_, [_, worktree])| *worktree == b'D')
+        .map(|(path, _)| path.clone())
+        .collect();
+    if !deleted.is_empty() {
+        let workdir = repo.workdir().ok_or("no working tree")?;
+        let mut folders: std::collections::HashMap<std::path::PathBuf, bool> = Default::default();
+        for path in deleted {
+            let relative = gix::path::from_byte_slice(&path).map_err(err)?;
+            let at = workdir.join(relative);
+            // Each folder above it must be a folder, not a link to one: git's `check_removed`
+            // calls a file under a symbolic link removed (`has_symlink_leading_path`).
+            let mut folder = workdir.to_path_buf();
+            let mut parents_there = true;
+            if let Some(parent) = relative.parent() {
+                for part in parent.components() {
+                    folder.push(part);
+                    let there = *folders.entry(folder.clone()).or_insert_with(|| {
+                        std::fs::symlink_metadata(&folder).is_ok_and(|m| m.is_dir())
+                    });
+                    if !there {
+                        parents_there = false;
+                        break;
+                    }
+                }
+            }
+            if !parents_there || !std::fs::symlink_metadata(&at).is_ok_and(|m| !m.is_file()) {
+                continue;
+            }
+            if nested_head_resolves(&at)?
+                && let Some([_, worktree]) = tracked.get_mut(&path)
+            {
+                *worktree = b'T';
+            }
+        }
+    }
     // A conflicted path has no stage-0 entry, so the walk also finds its file as untracked: one
     // row, as git lists it. A staged deletion still on disk (`git rm --cached`) is two rows in
     // git, `D  f` and `?? f`: kept.
@@ -2537,6 +2599,28 @@ fn undeclared_gitlinks_moved(
         }
     }
     Ok(moved)
+}
+
+/// Whether `folder` is a repository whose HEAD names a commit, as git's `resolve_gitlink_ref`
+/// finds it: a `.git` folder or file in it, read by gitoxide. A repository with no commit, or
+/// one neither reads, is not one; one git reads and gitoxide does not sends the status to git.
+fn nested_head_resolves(folder: &std::path::Path) -> InprocResult<bool> {
+    if std::fs::symlink_metadata(folder.join(".git")).is_err() {
+        return Ok(false);
+    }
+    let resolves = gix::open_opts(folder, gix::open::Options::isolated())
+        .ok()
+        .and_then(|inner| {
+            inner
+                .head()
+                .ok()
+                .map(|head| !head.is_unborn() && head.id().is_some())
+        })
+        .unwrap_or(false);
+    if !resolves && git_reads_what_gix_does_not(folder) {
+        return Err("a repository where a file was that gitoxide cannot read".into());
+    }
+    Ok(resolves)
 }
 
 /// Whether the repository whose working tree is `folder` uses a format git reads and gitoxide

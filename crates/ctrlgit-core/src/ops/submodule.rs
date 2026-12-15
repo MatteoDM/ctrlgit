@@ -1996,14 +1996,48 @@ pub(crate) fn discard_submodule_preview(
     })
 }
 
+/// What the system's bin would make of what *Discard Submodule Changes* gives it, with or without
+/// its untracked files, from `preview`, the dialog's own read ([`submodule_discard_preview`]),
+/// without reading it again ([`super::bin_read`]; counter-review of the 0.33 plan, phase 8).
+pub fn submodule_discard_bin(
+    root: &str,
+    path: &str,
+    preview: &SubmoduleDiscardPreview,
+    remove_untracked: bool,
+) -> super::working_tree_preview::BinRead {
+    use super::working_tree_preview::{
+        BinRead, as_preview, bin_read_of, refused_by_the_bin, the_bin_is_read,
+    };
+    if !the_bin_is_read() {
+        return BinRead::default();
+    }
+    let read = crate::git::exec::refusing_bare_repositories(|| {
+        discard_submodule_preview_of(root, path, preview.clone(), remove_untracked)
+    });
+    match as_preview(read) {
+        Ok(read) => bin_read_of(root, refused_by_the_bin(root, read)),
+        Err(error) => BinRead::not_checked(&error.to_string()),
+    }
+}
+
 /// [`discard_submodule_preview`], read.
 fn read_discard_submodule_preview(
     root: &str,
     path: &str,
     remove_untracked: bool,
 ) -> AppResult<super::working_tree_preview::WorkingTreePreview> {
-    use super::working_tree_preview::{KeptPath, KeptWhy, WorkingTreePreview};
     let preview = submodule_discard_preview(root, path)?;
+    discard_submodule_preview_of(root, path, preview, remove_untracked)
+}
+
+/// [`discard_submodule_preview`] of `preview`, the submodule's own read.
+fn discard_submodule_preview_of(
+    root: &str,
+    path: &str,
+    preview: SubmoduleDiscardPreview,
+    remove_untracked: bool,
+) -> AppResult<super::working_tree_preview::WorkingTreePreview> {
+    use super::working_tree_preview::{KeptPath, KeptWhy, WorkingTreePreview};
     if let Some(refusal) = preview.refusal.clone() {
         return Ok(WorkingTreePreview::refused(refusal));
     }

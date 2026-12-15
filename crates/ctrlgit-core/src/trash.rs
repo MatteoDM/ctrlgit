@@ -81,15 +81,27 @@ pub fn move_to_trash(paths: &[PathBuf]) -> Result<(), String> {
     }
 }
 
+/// Whether the bin files are given to may refuse them ([`why_the_bin_would_not_keep_them`]): the
+/// Recycle Bin of Windows, and the tests' bin. The Trash of macOS and Linux never does, so a
+/// question has nothing to read for it: its git processes would buy nothing there (counter-review
+/// of the 0.33 plan, phase 8).
+pub fn the_bin_may_refuse() -> bool {
+    !SYSTEM.load(Ordering::Relaxed) || cfg!(windows)
+}
+
 /// Why the system's bin would not keep `paths` (absolute), which [`move_to_trash`] then refuses
 /// before touching anything: a network drive, and on Windows a removable drive, a bin set to
 /// delete at once or turned off by a group policy, or one smaller than what it is given, which
 /// Windows empties to make room, the files just moved included (Windows verification of
 /// 2026-12-02). A discard's question reads it with what goes to the bin, so that it says it
-/// before the click. `None` with the tests' bin, or where the bin keeps them.
+/// before the click. `None` where the bin keeps them; with the tests' bin, only what
+/// [`refuse_under_for_tests`] refuses.
 pub fn why_the_bin_would_not_keep_them(paths: &[PathBuf]) -> Option<String> {
-    if !SYSTEM.load(Ordering::Relaxed) || paths.is_empty() {
+    if paths.is_empty() {
         return None;
+    }
+    if !SYSTEM.load(Ordering::Relaxed) {
+        return refused_for_tests(paths);
     }
     #[cfg(windows)]
     {
@@ -205,7 +217,7 @@ fn why_the_bin_would_not_keep(drive: &str, bin: BinOfDrive, bytes: u64) -> Optio
     match bin.max_capacity_mb {
         // The files are measured only until they are past it: no size of theirs to say.
         Some(capacity) if bytes > capacity.saturating_mul(MB) => Some(format!(
-            "on {drive} it holds at most {}, less than these files take on the disk: Windows would make room by deleting them for good. Make it larger in its Properties, or discard fewer files at a time",
+            "on {drive} it holds at most {}, less than these files take on the disk: Windows would make room by deleting them for good. Make it larger in its Properties, or throw fewer files away at a time",
             megabytes(capacity.saturating_mul(MB))
         )),
         _ => None,
@@ -477,9 +489,48 @@ pub fn stand_in_folder() -> PathBuf {
         .clone()
 }
 
+/// The folders under which the tests' bin refuses what it is given ([`refuse_under_for_tests`]).
+static REFUSED_FOR_TESTS: std::sync::Mutex<Vec<PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Makes the tests' bin refuse anything under `folder` from now on, as Windows' bin refuses a
+/// file it would not keep ([`why_the_bin_would_not_keep_them`]): the question, and the action
+/// after it, then stop before touching anything. For a test of what CtrlGit says then, in its own
+/// throwaway folder (other tests are not under it). The app never calls it.
+#[doc(hidden)]
+pub fn refuse_under_for_tests(folder: &Path) {
+    let mut refused = REFUSED_FOR_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    refused.push(folder.to_path_buf());
+    // The same folder as the app may write it (macOS `/private/var`, Windows `\\?\`).
+    if let Ok(canonical) = folder.canonicalize() {
+        refused.push(canonical);
+    }
+}
+
+/// Why the tests' bin refuses `paths`: one is under a folder of [`refuse_under_for_tests`].
+fn refused_for_tests(paths: &[PathBuf]) -> Option<String> {
+    let refused = REFUSED_FOR_TESTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    paths
+        .iter()
+        .find(|path| refused.iter().any(|folder| path.starts_with(folder)))
+        .map(|path| {
+            format!(
+                "the tests' bin is set to refuse {}: it would not keep it",
+                path.display()
+            )
+        })
+}
+
 /// Tests' bin: each operation's files go to a numbered folder of [`stand_in_folder`], with
-/// their names, by rename, as a bin on the same drive does.
+/// their names, by rename, as a bin on the same drive does. It refuses what
+/// [`refuse_under_for_tests`] says, before touching anything.
 fn stand_in_trash(paths: &[PathBuf]) -> Result<(), String> {
+    if let Some(why) = refused_for_tests(paths) {
+        return Err(why);
+    }
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let folder = stand_in_folder().join(NEXT.fetch_add(1, Ordering::Relaxed).to_string());
     std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;

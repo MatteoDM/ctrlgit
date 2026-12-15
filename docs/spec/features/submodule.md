@@ -392,7 +392,8 @@ Puts a submodule back as this repository records it: its changed files back, its
 ticked, its HEAD at the recorded commit, after saying what goes.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::submodule_discard_preview(root, path) -> AppResult<SubmoduleDiscardPreview>`, then
+- **Function**: `ctrlgit_core::ops::submodule_discard_preview(root, path) -> AppResult<SubmoduleDiscardPreview>` (with
+  `ops::submodule_discard_bin(root, path, &preview, remove_untracked) -> BinRead` from it), then
   `ctrlgit_core::ops::discard_submodule_changes(root, path, shown, remove_untracked) -> AppResult<Discarded>`
 - **Implemented in**: `CtrlGitApp::open_discard_submodule_in`, `render_discard_submodule`
   (`crates/ctrlgit-ui/src/app/submodules.rs`).
@@ -425,10 +426,12 @@ ticked, its HEAD at the recorded commit, after saying what goes.
   changed since the dialog read it: *Nothing was discarded: submodule '<path>' has changed since its confirmation was
   read. Open Discard Submodule Changes again to see what it would discard now.*; a repository of the user's where the
   recorded commit has a file, or a recorded commit not fetched yet; a failure after files went: *Discarded the changes
-  of <…>, but then: <error>*.
+  of <…>, but then: <error>*. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (`ops::submodule_discard_bin`, from the dialog's own read; a read that fails keeps the button off too) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns **Discard Submodule Changes** off (read with and without *Also delete…*).
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard`, `submodule.status`.
 - **Tested by**: `crates/ctrlgit-core/tests/submodule_management.rs::discard_puts_the_submodule_back_and_says_first_what_it_throws_away`,
+  `crates/ctrlgit-core/tests/bin_read.rs::submodule_discard__the_bin_read_says_its_refusal_before_the_discard`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::submodule_discard__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
   `submodule_management.rs::a_discard_refuses_what_its_confirmation_did_not_show`,
   `submodule_management.rs::discarding_untracked_files_deletes_only_the_ones_listed`,
   `submodule_management.rs::discard_is_refused_while_an_operation_runs_inside_the_submodule`,
@@ -476,10 +479,13 @@ that *Initialize* brings it back.
   there.
 - **Refuses**: **Deinitialize Submodule** off while git would refuse without `--force` (*Tick Force: git refuses to
   delete uncommitted work without --force*); a failure after the bin took files: *Submodule '<path>' was not
-  deinitialized. <what went to the bin>*; else *Could not deinitialize submodule '<path>': <error>*.
+  deinitialized. <what went to the bin>*; else *Could not deinitialize submodule '<path>': <error>*. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (`ops::bin_read`; a read that fails keeps the button off too) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns **Deinitialize Submodule** off.
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `submodule.update`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_deinitialize_names_the_work_and_bins_it_with_the_bin_on`,
+  `crates/ctrlgit-core/tests/bin_read.rs::submodule_deinit__the_bin_read_says_its_refusal_before_the_deinitialization`,
+  `crates/ctrlgit-core/tests/bin_read.rs::submodule_deinit__a_bin_read_that_fails_says_so_and_promises_nothing`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::submodule_deinit__e2e_a_bin_that_would_not_keep_the_work_is_said_before_the_click`,
   `submodules.rs::e2e_deinitialize_names_the_work_and_deletes_it_with_the_bin_off`,
   `submodules.rs::e2e_a_submodule_is_opened_and_deinitialized_from_the_palette`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_submodule_add_deinit_and_sync`,
@@ -529,10 +535,13 @@ its clone only when asked.
 - **Refuses**: **Delete Submodule** off while `.gitmodules` has unstaged changes (*Stage .gitmodules first: git rm
   refuses to delete a submodule while it has changes that are not staged*), with **Stage .gitmodules**; from the core:
   *Submodule '<path>' was not deleted: .gitmodules has changes that are not staged, which git rm would refuse after
-  its folder is emptied. Stage or discard them first.*; a clone that cannot be deleted safely is named and kept.
+  its folder is emptied. Stage or discard them first.*; a clone that cannot be deleted safely is named and kept. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (`ops::bin_read`; a read that fails keeps the button off too) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns **Delete Submodule** off (its work, and its clone when deleted with it).
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `submodule.deinit`.
 - **Tested by**: `crates/ctrlgit-core/tests/submodule_management.rs::delete_removes_the_submodule_and_its_clone_only_when_asked`,
+  `crates/ctrlgit-core/tests/bin_read.rs::submodule_delete__the_bin_read_checks_its_clone_with_its_work`,
+  `crates/ctrlgit-ui/src/app/submodules.rs::submodule_delete__a_bin_read_that_failed_is_said_as_not_checked`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::submodule_delete__e2e_a_bin_that_would_not_keep_the_work_is_said_before_the_click`,
   `submodule_management.rs::deleting_a_submodule_with_gitmodules_changes_not_staged_is_refused_first`,
   `submodule_management.rs::deleting_a_submodules_clone_never_deletes_outside_its_modules_folder`,
   `submodule_management.rs::a_submodule_never_checked_out_is_deleted_too`,

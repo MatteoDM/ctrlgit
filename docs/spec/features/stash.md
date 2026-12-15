@@ -116,7 +116,9 @@ or from the Stash Changes dialog with a message and the choice of including the 
   **Stash Anyway** or **Cancel**.
 - **Reads**: the files in conflict, in-process (`get_unresolved_conflict_paths`); the latest stash before and after
   (in-process `refs/stash`, else `git stash list -1 --format=%H`); what the reset would delete (`stash_preview`, the
-  working tree's guard: two git commands on a thread).
+  working tree's guard: two git commands on a thread, and one more per folder standing where the index has a file,
+  whose ignored files are listed one by one: `--directory` lists none when the `.gitignore` names the folder itself,
+  as `gen/`).
 - **Plan**:
   - quick stash: `git stash push --include-untracked -m "CtrlGit quick stash"`;
   - the dialog: `git stash push [--include-untracked] [-m <message>]`;
@@ -142,6 +144,7 @@ or from the Stash Changes dialog with a message and the choice of including the 
 - **Uses**: `changes.show`, `stash.save-staged`, `stash.save-files`, `stash.pop`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_toolbar_stash_then_pop_restores_the_change`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_sidebar_stash_with_message_saves_a_named_stash`,
+  `ctrlgit-core/tests/git_autostash.rs::stash_save__an_ignored_folder_its_gitignore_names_where_the_commit_has_a_file_is_asked_about`,
   `ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_stash_that_would_lose_an_assume_unchanged_change_asks_first`,
   `ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_stash_clicked_twice_asks_once`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_push_reports_success_without_creating_a_stash`,
@@ -560,10 +563,16 @@ conflict: its files go back as in `HEAD`, the files changed since are kept, and 
   undoing its apply would lose its changes. Resolve the conflicts instead."; a file it would put back is a folder now.
   At the undo: "The stash's files changed since you were asked: nothing was undone. Undo the stash apply again to see
   what it does now.". With a dialog open: "Nothing was undone: answer the dialog open first, then undo the stash apply
-  again".
+  again". With the bin on, where it may refuse (Windows), the plan is read with what the bin would take
+  (`ops::undo_stash_apply_bin`): a bin that would not keep the files, or a read that fails, is said in the question
+  and turns **Undo Apply** off; on Windows, 500 files or more add how
+  long the bin may take.
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `stash.apply`, `stash.pop`, `conflict.list`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_applied_in_conflict_is_undone_from_the_bar`,
+  `ctrlgit-core/tests/bin_read.rs::stash_undo_apply__the_bin_read_of_its_plan_says_its_refusal_before_the_undo`,
+  `ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::stash_undo_apply__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
+  `ctrlgit-ui/src/app/prompt_modal.rs::stash_undo_apply__the_bins_note_says_its_refusal_or_on_windows_its_time`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_undo_stash_apply_names_and_keeps_the_files_changed_since`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_apply_resolved_is_no_longer_undone`,
   `ctrlgit-core/tests/test_stash_ops.rs::undoing_a_stash_apply_is_refused_when_head_moved_or_the_stash_is_gone`,

@@ -710,19 +710,123 @@ pub(crate) fn refused_by_the_bin(root: &str, preview: WorkingTreePreview) -> Wor
         .map(|path| Path::new(root).join(path))
         .collect();
     match crate::trash::why_the_bin_would_not_keep_them(&full) {
-        Some(why) => {
-            let bin = crate::trash::bin_name();
-            WorkingTreePreview {
-                refused_by_the_bin: true,
-                ..WorkingTreePreview::refused(format!(
-                    "This can't run with the {bin}: it would not keep the files it throws away \
-                     ({why}). To go on without the {bin}, turn off Settings → General → \
-                     Discarded Files → Move discarded files to the {bin} (the palette's \
-                     Preferences: General)."
-                ))
-            }
-        }
+        Some(why) => WorkingTreePreview {
+            refused_by_the_bin: true,
+            ..WorkingTreePreview::refused(the_bin_refuses(&why))
+        },
         None => preview,
+    }
+}
+
+/// What a question says when the system's bin would not keep what the action gives it (`why`,
+/// [`crate::trash::why_the_bin_would_not_keep_them`]): nothing can run with the bin, and where
+/// to turn it off.
+fn the_bin_refuses(why: &str) -> String {
+    let bin = crate::trash::bin_name();
+    format!(
+        "This can't run with the {bin}: it would not keep the files it throws away ({why}). To \
+         go on without the {bin}, turn off Settings → General → Discarded Files → Move discarded \
+         files to the {bin} (the palette's Preferences: General)."
+    )
+}
+
+/// What the system's bin would make of what an action gives it ([`bin_read`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BinRead {
+    /// What the action moves to the bin before git runs, absolute: the preview's
+    /// [`WorkingTreePreview::to_trash`] and anything given with it. Empty with the bin off, or
+    /// when the action is refused.
+    pub to_trash: Vec<std::path::PathBuf>,
+    /// Why the bin would not keep them, as a question says it: the action then stops at the bin
+    /// with nothing touched, and its question says so before the click instead of promising the
+    /// bin.
+    pub refusal: Option<String>,
+    /// The refusal is a read that failed ([`BinRead::not_checked`]), not the bin's: a question
+    /// says it could not check, never that the bin would not keep them.
+    pub not_checked: bool,
+}
+
+impl BinRead {
+    /// The read that failed with `error`: the button stays off, as when the bin refuses.
+    pub fn not_checked(error: &str) -> BinRead {
+        let bin = crate::trash::bin_name();
+        BinRead {
+            to_trash: Vec::new(),
+            refusal: Some(format!(
+                "Could not check what the {bin} would keep ({error}). Close this and open it again to \
+                 read it once more."
+            )),
+            not_checked: true,
+        }
+    }
+
+    /// This read with `also` (absolute: *Delete Submodule*'s clone, which the same deletion moves
+    /// there after its files) given to the bin as well, checked again as a whole: an action whose
+    /// pieces the bin each keeps may still be more than it keeps. Nothing more with the bin off.
+    pub fn with_also(&self, also: &[std::path::PathBuf]) -> BinRead {
+        if self.refusal.is_some() || also.is_empty() || !the_bin_is_read() {
+            return self.clone();
+        }
+        let mut to_trash = self.to_trash.clone();
+        to_trash.extend(also.iter().cloned());
+        match crate::trash::why_the_bin_would_not_keep_them(&to_trash) {
+            Some(why) => BinRead {
+                to_trash: Vec::new(),
+                refusal: Some(the_bin_refuses(&why)),
+                not_checked: false,
+            },
+            None => BinRead {
+                to_trash,
+                refusal: None,
+                not_checked: false,
+            },
+        }
+    }
+}
+
+/// What the system's bin would make of what `action` gives it in the repository at `root`, read
+/// now without changing anything: for the questions that read their own plan and not the whole
+/// preview (a restore, *Undo Stash Apply*, the submodule dialogs: Windows verification of
+/// 2026-12-02, sections 5 and 9), so that they say a refusal of the bin, and how long it takes,
+/// before the click as a discard's does. With the bin off, or one that never refuses (the Trash of
+/// macOS and Linux), nothing is read; an action refused for another reason says its own refusal,
+/// so the read says nothing then. A read that fails is a refusal: what was not checked is not
+/// promised to the bin.
+pub fn bin_read(root: &str, action: &WorkingTreeAction) -> BinRead {
+    if !the_bin_is_read() {
+        return BinRead::default();
+    }
+    match working_tree_preview(root, action) {
+        Ok(preview) => bin_read_of(root, preview),
+        Err(error) => BinRead::not_checked(&error.to_string()),
+    }
+}
+
+/// Whether a question reads what the bin would make of its files: the bin is on, and may refuse.
+pub fn the_bin_is_read() -> bool {
+    crate::trash::discards_go_to_trash() && crate::trash::the_bin_may_refuse()
+}
+
+/// [`BinRead`] of `preview`, read in `root` and already through [`refused_by_the_bin`].
+pub(crate) fn bin_read_of(root: &str, preview: WorkingTreePreview) -> BinRead {
+    if preview.refused_by_the_bin {
+        return BinRead {
+            to_trash: Vec::new(),
+            refusal: preview.refusal,
+            not_checked: false,
+        };
+    }
+    if preview.refusal.is_some() {
+        return BinRead::default();
+    }
+    BinRead {
+        to_trash: preview
+            .to_trash
+            .iter()
+            .map(|path| Path::new(root).join(path))
+            .collect(),
+        refusal: None,
+        not_checked: false,
     }
 }
 

@@ -634,33 +634,69 @@ fn confirm_restore(d: &mut Driver) -> String {
 
 /// The counter-review of the fixes above: a Restore refused on a file in conflict was taken
 /// for a stop on conflicts ("Stopped on 1 conflicted file … then continue, or abort", the merge
-/// tool opened) once it ended as an error.
+/// tool opened) once it ended as an error. With the bin on, the question reads the restore first
+/// (0.33 plan, phase 8) and says the refusal before the click, its button off; with it off, the
+/// job says it.
 #[test]
 fn e2e_a_restore_refused_on_a_conflicted_file_says_so() {
     run_isolated!(
         "e2e_a_restore_refused_on_a_conflicted_file_says_so",
         |area| {
-            let a = fixture_repo(area);
-            let head = git_stdout(&a, &["rev-parse", "HEAD"]).trim().to_string();
-            git(&a, &["checkout", "-qb", "other"]);
-            fs::write(a.join("a.txt"), "theirs\n").unwrap();
-            git(&a, &["commit", "-qam", "theirs"]);
-            git(&a, &["checkout", "-q", "-"]);
-            fs::write(a.join("a.txt"), "ours\n").unwrap();
-            git(&a, &["commit", "-qam", "ours"]);
-            assert!(
-                !git_output_ok(&a, &["merge", "-q", "other"]),
-                "the merge stops on a conflict"
-            );
-            let mut d = Driver::open(&a);
-            d.settle_until_still();
-            d.app.restore_file_version(head, "a.txt".into(), false);
-            confirm_restore(&mut d);
-            let said = status_text(&d.app);
-            assert!(said.contains("is in conflict"), "{said}");
-            assert!(!said.contains("Stopped on"), "{said}");
+            for bin in [false, true] {
+                restore_refused_on_a_conflicted_file(&area.join(format!("bin-{bin}")), bin);
+            }
         }
     );
+}
+
+fn restore_refused_on_a_conflicted_file(area: &Path, bin: bool) {
+    fs::create_dir_all(area).unwrap();
+    let a = fixture_repo(area);
+    let head = git_stdout(&a, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&a, &["checkout", "-qb", "other"]);
+    fs::write(a.join("a.txt"), "theirs\n").unwrap();
+    git(&a, &["commit", "-qam", "theirs"]);
+    git(&a, &["checkout", "-q", "-"]);
+    fs::write(a.join("a.txt"), "ours\n").unwrap();
+    git(&a, &["commit", "-qam", "ours"]);
+    assert!(
+        !git_output_ok(&a, &["merge", "-q", "other"]),
+        "the merge stops on a conflict"
+    );
+    let config = CtrlGitConfig {
+        discard_to_trash: bin,
+        ..test_config()
+    };
+    let mut d = Driver::open_with_config(&a, config);
+    d.settle_until_still();
+    d.app.restore_file_version(head, "a.txt".into(), false);
+    if bin {
+        d.run_until("the restore's read", |app| {
+            matches!(
+                &app.prompt_modal,
+                Some(PromptModal::DestructiveConfirm {
+                    read: crate::app::prompt_modal::GuardRead::Read(_),
+                    ..
+                })
+            )
+        });
+        d.settle();
+        let drawn = d.visible_labels().join("\n");
+        assert!(drawn.contains("'a.txt' is in conflict"), "{drawn}");
+        d.click_label("Restore file");
+        d.settle();
+        assert!(d.app.prompt_modal.is_some(), "the button is off");
+        assert_eq!(d.app.local_jobs_pending, 0, "nothing queued");
+        d.click_label("Cancel");
+        d.settle();
+        let said = status_text(&d.app);
+        assert!(!said.contains("Stopped on"), "{said}");
+    } else {
+        confirm_restore(&mut d);
+        let said = status_text(&d.app);
+        assert!(said.contains("is in conflict"), "{said}");
+        assert!(!said.contains("Stopped on"), "{said}");
+    }
 }
 
 /// The counter-review of the fixes above: the file in the way was named only when the list on
