@@ -706,7 +706,7 @@ fn e2e_undo_stash_apply_double_clicked_asks_once() {
         d.run_until("the question", |app| {
             matches!(
                 app.prompt_modal,
-                Some(PromptModal::UndoStashApplyConfirm(_))
+                Some(PromptModal::UndoStashApplyConfirm(..))
             )
         });
         d.run_until("every answer", |app| app.reads_pending == 0);
@@ -825,7 +825,7 @@ fn e2e_stay_on_quit_keeps_the_dialog_that_was_open() {
         d.run_until("the question", |app| {
             matches!(
                 app.prompt_modal,
-                Some(PromptModal::UndoStashApplyConfirm(_))
+                Some(PromptModal::UndoStashApplyConfirm(..))
             )
         });
         d.settle_until_still();
@@ -837,7 +837,7 @@ fn e2e_stay_on_quit_keeps_the_dialog_that_was_open() {
         assert!(
             matches!(
                 d.app.prompt_modal,
-                Some(PromptModal::UndoStashApplyConfirm(_))
+                Some(PromptModal::UndoStashApplyConfirm(..))
             ),
             "Stay lost the question that was open: {:?}",
             d.dialog_title()

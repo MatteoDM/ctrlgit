@@ -497,6 +497,37 @@ fn a_stash_with_the_untracked_files_bins_what_it_would_delete() {
     assert!(pair.exists("free.txt"));
 }
 
+/// The same folder where its `.gitignore` names the folder itself (`x/`, as `build/` or
+/// `node_modules/`, or `x`): git lists no `x/` whose name the index has, and the stash with the
+/// untracked files deleted the folder's files unasked (Windows verification of the 0.33 plan,
+/// phase 8; Git 2.56: "LOST" with either pattern). Named, and binned by *Stash Anyway*, as with
+/// `*.log`.
+#[test]
+fn stash_save__an_ignored_folder_its_gitignore_names_where_the_commit_has_a_file_is_asked_about() {
+    for pattern in ["x/", "x"] {
+        let pair = Pair::new(true);
+        pair.write(".gitignore", &format!("{pattern}\n"));
+        pair.git(&["commit", "-q", "-am", "ignore the folder x"]);
+        fs::remove_file(pair.down.join("x")).expect("rm x");
+        pair.write("x/out.bin", "built\n");
+        pair.write("free.txt", "untracked, saved by the stash\n");
+        let preview = stash_preview(pair.root(), true, NOT_STASHED).expect("preview");
+        assert_eq!(preview.refusal, None, "{pattern}");
+        assert_eq!(preview.lost, vec!["x/out.bin".to_string()], "{pattern}");
+        assert_eq!(preview.to_trash, vec!["x".to_string()], "{pattern}");
+        let binned = stash_asked(pair.root(), true, &preview, NOT_STASHED).expect("stash anyway");
+        assert_eq!(binned, vec!["x/".to_string()], "{pattern}");
+        stash(&pair, true).expect("the stash");
+        assert_eq!(
+            bin().get("x/out.bin").map(String::as_str),
+            Some("built\n"),
+            "{pattern}"
+        );
+        assert_eq!(fs::read_to_string(pair.down.join("x")).expect("x"), "x\n");
+        assert!(!pair.exists("free.txt"), "stashed");
+    }
+}
+
 /// Without the untracked files, the stash's reset also deletes an untracked file in such a
 /// folder: named and binned. With the bin off, named as lost and gone after the stash.
 #[test]

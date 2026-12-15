@@ -100,6 +100,15 @@ Tra parentesi, i client che ce l'hanno.
   una sottocartella (una dozzina di accessi al disco ciascuna, che l'antivirus rallenta; al più
   256, solo per cartelle di 64 file tracciati o più). Ferma la 1.0 (criterio 3).
 
+- [ ] **Un repository con centinaia di sottomoduli si apre lento** (prove Windows della fase 8 della 0.33,
+  15/12/2026, [sezione 8](reviews/PROVE_WINDOWS_0.33.md)): con 600 sottomoduli la finestra resta su *Loading* 25–30 s
+  sul nodo Windows (Defender spento), contro 0,9 s di `git status`: all'apertura partono circa 1 800 processi git, tre
+  per sottomodulo (`config --list --show-scope --includes` del controllo di fiducia, `rev-parse` e `rev-list` per i
+  commit avanti e indietro della sidebar). Va contro la regola dei repository grandi (skill `performance`).
+  **Fatto quando** l'apertura di quel repository (com'è fatto: sezione 4 delle prove, 600 copie di un sottomodulo dai
+  percorsi lunghi, `ignore = all`) mostra il grafo in pochi secondi, con le letture per
+  sottomodulo dopo, a pezzi o in processo, e la misura prima e dopo su Windows.
+
 ### Le milestone della specifica
 
 Le lacune della specifica in [`docs/spec/`](spec/README.md) (le schede che differiscono dal codice, le
@@ -770,10 +779,12 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   [verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md), sezioni 5 e 9): corretti il
   02/12/2026 il rifiuto quando il Cestino non terrebbe i file, la stima
   del tempo nella domanda e *Cancel* dopo il Cestino; poi la domanda di *Discard*, *Discard all* e
-  *Discard all changes* che lo dice prima del clic. Restano: il restore, *Undo Stash Apply* e i
-  dialoghi dei sottomoduli lo dicono solo alla conferma; un'azione che chiama il Cestino più volte è
-  controllata pezzo per pezzo; un volume montato in una cartella e il criterio *RecycleBinSize*; la
-  stima per restore e *Undo Stash Apply*. Il Cestino resta lento (10–25 ms a file): dopo il rilascio,
+  *Discard all changes* che lo dice prima del clic; nella fase 8 della 0.33 (15/12/2026, [prove
+  Windows](reviews/PROVE_WINDOWS_0.33.md), sezione 2) anche il restore, *Undo Stash Apply* e i dialoghi
+  dei sottomoduli, con la stima del tempo, provati dal vivo con il Cestino a 1 MB. Restano: un'azione
+  che chiama il Cestino più volte è controllata pezzo per pezzo; un volume montato in una cartella e il
+  criterio *RecycleBinSize* (non provati: nessun volume così sul nodo, e il criterio è di dominio). Il
+  Cestino resta lento (10–25 ms a file): dopo il rilascio,
   valutare di salvare in git il contenuto scartato (un `hash-object` per tutti) con una lista
   *Recently Discarded*.
 - [ ] **Lo stesso repository con percorsi scritti in modo diverso** (unione del 05/12/2026): i
@@ -880,6 +891,23 @@ Pull request e CI (dallo stesso piano):
   scelta da fare per tutti i servizi insieme.
 
 ### Bassa priorità
+
+- [ ] **Piccole cose viste nelle prove Windows della fase 8 della 0.33** (15/12/2026,
+  [sezione 8](reviews/PROVE_WINDOWS_0.33.md)), non del criterio 4:
+  - *Update All Submodules* annullato dice solo *Submodule update cancelled*, non quanti ne ha aggiornati;
+  - la console conta come errore (⚠ rosso nella barra) la risposta negativa di `git rm -q -n` con cui i dialoghi dei
+    sottomoduli leggono se serve *Force* ("Success (exit 1)"), e lo stderr di un comando annullato;
+  - un esito parziale nel colore del successo: il discard che tiene un repository dice *Discarded the other changes…*
+    in verde;
+  - la domanda di *Discard All Unstaged Changes* scrive "(1 file(s))";
+  - *Discard Hunk* sulla parte di file di un cambio di tipo (un repository clonato dove c'era un file) riporta
+    l'errore grezzo di git ("unable to write file 'f' mode 100644: Directory not empty"), senza toccare nulla;
+  - il bottone dell'intestazione *Unstaged* si chiama *Discard all* o *Discard* secondo lo spazio (da guardare nella
+    review mirata della fase 10);
+  - lo stato in processo di un sottomodulo cancellato e sostituito da un file (`rm -rf sub`, poi un file `sub`): git
+    dice ` T sub`, CtrlGit ` T sub` più `?? sub` (di gitoxide, c'era già prima della fase 8; trovato dalla seconda
+    contro-revisione): applicare `index_name_is_other` a ogni non tracciato, non solo alle cartelle.
+  **Fatto quando** ciascuna è corretta o lasciata per scelta qui.
 
 - [ ] **I tasti della finestra mentre si scrive in un campo** (fase 6b della 0.33, 15/12/2026; C7 di
   [`reviews/REVISIONE_INTERFACCIA_0.33.md`](reviews/REVISIONE_INTERFACCIA_0.33.md), lasciato per scelta). La 6b
@@ -1593,18 +1621,10 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
   [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md)). Windows fatto il 02/12/2026
   ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md): suite, fiducia, generatore, apertura con le
   forme dei percorsi, named pipe come `include.path`, discard e restore dei sottomoduli e dei file
-  marcati); restano:
-  - Windows, non provato: il kill del lanciatore `git.exe` dopo 10 s del controllo di fiducia (la
-    named pipe come `include.path` non blocca: serve un `include.path` su una condivisione UNC che non
-    risponde); un
-    repository SHA-256 enorme con il ripiego `git ls-files` oltre i 10 s (passa per la stessa
-    funzione: una prova sola può bastare);
-  - Windows, non provati: il conteggio *N file(s), M of them in repositories that stay* e il pulsante
-    spento del discard dei soli file di un repository tenuto (verifica, 10; *Delete* e
-    *Deinitialize* con le cartelle dal `.git` rotto: riprodotto e corretto il 06/12/2026, su tutti i
-    sistemi);
-  - Windows, nella finestra vera, non provati: *Combine* della barra del merge tool, 1920 px, il
-    restore di più file e a Cestino spento, l'annullamento durante un job dei sottomoduli;
+  marcati); il resto di Windows il 15/12/2026 nelle [prove della fase 8 della 0.33](reviews/PROVE_WINDOWS_0.33.md)
+  (sezioni 3, 4 e 9: il kill del lanciatore dopo 10 s con un `include.path` su una condivisione UNC che non risponde,
+  il conteggio dei repository tenuti, *Combine* a 1920 px, il restore di più file a Cestino acceso e spento,
+  l'annullamento di un job dei sottomoduli); resta:
   - macOS: tutto (il generatore con 50 casi, `core.ignoreCase`, l'ordine di `Tab` nelle intestazioni
     con le scorciatoie di macOS).
 - [ ] **Windows, passata della review 2026-11-25** (i passi in
@@ -1612,17 +1632,17 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
   W2, W3 per il push e *Discard all*, W5 headless con `ctrlgit.exe` vero come `GIT_ASK_YESNO`, W6,
   W8; corretti `contained` con maiuscole, nomi 8.3, `subst` e percorsi con `:`, e i comandi oltre
   la riga di comando del controllo prima del push; W4 e W5 il 02/12/2026, nella
-  [verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md)). Restano: W7 un
-  clic del tasto indietro di un mouse vero fa un passo solo, a mano su un desktop vero; *Stage all*
-  con circa 600 sottomoduli nascosti (corretto all'unione, da riprovare su Windows; è la stessa
-  prova delle esclusioni su standard input della voce della review 2026-11-26); il pannello e il
-  menu dei sottomoduli e dei repository annidati (fase 8 di quel piano) su Windows, da riprovare su
-  HEAD (molto cambiati dopo: `953e8bc4`, `0607c3f0`, `856a6ee4`, `8efba700`, `c8131794`). *Undo
+  [verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md); *Stage all* con 600 sottomoduli nascosti, il pannello e i
+  menu dei sottomoduli e dei repository annidati il 15/12/2026, nelle
+  [prove della fase 8 della 0.33](reviews/PROVE_WINDOWS_0.33.md), sezione 4). Resta W7: un clic del tasto indietro
+  di un mouse vero fa un passo solo, a mano su un desktop vero (il desk agent inietta solo tastiera e tasti
+  sinistro e destro). *Undo
   Stash Apply* con l'antivirus è nella voce dell'antivirus (la passata ha aggiunto solo test di
   correttezza con giunzioni e link).
 - [ ] **Windows e macOS, le correzioni della review 2026-11-26** (sezione 11; il costo di *Discard
-  all* con l'antivirus è nella voce dell'antivirus): le esclusioni passate su standard input, e
-  una cartella del percorso scambiata con un link tra il controllo e l'apertura (fase 6: su Windows
+  all* con l'antivirus è nella voce dell'antivirus): le esclusioni passate su standard input fatte su Windows il
+  15/12/2026 (*Stage all* con 600 sottomoduli, [prove della fase 8 della 0.33](reviews/PROVE_WINDOWS_0.33.md),
+  sezione 4); resta una cartella del percorso scambiata con un link tra il controllo e l'apertura (fase 6: su Windows
   il link è ancora
   seguito); su macOS il confronto dei nomi dei link senza maiuscole e in NFC (B16, provato solo con
   i test e clippy). Sospetti della contro-revisione della fase 6, non verificati: kernel overlayfs
@@ -1630,30 +1650,32 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
 - [ ] **Prova dal vivo su Windows e macOS delle sette fasi del piano UI del 17/11/2026**
   ([`PIANO_UI_2026-11-17.md`](reviews/PIANO_UI_2026-11-17.md)): lì sono passati solo clippy e i test
   di Linux. Fatte il 02/12/2026 le icone e la prima schermata al 125% e al 150%
-  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 4.2). Restano su Windows l'edit mode al
-  125/150% (Ctrl+F, scroll, matita nel diff) e *Open in Diff Tool* con il merge tool esterno (gli
-  strumenti esterni con l'antivirus sono nella voce dell'antivirus); su macOS tutto.
+  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 4.2), il 15/12/2026 l'edit mode al 125% e al 150% (Ctrl+F,
+  scroll, matita nel diff; [prove della fase 8 della 0.33](reviews/PROVE_WINDOWS_0.33.md), sezione 6). Restano su
+  Windows *Open in Diff Tool* con il merge tool esterno (gli strumenti esterni con l'antivirus sono nella voce
+  dell'antivirus); su macOS tutto.
 - [ ] **Force push dopo una riscrittura, la seconda fase su Windows** (bottone *Force Push ↑N*,
   *Integrate and Replace* con e senza conflitto, amend con *Commit and Push*; nella finestra vera su
   Linux provata il 24/11/2026). Anche su un ramo con il nome di un tag (`f41b1e4b`, 05/12/2026).
-- [ ] **Windows, aggiornamento dell'installer** (review 2026-11-16, W10 e W18, B8): togliendo il
-  task *explorermenu* (*Open in CtrlGit*) in un aggiornamento le voci di Explorer spariscono. Su
-  una macchina o una VM di prova, non sull'installazione vera di Matteo.
 - [ ] **Windows, *Stop for This Repository*** della manutenzione in background (review
   2026-11-16, W15): con l'Utilità di pianificazione, `maintenance.auto` tolto e l'attività di
   quel repository non più eseguita. Registra attività di sistema: chiedere a Matteo prima.
 - [ ] **Windows, scala dello schermo al 125% e al 150%** (review 2026-11-18, W14, W15): icone di
   file e cartelle nitide e allineate, l'avvio e la prima schermata provati il 02/12/2026
-  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 4.2). Restano l'anteprima nitida dopo un passo
-  di zoom e *Create Pull Request* alla finestra minima con un rifiuto lungo del server (M28).
+  ([verifica](reviews/VERIFICA_WINDOWS_2026-12-02.md), 4.2); l'anteprima nitida dopo un passo di zoom il 15/12/2026
+  ([prove della fase 8 della 0.33](reviews/PROVE_WINDOWS_0.33.md), sezione 6). Resta *Create Pull Request* alla
+  finestra minima con un rifiuto lungo del server (M28): serve un server che rifiuti, cioè un account vero o un remote
+  di rete, che il desk agent non usa per scelta.
 - [ ] **Windows, `Esc` in un dialogo modale sopra *Settings*** nella finestra vera (review
   2026-11-18, W15, M37): chiude solo il dialogo. Il test e2e passa su Windows. Si prova senza toccare il
   portachiavi con *Create Branch* aperto dalla palette sopra *Settings*, come fa
   `adv_esc_in_a_dialog_over_settings_leaves_settings_open`; i dialoghi sono passati da
   `open_dialog.rs` (`c8131794`, 05/12/2026): da provare su HEAD.
-- [ ] **Windows, Gestione credenziali** (review 2026-11-18, W16): *Create Pull Request* e la
+- [ ] **Windows, Gestione credenziali** (review 2026-11-18, W16): il 15/12/2026 un token finto salvato nel
+  Credential Manager, riletto da un processo nuovo, *Test Connection* che dice il 401 e *Clear Token* che lo toglie
+  ([prove della fase 8 della 0.33](reviews/PROVE_WINDOWS_0.33.md), sezione 7). Resta: *Create Pull Request* e la
   sezione PULL REQUESTS rispondono, anche con il portachiavi lento o bloccato. Serve un account
-  di prova, o prima la voce *Portachiavi nelle prove dell'app* (sezione 4).
+  di prova e un portachiavi che non risponde, o prima la voce *Portachiavi nelle prove dell'app* (sezione 4).
 - [ ] **Windows, `diff.guitool` con `--gui`** su WinMerge o Beyond Compare (review 2026-11-18,
   W7): gli argomenti sono coperti dai test, gli strumenti non erano installati.
 - [ ] **Windows, `Shift` + rotella** su una tabella larga dell'anteprima, con un mouse vero
@@ -1671,24 +1693,6 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
   sotto. Su macOS nulla di
   quella review è stato provato a run time (solo clippy): vale la sezione *macOS* qui sotto.
 
-- [ ] **Windows: il piano dei residui della ristrutturazione**
-  ([`reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), fasi
-  1a–6, chiuso il 07/12/2026). Fatto sul nodo Windows con `scripts/win.sh`: la suite completa a ogni
-  fase dalla 3 (anche `tests/hard_reset.rs`, con
-  `a_touched_marked_file_the_commit_changes_is_refused_before_the_bin_takes_anything`, e i test
-  nuovi della fase 6: alla chiusura 2855 passati, 0 falliti, 38 ignorati), clippy, la misura della
-  lettura degli stash (fase 4) e il generatore con i suoi 11 casi di default (passato, 44 s). I test usano sempre il Cestino finto: resta da
-  provare **nella finestra vera, con il Cestino di Windows** (`win.sh shot`, repository usa e getta):
-  - *Hard Reset* (grafo e reflog) che mette nel Cestino una cartella intera dove il commit ha un file
-    (fase 2a/2b);
-  - *Use current/incoming version*, *Keep base version* e *Restart Conflict Resolution* che mettono
-    nel Cestino il file com'era (fase 3), anche un link scritto come file (`core.symlinks=false`);
-  - *Stash Anyway* del pull con autostash e di uno stash dell'albero intero, con la cartella di
-    mezzo nel Cestino (fase 4);
-  - la domanda di un discard che nomina il file ignorato dove git rimette una cartella, e il file nel
-    Cestino dopo (fase 5, classe 9);
-  - un repository clonato al percorso di un file committato: la riga ` D` e la riga `?? f/` della
-    lista, il discard che lo tiene e lo nomina, *Hard Reset* e lo stash rifiutati (fase 6).
 - [ ] **Windows 10**: con *Local SSH agent* e *Ask*, un host mai visto apre il dialogo
   (correzione con `DISPLAY=:0` per l'ssh 8.1 di Windows 10, provata solo su Windows 11). Con
   l'OpenSSH 8.1 anche: un prompt del server che nomina `~/.ssh/…` non riceve la passphrase

@@ -166,6 +166,19 @@ publishes the section matching the tag as the GitHub release notes and stops if 
   whichever entry runs it.
 
 ### Fixed
+- **A stash no longer deletes ignored files unasked** when your `.gitignore` names a folder (`gen/`, `build/`)
+  that you made where the last commit has a file: the stash of the whole working tree (and the checkout with
+  autostash) now asks with *Stash Would Delete Files*, and *Stash Anyway* puts those files in the bin first.
+  Before, they were lost for good, as with `git stash` itself; a pattern such as `*.log` was already asked about.
+- **A repository cloned where a committed file was** is listed as git lists it, ` T f` (a type change), with no
+  untracked `f/` beside it: the Discard question counted it twice (*3 file(s), 2 of them in repositories that
+  stay*).
+- **A Recycle Bin that would not keep the files is said before the click** also by a restore (*Restore This
+  Version*, *Restore Version Before This Commit*, Compare's *Restore … as in*), *Undo Stash Apply* and the
+  *Discard Submodule Changes…*, *Deinitialize Submodule…* and *Delete This Submodule…* dialogs, their button off,
+  as the discard already did; before, they said it after the click. On macOS and Linux, whose Trash never refuses,
+  nothing more is read. The bin's size refusal now says "throw fewer
+  files away at a time".
 - **The palette finds the pull request commands by GitLab's name**: on GitLab, where the sidebar says
   *Merge Requests*, typing *create merge request*, *check out merge request*, *refresh merge requests* or
   *toggle merge requests* found nothing; it now finds *Create Pull Request…*, *Browse & Check Out Pull

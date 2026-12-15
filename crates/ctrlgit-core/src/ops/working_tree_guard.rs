@@ -4125,33 +4125,37 @@ fn what_the_stash_would_delete(root: &str) -> AppResult<Vec<String>> {
         .iter()
         .map(|(file, gitlink)| (file.as_str(), *gitlink))
         .collect();
-    let ignored = |path: &str| -> AppResult<bool> {
-        Ok(!git_exec(
-            root,
-            &[
-                "ls-files",
-                "-z",
-                "--others",
-                "--ignored",
-                "--exclude-standard",
-                "--directory",
-                "--",
-                &format!(":(literal){path}"),
-            ],
-        )?
-        .is_empty())
+    // Whether git ignores `path` or something in it. A folder in the way stands where the index
+    // has a file of the same name, and git drops a listed `gen/` whose name the index has
+    // (`index_name_is_other`): `--directory` then listed nothing for a folder its `.gitignore`
+    // names (`gen/`), and the stash deleted its files unasked (Windows verification of the 0.33
+    // plan, phase 8). A folder is listed file by file, which only a folder in the way costs.
+    let ignored = |path: &str, directory: bool| -> AppResult<bool> {
+        let pathspec = format!(":(literal){path}");
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+        ];
+        if directory {
+            args.push("--directory");
+        }
+        args.extend(["--", pathspec.as_str()]);
+        Ok(!git_exec(root, &args)?.is_empty())
     };
     let mut found = Vec::new();
     for way in in_the_way(root, &files) {
         match way {
             InTheWay::Folder { file } => {
                 let folder = format!("{file}/");
-                if holds_a_repository_at(&Path::new(root).join(&file)) || ignored(&folder)? {
+                if holds_a_repository_at(&Path::new(root).join(&file)) || ignored(&folder, false)? {
                     found.push(folder);
                 }
             }
             InTheWay::File { at, .. } => {
-                if gitlinks.contains(&at) || ignored(&at)? {
+                if gitlinks.contains(&at) || ignored(&at, true)? {
                     found.push(at);
                 }
             }

@@ -1164,7 +1164,7 @@ fn e2e_a_stash_applied_in_conflict_is_undone_from_the_bar() {
             d.settle();
             assert!(matches!(
                 d.app.prompt_modal,
-                Some(PromptModal::UndoStashApplyConfirm(_))
+                Some(PromptModal::UndoStashApplyConfirm(..))
             ));
             d.click_label("Keep changes");
             d.settle();
@@ -1228,7 +1228,7 @@ fn e2e_undo_stash_apply_names_and_keeps_the_files_changed_since() {
 
             d.click_label("Undo Stash Apply…");
             d.settle();
-            let Some(PromptModal::UndoStashApplyConfirm(plan)) = &d.app.prompt_modal else {
+            let Some(PromptModal::UndoStashApplyConfirm(plan, _)) = &d.app.prompt_modal else {
                 panic!("no question: {:?}", d.visible_labels());
             };
             assert_eq!(plan.restored, ["dir/b.txt"]);
@@ -1346,10 +1346,10 @@ fn flowb_an_autostash_with_the_message_of_another_stash_is_told_apart() {
             d.run_until("the question", |app| {
                 matches!(
                     app.prompt_modal,
-                    Some(PromptModal::UndoStashApplyConfirm(_))
+                    Some(PromptModal::UndoStashApplyConfirm(..))
                 )
             });
-            let Some(PromptModal::UndoStashApplyConfirm(plan)) = &d.app.prompt_modal else {
+            let Some(PromptModal::UndoStashApplyConfirm(plan, _)) = &d.app.prompt_modal else {
                 unreachable!()
             };
             assert_eq!(

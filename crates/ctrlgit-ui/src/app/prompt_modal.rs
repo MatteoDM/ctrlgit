@@ -109,6 +109,14 @@ pub(super) fn guard_words(action: &DestructiveAction) -> GuardWords {
             refused: "The reset can't run as it is: the note above says why",
             noun: "reset",
         },
+        DestructiveAction::RestoreFile { .. } | DestructiveAction::RestoreFiles { .. } => {
+            GuardWords {
+                checking: "Checking what the restore replaces\u{2026}",
+                waiting: "Checking the working tree for what the restore replaces",
+                refused: "The restore can't run as it is: the note above says why",
+                noun: "restore",
+            }
+        }
         _ => GuardWords {
             checking: "Checking what else the discard reaches\u{2026}",
             waiting: "Checking the working tree for what the list does not show",
@@ -162,6 +170,19 @@ impl GuardPreview {
         // its note names them all (the restructuring's residues, phase 2b).
         if matches!(action, DestructiveAction::HardReset { .. }) {
             let note = hard_reset_note(&preview);
+            return Self {
+                preview: Box::new(preview),
+                note,
+                kept_rows: 0,
+            };
+        }
+        // A restore names what it replaces in its question: the read adds only why it can't run
+        // (the bin's refusal, or the restore's own), and the bin's time ([`destructive_note`]).
+        if matches!(
+            action,
+            DestructiveAction::RestoreFile { .. } | DestructiveAction::RestoreFiles { .. }
+        ) {
+            let note = preview.refusal.clone();
             return Self {
                 preview: Box::new(preview),
                 note,
@@ -385,12 +406,35 @@ pub(super) fn guard_read_id(id: u64) -> egui::Id {
 pub(super) type GuardAnswer = Result<GuardPreview, String>;
 
 /// The action of the working tree whose preview a confirmation reads (a discard of files, a Hard
-/// Reset), `None` for any other action (a Restore says what it replaces its own way).
+/// Reset; a restore with a bin that may refuse), `None` for any other action. A restore says what
+/// it replaces its own way: its read only says a refusal, the bin's or another, and how long the
+/// bin takes, before the click (Windows verification of 2026-12-02, section 9); with the bin off,
+/// or with the Trash of macOS and Linux, which never refuses, it asks at once, as before.
 pub(super) fn guarded_action(
     action: &DestructiveAction,
 ) -> Option<ctrlgit_core::ops::WorkingTreeAction> {
     use ctrlgit_core::ops::WorkingTreeAction;
     match action {
+        DestructiveAction::RestoreFile {
+            rev,
+            path,
+            remove_if_absent,
+            ..
+        } if ctrlgit_core::ops::the_bin_is_read() => Some(WorkingTreeAction::Restore {
+            rev: rev.clone(),
+            paths: vec![path.clone()],
+            remove_if_absent: *remove_if_absent,
+        }),
+        // `ops::restore_files_from(…, true)`: the files `rev` lacks are removed.
+        DestructiveAction::RestoreFiles { rev, paths, .. }
+            if ctrlgit_core::ops::the_bin_is_read() =>
+        {
+            Some(WorkingTreeAction::Restore {
+                rev: rev.clone(),
+                paths: paths.clone(),
+                remove_if_absent: true,
+            })
+        }
         DestructiveAction::DiscardFiles(paths) => {
             Some(WorkingTreeAction::DiscardUnstagedFiles(paths.clone()))
         }
@@ -689,7 +733,11 @@ pub enum PromptModal {
     /// Take back a stash CtrlGit applied that git left in conflict (`ops::undo_stash_apply`)?
     /// What it does, read on a thread before asking (`ops::stash_apply_undo_plan`): the files
     /// that go back as in HEAD or go, and those changed since that are kept.
-    UndoStashApplyConfirm(Box<ctrlgit_core::ops::StashApplyUndoPlan>),
+    /// With what the bin would make of the files it gives it (`ops::undo_stash_apply_bin`).
+    UndoStashApplyConfirm(
+        Box<ctrlgit_core::ops::StashApplyUndoPlan>,
+        ctrlgit_core::ops::BinRead,
+    ),
     SkipCommitConfirm {
         operation: String,
         /// The commit being skipped (short hash), when known.
@@ -1040,10 +1088,28 @@ pub(super) fn destructive_note(
     (!notes.is_empty()).then(|| notes.join("\n\n"))
 }
 
+/// What a question that reads its own plan says of the bin, from `bin`
+/// ([`ctrlgit_core::ops::bin_read`]: *Undo Stash Apply* and the submodule dialogs, whose `noun`
+/// is the action's): why the bin would not keep the files, `true`, and the action can't run; or,
+/// on Windows, how long the bin takes for them ([`bin_time_note`]), `false`. `None` when it has
+/// nothing to say.
+pub(super) fn bin_read_note(
+    bin: &ctrlgit_core::ops::BinRead,
+    noun: &str,
+) -> Option<(String, bool)> {
+    if let Some(refusal) = &bin.refusal {
+        return Some((refusal.clone(), true));
+    }
+    if !cfg!(windows) {
+        return None;
+    }
+    bin_time_note(bin.to_trash.len(), noun).map(|note| (note, false))
+}
+
 /// How long Windows' Recycle Bin takes for `files` files, said when it is long: 10–25 ms a file
 /// there, one by one (Windows verification of 2026-12-02: 1 000 files 21 s, 20 000 files 3.3
 /// minutes, the rest of the discard a few seconds). `None` under [`BIN_TIME_FROM_FILES`].
-fn bin_time_note(files: usize, noun: &str) -> Option<String> {
+pub(super) fn bin_time_note(files: usize, noun: &str) -> Option<String> {
     if files < BIN_TIME_FROM_FILES {
         return None;
     }
@@ -1775,16 +1841,22 @@ fn undo_stash_apply_question(plan: &ctrlgit_core::ops::StashApplyUndoPlan) -> St
         n => format!(" The {n} files changed or staged since the apply are kept as they are."),
     };
     let bin = if going > 0 && ctrlgit_core::trash::discards_go_to_trash() {
-        format!(
-            " Those with changes go to the {} first, where you can restore them.",
-            ctrlgit_core::trash::bin_name()
-        )
+        undo_stash_apply_bin_words()
     } else {
         String::new()
     };
     format!(
         "Undo the apply of stash '{}'? {what}{lost}{untracked}{kept}{bin} The stash stays in the list, to apply again; changes to files it does not touch stay.",
         plan.subject
+    )
+}
+
+/// Where *Undo Stash Apply*'s question says the files with changes go, with the bin on: taken out
+/// again when the bin would not keep them.
+fn undo_stash_apply_bin_words() -> String {
+    format!(
+        " Those with changes go to the {} first, where you can restore them.",
+        ctrlgit_core::trash::bin_name()
     )
 }
 
@@ -2523,7 +2595,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         }
         PromptModal::RestartConflictsConfirm { .. } => "Restart Conflicts",
         PromptModal::ResetMergeOutputConfirm { .. } => "Reset Output",
-        PromptModal::UndoStashApplyConfirm(_) => "Undo Stash Apply",
+        PromptModal::UndoStashApplyConfirm(..) => "Undo Stash Apply",
         PromptModal::MarkResolvedWithMarkers { .. } => "Conflict Markers Remain",
         PromptModal::StageNestedRepositories { repositories, .. } => {
             if repositories.len() == 1 {
@@ -3520,13 +3592,32 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::UndoStashApplyConfirm(plan) => {
+                    PromptModal::UndoStashApplyConfirm(plan, bin) => {
+                        // A bin that would not keep the files: the question no longer promises it,
+                        // the note says why nothing runs (Windows verification of 2026-12-02,
+                        // section 9); or how long the bin takes.
+                        let bin_note = bin_read_note(bin, "undo");
+                        let refused = bin_note.as_ref().is_some_and(|(_, refused)| *refused);
+                        let mut question = undo_stash_apply_question(plan);
+                        if refused {
+                            question = question.replace(&undo_stash_apply_bin_words(), "");
+                        }
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(undo_stash_apply_question(plan)).color(text_secondary()),
+                                egui::RichText::new(question).color(text_secondary()),
                             )
                             .wrap(),
                         );
+                        if let Some((note, refused)) = &bin_note {
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(note)
+                                        .color(if *refused { danger() } else { warning() }),
+                                )
+                                .wrap(),
+                            );
+                        }
                         let lists = [
                             ("Back as in HEAD", &plan.restored),
                             ("Removed (added by the stash)", &plan.removed),
@@ -3557,7 +3648,11 @@ pub(super) fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(solid_button("Undo Apply", Tone::Danger)).clicked() {
+                                if ui
+                                    .add_enabled(!refused, solid_button("Undo Apply", Tone::Danger))
+                                    .on_disabled_hover_text("The undo can't run as it is: the note above says why")
+                                    .clicked()
+                                {
                                     let asked = plan.clone();
                                     *run = DialogRun::job(queue("Undoing the stash apply".to_string(), None, move |root| {
                                         ctrlgit_core::ops::undo_stash_apply_asked(root, &asked)
@@ -6027,6 +6122,48 @@ mod trust_question_tests {
                 && !named_like_it.contains("another folder"),
             "{named_like_it}"
         );
+    }
+
+    /// What *Undo Stash Apply* and the submodule dialogs say of the bin from its read: a refusal on
+    /// every system; on Windows, from 500 files, how long the bin takes, with the action's noun;
+    /// nothing else (Windows verification of 2026-12-02, section 9).
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn stash_undo_apply__the_bins_note_says_its_refusal_or_on_windows_its_time() {
+        use super::bin_read_note;
+        use ctrlgit_core::ops::BinRead;
+        let refused = BinRead {
+            to_trash: Vec::new(),
+            refusal: Some("This can't run with the bin".to_string()),
+            ..Default::default()
+        };
+        assert_eq!(
+            bin_read_note(&refused, "undo"),
+            Some(("This can't run with the bin".to_string(), true))
+        );
+        let files = |count: usize| BinRead {
+            to_trash: (0..count)
+                .map(|n| std::path::PathBuf::from(format!("f{n}")))
+                .collect(),
+            ..Default::default()
+        };
+        assert_eq!(bin_read_note(&files(499), "undo"), None);
+        // A read that failed keeps the button off and says so, never that the bin refuses.
+        let (note, refused) =
+            bin_read_note(&BinRead::not_checked("boom"), "undo").expect("not checked");
+        assert!(refused);
+        assert!(note.starts_with("Could not check what the"), "{note}");
+        let many = bin_read_note(&files(600), "undo");
+        if cfg!(windows) {
+            let (note, refused) = many.expect("the time on Windows");
+            assert!(!refused);
+            assert!(
+                note.starts_with("Moving 600 files to the Recycle Bin takes Windows 6 seconds to 15 seconds; the undo waits for it"),
+                "{note}"
+            );
+        } else {
+            assert_eq!(many, None, "the bin's time is Windows'");
+        }
     }
 
     /// Refused because the bin would not keep the files, a discard's question no longer says

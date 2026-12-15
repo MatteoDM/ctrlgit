@@ -5,6 +5,8 @@
 //! (`trash::set_discard_to_trash` is global): its stand-in folder,
 //! [`ctrlgit_core::trash::stand_in_folder`], is searched for the repositories' files.
 
+#![allow(non_snake_case)]
+
 mod common;
 
 use ctrlgit_core::AppError;
@@ -584,4 +586,53 @@ fn a_broken_repository_in_an_untracked_folder_is_kept_and_named() {
     };
     kept(&message);
     assert_eq!(git(&parent, &["diff", "--cached", "--name-only"]), "");
+}
+
+/// A repository cloned where a committed file was (` T f`, as `git status` lists it, the in-process
+/// read too since the Windows verification of the 0.33 plan, phase 8): the discard keeps it, counts
+/// it once among the rows that stay, names it, and restores the rest.
+#[test]
+fn changes_discard__a_repository_cloned_where_a_file_was_stays_and_is_counted_once() {
+    let area = Area::new("clone_at_file");
+    let parent = area.parent();
+    write(&parent, "f", "a file\n");
+    git(&parent, &["add", "f"]);
+    git(&parent, &["commit", "-qm", "f as a file"]);
+    fs::remove_file(parent.join("f")).unwrap();
+    let clone = nested_repository(&parent, "f", "clone-c5.txt");
+    write(&parent, "root.txt", "changed\n");
+
+    let status = ctrlgit_core::repo::working_status(s(&parent)).expect("status");
+    let working = ctrlgit_core::git::parse::parse_status(&status);
+    let rows: Vec<(String, String)> = working
+        .unstaged
+        .iter()
+        .map(|file| (file.status.clone(), file.path.clone()))
+        .collect();
+    assert_eq!(
+        rows,
+        [("T".into(), "f".into()), ("M".into(), "root.txt".into())],
+        "{status:?}"
+    );
+    let preview = ctrlgit_core::ops::working_tree_preview(
+        s(&parent),
+        &ctrlgit_core::ops::WorkingTreeAction::DiscardUnstagedChanges(working.unstaged.clone()),
+    )
+    .expect("preview");
+    let kept: Vec<&str> = preview.kept.iter().map(|kept| kept.path.as_str()).collect();
+    assert_eq!(kept, ["f/"], "{preview:?}");
+    assert_eq!(preview.lost, ["root.txt"], "{preview:?}");
+
+    let message = partly_done(discard_unstaged_changes(s(&parent), &working.unstaged).map(|_| ()));
+
+    assert!(message.contains("but 'f/' stayed"), "{message}");
+    assert_eq!(
+        fs::read_to_string(parent.join("root.txt")).unwrap(),
+        "root\n"
+    );
+    assert_intact(&clone, "clone-c5.txt");
+    assert_eq!(
+        ctrlgit_core::repo::working_status(s(&parent)).expect("status"),
+        " T f\0"
+    );
 }

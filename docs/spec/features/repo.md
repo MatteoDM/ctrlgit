@@ -634,13 +634,18 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   The built-in reader looks for untracked files on several threads (`git::untracked_walk`), beside its comparison of
   the tracked files, when the index has a folder of 64 tracked files or more to share out (else, as in a small
   submodule, on one thread it starts no other for); with a sparse index `git::status_choice` may use `git status`
-  instead. A walk that fails sends the status to git, and the log names what failed (an unreadable folder).
+  instead. A walk that fails sends the status to git, and the log names what failed (an unreadable folder). A tracked
+  file where a repository now stands (a clone made where a file was, ignored or not) reads as git's ` T` when that
+  repository's `HEAD` resolves, else ` D`, and its folder is never listed untracked while the index has its name
+  (git's `index_name_is_other`); each file deleted from the working tree is looked at once for it, a folder already
+  missing once for all the files it held.
 - **After**: "Repository refreshed" (unless something else waits to be said).
 - **Refuses**: "Open a repository first".
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
 - **Uses**: `repo.auto-refresh`, `graph.show`, `changes.show`, `pr.list`.
 - **Tested by**: `refresh_ops.rs::full_refresh_runs_no_git_in_an_ordinary_repository`,
   `inproc_vs_cli.rs::repo_refresh__untracked_files_walked_on_several_threads_are_the_ones_git_lists`,
+  `inproc_vs_cli.rs::working_tree_status_matches_git`, `inproc_vs_cli.rs::status_follows_show_untracked_files_in_process_and_with_git`,
   `git/untracked_walk.rs::repo_refresh__a_small_index_starts_no_thread_to_walk_for_untracked_files`,
   `git/untracked_walk.rs::repo_refresh__an_unreadable_folder_is_named_by_the_walk`,
   `git/untracked_walk.rs::repo_refresh__the_walk_says_the_failure_it_stopped_for`,
@@ -655,6 +660,8 @@ Acceptance:
 - [ ] With no repository, *View: Refresh Repository* says "Open a repository first".
 - [ ] In a repository with untracked files at every depth, ignored folders inside tracked ones and a repository
       inside, the built-in reader lists what `git status --porcelain --untracked-files=all` lists, read after read.
+- [ ] A repository cloned where a committed file `f` was lists ` T f` and no `f/`, as `git status --porcelain` does.
+      After `git rm --cached f` it lists `D  f` and `?? f/`, as git does.
 - [ ] On 100 000 files (`bench_repos.py files`), the *Performance Report* gives the status read again within
       1.2 × `git status`, on Linux and on Windows.
 

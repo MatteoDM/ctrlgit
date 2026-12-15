@@ -49,7 +49,7 @@ La 0.33 è la **candidata alla 1.0** del percorso in [`PROPOSTA_CRITERI_1_0.md`]
 | 6b | Le correzioni dell'interfaccia, prima parte: vicoli ciechi e verità, barra, palette e disposizione (29 punti) | L | fatta: i 29 punti, ognuno con un suo test (esiti in [`REVISIONE_INTERFACCIA_0.33.md`](REVISIONE_INTERFACCIA_0.33.md), *Esiti della 6b*); in più la palette riaperta dopo una scelta (il cursore prima del `> `); due contro-revisioni, i loro rilievi corretti; suite Linux 3242 test e Windows 3131, nessuno fallito, clippy pulito su tutti e due; 5 voci in roadmap (decisioni del 14/12/2026) |
 | 6c | Le correzioni dell'interfaccia, seconda parte: un'azione, un nome; Impostazioni, glossario e documenti (18 punti) | L | fatta: i 18 punti, ognuno con un suo test (esiti in [`REVISIONE_INTERFACCIA_0.33.md`](REVISIONE_INTERFACCIA_0.33.md), *Esiti della 6c*); i nomi in `labels.rs` con la tabella del glossario, le parole da evitare controllate anche nelle stringhe del codice; due contro-revisioni (codice, 13 rilievi; documenti, 11), tutti corretti; suite Linux 3263 test e Windows 3152, nessuno fallito, clippy pulito su tutti e due; 5 voci in roadmap (decisioni del 15/12/2026) |
 | 7 | Gli account veri: GitHub e GitLab.com; Azure DevOps e Bitbucket in *Preview* (criterio 5) | M | fatta: provati nella finestra vera, con un repository e un progetto usa e getta ([`ACCOUNT_VERI_0.33.md`](ACCOUNT_VERI_0.33.md)), *Test Connection*, clone dalla lista, elenco e filtri, checkout, *Create Pull Request…* (bozza e già aperta compresi) e CI su GitHub (con e senza `gh`) e GitLab.com (dalla REST); organizzazioni non provate (l'account non ne ha), `glab` non provato; un difetto trovato e corretto (la palette non trovava i comandi con *merge request*); Bitbucket e Azure DevOps marcati *Preview* dove si sceglie il servizio, con la nota, e nel README; una contro-revisione (1 medio, 8 minori, corretti tranne uno di solo stile); suite Linux 3266 test e Windows 3155, nessuno fallito, clippy pulito su tutti e due; 4 voci di roadmap aggiornate, 2 nuove (decisioni del 15/12/2026) |
-| 8 | Le prove dal vivo su Windows dei flussi di tutti i giorni (criterio 4), con ciò che resta del Cestino | M–L | da fare |
+| 8 | Le prove dal vivo su Windows dei flussi di tutti i giorni (criterio 4), con ciò che resta del Cestino | M–L | fatta: provati nella finestra vera sul nodo Windows ([`PROVE_WINDOWS_0.33.md`](PROVE_WINDOWS_0.33.md), 28 schermate) il Cestino vero con discard, Hard Reset, stash, pull con autostash, conflitti e restore (anche con il Cestino a 1 MB), l'aggiornamento dell'installer da 0.32.0 con e senza *Open in CtrlGit*, la scala al 125% e al 150%, il portachiavi con un token finto, le prove delle review 2026-11-25/26 e 2026-12-01 (600 sottomoduli, kill dopo 10 s con una condivisione UNC); restore, *Undo Stash Apply* e dialoghi dei sottomoduli dicono il rifiuto del Cestino prima del clic; corretti due difetti trovati qui (lo stash perdeva per sempre una cartella ignorata nominata dal `.gitignore`; lo stato di un clone al posto di un file); due contro-revisioni (6 e 4 rilievi, corretti; uno di gitoxide in roadmap); suite Linux 3281 test e Windows 3170, nessuno fallito, clippy pulito su tutti e due; non provati W7 (un mouse vero), le PR con il portachiavi lento e alla finestra minima, Windows 10 (decisione); 2 voci di roadmap nuove, 9 aggiornate o chiuse; nodo ripulito (decisioni del 15/12/2026) |
 | 9 | SmartScreen e `SHA256SUMS.txt` nella guida e nella pagina della release (criterio 9) | S | da fare |
 | 10 | La revisione mirata `v0.32.0..main`, poi `/release` lanciata da Matteo | M | da fare |
 
@@ -609,3 +609,17 @@ Cose che una sessione non può fare da sola. Ognuna dice la fase che l'aspetta:
     roadmap dei servizi mai provati. Il segno è un'etichetta *Preview* accanto al servizio (finestra del clone,
     schede e tipi di server nelle Impostazioni) e una nota nel modulo; i comandi restano *Pull Request* come vuole
     il glossario, e la palette li trova anche con *merge request*.
+- 15/12/2026, fase 8 (Matteo):
+  - **Windows 10**: non si prova; il minimo resta Windows 10 e la voce resta in roadmap con il perché;
+  - **installer**: installare la 0.32.0 sul nodo Windows, aggiornarla al setup di prova (`win.sh package --dry-run`)
+    con e senza *Open in CtrlGit*, poi disinstallare;
+  - **scala**: cambiarla nel registro dell'utente del nodo; dopo un logoff Windows non rientrava da solo, e Matteo ha
+    scelto di riavviare il nodo (una volta per scala, e una per tornare al 100%);
+  - **Cestino**: portare la capienza del Cestino di `C:` a 1 MB per pochi minuti, poi rimetterla; alla fine togliere
+    dal Cestino solo gli elementi delle cartelle di prova;
+  - **credenziali**: solo il portachiavi, con un token finto (salvato, *Test Connection*, *Clear Token*); le PR con
+    il portachiavi lento restano in roadmap;
+  - della fase (scelte mie, dette nel rapporto): le due correzioni trovate qui (lo stash che perdeva una cartella
+    ignorata nominata dal `.gitignore`, lo stato di un clone al posto di un file) entrano in questa fase, perché sono
+    del Cestino e del criterio 4; le altre cose viste (l'apertura lenta con 600 sottomoduli, sei piccole cose della
+    finestra) vanno in roadmap.

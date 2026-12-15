@@ -574,6 +574,85 @@ fn working_tree_status_matches_git() {
     assert!(status_matches_git(&fx, "an untracked nested repository"));
     fs::remove_dir_all(fx.path().join("nested")).unwrap();
 
+    // A tracked file where a repository now stands is a type change, ` T f`, with nothing
+    // untracked (a clone made where a file was: Windows verification of the 0.33 plan, phase
+    // 8); where a plain folder stands, the file is deleted and the folder untracked.
+    fx.write("f", "a file\n");
+    fx.write("g", "a file\n");
+    fx.commit("files that become folders");
+    let clone = Fixture::new("status_clone_at_file");
+    clone.write("x.txt", "x\n");
+    clone.commit("cloned");
+    fs::remove_file(fx.path().join("f")).unwrap();
+    fs::rename(clone.path(), fx.path().join("f")).unwrap();
+    fs::remove_file(fx.path().join("g")).unwrap();
+    fx.write("g/inside.txt", "inside\n");
+    assert!(status_matches_git(
+        &fx,
+        "a repository and a folder where files were"
+    ));
+    let empty = Fixture::new("status_empty_at_file");
+    fs::remove_dir_all(fx.path().join("f")).unwrap();
+    fs::rename(empty.path(), fx.path().join("f")).unwrap();
+    assert!(status_matches_git(
+        &fx,
+        "a repository with no commit where a file was"
+    ));
+    // An ignored repository there is a type change too: git's `check_removed` looks at no
+    // ignore rule (counter-review of phase 8).
+    fs::remove_dir_all(fx.path().join("f")).unwrap();
+    let ignored = Fixture::new("status_ignored_clone_at_file");
+    ignored.write("x.txt", "x\n");
+    ignored.commit("cloned");
+    fs::rename(ignored.path(), fx.path().join("f")).unwrap();
+    fx.write(".git/info/exclude", "f/\n");
+    assert!(status_matches_git(
+        &fx,
+        "an ignored repository where a file was"
+    ));
+    fx.write(".git/info/exclude", "");
+    // A staged deletion (`git rm f`): the index no longer has `f`, so git lists `?? f/`.
+    fx.git(&["rm", "-q", "--cached", "f"]);
+    assert!(status_matches_git(
+        &fx,
+        "a repository where a file deleted from the index was"
+    ));
+    fx.git(&["reset", "-q", "--", "f"]);
+    // The repository named in other letters (`F` where the index has `f`): on a file system
+    // that ignores case, git's `check_removed` finds it; on Linux it is another name.
+    fs::rename(fx.path().join("f"), fx.path().join("F")).unwrap();
+    assert!(status_matches_git(
+        &fx,
+        "a repository named in other letters where a file was"
+    ));
+    fs::rename(fx.path().join("F"), fx.path().join("f")).unwrap();
+    // Under a symbolic link a file is removed for git (`has_symlink_leading_path`), whatever
+    // the link leads to: a repository there is no type change (second counter-review of
+    // phase 8).
+    #[cfg(unix)]
+    {
+        fx.write("lnk/f", "a file\n");
+        fx.write("lnk/g", "a file\n");
+        // Only the folder: `f` is still the repository (`add -A` would embed it).
+        fx.git(&["add", "lnk"]);
+        fx.git(&["commit", "-q", "-m", "a folder that becomes a link"]);
+        let elsewhere = Fixture::new("status_link_target");
+        fs::rename(fx.path().join("f"), elsewhere.path().join("f")).unwrap();
+        fs::remove_dir_all(fx.path().join("lnk")).unwrap();
+        std::os::unix::fs::symlink(elsewhere.path(), fx.path().join("lnk")).unwrap();
+        assert!(status_matches_git(
+            &fx,
+            "a link to a folder holding a repository where a folder was"
+        ));
+        fs::remove_file(fx.path().join("lnk")).unwrap();
+        fs::rename(elsewhere.path().join("f"), fx.path().join("f")).unwrap();
+        fx.git(&["rm", "-q", "-r", "--cached", "lnk"]);
+        fx.git(&["commit", "-q", "-m", "no more link folder"]);
+    }
+    fs::remove_dir_all(fx.path().join("f")).unwrap();
+    fs::remove_dir_all(fx.path().join("g")).unwrap();
+    fx.git(&["checkout", "--", "f", "g"]);
+
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -770,9 +849,17 @@ fn status_follows_show_untracked_files_in_process_and_with_git() {
     // `git status --untracked-files=all` listed them (docs/reviews/CODE_REVIEW_2026-11.md, 4.7).
     let fx = Fixture::new("show_untracked");
     fx.write("tracked.txt", "t\n");
+    fx.write("f", "a file\n");
     fx.commit("base");
     fx.write("tracked.txt", "changed\n");
     fx.write("deep/new.txt", "n\n");
+    // A clone where a file was: ` T f` whether the untracked files are listed or not (the
+    // in-process read looks at the deleted files when it has no walk to name the repositories).
+    let clone = Fixture::new("show_untracked_clone");
+    clone.write("x.txt", "x\n");
+    clone.commit("cloned");
+    fs::remove_file(fx.path().join("f")).unwrap();
+    fs::rename(clone.path(), fx.path().join("f")).unwrap();
     // `false` is git's from 2.45 on; an older git refuses the value, and its status with it.
     let takes_false = ctrlgit_core::ops::git_version(fx.root())
         .is_some_and(|(major, minor, _)| (major, minor) >= (2, 45));
@@ -790,6 +877,7 @@ fn status_follows_show_untracked_files_in_process_and_with_git() {
         let git = ctrlgit_core::repo::working_status_with_git(fx.root()).expect("git status");
         assert_eq!(git.contains("?? deep/new.txt"), listed, "{value}: {git:?}");
         assert!(git.contains(" M tracked.txt"), "{value}: {git:?}");
+        assert!(git.contains(" T f\0"), "{value}: {git:?}");
         let ours = inproc::status_porcelain(fx.root()).expect("in process");
         assert_eq!(ours, git, "{value}: in process (left) vs git (right)");
     }

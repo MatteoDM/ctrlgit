@@ -211,6 +211,19 @@ submodule update` refuses it. Tests: `an_embedded_repository_at_another_commit_i
 `e2e_an_embedded_repository_at_another_commit_is_listed_staged_and_never_said_discarded`
 (case 50).
 
+**A repository where a file of the index was** (a clone made where a committed file `f` stood):
+git lists ` T f`, a type change, when that repository's HEAD names a commit (`check_removed`,
+which looks at no ignore rule: an ignored `f/` counts too), else ` D f`; and it never lists the
+folder `f/` as untracked while the index has the name `f` (`index_name_is_other`: the index
+only, so after `git rm f` it lists `D  f` and `?? f/`). The in-process status does the same
+(`inproc::status_porcelain`, one look per deleted file, once per missing folder). Likewise `git
+ls-files --others --ignored --directory` lists nothing for a folder whose name is in the index:
+a read of the ignored files in such a folder lists them file by file
+(`what_the_stash_would_delete`), or a `.gitignore` naming the folder itself (`gen/`) hides them
+from the question while the stash's reset deletes them. Tests:
+`working_tree_status_matches_git`, `status_follows_show_untracked_files_in_process_and_with_git`,
+`stash_save__an_ignored_folder_its_gitignore_names_where_the_commit_has_a_file_is_asked_about`.
+
 **A repository git cannot open** (a `.git` with no valid `HEAD`, `objects` or `refs`: a
 half-copied clone) is no repository for git, and `git clean -fd` deletes it with its history.
 Every discard keeps it out of the clean (`git clean -e /<folder>/`, `ops::index::broken_repositories`,

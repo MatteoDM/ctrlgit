@@ -445,7 +445,7 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   resolve it, or abort the operation in progress, before restoring it."*; *"'<path>' is a folder in '<rev>', not a
   file."*; *"'<path>' is a submodule in '<rev>': update the submodule instead."*; *"'<rev>' has no file '<path>'."*;
   a Skip Worktree file git would leave, and a folder holding a repository where the file goes, refused before anything
-  is touched (*Nothing was restored…*); *Restore of '<path>' failed: …*.
+  is touched (*Nothing was restored…*); *Restore of '<path>' failed: …*. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (the guard's read, `ops::working_tree_preview`, from `prompt_modal::guarded_action`; a read that fails keeps the button off too, *Could not check what the restore would do*) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns *Restore file* off (Compare's restores too).
 - **Settings**: `ctrlgit.confirm.discardFiles`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `history.file-history`, `compare.show`, `app.command-palette`.
 - **Tested by**: `tests/restore_file.rs::a_restored_file_is_staged_and_written_as_git_checkout_leaves_it`,
@@ -453,7 +453,9 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   `tests/restore_file.rs::a_file_in_conflict_is_refused_and_left_as_it_is`,
   `app/e2e_tests/restore.rs::e2e_a_file_of_changes_is_taken_from_another_branch`,
   `app/e2e_tests/restore.rs::e2e_restoring_a_file_with_uncommitted_changes_asks_first`,
-  `app/e2e_tests/restore.rs::e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first`.
+  `app/e2e_tests/restore.rs::e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first`,
+  `tests/bin_read.rs::changes_restore_file__the_bin_read_says_its_refusal_before_the_restore`,
+  `app/e2e_tests/bin_refusals.rs::changes_restore_file__e2e_a_bin_that_would_not_keep_the_file_is_said_before_the_click`.
 
 Acceptance:
 

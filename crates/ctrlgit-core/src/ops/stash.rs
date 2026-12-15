@@ -980,6 +980,32 @@ fn undo_as_planned(root: &str, plan: StashApplyUndoPlan) -> AppResult<StashApply
     guard.finish(done)
 }
 
+/// What the system's bin would make of what the undo of `plan` gives it ([`super::bin_read`]),
+/// read from the plan its question shows without reading it again: the files that go back or go
+/// through the restore's guard, as [`undo_stash_apply_asked`] gives them to it. With the bin off,
+/// or one that never refuses, nothing is read; a refusal of the guard is the undo's own, said at
+/// the click; a read that fails keeps *Undo Apply* off ([`super::BinRead::not_checked`]) and the
+/// question still opens.
+pub fn undo_stash_apply_bin(
+    root: &str,
+    plan: &StashApplyUndoPlan,
+) -> super::working_tree_preview::BinRead {
+    use super::working_tree_preview::{BinRead, as_preview, bin_read_of, refused_by_the_bin};
+    if !super::working_tree_preview::the_bin_is_read() {
+        return BinRead::default();
+    }
+    let going: Vec<String> = plan.restored.iter().chain(&plan.removed).cloned().collect();
+    let mut guard = super::working_tree_guard::Guard::new(root);
+    match as_preview(
+        guard
+            .plan_a_restore("HEAD", &going, "Nothing was undone")
+            .map(|()| guard.preview()),
+    ) {
+        Ok(preview) => bin_read_of(root, refused_by_the_bin(root, preview)),
+        Err(error) => BinRead::not_checked(&error.to_string()),
+    }
+}
+
 /// What [`undo_stash_apply`] would do now, changing nothing: what goes back as in `HEAD` and what
 /// goes ([`StashApplyUndoPlan`], and what the restore's guard reads of them), and what stays: the
 /// files changed since the apply, and those that leave the index and stay untracked.

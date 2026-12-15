@@ -1230,7 +1230,9 @@ impl CtrlGitApp {
 
     /// Asks before taking back the stash applied in conflict (`undoable_stash_apply`): what the
     /// undo does (which files go back, which are kept, changed since the apply) is read on a
-    /// thread first (`ops::stash_apply_undo_plan`), then the question lists it.
+    /// thread first (`ops::stash_apply_undo_plan`), with what the bin would make of the files it
+    /// gives it (`ops::undo_stash_apply_bin`: a refusal, or the time it takes, said before the
+    /// click), then the question lists it.
     pub(crate) fn request_undo_stash_apply(&mut self) {
         if self.undoable_stash_apply().is_none() {
             return;
@@ -1238,10 +1240,17 @@ impl CtrlGitApp {
         let root = self.repo_root.clone();
         self.read_once_then(
             "stash apply",
-            ctrlgit_core::ops::stash_apply_undo_plan,
+            |root| {
+                let plan = ctrlgit_core::ops::stash_apply_undo_plan(root)?;
+                let bin = ctrlgit_core::ops::undo_stash_apply_bin(root, &plan);
+                Ok::<_, ctrlgit_core::AppError>((plan, bin))
+            },
             move |app, plan| match plan {
-                Ok(plan) if !app.dialog_open() => {
-                    app.open_dialog(root, PromptModal::UndoStashApplyConfirm(Box::new(plan)));
+                Ok((plan, bin)) if !app.dialog_open() => {
+                    app.open_dialog(
+                        root,
+                        PromptModal::UndoStashApplyConfirm(Box::new(plan), bin),
+                    );
                 }
                 Ok(_) => app.set_status(
                     "Nothing was undone: answer the dialog open first, then undo the stash apply again",
