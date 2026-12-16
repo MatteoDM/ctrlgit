@@ -86,7 +86,7 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
-- [ ] **Rendere pubblico il repository** (Matteo, 16/12/2026: dopo la 0.33.0, nella stessa fase dei documenti per
+- [x] **Rendere pubblico il repository** — fatto il 16/12/2026 (Matteo, 16/12/2026: dopo la 0.33.0, nella stessa fase dei documenti per
   l'utente allineati al codice, che è fatta: regola R2.9, `docs/spec/user_docs.py` in `check.sh`, `CHANGELOG.md`).
   Oggi è privato. Nella storia non ci sono segreti veri (16/12/2026: token GitHub, GitLab, OpenAI, AWS e chiavi private
   cercati in tutti i 1034 commit; solo segnaposto dei test e dei documenti), c'è la licenza MIT, e l'albero non nomina
@@ -101,15 +101,16 @@ Tra parentesi, i client che ce l'hanno.
   - **`SECURITY.md`** scritto: segnalazione privata delle vulnerabilità di GitHub, solo l'ultima versione riceve
     correzioni; il README lo cita nella sezione *Security*.
 
-  **Resta, a Matteo** (sono azioni sulle impostazioni di GitHub e verso altre persone):
-  - chiedere ai due altri contributori (2 commit e 1 commit) se va bene che la loro email resti nella storia pubblica:
-    una delle due è un indirizzo `.lan` di una macchina locale. Se uno dice di no, l'unico rimedio è riscrivere la
-    storia (un `.mailmap` cambia solo come `git log` la mostra, non GitHub);
-  - rendere pubblico il repository da *Settings → General → Danger Zone → Change visibility* (non si torna indietro
-    davvero: cloni e cache restano);
-  - subito dopo, accendere *Settings → Code security → Private vulnerability reporting*, che `SECURITY.md` promette.
+  **Fatto il 16/12/2026**: i due altri contributori hanno detto sì (le loro email restano nella storia); su richiesta di
+  Matteo, la regia ha cambiato la descrizione del repository (*A desktop Git client written in Rust: a native window
+  drawn with wgpu, no Electron or web view*, senza la virgola fuori posto e il *fast* non misurato), lo ha reso pubblico
+  e ha acceso la segnalazione privata delle vulnerabilità (`gh api …/private-vulnerability-reporting`: `enabled`).
+  Prima, nello stesso giorno: la parte alta del README con logo, GIF, screenshot e il link PayPal, e
+  `.github/FUNDING.yml` (commit `c95332e4`).
   - Da pubblico: le Actions sui runner standard sono gratuite (CI e release di nuovo su Actions, vedi la skill
-    `release`) e la firma del codice gratuita per i progetti open source (SignPath) chiude la voce *Firma del codice*.
+    `release`) e la firma del codice gratuita per i progetti open source (SignPath) chiude la voce *Firma del codice*:
+    la firma resta in quella voce, il ritorno su Actions nella voce *CI e release di nuovo su GitHub Actions*
+    (sezione 4).
 
   **Fatto quando** il repository è pubblico e la segnalazione privata è accesa. **S**.
 
@@ -2068,6 +2069,12 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 Finché GitHub Actions è ferma per la fatturazione (`CLAUDE.md`): le release si fanno in locale
 (skill `release`, *Release without Actions*) e non si producono gli installer macOS: il `README.md`
 lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg` va aggiornato.
+
+- [ ] **CI e release di nuovo su GitHub Actions** (16/12/2026: il repository è pubblico, e su un repository pubblico i
+  runner standard sono gratuiti). Va verificato che il blocco per la fatturazione non valga più (un run della CI che
+  arriva ai test invece di fallire in pochi secondi), poi `AGENTS.md`, la skill `release` e questa sezione tornano a
+  dire Actions, e tornano gli installer macOS. **Fatto quando** un push su `main` fa girare la CI fino in fondo e una
+  release esce da Actions con i pacchetti dei tre sistemi. **S–M**.
 
 - [ ] **`scripts/test-guard-with-git.sh` risolve una cartella relativa dalla radice del repository, non
   da dove lo si lancia** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minore 24, solo lettura): fa `cd "$(dirname "$0")/.."` prima di
