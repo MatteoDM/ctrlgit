@@ -1,15 +1,29 @@
-# CtrlGit
-
 <div align="center">
+
+<img src="apps/ctrlgit/assets/logo.svg" alt="CtrlGit logo" width="128">
+
+# CtrlGit
 
 **A desktop Git client written in Rust.**  
 *A native window drawn with wgpu: no Electron, no web view, no Node.js.*
 
+[![Latest release](https://img.shields.io/github/v/release/MatteoDM/ctrlgit?label=download)](https://github.com/MatteoDM/ctrlgit/releases/latest)
 [![Rust](https://img.shields.io/badge/rust-2024%20edition-orange.svg)](https://www.rust-lang.org/)
 [![GUI](https://img.shields.io/badge/GUI-egui%200.37%20%2B%20wgpu-blue.svg)](https://github.com/emilk/egui)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Buy me a coffee](https://img.shields.io/badge/buy%20me%20a%20coffee-PayPal-0070ba?logo=paypal&logoColor=white)](https://paypal.me/neodimio91)
+
+<img src="docs/images/demo.gif" alt="CtrlGit: a commit selected in the graph, its diff, a branch dragged onto main, and the command palette" width="900">
 
 </div>
+
+---
+
+## ☕ Support
+
+CtrlGit is free and open source. If it is useful to you, you can [buy me a coffee](https://paypal.me/neodimio91) on PayPal.
+
+<a href="https://paypal.me/neodimio91"><img src="https://img.shields.io/badge/Buy%20me%20a%20coffee-PayPal-0070ba?style=for-the-badge&logo=paypal&logoColor=white" alt="Buy me a coffee on PayPal"></a>
 
 ---
 
@@ -18,6 +32,8 @@
 **CtrlGit** is a native, keyboard-friendly desktop Git workbench written in Rust. Built with [`eframe`](https://github.com/emilk/egui/tree/master/crates/eframe) and [`wgpu`](https://wgpu.rs/), CtrlGit uses no web stack (Electron, WebKit, Chromium): it draws its window on the GPU, reads history, status and diffs in process with [gitoxide](https://github.com/GitoxideLabs/gitoxide) by default, and paints only the rows of a list or a diff that are on screen. The figures measured on very large repositories (frame times, memory) are in [`docs/spec/quality.md`](docs/spec/quality.md).
 
 CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-level partial staging, deep stash and worktree integration, and confirmations that say what an action would throw away before it runs.
+
+<p align="center"><img src="docs/images/screenshot.png" alt="The CtrlGit window: branches on the left, the commit graph with tags, remotes and a stash, and the uncommitted changes with the commit box on the right" width="900"></p>
 
 ---
 
