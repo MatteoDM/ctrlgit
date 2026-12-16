@@ -150,9 +150,9 @@ CTRLGIT_INVARIANT_SEED=0x4f105aa64dd59803 CTRLGIT_INVARIANT_CASES=1 CTRLGIT_INVA
 ```
 
 A failure prints its seed and the smallest case that fails the same way (the `grep` hides the
-trace of the commands CtrlGit runs, dozens of lines a case). The classes found and not fixed yet
-are left out by the named filters of `KNOWN` in the test; `CTRLGIT_INVARIANT_KNOWN=fail` counts
-them too. The generator's own tests (same seed, same case; the minimization) build no repository,
+trace of the commands CtrlGit runs, dozens of lines a case). The classes found that stay (one that does
+as git does, said by the user guide, and one with its roadmap item) are left out by the named filters of `KNOWN` in
+the test; `CTRLGIT_INVARIANT_KNOWN=fail` counts them too. The generator's own tests (same seed, same case; the minimization) build no repository,
 and a third replays the seeds of the classes already fixed, building only those cases; all three
 stay in the normal run.
 

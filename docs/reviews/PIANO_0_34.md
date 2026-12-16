@@ -55,7 +55,7 @@ falso (`diff.hex-diff`, fase 8).
 | :--- | :--- | :--- | :--- |
 | 1 | Niente si perde, prima parte: Undo del reset, temi personalizzati, scelte del merge tool, *Stash Anyway*, il messaggio perso a un `edit` del rebase | M | fatta: 16/12/2026, le tre schede *Documented*, RS1 tolto, il minore 18 e il messaggio all'`edit` corretti, ognuno con il suo test |
 | 1b | Niente si perde, seconda parte: i repository annidati (checkout sopra un gitlink, *Deinitialize* con un `.git` rotto, discard dentro un clone in stage, *Discard all* che dice "Nothing was discarded") | M | fatta: 16/12/2026, le quattro voci corrette, ognuna con il suo test; due voci nuove in roadmap (merge, pull, rebase, cherry-pick e bisect sopra un gitlink; il sottomodulo con un embedded che git non toglie) |
-| 1c | Niente si perde, terza parte: il generatore di invarianti (classi 4 e 5, "and N more", molti casi), i minori dell'autostash, il resolve-undo, l'Hard Reset su Windows | M–L | da fare |
+| 1c | Niente si perde, terza parte: il generatore di invarianti (classi 4 e 5, "and N more", molti casi), i minori dell'autostash, il resolve-undo, l'Hard Reset su Windows | M–L | fatta: 16/12/2026, classi 4 e 5 e "and N more" corrette (test fissi, fuori da `KNOWN`), minori 7 e 8 della 0.31 e 5 della 0.30.1 chiusi con un test, l'Hard Reset e i discard su Windows rifiutano un file tenuto aperto (QA8 con test); `KNOWN` tiene la classe 3 e l'elenco dell'app; 24 000 casi su Linux sul codice finale (solo la classe 3 nota, 8 volte, e la classe nuova, 1 volta); i 24 000 su Windows rimandati da Matteo (voce in roadmap); una voce nuova in roadmap (la classe *Discarded the other changes*) |
 | 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | da fare |
 | 2b | Bersagli sbagliati senza scheda: il *Save* nell'altro repository, *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M | da fare |
 | 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | da fare |
@@ -410,3 +410,57 @@ dell'azione lo nomini; se git lo rifiuterebbe, CtrlGit rifiuta.
 - **Lo stage tolto conta**: *Discard all changes* che toglie dall'indice i file di un repository tenuto lo dice
   (*Unstaged the files of …*), mai *Nothing was discarded* quando l'indice è cambiato, anche prima del primo commit. Il discard dei file lascia
   quei file in stage, e lì *Nothing was discarded* è vero.
+
+### 16/12/2026, fase 1c
+
+Le otto regole proposte da questa fase, approvate da Matteo tutte insieme ("Sì, tutte"):
+- **Classe 4**: una cartella data a un discard i cui file dell'indice sono tutti *Skip Worktree* (e la domanda li
+  nomina tenuti) esce dal `git restore`; il resto si scarta, il file marcato resta. Il filtro esce da `KNOWN`; il seme
+  del 01/12 non riproduce più il caso (il generatore è cambiato), quindi il caso è un test scritto a mano in
+  `discard_invariants.rs`, non un seme di `the_seeds_of_the_classes_fixed_stay_fixed`.
+- **Classe 5**: prima dello stash, se il rifiuto di git nomina un file *Skip Worktree*, l'autostash non parte; il
+  messaggio nomina il file e dice di togliere il segno (*Locally Ignored Files*). Un checkout con autostash che fallisce
+  dopo lo stash e non riesce a rimettere le modifiche è *fatto in parte* (lo stash nominato), non un errore.
+- **"and N more"**: il messaggio resta riassunto, ma mai "and 1 more" (cinque nomi si dicono tutti); l'invariante
+  accetta "and N more" quando i nomi detti più N contano tutti i repository tenuti.
+- **Minore 7 della 0.31**: già corretto dalla 0.32 (I9); un test lo fissa e si chiude.
+- **Minore 8 della 0.31**: in un worktree collegato `includeIf "gitdir:…"` si valuta con la Git directory del
+  worktree, come git; chiude anche la parte `gitdir:` del minore 13 della 0.30.1.
+- **Minore 5 della 0.30.1**: le condizioni si leggono prima del `--3way`, il resolve-undo si toglie dopo e solo se il
+  3-way ha applicato (pulito o con conflitti); allineato anche il minore 8 della 0.30.1 (in `patch.rs` un errore di
+  lettura non toglie niente).
+- **Hard Reset su Windows (D-E)**: prima del Cestino e di git, i file che il reset sposta, scrive o cancella si
+  provano aperti senza condivisione della cancellazione (un'apertura `DELETE` per file, solo Windows); se uno è
+  tenuto, rifiuto con il nome. Lo stesso controllo nel passo del Cestino di ogni discard (*Discard*, *Discard all*,
+  *Stash Anyway*, *Undo Stash Apply* e gli altri). Restano due limiti, detti nella guida: un programma che apre il
+  file dopo il controllo, e un `.exe` del repository in esecuzione (Windows lo lascia aprire ma non cancellare).
+  Costo misurato sul nodo Windows: circa 34 µs a file (100 file 3,6 ms, 1000 file 37 ms, 5000 file 171 ms).
+- **`KNOWN`**: la classe 3 resta (decisione del 05/12: fa come git) e la guida lo dice nel paragrafo del checkout con
+  modifiche; il filtro dell'elenco dell'app per un repository al posto di un file resta, con la sua voce di roadmap.
+  La classe nuova trovata qui (*Discarded the other changes, but …* quando niente è cambiato) va in roadmap con il
+  suo seme.
+
+Dalla contro-revisione (16/12/2026), corretti prima delle suite: la cartella della classe 4 resta nel restore
+quando git vi scrive qualcosa (un file cancellato dall'indice, un file marcato con una modifica in stage), che prima
+finiva nel Cestino e non tornava; il controllo dei file aperti non entra nei sottomoduli né nei repository (git e il
+Cestino non li toccano lì); la classe 5 vale anche per *Reset Local to Here* (il rifiuto di `git reset --keep`,
+*Entry '…' not uptodate*); il generatore conta "and N more" solo nella frase che nomina i repository. Un secondo controllo indipendente delle
+correzioni ha trovato altri due casi, corretti con un test ciascuno: un file aggiunto all'indice e marcato *Skip
+Worktree* teneva la cartella nel restore (git lo lascia, e il restore falliva come prima); `git reset --keep` nomina
+solo il primo file che rifiuta, quindi su quel rifiuto CtrlGit cerca tutti i file marcati con modifiche locali che il
+ramo cambia. Le 24 000 prove finali su Linux hanno trovato un'altra forma della classe 5 (il primo rifiuto di git
+nomina solo i file non tracciati d'intralcio, il file marcato arriva dopo lo stash): il controllo ora cerca i file
+marcati con modifiche locali che il ramo cambia su ogni rifiuto, e legge tutti gli elenchi del messaggio di git; il
+seme `0xaf7fdfebb54bcfb3` è un test fisso. Restano, minori:
+con il Cestino acceso l'Hard Reset prova due volte i file che il Cestino prende (circa 34 µs l'uno); una cartella
+non tracciata molto grande verso il Cestino costa un'apertura per file, senza tetto.
+
+Il generatore: 24 000 casi su Linux sul codice finale (8 processi da 3 000, semi `0xF1C0E001`–`0xF1C0E008`, `KNOWN=fail`,
+11 minuti): la classe 3 nota 8 volte, la classe nuova *Discarded the other changes* 1 volta, nient'altro. Su Windows
+un caso costa circa 4 s (60 casi in 242 s con un processo): i 24 000 casi chiederebbero 3–5 ore con 10 processi, e
+Matteo il 16/12/2026 li ha rimandati per non fermare il nodo prima della fase successiva; la suite Windows completa è
+passata sul codice finale. La corsa rimandata è una voce della roadmap.
+
+Deciso nel codice: la `PartlyDone` del checkout fallito dopo lo stash non cambia il messaggio nella finestra (la UI
+riconosce un *fatto in parte* dal testo, e il testo resta *Checkout failed: …* con lo stash nominato); cambia il tipo
+per chi chiama dal core e per il generatore.

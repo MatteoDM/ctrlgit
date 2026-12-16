@@ -1553,3 +1553,130 @@ fn merge_options_are_read_as_git_merge_reads_them() {
         pair.git(&["config", "--unset", "branch.main.mergeOptions"]);
     }
 }
+
+/// The release review of 0.31, minor 8 (and its mirror, minor 13 of 0.30.1): in a linked
+/// worktree git evaluates `includeIf "gitdir:…"` against the worktree's own Git directory
+/// (`<main>/.git/worktrees/<name>`), while gix evaluated it against the common one
+/// (`<main>/.git`). `merge.autoStash` in a file included for the worktree's directory made git
+/// stash, and delete `x/build.log`, with no question; one included for `<main>/.git` asked in the
+/// worktree for nothing. The decision reads as git reads, with each git of [`gits_to_check`]:
+/// what `git config` says in each checkout is what CtrlGit answers.
+#[test]
+fn merge_into_current__autostash_in_a_linked_worktree_reads_gitdir_as_git_reads_it() {
+    let pair = Pair::new(false);
+    pair.git(&["fetch", "-q"]);
+    pair.git(&["branch", "side", "origin/main"]);
+    pair.git(&["worktree", "add", "-q", "../wt", "-b", "wt", "main"]);
+    let wt = pair.dir.join("wt");
+    let main = pair.down.clone();
+    fs::write(
+        main.join(".git").join("wt.inc"),
+        "[merge]\n\tautoStash = true\n",
+    )
+    .expect("write the included file");
+    let git_dir = main.join(".git");
+    let worktree_git_dir = git_dir.join("worktrees").join("wt");
+    let slashes = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    for git_under_test in gits_to_check() {
+        let _git = GitUnderTest::set(git_under_test.as_deref());
+        let named = format!("{git_under_test:?}");
+        // What that git reads in a checkout.
+        let says = |dir: &Path| {
+            let mut command = match &git_under_test {
+                Some(path) => {
+                    let mut command = std::process::Command::new(path);
+                    command.env("GIT_CONFIG_NOSYSTEM", "1");
+                    command.env(
+                        "GIT_CONFIG_GLOBAL",
+                        std::env::var_os("GIT_CONFIG_GLOBAL").expect("isolated"),
+                    );
+                    command
+                }
+                None => common::git(),
+            };
+            let output = command
+                .args(["config", "--type=bool", "--get", "merge.autoStash"])
+                .current_dir(dir)
+                .output()
+                .expect("run git config");
+            String::from_utf8_lossy(&output.stdout).trim() == "true"
+        };
+        for (pattern, in_main, in_worktree) in [
+            (slashes(&worktree_git_dir), false, true),
+            (slashes(&git_dir), true, false),
+        ] {
+            let section = format!("includeIf.gitdir:{pattern}");
+            pair.git(&["config", &format!("{section}.path"), "wt.inc"]);
+            assert_eq!(
+                says(&main),
+                in_main,
+                "{named} {pattern}: git in the main checkout"
+            );
+            assert_eq!(
+                says(&wt),
+                in_worktree,
+                "{named} {pattern}: git in the worktree"
+            );
+            assert_eq!(
+                merge_autostashes(main.to_str().expect("UTF-8"), "side", None, false),
+                in_main,
+                "{named} {pattern}: CtrlGit in the main checkout"
+            );
+            assert_eq!(
+                merge_autostashes(wt.to_str().expect("UTF-8"), "side", None, false),
+                in_worktree,
+                "{named} {pattern}: CtrlGit in the worktree"
+            );
+            pair.git(&["config", "--remove-section", &section]);
+        }
+    }
+}
+
+/// The release review of 0.31, minor 7: a branch other than the one checked out, dropped onto
+/// another to rebase it. CtrlGit then ran a checkout of it first and `git rebase`, which read
+/// `rebase.autoStash` with that branch's `includeIf "onbranch:…"` files, while the question read
+/// those of the branch checked out. Since the review of 0.32 (I9) it runs `git rebase <onto>
+/// <branch>` from where it is, and git reads the configuration before it switches: the files of
+/// the branch checked out, as the question reads them ([`setting_autostashes`]). With
+/// `rebase.autoStash` only for `topic`, `main` checked out and a change of a tracked file, git
+/// refuses ("You have unstaged changes"), no stash; only for `main`, it stashes.
+#[test]
+fn branch_drag_and_drop__a_rebase_of_another_branch_reads_onbranch_of_the_branch_checked_out() {
+    let pair = Pair::new(false);
+    let root = pair.root();
+    pair.git(&["fetch", "-q"]);
+    pair.git(&["branch", "side", "origin/main"]);
+    pair.git(&["branch", "topic"]);
+    fs::write(
+        pair.down.join(".git").join("autostash.inc"),
+        "[rebase]\n\tautoStash = true\n",
+    )
+    .expect("write the included file");
+    for (on, stashes) in [("topic", false), ("main", true)] {
+        let section = format!("includeIf.onbranch:{on}");
+        pair.git(&["config", &format!("{section}.path"), "autostash.inc"]);
+        assert_eq!(
+            setting_autostashes(root, AutostashSetting::Rebase),
+            stashes,
+            "onbranch:{on}: CtrlGit's answer"
+        );
+        let rebased = ctrlgit_core::ops::rebase(root, "side", Some("topic"));
+        // Without the autostash git refuses the change in the working tree; with it, the
+        // rebase runs and puts the change back.
+        assert_eq!(
+            rebased.is_ok(),
+            stashes,
+            "onbranch:{on}: git's rebase: {rebased:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(pair.down.join("notes.txt")).expect("read"),
+            "notes\nmine\n",
+            "the change is kept either way"
+        );
+        if rebased.is_ok() {
+            pair.git(&["checkout", "-q", "main"]);
+            pair.git(&["branch", "-f", "topic", "main"]);
+        }
+        pair.git(&["config", "--remove-section", &section]);
+    }
+}

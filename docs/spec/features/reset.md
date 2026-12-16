@@ -92,7 +92,12 @@ what no commit holds goes to the system's bin first.
   to see what goes and be asked.* (*them* for several). In the question (and in the status message with it off): a
   Git repository in a folder the reset would delete or write into, a file marked Skip Worktree or Assume Unchanged
   with local changes the commit changes; a change since the question that it did not name: the reset stops with
-  nothing touched, saying *the working tree changed since the question*. Failures: **Reset failed: <error>**.
+  nothing touched, saying *the working tree changed since the question*. On Windows, a file the reset would move to
+  the bin, write or delete that another program holds open without sharing its deletion, looked at just before the
+  bin: *Nothing was reset: '<file>' is open in another program, which keeps Windows from moving, deleting or replacing
+  it, and the reset would stop at it halfway. Close it (or the program), then try again.*, bin on or off; a program
+  that opens the file after that look, or a running program of the repository (its `.exe`), can still stop git
+  halfway, which the message then says. Failures: **Reset failed: <error>**.
 - **Settings**: `ctrlgit.confirm.hardReset`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard` (the same guard and bin), `undo.undo`, `reflog.show`, `sync.force-push`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_hard_reset_is_cancelled_and_then_confirmed`,
@@ -100,7 +105,8 @@ what no commit holds goes to the system's bin first.
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_from_the_reflog_asks_the_same_question`,
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away`,
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_refuses_what_changed_since_its_question`,
-  `tests/hard_reset.rs::a_hard_reset_bins_the_work_of_the_tracked_files_and_nothing_a_commit_holds`.
+  `tests/hard_reset.rs::a_hard_reset_bins_the_work_of_the_tracked_files_and_nothing_a_commit_holds`,
+  `tests/hard_reset.rs::reset_hard__a_file_held_open_refuses_before_anything_is_touched` (Windows).
 
 Acceptance:
 

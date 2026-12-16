@@ -144,15 +144,18 @@ struct Known {
     matches: fn(&Case, &Violation) -> bool,
 }
 
-/// The classes the generator found that are not fixed yet, in the roadmap (the plan's *Fase 3:
-/// com'è andata*; phase 4 fixed classes 2, 7, 10 and 11 and took their filters out, the fix of
-/// 02/12/2026 classes 1 and 12, phase 5 of the restructuring's residues classes 6, 8 and 9:
-/// [`the_seeds_of_the_classes_fixed_stay_fixed`]). A run leaves them out, so it fails only on
-/// what is new; `CTRLGIT_INVARIANT_KNOWN=fail` counts them as failures.
+/// The classes the generator found that stay (the plan's *Fase 3: com'è andata*; phase 4 fixed
+/// classes 2, 7, 10 and 11 and took their filters out, the fix of 02/12/2026 classes 1 and 12,
+/// phase 5 of the restructuring's residues classes 6, 8 and 9, phase 1c of the 0.34 plan classes
+/// 4 and 5: [`the_seeds_of_the_classes_fixed_stay_fixed`]): class 3, git's own behaviour, said
+/// by the user guide; and the app's list of a repository at a file's path, which loses nothing
+/// and has its item in the roadmap. A run leaves them out, so it fails only on what is new;
+/// `CTRLGIT_INVARIANT_KNOWN=fail` counts them as failures.
 const KNOWN: &[Known] = &[
     // The checkout of `target` (after the autostash or straight away) writes over an ignored file
     // where `target` has a file, as `git checkout` does: `git stash --include-untracked` does not
-    // keep ignored files. Git's behaviour; a question for Matteo (plan, phase 3).
+    // keep ignored files. Git's behaviour, kept (Matteo, 05/12/2026) and said by the user guide
+    // (the checkout with changes, 0.34 phase 1c).
     Known {
         name: "checkout-writes-over-an-ignored-file-the-target-has",
         matches: |case, violation| {
@@ -160,59 +163,6 @@ const KNOWN: &[Known] = &[
                 && matches!(case.action, ActionSpec::CheckoutWithAutostash)
                 && violation.ignored
                 && violation.target_has
-        },
-    },
-    // A discard back to `HEAD` given a folder whose only tracked files are marked Skip Worktree
-    // makes `git restore` fail ("did not match any file(s) known to git") after the other paths
-    // are written: the result is git's error alone, which does not say they were. The preview
-    // did not refuse. Only through the API (the app never gives a folder), and only when the
-    // pathspec git names is such a folder. The restore of such a file, which this filter also
-    // covered and so hid a file put in the bin before git refused (code review 2026-12-01, M1,
-    // seeds 0x7C02 and 0x7D13), is refused before anything is touched now.
-    Known {
-        name: "a-skip-worktree-pathspec-fails-git-restore-after-the-rest",
-        matches: |case, violation| {
-            matches!(
-                violation.invariant,
-                "failed-but-changed" | "kept-repository-not-said"
-            ) && matches!(case.action, ActionSpec::DiscardFiles)
-                && named_in_error(&violation.detail, "pathspec ':(literal)", "' did not match")
-                    .is_some_and(|pathspec| {
-                        pathspec.ends_with('/')
-                            && case.elements.iter().any(|element| {
-                                element.pick == Pick::Folder
-                                    && element.folder == pathspec
-                                    && case.elements.iter().any(|marked| {
-                                        is_skip_worktree(marked)
-                                            && marked.path().starts_with(pathspec)
-                                    })
-                            })
-                    })
-        },
-    },
-    // A file marked Skip Worktree with local changes that `target` changes: the autostash does
-    // not refuse, the stash does not take that change, the checkout refuses again, and putting
-    // the untracked files back can fail (a folder where one was): the result is an error, not
-    // "done in part", though its text says the files are in the stash.
-    Known {
-        name: "the-autostash-goes-on-with-a-skip-worktree-change-the-target-touches",
-        matches: |case, violation| {
-            violation.invariant == "failed-but-changed"
-                && matches!(case.action, ActionSpec::CheckoutWithAutostash)
-                && case.elements.iter().any(|element| {
-                    is_skip_worktree(element)
-                        && matches!(
-                            element.kind,
-                            Kind::Tracked {
-                                on_target: true,
-                                ..
-                            }
-                        )
-                        && violation.detail.contains(&format!(
-                            "would be overwritten by checkout:\n\t{}\n",
-                            element.path()
-                        ))
-                })
         },
     },
     // A committed file replaced by a repository at its very path (phase 6 of the restructuring's
@@ -251,23 +201,6 @@ const KNOWN: &[Known] = &[
         },
     },
 ];
-
-/// What git's error in `detail` names between `before` and `after` (a pathspec, a path).
-fn named_in_error<'a>(detail: &'a str, before: &str, after: &str) -> Option<&'a str> {
-    let start = detail.find(before)? + before.len();
-    let len = detail[start..].find(after)?;
-    Some(&detail[start..start + len])
-}
-
-fn is_skip_worktree(element: &Element) -> bool {
-    matches!(
-        element.kind,
-        Kind::Tracked {
-            change: random_repos::Change::SkipWorktree,
-            ..
-        }
-    )
-}
 
 /// Every file under `root` (its own `.git` aside, but the `.git` of every repository in it)
 /// with its content; a link as its target.
@@ -1531,17 +1464,51 @@ fn run_case(case: &Case) -> Outcome {
             | WorkingTreeAction::DiscardAll
             | WorkingTreeAction::PutBack { .. }
     );
+    // A long list is said as its first names "and N more" (never "and 1 more"): those not named
+    // must be counted by it (decided in the 0.34 plan, phase 1c; seed 0xdfa74a250c4279c1).
     if names_repositories && matches!(said, Said::Done { .. } | Said::Partly(_)) {
         let message = said.message().unwrap_or_default();
-        for kept in &preview.kept {
-            if REPOSITORY_KINDS.contains(&kept.why)
-                && !message.contains(&format!("'{}'", kept.path))
-            {
+        let unnamed: Vec<&ctrlgit_core::ops::KeptPath> = preview
+            .kept
+            .iter()
+            .filter(|kept| {
+                REPOSITORY_KINDS.contains(&kept.why)
+                    && !message.contains(&format!("'{}'", kept.path))
+            })
+            .collect();
+        // Only the tail of a sentence that names a kept repository counts, never one of a list
+        // of files elsewhere in the message.
+        let named_repository = |sentence: &str| {
+            preview.kept.iter().any(|kept| {
+                REPOSITORY_KINDS.contains(&kept.why)
+                    && sentence.contains(&format!("'{}'", kept.path))
+            })
+        };
+        let counted: usize = message
+            .split(['\n', ';'])
+            .flat_map(|line| line.split(". "))
+            .filter(|sentence| named_repository(sentence))
+            .flat_map(|sentence| {
+                sentence
+                    .match_indices(" and ")
+                    .filter_map(move |(at, and)| {
+                        let rest = &sentence[at + and.len()..];
+                        let (number, after) = rest.split_once(' ')?;
+                        after
+                            .starts_with("more")
+                            .then(|| number.parse::<usize>().ok())
+                            .flatten()
+                            .filter(|count| *count >= 2)
+                    })
+            })
+            .sum();
+        if unnamed.len() > counted {
+            for kept in unnamed {
                 fail(
                     "kept-repository-not-said",
                     Some(&kept.path),
                     format!(
-                        "'{}' kept as {:?}, not named by: {said:?}",
+                        "'{}' kept as {:?}, not named nor counted by: {said:?}",
                         kept.path, kept.why
                     ),
                 );
@@ -2057,6 +2024,58 @@ fn the_seeds_of_the_classes_fixed_stay_fixed() {
                         element.kind == Kind::FolderBecameFile && element.folder == "logs/"
                     })
             },
+        },
+        // Class 5: a file marked Skip Worktree with local changes `target` changes, beside a
+        // file replaced by a folder: the autostash is refused before the stash.
+        Fixed {
+            class: 5,
+            seed: 0x860b_7016_dedd_a19f,
+            elements: &[0, 1],
+            ran: Ran::Refused,
+            stands_for: |case| {
+                matches!(case.action, ActionSpec::CheckoutWithAutostash)
+                    && case.elements.iter().any(|element| {
+                        matches!(
+                            element.kind,
+                            Kind::Tracked {
+                                change: Change::SkipWorktree,
+                                on_target: true,
+                                ..
+                            }
+                        )
+                    })
+            },
+        },
+        // Class 5 where git's first refusal does not name the marked file (untracked files in
+        // the way come first): every marked file with local changes the target changes is
+        // looked for (generator run of the 0.34 plan's phase 1c).
+        Fixed {
+            class: 5,
+            seed: 0xaf7f_dfeb_b54b_cfb3,
+            elements: &[0, 1, 2, 3, 4, 5, 6, 7],
+            ran: Ran::Refused,
+            stands_for: |case| {
+                matches!(case.action, ActionSpec::CheckoutWithAutostash)
+                    && case.elements.iter().any(|element| {
+                        matches!(
+                            element.kind,
+                            Kind::Tracked {
+                                change: Change::SkipWorktree,
+                                on_target: true,
+                                ..
+                            }
+                        )
+                    })
+            },
+        },
+        // "and N more": five broken repositories kept by *Discard all changes*, the message
+        // names them all (never "and 1 more").
+        Fixed {
+            class: 13,
+            seed: 0xdfa7_4a25_0c42_79c1,
+            elements: &[0, 1, 3, 4, 5],
+            ran: Ran::Partly,
+            stands_for: |case| matches!(case.action, ActionSpec::DiscardAll) && case.bin,
         },
     ];
     for fixed in &fixed {

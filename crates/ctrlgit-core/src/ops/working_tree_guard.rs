@@ -233,6 +233,16 @@ pub(crate) struct Guard<'r> {
     /// clean keeps, files marked *Assume Unchanged* or *Skip Worktree*, ignored files,
     /// conflicts, submodules.
     also_kept: Vec<KeptPath>,
+    /// Folders given to a restore whose every file of the index is marked *Skip Worktree* and
+    /// left as it is: `git restore` leaves such files out and refuses a pathspec that then
+    /// matches nothing ("did not match any file(s) known to git"), after writing the rest (the
+    /// invariant generator's class 4). Kept out of the restore, as the question said
+    /// ([`Guard::restore`]).
+    left_out_folders: HashSet<String>,
+    /// What a Hard Reset's git writes or deletes on disk (the paths where the index or the disk
+    /// differs from the commit, and what stands in the way), read on Windows only: a file another
+    /// program holds open among them refuses the reset before anything ([`refuse_held_open`]).
+    written_by_git: Vec<String>,
     /// The untracked files and folders of the whole tree, read once for the action
     /// ([`untracked_of_the_whole_tree`]).
     whole_listing: Option<Vec<String>>,
@@ -263,6 +273,8 @@ impl<'r> Guard<'r> {
             assumed_staged: Vec::new(),
             assumed_added: HashSet::new(),
             also_kept: Vec::new(),
+            left_out_folders: HashSet::new(),
+            written_by_git: Vec::new(),
             whole_listing: None,
             folder_files: HashMap::new(),
         }
@@ -693,6 +705,39 @@ impl<'r> Guard<'r> {
             self.also_kept.retain(|kept| {
                 kept.why != KeptWhy::SkipWorktree || !written_skipped.contains(&kept.path)
             });
+            // A folder whose files of the index are all marked Skip Worktree, and where git
+            // writes nothing (no file of it in the diff, a staged change of a marked file
+            // included but a marked file the index adds, no file only `base` has): git's pathspec would match nothing and refuse
+            // the command after writing the rest. It goes out of the restore; its files are named
+            // kept already. Anything git would write there keeps it in, as before.
+            if let Some(skipped) = &self.skipped {
+                for folder in &folders {
+                    let path = plain(folder).trim_end_matches('/');
+                    if path == "." || path.is_empty() {
+                        continue;
+                    }
+                    let prefix = format!("{path}/");
+                    let under = |file: &String| file.starts_with(&prefix);
+                    let mut index_files =
+                        tracked.files.iter().filter(|file| under(file)).peekable();
+                    let all_marked = index_files.peek().is_some()
+                        && index_files.all(|file| skipped.contains(file.as_str()));
+                    // A marked file the index adds, which `base` lacks, git keeps as it is.
+                    let left_by_git = |file: &String| {
+                        skipped.contains(file.as_str()) && added_by_index.contains(file)
+                    };
+                    let git_writes_there =
+                        changed.iter().any(|file| under(file) && !left_by_git(file))
+                            || written
+                                .iter()
+                                .any(|(file, _)| under(file) && !left_by_git(file))
+                            || written_over.iter().any(under)
+                            || (tracked.base.is_some() && tracked.only_in_head.iter().any(under));
+                    if all_marked && !git_writes_there {
+                        self.left_out_folders.insert(path.to_string());
+                    }
+                }
+            }
             changed.retain(|file| {
                 !marked.contains(file) || exact_set.contains(file) || written_skipped.contains(file)
             });
@@ -1349,7 +1394,13 @@ impl<'r> Guard<'r> {
         // add -A`, which a restore to `HEAD` deletes).
         let pathspecs: Vec<String> = pathspecs
             .iter()
-            .filter(|pathspec| !self.in_kept(plain(pathspec)) && !self.in_blocked(plain(pathspec)))
+            .filter(|pathspec| {
+                !self.in_kept(plain(pathspec))
+                    && !self.in_blocked(plain(pathspec))
+                    && !self
+                        .left_out_folders
+                        .contains(plain(pathspec).trim_end_matches('/'))
+            })
             .cloned()
             .collect();
         let pathspecs = &pathspecs[..];
@@ -3050,11 +3101,12 @@ fn clean_reporting(
     Ok(removed)
 }
 
-/// `'a', 'b'` for up to four names, then "and N more".
+/// `'a', 'b'` for up to five names, then the first four "and N more": never "and 1 more", which
+/// takes the room of the name it hides (the 0.34 plan, phase 1c).
 pub(crate) fn quoted_names(list: &[&String]) -> String {
     let quoted: Vec<String> = list.iter().map(|r| format!("'{r}'")).collect();
     match quoted.len() {
-        n if n <= 4 => quoted.join(", "),
+        n if n <= 5 => quoted.join(", "),
         n => format!("{} and {} more", quoted[..4].join(", "), n - 4),
     }
 }
@@ -3476,6 +3528,15 @@ fn move_to_bin_then(
     }
     refuse_a_working_tree_elsewhere(root, nothing_done)?;
     refuse_while_git_is_at_work(root, nothing_done)?;
+    refuse_held_open(
+        root,
+        files,
+        nothing_done,
+        &format!(
+            "the {} would take the files before it and stop there",
+            crate::trash::bin_name()
+        ),
+    )?;
     before(files)?;
     let full: Vec<std::path::PathBuf> = files
         .iter()
@@ -3544,6 +3605,90 @@ fn refuse_while_git_is_at_work(root: &str, nothing_done: &str) -> AppResult<()> 
         lock.display(),
         crate::trash::bin_name()
     )))
+}
+
+/// Refuses, naming them, when another program holds open one of `paths` (from `root`; a folder
+/// for all its files) without sharing its deletion: Windows then lets neither the bin move it nor
+/// git delete or replace it, and the action would stop at it halfway (`why`), the files before
+/// it in the bin or written (QA8; decided in the 0.34 plan, D-E). Nothing is moved nor
+/// discarded. On Windows one opening per file, asking only to delete it (no content read); none
+/// elsewhere, where an open file never stops a rename or a delete. Not caught: a program that
+/// opens the file after the look, and a program's own `.exe` while it runs, which Windows lets
+/// open but not delete (the user guide says both).
+pub(crate) fn refuse_held_open(
+    root: &str,
+    paths: &[String],
+    nothing_done: &str,
+    why: &str,
+) -> AppResult<()> {
+    let held = held_open_among(root, paths);
+    if held.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&String> = held.iter().collect();
+    let (is, it) = if names.len() == 1 {
+        ("is", "it")
+    } else {
+        ("are", "them")
+    };
+    Err(AppError::Refused(format!(
+        "{nothing_done}: {} {is} open in another program, which keeps Windows from moving, \
+         deleting or replacing {it}, and {why}. Close {it} (or the program), then try again.",
+        quoted_names(&names)
+    )))
+}
+
+/// The files of `paths` another program holds open without sharing their deletion (Windows;
+/// none elsewhere), sorted. A folder's files are walked, not through links, and never inside a
+/// repository (a folder holding a `.git`: a submodule's checkout, which a reset with
+/// `submodule.recurse` off leaves, or a repository the guard refuses or keeps before).
+fn held_open_among(root: &str, paths: &[String]) -> Vec<String> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const DELETE: u32 = 0x0001_0000;
+        const FILE_SHARE_ALL: u32 = 0x1 | 0x2 | 0x4;
+        const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        const ERROR_SHARING_VIOLATION: i32 = 32;
+        let held = |path: &Path| {
+            std::fs::OpenOptions::new()
+                .access_mode(DELETE)
+                .share_mode(FILE_SHARE_ALL)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(path)
+                .is_err_and(|error| error.raw_os_error() == Some(ERROR_SHARING_VIOLATION))
+        };
+        let mut found = Vec::new();
+        let mut pending: Vec<String> = paths
+            .iter()
+            .map(|path| path.trim_end_matches('/').to_string())
+            .collect();
+        while let Some(path) = pending.pop() {
+            let full = Path::new(root).join(&path);
+            let Ok(meta) = std::fs::symlink_metadata(&full) else {
+                continue;
+            };
+            if meta.is_dir() {
+                if std::fs::symlink_metadata(full.join(".git")).is_ok() {
+                    continue;
+                }
+                for entry in std::fs::read_dir(&full).into_iter().flatten().flatten() {
+                    pending.push(format!("{path}/{}", entry.file_name().to_string_lossy()));
+                }
+            } else if held(&full) {
+                found.push(path);
+            }
+        }
+        found.sort();
+        found.dedup();
+        found
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (root, paths);
+        Vec::new()
+    }
 }
 
 /// The error of a bin that refused `files` (paths from `root`): it may have taken some first (a
@@ -4796,6 +4941,14 @@ impl HardResetPlan<'_> {
                 said
             )));
         }
+        // A file another program holds open (Windows): the bin, or git, would stop on it with
+        // the working tree half the commit's (QA8; decided in the 0.34 plan, D-E).
+        refuse_held_open(
+            root,
+            &self.guard.written_by_git,
+            NOTHING_RESET,
+            "the reset would stop at it halfway",
+        )?;
         self.guard.bin_planned(NOTHING_RESET)?;
         // `submodule.recurse` off: with it on, git would force every submodule to the commit
         // recorded and throw away the work inside it, with nothing in the bin.
@@ -5285,6 +5438,17 @@ impl Guard<'_> {
             refuse_binned_names_not_utf8(root, &files, &HashSet::new(), NOTHING_RESET)?;
             drop_nested(&mut files);
             self.to_bin = files;
+        }
+        if cfg!(windows) {
+            let mut written: Vec<String> = commit_has
+                .keys()
+                .chain(&commit_lacks)
+                .chain(&lost)
+                .cloned()
+                .collect();
+            written.sort_unstable();
+            written.dedup();
+            self.written_by_git = written;
         }
         self.lost = lost;
         // With the bin off what stands in the way goes all the same (git takes no paths), named

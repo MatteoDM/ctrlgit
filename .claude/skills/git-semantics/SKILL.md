@@ -72,7 +72,11 @@ throw away, and nothing else: the files that differ from what they go back to (`
 --name-only --diff-filter=d --ignore-submodules=all`, against `HEAD` or the index) and the
 untracked files `git clean -fd` deletes (`ls-files --others --exclude-standard`, no ignored file,
 no nested repository). In one operation of the system (`ctrlgit_core::trash`), never a process
-per file; if the bin refuses, git does not run. The same for a stash's reset: *Stash Anyway* with the
+per file; if the bin refuses, git does not run. On Windows a file of them another program holds open without
+sharing its deletion refuses the discard before the bin takes anything, naming it (`refuse_held_open`: one open per
+file asking only `DELETE`, sharing all, `ERROR_SHARING_VIOLATION`; never inside a folder holding a `.git`; ~34 µs a file on the node; 0.34 plan, phase 1c;
+test `changes_discard__a_file_held_open_refuses_before_the_bin_takes_anything`); a program that opens it after
+that look, or a running `.exe`, still stops the bin halfway, which the message says. The same for a stash's reset: *Stash Anyway* with the
 untracked files bins, of a folder standing where the last commit has a file, only its ignored files, a folder
 all ignored as one (`ignored_files_in`: `--directory`, file by file when git lists nothing there), never the folder: `git stash -u` saves its untracked files (review of the 0.33, minor 18; test
 `stash_save__stash_anyway_bins_only_the_ignored_files_of_a_folder_where_the_commit_has_a_file`). Partial discards (lines, hunks) are not binned. Tests never reach the user's bin (a stand-in folder):
@@ -105,7 +109,9 @@ writes the commit's files into or deletes files of the index from (not one where
 back a file as the index has it), and a file marked *Skip Worktree* or *Assume Unchanged* with local changes
 that the commit changes or lacks (git: "not uptodate"); one only touched is git's own refusal too
 (it reads the stat data), so `read-tree -n --reset -u` runs before the bin when such a file is
-there. A *Skip Worktree* file the commit leaves stays, named kept; in a sparse checkout git applies
+there. On Windows a file the reset moves to the bin, writes or deletes that another program holds open refuses
+it before the bin and git, bin on or off (QA8, decision D-E; `HardResetPlan`'s `written_by_git`; test
+`reset_hard__a_file_held_open_refuses_before_anything_is_touched`). A *Skip Worktree* file the commit leaves stays, named kept; in a sparse checkout git applies
 the patterns again, as a checkout does (an untracked file outside them where the commit has a
 file, which git leaves, is binned all the same: the patterns are not read). Names are read
 literally (`--literal-pathspecs`): a top-level `:x` is pathspec magic otherwise. Always `-c submodule.recurse=false`. The question of
@@ -743,8 +749,12 @@ fed to `--stdin-paths`. Test:
 (the merge works in the index): with *Stage changes* off the message says so; it prints "with
 conflicts" while checking and may still apply nothing (a file "does not match index"), so it is
 "applied with conflicts" only when the index has unmerged entries on the patch's paths
-(`applied_with_conflicts`). *Export Working Changes* leaves nested repositories out
-(`:(exclude,literal)`), as `git stash -u` does. Tests in `tests/patch_files.rs`.
+(`applied_with_conflicts`). The resolve-undo records (`update-index --clear-resolve-undo`, as `git stash apply`
+clears them) are cleared only after a `--3way` of CtrlGit's that applied, cleanly or with conflicts, with nothing
+unmerged and no operation read before it: one that refuses keeps the record of a resolution not committed yet, for
+*Restart* (0.30.1 review, minor 5; `*__a_refused_three_way_apply_keeps_the_resolve_undo_records`). *Export Working
+Changes* leaves nested repositories out (`:(exclude,literal)`), as `git stash -u` does. Tests in
+`tests/patch_files.rs`.
 
 **User configuration wins.** Don't pass flags that override what the user configured in git
 (`pull.rebase`, `pull.ff`, `push.default`, `submodule.recurse`, `status.showUntrackedFiles=no`,
@@ -757,6 +767,19 @@ key the user set, to any value (`core.commitGraph=false`), and never the file sy
 nor the untracked cache (below). Tests:
 `pull_follows_the_git_configuration_unless_a_mode_is_chosen` (`tests/pull_config.rs`), `clone_and_selected_submodule_updates_use_local_repositories`,
 `what_the_user_configured_is_never_proposed` (`tests/speedups.rs`).
+
+**Autostash.** git's own (`merge.autoStash`, `rebase.autoStash`, `--autostash` in `branch.<name>.mergeOptions`) is
+read as git reads it where git runs (`AutostashConfig::read`, `inproc::unpooled_config`): `includeIf "onbranch:…"`
+with the branch checked out there (a rebase of another branch, `git rebase <onto> <branch>`, reads the one checked out
+before it, as git 2.56 does), `includeIf "gitdir:…"` with the worktree's own Git directory in a linked worktree
+(`<main>/.git/worktrees/<name>`), never the common one gix passes (0.31 review, minor 8; tests in
+`tests/git_autostash.rs`). CtrlGit's own, for a checkout git refuses (`checkout_with_autostash`), never stashes what
+it cannot bring back: refused before the stash, git's refusal standing, for a broken or bare repository in an
+untracked folder, a file marked *Assume Unchanged* with local changes, and a file marked *Skip Worktree* with local changes the target changes, whether git's refusal names it or not
+(git names one kind of refusal: a checkout the untracked files first, `reset --keep` the first "Entry '<file>' not
+uptodate"; the stash leaves its change, git would refuse again; seed `0xaf7fdfebb54bcfb3`, test
+`branch_checkout_with_changes__a_skip_worktree_change_the_branch_changes_is_refused_before_the_stash`). A checkout that
+fails after the stash and cannot put the changes back is `AppError::PartlyDone`, the stash named.
 
 **The file system monitor.** `core.fsmonitor` is a cache: with it on, git only looks at the files
 its monitor reports changed, and a change the monitor missed (seen with Git for Windows' daemon,

@@ -502,8 +502,10 @@ pub(crate) fn included_config_files(repo: &gix::Repository) -> Vec<PathBuf> {
 /// `on_branch` (`feature`, a local branch's name) is the branch git will be on when it reads the
 /// configuration: a merge into a branch checked out first (the checkout of a remote branch, of a
 /// pull request) reads its `includeIf "onbranch:…"` files for that branch, not for the one
-/// checked out now (the counter-review of 0.31's phase 4). Only a configuration with such a
-/// condition, on another branch, is read a second time.
+/// checked out now (the counter-review of 0.31's phase 4). In a linked worktree an `includeIf
+/// "gitdir:…"` is evaluated against the worktree's Git directory, as git does. Only a
+/// configuration with such a condition, on another branch or in a linked worktree, is read a
+/// second time.
 pub(crate) fn unpooled_config(
     root: &str,
     on_branch: Option<&str>,
@@ -516,36 +518,48 @@ pub(crate) fn unpooled_config(
     };
     let repo = shared.to_thread_local();
     let file = repo.config_snapshot().plumbing().clone();
-    let Some(branch) = on_branch else {
-        return Ok(file);
+    let has_condition = |prefix: &[u8]| {
+        file.sections().any(|section| {
+            let header = section.header();
+            header.name().eq_ignore_ascii_case(b"includeIf")
+                && header.subsection_name().is_some_and(|condition| {
+                    condition.len() >= prefix.len()
+                        && condition[..prefix.len()].eq_ignore_ascii_case(prefix)
+                })
+        })
     };
-    let on_a_branch_condition = file.sections().any(|section| {
-        let header = section.header();
-        header.name().eq_ignore_ascii_case(b"includeIf")
-            && header
-                .subsection_name()
-                .is_some_and(|condition| condition.starts_with(b"onbranch:"))
-    });
-    let full = format!("refs/heads/{branch}");
-    let checked_out = repo
-        .head_name()
-        .ok()
-        .flatten()
-        .is_some_and(|head| head.as_bstr() == full.as_str());
-    if !on_a_branch_condition || checked_out {
+    // A linked worktree: git evaluates `includeIf "gitdir:…"` against the worktree's own Git
+    // directory (`<main>/.git/worktrees/<name>`), gix against the common one (`<main>/.git`).
+    // Read again with the worktree's, as git reads it (the release review of 0.31, minor 8, and
+    // its mirror, minor 13 of 0.30.1's): only with such a condition, in a linked worktree.
+    let gitdir_differs = repo.git_dir() != repo.common_dir() && has_condition(b"gitdir");
+    let head = repo.head_name().ok().flatten();
+    let full = match on_branch {
+        Some(branch) => {
+            let full = format!("refs/heads/{branch}");
+            let checked_out = head
+                .as_ref()
+                .is_some_and(|head| head.as_bstr() == full.as_str());
+            (!checked_out && has_condition(b"onbranch:")).then_some(full)
+        }
+        None => None,
+    };
+    if full.is_none() && !gitdir_differs {
         return Ok(file);
     }
-    on_branch_config(&repo, &file, &full)
+    let branch = full.or_else(|| head.map(|head| head.as_bstr().to_string()));
+    on_branch_config(&repo, &file, branch.as_deref())
 }
 
 /// The files `file` read directly (system, global, the repository's: not those they include),
-/// read again, then their includes followed as on branch `full` (`refs/heads/feature`). The
-/// values of the environment and of the command line (`GIT_CONFIG_PARAMETERS`) have no file
-/// and are not in it: git sets none for the user's own merges.
+/// read again, then their includes followed as on branch `full` (`refs/heads/feature`; `None`
+/// with `HEAD` detached) and with `repo`'s own Git directory (a linked worktree's). The values of
+/// the environment and of the command line (`GIT_CONFIG_PARAMETERS`) have no file and are not
+/// in it: git sets none for the user's own merges.
 fn on_branch_config(
     repo: &gix::Repository,
     file: &gix::config::File,
-    full: &str,
+    full: Option<&str>,
 ) -> InprocResult<gix::config::File> {
     let mut read: Vec<gix::config::file::Metadata> = Vec::new();
     for section in file.sections() {
@@ -557,7 +571,10 @@ fn on_branch_config(
             read.push(meta.clone());
         }
     }
-    let name = gix::refs::FullName::try_from(full).map_err(err)?;
+    let name = full
+        .map(gix::refs::FullName::try_from)
+        .transpose()
+        .map_err(err)?;
     let home = std::env::var_os("HOME")
         .or_else(|| std::env::var_os("USERPROFILE"))
         .map(PathBuf::from);
@@ -570,7 +587,7 @@ fn on_branch_config(
             },
             gix::config::file::includes::conditional::Context {
                 git_dir: Some(repo.git_dir()),
-                branch_name: Some(name.as_ref()),
+                branch_name: name.as_ref().map(|name| name.as_ref()),
             },
         ),
         lossy: false,

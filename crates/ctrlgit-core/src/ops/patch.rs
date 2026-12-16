@@ -1107,13 +1107,27 @@ pub fn apply_patch(
     };
     // The files in conflict before: a conflict git reports is one of this patch only when it is
     // new (git refuses a patch on a path already in conflict, "does not exist in index").
-    let unmerged_before = unmerged_paths(root).unwrap_or_default();
-    super::conflict::forget_old_resolutions(root, unmerged_before.is_empty());
+    // A read that failed clears nothing, as in `stash.rs` (the release review of 0.30.1, minor
+    // 8).
+    let unmerged_read = unmerged_paths(root);
+    let forget = super::conflict::may_forget_old_resolutions(
+        root,
+        unmerged_read.as_ref().is_ok_and(|paths| paths.is_empty()),
+    );
+    let unmerged_before = unmerged_read.unwrap_or_default();
     match crate::git::exec::git_exec_with_stderr(root, &["apply", "--3way", &patch_str]) {
-        Ok((stdout, stderr)) => Ok(format!("{}{staged}", patch_outcome(&stdout, &stderr, done))),
+        Ok((stdout, stderr)) => {
+            if forget {
+                super::conflict::forget_old_resolutions(root);
+            }
+            Ok(format!("{}{staged}", patch_outcome(&stdout, &stderr, done)))
+        }
         Err(error)
             if applied_with_conflicts(root, &patch_str, &git_message(&error), &unmerged_before) =>
         {
+            if forget {
+                super::conflict::forget_old_resolutions(root);
+            }
             let staged = if index {
                 ""
             } else {

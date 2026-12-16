@@ -607,10 +607,11 @@ fn undo_stash_apply_refused_by_the_bin_says_nothing_was_undone() {
 
 /// [`undo_stash_apply_refused_by_the_bin_says_nothing_was_undone`] on Windows, where the bin
 /// refuses a file another program holds open without sharing its deletion (Excel, an editor,
-/// an antivirus scanning it).
+/// an antivirus scanning it). The bin took the files before it and stopped there; now the file
+/// held open is found before the bin takes anything (QA8, the 0.34 plan, phase 1c).
 #[cfg(windows)]
 #[test]
-fn undo_stash_apply_refused_by_the_bin_for_a_file_in_use_says_nothing_was_undone() {
+fn stash_undo_apply__a_file_held_open_refuses_before_the_bin_takes_anything() {
     use ctrlgit_core::ops::{stash_apply, undo_stash_apply};
     use std::os::windows::fs::OpenOptionsExt;
     const FILE_SHARE_READ: u32 = 0x1;
@@ -626,30 +627,82 @@ fn undo_stash_apply_refused_by_the_bin_for_a_file_in_use_says_nothing_was_undone
     repo.write("clash-r1.txt", "committed since\n");
     git(repo.path(), &["commit", "-qam", "since"]);
     assert!(stash_apply(repo.root(), "stash@{0}").is_err(), "conflict");
+    let clash = repo.read("clash-r1.txt");
     let in_use = fs::OpenOptions::new()
         .read(true)
         .share_mode(FILE_SHARE_READ)
         .open(repo.path().join("sub/added-r2.txt"))
         .expect("open without sharing its deletion");
     let error = undo_stash_apply(repo.root())
-        .expect_err("the bin refused")
+        .expect_err("refused")
         .to_string();
     drop(in_use);
-    let bin = ctrlgit_core::trash::bin_name();
-    // The bin takes the files in order: `clash-r1.txt`, then refuses the one in use.
     assert!(
-        error.contains(&format!(
-            "Nothing was undone by git: the {bin} took 'clash-r1.txt', then refused the other files"
-        )),
+        error.starts_with("Nothing was undone")
+            && error.contains("'sub/added-r2.txt' is open in another program"),
         "{error}"
     );
-    assert!(
-        error.contains("os error 32"),
-        "the reason, a file in use: {error}"
-    );
     assert!(!error.contains("Restore"), "{error}");
-    assert_eq!(in_the_bin("clash-r1.txt").len(), 1);
+    assert!(
+        in_the_bin("clash-r1.txt").is_empty(),
+        "the bin took nothing"
+    );
+    assert_eq!(repo.read("clash-r1.txt"), clash);
     assert_eq!(repo.read("sub/added-r2.txt").as_deref(), Some("added r2\n"));
+    // Closed, the undo runs.
+    undo_stash_apply(repo.root()).expect("the undo, the file closed");
+}
+
+/// A discard with the bin on, on Windows, where another program holds open one of the files
+/// without sharing its deletion: the bin took the files before it and stopped there, the discard
+/// half done. Now the file is found before the bin takes anything (QA8's rule for every discard,
+/// the 0.34 plan, phase 1c), named; *Discard all* too. Closed, the discard runs.
+#[cfg(windows)]
+#[test]
+fn changes_discard__a_file_held_open_refuses_before_the_bin_takes_anything() {
+    use std::os::windows::fs::OpenOptionsExt;
+    const FILE_SHARE_READ: u32 = 0x1;
+    for all in [false, true] {
+        ctrlgit_core::trash::set_discard_to_trash(true);
+        let repo = TestRepo::new();
+        repo.write("a-first.txt", "committed\n");
+        repo.write("z-held.txt", "committed\n");
+        git(repo.path(), &["add", "-A"]);
+        git(repo.path(), &["commit", "-qm", "base"]);
+        repo.write("a-first.txt", "mine\n");
+        repo.write("z-held.txt", "mine\n");
+        let paths = vec!["a-first.txt".to_string(), "z-held.txt".to_string()];
+        let discard = || {
+            if all {
+                discard_all(repo.root()).map(|_| ())
+            } else {
+                discard_files(repo.root(), &paths).map(|_| ())
+            }
+        };
+        let in_use = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(repo.path().join("z-held.txt"))
+            .expect("open without sharing its deletion");
+        let binned = in_the_bin("a-first.txt").len();
+        let error = discard().expect_err("refused").to_string();
+        drop(in_use);
+        assert!(
+            error.starts_with("Nothing was discarded")
+                && error.contains("'z-held.txt' is open in another program"),
+            "all {all}: {error}"
+        );
+        assert_eq!(
+            in_the_bin("a-first.txt").len(),
+            binned,
+            "all {all}: the bin took nothing"
+        );
+        assert_eq!(repo.read("a-first.txt").as_deref(), Some("mine\n"));
+        assert_eq!(repo.read("z-held.txt").as_deref(), Some("mine\n"));
+        discard().expect("the discard, the file closed");
+        assert_eq!(repo.read("a-first.txt").as_deref(), Some("committed\n"));
+        assert_eq!(repo.read("z-held.txt").as_deref(), Some("committed\n"));
+    }
 }
 
 /// *Discard Submodule Changes* going back to the recorded commit, which writes over the user's

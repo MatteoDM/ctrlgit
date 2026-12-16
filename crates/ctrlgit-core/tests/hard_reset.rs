@@ -6,6 +6,8 @@
 //! asked reset refuses what its question did not name. Tests never reach the system's bin: a
 //! folder of their own ([`ctrlgit_core::trash::stand_in_folder`]).
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::AppError;
@@ -1146,4 +1148,62 @@ fn on_an_unborn_branch_only_what_differs_from_the_commit_is_binned() {
     let binned = bin();
     assert_eq!(binned["edited.txt"], "edited on the orphan\n");
     assert!(!binned.contains_key("same.txt"), "{binned:?}");
+}
+
+/// A file another program holds open on Windows, without sharing its deletion (an office
+/// document, a log a server writes): neither the bin nor git can move or replace it. The bin took
+/// the files before it one by one and stopped there, or git wrote part of the commit's files and
+/// died on it, and the working tree was left between two states (QA8; the release review of
+/// 2026-12-06, minor 8, path W5). Decided (D-E): the reset looks for such files among what it
+/// moves to the bin and what git writes or deletes, and refuses before anything, naming them.
+/// Each case with the bin on and off: the held file is one the bin takes (changed), or one only
+/// git writes (unchanged, the commit has another version of it); the bin takes `a-other.txt`
+/// first, as it took the files before the held one.
+#[cfg(windows)]
+#[test]
+fn reset_hard__a_file_held_open_refuses_before_anything_is_touched() {
+    use std::os::windows::fs::OpenOptionsExt;
+    for (bin_on, held) in [
+        (true, "x-changed.txt"),
+        (true, "x-written.txt"),
+        (false, "x-written.txt"),
+    ] {
+        let repo = Repo::new(bin_on);
+        repo.write("x-changed.txt", "one\n");
+        repo.write("x-written.txt", "one\n");
+        repo.write("a-other.txt", "one\n");
+        let target = repo.commit("target");
+        repo.write("x-changed.txt", "two\n");
+        repo.write("x-written.txt", "two\n");
+        repo.write("a-other.txt", "two\n");
+        repo.commit("head");
+        repo.write("x-changed.txt", "work\n");
+        repo.write("a-other.txt", "work\n");
+        // FILE_SHARE_READ only: it can be read, not renamed, deleted or replaced.
+        const FILE_SHARE_READ: u32 = 1;
+        let open = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(repo.path().join(held))
+            .expect("open the file without sharing its deletion");
+        let before = repo.state();
+        let shown = preview(&repo, &target);
+        let why = refusal(hard_reset_asked(repo.root(), &target, &shown));
+        assert!(
+            why.starts_with("Nothing was reset") && why.contains(&format!("'{held}'")),
+            "bin {bin_on}, {held}: {why}"
+        );
+        assert_eq!(
+            repo.state(),
+            before,
+            "bin {bin_on}, {held}: nothing touched"
+        );
+        assert!(bin().is_empty(), "bin {bin_on}, {held}: {:?}", bin());
+        // Once the program lets go of it, the reset runs.
+        drop(open);
+        let shown = preview(&repo, &target);
+        hard_reset_asked(repo.root(), &target, &shown).expect("the reset");
+        assert_eq!(repo.head(), target);
+        assert_eq!(repo.read(held).as_deref(), Some("one\n"));
+    }
 }

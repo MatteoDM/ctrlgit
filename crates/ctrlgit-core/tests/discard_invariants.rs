@@ -13,6 +13,8 @@
 //! came from `git status`). Deterministic: the generated version is phase 3 of the
 //! restructuring's plan.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::AppError;
@@ -2561,6 +2563,164 @@ fn an_assumed_file_given_by_its_row_and_its_folder_goes_back_to_head() {
             "untracked\n",
             "bin {bin}: the untracked file stays"
         );
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// [`changes_discard__a_folder_of_skip_worktree_files_is_left_as_the_question_said`] with a file
+/// of the folder deleted from the index and still on disk (`git rm --cached`): git writes there,
+/// so the folder stays in the restore and the file comes back as `HEAD` has it (the counter-review
+/// of the 0.34 plan's phase 1c: the folder was left out, the file went to the bin and stayed
+/// deleted). With a marked file's staged change deleted from disk too, which git writes back.
+#[test]
+fn changes_discard__a_folder_of_skip_worktree_files_where_git_writes_stays_in_the_restore() {
+    let _bin = one_at_a_time();
+    for bin in [false, true] {
+        for staged_marked in [false, true] {
+            ctrlgit_core::trash::set_discard_to_trash(bin);
+            let area = Area::new("class_4_writes");
+            let repo = area.0.join("repo");
+            init(&repo);
+            commit_file(&repo, "m.txt", "committed\n");
+            commit_file(&repo, "d/s.txt", "committed\n");
+            commit_file(&repo, "d/gone.txt", "gone\n");
+            if staged_marked {
+                git(&repo, &["rm", "-q", "--cached", "d/gone.txt"]);
+                fs::remove_file(repo.join("d/gone.txt")).unwrap();
+                write(&repo, "d/s.txt", "staged\n");
+                git(&repo, &["add", "d/s.txt"]);
+                git(&repo, &["update-index", "--skip-worktree", "d/s.txt"]);
+                fs::remove_file(repo.join("d/s.txt")).unwrap();
+            } else {
+                git(&repo, &["update-index", "--skip-worktree", "d/s.txt"]);
+                write(&repo, "d/s.txt", "mine\n");
+                git(&repo, &["rm", "-q", "--cached", "d/gone.txt"]);
+            }
+            write(&repo, "m.txt", "changed\n");
+            let root = repo.to_str().unwrap();
+            let paths = vec!["d/".to_string(), "m.txt".to_string()];
+            let case = format!("bin {bin}, staged marked {staged_marked}");
+            let action = WorkingTreeAction::DiscardFiles(paths.clone());
+            let shown = working_tree_preview(root, &action).expect("the preview");
+            assert_eq!(shown.refusal, None, "{case}");
+            let result = ctrlgit_core::ops::discard_files_asked(root, &paths, &shown);
+            assert!(result.is_ok(), "{case}: {result:?}");
+            assert_eq!(
+                fs::read_to_string(repo.join("m.txt")).unwrap(),
+                "committed\n",
+                "{case}"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("d/gone.txt")).unwrap(),
+                "gone\n",
+                "{case}: back as HEAD has it"
+            );
+            assert_eq!(
+                git(&repo, &["status", "--porcelain", "--", "d/gone.txt"]),
+                "",
+                "{case}"
+            );
+            if staged_marked {
+                assert_eq!(
+                    fs::read_to_string(repo.join("d/s.txt")).unwrap(),
+                    "committed\n",
+                    "{case}: git writes the marked file back"
+                );
+            } else {
+                assert_eq!(
+                    fs::read_to_string(repo.join("d/s.txt")).unwrap(),
+                    "mine\n",
+                    "{case}: the marked file stays"
+                );
+            }
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(false);
+}
+
+/// Class 4 of the invariant generator (`a-skip-worktree-pathspec-fails-git-restore-after-the-rest`):
+/// a discard given a folder whose only tracked files are marked Skip Worktree, and another
+/// changed file. `git restore` leaves such files out, so the folder's pathspec matched nothing
+/// and git failed ("did not match any file(s) known to git"), after writing the other file or
+/// before, by the order of the paths, with git's error alone. The question names the marked file
+/// kept and the other lost: decided (0.34 plan, phase 1c), the folder goes out of the restore and
+/// the discard does what the question said. With the bin on and off, for the discard back to
+/// `HEAD` and the one of unstaged changes, the paths in both orders, and with a file the index
+/// adds marked too (the second counter-review of phase 1c).
+#[test]
+fn changes_discard__a_folder_of_skip_worktree_files_is_left_as_the_question_said() {
+    let _bin = one_at_a_time();
+    for bin in [false, true] {
+        for unstaged in [false, true] {
+            for (paths, added) in [
+                (["d/", "m.txt"], false),
+                (["m.txt", "d/"], false),
+                (["d/", "m.txt"], true),
+                (["m.txt", "d/"], true),
+            ] {
+                ctrlgit_core::trash::set_discard_to_trash(bin);
+                let area = Area::new("class_4");
+                let repo = area.0.join("repo");
+                init(&repo);
+                commit_file(&repo, "m.txt", "committed\n");
+                commit_file(&repo, "d/s.txt", "committed\n");
+                git(&repo, &["update-index", "--skip-worktree", "d/s.txt"]);
+                write(&repo, "d/s.txt", "mine\n");
+                if added {
+                    // A file the index adds, marked too: git keeps it as it is.
+                    write(&repo, "d/n.txt", "new\n");
+                    git(&repo, &["add", "d/n.txt"]);
+                    git(&repo, &["update-index", "--skip-worktree", "d/n.txt"]);
+                }
+                write(&repo, "m.txt", "changed\n");
+                let root = repo.to_str().unwrap();
+                let paths: Vec<String> = paths.iter().map(|path| path.to_string()).collect();
+                let case = format!("bin {bin}, unstaged {unstaged}, added {added}, {paths:?}");
+                let action = if unstaged {
+                    WorkingTreeAction::DiscardUnstagedFiles(paths.clone())
+                } else {
+                    WorkingTreeAction::DiscardFiles(paths.clone())
+                };
+                let shown = working_tree_preview(root, &action).expect("the preview");
+                assert_eq!(shown.refusal, None, "{case}");
+                assert_eq!(shown.lost, ["m.txt"], "{case}");
+                assert!(
+                    shown
+                        .kept
+                        .iter()
+                        .any(|kept| kept.path == "d/s.txt" && kept.why == KeptWhy::SkipWorktree),
+                    "{case}: {shown:#?}"
+                );
+                let result = if unstaged {
+                    ctrlgit_core::ops::discard_unstaged_files_asked(root, &paths, &shown)
+                        .map(|_| ())
+                } else {
+                    ctrlgit_core::ops::discard_files_asked(root, &paths, &shown)
+                };
+                assert!(result.is_ok(), "{case}: {result:?}");
+                assert_eq!(
+                    fs::read_to_string(repo.join("m.txt")).unwrap(),
+                    "committed\n",
+                    "{case}"
+                );
+                assert_eq!(
+                    fs::read_to_string(repo.join("d/s.txt")).unwrap(),
+                    "mine\n",
+                    "{case}: the marked file stays"
+                );
+                assert!(
+                    git(&repo, &["ls-files", "-t", "d/s.txt"]).starts_with("S "),
+                    "{case}: and keeps its mark"
+                );
+                if added {
+                    assert_eq!(
+                        fs::read_to_string(repo.join("d/n.txt")).unwrap(),
+                        "new\n",
+                        "{case}: the added marked file stays"
+                    );
+                }
+            }
+        }
     }
     ctrlgit_core::trash::set_discard_to_trash(false);
 }
