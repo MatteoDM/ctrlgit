@@ -97,15 +97,27 @@ them back on the new branch, as other git clients do.
   uncommitted changes to tracked files were applied again, but not your untracked files, which are kept in the stash
   <name>: …*.
 - **Refuses**: the stash is not made and git's refusal stands, followed by why, when it would destroy what it never
-  saves: a broken or bare repository in an untracked folder, a file marked *Assume Unchanged* with local changes. A
-  stash saved but not cleaned is said with *'<target>' was not checked out.*
+  saves: a broken or bare repository in an untracked folder, a file marked *Assume Unchanged* with local changes; and
+  when a file marked *Skip Worktree* has local changes the target changes, named by git's refusal or not (git names
+  one kind of refusal only: a checkout the untracked files in the way first, `git reset --keep` of
+  `branch.reset-local-to-remote` the first file it stops at). Read on the refusal only: `git ls-files -v`, `git diff
+  --name-only HEAD <target>` of the marked files, `git ls-files -s` and `git hash-object` of those it changes. The
+  stash does not take such a change, so git would refuse again after it: *'<file>' is marked Skip Worktree and has local changes that '<target>' changes: … Turn Skip
+  Worktree off for it (Locally Ignored Files), then check out again; or commit or stash your changes yourself.* A
+  stash saved but not cleaned is said with *'<target>' was not checked out.* A checkout that fails after the stash
+  and cannot put the changes back is done in part (`AppError::PartlyDone`), git's error followed by where the changes
+  are.
 - **Settings**: `ctrlgit.checkout.autostash` (on by default; off, the checkout is refused as with git).
 - **Uses**: `branch.checkout`, `stash.save`, `conflict.resolve`.
 - **Tested by**: `e2e_tests/branches.rs::e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along`,
   `crates/ctrlgit-core/tests/discard_protections.rs::the_autostash_keeps_a_broken_repository_in_an_untracked_folder`,
   `discard_protections.rs::the_autostash_keeps_a_bare_repository_in_an_untracked_folder`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::reset_local_to_remote_refuses_to_overwrite_changes_unless_autostashed`,
-  `crates/ctrlgit-core/tests/file_in_use.rs::an_autostashed_checkout_with_a_file_in_use_brings_the_changes_back_and_says_so`.
+  `crates/ctrlgit-core/tests/file_in_use.rs::an_autostashed_checkout_with_a_file_in_use_brings_the_changes_back_and_says_so`,
+  `discard_protections.rs::branch_checkout_with_changes__a_skip_worktree_change_the_branch_changes_is_refused_before_the_stash`,
+  `discard_protections.rs::branch_reset_local_to_remote__a_skip_worktree_change_is_refused_before_the_stash`,
+  `discard_protections.rs::branch_reset_local_to_remote__a_skip_worktree_change_git_does_not_name_is_refused_too`,
+  `crates/ctrlgit-core/tests/discard_invariants_generated.rs::the_seeds_of_the_classes_fixed_stay_fixed` (class 5).
 
 Acceptance:
 
@@ -760,6 +772,7 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   `branch_drag_and_drop.rs::branch_drag_and_drop__a_rebase_of_another_branch_adding_under_an_untracked_file_is_refused`,
   `branch_drag_and_drop.rs::branch_drag_and_drop__a_rebase_of_another_branch_looks_for_untracked_files_git_does_not_list`,
   `branch_drag_and_drop.rs::branch_drag_and_drop__a_rebase_of_another_branch_replacing_tracked_files_by_folders_runs`,
+  `crates/ctrlgit-core/tests/git_autostash.rs::branch_drag_and_drop__a_rebase_of_another_branch_reads_onbranch_of_the_branch_checked_out`,
   `e2e_tests/branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`,
   `branches.rs::e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches`,
   `branches.rs::e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`,

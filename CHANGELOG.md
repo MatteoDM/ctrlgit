@@ -63,6 +63,26 @@ and stops if the section is missing.
 - ***Discard all changes* says it unstaged the files of a repository it kept**: with only the staged files of a broken
   repository to discard, it took them out of the index and said *Nothing was discarded*; it now says *Unstaged the
   files of '<folder>/'*.
+- **A file held open on Windows no longer stops a Hard Reset or a discard halfway**: with a file open in another
+  program that does not let it be deleted (Excel, an editor), the Recycle Bin took the files before it and stopped
+  there, and git left the working folder half the commit's. A Hard Reset (bin on or off), a discard with the bin
+  (*Discard*, *Discard all*, *Undo Stash Apply*, the other actions that bin files first) now refuse before anything is
+  touched, naming the file: *Nothing was reset: 'report.xlsx' is open in another program…*.
+- **A discard of a folder whose files are all marked Skip Worktree discards the rest**: given beside other files, it
+  failed with git's *pathspec … did not match any file(s) known to git*, sometimes after discarding the other files;
+  the folder is now left as the question said, its marked files kept, and the rest discarded.
+- **A checkout (or *Reset Local to Here*) with changes to a file marked Skip Worktree is refused before the stash**:
+  the autostash stashed the other changes, git refused the checkout again, and putting them back could fail, leaving
+  them in the stash behind an error. When a file marked Skip Worktree has local changes the branch changes, nothing is stashed and the message says to turn the mark
+  off (*Locally Ignored Files*).
+- **git's autostash in a linked worktree is read as git reads it**: an `includeIf "gitdir:…"` naming the worktree's
+  own Git directory (or the main one's) was matched against the main repository's, so the question before a merge, a
+  pull or a checkout with `merge.autoStash` was asked where git would not stash, or not asked where it would.
+- ***Apply This File from Stash* and *Apply Patch* keep a resolution not committed yet when the 3-way merge refuses**:
+  before the 3-way merge they cleared the records *Restart Conflict Resolution* needs, also when the merge then
+  refused and applied nothing; they are now cleared only after a merge that applied.
+- **A long list of repositories kept is never cut to "and 1 more"**: five names are now said in full; from six on,
+  four and how many more.
 
 ## [0.33.0] - 2026-12-16
 

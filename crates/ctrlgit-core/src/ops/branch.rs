@@ -467,6 +467,12 @@ pub fn checkout_with_autostash<T>(
     if let Some(why) = super::working_tree_guard::autostash_refusal(root)? {
         return Err(AppError::Refused(format!("{refused}\n{why}")));
     }
+    // A file marked Skip Worktree among those git's refusal names: the stash does not take its
+    // change, so git would refuse again after it, and putting the rest back could fail (the
+    // invariant generator's class 5). Refused before the stash, saying how to go on.
+    if let Some(why) = skip_worktree_in_the_refusal(root, &refused.to_string(), target)? {
+        return Err(AppError::Refused(format!("{refused}\n{why}")));
+    }
     if let Err(e) = super::working_tree_guard::autostash_push(root, &message) {
         // Saved, but the files could not be cleaned: the changes are in both places, and
         // applying the stash now would collide with them.
@@ -539,11 +545,166 @@ pub fn checkout_with_autostash<T>(
                 &left, &note,
             )))
         }
+        // Not checked out, and the changes could not all come back: what the stash took is out
+        // of the working tree, so it is done in part, never an error that changed nothing (the
+        // invariant generator's class 5).
         Err(error) => Err(match not_applied_again(false) {
             None => error,
-            Some(note) => AppError::General(format!("{error}\n{}", upper_first(&note))),
+            Some(note) => AppError::PartlyDone(format!("{error}\n{}", upper_first(&note))),
         }),
     }
+}
+
+/// Why the autostash cannot help when git's refusal of the checkout (`said`) names files marked
+/// *Skip Worktree*, or would name after the stash ([`marked_changes_the_target_changes`]): `git
+/// stash` leaves their changes where they are, so git would refuse again after the stash. `None`
+/// when there is none. One `git ls-files -v` of the files it names (every list of it; none when
+/// it names no file), which git reads as it reads them for the checkout (in a sparse checkout, a
+/// file on disk outside the patterns is no longer marked).
+fn skip_worktree_in_the_refusal(root: &str, said: &str, target: &str) -> AppResult<Option<String>> {
+    const LIST: &str = "would be overwritten by checkout:\n";
+    // `git checkout`'s lists, one tab-led path a line; `git reset --keep`'s (*Reset Local to
+    // Here*) one line a file: "error: Entry '<path>' not uptodate. Cannot merge.".
+    let mut named: Vec<String> = said
+        .match_indices(LIST)
+        .flat_map(|(at, _)| {
+            said[at + LIST.len()..]
+                .lines()
+                .map_while(|line| line.strip_prefix('\t'))
+                .map(str::to_string)
+        })
+        .collect();
+    let entries: Vec<String> = said
+        .lines()
+        .filter_map(|line| {
+            line.split_once("Entry '")
+                .and_then(|(_, rest)| rest.strip_suffix("' not uptodate. Cannot merge."))
+                .map(str::to_string)
+        })
+        .collect();
+    // git names one kind of refusal only (`git reset --keep` the first file it stops at, a
+    // checkout the untracked files in the way before the changed ones): the other marked files
+    // with local changes that `target` changes would refuse it after the stash all the same.
+    named.extend(marked_changes_the_target_changes(root, target));
+    named.extend(entries);
+    if named.is_empty() {
+        return Ok(None);
+    }
+    // A file git names that the look above found too goes to `ls-files` once.
+    named.sort();
+    named.dedup();
+    let mut marked = Vec::new();
+    for batch in super::index::command_line_batches(&super::index::literal_pathspecs(&named)) {
+        let mut args = vec!["ls-files", "-v", "-z", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        for entry in git_exec(root, &args)?.split('\0') {
+            if let Some(path) = entry
+                .strip_prefix("S ")
+                .or_else(|| entry.strip_prefix("s "))
+            {
+                marked.push(path.to_string());
+            }
+        }
+    }
+    if marked.is_empty() {
+        return Ok(None);
+    }
+    marked.sort();
+    marked.dedup();
+    let names: Vec<&String> = marked.iter().collect();
+    let (is, it, has) = if names.len() == 1 {
+        ("is", "it", "has")
+    } else {
+        ("are", "them", "have")
+    };
+    Ok(Some(format!(
+        "{} {is} marked Skip Worktree and {has} local changes that '{target}' changes: the \
+         stash does not take such a change, so git would refuse the checkout again after it. \
+         Turn Skip Worktree off for {it} (Locally Ignored Files), then check out again; or \
+         commit or stash your changes yourself.",
+        super::working_tree_guard::quoted_names(&names)
+    )))
+}
+
+/// The files of the index marked *Skip Worktree* whose content on disk is not the index's and
+/// that `target` changes against `HEAD`, for a refusal of git, which may not name them (`git
+/// reset --keep` names only the first file it stops at, a checkout only the untracked files in
+/// the way when there are some). Read only on that refusal: one `git ls-files -v` of the index, and with
+/// marked files one `git diff --name-only` of them, one `git ls-files -s` and one `git
+/// hash-object` of those the target changes. A read that fails names nothing.
+fn marked_changes_the_target_changes(root: &str, target: &str) -> Vec<String> {
+    let Ok(listed) = git_exec(root, &["ls-files", "-v", "-z"]) else {
+        return Vec::new();
+    };
+    let marked: Vec<String> = listed
+        .split('\0')
+        .filter_map(|entry| {
+            entry
+                .strip_prefix("S ")
+                .or_else(|| entry.strip_prefix("s "))
+        })
+        .map(str::to_string)
+        .collect();
+    if marked.is_empty() {
+        return Vec::new();
+    }
+    let pathspecs = super::index::literal_pathspecs(&marked);
+    let mut changed = Vec::new();
+    for batch in super::index::command_line_batches(&pathspecs) {
+        let mut args = vec![
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "HEAD",
+            target,
+            "--",
+        ];
+        args.extend(batch.iter().map(String::as_str));
+        let Ok(out) = git_exec(root, &args) else {
+            return Vec::new();
+        };
+        changed.extend(
+            out.split('\0')
+                .filter(|path| !path.is_empty())
+                .map(str::to_string),
+        );
+    }
+    let on_disk: Vec<String> = changed
+        .into_iter()
+        .filter(|path| {
+            std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|meta| meta.is_file())
+        })
+        .collect();
+    let mut differ = Vec::new();
+    for batch in super::index::command_line_batches(&on_disk) {
+        let literal = super::index::literal_pathspecs(batch);
+        let mut staged = vec!["ls-files", "-s", "-z", "--"];
+        staged.extend(literal.iter().map(String::as_str));
+        let mut hashed = vec!["hash-object", "--"];
+        hashed.extend(batch.iter().map(String::as_str));
+        let (Ok(staged), Ok(hashed)) = (git_exec(root, &staged), git_exec(root, &hashed)) else {
+            return Vec::new();
+        };
+        // `<mode> <id> <stage>\t<path>`, in the order of the index (sorted, as `batch` is).
+        let index: std::collections::HashMap<&str, &str> = staged
+            .split('\0')
+            .filter_map(|entry| {
+                let (meta, path) = entry.split_once('\t')?;
+                Some((path, meta.split(' ').nth(1)?))
+            })
+            .collect();
+        for (path, id) in batch.iter().zip(hashed.lines()) {
+            if index
+                .get(path.as_str())
+                .is_some_and(|ours| *ours != id.trim())
+            {
+                differ.push(path.clone());
+            }
+        }
+    }
+    differ
 }
 
 /// What [`pop_autostash_of`] says when the stash is no longer in the list.

@@ -1165,14 +1165,20 @@ pub fn stash_apply_file(
     if added || untracked {
         return Err(error);
     }
-    // git keeps the resolve-undo records of resolutions already committed: cleared first, so
-    // *Restart Conflict Resolution* restarts this apply's conflict alone (I3 of 2026-12-07).
-    super::conflict::forget_old_resolutions(
+    // git keeps the resolve-undo records of resolutions already committed: cleared once the
+    // 3-way merge applied, so *Restart Conflict Resolution* restarts this apply's conflict alone
+    // (I3 of 2026-12-07); never when it refused (the release review of 0.30.1, minor 5).
+    let forget = super::conflict::may_forget_old_resolutions(
         root,
         super::patch::unmerged_paths(root).is_ok_and(|paths| paths.is_empty()),
     );
     match git_exec_stdin_raw(root, &["apply", "--3way", "-"], &patch) {
-        Ok(_) => Ok(false),
+        Ok(_) => {
+            if forget {
+                super::conflict::forget_old_resolutions(root);
+            }
+            Ok(false)
+        }
         Err(merge_error) => {
             let unmerged = git_exec(root, &["ls-files", "--unmerged", "--", &pathspecs[0]])?;
             if unmerged.trim().is_empty() {
@@ -1181,6 +1187,9 @@ pub fn stash_apply_file(
                     file.path
                 )))
             } else {
+                if forget {
+                    super::conflict::forget_old_resolutions(root);
+                }
                 Ok(true)
             }
         }

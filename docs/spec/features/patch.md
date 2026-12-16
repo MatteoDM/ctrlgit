@@ -28,8 +28,9 @@ commits it with its author and message (`git am`).
   reverse (`git apply --reverse --check`).
 - **Plan**:
   - to the working tree: `git apply [--index] <patch>`; when it does not apply and the patch applies in reverse,
-    nothing; otherwise, with the fallback, `git update-index --clear-resolve-undo` (no operation, nothing unmerged)
-    and `git apply --3way <patch>`;
+    nothing; otherwise, with the fallback, `git apply --3way <patch>`, then, only when it applied (cleanly or with
+    conflicts) and with no operation in progress and nothing unmerged before it, `git update-index
+    --clear-resolve-undo`: a 3-way merge that refuses keeps the record of a resolution not committed yet;
   - as a commit: `git am [--3way] <patch>`.
 - **Thread**: background, a queued job (*Applying patch from <path>*).
 - **Danger**: None: git refuses a patch that does not fit, and a 3-way merge leaves conflicts to resolve.
@@ -53,6 +54,7 @@ commits it with its author and message (`git am`).
   `ctrlgit-core/tests/patch_files.rs::a_3_way_merge_that_leaves_conflicts_is_applied_and_says_so`,
   `ctrlgit-core/tests/patch_files.rs::a_3_way_merge_stopped_by_unstaged_changes_says_what_to_do`,
   `ctrlgit-core/tests/patch_files.rs::a_patch_already_applied_is_said_to_commit_nothing`,
+  `ctrlgit-core/tests/conflict_sides.rs::patch_apply__a_refused_three_way_apply_keeps_the_resolve_undo_records`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly`.
 
 Acceptance:

@@ -34,7 +34,8 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   `branch.<name>.mergeOptions`) and would delete something: then **Autostash Would Delete Files** names it, with
   **Stash Anyway** and **Cancel** (or **Autostash Can't Run** when a repository is in the way).
 - **Reads**: whether git's autostash runs for this merge (`ops::merge_autostashes`), on a thread and only when the
-  configuration turns it on; the list of changes the window already has.
+  configuration turns it on, read as git reads it (in a linked worktree an `includeIf "gitdir:…"` is matched against
+  the worktree's own Git directory); the list of changes the window already has.
 - **Plan**: `git merge <branch>`; a branch that shares its name with a tag is named `refs/heads/<branch>` (local) or
   `refs/remotes/<remote>/<branch>` so the branch, not the tag, is merged. A drop onto a branch not checked out runs
   the checkout of `<into>` first (`branch.checkout`), then the merge.
@@ -61,6 +62,7 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   `app/e2e_tests/branches.rs::e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`,
   `app/e2e_tests/palette.rs::e2e_the_palette_switches_and_merges_branches_in_two_steps`,
   `app/e2e_tests/autostash_config.rs::e2e_merge_into_current_with_merge_autostash_asks_first`,
+  `crates/ctrlgit-core/tests/git_autostash.rs::merge_into_current__autostash_in_a_linked_worktree_reads_gitdir_as_git_reads_it`,
   `app/e2e_tests/conflicts.rs::e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console`.
 
 Acceptance:

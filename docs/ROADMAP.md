@@ -614,15 +614,13 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   minori 1 e 2 corretti prima della release, il pull e le `branch.<b>.mergeOptions` compresi; i
   minori 3, 4, 12 e 16–18 e la domanda del pull che non nominava l'impostazione corretti nella fase 4
   del piano della 0.31). Ogni punto rimanda al suo minore:
-  - **I3, i record resolve-undo** (minori 5–10): 5, `forget_old_resolutions` gira prima di un `git
-    apply --3way` che poi rifiuta, e il record della risoluzione sparisce (**Fatto quando**
-    l'azzeramento avviene dopo un `--3way` che ha lasciato conflitti, con il test core `c4_…`); 6, un
+  - **I3, i record resolve-undo** (minori 6, 7, 9 e 10; il 5, l'azzeramento prima di un `--3way` che poi
+    rifiuta, e l'8, un errore di lettura che azzerava in `patch.rs`, corretti nella fase 1c della 0.34): 6, un
     apply riuscito azzera anche il record di una risoluzione non committata, come `git stash apply`
     (**Fatto quando** la guida lo dice in una riga); 7, due processi in più su *Apply file from
     stash* e uno su *Apply Patch* (**Fatto quando** senza record, il caso comune, non parte nessun
     processo: `inproc::has_resolve_undo` e `inproc::unmerged_paths`, con il conto in un test core);
-    8, un errore di lettura dei conflitti azzera in `patch.rs` e non in `stash.rs` (**Fatto quando**
-    `patch.rs` non azzera, come `stash.rs`); 9, con un sequencer fermo dopo un pick committato a mano
+    9, con un sequencer fermo dopo un pick committato a mano
     *Restart* rimette in conflitto la risoluzione già committata (**Fatto quando** *Restart* lascia
     i file la cui risoluzione è già in `HEAD`, con il test core `c5_…`); 10, l'e2e di I3 chiama
     `ops::stash_apply_file` invece del clic (**Fatto quando** un e2e clicca *Apply file from stash*
@@ -637,8 +635,9 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     contro-revisione con `CTRLGIT_NO_INPROC=1`. **Fatto quando** un solo `git config -z
     --get-regexp` legge tutte le chiavi dell'autostash (pull compreso), con un e2e in modalità "Git
     only" che conta i processi del merge e del pull. **S**;
-  - **falsi positivi rari, solo con l'autostash già acceso** (minore 13): `pull.twohead=resolve`,
-    `includeIf "gitdir:"` del principale in un worktree collegato, `includeIf hasconfig:` con
+  - **falsi positivi rari, solo con l'autostash già acceso** (minore 13; `includeIf "gitdir:"` del
+    principale in un worktree collegato corretto nella fase 1c della 0.34): `pull.twohead=resolve`,
+    `includeIf hasconfig:` con
     2.35.8, il `pull --rebase` di 2.35.8 che fa solo un fast-forward. **Fatto quando** ognuno è
     corretto o scritto nei *Limiti noti*. **S**;
   - **`onbranch:` di un altro ramo con "Git only"** (dalla contro-revisione della fase 4 della
@@ -659,24 +658,10 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     **Fatto quando** la barra di stato lo dice, con un e2e. **S**.
 
 - [ ] **L'autostash della configurazione: ciò che la revisione mirata della 0.31 ha lasciato**
-  ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minori 7–10; nessuno è una regressione: la 0.30.1 faceva lo stesso). Il 7 e l'8 perdono un
-  file senza domanda, come I1 della stessa revisione (corretto):
-  - **minore 7, il *Rebase* trascinato su un ramo non attivo legge `rebase.autoStash` con l'`onbranch:`
-    del ramo attivo**: `crates/ctrlgit-ui/src/app/actions.rs:774-783` (`DropAction::Rebase`);
-    `Autostashes::Setting(Rebase)` legge `AutostashConfig::read(root, None)`, ma il job fa prima
-    `check_out_first(branch)` e poi `git rebase`, che legge `rebase.autoStash` sul ramo appena estratto
-    (2.45.4 e 2.56.1). Con `rebase.autoStash=true` solo in `includeIf "onbranch:topic"`, `main` attivo
-    e `topic` trascinato su `side`: nessuna domanda, il rebase fa l'autostash e `x/build.log` si perde;
-    l'inverso chiede senza motivo. Correzione proposta: un `Autostashes::Setting` con il ramo, letto
-    con `AutostashConfig::read(root, Some(branch))`. **Fatto quando** il trascinamento di un ramo non
-    attivo chiede secondo l'`onbranch:` di quel ramo, con un test core e uno e2e. **S**;
-  - **minore 8, nel worktree collegato `includeIf "gitdir:<principale>/.git/worktrees/<nome>"` non è
-    visto**: gix (il pool e `unpooled_config`) valuta `gitdir:` sulla cartella git comune, git 2.45.4
-    e 2.56.1 su quella del worktree; con `merge.autoStash` in quell'include un merge nel worktree fa
-    l'autostash e CtrlGit non chiede. È lo specchio del minore 13 della 0.30.1 (nella voce qui sopra).
-    Correzione proposta: rivalutare le condizioni con la cartella git del worktree, come fa già
-    `on_branch_config` con `repo.git_dir()`. **Fatto quando** il caso chiede, oppure è nei *Limiti
-    noti* accanto al minore 13. **S–M**;
+  ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minori 7–10; nessuno è una regressione: la 0.30.1 faceva lo stesso). Il 7
+  e l'8, che perdevano un file senza domanda, sono chiusi nella fase 1c della 0.34: il 7 era già corretto dalla 0.32
+  (I9: il rebase di un altro ramo non lo estrae prima, e git legge l'`onbranch:` del ramo attivo, come CtrlGit), ora
+  con un test; l'8 corretto (`gitdir:` valutato con la Git directory del worktree). Restano:
   - **minore 9, la domanda del checkout di un ramo remoto finisce con "then the checkout runs and puts
     your changes back"**: `crates/ctrlgit-ui/src/app/git_autostash.rs`, `then` in
     `git_autostash_question`; l'apertura dice giustamente "After the checkout, before 'feature' is
@@ -790,11 +775,6 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   aggiunge un processo che scrive l'indice a ogni Hard Reset, anche su un albero non toccato: va deciso come
   farlo solo quando serve (per esempio se la lettura in processo dello stato ha trovato file solo toccati).
   Restano anche le sonde per cartella, il ramo *Skip Worktree* e la misura con Defender acceso. **S–M.**
-
-- [ ] **Hard Reset su Windows con un file tenuto aperto** (stessa revisione, minore 8; percorso W5):
-  il Cestino prende parte dei file e si ferma, il reset non parte e il working tree resta a metà
-  (il messaggio lo dice). **Fatto quando** il reset controlla i file in uso prima del Cestino, come
-  già il rebase, e rifiuta senza toccare nulla nominando il file; test Windows. **S–M.**
 
 - [ ] ***Deinitialize Submodule…* con `.gitmodules` modificato dice una ragione falsa** (stessa revisione,
   minore 12; il minore 10, la conferma di *Discard all changes* con un file *Assume Unchanged* in stage, è
@@ -1321,56 +1301,19 @@ Pull request e CI (dallo stesso piano):
   finché il progetto non è fidato; Client B, Client D, Client C, Client A non controllano la config)
   e le CVE note di questo tipo riguardano l'apertura, che CtrlGit già controlla.
 
-- [ ] **Classi del generatore di invarianti non prese dalla fase 4** (01/12/2026, scelta di Matteo:
-  la fase 4 del [piano](reviews/PIANO_RISTRUTTURAZIONE_PASSI_2_4.md) prende solo le classi 2, 7,
-  10, 11). Ognuna ha il suo filtro con lo stesso nome in `KNOWN` di
-  `crates/ctrlgit-core/tests/discard_invariants_generated.rs`, e il suo caso minimo nel piano,
-  *Fase 3: com'è andata*. Le classi 6, 8 e 9 sono chiuse dalla fase 5 (ridotta) del piano
-  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), 07/12/2026: i
-  loro filtri sono tolti e i loro semi sono il test `the_seeds_of_the_classes_fixed_stay_fixed`
-  (*Fase 5: com'è andata*). Restano tre filtri (più quello della voce "La lista dell'app mostra un
-  repository al percorso di un file…"); nelle 12 000 prove della fase 5 la 3 è uscita 11 volte, la
-  4 mai, la 5 due; nelle 24 000 della fase 6 (due corse da 12 000, 07/12/2026) la 3 20 volte, la 4
-  6, la 5 4. Il seme si rifà con `CTRLGIT_INVARIANT_SEED=<seme>
-  CTRLGIT_INVARIANT_CASES=1 CTRLGIT_INVARIANT_KNOWN=fail` (comando in `docs/DEVELOPMENT.md`):
-  - 3, `checkout-writes-over-an-ignored-file-the-target-has` (`0x5b7317ce61feb`): il checkout
-    (anche dopo l'autostash) scrive sopra un file ignorato dell'utente dove il ramo ha un file. Fa
-    quello che fa git, e resta così (domanda 7 del piano dei residui, risposta del 05/12/2026): il
-    filtro resta come documentazione. **Fatto quando** Matteo decide diversamente; altrimenti la
-    voce si chiude togliendo la classe 3 da questo elenco e tenendo il filtro;
-  - 4, `a-skip-worktree-pathspec-fails-git-restore-after-the-rest` (`0x170fee68965a7194`): un
-    restore dato un file *Skip Worktree* fallisce dopo aver scritto gli altri file, e dice solo
-    l'errore di git. Ristretta il 01/12/2026 (review 2026-12-01, fase 3, M1): il restore di un
-    file *Skip Worktree* che git rifiuterebbe è rifiutato prima di toccare il Cestino; il filtro vale
-    solo per il discard verso `HEAD` di una cartella data intera, che solo l'API fa. La
-    contro-revisione della fase 5 (07/12/2026) ha visto la stessa cosa per un file marcato *Assume
-    Unchanged* e *Skip Worktree* dato con la riga e con la cartella (`DiscardFiles` senza modifiche
-    in stage, `DiscardUnstagedFiles` anche con): git salta il file nel pathspec e fallisce dopo
-    aver scritto la cartella; a Cestino spento un `GitError` nudo, a Cestino acceso "fatto in parte"
-    con il file nel Cestino; l'anteprima lo dice tenuto e perso. Solo API, già così alla base.
-    **Fatto quando** quel discard rifiuta prima di scrivere (anche per il file dato con la cartella,
-    come fa `refuse_skip_worktree_git_keeps` per `plan_a_restore`) (o dice "fatto in parte" con ciò che ha
-    scritto), il filtro è tolto e il seme è un test fisso;
-  - 5, `the-autostash-goes-on-with-a-skip-worktree-change-the-target-touches`
-    (`0x860b7016dedda19f`, elementi `0,1`): un file *Skip Worktree* cambiato in locale e dal ramo
-    `target`; l'autostash non rifiuta, lo stash non prende quella modifica, il checkout rifiuta di
-    nuovo e rimettere i non tracciati può fallire: il risultato è un errore, non "fatto in parte",
-    anche se il testo dice che i file sono nello stash. Lasciata fuori dalla fase 5 per scelta di
-    Matteo (07/12/2026): vista 1 volta in 2 400 casi prima della fase 5, 2 volte in 12 000 dopo.
-    **Fatto quando** l'autostash rifiuta prima
-    dello stash un file *Skip Worktree* con modifiche che `target` cambia (dicendo come andare
-    avanti), oppure finisce in "fatto in parte" con ciò che resta nello stash; il filtro è tolto e il
-    seme è un test fisso.
-- [ ] **Generatore: un repository tenuto riassunto in "and N more" non è detto** (trovato il
-  07/12/2026 dalla fase 5 del piano
-  [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), che non lo
-  prende: c'era già prima). Seme `0xdfa74a250c4279c1`, elementi `0,1,3,4,5`: *Discard all
-  changes* a Cestino acceso con cinque repository rotti (`.git` che git non apre) e cartelle a metà
-  checkout; il messaggio ne nomina quattro e dice "and 1 more", e l'invariante
-  `kept-repository-not-said` vuole ogni repository tenuto nominato. Visto 1 volta in 12 000 casi.
-  **Fatto quando** si decide se il messaggio deve nominarli tutti (una lista lunga nella barra di
-  stato) o se l'invariante accetta "and N more" quando la conferma li ha nominati, e il seme è un
-  test fisso.
+- [ ] **Generatore: i 24 000 casi su Windows della fase 1c della 0.34** (rimandati da Matteo il 16/12/2026 per
+  lasciare libero il nodo Windows; su Linux fatti sul codice finale). Un caso costa circa 4 s su Windows (60 in 242
+  s con un processo), quindi 3–5 ore con 10 processi sul nodo (12 core): uno script PowerShell che lancia N copie
+  dell'eseguibile di `discard_invariants_generated` con semi diversi, `CTRLGIT_INVARIANT_KNOWN=fail`, quando il nodo
+  non serve ad altro. **Fatto quando** i 24 000 casi hanno girato su Windows e il risultato (classi trovate, `KNOWN`)
+  è scritto nel piano o qui; una classe nuova che perde dati si corregge, le altre vengono in roadmap. **S** (tempo
+  macchina).
+- [ ] **Generatore: "Discarded the other changes, but …" quando niente è cambiato** (trovato dalla fase 1c della
+  0.34, 16/12/2026, 1 volta in 12 000 casi e 3 nelle 24 000 finali su Linux; nessun file perso). Seme `0xbcd1ed50fca87da8`, elementi `4,5`
+  (`CTRLGIT_INVARIANT_ONLY=4,5`): *Discard* dello Unstaged di una cartella `c/` con un repository annidato con
+  lavoro dentro e un sottomodulo dal `.git` rotto e rinominato; il messaggio dice *Discarded the other changes, but
+  'c/e4/' stayed…* quando non è cambiato niente (invariante `partly-but-nothing-changed`). **Fatto quando** il
+  messaggio dice che non è stato scartato niente (o il discard rifiuta prima), con il seme come test fisso. **S.**
 - [ ] **Residui della ristrutturazione** (la voce "Ristrutturazione: le protezioni in un punto
   solo", chiusa il 07/12/2026 con il piano
   [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md); i passi 1–4 e
@@ -1901,6 +1844,19 @@ Raccolte per sistema; l'ordine della sessione Windows, passo per passo, è nella
 ## 3. Limiti noti
 
 Accettati durante le revisioni, con il motivo. Si riaprono se diventano un problema reale.
+
+- **Su Windows un file aperto dopo il controllo, o un `.exe` del repository in esecuzione, può ancora fermare a metà
+  un Hard Reset o un discard** (fase 1c della 0.34, decisione D-E, 16/12/2026): CtrlGit prova ogni file che il
+  Cestino o git toccheranno subito prima (un'apertura per file, circa 34 µs l'uno sul nodo Windows) e rifiuta,
+  nominandolo, un file tenuto aperto senza condivisione della cancellazione. Un programma che lo apre fra il
+  controllo e il comando non si vede, e un programma in esecuzione si lascia aprire ma non cancellare. Allora il
+  messaggio dice che cosa ha preso il Cestino e che cosa git non ha finito, come prima. Scritto nella guida e nella
+  scheda `reset.hard`.
+
+- **Il checkout, anche dopo l'autostash, scrive sopra un file ignorato dove il ramo ha un file** (classe 3 del
+  generatore, decisa da Matteo il 05/12/2026, scritta nella guida dalla fase 1c della 0.34): fa quello che fa git,
+  e `git stash --include-untracked` non salva i file ignorati. Il filtro
+  `checkout-writes-over-an-ignored-file-the-target-has` resta in `KNOWN` come documentazione.
 
 - **Uno stash di molti file scelti non si fa: su Windows da circa 260 file con percorsi di 100
   caratteri, su Linux da circa 12 000, su macOS da circa 6 000** (fase 4 della 0.31, trovato dalla suite del nodo

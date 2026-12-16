@@ -196,7 +196,11 @@ staged stays staged.
   <untracked>…`; *Discard all*: `git rm --cached -q -- <files added with -N>`, `git restore --no-recurse-submodules
   --worktree --ignore-unmerged -- .`, `git clean -fd` only when the list shows untracked files, `git clean -f` of the
   `-N` files; then `git submodule update --checkout -- <paths>` for submodules at another commit. With the bin on, the
-  files git throws away are moved to the system's bin first, in one operation.
+  files git throws away are moved to the system's bin first, in one operation. A folder whose files of the index are all
+  marked Skip Worktree, where git writes nothing (none of them with a staged change but one the index adds, no file
+  deleted from the index),
+  is left out of `git restore`, its files named kept by the question (git refuses a pathspec its marked files leave
+  empty).
 - **Thread**: *background*, the repository's job queue; the preview on a read thread. Once the bin has taken files,
   *Cancel* lets the discard finish.
 - **Danger**: Destructive, because changes not staged are lost; asked unless turned off
@@ -209,7 +213,11 @@ staged stays staged.
 - **Refuses**: the confirmation re-reads before the first command: *"Nothing was discarded: the working tree changed
   since the question. …"*; a folder that is a Git repository of its own is refused before git runs (the question says
   *"… CtrlGit does not delete repositories, so this discard can't run…"*); a file in conflict or a name not valid
-  UTF-8 stops it before any file is touched; a bin that refuses stops git from running; a list holding only
+  UTF-8 stops it before any file is touched; on Windows, a file the bin would take that another program holds open
+  without sharing its deletion: *"Nothing was discarded: '<file>' is open in another program, which keeps Windows
+  from moving, deleting or replacing it, and the <bin> would take the files before it and stop there. Close it (or
+  the program), then try again."*, before the bin takes anything; a bin that refuses stops git from running; a list
+  holding only
   submodules with work inside: *"Nothing was discarded: the changes listed are inside submodules. Discard Submodule
   Changes (a submodule's row, or its menu in the sidebar) shows and discards them"*.
 - **Settings**: `ctrlgit.confirm.discardFiles`, `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
@@ -221,7 +229,11 @@ staged stays staged.
   `app/e2e_tests/changes.rs::e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so`,
   `app/e2e_tests/changes.rs::changes_discard__e2e_a_refusal_known_before_the_click_is_said_in_the_present`,
   `app/e2e_tests/changes.rs::changes_discard__untracked_files_are_not_said_deleted_beside_the_bin`,
-  `tests/working_tree_preview.rs::a_discard_stops_when_it_would_lose_what_the_question_did_not_name`.
+  `tests/working_tree_preview.rs::a_discard_stops_when_it_would_lose_what_the_question_did_not_name`,
+  `tests/discard_invariants.rs::changes_discard__a_folder_of_skip_worktree_files_is_left_as_the_question_said`,
+  `tests/discard_invariants.rs::changes_discard__a_folder_of_skip_worktree_files_where_git_writes_stays_in_the_restore`,
+  `tests/discard_invariants_generated.rs::the_seeds_of_the_classes_fixed_stay_fixed`,
+  `tests/discard_to_trash.rs::changes_discard__a_file_held_open_refuses_before_the_bin_takes_anything` (Windows).
 
 Acceptance:
 

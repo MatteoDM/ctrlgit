@@ -4,6 +4,8 @@
 //! bin on or off itself; the bin's switch is a global, so the tests of this binary take one lock
 //! and run one at a time.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::AppError;
@@ -1427,4 +1429,145 @@ fn discard_all_in_a_sparse_checkout_without_files_in_its_folders_discards_everyt
         "S a/1.txt\nS b/2.txt\n",
         "the files outside the sparse checkout stay out of it"
     );
+}
+
+/// The invariant generator's class 5: a file marked Skip Worktree with local changes that
+/// `other` changes. `git stash` leaves its change where it is, so the checkout refused again
+/// after the stash, and putting the rest back failed (a tracked file replaced by a folder of the
+/// user's files): an error, with the files in the stash. Decided (0.34 plan, phase 1c): when
+/// git's refusal names such a file the stash is not made, and the refusal says how to go on.
+/// With only the marked file, and beside a change the stash would take.
+#[test]
+fn branch_checkout_with_changes__a_skip_worktree_change_the_branch_changes_is_refused_before_the_stash()
+ {
+    for with_other_changes in [false, true] {
+        let area = Area::new("autostash_skip_worktree", false);
+        let parent = area.parent();
+        write(&parent, "f.txt", "base\n");
+        write(&parent, "a/b.txt", "base\n");
+        git(&parent, &["add", "f.txt", "a/b.txt"]);
+        git(&parent, &["commit", "-qm", "f"]);
+        git(&parent, &["checkout", "-q", "-b", "other"]);
+        write(&parent, "f.txt", "other\n");
+        git(&parent, &["commit", "-qam", "other"]);
+        git(&parent, &["checkout", "-q", "main"]);
+        git(&parent, &["update-index", "--skip-worktree", "f.txt"]);
+        write(&parent, "f.txt", "mine\n");
+        if with_other_changes {
+            // `a/b.txt` replaced by a folder with a file of the user's.
+            fs::remove_file(parent.join("a/b.txt")).unwrap();
+            write(&parent, "a/b.txt/notes.txt", "notes\n");
+        }
+        let stashes = git(&parent, &["stash", "list"]);
+
+        let result = checkout_with_autostash(&parent);
+
+        assert!(
+            matches!(&result, Err(AppError::Refused(m))
+                if m.contains("'f.txt' is marked Skip Worktree") && m.contains("Locally Ignored Files")),
+            "{with_other_changes}: {result:?}"
+        );
+        assert_eq!(git(&parent, &["stash", "list"]), stashes, "no stash made");
+        assert_eq!(head_branch(&parent), "main");
+        assert_eq!(fs::read_to_string(parent.join("f.txt")).unwrap(), "mine\n");
+        if with_other_changes {
+            assert_eq!(
+                fs::read_to_string(parent.join("a/b.txt/notes.txt")).unwrap(),
+                "notes\n"
+            );
+        }
+    }
+}
+
+/// [`branch_checkout_with_changes__a_skip_worktree_change_the_branch_changes_is_refused_before_the_stash`]
+/// for *Reset Local to Here* on the branch checked out, whose `git reset --keep` refuses with
+/// "Entry 'f.txt' not uptodate. Cannot merge." (the counter-review of the 0.34 plan's phase 1c).
+#[test]
+fn branch_reset_local_to_remote__a_skip_worktree_change_is_refused_before_the_stash() {
+    let area = Area::new("reset_local_skip_worktree", false);
+    let parent = area.parent();
+    write(&parent, "f.txt", "base\n");
+    git(&parent, &["add", "f.txt"]);
+    git(&parent, &["commit", "-qm", "f"]);
+    git(&parent, &["checkout", "-q", "-b", "other"]);
+    write(&parent, "f.txt", "other\n");
+    git(&parent, &["commit", "-qam", "other"]);
+    let remote_tip = git(&parent, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&parent, &["checkout", "-q", "main"]);
+    git(&parent, &["remote", "add", "origin", s(&parent)]);
+    git(
+        &parent,
+        &["update-ref", "refs/remotes/origin/main", &remote_tip],
+    );
+    git(
+        &parent,
+        &["branch", "-q", "--set-upstream-to=origin/main", "main"],
+    );
+    git(&parent, &["update-index", "--skip-worktree", "f.txt"]);
+    write(&parent, "f.txt", "mine\n");
+    let head = git(&parent, &["rev-parse", "HEAD"]);
+    let stashes = git(&parent, &["stash", "list"]);
+
+    let result = ctrlgit_core::ops::checkout_with_autostash(s(&parent), "origin/main", || {
+        ctrlgit_core::ops::reset_branch_to_remote(s(&parent), "origin/main")
+    });
+
+    assert!(
+        matches!(&result, Err(AppError::Refused(m)) if m.contains("'f.txt' is marked Skip Worktree")),
+        "{result:?}"
+    );
+    assert_eq!(git(&parent, &["stash", "list"]), stashes, "no stash made");
+    assert_eq!(git(&parent, &["rev-parse", "HEAD"]), head, "not moved");
+    assert_eq!(fs::read_to_string(parent.join("f.txt")).unwrap(), "mine\n");
+}
+
+/// [`branch_reset_local_to_remote__a_skip_worktree_change_is_refused_before_the_stash`] when git
+/// names first another file: `git reset --keep` stops at `a.txt` and never names the marked
+/// `b.txt`, which would refuse it again after the stash (the second counter-review of phase 1c).
+#[test]
+fn branch_reset_local_to_remote__a_skip_worktree_change_git_does_not_name_is_refused_too() {
+    let area = Area::new("reset_local_skip_worktree_unnamed", false);
+    let parent = area.parent();
+    write(&parent, "a.txt", "base\n");
+    write(&parent, "b.txt", "base\n");
+    write(&parent, "c.txt", "base\n");
+    git(&parent, &["add", "-A"]);
+    git(&parent, &["commit", "-qm", "base"]);
+    git(&parent, &["checkout", "-q", "-b", "other"]);
+    write(&parent, "a.txt", "other\n");
+    write(&parent, "b.txt", "other\n");
+    write(&parent, "c.txt", "other\n");
+    git(&parent, &["commit", "-qam", "other"]);
+    let remote_tip = git(&parent, &["rev-parse", "HEAD"]).trim().to_string();
+    git(&parent, &["checkout", "-q", "main"]);
+    git(&parent, &["remote", "add", "origin", s(&parent)]);
+    git(
+        &parent,
+        &["update-ref", "refs/remotes/origin/main", &remote_tip],
+    );
+    git(
+        &parent,
+        &["branch", "-q", "--set-upstream-to=origin/main", "main"],
+    );
+    // `c.txt` marked and unchanged: the reset writes it, no refusal of its own.
+    git(
+        &parent,
+        &["update-index", "--skip-worktree", "b.txt", "c.txt"],
+    );
+    write(&parent, "a.txt", "mine\n");
+    write(&parent, "b.txt", "mine\n");
+    let stashes = git(&parent, &["stash", "list"]);
+
+    let result = ctrlgit_core::ops::checkout_with_autostash(s(&parent), "origin/main", || {
+        ctrlgit_core::ops::reset_branch_to_remote(s(&parent), "origin/main")
+    });
+
+    assert!(
+        matches!(&result, Err(AppError::Refused(m))
+            if m.contains("'b.txt' is marked Skip Worktree") && !m.contains("'c.txt'")),
+        "{result:?}"
+    );
+    assert_eq!(git(&parent, &["stash", "list"]), stashes, "no stash made");
+    assert_eq!(fs::read_to_string(parent.join("a.txt")).unwrap(), "mine\n");
+    assert_eq!(fs::read_to_string(parent.join("b.txt")).unwrap(), "mine\n");
 }

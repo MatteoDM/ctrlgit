@@ -354,8 +354,9 @@ time.
 - **Offered when**: the inspector shows a stash.
 - **Plan**: the file's patch: `git diff-tree -p --binary --full-index --no-commit-id --no-renames <stash>^1 <stash> --
   ':(literal)<path>'` (an untracked file: `--root <stash>^3`); then `git apply -` (a file the stash added: `git apply
-  --index -`); when it does not apply, `git update-index --clear-resolve-undo` (no operation, nothing unmerged) and
-  `git apply --3way -`.
+  --index -`); when it does not apply, `git apply --3way -`, then, only when it applied (cleanly or with conflicts)
+  and with no operation in progress and nothing unmerged before it, `git update-index --clear-resolve-undo`: a 3-way
+  merge that refuses keeps the record of a resolution not committed yet, for `conflict.restart`.
 - **Thread**: background, a queued job of the repository.
 - **Danger**: None: a change that does not fit the file's uncommitted changes changes nothing.
 - **Undo**: not by `undo.undo`; in conflict, `conflict.restart` restarts this apply's conflict alone.
@@ -368,6 +369,7 @@ time.
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_refuses_local_changes_in_the_way`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_leaves_a_conflict_against_a_newer_commit`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_restores_added_and_untracked_files`,
+  `ctrlgit-core/tests/conflict_sides.rs::stash_apply_file__a_refused_three_way_apply_keeps_the_resolve_undo_records`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_stash_file_menu_applies_one_file_and_keeps_the_stash`.
 
 Acceptance:
@@ -571,13 +573,16 @@ conflict: its files go back as in `HEAD`, the files changed since are kept, and 
   again". With the bin on, where it may refuse (Windows), the plan is read with what the bin would take
   (`ops::undo_stash_apply_bin`): a bin that would not keep the files, or a read that fails, is said in the question
   and turns **Undo Apply** off; on Windows, 500 files or more add how
-  long the bin may take.
+  long the bin may take; a file the bin would take that another program holds open is refused before the bin takes
+  anything (*"Nothing was undone: '<file>' is open in another program, …"*).
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `stash.apply`, `stash.pop`, `conflict.list`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_applied_in_conflict_is_undone_from_the_bar`,
   `ctrlgit-core/tests/bin_read.rs::stash_undo_apply__the_bin_read_of_its_plan_says_its_refusal_before_the_undo`,
   `ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::stash_undo_apply__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
   `ctrlgit-ui/src/app/prompt_modal.rs::stash_undo_apply__the_bins_note_says_its_refusal_or_on_windows_its_time`,
+  `ctrlgit-core/tests/discard_to_trash.rs::stash_undo_apply__a_file_held_open_refuses_before_the_bin_takes_anything`
+  (Windows),
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_undo_stash_apply_names_and_keeps_the_files_changed_since`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_apply_resolved_is_no_longer_undone`,
   `ctrlgit-core/tests/test_stash_ops.rs::undoing_a_stash_apply_is_refused_when_head_moved_or_the_stash_is_gone`,

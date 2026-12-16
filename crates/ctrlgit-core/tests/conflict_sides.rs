@@ -7,6 +7,8 @@
 //! repository there refuses it. Each case checked against Git 2.56 by hand first. Tests never
 //! reach the system's bin: a folder of their own ([`ctrlgit_core::trash::stand_in_folder`]).
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::AppError;
@@ -1405,4 +1407,92 @@ fn restarting_after_a_patch_applied_with_a_conflict_leaves_a_merge_already_commi
     assert_eq!(unmerged(&repo), vec!["g.txt".to_string()]);
     assert_eq!(repo.read("f.txt").as_deref(), Some(&b"merged\n"[..]));
     assert_eq!(repo.status_of("f.txt"), "");
+}
+
+/// A resolution not committed yet (a `git stash apply` left `f.txt` in conflict, resolved and
+/// staged): git keeps its resolve-undo record, which *Restart* puts back in conflict. An *Apply
+/// file from stash* and an *Apply Patch* whose `git apply --3way` then refuses (`g.txt` changed
+/// and not staged: "does not match index") apply nothing, and must not clear that record first
+/// (the release review of 0.30.1, minor 5): the records are cleared only once the 3-way merge
+/// applied. Checked with Git 2.56 by hand.
+fn a_resolution_not_committed_and_a_change_the_three_way_refuses(repo: &Repo) -> String {
+    repo.write("f.txt", b"base\n");
+    repo.write("g.txt", b"g base\n");
+    repo.commit("base");
+    // A stash of `g.txt`, then `HEAD` changes it: the stash's patch no longer applies as is.
+    repo.write("g.txt", b"g stashed\n");
+    repo.git(&["stash", "push", "-q"]);
+    let stash = repo.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+    repo.write("g.txt", b"g head\n");
+    repo.commit("g on main");
+    // `f.txt` left in conflict by a stash apply, resolved by hand and staged: no operation.
+    repo.write("f.txt", b"stashed\n");
+    repo.git(&["stash", "push", "-q"]);
+    repo.write("f.txt", b"head\n");
+    repo.commit("f on main");
+    let applied = common::git()
+        .args(["stash", "apply", "-q"])
+        .current_dir(repo.path())
+        .output()
+        .expect("run git stash apply");
+    assert!(!applied.status.success(), "the stash apply conflicts");
+    repo.write("f.txt", b"resolved\n");
+    repo.git(&["add", "f.txt"]);
+    assert!(repo.git(&["ls-files", "--resolve-undo"]).contains("f.txt"));
+    // `g.txt` changed and not staged: `git apply --3way` refuses it.
+    repo.write("g.txt", b"g mine\n");
+    stash
+}
+
+#[test]
+fn stash_apply_file__a_refused_three_way_apply_keeps_the_resolve_undo_records() {
+    let repo = Repo::new(false);
+    let stash = a_resolution_not_committed_and_a_change_the_three_way_refuses(&repo);
+    let change = ctrlgit_core::types::FileChange {
+        status: "M".to_string(),
+        path: "g.txt".to_string(),
+        old_path: None,
+    };
+    let refused = ctrlgit_core::ops::stash_apply_file(repo.root(), &stash, &change, false);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(repo.read("g.txt").as_deref(), Some(&b"g mine\n"[..]));
+    assert!(
+        repo.git(&["ls-files", "--resolve-undo"]).contains("f.txt"),
+        "the record of the resolution is still there"
+    );
+    let restarted = restart_conflict_resolution(repo.root(), None).expect("restarted");
+    assert_eq!(restarted.files, 1, "{restarted:?}");
+    assert_eq!(unmerged(&repo), vec!["f.txt".to_string()]);
+}
+
+#[test]
+fn patch_apply__a_refused_three_way_apply_keeps_the_resolve_undo_records() {
+    let repo = Repo::new(false);
+    let stash = a_resolution_not_committed_and_a_change_the_three_way_refuses(&repo);
+    let patch = repo.git(&[
+        "diff",
+        "--full-index",
+        "--binary",
+        &format!("{stash}^1"),
+        &stash,
+        "--",
+        "g.txt",
+    ]);
+    let patch_path = std::env::temp_dir().join(format!(
+        "ctrlgit_conflict_sides_{}_{}.patch",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::write(&patch_path, patch).expect("write the patch");
+    let refused = ctrlgit_core::ops::apply_patch(repo.root(), &patch_path, true, false);
+    let _ = fs::remove_file(&patch_path);
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(repo.read("g.txt").as_deref(), Some(&b"g mine\n"[..]));
+    assert!(
+        repo.git(&["ls-files", "--resolve-undo"]).contains("f.txt"),
+        "the record of the resolution is still there"
+    );
+    let restarted = restart_conflict_resolution(repo.root(), None).expect("restarted");
+    assert_eq!(restarted.files, 1, "{restarted:?}");
+    assert_eq!(unmerged(&repo), vec!["f.txt".to_string()]);
 }
