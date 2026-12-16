@@ -186,7 +186,7 @@ impl CtrlGitApp {
                                 }
                                 InspectorAction::RestartConflicts(paths) => {
                                     if !self.conflict_job_waits(&self.repo_root.clone(), "Restart conflict resolution") {
-                                        self.open_dialog(self.repo_root.clone(), PromptModal::RestartConflictsConfirm { paths });
+                                        self.ask_restart_conflicts(paths);
                                     }
                                 }
                                 InspectorAction::StageFiles(paths) => self.stage_paths(paths),

@@ -1681,54 +1681,10 @@ pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuO
     .frame(egui::Frame::NONE)
     .show(|ui| {
         egui::Frame::menu(ui.style()).show(ui, |ui| {
-            ui.set_min_width(240.0);
-            ui.horizontal(|ui| {
-                let (icon, _) =
-                    ui.allocate_exact_size(crate::theme::icon_size(), egui::Sense::hover());
-                paint_codicon(ui.painter(), icon, Codicon::GitMerge, accent());
-                ui.label(
-                    egui::RichText::new(format!("'{}' → '{}'", menu.source, menu.target))
-                        .font(font_heading()),
-                );
-            });
-            ui.separator();
-            // Same look as egui's context menus: frameless rows highlighted on hover,
-            // spanning the menu's width.
-            egui::containers::menu::menu_style(ui.style_mut());
-            ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
-                for action in &menu.actions {
-                    // A force push in the warning's color, as in every menu (B2).
-                    let text: egui::WidgetText =
-                        if matches!(action, DropAction::Push { force: true, .. }) {
-                            crate::buttons::warning_item(action.label(), true).into()
-                        } else {
-                            action.label().into()
-                        };
-                    let mut button = ui.button(text);
-                    if let Some(branch) = action.checks_out(menu.current.as_deref()) {
-                        button = button.on_hover_text(format!("Checks out '{branch}' first"));
-                    }
-                    if button.clicked() {
-                        outcome = DropMenuOutcome::Run(action.clone());
-                    }
-                }
-                if let Some(note) = &menu.note {
-                    // Out of the justified layout: egui spreads every wrapped line of a
-                    // label there across the width, and a line broken before a long
-                    // worktree path came out letter-spaced (seen in the real window).
-                    ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                        ui.label(
-                            egui::RichText::new(note)
-                                .font(font_small())
-                                .color(text_dim()),
-                        );
-                    });
-                }
-                ui.separator();
-                if ui.button("Cancel").clicked() {
-                    outcome = DropMenuOutcome::Close;
-                }
-            });
+            // As every menu that names what it acts on: as wide as its longest entry up to 420
+            // points (less in a narrow window), the names cut with "…" and whole on hover, so a
+            // long branch name keeps it inside the window (review of the 0.33, minor 2).
+            crate::popup::within_window(ui, |ui| render_drop_menu_body(ui, menu, &mut outcome));
         });
     });
     let pressed_outside = ctx.input(|i| i.pointer.any_pressed())
@@ -1739,6 +1695,60 @@ pub fn render_drop_menu(ctx: &egui::Context, menu: &BranchDropMenu) -> DropMenuO
         outcome = DropMenuOutcome::Close;
     }
     outcome
+}
+
+/// The drop menu's title, its actions, its note and *Cancel*; a click sets `outcome`.
+fn render_drop_menu_body(ui: &mut Ui, menu: &BranchDropMenu, outcome: &mut DropMenuOutcome) {
+    ui.set_min_width(240.0);
+    ui.horizontal(|ui| {
+        let (icon, _) = ui.allocate_exact_size(crate::theme::icon_size(), egui::Sense::hover());
+        paint_codicon(ui.painter(), icon, Codicon::GitMerge, accent());
+        ui.label(
+            egui::RichText::new(format!("'{}' → '{}'", menu.source, menu.target))
+                .font(font_heading()),
+        );
+    });
+    ui.separator();
+    // Same look as egui's context menus: frameless rows highlighted on hover,
+    // spanning the menu's width.
+    egui::containers::menu::menu_style(ui.style_mut());
+    ui.with_layout(egui::Layout::top_down_justified(egui::Align::Min), |ui| {
+        for action in &menu.actions {
+            // A force push in the warning's color, as in every menu (B2).
+            let text: egui::WidgetText = if matches!(action, DropAction::Push { force: true, .. }) {
+                crate::buttons::warning_item(action.label(), true).into()
+            } else {
+                action.label().into()
+            };
+            let mut button = ui.button(text);
+            if let Some(branch) = action.checks_out(menu.current.as_deref()) {
+                button = button.on_hover_text(format!("Checks out '{branch}' first"));
+            }
+            if button.clicked() {
+                *outcome = DropMenuOutcome::Run(action.clone());
+            }
+        }
+        if let Some(note) = &menu.note {
+            // Out of the justified layout: egui spreads every wrapped line of a
+            // label there across the width, and a line broken before a long
+            // worktree path came out letter-spaced (seen in the real window). Wrapped,
+            // not cut as the entries are.
+            ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(note)
+                            .font(font_small())
+                            .color(text_dim()),
+                    )
+                    .wrap(),
+                );
+            });
+        }
+        ui.separator();
+        if ui.button("Cancel").clicked() {
+            *outcome = DropMenuOutcome::Close;
+        }
+    });
 }
 
 /// Makes `resp` a drag source for `name`, a drop target when it is a local branch, and returns

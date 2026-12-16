@@ -1,4 +1,5 @@
 //! Merge conflicts: the conflicts panel, the editor, the external merge tool.
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 use super::*;
 
@@ -1210,7 +1211,7 @@ fn e2e_conflict_resolution_auto_opens_counts_commits_and_restarts() {
             d.click_label("Restart Conflicts");
             assert!(matches!(
                 d.app.prompt_modal,
-                Some(PromptModal::RestartConflictsConfirm { paths: None })
+                Some(PromptModal::RestartConflictsConfirm { paths: None, .. })
             ));
             d.click_label("Keep resolutions");
             d.settle();
@@ -1223,6 +1224,7 @@ fn e2e_conflict_resolution_auto_opens_counts_commits_and_restarts() {
             );
             // Confirmed: restores conflict markers and reopens merge tool.
             d.click_label("Restart Conflicts");
+            restart_question_read(&mut d);
             d.click_label("Put markers back");
             d.run_until("conflict restored on commit 1", |app| {
                 app.repo_state
@@ -2666,7 +2668,7 @@ fn e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it() {
             d.click_label("Restart conflicts");
             assert!(matches!(
                 d.app.prompt_modal,
-                Some(PromptModal::RestartConflictsConfirm { paths: None })
+                Some(PromptModal::RestartConflictsConfirm { paths: None, .. })
             ));
             let lost = format!(
                 "saved or marked resolved, is lost: Move discarded files to the {bin} is off"
@@ -2700,6 +2702,7 @@ fn e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it() {
                 d.visible_labels()
             );
             d.assert_window_on_screen("Restart Conflicts", "with its question");
+            restart_question_read(&mut d);
             d.click_label("Put markers back");
             d.run_until("the conflict to come back", |app| {
                 app.repo_state
@@ -3295,8 +3298,9 @@ fn e2e_restart_after_an_apply_from_a_stash_leaves_a_merge_already_committed_alon
             d.settle();
             assert!(matches!(
                 d.app.prompt_modal,
-                Some(PromptModal::RestartConflictsConfirm { paths: None })
+                Some(PromptModal::RestartConflictsConfirm { paths: None, .. })
             ));
+            restart_question_read(&mut d);
             d.click_label("Put markers back");
             d.run_until("the restart and its refresh", |app| {
                 app.local_jobs_pending == 0
@@ -3320,5 +3324,64 @@ fn e2e_restart_after_an_apply_from_a_stash_leaves_a_merge_already_committed_alon
                 "the merge's file is not in the bin"
             );
         },
+    );
+}
+
+/// Waits for *Restart Conflicts*' question to have read what the bin would make of its files:
+/// *Put markers back* is off until then (review of the 0.33, minor 15).
+fn restart_question_read(d: &mut Driver) {
+    d.run_until("the restart question's bin read", |app| {
+        matches!(
+            &app.prompt_modal,
+            Some(PromptModal::RestartConflictsConfirm { bin: Some(_), .. })
+        )
+    });
+    d.settle();
+}
+
+/// *Restart Conflicts* with a bin that would not keep the file it throws away (a resolution of
+/// one's own): the question reads the bin when it opens, says why the restart can't run instead
+/// of promising the bin, and *Put markers back* stays off; nothing is touched (review of the
+/// 0.33, minor 15: the question promised the bin, the click was then refused).
+#[test]
+fn conflict_restart__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click() {
+    run_isolated!(
+        "conflict_restart__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            // a.txt resolved by hand, its own text: what Restart throws away.
+            fs::write(repo.join("a.txt"), "my own resolution\n").unwrap();
+            git(&repo, &["add", "a.txt"]);
+            ctrlgit_core::trash::refuse_under_for_tests(&repo);
+            let mut d = Driver::open(&repo);
+            d.run_until("read", |app| !app.is_refreshing && app.repo_state.is_some());
+            d.settle();
+            if d.app.merge_tool_open() {
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+            }
+            d.app.ask_restart_conflicts(Some(vec!["a.txt".to_string()]));
+            d.settle();
+            restart_question_read(&mut d);
+            let drawn = d.visible_labels().join("\n");
+            let bin = ctrlgit_core::trash::bin_name();
+            assert!(
+                drawn.contains(&format!("This can't run with the {bin}")),
+                "{drawn}"
+            );
+            assert!(!drawn.contains(&format!("goes to the {bin}")), "{drawn}");
+            assert_eq!(d.enabled("Put markers back"), Some(false));
+            d.click_label("Put markers back");
+            d.settle();
+            assert!(d.app.prompt_modal.is_some(), "the button is off");
+            d.click_label("Keep resolutions");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).unwrap(),
+                "my own resolution\n",
+                "nothing touched"
+            );
+        }
     );
 }

@@ -2247,10 +2247,7 @@ impl CtrlGitApp {
             // The question of the conflicts panel's *Restart Conflicts*, for every conflict.
             // The question of the merge tool's *Reset Output*.
             PaletteCommand::ResetMergeToolOutput => self.request_reset_merge_output(),
-            PaletteCommand::RestartConflicts => self.open_dialog(
-                self.repo_root.clone(),
-                PromptModal::RestartConflictsConfirm { paths: None },
-            ),
+            PaletteCommand::RestartConflicts => self.ask_restart_conflicts(None),
             PaletteCommand::UnmuteAllBranches => {
                 self.muted_branches.clear();
                 self.muted_tags.clear();

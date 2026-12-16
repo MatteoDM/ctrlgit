@@ -69,7 +69,8 @@ and stops if the section is missing.
   wide as GitHub's for the text's size (about 56 times it: 960 points at the default text size, about 120
   characters); it was about 66 times it, so code blocks and tables are a little narrower.
 - **Back to a tab at the same stop, the merge tool is as you left it**: closed, it stays closed; open, it
-  comes back on the file it showed, not on the first conflict. Closing the tab forgets it.
+  comes back on the file it showed, not on the first conflict, or on the next conflict when that file was
+  resolved meanwhile (in a terminal, say). Closing the tab forgets it.
 - **A repository whose tab is closed starts afresh when opened again**, whether the tab was shown or not:
   its branch folders, the changes panel's lists and the Files tree are as at first (they came back as left
   when the tab closed was not the one shown, and in part when it was).
@@ -193,13 +194,20 @@ and stops if the section is missing.
   that you made where the last commit has a file: the stash of the whole working tree (and the checkout with
   autostash) now asks with *Stash Would Delete Files*, and *Stash Anyway* puts those files in the bin first.
   Before, they were lost for good, as with `git stash` itself; a pattern such as `*.log` was already asked about.
+- **A discard that can't run says so in one sentence**: when the guard finds before the click that the
+  files can't be discarded as they are (a repository where git puts a file back, a Recycle Bin that would
+  not keep them), the question says *This discard can't run as things are, and nothing is changed.* in
+  place of what the discard would do, and the reason below it in the present (*'f/' stays: …*). It promised
+  the bin above *Nothing was discarded: 'f/' stayed…*, the button off. A repository of its own named in the
+  files says *so this discard can't run* too, not *will be refused*. With the bin on, the untracked files a
+  discard reaches are said to be removed, as they go to the bin with the rest, not deleted.
 - **A repository cloned where a committed file was** is listed as git lists it, ` T f` (a type change), with no
   untracked `f/` beside it: the Discard question counted it twice (*3 file(s), 2 of them in repositories that
   stay*).
 - **A Recycle Bin that would not keep the files is said before the click** also by a restore (*Restore This
-  Version*, *Restore Version Before This Commit*, Compare's *Restore … as in*), *Undo Stash Apply* and the
-  *Discard Submodule Changes…*, *Deinitialize Submodule…* and *Delete This Submodule…* dialogs, their button off,
-  as the discard already did; before, they said it after the click. On macOS and Linux, whose Trash never refuses,
+  Version*, *Restore Version Before This Commit*, Compare's *Restore … as in*), *Undo Stash Apply*, *Restart
+  Conflicts* and the *Discard Submodule Changes…*, *Deinitialize Submodule…* and *Delete This Submodule…*
+  dialogs, their button off, as the discard already did; before, they said it after the click. On macOS and Linux, whose Trash never refuses,
   nothing more is read. The bin's size refusal now says "throw fewer
   files away at a time".
 - **The palette finds the pull request commands by GitLab's name**: on GitLab, where the sidebar says
@@ -235,6 +243,8 @@ and stops if the section is missing.
 - **A merge from the drop menu into a branch not checked out, refused by git after the checkout**, says
   which branch is checked out now.
 - **The tooltip of the row a branch is dropped on** no longer comes up over the drop menu.
+- **The drop menu keeps to the width of the other menus**: as wide as its longest entry up to 420 points,
+  a long branch name cut with "…" and whole on hover. It went past the edge of a narrow window.
 - **A click on a branch folder while the refs filter has text** closes it for that filter; it changed
   unseen what the folder showed once the filter was cleared.
 - **After the *Force Push* question, *Force Push (--force)* pushes in the repository asked about only**, as

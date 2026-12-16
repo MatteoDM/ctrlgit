@@ -724,6 +724,12 @@ pub enum PromptModal {
     /// written to resolve them?
     RestartConflictsConfirm {
         paths: Option<Vec<String>>,
+        /// What the bin would make of the files the restart gives it, read on a thread when the
+        /// question opens (`ops::restart_conflicts_bin`); `None` while it reads, *Put markers
+        /// back* off until then (review of the 0.33, minor 15).
+        bin: Option<ctrlgit_core::ops::BinRead>,
+        /// Which read the question waits for (`CtrlGitApp::ask_restart_conflicts`).
+        reading: u64,
     },
     /// *Reset Output* of the merge tool: this file's Output back as it was when opened, the
     /// lines picked and the text typed dropped? Picks have no undo (Matteo, 14/12/2026).
@@ -1062,7 +1068,7 @@ pub(super) fn destructive_note(
     let refused = refused_discard_note(action);
     let listed = match read {
         Some(read) if read.preview.refusal.is_some() => {
-            return refused.or_else(|| read.note.clone());
+            return refused.or_else(|| read.note.as_deref().map(refusal_before_the_click));
         }
         // Read, and not refused: the list's guess that a folder is a repository was wrong.
         Some(_) if refused.is_some() => None,
@@ -1331,6 +1337,21 @@ fn refused_discard_note(action: &DestructiveAction) -> Option<String> {
     }
 }
 
+/// A guard's refusal of a discard as its question says it, before anything ran: the guard words it
+/// as said after a discard refused ("Nothing was discarded: 'f/' stayed: it is …"), and the
+/// question's first sentence already says that nothing is changed, so what stays is said in the
+/// present (review of the 0.33, minor 19).
+pub(super) fn refusal_before_the_click(refusal: &str) -> String {
+    refusal
+        .strip_prefix("Nothing was discarded: ")
+        .unwrap_or(refusal)
+        .replace(" stayed: it ", " stays: it ")
+        .replace(" stayed: they ", " stay: they ")
+        .replace(" Nothing was discarded: leave ", " Leave ")
+        .replace(", then discard again.", ", then discard.")
+        .replace(" then discard again.", " then discard.")
+}
+
 /// What a discard of files will not do, from the list as it was on the click (no git): a folder
 /// that is a Git repository of its own is never deleted. A discard of files naming one is
 /// refused (`ops::discard_unstaged_files`); a *Discard all* keeps it.
@@ -1374,7 +1395,7 @@ fn repositories_note(action: &DestructiveAction) -> Option<String> {
     };
     Some(if refused {
         format!(
-            "{names} {is}: CtrlGit does not delete repositories, so this discard will be refused. Leave {it} out, or delete {it} from the file manager."
+            "{names} {is}: CtrlGit does not delete repositories, so this discard can't run. Leave {it} out, or delete {it} from the file manager."
         )
     } else {
         format!(
@@ -1390,10 +1411,37 @@ pub(super) fn destructive_question_read(
     action: &DestructiveAction,
     read: &GuardRead,
 ) -> (String, &'static str) {
-    let (kept, refused) = match read {
-        GuardRead::Read(Ok(read)) => (read.kept_rows, read.preview.refused_by_the_bin),
-        _ => (0, false),
+    let (kept, refused, refusal) = match read {
+        GuardRead::Read(Ok(read)) => (
+            read.kept_rows,
+            read.preview.refused_by_the_bin,
+            read.preview.refusal.is_some(),
+        ),
+        _ => (0, false, false),
     };
+    // A discard the read found refused does nothing: one sentence in the present says so in place
+    // of what it would do, the bin it would use included, and the note below says why (review of
+    // the 0.33, minor 19: the question promised the bin above "Nothing was discarded"). A discard
+    // of files keeps its list.
+    if refusal {
+        let cannot = "This discard can't run as things are, and nothing is changed.";
+        match action {
+            DestructiveAction::DiscardFiles(paths) => {
+                let listed: Vec<&str> = paths.iter().map(String::as_str).take(5).collect();
+                let more = if paths.len() > listed.len() {
+                    format!("\n… and {} more", paths.len() - listed.len())
+                } else {
+                    String::new()
+                };
+                let label = destructive_question(action).1;
+                return (format!("{cannot}\n\n{}{more}", listed.join("\n")), label);
+            }
+            DestructiveAction::DiscardUnstaged(_) | DestructiveAction::DiscardAll { .. } => {
+                return (cannot.to_string(), destructive_question(action).1);
+            }
+            _ => {}
+        }
+    }
     // Once read, a Hard Reset's note says where each file goes (or why nothing runs): its
     // question no longer says it before (phase 2b, counter-review: "lost for good" twice, or
     // beside "nothing uncommitted is thrown away").
@@ -1555,7 +1603,8 @@ fn destructive_question_counting(
             };
             (
                 format!(
-                    "Discard the unstaged changes in {count}? Their staged changes are kept; untracked files among them will be deleted. {}\n\n{}{}",
+                    "Discard the unstaged changes in {count}? Their staged changes are kept; untracked files among them {}. {}\n\n{}{}",
+                    untracked_go(),
                     undo_note(),
                     listed.join("\n"),
                     more
@@ -1565,7 +1614,8 @@ fn destructive_question_counting(
         }
         DestructiveAction::DiscardUnstaged(_) => (
             format!(
-                "Discard all the unstaged changes ({count})? What is staged is kept; untracked files will be deleted. {}",
+                "Discard all the unstaged changes ({count})? What is staged is kept; untracked files {}. {}",
+                untracked_go(),
                 undo_note()
             ),
             "Discard unstaged changes",
@@ -1575,7 +1625,8 @@ fn destructive_question_counting(
             // operation, as its `--abort` would, with the files resolved so far.
             Some(op @ ("merge" | "cherry-pick" | "revert")) => (
                 format!(
-                    "Discard all uncommitted changes and end the {op} in progress? Staged and unstaged edits, the files you resolved included, will be reverted, untracked files will be deleted, and git forgets the {op}. {}",
+                    "Discard all uncommitted changes and end the {op} in progress? Staged and unstaged edits, the files you resolved included, will be reverted, untracked files {}, and git forgets the {op}. {}",
+                    untracked_go(),
                     undo_note()
                 ),
                 match op {
@@ -1586,14 +1637,16 @@ fn destructive_question_counting(
             ),
             Some(op @ ("rebase" | "drop")) => (
                 format!(
-                    "Discard all uncommitted changes? Staged and unstaged edits, the files you resolved included, will be reverted, and untracked files will be deleted. The {op} stays in progress at the commit it stopped on. {}",
+                    "Discard all uncommitted changes? Staged and unstaged edits, the files you resolved included, will be reverted, and untracked files {}. The {op} stays in progress at the commit it stopped on. {}",
+                    untracked_go(),
                     undo_note()
                 ),
                 "Discard all changes",
             ),
             _ => (
                 format!(
-                    "Discard all uncommitted changes? Staged and unstaged edits will be reverted, and untracked files will be deleted. {}",
+                    "Discard all uncommitted changes? Staged and unstaged edits will be reverted, and untracked files {}. {}",
+                    untracked_go(),
                     undo_note()
                 ),
                 "Discard all changes",
@@ -1767,6 +1820,17 @@ fn destructive_question_counting(
     }
 }
 
+/// What a discard does with the untracked files it reaches: with the bin on they go there with
+/// the rest ([`undo_note`] says so), so they are not "deleted" beside the bin's promise (review of
+/// the 0.33, minor 19); with it off they are.
+fn untracked_go() -> &'static str {
+    if ctrlgit_core::trash::discards_go_to_trash() {
+        "will be removed"
+    } else {
+        "will be deleted"
+    }
+}
+
 /// What a discard of files leaves to take back: the bin, or nothing.
 fn undo_note() -> String {
     if ctrlgit_core::trash::discards_go_to_trash() {
@@ -1798,6 +1862,15 @@ pub(crate) fn restart_conflicts_question(what: &str) -> String {
              Settings → General → Discarded Files."
         )
     }
+}
+
+/// [`restart_conflicts_question`] when the bin would not keep the files (its note says why,
+/// [`bin_read_note`]): nothing promised of the bin.
+fn restart_conflicts_question_without_the_bin(what: &str) -> String {
+    format!(
+        "Put the conflict markers back in {what}? What you wrote or picked to resolve them is \
+         replaced."
+    )
 }
 
 /// Where a Hard Reset's question says the changes it throws away go: [`undo_note`] with the bin
@@ -3558,25 +3631,57 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::RestartConflictsConfirm { paths } => {
+                    PromptModal::RestartConflictsConfirm { paths, bin, .. } => {
                         let what = match paths.as_deref() {
                             Some([path]) => format!("'{path}'"),
                             Some(paths) => format!("{} files", paths.len()),
                             None => "every conflicted file of this commit".to_string(),
                         };
+                        // A bin that would not keep the files: the question no longer promises
+                        // it, the note says why nothing runs, and the button stays off, as the
+                        // other questions that use the bin (review of the 0.33, minor 15).
+                        let bin_note = bin.as_ref().and_then(|bin| bin_read_note(bin, "restart"));
+                        let refused = bin_note.as_ref().is_some_and(|(_, refused)| *refused);
+                        let question = if refused {
+                            restart_conflicts_question_without_the_bin(&what)
+                        } else {
+                            restart_conflicts_question(&what)
+                        };
                         ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(restart_conflicts_question(&what)).color(text_secondary()),
-                            )
-                            .wrap(),
+                            egui::Label::new(egui::RichText::new(question).color(text_secondary()))
+                                .wrap(),
                         );
+                        if bin.is_none() {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.spinner();
+                                ui.label(
+                                    egui::RichText::new(format!(
+                                        "Checking what the {} would keep…",
+                                        ctrlgit_core::trash::bin_name()
+                                    ))
+                                    .color(text_muted()),
+                                );
+                            });
+                        }
+                        if let Some((note, refused)) = &bin_note {
+                            ui.add_space(8.0);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(note)
+                                        .color(if *refused { danger() } else { warning() }),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        let ready = bin.is_some() && !refused;
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Keep resolutions", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(solid_button("Put markers back", Tone::Warning)).clicked() {
+                                if ui.add_enabled(ready, solid_button("Put markers back", Tone::Warning)).clicked() {
                                     *run = Some(DialogRun::RestartConflicts(paths.clone()));
                                     close = true;
                                 }
@@ -6180,10 +6285,11 @@ mod trust_question_tests {
         }
     }
 
-    /// Refused because the bin would not keep the files, a discard's question no longer says
-    /// they go there; refused for another reason, it still says where they would have gone.
+    /// A discard the guard's read refuses, by the bin or for another reason, says so in one
+    /// sentence in the present and promises no bin (review of the 0.33, minor 19).
     #[test]
-    fn a_question_the_bin_refuses_no_longer_promises_the_bin() {
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn changes_discard__a_refused_read_says_it_cannot_run_and_promises_no_bin() {
         use super::{DestructiveAction, GuardPreview, GuardRead, destructive_question_read};
         let action = DestructiveAction::DiscardUnstaged(vec![ctrlgit_core::types::FileChange {
             status: "M".into(),
@@ -6202,17 +6308,34 @@ mod trust_question_tests {
             }))
         };
         ctrlgit_core::trash::with_the_bin_as_asked(true, || {
-            let (question, _) = destructive_question_read(&action, &read(true));
-            assert!(
-                !question.contains("where you can restore them"),
-                "{question}"
-            );
-            let (question, _) = destructive_question_read(&action, &read(false));
-            assert!(
-                question.contains("where you can restore them"),
-                "{question}"
-            );
+            for by_the_bin in [true, false] {
+                let (question, _) = destructive_question_read(&action, &read(by_the_bin));
+                assert_eq!(
+                    question, "This discard can't run as things are, and nothing is changed.",
+                    "refused by the bin: {by_the_bin}"
+                );
+            }
         });
+    }
+
+    /// The guard's refusals, said after a discard, read before the click in the present.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn changes_discard__a_refusal_is_said_before_the_click_in_the_present() {
+        use super::refusal_before_the_click;
+        assert_eq!(
+            refusal_before_the_click(
+                "Nothing was discarded: 'f/' stayed: it is a folder where git has a file. Move it \
+                 out of the way, then discard again."
+            ),
+            "'f/' stays: it is a folder where git has a file. Move it out of the way, then discard."
+        );
+        assert_eq!(
+            refusal_before_the_click(
+                "'n' is a Git repository. Nothing was discarded: leave it out to discard the rest."
+            ),
+            "'n' is a Git repository. Leave it out to discard the rest."
+        );
     }
 
     /// With a repository extension CtrlGit does not know, every question of the guard (a
