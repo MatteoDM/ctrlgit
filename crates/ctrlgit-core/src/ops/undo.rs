@@ -1,6 +1,7 @@
 //! Undo and redo of the last action that moved HEAD.
 
 use super::*;
+use std::collections::BTreeSet;
 
 /// Tags appended to the reflog entries Undo and Redo write, so Redo knows there is something to
 /// restore. Checkout entries keep git's "checkout: moving from A to B" form, which `@{-1}` reads.
@@ -102,6 +103,42 @@ fn keep_reset(root: &str, to: &str, env: &[(&str, &str)]) -> AppResult<()> {
         other => other,
     })?;
     Ok(())
+}
+
+/// Whether each of `paths` is a file on disk with the content `commit` has for it, through the
+/// attributes' filters as git stores it: one `git cat-file --batch-check` of `<commit>:<path>`
+/// and one `git hash-object --stdin-paths`. A name these cannot read as written (a line break, a
+/// leading quote), a link or a folder counts as not the same.
+fn files_have_their_content_at(root: &str, commit: &str, paths: &[String]) -> AppResult<bool> {
+    if paths.iter().any(|path| {
+        path.contains(['\n', '\r'])
+            || path.starts_with('"')
+            || !std::fs::symlink_metadata(Path::new(root).join(path))
+                .is_ok_and(|meta| meta.is_file())
+    }) {
+        return Ok(false);
+    }
+    let mut wanted = String::new();
+    for path in paths {
+        wanted.push_str(&format!("{commit}:{path}\n"));
+    }
+    let recorded = git_exec_stdin(
+        root,
+        &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
+        &wanted,
+    )?;
+    let mut on_disk = paths.join("\n");
+    on_disk.push('\n');
+    let hashed = git_exec_stdin(root, &["hash-object", "--stdin-paths"], &on_disk)?;
+    let recorded: Vec<&str> = recorded.lines().collect();
+    let hashed: Vec<&str> = hashed.lines().collect();
+    Ok(recorded.len() == paths.len()
+        && hashed.len() == paths.len()
+        && recorded.iter().zip(&hashed).all(|(recorded, hashed)| {
+            recorded
+                .split_once(' ')
+                .is_some_and(|(id, kind)| kind == "blob" && id == hashed.trim())
+        }))
 }
 
 /// Where the branch checked out was before the drop that is its last reflog entry
@@ -326,13 +363,24 @@ enum HeadMove {
     /// A commit or amend: `reset --soft`, so its changes come back staged and the rest of the
     /// staging area is left as it is.
     Commit,
-    /// A reset: `reset --keep` restores the working tree a hard reset changed, and refuses
-    /// when local changes are in the way; then `reset --mixed`, which never touches the files.
+    /// A reset undone or redone by a CtrlGit before 0.34, which did not record how: `reset
+    /// --keep` only, refused when local changes are in the way (it fell back to `reset --mixed`,
+    /// which left the files of a hard reset and still said it was done: RS1).
     Reset,
     /// A drop of commits: `reset --keep` only, refused when local changes are in the way. A
     /// `--mixed` would leave the commits' changes in the working tree as if they were the
     /// user's own.
     Keep,
+    /// A reset that left the index and the files (`--soft`): `reset --soft`, the index and the
+    /// files as they are.
+    ResetSoft,
+    /// A reset that left the files (`--mixed`): the index entries of the files the move changes
+    /// put back (`reset <commit> -- <them>`), then `reset --soft`; the files and the rest of the
+    /// index as they are.
+    ResetMixed,
+    /// A reset that wrote the files (`--hard`, `--keep`): `reset --keep`, which writes them back,
+    /// refused when local changes are in the way.
+    ResetHard,
 }
 
 impl HeadMove {
@@ -341,21 +389,107 @@ impl HeadMove {
             HeadMove::Commit => "commit",
             HeadMove::Reset => "reset",
             HeadMove::Keep => "keep",
+            HeadMove::ResetSoft => "soft",
+            HeadMove::ResetMixed => "mixed",
+            HeadMove::ResetHard => "hard",
         }
     }
 
-    /// The move recorded in an entry Undo or Redo wrote.
+    /// The move recorded in an entry Undo or Redo wrote: the first word after
+    /// `ctrlgit-undo reset` / `ctrlgit-redo reset`.
     fn of_entry(entry: &str) -> Self {
         let rest = entry
             .strip_prefix(UNDO_RESET)
             .or_else(|| entry.strip_prefix(REDO_RESET))
             .unwrap_or_default();
-        if rest.trim_start().starts_with(HeadMove::Reset.tag()) {
-            HeadMove::Reset
-        } else if rest.trim_start().starts_with(HeadMove::Keep.tag()) {
-            HeadMove::Keep
+        let tag = rest
+            .split(|c: char| c.is_whitespace() || c == ':')
+            .find(|word| !word.is_empty())
+            .unwrap_or_default();
+        [
+            HeadMove::Reset,
+            HeadMove::Keep,
+            HeadMove::ResetSoft,
+            HeadMove::ResetMixed,
+            HeadMove::ResetHard,
+        ]
+        .into_iter()
+        .find(|head_move| head_move.tag() == tag)
+        .unwrap_or(HeadMove::Commit)
+    }
+
+    /// How to undo the reset that led to `HEAD` from `before`, read from the files it changes
+    /// (`git diff` of the two commits; the reflog does not say the mode): the index has them as
+    /// `before` has them, a `--soft` reset ([`HeadMove::ResetSoft`]); else the working tree has
+    /// them so, a `--mixed` reset whose files nobody touched since ([`HeadMove::ResetMixed`]);
+    /// else the reset wrote them ([`HeadMove::ResetHard`]: `reset --keep`, refused when a file
+    /// was changed since, a `--mixed` reset's included, which cannot be told from a hard one).
+    /// Two `git diff`s, a third of the working tree when the index differs, and for files of
+    /// `before` the index does not have (a mixed reset leaves them untracked) one `git cat-file`
+    /// and one `git hash-object` of them.
+    fn of_reset(root: &str, before: &str) -> AppResult<Self> {
+        let names = |out: String| -> BTreeSet<String> {
+            out.split('\0')
+                .filter(|name| !name.is_empty())
+                .map(str::to_string)
+                .collect()
+        };
+        let changed = names(git_exec(
+            root,
+            &[
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=none",
+                before,
+                "HEAD",
+            ],
+        )?);
+        let staged = names(git_exec(
+            root,
+            &[
+                "diff",
+                "--cached",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=none",
+                before,
+            ],
+        )?);
+        if changed.is_disjoint(&staged) {
+            return Ok(HeadMove::ResetSoft);
+        }
+        // `<status>\0<path>\0` for each file of the working tree that differs from `before`.
+        let worktree = git_exec(
+            root,
+            &[
+                "diff",
+                "--name-status",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=dirty",
+                before,
+            ],
+        )?;
+        let mut fields = worktree.split('\0').filter(|field| !field.is_empty());
+        let mut absent = Vec::new();
+        while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
+            if !changed.contains(path) {
+                continue;
+            }
+            // `D`: not in the index or not on disk. A file the reset took out of the index is
+            // untracked on disk: the same only with `before`'s content.
+            if status != "D" {
+                return Ok(HeadMove::ResetHard);
+            }
+            absent.push(path.to_string());
+        }
+        if absent.is_empty() || files_have_their_content_at(root, before, &absent)? {
+            Ok(HeadMove::ResetMixed)
         } else {
-            HeadMove::Commit
+            Ok(HeadMove::ResetHard)
         }
     }
 
@@ -367,14 +501,51 @@ impl HeadMove {
         let reflog = format!("{action} {}", self.tag());
         let env = [("GIT_REFLOG_ACTION", reflog.as_str())];
         let before = format!("HEAD@{{{}}}", at + 1);
+        refuse_files_in_conflict(root, if action == REDO_RESET { "Redo" } else { "Undo" })?;
         match self {
             HeadMove::Commit => {
                 git_exec_env(root, &["reset", "--soft", &before], &env)?;
                 Ok(Along::default())
             }
-            HeadMove::Reset => {
-                git_exec_env(root, &["reset", "--keep", &before], &env)
-                    .or_else(|_| git_exec_env(root, &["reset", "--mixed", &before], &env))?;
+            HeadMove::ResetSoft => {
+                git_exec_env(root, &["reset", "--soft", &before], &env)?;
+                Ok(Along::default())
+            }
+            HeadMove::ResetMixed => {
+                // The index entries first, in one command (a failure leaves the index as it
+                // was), named literally and as bytes; HEAD moves last, so a failure leaves the
+                // branch where it was.
+                let changed = git_exec_bytes(
+                    root,
+                    &[
+                        "diff",
+                        "--name-only",
+                        "-z",
+                        "--no-renames",
+                        "--ignore-submodules=none",
+                        &before,
+                        "HEAD",
+                    ],
+                )?;
+                if !changed.is_empty() {
+                    crate::git::exec::git_exec_stdin_raw(
+                        root,
+                        &[
+                            "--literal-pathspecs",
+                            "reset",
+                            "-q",
+                            before.as_str(),
+                            "--pathspec-from-file=-",
+                            "--pathspec-file-nul",
+                        ],
+                        &changed,
+                    )?;
+                }
+                git_exec_env(root, &["reset", "--soft", &before], &env)?;
+                Ok(Along::default())
+            }
+            HeadMove::Reset | HeadMove::ResetHard => {
+                keep_reset(root, &before, &env)?;
                 Ok(Along::default())
             }
             HeadMove::Keep => {
@@ -402,6 +573,19 @@ impl HeadMove {
                 Ok(move_branches_back(root, &stacked, &reflog))
             }
         }
+    }
+}
+
+/// Files in conflict with no operation in progress (a stash applied in conflict): `git reset
+/// --soft` refuses them only once a mixed reset's index entries were written, and `--keep` with
+/// git's own words. One `git ls-files -u`, which reads the index only.
+fn refuse_files_in_conflict(root: &str, then: &str) -> AppResult<()> {
+    if git_exec(root, &["ls-files", "-u", "-z"])?.is_empty() {
+        Ok(())
+    } else {
+        Err(AppError::Refused(format!(
+            "Some files are in conflict: resolve them (or discard them) first, then {then}."
+        )))
     }
 }
 
@@ -447,8 +631,10 @@ fn published_note(root: &str, commit: &str) -> String {
 }
 
 /// Undoes the last thing that moved HEAD, when CtrlGit can put it back exactly: a commit or
-/// amend (its changes come back staged), a reset, a branch checkout, or a drop of commits
-/// (`reset --keep` to the tip before it, the stacked branches it moved put back too). Anything else — a
+/// amend (its changes come back staged), a reset (the way [`HeadMove::of_reset`] reads, refused
+/// when a file it wrote was changed since; one run in a terminal too), a branch checkout, or a
+/// drop of commits (`reset --keep` to the tip before it, the stacked branches it moved put back
+/// too). Anything else — a
 /// merge, pull, rebase, cherry-pick or revert, the first commit, or anything while one of those
 /// is in progress — is refused with the reason, since moving HEAD back would leave its changes
 /// in the working tree as if they were the user's own.
@@ -489,7 +675,7 @@ pub fn undo(root: &str) -> AppResult<String> {
     let head_move = if last.starts_with("commit:") || last.starts_with("commit (amend):") {
         HeadMove::Commit
     } else if last.starts_with("reset:") {
-        HeadMove::Reset
+        HeadMove::of_reset(root, &format!("HEAD@{{{}}}", at + 1))?
     } else if last.starts_with(REDO_RESET) {
         HeadMove::of_entry(&last)
     } else {
@@ -506,16 +692,16 @@ pub fn undo(root: &str) -> AppResult<String> {
     };
     let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
     let along = head_move.run(root, UNDO_RESET, at, REDO_RESET)?;
-    let note = match head_move {
-        HeadMove::Commit => published_note(root, &head),
-        HeadMove::Reset => String::new(),
-        HeadMove::Keep => along_note(&along),
-    };
     Ok(match head_move {
-        HeadMove::Commit => format!("Undid the last commit; its changes are staged{note}"),
-        HeadMove::Reset => "Undid the reset".to_string(),
+        HeadMove::Commit => format!(
+            "Undid the last commit; its changes are staged{}",
+            published_note(root, &head)
+        ),
+        HeadMove::Reset | HeadMove::ResetSoft | HeadMove::ResetMixed | HeadMove::ResetHard => {
+            "Undid the reset".to_string()
+        }
         // A drop redone, undone again.
-        HeadMove::Keep => format!("Undid the drop{note}"),
+        HeadMove::Keep => format!("Undid the drop{}", along_note(&along)),
     })
 }
 
@@ -541,7 +727,11 @@ pub fn redo(root: &str) -> AppResult<String> {
         let along = head_move.run(root, REDO_RESET, at, UNDO_RESET)?;
         Ok(match head_move {
             HeadMove::Keep => format!("Redid the drop{}", along_note(&along)),
-            HeadMove::Commit | HeadMove::Reset => "Redid the undone commit / reset".to_string(),
+            HeadMove::Commit
+            | HeadMove::Reset
+            | HeadMove::ResetSoft
+            | HeadMove::ResetMixed
+            | HeadMove::ResetHard => "Redid the undone commit / reset".to_string(),
         })
     }
 }

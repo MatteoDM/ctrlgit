@@ -686,7 +686,12 @@ fn continue_operation_with(
                 let stopped = match (&rebase_message, &rebase_dir) {
                     (Some((file, message)), Some(rebase_dir)) => commit_stopped_rebase_step(
                         root, rebase_dir, file, message, &hooks, no_editor,
-                    ),
+                    )
+                    .and_then(|_| {
+                        amend_message_at_an_edit_stop(
+                            root, rebase_dir, file, message, &hooks, no_editor,
+                        )
+                    }),
                     _ => Ok(()),
                 };
                 stopped.and_then(|_| {
@@ -1092,6 +1097,96 @@ fn commit_stopped_rebase_step(
             }
             other => other,
         })
+}
+
+/// At an `edit` stop with nothing staged, `git rebase --continue` commits nothing and never
+/// reads `rebase-merge/message`: a message changed in the panel was lost, the commit keeping its
+/// old one (found 2026-12-06 with the fix of I2). Amended here first, as the user would amend it at
+/// the stop (git says "You can amend the commit now"): `git commit --amend --only -n
+/// --allow-empty <the rebase's signing option> --cleanup=whitespace -F <file>`, the author and the
+/// tree kept, named `<its reflog action> (continue)` as the commit git's continue makes. Its hooks
+/// are those of a rebase continued and of CtrlGit's rewords (`-n`, as
+/// `interactive_rebase::REWORD_EXEC`'s `--no-verify`): `prepare-commit-msg` alone, none
+/// with the hooks off (*Continue without hooks*, `ctrlgit.git.skipHooksWhenReplaying`); one that
+/// refuses it leaves the stop as it was. Only while HEAD is the commit the `edit` made
+/// (`rebase-merge/amend`; a commit the user made or amended at the stop is never renamed),
+/// nothing is staged or changed (git's continue refuses changes not staged) and the message
+/// differs from its own; with something staged git amends with the message itself
+/// ([`commit_stopped_rebase_step`]).
+fn amend_message_at_an_edit_stop(
+    root: &str,
+    rebase_dir: &Path,
+    file: &Path,
+    message: &str,
+    hooks: &[&str],
+    no_editor: &[(&str, &str)],
+) -> AppResult<()> {
+    let Ok(amend) = std::fs::read_to_string(rebase_dir.join("amend")) else {
+        return Ok(());
+    };
+    let head = git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"])?;
+    // Changes not staged: git refuses to continue, and the commit must not be renamed before it
+    // does (the message edited again would then be lost: the commit is no longer `amend`).
+    if head.trim() != amend.trim()
+        || has_staged_changes(root)
+        || git_exec(root, &["diff", "--quiet", "--ignore-submodules"]).is_err()
+    {
+        return Ok(());
+    }
+    let own = git_exec(root, &["log", "-1", "--format=%B", "HEAD"])?;
+    if own.trim() == message.trim() {
+        return Ok(());
+    }
+    let sign = std::fs::read_to_string(rebase_dir.join("gpg_sign_opt"))
+        .ok()
+        .map(|option| option.trim().to_string())
+        .filter(|option| !option.is_empty())
+        .unwrap_or_else(|| "--no-gpg-sign".to_string());
+    let file = file.to_string_lossy();
+    let mut args = hooks.to_vec();
+    args.extend([
+        "commit",
+        "--amend",
+        "--only",
+        "-n",
+        "--allow-empty",
+        sign.as_str(),
+        "--cleanup=whitespace",
+        "-F",
+        file.as_ref(),
+    ]);
+    let action = no_editor
+        .iter()
+        .find(|(key, _)| *key == "GIT_REFLOG_ACTION")
+        .map_or("rebase", |(_, action)| *action);
+    let reflog = format!("{action} (continue)");
+    let mut env: Vec<(&str, &str)> = no_editor
+        .iter()
+        .copied()
+        .filter(|(key, _)| *key != "GIT_REFLOG_ACTION")
+        .collect();
+    env.push(("GIT_REFLOG_ACTION", &reflog));
+    // `--committer-date-is-author-date`: the commit's author date as its committer date too.
+    let author_date;
+    if rebase_dir.join("cdate_is_adate").exists() {
+        author_date = git_exec(root, &["log", "-1", "--format=%ad", "--date=raw", "HEAD"])?
+            .trim()
+            .to_string();
+        env.push(("GIT_COMMITTER_DATE", &author_date));
+    }
+    // A hook that refuses it is told as a refused continue, which the hook's note knows
+    // (`hooks::hook_stop`): *Continue without hooks* is offered, and nothing has moved.
+    git_exec_env(root, &args, &env).map_err(|error| match error {
+        AppError::GitError(text) if !crate::git::exec::is_cancelled(&text) => {
+            AppError::GitError(format!(
+                "{}\nerror: could not commit staged changes.",
+                text.trim_end()
+            ))
+        }
+        other => other,
+    })?;
+    // `rebase --continue` sees HEAD moved from `amend`, with nothing staged, and goes on.
+    Ok(())
 }
 
 /// The author a rebase recorded for the step it stopped on (`GIT_AUTHOR_NAME`, `_EMAIL`, `_DATE`),

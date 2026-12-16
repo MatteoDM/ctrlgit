@@ -2,6 +2,161 @@
 
 use super::*;
 
+/// **Save to <slot>**, **Copy → <slot>**, *Start from* and **Customize <preset>** wrote over the
+/// colors of a custom slot without asking, and they were gone. Over a slot holding colors of its
+/// own they now ask in place, *Replace the colors of '<slot>'?*: **Cancel** keeps them,
+/// **Replace** writes (the slot's name kept). An empty slot, or one with the same colors, is
+/// written without a question.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn settings_theme__replacing_the_colors_of_a_custom_slot_asks_first() {
+    run_isolated!(
+        "settings_theme__replacing_the_colors_of_a_custom_slot_asks_first",
+        |area| {
+            let mut d = Driver::open(&fixture_repo(area));
+            let dracula = crate::theme::preset("dracula").expect("preset").colors;
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.click_label("Appearance");
+
+            // An empty slot: written at once.
+            d.click_label("Nord");
+            d.settle();
+            d.click_label("Save to Custom 2");
+            d.settle();
+            assert!(!d.has("Replace the colors of 'Custom 2'?"));
+            d.click_label("Custom theme slot name");
+            d.type_text("Aurora Nord");
+            d.click_label("Accent hex");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("#12ab34");
+            assert_eq!(d.app.config.custom_theme_2["accent"], "#12ab34");
+
+            // Save to over it: asked, Cancel keeps the colors.
+            d.click_label("Dracula");
+            d.settle();
+            d.click_label("Save to Aurora Nord");
+            d.settle();
+            assert!(
+                d.has("Replace the colors of 'Aurora Nord'? They are kept nowhere else."),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.app.config.custom_theme_2["accent"], "#12ab34");
+            assert_eq!(d.app.config.ui_theme, "dracula");
+            d.click_label("Cancel");
+            d.settle();
+            assert!(!d.has("Replace the colors of 'Aurora Nord'? They are kept nowhere else."));
+            assert_eq!(d.app.config.custom_theme_2["accent"], "#12ab34");
+
+            // Replace: Dracula's colors, the name kept, the slot chosen.
+            d.click_label("Save to Aurora Nord");
+            d.settle();
+            d.click_label("Replace");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
+            assert_eq!(
+                d.app.config.custom_theme_2["accent"],
+                crate::theme::color_to_hex(dracula.accent)
+            );
+            assert_eq!(d.app.config.custom_theme_2["name"], "Aurora Nord");
+
+            // Copy → over a slot with other colors, and Start from: asked too.
+            d.click_label("Copy → Custom 3");
+            d.settle();
+            assert!(!d.has("Replace the colors of 'Custom 3'? They are kept nowhere else."));
+            d.click_label("Custom 3");
+            d.settle();
+            d.click_label("Accent hex");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("#ee5522");
+            d.click_label("Copy → Aurora Nord");
+            d.settle();
+            assert!(d.has("Replace the colors of 'Aurora Nord'? They are kept nowhere else."));
+            d.click_label("Cancel");
+            d.settle();
+            d.click_label("Choose a preset…");
+            d.settle();
+            d.click_label("Nord");
+            d.settle();
+            assert!(
+                d.has("Replace the colors of 'Custom 3'? They are kept nowhere else."),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.app.config.custom_theme_3["accent"], "#ee5522");
+
+            // Asked in place, the question goes with the page: it is not waiting when Settings
+            // opens again, nor after another page of Settings.
+            let start_from_nord = |d: &mut Driver| {
+                d.click_label("Choose a preset…");
+                d.settle();
+                d.click_label("Nord");
+                d.settle();
+                assert!(d.has("Replace the colors of 'Custom 3'? They are kept nowhere else."));
+            };
+            d.key(Key::Escape, Modifiers::NONE);
+            assert_eq!(d.app.active_tab, AppTab::Graph);
+            d.key(Key::Comma, Modifiers::CTRL);
+            d.settle();
+            assert!(d.has("Choose a preset…"), "{:?}", d.visible_labels());
+            assert!(!d.has("Replace the colors of 'Custom 3'? They are kept nowhere else."));
+            start_from_nord(&mut d);
+            d.click_label("General");
+            d.settle();
+            d.click_label("Appearance");
+            d.settle();
+            assert!(!d.has("Replace the colors of 'Custom 3'? They are kept nowhere else."));
+            assert_eq!(d.app.config.custom_theme_3["accent"], "#ee5522");
+
+            // Replace on Start from writes the preset's colors.
+            start_from_nord(&mut d);
+            d.click_label("Replace");
+            d.settle();
+            let nord = crate::theme::preset("nord").expect("preset").colors;
+            assert_eq!(
+                d.app.config.custom_theme_3["accent"],
+                crate::theme::color_to_hex(nord.accent)
+            );
+
+            // Customize over Custom 1's own colors: asked too, Replace writes and chooses it.
+            d.click_label("Dracula");
+            d.settle();
+            d.click_label("Customize Dracula");
+            d.settle();
+            assert!(!d.has("Replace the colors of 'Custom 1'? They are kept nowhere else."));
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_ID);
+            d.click_label("Accent hex");
+            d.key(Key::A, Modifiers::COMMAND);
+            d.type_text("#aa1100");
+            d.click_label("Nord");
+            d.settle();
+            d.click_label("Customize Nord");
+            d.settle();
+            assert!(d.has("Replace the colors of 'Custom 1'? They are kept nowhere else."));
+            assert_eq!(d.app.config.custom_theme_colors["accent"], "#aa1100");
+            d.click_label("Replace");
+            d.settle();
+            assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_ID);
+            assert_eq!(
+                d.app.config.custom_theme_colors["accent"],
+                crate::theme::color_to_hex(nord.accent)
+            );
+
+            // Reset Defaults takes a question left waiting with it.
+            d.click_label("Dracula");
+            d.settle();
+            d.click_label("Customize Dracula");
+            d.settle();
+            assert!(d.has("Replace the colors of 'Custom 1'? They are kept nowhere else."));
+            d.click_label("\u{E038} Reset Defaults");
+            d.settle();
+            d.click_label("Reset preferences");
+            d.settle();
+            assert!(!d.has("Replace the colors of 'Custom 1'? They are kept nowhere else."));
+        }
+    );
+}
+
 /// The question of *Reset Defaults* is asked in place: leaving Settings with Esc closes it, and
 /// it is not waiting there when Settings opens again (review 2026-11-18, phase 12).
 #[test]

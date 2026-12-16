@@ -41,11 +41,21 @@ goes back only outside text. Tests: `e2e_ctrl_enter_in_a_dialog_does_not_commit_
 
 **Undo/Redo** (`ops::undo`, `ops::redo`). Undo only what CtrlGit can invert exactly — a commit
 (`reset --soft`, the staging area is kept), an amend, a branch checkout, a drop of commits
-(`reset --keep` to the branch's tip before it, known by its `ctrlgit-drop` reflog entry) — and refuses everything
-else (merge, pull, rebase, reset by hand, an operation in progress) with a sentence saying why.
+(`reset --keep` to the branch's tip before it, known by its `ctrlgit-drop` reflog entry), a reset —
+and refuses everything else (merge, pull, rebase, an operation in progress) with a sentence saying why.
+A reset's entry (`reset: moving to …`, the same from CtrlGit or a terminal, as `git reset HEAD@{1}`
+undoes either) does not say the mode, so Undo reads it from the files the move changes
+(`HeadMove::of_reset`): the index has them as before (a soft reset) → `reset --soft`; else the working tree
+has them so (a mixed reset, files untouched) → their index entries back, then `reset --soft`, the files and the
+rest of the staging area kept; else → `reset --keep`, and when git refuses, Undo refuses: never `--mixed` after
+it, which left a hard reset's files and said *Undid the reset* (RS1; Matteo, 2026-12-16). A mixed reset followed
+by changes to its files is refused too: it cannot be told from a hard one. Files in conflict with no operation in
+progress (a stash applied in conflict) refuse it before anything moves (`git ls-files -u`); the mixed way's index
+entries go back in one command (`--literal-pathspecs reset --pathspec-from-file=- --pathspec-file-nul`, the names as
+bytes). The move is recorded in the reflog (`ctrlgit-undo reset soft|mixed|hard`), and Redo does the same one.
 A `reset: moving to HEAD` that left HEAD on the same commit (a stash, Unstage All, Discard All)
 is passed over (`last_head_action` returns the entry and its `HEAD@{n}`), never "undone".
-Tests in `tests/ops_workflows_e2e.rs`: `undo_refuses_*`, `undo_of_a_commit_keeps_*`.
+Tests in `tests/ops_workflows_e2e.rs`: `undo_refuses_*`, `undo_of_a_commit_keeps_*`; `tests/undo_reset.rs`.
 
 **Discard.** Discard from the *Unstaged* list restores the working tree **from the index**
 (`git restore --worktree`): what is staged stays staged. Only an explicit "discard staged too"
@@ -62,7 +72,10 @@ throw away, and nothing else: the files that differ from what they go back to (`
 --name-only --diff-filter=d --ignore-submodules=all`, against `HEAD` or the index) and the
 untracked files `git clean -fd` deletes (`ls-files --others --exclude-standard`, no ignored file,
 no nested repository). In one operation of the system (`ctrlgit_core::trash`), never a process
-per file; if the bin refuses, git does not run. Partial discards (lines, hunks) are not binned. Tests never reach the user's bin (a stand-in folder):
+per file; if the bin refuses, git does not run. The same for a stash's reset: *Stash Anyway* with the
+untracked files bins, of a folder standing where the last commit has a file, only its ignored files, a folder
+all ignored as one (`ignored_files_in`: `--directory`, file by file when git lists nothing there), never the folder: `git stash -u` saves its untracked files (review of the 0.33, minor 18; test
+`stash_save__stash_anyway_bins_only_the_ignored_files_of_a_folder_where_the_commit_has_a_file`). Partial discards (lines, hunks) are not binned. Tests never reach the user's bin (a stand-in folder):
 `tests/discard_to_trash.rs`, `e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so`.
 
 **A discard does what its question read, or nothing.** Every action of the working tree's guard
@@ -554,7 +567,10 @@ Autosquash finds a `fixup!`/`squash!` target as git does: equal subject, then id
 subject (`autosquash_finds_the_target_as_git_does`). `edit`
 makes git exit 0 with the rebase still in progress — check `detect_operation` after a
 successful run (`RebaseOutcome::StoppedToEdit`) and keep the work files the remaining `exec`
-lines read. Test: `interactive_rebase_fixes_up_stops_to_edit_and_runs_commands`. The editor stays
+lines read. Test: `interactive_rebase_fixes_up_stops_to_edit_and_runs_commands`. At an `edit` stop with nothing staged, git's
+continue reads no message: a message changed in the panel is amended first (`amend_message_at_an_edit_stop`, `commit
+--amend --only -n`, only while HEAD is `rebase-merge/amend` and nothing is changed; tests in
+`tests/rebase_edit_stop_message.rs`). The editor stays
 open while the branch can move: a plan whose commits are no longer exactly `base..HEAD` is refused
 (`plan_out_of_date`), since git drops what the todo leaves out. Tests:
 `a_rebase_plan_made_before_the_branch_changed_is_refused`,

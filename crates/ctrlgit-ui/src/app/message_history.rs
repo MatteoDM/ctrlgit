@@ -94,7 +94,9 @@ impl CtrlGitApp {
 
     /// Puts `message` in the commit box, with the keyboard in it.
     pub(super) fn use_previous_message(&mut self, message: &str) {
-        self.show_working_changes();
+        if !self.show_working_changes() {
+            return;
+        }
         self.inspector_state.recall_message(message);
         self.inspector_state.focus_message = true;
     }

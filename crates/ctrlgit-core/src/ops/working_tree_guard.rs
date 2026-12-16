@@ -4164,6 +4164,55 @@ fn what_the_stash_would_delete(root: &str) -> AppResult<Vec<String>> {
     Ok(found)
 }
 
+/// The ignored files in `folder` (no `/` at its end), sorted: `git ls-files --others --ignored
+/// --directory` of `<folder>/`, which names a folder all ignored once (`node_modules/`), not
+/// each of its files; git also lists the files of a folder it names when no pattern names the
+/// folder itself, and those go with it. When a `.gitignore` names `folder` itself, `--directory`
+/// lists nothing (the index has its name, `index_name_is_other`) or `folder` whole: then the
+/// files one by one, without `--directory`.
+fn ignored_files_in(root: &str, folder: &str) -> AppResult<Vec<String>> {
+    let pathspec = format!(":(literal){folder}/");
+    let list = |directory: bool| -> AppResult<Vec<String>> {
+        let mut args = vec![
+            "ls-files",
+            "-z",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+        ];
+        if directory {
+            args.push("--directory");
+        }
+        args.extend(["--", pathspec.as_str()]);
+        let mut names: Vec<String> = git_exec(root, &args)?
+            .split('\0')
+            .filter(|name| !name.is_empty())
+            .map(str::to_string)
+            .collect();
+        names.sort();
+        Ok(names)
+    };
+    let listed = list(true)?;
+    if listed.is_empty()
+        || listed
+            .iter()
+            .any(|name| name.trim_end_matches('/') == folder)
+    {
+        return list(false);
+    }
+    // Sorted, a folder comes before what it holds.
+    let mut entries: Vec<String> = Vec::new();
+    for name in listed {
+        if !entries
+            .iter()
+            .any(|kept| kept.ends_with('/') && name.starts_with(kept.as_str()))
+        {
+            entries.push(name);
+        }
+    }
+    Ok(entries)
+}
+
 /// The files on disk marked *Assume Unchanged* or *Skip Worktree* (by hand or by a sparse
 /// checkout) whose content is not the one the index records, sorted: what `git submodule deinit`
 /// deletes with them though no status lists it (counter-review of code review 2026-12-01b, M2: a
@@ -4350,7 +4399,7 @@ impl Guard<'_> {
     /// index's version back, the mark stays). A stash of paths (`stash push -- <paths>`) runs
     /// `checkout` and `clean` of those paths, which stop with an error over what is in the way
     /// and lose nothing of the above: not read. Reads, with the untracked files: one `git
-    /// ls-files --others --directory`, one `git diff`, one `git ls-files` per thing in the way;
+    /// ls-files --others --directory`, one `git diff`, one or two `git ls-files` per thing in the way;
     /// without: one `git diff`; the files marked in process, and one `git hash-object` of them.
     pub(crate) fn plan_a_stash(
         &mut self,
@@ -4362,12 +4411,15 @@ impl Guard<'_> {
             let mut repositories = Vec::new();
             let mut aside = Vec::new();
             for path in what_the_stash_would_delete(root)? {
-                let folder = path.strip_suffix('/');
-                if folder.is_some_and(|folder| holds_a_repository_at(&Path::new(root).join(folder)))
-                {
-                    repositories.push(path);
-                } else {
-                    aside.push(path);
+                match path.strip_suffix('/') {
+                    Some(folder) if holds_a_repository_at(&Path::new(root).join(folder)) => {
+                        repositories.push(path);
+                    }
+                    // The stash saves the untracked files git lists in it, and its reset deletes
+                    // the rest: only its ignored files go, a folder all ignored as one (review of
+                    // the 0.33, minor 18: binned whole, the folder took them out of the stash).
+                    Some(folder) => aside.extend(ignored_files_in(root, folder)?),
+                    None => aside.push(path),
                 }
             }
             repositories.extend(

@@ -1093,7 +1093,8 @@ impl CtrlGitApp {
             if matches!(label.as_str(), "Apply stash" | "Pop stash")
                 && (result.is_ok() || conflicts.as_ref().is_some_and(|paths| !paths.is_empty()))
             {
-                self.show_working_changes();
+                // With picks of the merge tool not saved it stays: the stash's own message follows.
+                let _ = self.show_working_changes();
                 self.graph_state.scroll_to_hash = None;
             }
             // A repository hook that stopped it is said where the user looks, with the way on.

@@ -1006,6 +1006,67 @@ fn e2e_external_merge_tool_resolves_the_file_when_it_closes() {
     );
 }
 
+/// *View: Show Working Changes* with picks of the merge tool not saved: the merge tool stays
+/// with its picks, and the status says how to keep or drop them, as the back keys do (it used to
+/// close the merge tool and drop them). With a commit selected it selects the WIP row alone.
+#[test]
+fn app_show_working_changes__keeps_the_merge_tool_while_its_picks_are_not_saved() {
+    run_isolated!(
+        "app_show_working_changes__keeps_the_merge_tool_while_its_picks_are_not_saved",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            // A commit selected: the command selects the WIP row alone.
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            d.app.selected_hashes.clear();
+            d.app.selected_hashes.insert(head);
+            d.app
+                .execute_palette_command(crate::modals::PaletteCommand::ShowWorkingChanges);
+            d.settle();
+            assert_eq!(
+                d.app.selected_hashes.iter().collect::<Vec<_>>(),
+                vec!["WORKTREE"]
+            );
+
+            d.click_label("C conflict.txt");
+            d.click_label("Take all of B");
+            let unsaved = |app: &CtrlGitApp| {
+                app.inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.has_unsaved_work())
+            };
+            assert!(unsaved(&d.app));
+
+            // From another tab: the command brings the graph and its merge tool back on screen.
+            d.app.active_tab = AppTab::Reflog;
+            d.settle();
+            d.app
+                .execute_palette_command(crate::modals::PaletteCommand::ShowWorkingChanges);
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Graph, "the graph is on screen");
+            assert!(unsaved(&d.app), "the merge tool and its picks stay");
+            assert_eq!(
+                d.app
+                    .inspector_state
+                    .selected_file
+                    .as_ref()
+                    .map(|file| file.path.as_str()),
+                Some("conflict.txt")
+            );
+            assert!(
+                status_text(&d.app).contains(
+                    "Your picks in the merge tool for 'conflict.txt' are not saved: save them, or close the merge tool to drop them"
+                ),
+                "{}",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first() {
     run_isolated!(

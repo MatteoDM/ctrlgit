@@ -24,6 +24,27 @@ and stops if the section is missing.
   on a double-click, not a click; `Ctrl+S` does not save in the merge tool (its button does); *Merge Tool Fills the
   Window* was described backwards; a panic's backtrace is written only with `RUST_BACKTRACE=1`; there are no macOS
   builds; and no speed or memory figure is given that a measure does not back (the old "60 FPS" is gone).
+- **Undo of a reset puts back exactly what the reset changed, or refuses**: it reads from the index and the files
+  whether the reset was soft, mixed or hard, and undoes it the same way (a soft reset moves the branch only; a mixed
+  one the branch and the staging of its files, keeping what you staged since; a hard one writes its files back). A
+  hard reset whose files you changed since is refused with git's reason, and nothing moves, where Undo used to move the
+  branch, leave the files and say *Undid the reset*. A reset run in a terminal is undone by the same rule. Redo does
+  the undone reset again the same way: a mixed reset redone no longer writes over the files.
+
+### Fixed
+- **Replacing a custom theme's colors asks first**: *Customize*, *Save to Custom 2 / 3*, *Copy →* and *Start from*
+  wrote over a custom slot's colors without a word; over a slot with colors of its own they now ask, *Replace the
+  colors of '<slot>'?*, with **Cancel** and **Replace**.
+- ***View: Show Working Changes* keeps the merge tool's picks**: with picks not saved, it (and the *Changes* tab)
+  closed the merge tool and dropped them; it now leaves the merge tool open and says to save the picks or close it,
+  as the mouse's back button does, with the graph and the merge tool on screen.
+- ***Stash Anyway* no longer bins files the stash saves**: with *Include untracked*, a folder standing where the last
+  commit has a file went to the bin whole, so its untracked files never reached the stash; now only its ignored
+  files, which the stash deletes without saving, go to the bin (a folder of them all ignored as one), and the question
+  names only them.
+- **A message changed at an `edit` stop of a rebase is kept**: with nothing staged, *Continue Rebase* went on and
+  the commit kept its old message; it now amends the message first (not while changes are left unstaged, which git
+  refuses to continue with).
 
 ## [0.33.0] - 2026-12-16
 

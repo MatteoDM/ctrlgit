@@ -1369,7 +1369,9 @@ impl CtrlGitApp {
                 self.commit_staged(message, amend, signoff, gpg_sign, push);
             }
             Some(reason) => {
-                self.show_working_changes();
+                if !self.show_working_changes() {
+                    return;
+                }
                 self.inspector_state.focus_message = true;
                 self.set_status(reason.explanation());
             }
@@ -1616,7 +1618,9 @@ impl CtrlGitApp {
             PaletteCommand::AddCoAuthor => self.open_coauthors_pick(),
             PaletteCommand::CommitAndPush => self.commit_from_palette(true),
             PaletteCommand::AmendLastCommit => {
-                self.show_working_changes();
+                if !self.show_working_changes() {
+                    return;
+                }
                 if !self.inspector_state.amend {
                     self.inspector_state.amend = true;
                     self.amend_toggled(true);
@@ -1721,7 +1725,6 @@ impl CtrlGitApp {
                 self.bisect_open = false;
             }
             PaletteCommand::ShowWorkingChanges => {
-                self.active_tab = AppTab::Graph;
                 self.show_working_changes();
             }
             PaletteCommand::ZoomIn | PaletteCommand::ZoomOut | PaletteCommand::ActualSize => {

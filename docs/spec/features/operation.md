@@ -168,7 +168,12 @@ message typed in the panel.
 - **Asks**: nothing.
 - **Plan**: a merge: `git commit --cleanup=whitespace -F -` with the typed message on standard input, or `git commit
   --no-edit` (git's `MERGE_MSG`) without one. A rebase or drop: the typed message written to `rebase-merge/message`,
-  then `git rebase --continue` (`GIT_EDITOR=true`); a step a hook or a failed signature refused, which git before
+  then `git rebase --continue` (`GIT_EDITOR=true`); at an `edit` stop with nothing staged, where git's continue reads
+  no message, a message other than the commit's is first amended into it (`git commit --amend --only -n --allow-empty
+  <the rebase's signing option> --cleanup=whitespace -F rebase-merge/message`, only while HEAD is the commit the `edit`
+  made and nothing is changed and not staged, which git's continue refuses; `-n` leaves `prepare-commit-msg` alone, the
+  hook of a rebase continued and of CtrlGit's rewords, none with the hooks off; a refusal is told as git's continue
+  tells one, *could not commit staged changes*, and leaves the stop as it was); a step a hook or a failed signature refused, which git before
   2.56 puts back at the top of the todo list with its changes staged, is first made the stop git 2.56 makes of it (its
   line taken off the todo, `message` and `stopped-sha` written where git did not write them: 2.39 does, and still puts
   it back), with something staged. One rule for every git: the step is the last line of `done` (or the one before it:
@@ -214,13 +219,18 @@ message typed in the panel.
   `tests/test_conflict_ops.rs::merge_detail_names_both_branches_and_continue_commits_the_given_message`,
   `tests/test_conflict_ops.rs::rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted`,
   `tests/test_conflict_ops.rs::test_am_conflict_detection_abort_and_continue`,
-  `app/e2e_tests/rewrite.rs::e2e_rebase_stop_lets_the_replayed_commit_message_be_edited`.
+  `app/e2e_tests/rewrite.rs::e2e_rebase_stop_lets_the_replayed_commit_message_be_edited`,
+  `tests/rebase_edit_stop_message.rs::operation_continue_operation__a_message_changed_at_an_edit_stop_with_nothing_staged_is_kept`,
+  `tests/rebase_edit_stop_message.rs::operation_continue_operation__an_edit_stop_with_its_message_unchanged_keeps_the_commit`,
+  `tests/rebase_edit_stop_message.rs::operation_continue_operation__changes_not_staged_at_an_edit_stop_leave_the_commit_until_git_goes_on`,
+  `tests/rebase_edit_stop_message.rs::operation_continue_operation__a_hook_that_refuses_a_message_changed_at_an_edit_stop_leaves_the_stop`.
 
 Acceptance:
 
 - [ ] A merge with its conflict resolved and *Merge feature* typed runs `git commit --cleanup=whitespace -F -` and
       says **Commit merge completed**; the merge commit's message is *Merge feature*.
-- [ ] A rebase stopped at a commit whose message was edited in the panel ends with the edited message on that commit.
+- [ ] A rebase stopped at a commit whose message was edited in the panel ends with the edited message on that commit,
+      at an `edit` stop with nothing staged too.
 - [ ] A rebase whose next commit conflicts too says *Rebase paused at conflicts in the next commit; resolve them and
       continue*.
 - [ ] The palette shows *Git: Commit and Merge* during a merge, *Git: Continue Rebase* during a rebase, and is
