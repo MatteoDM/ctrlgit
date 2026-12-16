@@ -260,7 +260,7 @@ Acceptance:
 
 ### `worktree.graph-badge` — Worktree badge on a commit
 
-Marks in the graph the commit each linked worktree has checked out.
+Marks in the graph the commit each other worktree has checked out (the main one too, seen from a linked one).
 
 - **Kind**: View
 - **Function**: the ref labels of `crates/ctrlgit-ui/src/graph/canvas.rs` (`RefLabel::Worktree`).
@@ -271,14 +271,12 @@ Marks in the graph the commit each linked worktree has checked out.
 - **After**: a badge `wt: <branch>` in the info colour; its click selects the commit.
 - **Uses**: `graph.show`, `graph.select-commit`, `worktree.list`.
 - **Tested by**: none.
-- **Differs**: the guide says a click on the badge switches the repository open to that worktree ("Click to switch
-  active repository context"); the code only selects the commit (`crates/ctrlgit-ui/src/graph/canvas.rs:579-582`).
 
 Acceptance:
 
 - [ ] A commit checked out in a linked worktree on branch `topic` shows `wt: topic` in its row.
 - [ ] A click on the badge selects that commit.
-- [ ] The main worktree's commit has no `wt:` badge.
+- [ ] The commit of the worktree open in the window has no `wt:` badge.
 
 ### `worktree.branch-held` — A branch held by another worktree
 

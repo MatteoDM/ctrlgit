@@ -54,8 +54,6 @@ right, to review a branch or a range at once.
   `e2e_tests/compare.rs::e2e_compare_pins_the_header_of_the_file_scrolled_through`,
   `e2e_tests/compare.rs::e2e_compare_has_the_overview_ruler_and_word_wrap_of_the_diff_view`,
   `e2e_tests/compare.rs::e2e_an_arrow_key_in_compare_steps_one_file`.
-- **Differs**: the guide says a right-click on a file of the list folds it; a file row's menu has no fold entry, only
-  a folder's and a file header's (`app/compare_view.rs:3040-3105`).
 
 Acceptance:
 
@@ -245,9 +243,6 @@ amend or a force push changed.
   `crates/ctrlgit-ui/src/modals/range_diff.rs::tests::the_first_changed_pair_is_shown_and_the_summary_counts_each_kind`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_range_diff_compares_a_rewritten_branch_with_its_previous_version`,
   `crates/ctrlgit-ui/src/modals/command_palette.rs::app_command_palette__groups_follow_the_menus_and_reasons_name_what_is_listed`.
-- **Differs**: the guide says the previous version is the one before the branch's last rewrite and that a branch
-  nothing rewrote has none; the code uses `<branch>@{1}`, the reflog's previous entry, which a plain commit, a pull or
-  a reset also makes (`app/range_diff.rs:78-80`).
 
 Acceptance:
 

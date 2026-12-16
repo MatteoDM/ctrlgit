@@ -10,8 +10,9 @@ code is organised, see [ARCHITECTURE.md](ARCHITECTURE.md); for what the app does
 
 1. **Rust** 1.95 or newer (edition 2024; `rust-version` in `Cargo.toml`), installed with [rustup](https://rustup.rs).
 2. **Git** 2.39+ on `PATH`. CtrlGit runs the `git` command for every operation and is tested
-   from 2.39 on (older versions run, with a warning; *Stash staged* needs 2.35 and remembering a
-   password for the session needs 2.31).
+   from 2.39 on (older versions run, with a warning, but some of what CtrlGit shows may be wrong:
+   with one older than 2.37, what a discard or Hard Reset confirmation lists; *Stash staged* needs
+   2.35 and remembering a password for the session needs 2.31).
 3. **Linux only**: the windowing and GPU libraries listed in the
    [README](../README.md#prerequisites).
 4. **VS Code** with the **rust-analyzer** extension. VS Code proposes it when you open the folder
@@ -29,8 +30,9 @@ Shortcuts:
 | `Ctrl+Shift+B` | **CtrlGit: Build (debug)**, the default build task |
 | `Ctrl+Shift+P` → *Tasks: Run Test Task* | **CtrlGit: Test everything (as CI)**, the default test task |
 
-Every task is a plain command in a terminal: anything in this guide can also be typed by hand, and
-the command each task runs is shown below.
+Every task is a plain command in a terminal: anything in this guide can also be typed by hand. The
+Build, Test and Quality tables give each task's command and the Package section names the script its
+task runs; the commands of the Run and Clean tasks are in `.vscode/tasks.json`.
 
 ---
 
@@ -40,8 +42,12 @@ the command each task runs is shown below.
 apps/ctrlgit/        the executable: window setup and the panic hook (crash log)
 crates/ctrlgit-core/ Git logic, no UI: runs git, parses its output, config.json
 crates/ctrlgit-ui/   the egui interface: graph, inspector, modals, rebase editor
-scripts/             package.sh (installers), demo-repo.sh (throwaway repository)
-packaging/           Linux (nFPM, .desktop) and Windows (Inno Setup) packaging files
+scripts/             packaging (package.sh, package.ps1, third_party_licenses.sh, release_linux.sh),
+                     demo-repo.sh (throwaway repository), bench_repos.py (benchmark repositories),
+                     test-guard-with-git.sh (old gits), icon and template generators, and win.sh
+                     with windows-desk-agent.ps1 (the maintainer's Windows node)
+packaging/           Linux (nFPM, .desktop) and Windows (Inno Setup) packaging files, cargo-about's
+                     configuration (about.toml, about.hbs), the text every release page ends with
 ```
 
 Two build profiles matter:
@@ -80,18 +86,19 @@ file would have to change, the command fails instead of silently updating it.
 (discard, hard reset, stash drop, force push). The demo repository is built by
 [`scripts/demo-repo.sh`](../scripts/demo-repo.sh) and contains:
 
-- `main`: four commits and an **uncommitted change** to `README.md`, for staging, committing,
+- `main`: five commits and an **uncommitted change** to `README.md`, for staging, committing,
   discarding and stashing;
-- `topic`: three commits branched from `main~2`, for **cherry-pick, merge, rebase** and the
-  **interactive rebase editor** (right-click a commit → *Cherry-Pick* or *Interactive rebase from
-  here…*);
+- `topic`: three commits branched from `main~3` (the commit that adds `shared.txt`), for
+  **cherry-pick, merge, rebase** and the **interactive rebase editor** (right-click a commit →
+  *Cherry-Pick* or *Interactive rebase from here…*);
 - `conflict`: changes the same line of `shared.txt` as `main`. Merge or rebase it to try the
   **conflict panel** and the 3-way merge tool.
 
 The safe run also gives the app **its own settings** on Linux (`XDG_CONFIG_HOME` points to
 `target/demo-config`), so your real `~/.config/ctrlgit/config.json`, recent repositories included,
-is left alone. On macOS and Windows the settings location does not follow that variable, so the app
-reads and saves your normal settings.
+is left alone. On macOS and Windows that variable is not read: set `CTRLGIT_CONFIG_DIR` to a scratch
+folder to keep a manual run away from your settings (on every platform the settings, the window's
+state, the commit message history and the avatar cache then go there).
 
 Both run tasks set `RUST_BACKTRACE=1`: if the app panics, the terminal shows where. The same report
 is written to `ctrlgit_crash.log` in the system temporary folder (`/tmp` on Linux, `%TEMP%` on
@@ -112,17 +119,23 @@ what changed.
 
 No test touches your repositories: each one creates temporary repositories and deletes them
 afterwards. CI runs **Test everything** on Linux, Windows and macOS for every pull request and
-every push to `main`, and no release is built unless it passes on all three. Tests run on the debug profile.
+every push to `main`, and the release workflow builds nothing unless it passes on all three. While
+GitHub Actions is unavailable, releases are built by the maintainer without the workflow, with
+Windows and Linux packages only and no macOS build or macOS test run (see section 4). Tests run on
+the debug profile.
 
 Writing new tests is covered by the [`write-tests`](../.claude/skills/write-tests/SKILL.md) skill.
 
 **Generated invariants.** `crates/ctrlgit-core/tests/discard_invariants_generated.rs` builds random
-repositories from a seed (`tests/common/random_repos.rs`) and holds every discard, restore,
-*Put Back*, *Undo Stash Apply*, autostash, submodule action and Hard Reset to its preview and to
+repositories from a seed (`tests/common/random_repos.rs`) and holds the file discards (not the
+hunk or line discards), *Restore*, *Put Back*, *Undo Stash Apply*, the autostash of a checkout,
+the submodule discard and *Deinitialize*, and the Hard Reset to their preview and to
 `git status` (the Hard Reset in one case in ten, drawn apart: `CTRLGIT_INVARIANT_RESET=off` gives
 a seed printed before 2026-12-05 the action it stood for; half the committed files replaced by a
 folder with a repository get the repository at their very path instead, drawn apart too:
-`CTRLGIT_INVARIANT_AT_THE_FILE=off` gives a seed printed before 2026-12-07 the case it stood for).
+`CTRLGIT_INVARIANT_AT_THE_FILE=off` gives a seed printed before 2026-12-07 the case it stood for;
+one case in four is built in a sparse checkout, drawn apart likewise:
+`CTRLGIT_INVARIANT_SPARSE=off` gives a seed printed before 2026-12-01 the case it stood for).
 It is out of the normal run (`#[ignore]`): run it by hand **before a release** and **after any
 change to the guard** (`crates/ctrlgit-core/src/ops/working_tree_guard.rs`,
 `working_tree_preview.rs`) **or to the discards** (the actions above, in `ops/index.rs`,
@@ -139,15 +152,17 @@ CTRLGIT_INVARIANT_SEED=0x4f105aa64dd59803 CTRLGIT_INVARIANT_CASES=1 CTRLGIT_INVA
 A failure prints its seed and the smallest case that fails the same way (the `grep` hides the
 trace of the commands CtrlGit runs, dozens of lines a case). The classes found and not fixed yet
 are left out by the named filters of `KNOWN` in the test; `CTRLGIT_INVARIANT_KNOWN=fail` counts
-them too. The generator's own two tests (same seed, same case; the minimization) build no
-repository and stay in the normal run.
+them too. The generator's own tests (same seed, same case; the minimization) build no repository,
+and a third replays the seeds of the classes already fixed, building only those cases; all three
+stay in the normal run.
 
 **Testing with other git versions.** The working tree's guard (the confirmations of the
 discards, *Discard All*, the Hard Reset, the autostash and the stash, and the rebase that sets
 files aside) foresees by itself what git throws away, copying rules of git. So its tests, and
-those of the git semantics rules, run with the oldest git CtrlGit is tested with (2.39.5, the git
-of Debian 12 and of macOS, `RECOMMENDED_GIT` in `crates/ctrlgit-core/src/ops/tools.rs`), the git of
-Ubuntu 24.04 (2.43.7) and the newest one released, each built from its sources into
+those of the git semantics rules, run with the oldest git CtrlGit is tested with (2.39.5,
+`RECOMMENDED_GIT` in `crates/ctrlgit-core/src/ops/tools.rs`, for the 2.39 series of Debian 12),
+2.43.7 (for the 2.43 series of Ubuntu 24.04) and the newest one built into the cache (build the
+latest release into it first with `--build`), each built from its sources into
 `~/.cache/ctrlgit-gits/<version>`:
 
 ```bash
@@ -157,24 +172,26 @@ scripts/test-guard-with-git.sh --build 2.57.0   # download, check and build a ve
 ```
 
 It puts that git first on `PATH` (where CtrlGit and the tests' fixtures find it) and runs every
-test of `ctrlgit-core`, unit and integration, then the generator's 100 cases (*Generated
-invariants*, below), and with the oldest git (2.39.5) every test of `ctrlgit-ui` too; the numbers
-of each git are printed at the end, the output is in `target/git-versions/<version>.log`. All of
+test of `ctrlgit-core`, unit and integration, then the generator's default run (100 cases on
+Linux, 50 on macOS; *Generated invariants*, above), and with the oldest git (2.39.5) every test
+of `ctrlgit-ui` too; the numbers of each git are printed at the end, the output is in
+`target/git-versions/<version>.log`. All of
 `ctrlgit-core` rather than a list of files: the guard and the git semantics rules live there, and
 a list would miss the next test. The UI tests drive the actions that run git end to end (the
 stops of a rebase, the conflicts, the hooks), where an old git showed defects the core's tests
 did not (the targeted review of 0.32: I4, I8 and two tests that took a new git for granted);
-they run with the oldest git only, as the usual suite runs them with a recent one. Building git needs a C compiler, `make` and the
-headers of zlib, curl and OpenSSL (`build-essential libz-dev libcurl4-openssl-dev libssl-dev`
-on Debian). A test that needs a feature of a newer git checks `ops::git_version` and says it is
-skipped, and why; CtrlGit's own code takes the way every git follows, or one for the older git
-(as git would do it), never a feature turned off.
+they run with the oldest git only, as the usual suite runs them with a recent one. Building git
+needs a C compiler, `make` and the development headers of the libraries git links (the script
+turns off only gettext and Tcl/Tk; git's `INSTALL` lists the rest); a build that fails leaves its
+log in `~/.cache/ctrlgit-gits/src/build-<version>.log`. A test that needs a feature of a newer
+git checks `ops::git_version` and says it is skipped, and why; CtrlGit's own code takes the way
+every git follows, or one for the older git (as git would do it), never a feature turned off.
 
-**Old gits on Linux only.** The older gits run on the Linux node, not on the Windows one, where
-the usual suite runs with the node's Git for Windows (a recent one): what changes between git
+**Old gits on Linux and macOS only.** `scripts/test-guard-with-git.sh` is written for Linux and
+macOS; on Windows the usual suite runs with a current Git for Windows. What changes between git
 versions is git's own code (how `rev-list --stdin`, `range-diff`, `stash store`, the sequencer or
 `safe.bareRepository` behave), the same on every system, and the old gits CtrlGit is tested for
-are those of Linux distributions (Debian 12, Ubuntu 24.04) and macOS (Apple's git is 2.39). Git
+are those of Linux distributions (Debian 12, Ubuntu 24.04) and macOS (Apple's git is 2.50). Git
 for Windows updates itself and has no LTS of its own; what differs there (paths, processes, the
 antivirus) is what the Windows suite tests. Decided in 0.32 phase 7 (`docs/reviews/PIANO_0_32.md`).
 
@@ -208,8 +225,15 @@ and git), in release mode, and are skipped by the normal test run:
 python scripts/bench_repos.py compare /tmp/big-compare     # 5 000 files changed between two commits
 python scripts/bench_repos.py history /tmp/big-history     # 30 000 commits, 5 000 changes, a 100k-line diff
 CTRLGIT_BENCH_REPO=/tmp/big-compare cargo test --release -p ctrlgit-ui --features heap-count --lib bench_compare -- --ignored --nocapture
-CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_ -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_graph -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_workflows -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=/tmp/big-history cargo test --release -p ctrlgit-ui --features heap-count --lib bench_sidebar -- --ignored --nocapture
 ```
+
+Run one benchmark at a time, named by its filter: some build their own repository in the folder
+`CTRLGIT_BENCH_REPO` names and delete what is there first (`bench_conflict_sides`), others need a
+repository of their kind (`bench_conflicts` resets the repository and merges `incoming`: run it on
+`bench_repos.py conflicts`) or a file named by `CTRLGIT_BENCH_FILE` or `CTRLGIT_BENCH_MD`.
 
 The look before a stash of the whole working tree is measured against the stash itself on a
 repository the benchmark builds (5 000 files by default, `CTRLGIT_BENCH_FILES` for more; the
@@ -250,7 +274,7 @@ The formatting of the whole workspace is one commit, listed in `.git-blame-ignor
 
 On Linux and macOS the task runs [`scripts/package.sh`](../scripts/package.sh) with no arguments:
 it builds the release binary, takes the version from `Cargo.toml` and names the files after the
-platform (`ctrlgit-v0.3.0-linux-x86_64.AppImage`, …). It needs:
+platform (`ctrlgit-v<version>-linux-x86_64.AppImage`, …). It needs:
 
 - **Everywhere**: [cargo-about](https://github.com/EmbarkStudios/cargo-about)
   (`cargo install --locked --features cli cargo-about`), which writes `THIRD_PARTY_LICENSES.txt`,
@@ -258,8 +282,9 @@ platform (`ctrlgit-v0.3.0-linux-x86_64.AppImage`, …). It needs:
   ([`scripts/third_party_licenses.sh`](../scripts/third_party_licenses.sh), configured in
   `packaging/about.toml`), and at its end the notices of the Init tab's templates
   (`packaging/about.hbs`), of the components `merman-render` carries (the Mermaid diagrams of the
-  Markdown preview, from its sources in Cargo's registry) and of Material Icon Theme (the file and
-  folder icons, `crates/ctrlgit-ui/assets/material-icons/LICENSE`).
+  Markdown preview, from its sources in Cargo's registry), of Material Icon Theme (the file and
+  folder icons, `crates/ctrlgit-ui/assets/material-icons/LICENSE`) and of Visual Studio Code, whose
+  inline diff algorithm and syntax colours CtrlGit ports (`crates/ctrlgit-core/licenses/LICENSE-vscode.txt`).
 - **Linux**: [nFPM](https://nfpm.goreleaser.com) and
   [appimagetool](https://github.com/AppImage/appimagetool) on `PATH`. CI pins the versions it uses
   in `.github/workflows/release.yml`; download the same ones.
@@ -267,7 +292,7 @@ platform (`ctrlgit-v0.3.0-linux-x86_64.AppImage`, …). It needs:
   signed, not notarized.
 - **Windows**: [Inno Setup 6](https://jrsoftware.org/isinfo.php), installed for all users or per
   user. The task runs [`scripts/package.ps1`](../scripts/package.ps1), which builds the same setup
-  and portable zip as CI (`ctrlgit-v0.7.0-windows-x86_64-setup.exe`, `…-portable.zip`).
+  and portable zip as CI (`ctrlgit-v<version>-windows-x86_64-setup.exe`, `…-portable.zip`).
 
 A machine builds only its own platform's packages. Packages for every platform come from the
 release workflow (next section).
@@ -282,15 +307,20 @@ release workflow (next section).
 2. Run **Verify before commit**, then commit. A user-facing change also adds a line under
    `## [Unreleased]` in `CHANGELOG.md`, in the same commit.
 3. Push and open a pull request: the *CI and Release* workflow runs the tests on Linux, Windows and
-   macOS and builds every package without publishing it.
+   macOS and the *Lint* job. Packages are built only for a `vX.Y.Z` tag, or by a manual run
+   (*Actions → CI and Release → Run workflow*), which keeps them as run artifacts without publishing.
 4. To publish, follow [Releases in the README](../README.md#releases): bump the version in
    `Cargo.toml`, rename `[Unreleased]` in `CHANGELOG.md` to the version, push a `vX.Y.Z` tag. The workflow builds,
    installs and checks every package, then attaches them to a GitHub release.
 
+While GitHub Actions is unavailable, releases are built by the maintainer without the workflow:
+Windows and Linux packages only, tested on Linux and Windows, with no macOS build or macOS test run.
+
 The maintainer's own setup has two machines: a Linux node where development happens, and a Windows node driven from
 it over SSH by [`scripts/win.sh`](../scripts/win.sh), which syncs the working tree without GitHub and runs the
 Windows tests, real-window screenshots and the Windows and Linux release packages there (`scripts/win.sh help`).
-It is tied to that setup (the SSH host and the Windows paths are fixed in the script).
+It is tied to that setup (the Windows paths are fixed in the script; the SSH host is `win` unless
+`CTRLGIT_WIN_HOST` names another).
 
 ---
 

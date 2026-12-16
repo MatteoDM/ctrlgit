@@ -316,9 +316,6 @@ rest where it is.
   `app/e2e_tests/diffs.rs::e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines`,
   `app/e2e_tests/diffs.rs::e2e_diff_banner_stage_and_unstage_hunk_buttons`,
   `src/ops/tests.rs::test_live_selected_patch_operations_crlf`.
-- **Differs**: the guide's *Partial Staging and Discarding* names the header buttons **Stage Selected (N)** and
-  **Unstage Selected (N)**; the header draws **Stage (N)** and **Unstage (N)** (`app/graph_tab.rs:791`,
-  `app/graph_tab.rs:781`), and the menu says *Stage Selected Lines (N)* (`inspector/diff_view.rs:2672`).
 
 Acceptance:
 
@@ -358,8 +355,6 @@ Throws away only the selected lines (or one hunk) of the working-tree file.
   `tests/ops_workflows_e2e.rs::lines_that_look_like_file_headers_are_staged_and_discarded_like_the_others`,
   `src/ops/tests.rs::test_build_selected_patch_discard_partial`,
   `src/ops/tests.rs::test_live_selected_patch_operations`.
-- **Differs**: the guide names the header button **Discard Selected (N)**; the code draws **Discard (N)**
-  (`app/graph_tab.rs:786`).
 
 Acceptance:
 

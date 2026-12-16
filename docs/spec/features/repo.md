@@ -755,8 +755,7 @@ Starts the system's terminal in the repository's root, outside CtrlGit (not `app
   foot/xterm." said as "Could not open a terminal: <error>" (palette, menu), "Failed to open terminal: <error>"
   (action bar), "Error opening terminal: <error>" (Repositories view).
 - **Tested by**: `e2e_tests/repos.rs::e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover` (the entry is listed).
-- **Differs**: the guide (§11) says Linux tries `xdg-terminal-exec` first; the code tries `$TERMINAL` first
-  (`ops/tools.rs:128`). The palette runs the Repository menu's code, not the action bar's, with another message
+- **Differs**: the palette runs the Repository menu's code, not the action bar's, with another message
   (`app/actions.rs:1472` against `app.rs:3268`).
 
 Acceptance:

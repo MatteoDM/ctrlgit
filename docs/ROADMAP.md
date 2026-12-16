@@ -86,44 +86,32 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
-- [ ] **README e documenti per l'utente allineati al codice, e tenuti allineati** (Matteo, 16/12/2026; la prima fase
-  dopo la 0.33.0). La regola R2.7 e `check.sh` tengono allineate le schede, ma le frasi generali del README e della
-  guida, che nessuna scheda possiede, invecchiano senza che niente se ne accorga: il README prometteva dal 18/10
-  (`ae7a0fb7`) *instantaneous startup, < 60 MB RAM, 60+ FPS*, mai misurati e contro `docs/spec/quality.md` (QA24:
-  mezzo GB di heap per 300 000 commit). Prima della release è stata tolta solo quella frase. Tre pezzi:
-  - **La regola**: README, guida e note di release promettono solo ciò che una scheda o `quality.md` sostiene; ogni
-    numero (MB, ms, FPS, secondi) rimanda a una riga QA misurata con il suo benchmark, o la frase non c'è. In
-    `code-rules.md` accanto a R2.7, e nella skill `project-spec` (i documenti per l'utente come documenti derivati).
-  - **I controlli in `check.sh`**, come `settings_refs.py`: un numero con unità nel README o nella guida senza il suo
-    `QAnn`; le chiavi dell'esempio di `config.json` del README che non esistono in `AppConfig`; la tabella delle
-    scorciatoie contro la fonte unica; i nomi dei comandi contro la palette.
-  - **Una passata una tantum** su `README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md` e
-    `packaging/release-notes.md` (3–4 lettori in parallelo, come una revisione mirata): ogni affermazione contro il
-    codice o una misura, anche quelle senza numeri (*bulletproof safety guardrails*); la memoria dell'app misurata
-    davvero, su Windows con una GPU vera.
-
-  **Fatto quando** la regola è scritta, i controlli sono in `check.sh` e trovano i casi di prova, e la passata ha
-  corretto o tolto ogni frase che il codice o una misura non sostiene. **M**.
-
-- [ ] **Rendere pubblico il repository** (Matteo, 16/12/2026: dopo la 0.33.0, nella stessa fase della voce qui sopra).
+- [ ] **Rendere pubblico il repository** (Matteo, 16/12/2026: dopo la 0.33.0, nella stessa fase dei documenti per
+  l'utente allineati al codice, che è fatta: regola R2.9, `docs/spec/user_docs.py` in `check.sh`, `CHANGELOG.md`).
   Oggi è privato. Nella storia non ci sono segreti veri (16/12/2026: token GitHub, GitLab, OpenAI, AWS e chiavi private
   cercati in tutti i 1034 commit; solo segnaposto dei test e dei documenti), c'è la licenza MIT, e l'albero non nomina
-  altri client. Prima di pubblicare:
-  - **La storia nomina gli altri client** (GitKraken in 96 commit, GitHub Desktop in 31, e altri), mentre l'albero usa
-    gli pseudonimi. **Decisione di Matteo, da prendere all'inizio della fase**: pubblicare così, riscrivere la storia
-    (nuovi SHA e tag, un force push), o aprire un repository pubblico nuovo da un'istantanea pulita e tenere questo
-    come repository di lavoro.
-  - I documenti di lavoro in italiano (`docs/reviews`, 64 file, 16 MB; `docs/ROADMAP.md`): pubblici come trasparenza,
-    o fuori dalla parte pubblica.
-  - `AGENTS.md` e le skill descrivono i nodi (nomi delle macchine, utente, percorsi, alias SSH; nessun indirizzo).
-  - Le email dei commit, quelle di altri due contributori comprese: chiedere a loro; per i prossimi commit l'indirizzo
-    noreply di GitHub.
-  - Un `SECURITY.md`, con la segnalazione privata delle vulnerabilità di GitHub (CtrlGit tiene token e chiavi SSH).
+  altri client. **Deciso e fatto nella fase del 16/12/2026**:
+  - **La storia si pubblica così com'è** (scelta di Matteo, 16/12/2026), con i nomi degli altri client nei messaggi e
+    nelle vecchie versioni dei documenti (Client A in 97 commit). Niente riscrittura né repository nuovo: SHA, tag,
+    release, link e flusso di `win.sh` restano come sono.
+  - **I documenti di lavoro in italiano** (`docs/reviews`, `docs/ROADMAP.md`) restano pubblici; il README di
+    `docs/reviews` dice che sono documenti di lavoro, non documentazione per l'utente.
+  - **I nomi dei nodi** in `AGENTS.md`, nelle skill e in `win.sh` restano (nessun indirizzo, e sono già nella storia).
+  - **Le email dei commit**: quella di Matteo resta la gmail anche per i commit futuri (niente noreply).
+  - **`SECURITY.md`** scritto: segnalazione privata delle vulnerabilità di GitHub, solo l'ultima versione riceve
+    correzioni; il README lo cita nella sezione *Security*.
+
+  **Resta, a Matteo** (sono azioni sulle impostazioni di GitHub e verso altre persone):
+  - chiedere ai due altri contributori (2 commit e 1 commit) se va bene che la loro email resti nella storia pubblica:
+    una delle due è un indirizzo `.lan` di una macchina locale. Se uno dice di no, l'unico rimedio è riscrivere la
+    storia (un `.mailmap` cambia solo come `git log` la mostra, non GitHub);
+  - rendere pubblico il repository da *Settings → General → Danger Zone → Change visibility* (non si torna indietro
+    davvero: cloni e cache restano);
+  - subito dopo, accendere *Settings → Code security → Private vulnerability reporting*, che `SECURITY.md` promette.
   - Da pubblico: le Actions sui runner standard sono gratuite (CI e release di nuovo su Actions, vedi la skill
     `release`) e la firma del codice gratuita per i progetti open source (SignPath) chiude la voce *Firma del codice*.
 
-  **Fatto quando** Matteo ha deciso della storia, i punti qui sopra sono fatti o decisi, e il repository è pubblico.
-  **S–M** senza riscrivere la storia.
+  **Fatto quando** il repository è pubblico e la segnalazione privata è accesa. **S**.
 
 - [ ] **Lettura dello stato su Windows: manca la misura del PC di lavoro** (resto della voce
   "Lettura in-process dello stato due volte più lenta di `git status` su Windows",
@@ -184,7 +172,7 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   ([M5](spec/roadmap.md#m5--the-palette-says-why-and-runs-the-buttons-code)): 19 schede, i rischi RS7, RS8
   e RS10. Comandi offerti quando non possono girare, interruttori senza On/Off, comandi che non fanno
   ciò che fa il pulsante, `gh`/`glab`/`az` fuori dalla *Git Console*. Dopo M4. **M.**
-- [ ] **M6 — La guida dice il vero** ([M6](spec/roadmap.md#m6--the-guide-tells-the-truth)): 22 schede, il
+- [ ] **M6 — La guida dice il vero** ([M6](spec/roadmap.md#m6--the-guide-tells-the-truth)): 8 schede, il
   rischio RS11. Per ognuna si sceglie se cambiare il codice o la guida; ci sono anche i testi che dicono
   `"Working Copy"` invece di *working tree* (D26). **M.**
 - [ ] **Il confronto di tutte le 330 schede con il codice** (dalla fase 6 della 0.32, decisione di Matteo
@@ -197,6 +185,49 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   problems*; con una contro-revisione. Lettori in parallelo per area (skill `project-spec`). **L.**
 
 ### Media priorità
+
+- [ ] **Difetti del codice trovati dalla passata sui documenti** (16/12/2026, fase dei documenti allineati: ogni
+  frase dei documenti per l'utente confrontata con il codice da quattro lettori e da un verificatore per documento).
+  Dove il documento prometteva il comportamento giusto e il codice no, il documento ora dice quello che il codice fa;
+  il difetto resta qui. Quelli che hanno già una riga **Differs** nella loro scheda non sono ripetuti (il chip della
+  worktree che non apre la worktree, `Ctrl+S` nel merge tool, la lista *Files* non riletta, l'Undo del reset che
+  ripiega su `--mixed`, i documenti lunghi letti sul thread della finestra, *Write Commit-Graph* offerto in un clone
+  shallow, il `rev-list` alla selezione di un commit non caricato, il messaggio dello stash applicato). Nuovi:
+  - **Il crash log senza backtrace**: `apps/ctrlgit/src/main.rs:78` usa `Backtrace::capture()`, che senza
+    `RUST_BACKTRACE` scrive solo *disabled backtrace*; QA48 promette il backtrace. Correzione: `force_capture()`.
+  - **`ctrlgit.ai` letto a metà si azzera**: `AiConfig` (`crates/ctrlgit-core/src/ai.rs:172-183`) non ha
+    `#[serde(default)]`, così `"ctrlgit.ai": {"enabled": false}` non si legge e tutto il blocco torna ai default, con
+    l'AI **accesa** (`config.rs:1886-1898`).
+  - **Le worktree lette senza `-z`**: `git worktree list --porcelain` (`repo.rs:1883`, `parse.rs:400-420`) legge male
+    un percorso con un a capo o con spazi agli estremi (`-z` da git 2.36; per le versioni prima resta il formato di
+    oggi).
+  - **Due thread senza `run_caught`**: la lista dei file di Compare (`app/compare_view.rs:792-813`; dopo un panic lo
+    spinner resta) e la pagina della storia `ctrlgit-bg-history` (`app/refresh.rs:303-310`; ripiega su un refresh
+    intero).
+  - **Colori scritti a mano** (contro la regola dei colori del tema): i badge del Reflog
+    (`app/reflog_view.rs:700-746`), le etichette ASSUMED / SKIPPED (`app/prompt_modal.rs:5303-5304`), lo sfondo delle
+    corrispondenze e i segni del ruler (`inspector/code_view.rs:140`, `409`, `415`), le tinte del diff esadecimale
+    (`inspector/hex_diff.rs:140-629`): non seguono un tema chiaro né uno personalizzato.
+  - **Testi dell'interfaccia sbagliati** (la guida è giusta): il tooltip di *Quick Stash* dice "without a message" ma
+    il comando passa `-m "CtrlGit quick stash"` (`labels.rs:100-101`); quello di *Put Back* dice `git clean -f` ma il
+    codice esegue `clean -fd` (`app/half_done.rs:308-310`); la descrizione dello spazio bianco dice che per lo stage
+    delle righe serve acceso (`settings/appearance.rs:567`); i suggerimenti dello strumento di diff esterno non
+    nominano `diff.guitool` e `merge.guitool` (`settings/tools.rs:230`, `249`); la riga `Ctrl+S` di *Keyboard
+    Shortcuts* promette il salvataggio nel merge tool (`settings/shortcuts.rs:236`); un commento vecchio di `CiCache`
+    (`ci_status.rs:1250`).
+  - **Colori di pericolo mancanti**: la riga della palette del force push non è nel colore di avviso
+    (`modals/command_palette.rs:2356-2363`; i menu sì), e *Deinitialize Submodule…* non è rosso
+    (`sidebar/mod.rs:4788-4794`).
+  - **Immagini aperte ma non lette**: `is_image_path` manda BMP, ICO e TIFF al visore
+    (`inspector/image_diff.rs:24-25`), ma `image` è compilato solo con png, jpeg, gif e webp (`Cargo.toml:80`): il
+    visore dice *Image decode error*. O si accendono quei formati, o quei file vanno al diff di testo o esadecimale.
+  - **Riformulare l'ultimo commit durante un rebase o un cherry-pick fermo** fa `commit --amend --only` sul commit
+    appena riapplicato senza dirlo (`ops/reword.rs:75-101`): o lo dice, o lo rifiuta come per i commit più vecchi.
+  - **Da provare su un Mac**: `⌘H` (il Reflog) è con ogni probabilità preso da macOS per *Nascondi*
+    (`keys.rs:199`); la guida non lo promette più.
+
+  **Fatto quando** ognuno è corretto con il suo test (il crash log, `AiConfig`, le worktree e i due thread con un test
+  che fallisce prima), o è passato alla riga **Differs** della sua scheda con una milestone. **M**.
 
 - [ ] **Correzioni della revisione mirata della 0.33** (16/12/2026,
   [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md); ogni punto ha lì il file e la riga, la
@@ -981,6 +1012,14 @@ Pull request e CI (dallo stesso piano):
   scelta da fare per tutti i servizi insieme.
 
 ### Bassa priorità
+
+- [ ] **La memoria dell'app, misurata** (resto della fase dei documenti allineati, 16/12/2026). Il README prometteva
+  *< 60 MB RAM* senza misura; ora nessun documento dà un numero di memoria, e per la regola R2.9 non ne darà uno
+  senza una riga QA misurata. Il nodo Windows non sa misurarla: il desk agent fa solo i passi di `win.sh shot`
+  (clic, tasti, foto), nessuno legge la memoria di un processo. **Fatto quando** una riga di `quality.md` dà la
+  memoria (working set e privata) di CtrlGit aperto su un repository nominato (per esempio quello da 100 000 file),
+  misurata su Windows con una GPU vera (un passo `mem` del desk agent, o Matteo dal Task Manager sul suo PC), e il
+  README la cita se serve. **S**.
 
 - [ ] **Piccole cose viste nelle prove Windows della fase 8 della 0.33** (15/12/2026,
   [sezione 8](reviews/PROVE_WINDOWS_0.33.md)), non del criterio 4:

@@ -1,6 +1,8 @@
 # Revisioni e piani chiusi
 
-L'archivio delle revisioni del codice, degli audit e dei piani di lavoro di CtrlGit. Sono
+L'archivio delle revisioni del codice, degli audit e dei piani di lavoro di CtrlGit: documenti
+di lavoro del manutentore, in italiano, non documentazione per l'utente (che è nel
+[`README.md`](../../README.md), nella [guida](../USER_GUIDE.md) e nella [specifica](../spec/README.md)). Sono
 documenti chiusi: ogni punto è corretto, accettato con il motivo o rimandato. Le voci ancora
 aperte sono state raccolte in [`docs/ROADMAP.md`](../ROADMAP.md), che è l'unico posto da
 aggiornare.

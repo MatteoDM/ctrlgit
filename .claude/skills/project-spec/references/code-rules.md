@@ -8,7 +8,7 @@ enforced, so that a review can cite "R6.1" and a reader can tell a convention fr
 - The form of a rule
 - Sources to cite
 - The themes, with rules to start from
-- Rules to offer
+- Rules to offer (among them: the documents for the user promise only what the specification says)
 - Language sets: Rust, TypeScript, Python
 - The table of what the tool checks
 
@@ -247,6 +247,33 @@ The rule to write, in theme 8:
   are; another file gives `--setting-pattern`, a regular expression whose first group is a setting's name.
 - The settings page is the docs' file whose name holds `settings`; the names are the first column of its tables.
   Settings of the platform that the page mentions (a fallback to the editor's own setting) go in `--ignore`.
+
+### The documents for the user promise only what the specification says
+
+What it gives: a README, a user guide and release notes that stay true. They are written for people deciding whether
+to use the product, so they drift toward claims no one checks (*instant*, *lightweight*, *< 60 MB*), and no card owns
+their general sentences. What it costs: a measured scenario in the quality page before any number of speed or memory
+can be written, and a check that reads the documents. It suits any project whose README or guide is read by users.
+
+The rule to write, in theme 2, beside the rule that a visible change updates its card:
+
+```markdown
+- **R2.n** The README, the user guide and the release notes are derived from the specification: they promise only
+  what a card or a scenario of the quality page says. A number of a quality (ms, FPS, MB of memory, seconds to start)
+  cites its measured scenario (`QA16`) in the same paragraph, or the sentence is not there; a size or a time that is
+  a behavior (a limit, a timeout) is the one its card writes; a claim without a number (*fast*, *safe*) has a card or
+  a scenario behind it, or goes. *Source: project choice.* *Enforced: a script beside `catalog.py` for the numbers,
+  the configuration example, the shortcuts and the command names; review for the rest.*
+```
+
+- The check is the project's own script, since the shapes differ: numbers with a unit and the `QA` they cite; the
+  keys of a configuration example against the declared settings (and their defaults, where the script can read
+  them); the shortcuts written against the one place the code declares them; command names against the registry.
+  Give each check a test case that must trip it, run before the real documents, so that a check that silently stops
+  finding anything fails.
+- Exceptions are few, listed in the script with their reason.
+- A first pass over the documents is part of adopting the rule: every claim against the code or a measure, by
+  readers in parallel, each false sentence checked by another reader before it is corrected.
 
 ### Accessibility checked by a test
 

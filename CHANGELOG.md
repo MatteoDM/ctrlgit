@@ -13,6 +13,18 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+### Added
+- **A security policy**: `SECURITY.md` says how to report a vulnerability privately (GitHub's private vulnerability
+  reporting, never a public issue) and that the latest release gets the fixes; the README links it.
+
+### Changed
+- **The README and the user guide say what CtrlGit does, and nothing more**: every sentence of the README, the user
+  guide, the architecture and development guides and the release notes was checked against the code, and about 200
+  that were wrong, out of date or unmeasured were corrected or removed. Among them: a branch or tag label checks out
+  on a double-click, not a click; `Ctrl+S` does not save in the merge tool (its button does); *Merge Tool Fills the
+  Window* was described backwards; a panic's backtrace is written only with `RUST_BACKTRACE=1`; there are no macOS
+  builds; and no speed or memory figure is given that a measure does not back (the old "60 FPS" is gone).
+
 ## [0.33.0] - 2026-12-16
 
 ### Added

@@ -8,9 +8,10 @@ changes it, person or agent, and for whoever reviews the change. The user's docu
 
 **State**: written on 2026-12-11 from the code of 0.31, as it is; the cards that differ, the rules marked *Target* and
 the risks checked again against the code of 2026-12-13 (phase 6 of the 0.32 plan,
-[`PASSATA_SPECIFICA_0.32.md`](../reviews/PASSATA_SPECIFICA_0.32.md), in Italian). 331 cards describe 331 features; 89
-of them say where the code breaks a promise (*Differs*), and the [roadmap](roadmap.md) takes those in milestones M1 to
-M6. Milestone [M0](roadmap.md#m0--the-workshop) is done.
+[`PASSATA_SPECIFICA_0.32.md`](../reviews/PASSATA_SPECIFICA_0.32.md), in Italian). 331 cards described 331 features, and 89
+of them said where the code breaks a promise (*Differs*). After the pass over the documents for the user of
+2026-12-16 (rule R2.9), 335 cards describe 335 features and 66 of them differ; the [roadmap](roadmap.md) takes those
+in milestones M1 to M6. Milestone [M0](roadmap.md#m0--the-workshop) is done.
 
 ## The documents, in the order to read them
 
@@ -35,15 +36,21 @@ M6. Milestone [M0](roadmap.md#m0--the-workshop) is done.
 What to read first: product, glossary, the feature contract, then the cards of the area you change.
 
 Left out: no clean room (this is not a rewrite), no proposals folder yet (a change too big for one card is discussed in
-`docs/reviews/` as today), no `SECURITY.md` (no private channel for reports has been chosen).
+`docs/reviews/` as today). The repository's [`SECURITY.md`](../../SECURITY.md) says how to report a vulnerability
+(GitHub's private vulnerability reporting) and points to [security.md](security.md).
 
 ## Keeping it true
 
 - A change the user can see updates its card in the same commit (rule R2.7); [AGENTS.md](../../AGENTS.md) says so to
   every agent.
+- The documents for the user (`README.md`, the user guide, the release notes) are derived from the specification
+  (rule R2.9): they promise only what a card or [quality.md](quality.md) says, and a number of a quality cites its
+  measured QA row. `user_docs.py` checks the numbers, the `config.json` example, the shortcuts and the palette titles
+  they write.
 - `docs/spec/check.sh` checks the catalog against itself and the code: card format, identifiers, links, the words the
   glossary avoids, every palette command on one card, every setting on the settings page, every card that differs
-  planned once in the roadmap. It rewrites the catalog's index. The `verify` skill runs it before every commit;
+  planned once in the roadmap, and the documents for the user against the cards, `quality.md` and the code
+  (`user_docs.py`). It rewrites the catalog's index. The `verify` skill runs it before every commit;
   `docs/spec/check.sh --tests` also lists the cards with no test named after them.
 - `catalog.py` is the checker of the project-spec skill, copied here so that anyone can run it (Python 3, standard
   library only). The skill itself, which says how these documents are written and kept, is in

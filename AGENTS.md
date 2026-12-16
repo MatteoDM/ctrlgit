@@ -12,6 +12,9 @@ acceptance lines, and a **Differs** line where the code breaks a promise.
 - A change the user can see updates its card in the same commit as the code, the user guide and `CHANGELOG.md` (rule
   R2.7); a new feature gets its card, a new palette command goes on a card's **Commands** line, a new setting gets its
   row in `docs/spec/features/settings.md`. `docs/spec/check.sh` must say *no problems* (the `verify` skill runs it).
+- `README.md`, the user guide and the release notes promise only what a card or `docs/spec/quality.md` says (rule
+  R2.9): a number of speed or memory cites its measured QA row, or the sentence goes; no *fast*, *instant* or
+  *bulletproof* that no card or measure backs.
 - Use the words of `docs/spec/glossary.md`. Follow the numbered rules of `docs/spec/code-rules.md`; new and changed
   operations take the shape of `docs/spec/feature-contract.md` (decision D1).
 - Work on the gaps (cards that differ, rules marked *Target*, risks) follows `docs/spec/roadmap.md`: one milestone at a

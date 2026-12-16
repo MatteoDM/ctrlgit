@@ -87,9 +87,17 @@ rename them (`git mv`) and fix every link in the same commit; `catalog.py` repor
 | `SECURITY.md` (repo root) | optional, for a project other people run | How to report a vulnerability privately, which versions get fixes. | [documents.md](references/documents.md#securitymd-optional) |
 
 The optional documents to offer: the quality page, the risks page, proposals, `SECURITY.md`, and the C4 diagrams in
-the architecture page. Offer in the same way the **rules to offer** of [code-rules.md](references/code-rules.md#rules-to-offer),
+the architecture page. The quality page is the one place a number of speed or memory can come from: offer it to any
+project whose README states one. Offer in the same way the **rules to offer** of [code-rules.md](references/code-rules.md#rules-to-offer),
 such as the identifiers of the elements of the interface, a test per card or codes for refusals: rules that cost work
 on every change, which a project may rightly not want. Ask about both together, with what each gives and costs for this project, and only those that fit it.
+
+**The documents for the user are derived documents.** The README, the user guide and the release notes are not part
+of the specification, but they say what the product does, so they follow it: each claim is one a card or a quality
+scenario makes, and a number of speed or memory cites the measured scenario it comes from (`QA16`), or it is not
+written. When the specification is written for an existing project, check them against it once (the first pass of
+the rule in [code-rules.md](references/code-rules.md#the-documents-for-the-user-promise-only-what-the-specification-says))
+and offer that rule with its check: it keeps them true after.
 
 In a project that already has an `AGENTS.md`, `CLAUDE.md`, `CONTRIBUTING.md` or architecture notes, extend them and link
 to the new documents instead of writing parallel ones.

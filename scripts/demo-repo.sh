@@ -3,8 +3,8 @@
 # Usage: scripts/demo-repo.sh [directory]   (default: target/demo-repo)
 #
 # The repository is deleted and rebuilt on every run. It contains:
-#   - main with four commits and an uncommitted change (working changes, discard, stash, commit);
-#   - topic, branched from main~2 with three commits (cherry-pick, merge, rebase, interactive
+#   - main with five commits and an uncommitted change (working changes, discard, stash, commit);
+#   - topic, branched from main~3 (the commit that adds shared.txt) with three commits (cherry-pick, merge, rebase, interactive
 #     rebase editor);
 #   - conflict, which changes the same line of shared.txt as main (merge or rebase it to try the
 #     conflict panel and the 3-way merge editor).

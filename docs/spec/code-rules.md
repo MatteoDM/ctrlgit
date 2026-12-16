@@ -80,6 +80,22 @@ node. A rule marked *Enforced* fails one of those commands; the workflows run th
   under `## [Unreleased]` in `CHANGELOG.md`; and `catalog.py` passes on the catalog. *Source: `AGENTS.md` ("A visible
   change updates `CHANGELOG.md` … and the user docs in the same commit"); the verify skill, §6; Keep a Changelog.*
   *Review for the content. Enforced for the check: `docs/spec/check.sh`, step 6 of the verify skill.*
+- **R2.9** The documents for the user (`README.md`, `docs/USER_GUIDE.md`, `packaging/release-notes.md`) are derived
+  from the specification: they promise only what a card of [features/](features/README.md) or a scenario of
+  [quality.md](quality.md) says. A number of a quality (how fast, how much memory, how smooth: ms, FPS, MB of RAM,
+  seconds to open) is given by a measured QA row that its paragraph, list item or table row cites, or the sentence
+  is not there; a size, a time or a percentage that is a behavior (a limit, a timeout, an interval, a zoom step the
+  code sets) is the one its card writes. A claim without a number (*fast*, *safe*, *never*) is held to the same: a
+  card or a QA row says it, or the claim goes. The `config.json` example uses keys of `AppConfig` with their
+  defaults, every key combination written (in code or in prose) is one of `crates/ctrlgit-ui/src/keys.rs` or of the
+  *Keyboard Shortcuts* page (the README's table lists every shortcut), and a palette command cited by its title
+  (*Git: Push To…*) is a title of the palette. *Source: decision of 2026-12-16 (the README promised < 60 MB of RAM
+  and 60 FPS, never measured, from 2026-10-18 to 0.33.0); R2.7.* *Enforced for the numbers, the keys, the
+  shortcuts and the titles: `docs/spec/check.sh` (`user_docs.py`, which first runs its own test cases). What the
+  script cannot tell is left to review: whether a number in a sentence about speed or memory is one (it looks for
+  the words of `QUALITY_WORDS`), single keys without a modifier, and the claims without numbers. Exceptions:
+  `KEY_EXCEPTIONS` in `user_docs.py`, each with its reason (today three keys of text fields and of an Italian
+  keyboard).*
 - **R2.8** A new operation, and one changed anyway, takes the shape of the [feature contract](feature-contract.md):
   it decides without running anything and returns what it needs next (`Outcome`), so that it is tested without git
   and its plan shown, logged and undone by one engine. *Source: decision D1 ([decisions.md](decisions.md)).*
@@ -470,5 +486,6 @@ Everything not in this table is checked by review.
 | Catalog: words of the interface | `docs/spec/check.sh` (`--strings crates/ctrlgit-ui/src,crates/ctrlgit-core/src`: the string literals of the sources against the glossary's Avoid column) | the verify skill, step 6 | R7.1 |
 | Catalog: commands | `docs/spec/check.sh` (`--commands … --command-pattern '(PaletteCommand::[A-Z][a-z][A-Za-z]+)'`) | the verify skill, step 6 | R2.6 |
 | Catalog: settings | `docs/spec/check.sh` (`--settings crates/ctrlgit-core/src/config.rs`) | the verify skill, step 6 | R8.6 |
+| Documents for the user: numbers, `config.json` keys and defaults, shortcuts, palette titles | `docs/spec/check.sh` (`docs/spec/user_docs.py`; `--self-test` runs its test cases alone) | the verify skill, step 6 | R2.9 |
 | Catalog: tests named after cards | `docs/spec/check.sh --tests` | by hand; reports the debt | R11.1 (Target) |
 | Commands that publish | `ask` rules of `.claude/settings.json` | Claude Code's permission prompt | R13.3 |
