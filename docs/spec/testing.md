@@ -44,7 +44,9 @@ shared by several files are in `crates/ctrlgit-core/tests/common/`, included by 
 test binary (`run_isolated!` in `e2e_tests/mod.rs`; the config round-trip of `public_api_e2e.rs`). The child gets a
 throwaway area and these variables pointing into it: `HOME`, `XDG_CONFIG_HOME`, `CTRLGIT_CONFIG_DIR`, the SSH folder,
 `CTRLGIT_CLI_PATH` (where `gh`, `glab` and the AI CLIs are looked for: only the stand-ins a test puts there) and
-`CTRLGIT_TRASH_DIR` (the bin's stand-in, a folder). The area's `.gitconfig` turns off git's automatic maintenance,
+`CTRLGIT_TRASH_DIR` (the bin's stand-in, a folder). In an e2e test's child the area's `.gitconfig` is git's global
+file (`GIT_CONFIG_GLOBAL`, whatever the caller set) and the system's is not read (`GIT_CONFIG_NOSYSTEM`): the runners
+of GitHub Actions install Git LFS's filter in the system file. That `.gitconfig` turns off git's automatic maintenance,
 which since git 2.47 outlives the command that starts it and held `.git/objects/maintenance.lock` during the cleanup.
 Nothing the test starts may outlive it: the area is removed whole, and a process still writing there fails the
 cleanup.
@@ -66,8 +68,8 @@ machine has (`NO_EDITOR`), so the toolbar is the same everywhere.
   on Windows that passes on Linux is a finding, not noise.
 - *Line endings.* The Windows checkout is CRLF (`core.autocrlf=true`), the fixtures set `core.autocrlf false`, and no
   test compares text containing `\r\n`. Files are never edited in the Windows checkout: `win.sh sync` replaces it.
-- *The user's git configuration.* e2e tests and the benchmarks run without it (the child's `HOME`; `isolate_bench_config`
-  for the benchmarks); most core integration tests inherit the developer's global git configuration, and only a few
+- *The user's git configuration.* e2e tests and the benchmarks read neither the user's nor the system's (the
+  child's `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM`; `isolate_bench_config` for the benchmarks); most core integration tests inherit the developer's global git configuration, and only a few
   (`submodule_push.rs`, `bench_history_walk.rs`, …) set `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM`. A global
   setting that changes git's output can therefore change a core test's result.
 - *Load.* Timing-sensitive tests fail while a Docker build runs; `win.sh test` refuses to start while a container or a

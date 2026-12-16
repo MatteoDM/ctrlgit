@@ -83,6 +83,9 @@ and stops if the section is missing.
   refused and applied nothing; they are now cleared only after a merge that applied.
 - **A long list of repositories kept is never cut to "and 1 more"**: five names are now said in full; from six on,
   four and how many more.
+- **On macOS the trust question says where a very long `core.worktree` leads**: a value longer than 1024 characters
+  (padded with `./`, for instance) was shown as written and cut before the folder, while Git still followed it there;
+  CtrlGit now follows it as Git does and names the folder.
 
 ## [0.33.0] - 2026-12-16
 

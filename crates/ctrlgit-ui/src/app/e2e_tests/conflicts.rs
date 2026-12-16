@@ -2210,8 +2210,10 @@ fn e2e_the_conflict_arrows_keep_their_place_with_and_without_combine() {
                     .map(|editor| (editor.conflict_count(), editor.active_conflict))
             };
             assert_eq!(editor(&d), Some((2, 0)));
-            let previous = "Previous conflict, before the first the last (Shift+F7)";
-            let next = "Next conflict, after the last the first (F7)";
+            let previous = &crate::keys::Shortcut::PreviousChange
+                .hint("Previous conflict, before the first the last");
+            let next =
+                &crate::keys::Shortcut::NextChange.hint("Next conflict, after the last the first");
             let rect = |d: &Driver, label: &str| -> Rect {
                 match d.widget_matches(label).as_slice() {
                     [only] => only.rect,

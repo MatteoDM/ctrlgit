@@ -969,6 +969,20 @@ Pull request e CI (dallo stesso piano):
 
 ### Bassa priorità
 
+- [ ] **Un `core.worktree` relativo di un worktree collegato si risolve a testo su Windows** (contro-revisione della
+  fase 1d del piano 0.34, 16/12/2026, solo lettura). In `trust.rs::working_tree_elsewhere` la cartella Git di un
+  worktree collegato o di un file `.git` arriva canonica e verbatim (`\\?\C:\…`), e `join` su un percorso verbatim
+  toglie `.` e risolve `..` a testo: `missing/../x` diventa `x` e un link prima di `..` non si segue, dove git (che fa
+  `chdir` nel valore) fallirebbe o seguirebbe il link. La domanda di fiducia può nominare una cartella diversa da
+  quella di git. **Fatto quando** il valore relativo si unisce a una cartella non verbatim (come `dunce_canonical`)
+  e si risolve con `reached`, con un test su Windows. **S.**
+
+- [ ] **Su macOS la barra di ricerca scrive *Next Match (Enter)* accanto a *Previous Match (⇧↩)*** (log del run
+  `49901199056` della CI su macOS, fase 1d del piano 0.34, 16/12/2026). `code_view.rs` scrive a mano "Next Match
+  (Enter)", mentre il precedente prende il nome da `keys.rs`; su macOS il tasto si chiama ↩. Non c'è uno `Shortcut`
+  per Enter nella barra. **Fatto quando** anche *Next Match* prende il nome da `keys.rs` (uno `Shortcut::NextMatch`,
+  con la sua riga nella pagina *Shortcuts*) e il test `flowd_the_find_bar_fits_small_windows` lo cerca così. **S.**
+
 - [ ] **Undo di un reset rifiutato: nominare tutti i file cambiati** (contro-revisione della fase 1 del piano 0.34,
   16/12/2026). Quando `reset --keep` rifiuta, Undo e Redo riportano il messaggio di git, che nomina il primo file
   *not uptodate*: con più file toccati dopo il reset l'utente li scopre uno alla volta. Guida e scheda ora dicono
@@ -2027,10 +2041,12 @@ Finché GitHub Actions è ferma per la fatturazione (`CLAUDE.md`): le release si
 lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg` va aggiornato.
 
 - [ ] **CI e release di nuovo su GitHub Actions** (16/12/2026: il repository è pubblico, e su un repository pubblico i
-  runner standard sono gratuiti). Va verificato che il blocco per la fatturazione non valga più (un run della CI che
-  arriva ai test invece di fallire in pochi secondi), poi `AGENTS.md`, la skill `release` e questa sezione tornano a
-  dire Actions, e tornano gli installer macOS. **Fatto quando** un push su `main` fa girare la CI fino in fondo e una
-  release esce da Actions con i pacchetti dei tre sistemi. **S–M**.
+  runner standard sono gratuiti). **La parte della CI è fatta** (fase 1d del piano 0.34, 16/12/2026): il blocco per la
+  fatturazione non vale più, *CI and Release* fa girare i test sui tre sistemi e il lint su Linux, e i 16 test rossi
+  del primo run (`49901199056`) sono corretti (da confermare col run sul ramo della fase); `AGENTS.md`, la skill `verify`, `code-rules.md` e `platform.md` dicono che la CI
+  gira. **Resta la release**: la skill `release` (sezione *Release without Actions*), la decisione D18 e
+  `testing.md` (i controlli dei pacchetti) dicono ancora la release locale, e mancano gli installer macOS. **Fatto
+  quando** una release esce da Actions con i pacchetti dei tre sistemi (la prossima release). **S**.
 
 - [ ] **`scripts/test-guard-with-git.sh` risolve una cartella relativa dalla radice del repository, non
   da dove lo si lancia** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minore 24, solo lettura): fa `cd "$(dirname "$0")/.."` prima di

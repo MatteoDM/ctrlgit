@@ -1294,7 +1294,10 @@ fn sync_force_push__the_plain_force_of_a_question_about_another_repository_pushe
         "sync_force_push__the_plain_force_of_a_question_about_another_repository_pushes_nothing",
         |area| {
             let (origin, a) = origin_and_clone(area, "a");
-            let b = clone_of(area, &origin, "b");
+            // Canonical, as the app's `repo_root`: the area is under `/var` on macOS
+            // (`/private/var`) and `C:\Users\RUNNER~1` on the Windows runners, and B, opened,
+            // never matched it (phase 1d of the 0.34 plan).
+            let b = canonical_path(&clone_of(area, &origin, "b")).expect("canonical clone");
             fs::write(b.join("b.txt"), "b\n").expect("write b.txt");
             git(&b, &["add", "b.txt"]);
             git(&b, &["commit", "-q", "--amend", "-m", "rewritten in b"]);

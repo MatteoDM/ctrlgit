@@ -118,7 +118,7 @@ fn e2e_diff_stays_where_it_is_scrolled_after_esc_and_staging() {
             });
             d.settle();
             assert!(d.has("CHANGED 0"), "the first change is in view on open");
-            d.click_label("Previous Change (Shift+F7)");
+            d.click_label(&crate::keys::Shortcut::PreviousChange.hint("Previous Change"));
             d.settle();
             assert!(
                 d.has("CHANGED 360") && !d.has("CHANGED 0"),
@@ -273,7 +273,7 @@ fn e2e_collapse_unchanged_off_shows_the_whole_file() {
             Some(0),
             "wraps around to the first change"
         );
-        d.click_label("Previous Change (Shift+F7)");
+        d.click_label(&crate::keys::Shortcut::PreviousChange.hint("Previous Change"));
         d.settle();
         assert_eq!(
             d.app.inspector_state.diff_selection.active_change,
@@ -3190,9 +3190,9 @@ fn flowd_the_find_bar_fits_small_windows() {
             d.settle_until_still();
             let window = Rect::from_min_size(Pos2::ZERO, size);
             for label in [
-                "Close (Esc)",
-                "Next Match (Enter)",
-                "Previous Match (Shift+Enter)",
+                "Close (Esc)".to_string(),
+                "Next Match (Enter)".to_string(),
+                crate::keys::Shortcut::PreviousMatch.hint("Previous Match"),
             ] {
                 match d.widgets.iter().find(|w| w.label == label) {
                     Some(w) if window.contains_rect(w.rect) => {}

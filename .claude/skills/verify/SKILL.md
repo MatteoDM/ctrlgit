@@ -78,6 +78,10 @@ scripts/win.sh clippy
 They sync the working tree as it is (no commit or push needed). Report both results with the numbers, Linux and
 Windows apart.
 
+macOS runs the suite only on GitHub's runners (*CI and Release*, `macos-latest`), on a push to `main` or a pull
+request. A session that cannot push says in its report that the branch needs a CI run, and reports that run's numbers
+once it has them.
+
 ## 5. Cross-platform review
 
 Tests run on Windows and macOS too, so check your diff for:

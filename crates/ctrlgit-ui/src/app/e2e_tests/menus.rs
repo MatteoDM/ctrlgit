@@ -432,7 +432,7 @@ fn undo_undo__e2e_the_button_the_menu_and_the_shortcuts_page_say_what_it_undoes(
 
             d.click_label("Repository");
             d.settle();
-            let (entry, _) = lowest(&d, "Undo Ctrl+Z");
+            let (entry, _) = lowest(&d, &format!("Undo {}", crate::keys::Shortcut::Undo.label()));
             rest_on(&mut d, entry);
             assert!(d.has(UNDO_DOES), "{:?}", d.visible_labels());
             // The Shortcuts page: `undo_undo__the_shortcuts_page_says_what_undo_undoes`.

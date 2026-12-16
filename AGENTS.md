@@ -66,8 +66,11 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 - A visible change updates `CHANGELOG.md` under `## [Unreleased]` and the user docs in the same commit.
 - Commit when Matteo asks. Pushing a tag or creating a GitHub release publishes it: always ask first (the project
   settings make these commands prompt). Never force push without being asked.
-- GitHub Actions is blocked by billing until further notice: releases are built locally (`release` skill, section
-  *Release without Actions*), and a CI run that fails in seconds is expected.
+- GitHub Actions runs again since the repository became public (16/12/2026): *CI and Release* runs the tests on
+  Linux, Windows and macOS and the *Lint* job on every push to `main` and every pull request that touches more than
+  documents, *Specification* runs `docs/spec/check.sh` on all of them. A red run is a finding, as a local one is.
+  Releases are still built locally (`release` skill, section *Release without Actions*) until the next release moves
+  them back to Actions (`docs/ROADMAP.md`, *CI e release di nuovo su GitHub Actions*).
 - The `release` and `revisione-completa` skills start only when Matteo types them (`/release`, …):
   when he asks for one in words, tell him the command. A session started for a release gets `/release` as the
   first line of its prompt.

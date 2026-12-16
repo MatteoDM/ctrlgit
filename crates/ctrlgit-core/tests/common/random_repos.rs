@@ -689,7 +689,13 @@ pub struct Built {
 
 /// `git` in `dir`, isolated from the machine's configuration; panics with its error.
 pub fn git(dir: &Path, args: &[&str]) -> String {
+    // No automatic maintenance after a fixture's commit: `git maintenance run --auto --detach`
+    // outlives the commit, and its `.git/objects/maintenance.lock` in a nested repository came
+    // after a test's first look at the files and failed the comparison (macOS runners, phase 1d
+    // of the 0.34 plan); the trace of every git process showed only the fixture's commit and
+    // its maintenance in the nested repository, never a command of CtrlGit.
     let output = super::common::git()
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(dir)
         .output()
