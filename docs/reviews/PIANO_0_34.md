@@ -56,6 +56,7 @@ falso (`diff.hex-diff`, fase 8).
 | 1 | Niente si perde, prima parte: Undo del reset, temi personalizzati, scelte del merge tool, *Stash Anyway*, il messaggio perso a un `edit` del rebase | M | fatta: 16/12/2026, le tre schede *Documented*, RS1 tolto, il minore 18 e il messaggio all'`edit` corretti, ognuno con il suo test |
 | 1b | Niente si perde, seconda parte: i repository annidati (checkout sopra un gitlink, *Deinitialize* con un `.git` rotto, discard dentro un clone in stage, *Discard all* che dice "Nothing was discarded") | M | fatta: 16/12/2026, le quattro voci corrette, ognuna con il suo test; due voci nuove in roadmap (merge, pull, rebase, cherry-pick e bisect sopra un gitlink; il sottomodulo con un embedded che git non toglie) |
 | 1c | Niente si perde, terza parte: il generatore di invarianti (classi 4 e 5, "and N more", molti casi), i minori dell'autostash, il resolve-undo, l'Hard Reset su Windows | M–L | fatta: 16/12/2026, classi 4 e 5 e "and N more" corrette (test fissi, fuori da `KNOWN`), minori 7 e 8 della 0.31 e 5 della 0.30.1 chiusi con un test, l'Hard Reset e i discard su Windows rifiutano un file tenuto aperto (QA8 con test); `KNOWN` tiene la classe 3 e l'elenco dell'app; 24 000 casi su Linux sul codice finale (solo la classe 3 nota, 8 volte, e la classe nuova, 1 volta); i 24 000 su Windows rimandati da Matteo (voce in roadmap); una voce nuova in roadmap (la classe *Discarded the other changes*) |
+| 1d | La CI di GitHub verde: i 16 test che falliscono sui runner (macOS, Windows, Linux), divisi in 5 gruppi | S–M | da fare |
 | 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | da fare |
 | 2b | Bersagli sbagliati senza scheda: il *Save* nell'altro repository, *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M | da fare |
 | 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | da fare |
@@ -69,7 +70,7 @@ falso (`diff.hex-diff`, fase 8).
 | 8 | I minori: della revisione mirata della 0.33, lasciati dalla 10b e 10c, testi e colori, la selezione dopo un drop sotto carico, `diff.hex-diff` | L | da fare |
 | 9 | La revisione mirata `v0.33.0..main`, le correzioni scelte (9b), poi la release | M | da fare |
 
-Stima: le fasi della 0.33 sono durate da 1 a 3 ore ciascuna; queste 15 fasi sono **4–6 giorni di lavoro**, più il
+Stima: le fasi della 0.33 sono durate da 1 a 3 ore ciascuna; queste 16 fasi (la 1d aggiunta il 16/12) sono **4–6 giorni di lavoro**, più il
 tempo delle risposte di Matteo. È una stima, non una promessa.
 
 ### Fase 1: niente si perde, prima parte
@@ -117,6 +118,32 @@ noti*; le voci sono chiuse.
 **Fatto quando:** le classi 4 e 5 e "and N more" sono corrette o decise; il generatore ha girato con i casi detti
 sopra e il rapporto elenca `KNOWN`; i minori dell'autostash e il resolve-undo sono corretti con un test; l'Hard Reset
 ha la decisione di Matteo, e se resta è nei *Limiti noti*.
+
+### Fase 1d: la CI di GitHub verde
+
+Aggiunta il 16/12/2026 (decisione di Matteo). Il repository è pubblico da quel giorno e GitHub Actions gira di nuovo,
+anche su macOS, che non era più provato da inizio dicembre. Il primo run completo (`49901199056`, commit `8339278f`)
+ha 16 test che falliscono, in 5 gruppi; nessuno sembra una perdita di dati, ma i gruppi 1 e 2 sono ipotesi da
+verificare:
+1. **macOS, repository annidati** (4 test di `discard_invariants` e `hard_reset`): l'unica differenza è
+   `<annidato>/.git/objects/maintenance.lock`, comparso dopo la prima fotografia. Ipotesi: `git maintenance run --auto
+   --detach` dopo i commit della preparazione del test. Va verificato che non sia CtrlGit a lanciare git
+   nell'annidato.
+2. **Windows e macOS**: `sync_force_push__the_plain_force_of_a_question_about_another_repository_pushes_nothing`,
+   *timed out waiting for B*. Ipotesi: il test segna come fidato B con un percorso non canonico (sul runner Windows
+   `C:\Users\RUNNER~1\…`, su macOS `/var` invece di `/private/var`), l'app mostra la domanda di fiducia e B non si apre.
+3. **macOS, scorciatoie** (7 test e2e): i test cercano `Shift+F7`, `Ctrl+Z`, `Shift+Enter`; su macOS l'app scrive
+   `⇧F7`, `⌘Z`, `⇧↩`.
+4. **Linux e macOS, LFS** (`lfs_lock__a_file_a_folders_gitattributes_tracks_can_be_locked_from_changes`): la
+   configurazione globale del runner ha il filtro di LFS e lo stub `git-lfs` non ne parla il protocollo. È RS13: si
+   anticipa dalla fase 3b la parte sulla configurazione globale nei test.
+5. **macOS, percorso lungo** (`e2e_the_trust_question_says_where_a_long_core_worktree_leads_in_full`): il valore supera
+   i 1024 caratteri di `PATH_MAX` di macOS, la canonicalizzazione fallisce e la domanda mostra il valore grezzo tagliato.
+
+**Fatto quando:** un push su `main` fa girare *CI and Release* verde sui tre sistemi; ogni gruppo ha la causa
+verificata (con il trace dei comandi git per il gruppo 1) e la correzione nel test o, se la causa è nell'app, una
+correzione decisa con Matteo prima del codice; la voce *CI e release di nuovo su GitHub Actions* della roadmap ha la
+parte della CI fatta (la release da Actions resta per la prossima release).
 
 ### Fase 2: M1, messaggi falsi e bersagli sbagliati
 
