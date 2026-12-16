@@ -13,6 +13,8 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+## [0.33.0] - 2026-12-16
+
 ### Added
 - **Installing on Windows and checking a download, explained**: the user guide (*Installing and First
   Launch*), the README and every release page say what Microsoft Defender SmartScreen shows for the
@@ -5028,7 +5030,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.32.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.33.0...HEAD
+[0.33.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.1...v0.31.0
 [0.30.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.0...v0.30.1
