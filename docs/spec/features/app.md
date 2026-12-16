@@ -368,8 +368,6 @@ bar said.
   `exec.rs::only_warnings_of_commands_that_worked_need_attention`, `exec.rs::a_stop_on_conflicts_is_not_an_error`,
   `console.rs::messages_are_kept_once_when_repeated_and_the_oldest_go_first`,
   `e2e_tests/tools.rs::e2e_console_resize_handle_stays_reachable_at_minimum_height`.
-- **Differs**: the guide (§10) names the buttons "Copy All" and "Clear"; the code labels them *Copy Log* and *Clear
-  Log* (`console.rs:308`, `console.rs:321`).
 
 Acceptance:
 

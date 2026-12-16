@@ -83,7 +83,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`app.show-graph`](app.md#appshow-graph--show-the-graph) | Show the graph | Operation | — | Documented |
 | [`app.show-working-changes`](app.md#appshow-working-changes--show-the-working-changes) | Show the working changes | Operation | M1 | Differs |
 | [`app.zoom`](app.md#appzoom--zoom-the-interface) | Zoom the interface | Operation | — | Documented |
-| [`app.git-console`](app.md#appgit-console--git-console) | Git Console | View | M6 | Differs |
+| [`app.git-console`](app.md#appgit-console--git-console) | Git Console | View | — | Documented |
 | [`app.terminal-drawer`](app.md#appterminal-drawer--integrated-terminal) | Integrated terminal | View | M5 | Documented |
 | [`app.status-message`](app.md#appstatus-message--status-message) | Status message | View | — | Documented |
 | [`app.startup-animation`](app.md#appstartup-animation--startup-animation) | Startup animation | View | — | Documented |
@@ -106,7 +106,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
-| [`branch.checkout`](branch.md#branchcheckout--check-out-a-local-branch) | Check out a local branch | Operation | M6 | Differs |
+| [`branch.checkout`](branch.md#branchcheckout--check-out-a-local-branch) | Check out a local branch | Operation | — | Documented |
 | [`branch.checkout-with-changes`](branch.md#branchcheckout-with-changes--check-out-or-create-a-branch-with-uncommitted-changes) | Check out or create a branch with uncommitted changes | Operation | — | Documented |
 | [`branch.track-remote`](branch.md#branchtrack-remote--check-out-a-remote-branch-as-its-local-branch) | Check out a remote branch as its local branch | Operation | — | Documented |
 | [`branch.reset-local-to-remote`](branch.md#branchreset-local-to-remote--reset-the-local-branch-to-its-remote-branch) | Reset the local branch to its remote branch | Operation | — | Documented |
@@ -133,8 +133,8 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`changes.unstage`](changes.md#changesunstage--unstage-files-folders-or-everything) | Unstage files, folders or everything | Operation | — | Documented |
 | [`changes.discard`](changes.md#changesdiscard--discard-unstaged-changes-of-files-folders-or-the-whole-list) | Discard unstaged changes of files, folders or the whole list | Operation | — | Documented |
 | [`changes.discard-all`](changes.md#changesdiscard-all--discard-all-changes-back-to-the-last-commit) | Discard all changes back to the last commit | Operation | — | Documented |
-| [`changes.stage-lines`](changes.md#changesstage-lines--stage-or-unstage-selected-lines-and-hunks) | Stage or unstage selected lines and hunks | Operation | M6 | Differs |
-| [`changes.discard-lines`](changes.md#changesdiscard-lines--discard-selected-lines-or-a-hunk) | Discard selected lines or a hunk | Operation | M6 | Differs |
+| [`changes.stage-lines`](changes.md#changesstage-lines--stage-or-unstage-selected-lines-and-hunks) | Stage or unstage selected lines and hunks | Operation | — | Documented |
+| [`changes.discard-lines`](changes.md#changesdiscard-lines--discard-selected-lines-or-a-hunk) | Discard selected lines or a hunk | Operation | — | Documented |
 | [`changes.selected-patch`](changes.md#changesselected-patch--patch-of-selected-lines) | Patch of selected lines | Derivation | — | Documented |
 | [`changes.restore-file`](changes.md#changesrestore-file--restore-a-file-as-a-commit-or-a-branch-has-it) | Restore a file as a commit or a branch has it | Operation | — | Documented |
 | [`changes.mark-locally-ignored`](changes.md#changesmark-locally-ignored--mark-a-file-assume-unchanged-or-skip-worktree) | Mark a file assume-unchanged or skip-worktree | Operation | — | Documented |
@@ -171,12 +171,12 @@ earns it, and run the script again after adding or renaming a card; the statuses
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
-| [`compare.show`](compare.md#compareshow--the-compare-tab) | The Compare tab | View | M6 | Differs |
+| [`compare.show`](compare.md#compareshow--the-compare-tab) | The Compare tab | View | — | Documented |
 | [`compare.pick-revisions`](compare.md#comparepick-revisions--choose-the-two-revisions) | Choose the two revisions | Read | — | Documented |
 | [`compare.read-diffs`](compare.md#compareread-diffs--read-the-diffs-of-the-stream-as-they-scroll) | Read the diffs of the stream as they scroll | Read | — | Documented |
 | [`compare.two-commits`](compare.md#comparetwo-commits--compare-two-commits-from-the-graph) | Compare two commits from the graph | View | — | Documented |
 | [`compare.edit-file`](compare.md#compareedit-file--edit-a-file-from-compare) | Edit a file from Compare | Operation | M6 | Differs |
-| [`compare.range-diff`](compare.md#comparerange-diff--range-diff-two-versions-of-a-branch) | Range-diff: two versions of a branch | View | M6 | Differs |
+| [`compare.range-diff`](compare.md#comparerange-diff--range-diff-two-versions-of-a-branch) | Range-diff: two versions of a branch | View | — | Documented |
 
 ## Conflicts
 
@@ -242,14 +242,14 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | --- | --- | --- | --- | --- |
 | [`graph.show`](graph.md#graphshow--the-commit-graph) | The commit graph | View | — | Documented |
 | [`graph.lanes`](graph.md#graphlanes--lane-routing) | Lane routing | Derivation | — | Documented |
-| [`graph.ref-labels`](graph.md#graphref-labels--branch--tag-column-and-its-chips) | Branch / Tag column and its chips | View | M6 | Differs |
+| [`graph.ref-labels`](graph.md#graphref-labels--branch--tag-column-and-its-chips) | Branch / Tag column and its chips | View | — | Documented |
 | [`graph.select-commit`](graph.md#graphselect-commit--select-commits) | Select commits | View | — | Documented |
-| [`graph.columns`](graph.md#graphcolumns--columns-and-splitters) | Columns and splitters | View | M6 | Differs |
+| [`graph.columns`](graph.md#graphcolumns--columns-and-splitters) | Columns and splitters | View | — | Documented |
 | [`graph.lane-scroll`](graph.md#graphlane-scroll--scroll-the-lanes-sideways) | Scroll the lanes sideways | View | — | Documented |
 | [`graph.avatars`](graph.md#graphavatars--author-avatars-in-the-graph) | Author avatars in the graph | View | — | Documented |
 | [`graph.load-more`](graph.md#graphload-more--load-more-history) | Load more history | Read | M3 | Differs |
-| [`graph.find`](graph.md#graphfind--find-commits-in-the-graph) | Find commits in the graph | View | M6 | Differs |
-| [`graph.filter-search`](graph.md#graphfilter-search--show-only-the-matching-commits) | Show only the matching commits | Read | M6 | Differs |
+| [`graph.find`](graph.md#graphfind--find-commits-in-the-graph) | Find commits in the graph | View | — | Documented |
+| [`graph.filter-search`](graph.md#graphfilter-search--show-only-the-matching-commits) | Show only the matching commits | Read | — | Documented |
 | [`graph.path-filter`](graph.md#graphpath-filter--filter-the-graph-by-a-path) | Filter the graph by a path | View | — | Documented |
 | [`graph.first-parent`](graph.md#graphfirst-parent--first-parent-history) | First-parent history | Operation | — | Documented |
 | [`graph.solo`](graph.md#graphsolo--solo-a-branch) | Solo a branch | View | M4 | Differs |
@@ -283,7 +283,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
-| [`large-repo.clone-options`](large-repo.md#large-repoclone-options--clone-part-of-a-repository) | Clone part of a repository | Operation | M6 | Differs |
+| [`large-repo.clone-options`](large-repo.md#large-repoclone-options--clone-part-of-a-repository) | Clone part of a repository | Operation | — | Documented |
 | [`large-repo.sparse-folders`](large-repo.md#large-reposparse-folders--choose-the-folders-of-a-sparse-checkout) | Choose the folders of a sparse checkout | Operation | — | Documented |
 | [`large-repo.disable-sparse`](large-repo.md#large-repodisable-sparse--turn-off-the-sparse-checkout) | Turn off the sparse checkout | Operation | — | Documented |
 | [`large-repo.fetch-full-history`](large-repo.md#large-repofetch-full-history--fetch-the-full-history-of-a-shallow-clone) | Fetch the full history of a shallow clone | Operation | — | Documented |
@@ -374,8 +374,8 @@ earns it, and run the script again after adding or renaming a card; the statuses
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
-| [`reflog.show`](reflog.md#reflogshow--reflog-explorer) | Reflog Explorer | View | M6 | Differs |
-| [`reflog.ref-picker`](reflog.md#reflogref-picker--choose-the-reflog-shown) | Choose the reflog shown | View | M6 | Differs |
+| [`reflog.show`](reflog.md#reflogshow--reflog-explorer) | Reflog Explorer | View | — | Documented |
+| [`reflog.ref-picker`](reflog.md#reflogref-picker--choose-the-reflog-shown) | Choose the reflog shown | View | — | Documented |
 | [`reflog.view-in-graph`](reflog.md#reflogview-in-graph--show-a-reflog-entry-in-the-graph) | Show a reflog entry in the graph | View | — | Documented |
 | [`reflog.checkout`](reflog.md#reflogcheckout--check-out-a-reflog-entry) | Check out a reflog entry | Operation | — | Documented |
 | [`reflog.create-branch`](reflog.md#reflogcreate-branch--create-a-branch-at-a-reflog-entry) | Create a branch at a reflog entry | Operation | — | Documented |
@@ -550,5 +550,5 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`worktree.remove`](worktree.md#worktreeremove--remove-a-worktree) | Remove a worktree | Operation | — | Documented |
 | [`worktree.lock`](worktree.md#worktreelock--lock-or-unlock-a-worktree) | Lock or unlock a worktree | Operation | M4 | Differs |
 | [`worktree.prune`](worktree.md#worktreeprune--prune-worktrees) | Prune worktrees | Operation | M5 | Differs |
-| [`worktree.graph-badge`](worktree.md#worktreegraph-badge--worktree-badge-on-a-commit) | Worktree badge on a commit | View | M6 | Differs |
+| [`worktree.graph-badge`](worktree.md#worktreegraph-badge--worktree-badge-on-a-commit) | Worktree badge on a commit | View | — | Documented |
 | [`worktree.branch-held`](worktree.md#worktreebranch-held--a-branch-held-by-another-worktree) | A branch held by another worktree | Derivation | — | Documented |

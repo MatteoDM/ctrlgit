@@ -62,10 +62,10 @@ entry that action left, and refuses anything it cannot put back exactly.
   `tests/ops_workflows_e2e.rs::undo_of_a_hard_reset_restores_the_files`,
   `tests/drop_commits.rs::undo_of_a_drop_refuses_to_lose_uncommitted_changes`,
   `app/e2e_tests/rewrite.rs::e2e_ctrl_z_while_typing_does_not_undo_a_commit`.
-- **Differs**: the guide says Undo takes back *the last reset (a hard reset's files come back)*; when `git reset
-  --keep` refuses (uncommitted changes in files the reset changed), Undo falls back to `git reset --mixed`, which moves
-  the branch and the index but leaves the files, and still says *Undid the reset* without saying the files did not
-  come back (`crates/ctrlgit-core/src/ops/undo.rs:376-377`). The git-semantics skill lists *reset by hand* among what
+- **Differs**: when `git reset --keep` refuses (uncommitted changes in files the reset changed), Undo falls back to
+  `git reset --mixed`, which moves the branch and the index but leaves the files, rather than refusing what it cannot
+  put back exactly, and still says *Undid the reset* without saying the files did not come back
+  (`crates/ctrlgit-core/src/ops/undo.rs:376-377`). The git-semantics skill lists *reset by hand* among what
   Undo refuses; Undo takes back any `reset:` entry, one run in a terminal included
   (`crates/ctrlgit-core/src/ops/undo.rs:491`).
 

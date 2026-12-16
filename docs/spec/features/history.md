@@ -269,8 +269,7 @@ The sidebar's **Files** tab: the tree of the files git tracks, to open one, filt
   `open_state.rs::history_files_tab__the_filter_leaves_the_open_folders_as_they_were`,
   `open_state.rs::history_files_tab__reload_keeps_the_open_folders_that_remain`.
 - **Differs**: the list is not read again after a commit, checkout or pull adds or removes files: only **Reload
-  Files** or a repository switch reads it (`sidebar/mod.rs:1907-1916`, `2156`). The guide calls the tab **File
-  Explorer**; the window says **Files**.
+  Files** or a repository switch reads it (`sidebar/mod.rs:1907-1916`, `2156`).
 
 Acceptance:
 

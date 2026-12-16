@@ -43,7 +43,6 @@ commit a reset, an amend or a rebase left behind.
   `e2e_tests/rewrite.rs::e2e_undo_reflog_and_settings_keys_wait_for_a_dialog`,
   `crates/ctrlgit-core/tests/test_repo.rs::test_read_reflog_parsing_and_execution`,
   `test_repo.rs::the_reflog_shows_when_the_reference_moved_not_when_the_commit_was_made`.
-- **Differs**: the guide says the explorer opens above the workbench; it replaces the graph (`app.rs:5726`).
 
 Acceptance:
 
@@ -70,8 +69,6 @@ The **Ref:** picker of the Reflog Explorer: whose reflog the list shows, or the 
 - **After**: the list shows that ref's reflog, or the lost commits (`reflog.lost-commits`); kept per repository tab.
 - **Uses**: `reflog.show`, `reflog.lost-commits`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/repos.rs::e2e_each_repository_keeps_its_own_searches_drafts_and_comparison`.
-- **Differs**: the guide says the picker switches between `HEAD`, local branches and remote refs; it lists no remote
-  ref (`app/reflog_view.rs:355-367`).
 
 Acceptance:
 

@@ -11,7 +11,7 @@ rerere: its two palette commands and the *rerere: active* line of the operation 
 
 ### `conflict.list` — The conflicted files
 
-Lists the files git left in conflict, each with a cyan `C` badge, and opens the merge tool on the one clicked.
+Lists the files git left in conflict, each with a cyan warning icon, and opens the merge tool on the one clicked.
 
 - **Kind**: View
 - **Function**: `ctrlgit_core::ops::get_unresolved_conflict_paths(root) -> AppResult<Vec<String>>` (the paths, read with
@@ -130,9 +130,9 @@ resolution by picking lines and conflicts or by typing, then save it.
   `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_drag_from_the_line_numbers_selects_nothing`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_line_parts_the_output_numbers_from_the_text_scrolled_sideways`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/scroll.rs::conflict_resolve__scrolling_down_past_the_end_never_draws_the_text_back`.
-- **Differs**: `Ctrl+S` does not save the Output, though the README's shortcuts table (`README.md:209`, *File being
-  edited / Compare / Merge tool's Output*) and the Keyboard Shortcuts page (`crates/ctrlgit-ui/src/settings/shortcuts.rs:236`,
-  "Save the file being edited, or the merge tool's Output") promise it: only the file editor takes the key
+- **Differs**: `Ctrl+S` does not save the Output, though the Keyboard Shortcuts page
+  (`crates/ctrlgit-ui/src/settings/shortcuts.rs:236`, "Save the file being edited, or the merge tool's Output") and
+  the acceptance line below promise it: only the file editor takes the key
   (`crates/ctrlgit-ui/src/inspector/code_editor.rs:921`), and `inspector/conflict_merge/` and `app/shortcuts.rs` have
   no handler for it.
 
@@ -561,7 +561,9 @@ Acceptance:
 ### `conflict.resolve-with-ai` — Resolve the conflicts with the AI
 
 Sends the conflicts still open in the file in the merge tool to the AI provider chosen in Settings, after saying what
-goes where, and puts its answers in the Output for review; nothing is saved.
+goes where, and puts its answers in the Output for review; nothing is saved. Up to 100 KB
+of a file goes by default (*Text Sent, at Most*, 20 to 500 KB; `AI_CONFLICT_KB_RANGE`), in requests of about 20 KB
+one after the other (`CONFLICT_BATCH_BYTES`), each with 180 seconds by default (60 to 1800 seconds).
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ai::prepare_conflicts(config, request) -> AppResult<AiConflictSend>` (what goes, what

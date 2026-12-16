@@ -186,7 +186,8 @@ Acceptance:
 ### `ai.commit-message` — Generate a commit message with AI
 
 Writes the commit message and description from the staged changes (or the working tree's when nothing is staged),
-after saying who will get them.
+after saying who will get them. A request
+waits 120 seconds by default (*Wait for an Answer*, 30 to 300 seconds; `default_commit_timeout_seconds`).
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ai::prepare_ai_commit_message(repo_root, config, recipient) ->

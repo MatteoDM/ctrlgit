@@ -523,9 +523,8 @@ image.
 - **Differs**: the working-tree file is read whole, with no size bound, on the window's thread
   (`app/diffs.rs:733`, `ops/history.rs:202` reads up to `u64::MAX`), and a file missing from disk runs
   `git show HEAD:<path>` there (`ops/history.rs:204`): git and a read of any size on the window's thread (`performance`
-  skill, rule 1; product promise "The window never waits for git"). The guide says long Markdown files "are read in
-  the background": only their parse is. Done when the file is read on a thread, with a bound and the message the other
-  views give for a file too large (review 2026-11-26, B25).
+  skill, rule 1; product promise "The window never waits for git"). Done when the file is read on a thread, with a
+  bound and the message the other views give for a file too large (review 2026-11-26, B25).
 
 Acceptance:
 
@@ -538,7 +537,9 @@ Acceptance:
 ### `diff.markdown-preview` — Markdown preview
 
 A Markdown file (`.md`, `.markdown`) read as a page: headings, lists, tables, alerts, code blocks in colour, the
-repository's images at the same revision, links and Mermaid diagrams, set as GitHub sets Markdown.
+repository's images at the same revision, links and Mermaid diagrams, set as GitHub sets Markdown. An image
+file over 20 MB is not read, nor one whose pixels need more than 256 MB (`markdown::images::MAX_IMAGE_BYTES`,
+`MAX_DECODE_BYTES`).
 
 - **Kind**: View
 - **Function**: `CtrlGitApp::toggle_markdown_preview()`, `open_markdown_preview(path, rev)`,
@@ -657,7 +658,8 @@ Acceptance:
 ### `diff.image-diff` — Image diff
 
 The two versions of a changed image compared: side by side, with a swipe divider, or overlaid; fitted or at their own
-size.
+size. An image past
+64 megapixels or 64 MB is not previewed (`PREVIEW_MAX_PIXELS`, `PREVIEW_MAX_BYTES`).
 
 - **Kind**: View
 - **Function**: `crate::inspector::image_diff::ImageDiffState::load(ctx, key, is_svg, read)` and `render(ui, path)`;

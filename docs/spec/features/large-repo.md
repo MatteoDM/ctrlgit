@@ -42,8 +42,6 @@ Clones only what is asked: without file contents or folders until needed (a part
   `large_repos.rs::a_shallow_clone_has_its_last_commits_until_the_full_history_is_fetched`,
   `large_repos.rs::a_shallow_clone_from_a_plain_path_is_shallow`,
   `crates/ctrlgit-ui/src/app/e2e_tests/large_repos.rs::e2e_a_partial_sparse_clone_opens_the_folders_to_choose`.
-- **Differs**: the guide says a partial clone of a local folder needs a `file://` URL typed by the user; the code
-  turns a plain path into one itself when a depth or a filter is set (`crates/ctrlgit-core/src/ops/clone.rs:200-207`).
 
 Acceptance:
 

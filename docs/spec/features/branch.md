@@ -41,9 +41,6 @@ Switches the working tree to another local branch from the graph, the sidebar or
   `branches.rs::e2e_the_sidebar_rows_are_reached_with_the_arrows_and_enter_checks_out`,
   `e2e_tests/palette.rs::e2e_the_palette_switches_and_merges_branches_in_two_steps`,
   `crates/ctrlgit-core/src/ops/tests.rs::test_live_checkout_and_fast_forward`.
-- **Differs**: the guide says hovering a branch chip "displays the exact command that will be executed"; the tooltip
-  says *Double-click to checkout branch '<name>'* and how to use the menu and drag, never the command
-  (`graph/canvas.rs:272`).
 
 Acceptance:
 

@@ -39,9 +39,12 @@ skill), with `git fast-import`, in a few seconds:
                                    lists the `new` commits, `applied` of them already in
                                    `landed` (criterion 3 of the 1.0: the command line on Windows)
 
-Run the benchmarks against them, in release mode:
+Run the benchmarks against them in release mode, one filter at a time (`bench_graph`, `bench_workflows`, …):
 
-  CTRLGIT_BENCH_REPO=<dir> cargo test --release -p ctrlgit-ui --lib bench_ -- --ignored --nocapture
+  CTRLGIT_BENCH_REPO=<dir> cargo test --release -p ctrlgit-ui --lib bench_graph -- --ignored --nocapture
+
+Never the filter `bench_` alone: it runs them all at once against the same folder, and some
+build their own repository there, deleting what it holds (`bench_conflict_sides`), or reset it (`bench_conflicts`).
 """
 import os
 import subprocess

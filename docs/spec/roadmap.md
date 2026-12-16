@@ -219,28 +219,14 @@ toggle, and runs the same code as the button.
 
 ### Features
 
-1. [`app.git-console`](features/app.md#appgit-console--git-console) — Git Console.
-2. [`branch.checkout`](features/branch.md#branchcheckout--check-out-a-local-branch) — Check out a local branch.
-3. [`changes.stage-lines`](features/changes.md#changesstage-lines--stage-or-unstage-selected-lines-and-hunks) — Stage or unstage selected lines and hunks.
-4. [`changes.discard-lines`](features/changes.md#changesdiscard-lines--discard-selected-lines-or-a-hunk) — Discard selected lines or a hunk.
-5. [`compare.show`](features/compare.md#compareshow--the-compare-tab) — The Compare tab.
-6. [`compare.edit-file`](features/compare.md#compareedit-file--edit-a-file-from-compare) — Edit a file from Compare.
-7. [`compare.range-diff`](features/compare.md#comparerange-diff--range-diff-two-versions-of-a-branch) — Range-diff: two versions of a branch.
-8. [`conflict.resolve`](features/conflict.md#conflictresolve--the-3-way-merge-tool) — The 3-way merge tool.
-9. [`diff.edit-file`](features/diff.md#diffedit-file--edit-a-file-in-ctrlgit) — Edit a file in CtrlGit.
-10. [`graph.ref-labels`](features/graph.md#graphref-labels--branch--tag-column-and-its-chips) — Branch / Tag column and its chips.
-11. [`graph.columns`](features/graph.md#graphcolumns--columns-and-splitters) — Columns and splitters.
-12. [`graph.find`](features/graph.md#graphfind--find-commits-in-the-graph) — Find commits in the graph.
-13. [`graph.filter-search`](features/graph.md#graphfilter-search--show-only-the-matching-commits) — Show only the matching commits.
-14. [`history.line-history`](features/history.md#historyline-history--history-of-selected-lines) — History of selected lines.
-15. [`history.files-tab`](features/history.md#historyfiles-tab--the-files-tab) — The Files tab.
-16. [`large-repo.clone-options`](features/large-repo.md#large-repoclone-options--clone-part-of-a-repository) — Clone part of a repository.
-17. [`reflog.show`](features/reflog.md#reflogshow--reflog-explorer) — Reflog Explorer.
-18. [`reflog.ref-picker`](features/reflog.md#reflogref-picker--choose-the-reflog-shown) — Choose the reflog shown.
-19. [`worktree.graph-badge`](features/worktree.md#worktreegraph-badge--worktree-badge-on-a-commit) — Worktree badge on a commit.
-20. [`patch.apply`](features/patch.md#patchapply--apply-a-patch-from-a-file) — Apply a patch from a file.
-21. [`patch.export-working`](features/patch.md#patchexport-working--export-the-working-changes-as-a-patch) — Export the working changes as a patch.
-22. [`stash.export-patch`](features/stash.md#stashexport-patch--export-a-stash-as-a-patch) — Export a stash as a patch.
+1. [`compare.edit-file`](features/compare.md#compareedit-file--edit-a-file-from-compare) — Edit a file from Compare.
+2. [`conflict.resolve`](features/conflict.md#conflictresolve--the-3-way-merge-tool) — The 3-way merge tool.
+3. [`diff.edit-file`](features/diff.md#diffedit-file--edit-a-file-in-ctrlgit) — Edit a file in CtrlGit.
+4. [`history.line-history`](features/history.md#historyline-history--history-of-selected-lines) — History of selected lines.
+5. [`history.files-tab`](features/history.md#historyfiles-tab--the-files-tab) — The Files tab.
+6. [`patch.apply`](features/patch.md#patchapply--apply-a-patch-from-a-file) — Apply a patch from a file.
+7. [`patch.export-working`](features/patch.md#patchexport-working--export-the-working-changes-as-a-patch) — Export the working changes as a patch.
+8. [`stash.export-patch`](features/stash.md#stashexport-patch--export-a-stash-as-a-patch) — Export a stash as a patch.
 
 ### Beyond the cards
 

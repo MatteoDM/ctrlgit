@@ -157,10 +157,11 @@ lane's colour to the commit, so that many names do not push the message away.
   or a tag (`branch.checkout`, `tag.` area); right-click opens the branch, tag or HEAD menu (*Create Branch Here…*,
   *Create Tag Here…* on a detached `HEAD`); dragging a branch chip onto another branch offers merge, rebase, push or
   compare (`branch.` drag and drop); a click on a tag only on a remote brings it back (`tag.` area).
-  The list of a commit's labels opens over its cell when the pointer is on the cell; it stays open while the pointer
-  is on it or the menu of one of its labels is open, and it is the only one open: the pointer on another commit's
-  labels closes it, whatever other menu is open (a commit's). It opens under the open menus; a name longer than the
-  list (`MAX_EXPANDED_REF_WIDTH`, 420 points at a 13-point interface font, in proportion with it) is shortened there and whole in its tooltip.
+  The list of a commit's labels opens over its cell when the pointer is on the cell and the cell has more than one
+  label or a shortened one; it stays open while the pointer is on it or the menu of one of its labels is open, and it
+  is the only one open: the pointer on another commit's labels closes it, whatever other menu is open (a commit's).
+  It opens under the open menus; a name longer than the list (`MAX_EXPANDED_REF_WIDTH`, 420 points at a 13-point
+  interface font, in proportion with it) is shortened there and whole in its tooltip.
 - **Settings**: `ctrlgit.graph.showRefs` (default on; off, the chips go before the message, in up to 40 % of its
   room); `ctrlgit.graph.refsWidth` (default 170, 30 to 600; double-click on the edge toggles 30 and 170).
 - **Uses**: `graph.columns`, `graph.hide-ref` (a hidden branch has no chip, except the one checked out),
@@ -172,10 +173,6 @@ lane's colour to the commit, so that many names do not push the message away.
   `e2e_tests/branches.rs::e2e_a_collapsed_branch_tag_column_still_shows_that_a_commit_has_labels`,
   `e2e_tests/branches.rs::e2e_hiding_the_branch_tag_column_puts_the_labels_before_the_message`,
   `e2e_tests/menus.rs::graph_ref_labels__with_the_commit_menu_open_a_second_cut_label_opens_once_and_stays`.
-- **Differs**: the guide lists stashes last in the order of labels and says every label in the hover list works as
-  on its own; the code never makes a stash a chip (`canvas.rs:299-302`, a stash has its own row), the list opens
-  only when the cell is shortened or has more than one label (`canvas.rs:4048`), a worktree chip only selects
-  (`canvas.rs:586-590`) and the `HEAD` chip has no double-click.
 
 Acceptance:
 
@@ -267,8 +264,6 @@ widths.
   `graph/canvas.rs::the_lanes_keep_their_width_before_author_date_and_hash`,
   `crates/ctrlgit-ui/src/app/e2e_tests/layout.rs::e2e_the_graph_keeps_its_room_beside_both_panels_in_a_narrow_window`,
   `e2e_tests/settings.rs::e2e_a_narrow_date_column_drops_the_year_of_this_years_commits`.
-- **Differs**: the guide names the headers **Commit Graph** and **SHA**; the window paints *GRAPH*, *COMMIT MESSAGE* and
-  *COMMIT*, and the menu says *Commit Hash* (`graph/canvas.rs:2470`, `2498-2660`).
 
 Acceptance:
 
@@ -392,7 +387,8 @@ through them.
   rows, and a full read finds them on the refresh thread.
 - **After**: the first match (the newest) is selected; the counter reads *1 of 2*, *? of 2* when the selected commit
   is not a match; `Enter`/`↓` the next (*Next Result (Enter, Down)*), `Shift+Enter`/`↑` the previous, wrapping around;
-  `Esc` closes. Several words must all match; `author:`, `since:`, `until:`, `regex:` and `/…/` are read as filters.
+  `Esc` closes. Several words must all match; `author:`, `since:` (`after:`), `until:` (`before:`), `regex:` and
+  `/…/` are read as filters.
   `path:<p>` or `-- <p>` and `Enter` sets the path filter (`graph.path-filter`).
 - **Refuses**: the palette: *Open a repository first*. No match: *No results*.
 - **Uses**: `graph.filter-search`, `graph.select-commit`.
@@ -401,9 +397,6 @@ through them.
   `e2e_tests/graph.rs::e2e_the_graph_search_searches_only_the_commits_appended_and_finds_what_searching_all_finds`,
   `e2e_tests/repos.rs::e2e_each_repository_keeps_its_own_searches_drafts_and_comparison`,
   `crates/ctrlgit-core/tests/test_repo.rs::test_commit_search_query_quoted_and_rerere_and_gpgsign_config`.
-- **Differs**: the guide says the message is searched and the query is plain text; the highlight matches only the
-  subject (`app/graph_search.rs:416`) and reads `author:`, `since:`, `regex:` and `/…/` as filters
-  (`crates/ctrlgit-core/src/repo.rs:2185-2228`).
 
 Acceptance:
 
@@ -433,7 +426,8 @@ in one column.
   `git log -z -i --fixed-strings --author=<q> --max-count=<cap+50>`, each with
   `--branches --remotes --tags --ignore-missing HEAD` (or the refs of solo or of the refs not hidden) and the stashes
   on standard input; merged newest first. With filters (`author:`, `since:`, …): one
-  `git log -z -i --max-count=<cap+50> [--fixed-strings --author=<a>] [--since=@<ts>] [--until=@<ts>]`, filtered after.
+  `git log -z -i --max-count=<cap+50> [--fixed-strings --author=<a>] [--since=@<ts>] [--until=@<ts>]`, filtered after: the other words match the subject, author,
+  email or SHA, not the rest of the message.
 - **Thread**: *background* (the refresh thread); requests while one runs are folded into one; it cannot be cancelled.
   At most `max(initial commits, 2 000)` rows; no pages.
 - **After**: the counter shows the number of rows (*N+* when there are more); the first row is selected; first-parent
@@ -446,8 +440,6 @@ in one column.
   `crates/ctrlgit-ui/src/graph/lanes.rs::the_commits_a_search_found_are_dots_in_one_lane_without_lines`,
   `crates/ctrlgit-core/tests/history_pages.rs::a_message_search_has_no_cursor_and_the_end_of_the_history_none_either`,
   `history_pages.rs::a_thousand_refs_in_a_search_or_a_muted_scope_go_on_gits_standard_input`.
-- **Differs**: the guide says the query is plain text (`git log --fixed-strings`); a query with `author:`, `since:`,
-  `until:` or `regex:` is read as filters instead (`crates/ctrlgit-core/src/repo.rs:2302-2350`).
 
 Acceptance:
 
@@ -561,8 +553,7 @@ branch's history without the others.
   `crates/ctrlgit-core/tests/test_stash_ops.rs::solo_mode_shows_the_stashes_made_on_its_history`,
   `e2e_tests/branches.rs::graph_hide_ref__a_branchs_menu_names_it_to_hide_show_or_solo`.
 - **Differs**: no palette command solos the branch checked out or leaves solo, though both have a target without the
-  mouse (`feature-completeness` skill; `modals/command_palette.rs` has none). §18 of the guide says the other branches
-  are dimmed; the code does not walk them at all (`graph/canvas.rs:2181-2200`).
+  mouse (`feature-completeness` skill; `modals/command_palette.rs` has none).
 
 Acceptance:
 
