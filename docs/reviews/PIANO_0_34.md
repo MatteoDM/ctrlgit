@@ -58,7 +58,7 @@ falso (`diff.hex-diff`, fase 8).
 | 1c | Niente si perde, terza parte: il generatore di invarianti (classi 4 e 5, "and N more", molti casi), i minori dell'autostash, il resolve-undo, l'Hard Reset su Windows | M–L | fatta: 16/12/2026, classi 4 e 5 e "and N more" corrette (test fissi, fuori da `KNOWN`), minori 7 e 8 della 0.31 e 5 della 0.30.1 chiusi con un test, l'Hard Reset e i discard su Windows rifiutano un file tenuto aperto (QA8 con test); `KNOWN` tiene la classe 3 e l'elenco dell'app; 24 000 casi su Linux sul codice finale (solo la classe 3 nota, 8 volte, e la classe nuova, 1 volta); i 24 000 su Windows rimandati da Matteo (voce in roadmap); una voce nuova in roadmap (la classe *Discarded the other changes*) |
 | 1d | La CI di GitHub verde: i 16 test che falliscono sui runner (macOS, Windows, Linux), divisi in 5 gruppi | S–M | da fare |
 | 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | da fare |
-| 2b | Bersagli sbagliati senza scheda: il *Save* nell'altro repository, *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M | da fare |
+| 2b | Bersagli sbagliati senza scheda: lo stato che sopravvive al cambio di repository (cursore della sidebar, bisect, il *Save* in coda e tre messaggi), *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M–L | da fare |
 | 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | da fare |
 | 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | da fare |
 | 4 | Ciò che rompe l'app: crash log senza backtrace, worktree con `-z`, thread senza `run_caught`, immagini, reword a metà operazione | M | da fare |
@@ -168,8 +168,11 @@ qui).
 ### Fase 2b: bersagli sbagliati senza scheda
 
 Le voci di roadmap:
-- il minore 21 della revisione del 07/12 (`merge_save_queued` non porta la radice): un *Save* confermato dopo un cambio
-  di repository può scrivere un file con lo stesso percorso **nell'altro repository** (S, grave);
+- il minore 21 della revisione del 07/12 (`merge_save_queued` non porta la radice): un *Save* confermato in A mentre un
+  lato gira, dopo un cambio di repository, salva e segna risolto un file con lo stesso percorso **in B** (con le scelte
+  fatte in B), e in A non salva niente senza dirlo. Servono quattro condizioni insieme (risposte dell'AI a bassa
+  confidenza, un lato in corso, un cambio di repository, lo stesso percorso aperto e risolto in B): raro, nessun file
+  perso (S);
 - il minore 14 della stessa revisione: *Cancel* non ferma un lato o un *Restart* in coda, mentre la barra dice
   *Cancelled*;
 - *Nomi ambigui rimasti fuori*: *Pull From…* prende il tag invece del ramo e dice di aver fatto, *Create Branch Here*
@@ -178,8 +181,34 @@ Le voci di roadmap:
   tiene;
 - *Il controllo dei sottomoduli prima del push legge `.gitmodules` dalla working tree*.
 
+**Lo stato che sopravvive al cambio di repository** (verifica in sola lettura del 16/12/2026 sul registro di
+`app/repo_windows.rs`, chiesta da Matteo dopo il minore 21; aggiunti alla fase lo stesso giorno). Su più di 100 campi,
+oltre a `merge_save_queued` cinque portano un'azione o un messaggio senza il repository a cui si riferiscono; tutti
+stanno dove il registro dice di non vedere: sotto la frase generica *kept with the repository it is about and checked
+against it*, o dentro uno stato nominato intero. In ordine:
+1. **Il cursore della tastiera della sidebar** (`SidebarState.keys`, `sidebar/keys.rs`): legato al solo nome della
+   riga (`Id::unique(("sidebar-local", name))`), non azzerato al cambio (`repo_tabs.rs:899` azzera `picks`, non `keys`).
+   Clic su `main` in A, Ctrl+Tab a B, Enter: checkout di `main` in B. Anche rami remoti, tag, worktree, stash.
+   Correzione: azzerarlo accanto a `picks`.
+2. **La vista del bisect** (`bisect_view`, `app/bisect.rs:119-122`): con A e B entrambi in un bisect, passando a B il
+   pannello mostra i candidati di A finché arriva la lettura di B, e un *Good*/*Bad* in quel momento registra in B un
+   commit di A. Correzione: togliere la vista quando cambia la chiave, o legarla alla radice.
+3. **Il *Save* in coda** (sopra, minore 21).
+4. **`status_after_refresh`**: il messaggio di un'azione di A (per esempio *Push completed*) detto dalla barra di stato
+   di B, se il cambio arriva prima del refresh di A; A non lo dice mai. Correzione: dirlo subito nominando A, o tenerlo
+   con la vista di A.
+5. **`open_first_file_on_detail`**: il doppio clic su un commit apre il primo file di un altro commit se i dettagli
+   arrivano dopo un cambio di repository o dopo un clic su un altro commit (anche nello stesso repository).
+   Correzione: aspettare l'id della richiesta o l'hash, non un flag.
+6. **Il riscontro di Settings** (`messages.rs:303-308`): l'esito di un'azione LFS o dell'identità finita in A compare
+   nella pagina Settings di B senza nominare A. Correzione: nominare A, o non mostrarlo.
+
+E nel registro: la frase generica sparisce, ogni campo che resta dice il suo motivo, e il cursore della sidebar entra
+fra ciò che il cambio azzera.
+
 **Fatto quando:** ognuna è corretta con un test che fallisce prima, o Matteo ha deciso di lasciarla; le voci sono
-chiuse.
+chiuse; i sei casi dello stato che sopravvive al cambio hanno ognuno un e2e (A → cambio → B) e il registro non ha più
+la frase generica.
 
 ### Fase 3: M2, `config.json` senza perdite
 
