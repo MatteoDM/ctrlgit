@@ -7,7 +7,9 @@ description: Check a CtrlGit change before committing or opening a PR — build,
 
 CI (`.github/workflows/release.yml`) runs `cargo test --workspace --locked --no-fail-fast` on Ubuntu,
 Windows and macOS, and a *Lint* job on Ubuntu (`cargo fmt --all --check`, then clippy with
-`-D warnings`). Nothing is released unless all of them pass. Mirror that locally.
+`-D warnings`), skipped for a change that touches only documents (Markdown and `docs/`, not `docs/spec/`). The
+*Specification* workflow (`.github/workflows/spec.yml`) runs `docs/spec/check.sh` on every push to `main` and every pull request. Nothing is released
+unless all of them pass. Mirror that locally.
 
 ## 1. Fast loop while iterating
 

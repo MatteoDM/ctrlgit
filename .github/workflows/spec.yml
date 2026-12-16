@@ -1,0 +1,31 @@
+name: Specification
+
+# docs/spec/check.sh, as the verify skill runs it: every card well formed, every palette command
+# and setting on its card, the README and the guide promising only what a card or a measure says
+# (rule R2.9). It reads the code too, so it runs on every change, not only on documents; it takes
+# seconds and builds nothing.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: spec-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: docs/spec/check.sh
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the specification and the user documents
+        run: bash docs/spec/check.sh
+
+      - name: The catalog's index is committed as check.sh writes it
+        run: git diff --exit-code -- docs/spec

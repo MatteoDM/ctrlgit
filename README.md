@@ -144,6 +144,7 @@ ctrlgit/
 ├── Cargo.toml                    # Root workspace configuration (Rust 2024 edition)
 ├── .claude/skills/               # Claude Code skills for working on this repository
 ├── .github/workflows/release.yml # CI (tests on Linux/Windows/macOS) and release pipeline
+├── .github/workflows/spec.yml    # docs/spec/check.sh on every push to main and pull request
 ├── scripts/package.sh            # Packages release binaries (CtrlGit.app on macOS)
 ├── scripts/package.ps1           # Windows setup and portable zip (Inno Setup)
 ├── scripts/demo-repo.sh          # Throwaway repository to try the app on
@@ -345,8 +346,10 @@ cargo test --workspace
 ```
 
 ### Releases
-The `CI and Release` workflow (`.github/workflows/release.yml`) runs on every push and pull request.
-Binaries are built only when the tests pass on Linux, Windows and macOS.
+The `CI and Release` workflow (`.github/workflows/release.yml`) runs on every push to `main`, every pull request and every
+`v*` tag, except a change that touches only documents (Markdown files and `docs/`, but not `docs/spec/`, which tests
+read); the `Specification` workflow (`.github/workflows/spec.yml`) runs `docs/spec/check.sh` on every push to `main`
+and every pull request. Binaries are built only when the tests pass on Linux, Windows and macOS.
 
 GitHub Actions is unavailable for now: releases are built locally (`scripts/release_linux.sh` for the Linux
 packages, `scripts/package.ps1` on Windows) after the suite passes on Linux and Windows; the steps below are

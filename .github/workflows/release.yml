@@ -1,10 +1,24 @@
 name: CI and Release
 
 on:
+  # A change that touches only documents (Markdown, docs/) does not build or test anything:
+  # the Specification workflow checks those. docs/spec/ stays in, because tests read the
+  # glossary and the settings card. A tag always runs (GitHub does not filter tag pushes by
+  # path), and so does a manual run.
   push:
     branches: [main]
     tags: ["v*"]
+    paths:
+      - "**"
+      - "!**.md"
+      - "!docs/**"
+      - "docs/spec/**"
   pull_request:
+    paths:
+      - "**"
+      - "!**.md"
+      - "!docs/**"
+      - "docs/spec/**"
   workflow_dispatch:
 
 permissions:
