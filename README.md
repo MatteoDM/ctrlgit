@@ -16,7 +16,7 @@
 
 ## 📖 Overview
 
-**CtrlGit** is a native, keyboard-friendly desktop Git workbench written entirely in pure Rust. Built with [`eframe`](https://github.com/emilk/egui/tree/master/crates/eframe) and [`wgpu`](https://wgpu.rs/), CtrlGit bypasses the heavy web stacks (Electron, WebKit, Chromium) to achieve instantaneous startup, negligible memory overhead (< 60 MB RAM), and consistent 60+ FPS immediate-mode GPU rendering.
+**CtrlGit** is a native, keyboard-friendly desktop Git workbench written entirely in pure Rust. Built with [`eframe`](https://github.com/emilk/egui/tree/master/crates/eframe) and [`wgpu`](https://wgpu.rs/), CtrlGit uses no web stack (Electron, WebKit, Chromium): it draws its window on the GPU, reads history, status and diffs in process with [gitoxide](https://github.com/GitoxideLabs/gitoxide) by default, and paints only the rows of a list or a diff that are on screen. The figures measured on very large repositories (frame times, memory) are in [`docs/spec/quality.md`](docs/spec/quality.md).
 
 CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-level partial staging, deep stash and worktree integration, and bulletproof safety guardrails.
 
@@ -100,7 +100,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
   - **Fast Actions**: Undo, Redo, Fetch (its arrow picks Fetch All or a Pull variant as the default), Push, Branch, Stash, Pop, Terminal, Editor, Folder and Search stay together in a dedicated wrapped Git action bar below the main toolbar at every window width, including full screen.
   - **Configured Pull**: The primary Pull action honors the configured rebase and autostash preferences; right-click offers fast-forward-only and rebase variants.
   - **Responsive behavior**: Network operations and stash creation run in the background so the UI remains responsive while Git works.
-  - **Cheap live refresh**: History is rebuilt only when refs actually move (detected from the filesystem); otherwise a refresh is a single `git status`, and remotes are fetched in the background every 5 minutes.
+  - **Cheap live refresh**: History is rebuilt only when refs actually move (detected from the filesystem); otherwise a refresh only reads the status of the working tree, in process (no git process), and remotes are fetched in the background every 5 minutes.
   - **External Directory Reveal**: One-click reveal of repository root in the system file manager.
   - **Terminal Launcher**: Launches configured terminal in the repo root.
   - **Git Console**: a bottom sliding drawer showing a live, searchable log of all executed Git commands, exit codes, execution times, and stdout/stderr output.

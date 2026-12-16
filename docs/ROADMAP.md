@@ -86,6 +86,25 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
+- [ ] **README e documenti per l'utente allineati al codice, e tenuti allineati** (Matteo, 16/12/2026; la prima fase
+  dopo la 0.33.0). La regola R2.7 e `check.sh` tengono allineate le schede, ma le frasi generali del README e della
+  guida, che nessuna scheda possiede, invecchiano senza che niente se ne accorga: il README prometteva dal 18/10
+  (`ae7a0fb7`) *instantaneous startup, < 60 MB RAM, 60+ FPS*, mai misurati e contro `docs/spec/quality.md` (QA24:
+  mezzo GB di heap per 300 000 commit). Prima della release è stata tolta solo quella frase. Tre pezzi:
+  - **La regola**: README, guida e note di release promettono solo ciò che una scheda o `quality.md` sostiene; ogni
+    numero (MB, ms, FPS, secondi) rimanda a una riga QA misurata con il suo benchmark, o la frase non c'è. In
+    `code-rules.md` accanto a R2.7, e nella skill `project-spec` (i documenti per l'utente come documenti derivati).
+  - **I controlli in `check.sh`**, come `settings_refs.py`: un numero con unità nel README o nella guida senza il suo
+    `QAnn`; le chiavi dell'esempio di `config.json` del README che non esistono in `AppConfig`; la tabella delle
+    scorciatoie contro la fonte unica; i nomi dei comandi contro la palette.
+  - **Una passata una tantum** su `README.md`, `docs/USER_GUIDE.md`, `docs/ARCHITECTURE.md`, `docs/DEVELOPMENT.md` e
+    `packaging/release-notes.md` (3–4 lettori in parallelo, come una revisione mirata): ogni affermazione contro il
+    codice o una misura, anche quelle senza numeri (*bulletproof safety guardrails*); la memoria dell'app misurata
+    davvero, su Windows con una GPU vera.
+
+  **Fatto quando** la regola è scritta, i controlli sono in `check.sh` e trovano i casi di prova, e la passata ha
+  corretto o tolto ogni frase che il codice o una misura non sostiene. **M**.
+
 - [ ] **Lettura dello stato su Windows: manca la misura del PC di lavoro** (resto della voce
   "Lettura in-process dello stato due volte più lenta di `git status` su Windows",
   `REVISIONE_VISTA_GIT_2026-11-20.md` 6.3 punto 4, review 2026-11-25 D14). **Sistemata sui nodi
