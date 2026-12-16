@@ -1,0 +1,363 @@
+# Piano della 0.34: meno difetti
+
+Stato: approvato da Matteo il 16/12/2026 (Q4, Q5, Q5b e Q6 ancora da rispondere, prima delle fasi 3 e 3b). Parte da `main` a `35161536` (la v0.33.0 e la fase dei documenti
+allineati).
+
+**Perché.** La 0.33 doveva essere la candidata alla 1.0 ([`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md)), con
+il periodo d'uso di 4 settimane subito dopo. Il 16/12/2026 Matteo ha deciso che non è ancora il momento: prima una
+versione che riduca i difetti noti. Il percorso verso la 1.0 cambia così: **0.34 = meno difetti**, poi il periodo
+d'uso (criterio 7) e la revisione completa (criterio 8).
+
+**Dove stanno i difetti oggi** (16/12/2026):
+- **66 schede *Differs***, dove il codice non mantiene ciò che la scheda promette: M1 9, M2 3, M3 14, M4 18, M5 17,
+  M6 5 (le milestone di [`docs/spec/roadmap.md`](../spec/roadmap.md));
+- i rischi RS1–RS15 di [`docs/spec/risks.md`](../spec/risks.md);
+- le voci di [`docs/ROADMAP.md`](../ROADMAP.md) con difetti che non hanno una scheda: quelle del criterio 1 (perdita
+  di dati), *Difetti del codice trovati dalla passata sui documenti*, *Correzioni della revisione mirata della 0.33*,
+  il test del drop instabile su Windows, i sottomoduli che aprono lenti, e altre sparse nelle sezioni *Media
+  priorità* e *Bassa priorità* (ogni fase sotto le nomina per titolo).
+
+**L'ordine.** Prima ciò che fa perdere lavoro o impostazioni (criterio 1 della 1.0: fasi 1–3b), poi ciò che rompe
+l'app (fase 4), poi ciò che la guida promette e il codice non fa (fase 5), poi la finestra che aspetta, cioè Windows
+con l'antivirus e i repository grandi (fasi 6–7), infine i minori visibili (fase 8). **Non entrano funzionalità
+nuove.** Restano fuori M4 e M5, che sono completezza della palette e non difetti, tranne una scheda di M5 che dice il
+falso (`diff.hex-diff`, fase 8).
+
+**Obiettivo misurabile.** Alla fine della 0.34:
+- le schede *Differs* scendono **da 66 a 34**: restano le 18 di M4 e 16 di M5;
+- da `risks.md` escono **RS1, RS2, RS3, RS4, RS5, RS9, RS11 e RS13**, e da RS14 le righe QA che ricevono un test
+  (QA15–QA19 e QA48);
+- **il criterio 1 della 1.0 non ha più voci aperte**: ognuna è corretta, oppure Matteo ha deciso che resta ed è
+  scritta nei *Limiti noti* della guida, cioè detta prima all'utente;
+- in roadmap si chiudono le voci nominate dalle fasi.
+
+**Come si lavora** (come nella 0.33):
+- una fase alla volta, ognuna in una sessione sua e in un worktree tagliato da `main` dopo il merge della fase prima;
+- **ogni difetto corretto ha un test che fallisce sul codice di oggi e passa dopo**, con il nome della scheda
+  (R11.1); il test si scrive e si vede fallire prima di correggere;
+- una scheda esce da *Differs* solo quando **tutta** la sua riga **Differs** è tolta, comprese le mezze righe sulla
+  palette o sulla guida (domanda D-C), o quando Matteo decide che il codice è giusto e la scheda cambia; l'indice si
+  aggiorna (`catalog.py --index`); `check.sh` dice *no problems*;
+- un cambiamento che si vede aggiorna nello stesso commit scheda, guida e `CHANGELOG.md` (R2.7, R2.9);
+- una fase che cambia ciò che fa un'azione git segue la skill `git-semantics` e propone la regola a Matteo prima del
+  codice;
+- ogni fase ha una contro-revisione indipendente e lancia la suite completa sul nodo Linux e sul nodo Windows e
+  clippy sui tre sistemi, una volta sola, sul codice finale (eccezione: la fase 8 ne chiede cinque su Windows per il
+  test instabile);
+- le fasi che toccano il thread della finestra (3, 4, 6a–6c, 7) danno i numeri prima e dopo (skill `performance`);
+- niente si lascia fuori in silenzio: ciò che una fase non fa va chiesto a Matteo o scritto in `docs/ROADMAP.md`;
+- il commit si fa sul sì di Matteo, nella sessione della fase; la regia fa il merge `--no-ff`, confronta l'albero e
+  chiede il push.
+
+## Fasi
+
+| Fase | Che cosa | Taglia | Stato |
+| :--- | :--- | :--- | :--- |
+| 1 | Niente si perde, prima parte: Undo del reset, temi personalizzati, scelte del merge tool, *Stash Anyway*, il messaggio perso a un `edit` del rebase | M | da fare |
+| 1b | Niente si perde, seconda parte: i repository annidati (checkout sopra un gitlink, *Deinitialize* con un `.git` rotto, discard dentro un clone in stage, *Discard all* che dice "Nothing was discarded") | M | da fare |
+| 1c | Niente si perde, terza parte: il generatore di invarianti (classi 4 e 5, "and N more", molti casi), i minori dell'autostash, il resolve-undo, l'Hard Reset su Windows | M–L | da fare |
+| 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | da fare |
+| 2b | Bersagli sbagliati senza scheda: il *Save* nell'altro repository, *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M | da fare |
+| 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | da fare |
+| 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | da fare |
+| 4 | Ciò che rompe l'app: crash log senza backtrace, worktree con `-z`, thread senza `run_caught`, immagini, reword a metà operazione | M | da fare |
+| 5 | M6: la guida dice il vero (5 schede: per ognuna si sceglie se cambia il codice o la guida) | S–M | da fare |
+| 6a | M3, prima parte: il conteggio per thread; le letture di `git config` e del disco di Settings, apertura, storia, AI | M | da fare |
+| 6b | M3, seconda parte: i `git add` dei conflitti in coda, rerere, pannello dell'operazione, `update-refs`, push dei sottomoduli | M | da fare |
+| 6c | M3, terza parte: il blame (tutta la scheda), la vista di un file, gli attributi di LFS, i budget | M | da fare |
+| 7 | I repository con centinaia di sottomoduli: l'apertura e le scansioni a ogni refresh | M | da fare |
+| 8 | I minori: della revisione mirata della 0.33, lasciati dalla 10b e 10c, testi e colori, la selezione dopo un drop sotto carico, `diff.hex-diff` | L | da fare |
+| 9 | La revisione mirata `v0.33.0..main`, le correzioni scelte (9b), poi la release | M | da fare |
+
+Stima: le fasi della 0.33 sono durate da 1 a 3 ore ciascuna; queste 15 fasi sono **4–6 giorni di lavoro**, più il
+tempo delle risposte di Matteo. È una stima, non una promessa.
+
+### Fase 1: niente si perde, prima parte
+
+- [`undo.undo`](../spec/features/undo.md) (RS1): quando `git reset --keep` rifiuta, Undo ripiega su `--mixed` e dice
+  comunque *Undid the reset*. Deve rifiutare ciò che non può rimettere esattamente, o dirlo (prima la regola).
+- [`settings.theme`](../spec/features/settings.md): *Customize*, *Save to*, *Copy →* e *Start from* scrivono sopra uno
+  slot personalizzato senza chiedere.
+- [`app.show-working-changes`](../spec/features/app.md): il comando della palette butta le scelte non salvate del
+  merge tool.
+- **Minore 18 della revisione mirata della 0.33**: *Stash Anyway* manda nel Cestino file non tracciati che
+  `git stash -u` salverebbe (una cartella al posto di un file).
+- La voce *A un `edit` del rebase senza nulla in stage, il messaggio cambiato nel pannello va perso* (S).
+
+**Fatto quando:** le tre schede sono *Documented*, ognuna con il suo test; le due voci senza scheda sono corrette con
+un test; RS1 esce da `risks.md`.
+
+### Fase 1b: niente si perde, i repository annidati
+
+Le voci di roadmap:
+- *Il checkout verso un ramo dove un gitlink di `HEAD` è un file cancella il repository* (con il suo lavoro non
+  committato, e dice solo *Checked out*);
+- *Delete e Deinitialize di un sottomodulo con un `.git` rotto in una cartella tracciata* (il `.git` cancellato senza
+  nominarlo e senza Cestino);
+- *Un repository al percorso di un file: ciò che resta*, il terzo punto (il discard scrive il file di `HEAD` dentro un
+  clone in stage, con una conferma che si contraddice);
+- *Discard all changes e i file in stage di un repository rotto* (può dire "Nothing was discarded").
+
+**Fatto quando:** ognuna è corretta con un test che fallisce prima, o Matteo ha deciso che resta ed è nei *Limiti
+noti*; le voci sono chiuse.
+
+### Fase 1c: niente si perde, il generatore e l'autostash
+
+- *Classi del generatore di invarianti non prese dalla fase 4* (le classi 4 e 5) e *Generatore: un repository tenuto
+  riassunto in "and N more" non è detto*: sono classi già note, quindi si correggono o Matteo decide, non tornano in
+  roadmap.
+- **Il generatore a molti casi**: almeno 24 000 casi su Linux e su Windows con `CTRLGIT_INVARIANT_KNOWN=fail`; `KNOWN`
+  tiene solo classi che fanno come git e lo dicono.
+- *L'autostash della configurazione: ciò che la revisione mirata della 0.31 ha lasciato*, i minori 7 e 8 (un file
+  perso senza domanda: `onbranch:` del ramo sbagliato, `gitdir:` in un worktree collegato).
+- *L'autostash della configurazione e I3: ciò che la revisione della 0.30.1 ha lasciato*, il minore 5 (il resolve-undo
+  tolto prima di un `--3way` che poi rifiuta).
+- *Hard Reset su Windows con un file tenuto aperto* (QA8): la working tree resta a metà. Domanda D-E.
+
+**Fatto quando:** le classi 4 e 5 e "and N more" sono corrette o decise; il generatore ha girato con i casi detti
+sopra e il rapporto elenca `KNOWN`; i minori dell'autostash e il resolve-undo sono corretti con un test; l'Hard Reset
+ha la decisione di Matteo, e se resta è nei *Limiti noti*.
+
+### Fase 2: M1, messaggi falsi e bersagli sbagliati
+
+- [`stash.apply`](../spec/features/stash.md) e [`stash.pop`](../spec/features/stash.md): uno stash applicato in
+  conflitto dice *continue, or abort*, ma non c'è niente da continuare o interrompere;
+- [`reflog.lost-commits`](../spec/features/reflog.md): dopo *Cancel* dice *No lost commits*, e cambiando scheda la
+  ricerca non si ferma;
+- [`pick.cherry-pick`](../spec/features/pick.md): D27, la fermata si chiama *Rebase* nella finestra; più la frase
+  della guida;
+- [`remote.edit-url`](../spec/features/remote.md): togliere *Use separate Push URL* lascia il vecchio `pushurl`, e i
+  push continuano ad andare al vecchio indirizzo; più il comando della palette che la scheda chiede;
+- [`patch.export-archive`](../spec/features/patch.md): una destinazione relativa crea la cartella dove è partita l'app;
+  più la sezione della guida;
+- il test di [`tag.delete-remote`](../spec/features/tag.md), che è *Documented* ma senza un test col suo nome, e
+  M1 lo chiede per ogni scheda.
+
+**Fatto quando:** le cinque schede sono *Documented*, ognuna con il suo test, e `tag.delete-remote` ha il suo; RS9
+esce da `risks.md`; M1 è chiusa in `docs/spec/roadmap.md` e in `docs/ROADMAP.md`. RS2 esce nella fase 3b, perché
+comprende anche `settings.import` (e la riga di RS2 che nomina `branch.delete-remote`, già *Documented*, si corregge
+qui).
+
+### Fase 2b: bersagli sbagliati senza scheda
+
+Le voci di roadmap:
+- il minore 21 della revisione del 07/12 (`merge_save_queued` non porta la radice): un *Save* confermato dopo un cambio
+  di repository può scrivere un file con lo stesso percorso **nell'altro repository** (S, grave);
+- il minore 14 della stessa revisione: *Cancel* non ferma un lato o un *Restart* in coda, mentre la barra dice
+  *Cancelled*;
+- *Nomi ambigui rimasti fuori*: *Pull From…* prende il tag invece del ramo e dice di aver fatto, *Create Branch Here*
+  prende il tag;
+- *Rami tenuti da un rebase con `--update-refs` in un altro worktree*: un drop sposta un ramo che un altro worktree
+  tiene;
+- *Il controllo dei sottomoduli prima del push legge `.gitmodules` dalla working tree*.
+
+**Fatto quando:** ognuna è corretta con un test che fallisce prima, o Matteo ha deciso di lasciarla; le voci sono
+chiuse.
+
+### Fase 3: M2, `config.json` senza perdite
+
+Serve prima la risposta di Matteo a Q4, Q5 e Q5b (sotto, con le proposte).
+- [`settings.read`](../spec/features/settings.md): un file che c'è ma non si legge dà i valori di partenza e il
+  salvataggio dopo li scrive sopra; un solo `config.json.bak`, sovrascritto da una riparazione dopo; un file di una
+  versione più nuova, con le chiavi che non conosce rimesse ai valori di partenza e riscritte.
+- [`settings.save`](../spec/features/settings.md): più istanze senza coordinamento (l'ultima che salva vince); la
+  scrittura sul posto quando il rename fallisce; il cursore che scrive `config.json` a ogni fotogramma sul thread della
+  finestra (anche RS4); gli errori di `let _ = save_config(…)` buttati.
+
+**Fatto quando:** le due schede sono *Documented*; i criteri d'uscita di M2 per questi casi sono veri (un
+`config.json` che non si legge è ancora lì, uguale, dopo ogni salvataggio, uscita compresa; due istanze che cambiano
+le stesse liste, per esempio i repository recenti o fidati, tengono le modifiche di tutte e due); i numeri prima e
+dopo del cursore.
+
+### Fase 3b: M2, il resto
+
+- [`settings.import`](../spec/features/settings.md): l'import non chiede e sostituisce ciò che *Reset Defaults* tiene
+  (repository fidati, ciò che ogni repository nasconde, istruzioni dell'AI, account e server); **cancella dal
+  portachiavi i token dei server che il file non ha** (`secrets.rs:252-263`); manca il comando della palette che la
+  scheda chiede.
+- **`ctrlgit.ai` letto a metà si azzera e accende l'AI**: `AiConfig` (`ai.rs:172`) non ha `#[serde(default)]`, e
+  `AiConfig::default()` ha `enabled: true`.
+- `commit-messages.json` (Q6) e la sua unione fra istanze (Q4).
+- `secrets::save` che ricostruisce le voci `forge:` dagli account che conosce: va controllato se cancella un token
+  aggiunto da un'altra istanza.
+- RS13: i test di `ctrlgit-core` non leggono la configurazione git di chi li lancia; con lo stesso tema, i test
+  instabili `inproc_setting` e del flag `inproc` spento senza lock, e `CTRLGIT_CONFIG_DIR` che non isola il
+  portachiavi (sezione 4 della roadmap).
+
+**Fatto quando:** `settings.read`, `settings.save` e `settings.import` sono *Documented*; `ctrlgit.ai` parziale ha un
+test; un `commit-messages.json` rovinato o oltre 4 MB non perde niente, con una migrazione e un test che legge un file
+vecchio registrato (come chiede `data.md`); RS2, RS3 e RS13 escono da `risks.md`; M2 è chiusa.
+
+### Fase 4: ciò che rompe l'app
+
+Dalla voce *Difetti del codice trovati dalla passata sui documenti*:
+- il crash log senza backtrace (`Backtrace::capture` in `apps/ctrlgit/src/main.rs:78`; `force_capture`), con un test:
+  QA48 esce da RS14 e da *senza test* in `quality.md`;
+- le worktree lette senza `-z` (da git 2.36; prima, il formato di oggi), con un test su un percorso con spazi agli
+  estremi;
+- i due thread senza `run_caught` (la lista dei file di Compare, la pagina della storia), con un test di un panic;
+- le immagini BMP, ICO e TIFF mandate al visore che non le legge: su Linux falliscono tutte e tre; su Windows BMP si
+  legge e su macOS TIFF, perché altri crate accendono quei formati (domanda D-A); il test che fallisce prima usa ICO,
+  o gira su Linux;
+- riformulare l'ultimo commit durante un'operazione ferma (domanda D-B), legato alla fase 1 (il messaggio a un `edit`).
+
+**Fatto quando:** ognuno è corretto con il suo test; i punti di questa voce che vanno nella fase 8 (testi e colori)
+sono detti lì.
+
+### Fase 5: la guida dice il vero
+
+M6, 5 schede (RS11): [`compare.edit-file`](../spec/features/compare.md) (`Esc`),
+[`conflict.resolve`](../spec/features/conflict.md) (`Ctrl+S` nel merge tool, compresa la riga della pagina
+*Keyboard Shortcuts*), [`diff.edit-file`](../spec/features/diff.md) (`ctrlgit.editor.lineEnding` ignorato
+dall'editor), [`history.line-history`](../spec/features/history.md) (le righe del file com'era in un commit),
+[`history.files-tab`](../spec/features/history.md) (la lista non riletta). Per ognuna si propone a Matteo se cambiare
+il codice (di solito: la guida promette la cosa giusta) o la guida.
+
+**Fatto quando:** nessuna delle cinque ha più la riga **Differs**; RS11 esce da `risks.md`; M6 è chiusa.
+
+### Fasi 6a, 6b, 6c: la finestra non aspetta mai
+
+M3, 14 schede (RS4, RS5, e RS14 per QA15–QA19), divise in tre fasi:
+- **6a**: prima di tutto **il conteggio per thread**. Oggi niente conta i processi git o le letture del disco per
+  thread: si mette un segno del thread della finestra in `git/exec.rs` per i processi git, e un involucro per le letture
+  del disco che contano (si dice quali sono contate). Poi [`settings.autocrlf`](../spec/features/settings.md) e
+  [`settings.open`](../spec/features/settings.md) (le letture di `git config` di Settings, un solo percorso),
+  [`repo.open`](../spec/features/repo.md) (`commit.gpgSign` a ogni apertura e cambio di scheda),
+  [`graph.load-more`](../spec/features/graph.md) (`rev-list --count`), [`ai.commit-message`](../spec/features/ai.md)
+  (la ricerca della CLI).
+- **6b**: [`conflict.save`](../spec/features/conflict.md), [`conflict.mark-resolved`](../spec/features/conflict.md),
+  [`conflict.open-in-merge-tool`](../spec/features/conflict.md) (i `git add` in coda),
+  [`conflict.rerere-run`](../spec/features/conflict.md) (più la guida, che non nomina rerere),
+  [`operation.panel`](../spec/features/operation.md), [`rebase.update-refs`](../spec/features/rebase.md),
+  [`submodule.push-first`](../spec/features/submodule.md).
+- **6c**: [`history.blame`](../spec/features/history.md), tutta la scheda: disegnato per intero (RS5), lo spazio bianco
+  cambiato sul file di un commit che legge il blame della working tree, *Loading…* che resta passando a un altro
+  file, la riga di Settings che promette un blame in linea che non c'è, il comando della palette che manca;
+  [`diff.file-view`](../spec/features/diff.md) (il file letto per intero e `git show`); il residuo della 10b, senza
+  scheda (la prima lettura degli attributi di LFS, fino a 25 ms); i budget di QA15–QA19.
+
+**I budget si provano con conteggi**, non con tempi nella suite (i test a tempo sono instabili, `AGENTS.md`): zero
+processi git e zero letture contate sul thread della finestra per l'azione di ogni scheda; i tempi si misurano con i
+benchmark, fuori da `cargo test`, con le soglie.
+
+**Fatto quando:** ogni fase ha le sue schede *Documented*, con i numeri prima e dopo su Linux e Windows; alla fine
+della 6c i criteri d'uscita di M3 sono veri (il blame di un file di 100 000 righe disegna solo le righe a schermo);
+RS4 e RS5 escono da `risks.md`; M3 è chiusa.
+
+### Fase 7: centinaia di sottomoduli
+
+- *Un repository con centinaia di sottomoduli si apre lento*: con 600 sottomoduli la finestra resta su *Loading* 25–30
+  s sul nodo Windows, con circa 1 800 processi git all'apertura, tre per sottomodulo.
+- *Scansioni O(modifiche × submoduli) a ogni refresh*.
+
+Spostare le letture per sottomodulo più tardi deve tenere il **controllo di fiducia** (`config --list --show-scope`)
+prima di qualsiasi git in quel sottomodulo.
+
+**Fatto quando:** quel repository (sezione 4 delle prove Windows della 0.33) mostra il grafo **entro 3 s** sul nodo
+Windows (QA16), con un numero di processi git all'apertura che non cresce con i sottomoduli; il refresh non fa più
+scansioni per ogni coppia modifica × sottomodulo; numeri prima e dopo; le due voci sono chiuse.
+
+### Fase 8: i minori
+
+Taglia L: se la sessione la trova troppo grande, si divide in 8 e 8b e lo dice prima di cominciare.
+- La voce *Correzioni della revisione mirata della 0.33*: i minori 4, 6, 8, 9, 10, 12, 13, 23, 26 (il **21** resta
+  con la voce dei nomi B1/B2, che è L da sola); i punti *Fuori dal diff* (la conferma del force delete che dice
+  "permanently discard", la PR del ramo verso sé stesso, `recentRepos` dalla riga di comando, *Saved in the system
+  keychain* con *No token set*); i lasciati della 10b (cherry-pick e revert sul commit di uno stash, prima
+  `git-semantics`; il dialogo del push rifiutato che non nomina il tag; le virgolette di `tracked_patterns`; il
+  modello della 0.32 che riconosce il portachiavi bloccato solo dalla parola `locked`; `uses_lfs` e *Track/Untrack*
+  che in *Git only* leggono solo il `.gitattributes` della radice); i due residui della 10c.
+- Dalla voce *Difetti del codice trovati dalla passata sui documenti*: i testi dell'interfaccia sbagliati (non la riga
+  `Ctrl+S`, che è della fase 5), i colori di pericolo mancanti, i colori scritti a mano (R10.6).
+- **La selezione dopo un drop sotto carico** (la voce del test `rewrite::fd_drop_a_shift_click_range_with_delete`
+  instabile su Windows): un difetto visibile, la selezione finisce una riga più giù.
+- [`diff.hex-diff`](../spec/features/diff.md) (M5): dice *Hex diff viewer enabled* e non fa niente; è un messaggio
+  falso, quindi entra qui.
+
+**Fatto quando:** ogni punto è corretto con un test che fallisce senza la correzione, o Matteo ha deciso di
+lasciarlo; la selezione dopo un drop si calcola sullo stato di prima, con un test che fa cadere un refresh a metà del
+rebase, e 5 suite complete sul nodo Windows senza quel fallimento; le voci di roadmap sono chiuse.
+
+### Fase 9: la revisione mirata e la release
+
+Come la fase 10 della 0.33: lettori in parallelo su `v0.33.0..main`, percorsi nella finestra vera su Linux e Windows,
+contro-revisione di ogni importante, il documento `REVISIONE_MIRATA_0.34.md`, le correzioni scelte da Matteo in una
+fase 9b, poi `/release`, che lancia Matteo (o la regia, se lui lo chiede).
+
+## Che cosa resta fuori, e perché
+
+- **M4 e M5** tranne `diff.hex-diff` (34 schede, RS6, RS7, RS8, RS10): comandi che mancano nella palette, o che sono
+  offerti quando non possono girare. Sono completezza: niente si perde e niente si rompe. Vanno in una versione dopo,
+  quando Matteo lo decide.
+- **Il confronto delle 330 schede con il codice** (L): trova difetti, non li corregge; meglio dopo questa versione.
+- **Un SVG costruito apposta può ancora chiudere l'app**: la correzione è decodificare in un processo figlio (L).
+  Domanda D-F.
+- **I limiti dove git cancella file ignorati senza dirlo** (il rebase che mette da parte, `gc` che pota le copie messe
+  da parte): il criterio 1 vuole che si dicano prima. Domanda D-D.
+- **Limiti misurati su Windows, senza perdita di dati**: QA46 (`index.lock` lasciato dopo *Cancel*), QA63 (il difftool
+  oltre 834 percorsi), l'albero toccato riletto a ogni refresh (1,1–1,2 s), `GIT_NO_LAZY_FETCH`, l'editor del rebase
+  rifiutato che non tiene il piano modificato. Restano in roadmap per una versione dopo, salvo diversa decisione.
+- **La misura della lettura dello stato sul PC di lavoro** e **la memoria dell'app** su Windows con una GPU vera:
+  servono il PC di Matteo o il suo Task Manager, non i nodi.
+- **macOS** (RS15): non prima della 1.0 (D19).
+- **Le regole *Target*** (RS12): si rispettano nel codice toccato comunque.
+
+## Che cosa serve da Matteo
+
+- **Prima di approvare il piano**: le domande D-C, D-D, D-E e D-F, che cambiano che cosa entra.
+- **Prima della fase 3**: Q4, Q5 e Q5b. **Prima della 3b**: Q6.
+- D-A e D-B, al più tardi quando la fase 4 le chiede.
+- Le regole proposte dalle fasi che cambiano ciò che fa un'azione git.
+- Il sì al commit di ogni fase, nella sua sessione.
+
+## Domande per Matteo (risposte nelle *Decisioni prese*)
+
+- **Q4 — Più istanze di CtrlGit e lo stesso `config.json`.** Oggi ognuna salva tutta la sua copia e l'ultima vince, e
+  le due finestre spesso cambiano **le stesse** chiavi (repository recenti, fidati, nascosti, gruppi). **Proposta**:
+  al salvataggio si rilegge il file e si fa un merge a tre (la base che questa istanza aveva letto, il file di adesso,
+  la copia di questa istanza), elemento per elemento per le liste e le mappe per repository; le chiavi della finestra
+  (`openRepoTabs`, `lastOpenedRepo`) restano di chi salva; un lock solo per la durata della scrittura. Per
+  `commit-messages.json`, l'unione per repository. La finestra sola (la seconda apertura passa il repository alla
+  prima) è un cambiamento di prodotto, da decidere a parte.
+- **Q5 — Un `config.json` che c'è ma non si legge.** **Proposta**: si riprova a leggerlo qualche volta (su Windows il
+  caso tipico è un file che un'altra istanza sta rinominando); se ancora non si legge, l'app parte con i valori di
+  partenza ma **non scrive più `config.json`**, uscita compresa, e lo dice con il percorso e un pulsante *Retry*; i
+  salvataggi riprendono dopo una lettura riuscita. I backup diventano datati e con un numero massimo, invece del solo
+  `config.json.bak`.
+- **Q5b — Un `config.json` di una versione più nuova.** Oggi le chiavi che questa versione non conosce tornano ai
+  valori di partenza e vengono riscritte. **Proposta**: le chiavi sconosciute si tengono e si riscrivono come sono.
+- **Q6 — `commit-messages.json` rovinato o troppo grande.** Oggi si legge vuoto e si sostituisce al commit dopo; oltre
+  4 MB si sostituisce. **Proposta**: una versione nel file; se non si legge, se ne fa una copia da parte e si parte
+  vuoti; oltre il limite si tolgono i messaggi più vecchi invece di sostituire tutto.
+- **D-A — Le immagini BMP, ICO e TIFF.** **Proposta**: accendere quei formati nel crate `image` (qualche centinaio di
+  KB in più), `ico` compreso, con il limite di pixel e i panic presi che il visore ha già; il decoder TIFF aggiunge
+  superficie d'attacco su un file del repository, e il limite la tiene.
+- **D-B — Riformulare l'ultimo commit durante un'operazione ferma.** Oggi fa `commit --amend --only` sul commit appena
+  riapplicato, senza dirlo. **Proposta**, come git: a un `edit` del rebase lo si permette e si nomina il commit (git
+  dice "You can amend the commit now"); a una fermata su un conflitto lo si rifiuta con il motivo (`HEAD` è il commit
+  prima); durante un cherry-pick lo si rifiuta, come `git cherry-pick` ("cannot amend").
+- **D-C — Le mezze righe sulla palette e sulla guida dentro le schede di M1, M2, M3.** Sei schede (`remote.edit-url`,
+  `settings.import`, `history.blame`, `patch.export-archive`, `conflict.rerere-run`, `pick.cherry-pick`) hanno nella
+  riga **Differs** anche un comando della palette che manca o una sezione della guida. **Proposta**: farle nella loro
+  fase, perché sono piccole e la scheda si chiude intera; l'alternativa è spostarle su schede di M4.
+- **D-D — I limiti dove git cancella file ignorati senza dirlo.** Il criterio 1 vuole che siano detti prima.
+  **Proposta**: nella 0.34 la domanda prima dell'azione dice che cosa git cancellerà (S–M); il cambiamento di
+  comportamento, se serve, dopo.
+- **D-E — Hard Reset su Windows con un file tenuto aperto.** La working tree resta a metà. **Proposta**: la fase 1c
+  prova la correzione (la lettura dei file tenuti aperti prima del reset, che lo rifiuta con il nome del file); se non
+  si può, resta come limite nella guida.
+- **D-F — L'SVG che chiude l'app.** **Proposta**: resta un limite nella 0.34 (la correzione è L), scritto nei *Limiti
+  noti*; si fa in una versione dopo.
+
+## Decisioni prese
+
+### 16/12/2026
+
+- **Il piano** è approvato com'è, con le 15 fasi e l'ordine scritto sopra.
+- **D-C**: le mezze righe sulla palette e sulla guida si fanno nella fase della loro scheda, che così si chiude intera.
+- **D-D**: nella 0.34 la domanda prima dell'azione dice quali file ignorati git cancellerà; un cambiamento di
+  comportamento, se serve, dopo.
+- **D-E**: la fase 1c prova a rifiutare l'Hard Reset su Windows quando un file è tenuto aperto, con il nome del file;
+  se non si può, resta come limite nella guida.
+- **D-F**: l'SVG che può chiudere l'app resta un limite nella 0.34, scritto nei *Limiti noti*.
+- Restano da rispondere Q4, Q5 e Q5b (prima della fase 3), Q6 (prima della 3b), D-A e D-B (nella fase 4).
