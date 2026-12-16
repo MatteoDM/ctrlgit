@@ -105,6 +105,26 @@ Tra parentesi, i client che ce l'hanno.
   **Fatto quando** la regola è scritta, i controlli sono in `check.sh` e trovano i casi di prova, e la passata ha
   corretto o tolto ogni frase che il codice o una misura non sostiene. **M**.
 
+- [ ] **Rendere pubblico il repository** (Matteo, 16/12/2026: dopo la 0.33.0, nella stessa fase della voce qui sopra).
+  Oggi è privato. Nella storia non ci sono segreti veri (16/12/2026: token GitHub, GitLab, OpenAI, AWS e chiavi private
+  cercati in tutti i 1034 commit; solo segnaposto dei test e dei documenti), c'è la licenza MIT, e l'albero non nomina
+  altri client. Prima di pubblicare:
+  - **La storia nomina gli altri client** (GitKraken in 96 commit, GitHub Desktop in 31, e altri), mentre l'albero usa
+    gli pseudonimi. **Decisione di Matteo, da prendere all'inizio della fase**: pubblicare così, riscrivere la storia
+    (nuovi SHA e tag, un force push), o aprire un repository pubblico nuovo da un'istantanea pulita e tenere questo
+    come repository di lavoro.
+  - I documenti di lavoro in italiano (`docs/reviews`, 64 file, 16 MB; `docs/ROADMAP.md`): pubblici come trasparenza,
+    o fuori dalla parte pubblica.
+  - `AGENTS.md` e le skill descrivono i nodi (nomi delle macchine, utente, percorsi, alias SSH; nessun indirizzo).
+  - Le email dei commit, quelle di altri due contributori comprese: chiedere a loro; per i prossimi commit l'indirizzo
+    noreply di GitHub.
+  - Un `SECURITY.md`, con la segnalazione privata delle vulnerabilità di GitHub (CtrlGit tiene token e chiavi SSH).
+  - Da pubblico: le Actions sui runner standard sono gratuite (CI e release di nuovo su Actions, vedi la skill
+    `release`) e la firma del codice gratuita per i progetti open source (SignPath) chiude la voce *Firma del codice*.
+
+  **Fatto quando** Matteo ha deciso della storia, i punti qui sopra sono fatti o decisi, e il repository è pubblico.
+  **S–M** senza riscrivere la storia.
+
 - [ ] **Lettura dello stato su Windows: manca la misura del PC di lavoro** (resto della voce
   "Lettura in-process dello stato due volte più lenta di `git status` su Windows",
   `REVISIONE_VISTA_GIT_2026-11-20.md` 6.3 punto 4, review 2026-11-25 D14). **Sistemata sui nodi
