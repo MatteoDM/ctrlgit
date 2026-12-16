@@ -53,7 +53,7 @@ falso (`diff.hex-diff`, fase 8).
 
 | Fase | Che cosa | Taglia | Stato |
 | :--- | :--- | :--- | :--- |
-| 1 | Niente si perde, prima parte: Undo del reset, temi personalizzati, scelte del merge tool, *Stash Anyway*, il messaggio perso a un `edit` del rebase | M | da fare |
+| 1 | Niente si perde, prima parte: Undo del reset, temi personalizzati, scelte del merge tool, *Stash Anyway*, il messaggio perso a un `edit` del rebase | M | fatta: 16/12/2026, le tre schede *Documented*, RS1 tolto, il minore 18 e il messaggio all'`edit` corretti, ognuno con il suo test |
 | 1b | Niente si perde, seconda parte: i repository annidati (checkout sopra un gitlink, *Deinitialize* con un `.git` rotto, discard dentro un clone in stage, *Discard all* che dice "Nothing was discarded") | M | da fare |
 | 1c | Niente si perde, terza parte: il generatore di invarianti (classi 4 e 5, "and N more", molti casi), i minori dell'autostash, il resolve-undo, l'Hard Reset su Windows | M–L | da fare |
 | 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | da fare |
@@ -361,3 +361,26 @@ fase 9b, poi `/release`, che lancia Matteo (o la regia, se lui lo chiede).
   se non si può, resta come limite nella guida.
 - **D-F**: l'SVG che può chiudere l'app resta un limite nella 0.34, scritto nei *Limiti noti*.
 - Restano da rispondere Q4, Q5 e Q5b (prima della fase 3), Q6 (prima della 3b), D-A e D-B (nella fase 4).
+
+### 16/12/2026, fase 1
+
+- **Undo di un reset**: il modo si legge dai file che il reset cambia. L'indice li ha come prima (un `--soft`) →
+  `reset --soft`; altrimenti la working tree li ha come prima (un `--mixed` con i file intatti) → le loro voci
+  dell'indice come prima, poi `reset --soft`; altrimenti `reset --keep`, e se git rifiuta Undo rifiuta con il motivo
+  e i file, senza toccare niente. Mai più il ripiego su `--mixed`. Undo scrive nel reflog quale dei tre ha fatto e
+  Redo rifà lo stesso. Limite accettato: dopo un `--mixed` seguito da modifiche agli stessi file Undo rifiuta (non si
+  distingue da un `--hard`); la guida lo dice.
+- **Reset fatto a mano**: si annulla con la stessa regola; si corregge la skill `git-semantics`, che lo metteva fra
+  i rifiutati.
+- ***Stash Anyway*** (minore 18): come `git stash -u`, nel Cestino vanno solo i file ignorati della cartella che sta
+  dove l'ultimo commit ha un file, uno per uno; i non tracciati vanno nello stash.
+- **Temi**: prima di scrivere sopra uno slot personalizzato con colori suoi (non vuoto e diverso da ciò che si
+  scrive) si chiede sul posto, *Replace the colors of '<slot>'?*, con **Cancel** e **Replace**.
+- Il messaggio a un `edit` del rebase senza nulla in stage si fa con `git commit --amend` prima del continue (la
+  prima delle due correzioni che la voce di roadmap proponeva), come D-B propone per un `edit`. Con `-n`, come il
+  continue di git e i reword di CtrlGit: gira solo `prepare-commit-msg`. Non con modifiche fuori stage, che git
+  rifiuta di continuare (altrimenti il commit veniva rinominato e un messaggio corretto dopo il rifiuto si perdeva).
+- Dalla contro-revisione: Undo e Redo di un reset rifiutano subito con file in conflitto (uno stash applicato in
+  conflitto); la domanda dei temi se ne va con la pagina (altra scheda, altra pagina di Settings, *Reset Defaults*);
+  *Show Working Changes* con scelte non salvate mostra comunque il grafo; *Stash Anyway* mette nel Cestino come
+  una sola una cartella tutta ignorata.

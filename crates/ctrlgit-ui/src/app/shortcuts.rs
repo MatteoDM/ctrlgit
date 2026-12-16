@@ -81,19 +81,28 @@ impl CtrlGitApp {
         true
     }
 
+    /// Whether the merge tool is open with picks not saved yet; if so the status says how to
+    /// keep or drop them. What would close the merge tool asks this first and does nothing then.
+    pub(super) fn merge_tool_picks_not_saved(&mut self) -> bool {
+        let Some(editor) = self.inspector_state.conflict_editor.as_ref() else {
+            return false;
+        };
+        if !editor.has_unsaved_work() {
+            return false;
+        }
+        let path = editor.path.clone();
+        self.set_status(format!(
+            "Your picks in the merge tool for '{path}' are not saved: save them, or close the merge tool to drop them"
+        ));
+        true
+    }
+
     /// The mouse's back button or Alt+← with the merge tool on screen: it closes, as a diff
     /// does, unless its picks are not saved yet (a back button is easily pressed): then the
     /// status says how to keep or drop them, and nothing else moves.
     fn close_merge_tool_from_the_back_keys(&mut self) {
         self.back_keys_taken = true;
-        let Some(editor) = self.inspector_state.conflict_editor.as_ref() else {
-            return;
-        };
-        if editor.has_unsaved_work() {
-            let path = editor.path.clone();
-            self.set_status(format!(
-                "Your picks in the merge tool for '{path}' are not saved: save them, or close the merge tool to drop them"
-            ));
+        if self.inspector_state.conflict_editor.is_none() || self.merge_tool_picks_not_saved() {
             return;
         }
         self.inspector_state.conflict_editor = None;

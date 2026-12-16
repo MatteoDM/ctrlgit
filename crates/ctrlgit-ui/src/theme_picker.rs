@@ -42,6 +42,7 @@ pub fn render_theme_picker(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
     });
 
     ui.add_space(8.0);
+    changed |= render_slot_question(ui, config);
     if let Some(slot) = custom_slot_index(&config.ui_theme) {
         changed |= custom_theme_editor(ui, config, slot);
     } else if let Some(preset) = preset(&config.ui_theme) {
@@ -52,9 +53,7 @@ pub fn render_theme_picker(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
                     .color(text_muted()),
             );
             if ui.button(format!("Customize {}", preset.name)).clicked() {
-                update_custom_slot_colors(config.custom_theme_slot_mut(0), &preset.colors);
-                config.ui_theme = CUSTOM_THEME_ID.to_string();
-                changed = true;
+                changed |= write_slot(ui, config, 0, preset.colors, true);
             }
             for slot in 1..CUSTOM_THEME_SLOT_COUNT {
                 let slot_label = custom_slot_display_name(slot, config.custom_theme_slot(slot));
@@ -67,14 +66,122 @@ pub fn render_theme_picker(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
                     ))
                     .clicked()
                 {
-                    update_custom_slot_colors(config.custom_theme_slot_mut(slot), &preset.colors);
-                    config.ui_theme = custom_slot_id(slot).to_string();
-                    changed = true;
+                    changed |= write_slot(ui, config, slot, preset.colors, true);
                 }
             }
         });
     }
     changed
+}
+
+/// A write over a custom slot whose colors it would lose, waiting for *Replace* or *Cancel*.
+#[derive(Clone, Copy)]
+struct SlotReplace {
+    slot: usize,
+    colors: ThemeColors,
+    /// Whether the slot becomes the theme in use once written (**Customize**, **Save to**).
+    choose: bool,
+}
+
+fn slot_question_id() -> egui::Id {
+    egui::Id::unique("theme_picker_slot_replace")
+}
+
+/// Drops the question of a write over a custom slot: asked in place, it goes with the page
+/// however it is left (another tab, another page of Settings) and with *Reset Defaults*, as the
+/// question of *Reset Defaults* does, instead of waiting there to write colors chosen before.
+pub fn forget_slot_question(ctx: &egui::Context) {
+    ctx.data_mut(|data| data.remove::<SlotReplace>(slot_question_id()));
+}
+
+/// Whether writing `colors` over `slot_map` loses colors of its own: a slot with colors other
+/// than these (its name aside, which a write keeps).
+fn loses_colors(
+    slot_map: &std::collections::BTreeMap<String, String>,
+    colors: &ThemeColors,
+) -> bool {
+    let mut own = slot_map.clone();
+    own.remove(CUSTOM_THEME_NAME_KEY);
+    !own.is_empty() && own != custom_theme_map(colors)
+}
+
+/// Writes `colors` in `slot`, its name kept, and with `choose` makes it the theme in use; returns
+/// whether the config changed. Over a slot holding colors of its own the write waits for the
+/// question [`render_slot_question`] asks instead: **Customize**, **Save to**, **Copy →** and
+/// *Start from* wrote over it unasked, and those colors were kept nowhere else.
+fn write_slot(
+    ui: &mut Ui,
+    config: &mut CtrlGitConfig,
+    slot: usize,
+    colors: ThemeColors,
+    choose: bool,
+) -> bool {
+    if loses_colors(config.custom_theme_slot(slot), &colors) {
+        ui.data_mut(|data| {
+            data.insert_temp(
+                slot_question_id(),
+                SlotReplace {
+                    slot,
+                    colors,
+                    choose,
+                },
+            )
+        });
+        return false;
+    }
+    ui.data_mut(|data| data.remove::<SlotReplace>(slot_question_id()));
+    replace_slot(
+        config,
+        SlotReplace {
+            slot,
+            colors,
+            choose,
+        },
+    );
+    true
+}
+
+fn replace_slot(config: &mut CtrlGitConfig, write: SlotReplace) {
+    update_custom_slot_colors(config.custom_theme_slot_mut(write.slot), &write.colors);
+    if write.choose {
+        config.ui_theme = custom_slot_id(write.slot).to_string();
+    }
+}
+
+/// The question of a write over a custom slot's own colors, asked in place under the cards:
+/// *Replace the colors of '<slot>'? They are kept nowhere else.* **Cancel** / **Replace**.
+/// Returns whether the config changed.
+fn render_slot_question(ui: &mut Ui, config: &mut CtrlGitConfig) -> bool {
+    let Some(pending) = ui.data(|data| data.get_temp::<SlotReplace>(slot_question_id())) else {
+        return false;
+    };
+    let name = custom_slot_display_name(pending.slot, config.custom_theme_slot(pending.slot));
+    let mut answered = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            egui::RichText::new(format!(
+                "Replace the colors of '{name}'? They are kept nowhere else."
+            ))
+            .color(warning()),
+        );
+        if ui.button("Cancel").clicked() {
+            answered = Some(false);
+        }
+        if ui.button("Replace").clicked() {
+            answered = Some(true);
+        }
+    });
+    ui.add_space(8.0);
+    match answered {
+        Some(replace) => {
+            ui.data_mut(|data| data.remove::<SlotReplace>(slot_question_id()));
+            if replace {
+                replace_slot(config, pending);
+            }
+            replace
+        }
+        None => false,
+    }
 }
 
 /// A miniature of the app in `colors`: the chrome of the sidebar and toolbar around the content,
@@ -350,13 +457,13 @@ fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig, slot: usize) -> 
                 ))
                 .clicked()
             {
-                update_custom_slot_colors(config.custom_theme_slot_mut(other_slot), &colors);
-                changed = true;
+                changed |= write_slot(ui, config, other_slot, colors, false);
             }
         }
     });
     ui.add_space(4.0);
 
+    let mut start_from = None;
     ui.horizontal(|ui| {
         ui.label(
             egui::RichText::new("Start from")
@@ -368,12 +475,15 @@ fn custom_theme_editor(ui: &mut Ui, config: &mut CtrlGitConfig, slot: usize) -> 
             .show_ui(ui, |ui| {
                 for preset in PRESETS {
                     if ui.selectable_label(false, preset.name).clicked() {
-                        colors = preset.colors;
-                        colors_changed = true;
+                        start_from = Some(preset.colors);
                     }
                 }
             });
     });
+    if let Some(preset_colors) = start_from {
+        changed |= write_slot(ui, config, slot, preset_colors, false);
+        colors = resolve_theme(slot_id, config.custom_theme_slot(slot));
+    }
     // On a line of its own, wrapped: after the preset on one line, with a large font in a narrow
     // window, it widened the page past the window and pushed the colors' third column out of it.
     ui.add(

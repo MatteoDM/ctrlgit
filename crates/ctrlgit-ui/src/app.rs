@@ -2641,10 +2641,17 @@ impl CtrlGitApp {
         );
     }
 
-    /// Selects the working tree, so the inspector lists the uncommitted changes.
-    fn show_working_changes(&mut self) {
+    /// Selects the working tree, so the inspector lists the uncommitted changes. With picks of
+    /// the merge tool not saved it brings the graph and the merge tool on screen and says how to
+    /// keep or drop them, as the back keys do: closing the merge tool would drop them unasked.
+    /// Returns whether the working changes are shown: a caller that goes on to use the commit box
+    /// stops otherwise, leaving that sentence in the status bar.
+    fn show_working_changes(&mut self) -> bool {
         self.active_tab = AppTab::Graph;
         self.bisect_open = false;
+        if self.merge_tool_picks_not_saved() {
+            return false;
+        }
         self.editor_file_path = None;
         self.selected_hashes.clear();
         self.selected_hashes.insert("WORKTREE".to_string());
@@ -2658,6 +2665,7 @@ impl CtrlGitApp {
         self.inspector_state.is_working_tree = true;
         self.inspector_state.is_staged = false;
         self.graph_state.scroll_to_hash = Some("WORKTREE".to_string());
+        true
     }
 
     /// `paths` and, for each staged rename among them, its old name: unstaging or discarding
@@ -5855,6 +5863,7 @@ impl eframe::App for CtrlGitApp {
             // Asked in place, the question of *Reset Defaults* goes with the page however it is
             // left (Esc, Ctrl+,, a tab): it is not waiting there when Settings opens again.
             self.settings_state.confirm_reset = false;
+            crate::theme_picker::forget_slot_question(ui.ctx());
             crate::settings::receive_ssh_answers(
                 ui.ctx(),
                 &mut self.config,

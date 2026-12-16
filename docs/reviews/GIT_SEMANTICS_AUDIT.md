@@ -2319,3 +2319,35 @@ dieci estensioni della 2.56 vanno come prima (`KNOWN_EXTENSIONS`). Letto in proc
 mette da parte i file non ha una domanda: nel caso peggiore lascia fare a git ciò che git
 farebbe. Test: `tests/unknown_extensions.rs`,
 `every_guard_question_says_an_unknown_extension_may_leave_its_list_incomplete`.
+
+### 58. Undo di un reset che ripiegava su `--mixed`, e *Stash Anyway* che metteva nel Cestino ciò che lo stash salva (piano della 0.34, fase 1, 16/12/2026)
+
+**Undo di un reset** (RS1, scheda `undo.undo`). La voce del reflog (`reset: moving to …`) non dice il modo.
+CtrlGit faceva `reset --keep` e, se git rifiutava, `reset --mixed`: dopo un hard reset con un file cambiato dopo,
+il ramo tornava indietro, i file restavano quelli del reset (le "modifiche" che disfanno il commit) e la barra
+diceva *Undid the reset*. Provato con Git 2.56.0: `--keep` riesce dopo un `--soft` e dopo un `--hard` intatto,
+rifiuta dopo un `--mixed` (dove `--mixed` sarebbe giusto) e dopo un `--hard` con un file toccato. Regola decisa da
+Matteo (16/12/2026): il modo si legge dai file che il reset cambia: l'indice li ha come prima (`--soft`) →
+`reset --soft`; altrimenti la working tree li ha come prima (`--mixed`, file intatti) → le loro voci dell'indice
+come prima, poi `reset --soft`, lo stage del resto tenuto; altrimenti `reset --keep`, e se git rifiuta Undo
+rifiuta, senza toccare niente. Un `--mixed` seguito da modifiche agli stessi file rifiuta anche lui (non si
+distingue da un `--hard`). Il modo va nel reflog (`ctrlgit-undo reset soft|mixed|hard`) e Redo rifà lo stesso:
+prima Redo aveva lo stesso ripiego, e rifaceva un `--mixed` annullato con `--keep`, che scriveva sopra i file. Un
+reset fatto a mano nel terminale si annulla con la stessa regola (decisione di Matteo: la skill diceva "reset by
+hand" fra i rifiutati, ma il codice lo annullava già). Dalla contro-revisione: file in conflitto senza
+un'operazione in corso (uno stash applicato in conflitto) facevano fallire il `reset --soft` dopo che le voci
+dell'indice erano già state rimesse, con il messaggio grezzo di git; ora Undo e Redo rifiutano prima (`git ls-files
+-u`), e le voci dell'indice tornano in un solo comando (`--pathspec-from-file`, i nomi come byte). Dalla
+seconda contro-revisione: con `diff.ignoreSubmodules=all` la `git diff` dei due commit lasciava fuori il commit di
+un submodule, che restava in stage al valore vecchio; ora `--ignore-submodules=none`. Test:
+`tests/undo_reset.rs`.
+
+***Stash Anyway* e una cartella al posto di un file** (minore 18 della revisione mirata della 0.33). `git stash
+push --include-untracked` salva i file non tracciati di una cartella dove l'ultimo commit ha un file, e il suo
+reset cancella solo quelli ignorati (Git 2.56: `x/mine.c` nel terzo genitore dello stash, `x/keep.log` perso).
+CtrlGit metteva nel Cestino tutta la cartella, quindi i non tracciati non arrivavano allo stash. Regola decisa da
+Matteo (16/12/2026), come git: nel Cestino solo i file ignorati (una cartella tutta ignorata come una sola, come
+la elenca `git ls-files --directory`; file per file quando git lì non elenca niente, una `.gitignore` che nomina la
+cartella stessa), e la domanda nomina solo quelli. Come in git, applicando quello stash mentre il file è al suo
+posto git rimette le modifiche ai file tracciati, poi si ferma sui file della cartella (`cannot create directory at
+'x'`) e tiene lo stash. Test: `stash_save__stash_anyway_bins_only_the_ignored_files_of_a_folder_where_the_commit_has_a_file`.

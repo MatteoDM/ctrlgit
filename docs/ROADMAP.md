@@ -149,8 +149,9 @@ fase 6 della 0.32 ([`reviews/PASSATA_SPECIFICA_0.32.md`](reviews/PASSATA_SPECIFI
 controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
 
 - [ ] **M1 — Niente si perde senza chiedere** ([M1](spec/roadmap.md#m1--nothing-lost-without-asking)):
-  11 schede, i rischi RS1, RS2 e RS9. L'*Undo* di un hard reset che dice di aver rimesso i file
-  quando non lo ha fatto, le azioni distruttive o sul remoto sbagliato senza la conferma promessa, i
+  11 schede, i rischi RS1, RS2 e RS9. La fase 1 del piano 0.34 (16/12/2026) ha chiuso `undo.undo`,
+  `settings.theme` e `app.show-working-changes` e tolto RS1; restano (fase 2 del piano) le 8 schede, RS2 e RS9:
+  le azioni distruttive o sul remoto sbagliato senza la conferma promessa, i
   messaggi sbagliati dopo uno stash applicato in conflitto o una ricerca dei commit persi annullata, il
   cherry-pick che resta un rebase ma si chiama cherry-pick nella finestra (D27, era la voce *Il cherry-pick
   fermo su un conflitto si chiama Rebase Conflicts*). **M.**
@@ -234,13 +235,12 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   riproduzione con il suo test esplorativo e la correzione proposta). La fase 10b (16/12/2026, decisioni D1–D5 di
   Matteo in [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)) ha corretto I1–I4, i minori 1, 3, 5, 7, 11, 14, 16, 20,
   22, 24, 25, 27 e 28 e il primo punto *Fuori dal diff* (il menu dello stash nel grafo, D4), ognuno con il suo test;
-  la fase 10c (16/12/2026) i minori 2, 15, 17 e 19. Restano qui:
+  la fase 10c (16/12/2026) i minori 2, 15, 17 e 19; la fase 1 del piano 0.34 (16/12/2026) il minore 18. Restano qui:
   - **Minori** (correzione S salvo dove detto): la domanda a git oltre la pagina lenta e senza stop, con due `merge-base --is-ancestor` e il processo fermato alla
     chiusura del menu (4, S–M); `remote.<r>.skipFetchAll` contattato con `ls-remote` dopo ogni fetch (6); tornare alla
     0.32 e poi alla 0.33 rimette i vecchi modelli (8); i parser di `agy models` e `codex debug models` (9); le liste a
     pagine con un cursore che non avanza (10); *Preview* nella scelta dell'account per creare un repository e per la
-    chiave SSH (12); *new merge request* nella palette (13); *Stash Anyway* e i non tracciati di una
-    cartella al posto di un file (18, M); un'azione con
+    chiave SSH (12); *new merge request* nella palette (13); un'azione con
     due nomi e "checkout" come verbo (21, con la voce dei nomi B1/B2); le copie che non lo dicono nella barra di stato
     (23); F3 dopo *Continue* di un cherry-pick fermato (26, S/M). Dalla contro-revisione della 10c: la domanda di
     *Restart Conflicts* legge il Cestino quando si apre, e il clic usa l'impostazione del momento: se *Move discarded
@@ -814,15 +814,6 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   default (per esempio CtrlGit compone lui il messaggio dello squash, come fa per il reword con la
   riga `exec`), con un test core per ognuna. **S–M.**
 
-- [ ] **A un `edit` del rebase senza nulla in stage, il messaggio cambiato nel pannello va perso
-  senza avviso** (trovato il 06/12/2026 con la correzione di I2; c'era già, ed è ciò che fa `git
-  rebase --continue` a mano): il pannello mostra il messaggio del commit fermo e *Continue Rebase*
-  lo scrive in `rebase-merge/message`, ma git lo usa solo se c'è qualcosa da committare; con l'indice
-  uguale a `HEAD` va avanti e il commit resta con il messaggio vecchio. **Fatto quando** a un `edit`
-  senza modifiche in stage un messaggio cambiato fa `git commit --amend --cleanup=whitespace` prima
-  del continue (o il pannello dice che il messaggio vale solo con modifiche in stage), con un test
-  core. **S.**
-
 - [ ] **Rebase: processi e sonde in più per il set-aside** (stessa revisione, minori 14 e 15): ogni
   rebase lancia 3 git in più (`tracked_on_the_way`) anche senza niente da mettere da parte (740 →
   926 ms su un `main` avanti di 5 000 commit), e il set-aside fa ~12 chiamate al file system per file
@@ -1012,6 +1003,13 @@ Pull request e CI (dallo stesso piano):
   scelta da fare per tutti i servizi insieme.
 
 ### Bassa priorità
+
+- [ ] **Undo di un reset rifiutato: nominare tutti i file cambiati** (contro-revisione della fase 1 del piano 0.34,
+  16/12/2026). Quando `reset --keep` rifiuta, Undo e Redo riportano il messaggio di git, che nomina il primo file
+  *not uptodate*: con più file toccati dopo il reset l'utente li scopre uno alla volta. Guida e scheda ora dicono
+  che il motivo di git nomina *un* file. **Fatto quando** il rifiuto nomina i file che il reset ha cambiato e che
+  differiscono sia da `HEAD` sia da `HEAD@{n+1}` (una `git diff` in più, solo al rifiuto), con un test in
+  `tests/undo_reset.rs`. **S.**
 
 - [ ] **La memoria dell'app, misurata** (resto della fase dei documenti allineati, 16/12/2026). Il README prometteva
   *< 60 MB RAM* senza misura; ora nessun documento dà un numero di memoria, e per la regola R2.9 non ne darà uno

@@ -12,8 +12,9 @@ place: a defect on a card is its **Differs** line, and `docs/ROADMAP.md` has no 
 card (a risk's scenario, a limit measured on Windows) is an item of `docs/ROADMAP.md`, and [risks.md](risks.md) points
 to it.
 
-**In progress**: none; [M0](#m0--the-workshop) is done, and what comes next is decided from
-[`docs/ROADMAP.md`](../ROADMAP.md). How to take a milestone: read its section, then each card it lists, in order;
+**In progress**: [M1](#m1--nothing-lost-without-asking), with the 0.34 plan
+([`docs/reviews/PIANO_0_34.md`](../reviews/PIANO_0_34.md)); [M0](#m0--the-workshop) is done, and what comes after is
+decided from [`docs/ROADMAP.md`](../ROADMAP.md). How to take a milestone: read its section, then each card it lists, in order;
 change the code until the card's **Differs** line can be removed (or change the card, when the decision is that the
 code is right), with the tests of its acceptance lines; then set the card *Documented* in the
 [index](features/README.md). The index shows each card's status and milestone.
@@ -44,7 +45,8 @@ the 0.32 plan).
 **Goal**: no action loses work, or acts on another remote than the one it names, without saying so first; Undo does
 exactly what it says.
 **Depends on**: [M0](#m0--the-workshop) (done); D27 settles the cherry-pick (Q12), D25 the force push (Q13).
-**Status**: planned
+**Status**: in progress: `undo.undo`, `settings.theme` and `app.show-working-changes` are *Documented* and RS1 is
+removed (phase 1 of the 0.34 plan, 2026-12-16); the rest is its phase 2.
 
 ### Features
 
@@ -62,7 +64,7 @@ exactly what it says.
 
 ### Beyond the cards
 
-- **Risks**: RS1, RS2, RS9.
+- **Risks**: RS1 (removed), RS2, RS9.
 - **Decisions**: D27 (the cherry-pick stays a rebase, and the window calls it a cherry-pick); D25 (a force push from
   the drop menu asks first) is done since phase 3 of the 0.32 plan.
 

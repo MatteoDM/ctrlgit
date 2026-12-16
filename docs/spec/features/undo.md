@@ -30,17 +30,26 @@ entry that action left, and refuses anything it cannot put back exactly.
 - **Plan**, by the last entry:
   - `commit:` or `commit (amend):` → `git reset --soft HEAD@{n+1}`: the changes come back staged, the rest of the
     staging area as it was.
-  - `reset:` → `git reset --keep HEAD@{n+1}`, and when that fails `git reset --mixed HEAD@{n+1}`.
+  - `reset:` (CtrlGit's or one run in a terminal: the entry is the same) → by the files the reset changes (`git
+    diff --name-only --ignore-submodules=none HEAD@{n+1} HEAD`: a submodule's commit counts whatever
+    `diff.ignoreSubmodules` says), since the entry does not say the mode: the index has them as `HEAD@{n+1}`
+    has them (a `--soft` reset) → `git reset --soft HEAD@{n+1}`; else the working tree has them so (a `--mixed`
+    reset whose files nobody changed since; a file the reset took out of the index is compared on disk with `git
+    cat-file --batch-check` and `git hash-object --stdin-paths`) → `git --literal-pathspecs reset -q HEAD@{n+1}
+    --pathspec-from-file=- --pathspec-file-nul` with those files as `git diff -z` gives them (one command: a failure
+    leaves the index as it was), then `git reset --soft HEAD@{n+1}`; else (the reset wrote the files) → `git reset
+    --keep HEAD@{n+1}`, never `--mixed` after it. Before any of them, files in conflict (`git ls-files -u`) refuse it.
   - `checkout: moving from A to B` → `git checkout A`.
   - a drop (`ctrlgit-drop`) → `git reset --keep <tip before the drop>`, then `git update-ref -m <entry> <ref> <old>
     <new>` for each stacked branch the drop moved (moved within 60 seconds of it, not checked out elsewhere, not moved
     since).
   - an entry Redo wrote → the same move back as the Undo it redid.
-  Each writes its reflog entry with `GIT_REFLOG_ACTION` (`ctrlgit-undo reset <commit|reset|keep>`, or the checkout's
-  *checkout: moving from B to A [ctrlgit-undo]*), which Redo reads.
+  Each writes its reflog entry with `GIT_REFLOG_ACTION` (`ctrlgit-undo reset <commit|soft|mixed|hard|keep>`, or the
+  checkout's *checkout: moving from B to A [ctrlgit-undo]*), which Redo reads; `reset` alone is an entry of a CtrlGit
+  before 0.34, redone with `--keep` only.
 - **Thread**: *background*, on the repository's serial worker (label *Undoing*); cancellable.
 - **Danger**: None: it moves `HEAD` back to a commit the reflog holds; a reset or drop undone with `--keep` refuses
-  rather than overwrite uncommitted changes.
+  rather than overwrite uncommitted changes, and a soft or mixed reset is undone without touching the files.
 - **Undo**: `undo.redo` restores what it took back.
 - **After**: *Undid the last commit; its changes are staged* (with *(<short hash> is already on <remote branch>:
   pushing again needs a force push)* when it was pushed), *Undid the reset*, *Undid branch checkout*, *Undid the drop:
@@ -53,21 +62,27 @@ entry that action left, and refuses anything it cannot put back exactly.
   *merge feature*, *pull*, *rebase (finish)*, *cherry-pick*, *revert*, *commit (initial)*, *commit (merge)*; *the last
   change* for an empty reflog); a drop: *Cannot undo the drop: the branch's history of moves no longer says where it
   was.*, *Some files are in conflict: resolve them (or discard them) first, then Undo.*, *Your uncommitted changes
-  touch files the branch would change back: commit or stash them first. (<git's message>)*; a checkout whose file
-  git could not replace names it.
+  touch files the branch would change back: commit or stash them first. (<git's message>)*; a reset whose files were
+  changed since (a hard reset, a mixed one CtrlGit cannot tell from it, or a soft one whose files were staged again
+  with other content, read as a hard one): the same sentence, with git's message, which names a file in the way, and
+  nothing moves; a commit or reset with files in conflict (a stash applied in conflict, no operation in progress):
+  *Some files are in conflict: resolve them (or discard them) first, then Undo.*, before anything moves; a checkout
+  whose file git could not replace names it.
 - **Uses**: `reflog.show`, `sync.force-push`, `rebase.drop-commits`, `reset.to-commit`.
 - **Tested by**: `tests/ops_workflows_e2e.rs::undo_of_a_commit_keeps_the_staging_area`,
   `tests/ops_workflows_e2e.rs::undo_refuses_a_merge_a_pull_or_a_rebase`,
   `tests/ops_workflows_e2e.rs::undo_passes_over_a_stash_an_unstage_or_a_discard_that_left_head_where_it_was`,
   `tests/ops_workflows_e2e.rs::undo_of_a_hard_reset_restores_the_files`,
   `tests/drop_commits.rs::undo_of_a_drop_refuses_to_lose_uncommitted_changes`,
-  `app/e2e_tests/rewrite.rs::e2e_ctrl_z_while_typing_does_not_undo_a_commit`.
-- **Differs**: when `git reset --keep` refuses (uncommitted changes in files the reset changed), Undo falls back to
-  `git reset --mixed`, which moves the branch and the index but leaves the files, rather than refusing what it cannot
-  put back exactly, and still says *Undid the reset* without saying the files did not come back
-  (`crates/ctrlgit-core/src/ops/undo.rs:376-377`). The git-semantics skill lists *reset by hand* among what
-  Undo refuses; Undo takes back any `reset:` entry, one run in a terminal included
-  (`crates/ctrlgit-core/src/ops/undo.rs:491`).
+  `app/e2e_tests/rewrite.rs::e2e_ctrl_z_while_typing_does_not_undo_a_commit`,
+  `tests/undo_reset.rs::undo_undo__a_hard_reset_with_a_file_changed_since_is_refused_and_nothing_moves`,
+  `tests/undo_reset.rs::undo_undo__a_hard_reset_puts_the_files_back_and_keeps_other_changes`,
+  `tests/undo_reset.rs::undo_undo__a_soft_reset_is_undone_keeping_the_index_and_the_files`,
+  `tests/undo_reset.rs::undo_undo__a_mixed_reset_is_undone_keeping_what_was_staged_since`,
+  `tests/undo_reset.rs::undo_undo__a_mixed_reset_with_a_file_changed_since_is_refused`,
+  `tests/undo_reset.rs::undo_undo__a_reset_run_in_a_terminal_is_undone_by_the_same_rule`,
+  `tests/undo_reset.rs::undo_undo__files_in_conflict_refuse_it_before_anything_moves`,
+  `tests/undo_reset.rs::undo_undo__a_mixed_reset_over_a_moved_submodule_commit_puts_it_back_whatever_the_configuration`.
 
 Acceptance:
 
@@ -80,6 +95,11 @@ Acceptance:
       undoing.*
 - [ ] After a commit followed by a stash, **Undo** takes back the commit.
 - [ ] After a hard reset with a clean working tree, **Undo** puts the branch and the files back.
+- [ ] After a hard reset and a change to a file it wrote, **Undo** says *Undo failed: Your uncommitted changes touch
+      files the branch would change back: commit or stash them first. (…)* naming the file; `HEAD` and the files do
+      not change.
+- [ ] After `git reset HEAD~1` (mixed) and a part of another file staged, **Undo** puts the branch back, the reset's
+      files as they are and clean, and that part still staged.
 - [ ] After a pushed commit, the status message ends with *pushing again needs a force push)*.
 - [ ] `Ctrl+Z` in the commit message undoes the typing and never runs `git reset`; behind an open dialog it does
       nothing.
@@ -103,7 +123,9 @@ moved `HEAD`.
 - **Asks**: nothing.
 - **Reads**: the same reflog entry as `undo.undo`; it must be one an Undo wrote.
 - **Plan**: an undone checkout → `git checkout B` (*checkout: moving from A to B [ctrlgit-redo]*); an undone commit
-  or reset → `git reset --soft` / `git reset --keep` (then `--mixed`) to `HEAD@{n+1}`, as recorded; an undone drop →
+  or reset → the same move to `HEAD@{n+1}` as the Undo recorded (`commit` and `soft`: `git reset --soft`; `mixed`: the
+  index entries of the files it changes, then `git reset --soft`; `hard` and an older `reset`: `git reset --keep`,
+  refused when changes are in the way, never `--mixed`); an undone drop →
   `git reset --keep` to the tip after the drop and the stacked branches moved again.
 - **Thread**: *background*, on the repository's serial worker (label *Redoing*); cancellable.
 - **Danger**: None.
@@ -111,15 +133,19 @@ moved `HEAD`.
 - **After**: *Redid branch checkout*, *Redid the undone commit / reset*, *Redid the drop* (*, and 'a' with it*);
   **Redo** is disabled again.
 - **Refuses**: palette: *Nothing to redo*. Core, shown as **Redo failed: <error>**: *A <kind> is in progress: finish
-  or abort it before redoing.*; *Nothing to redo: the last action was not an undo.*; a drop redone with uncommitted
-  changes in the way: *Your uncommitted changes touch files the branch would change back: commit or stash them first.
-  (…)*.
+  or abort it before redoing.*; *Nothing to redo: the last action was not an undo.*; a drop or a hard reset redone
+  with uncommitted changes in the way: *Your uncommitted changes touch files the branch would change back: commit or stash them first.
+  (…)*; a commit or reset with files in conflict: *Some files are in conflict: resolve them (or discard them) first,
+  then Redo.*
 - **Uses**: `undo.undo`.
 - **Tested by**: `tests/ops_workflows_e2e.rs::redo_restores_what_undo_reverted`,
   `tests/drop_commits.rs::undo_puts_the_dropped_commits_back_and_redo_drops_them_again`,
   `tests/drop_commits.rs::undo_and_redo_of_a_drop_move_back_only_what_it_moved`,
   `app/e2e_tests/rewrite.rs::e2e_toolbar_undo_then_redo_restores_the_commit`,
-  `app/e2e_tests/rewrite.rs::e2e_undo_reflog_and_settings_keys_wait_for_a_dialog`.
+  `app/e2e_tests/rewrite.rs::e2e_undo_reflog_and_settings_keys_wait_for_a_dialog`,
+  `tests/undo_reset.rs::undo_redo__an_undone_mixed_reset_is_redone_leaving_the_files`,
+  `tests/undo_reset.rs::undo_redo__an_undone_soft_reset_is_redone_keeping_the_index`,
+  `tests/undo_reset.rs::undo_redo__an_undone_hard_reset_over_a_changed_file_is_refused`.
 
 Acceptance:
 

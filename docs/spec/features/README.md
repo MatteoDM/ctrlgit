@@ -81,7 +81,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`app.toggle-sidebar`](app.md#apptoggle-sidebar--show-or-hide-the-sidebar) | Show or hide the sidebar | Operation | M5 | Differs |
 | [`app.toggle-inspector`](app.md#apptoggle-inspector--show-or-hide-the-inspector) | Show or hide the inspector | Operation | M5 | Differs |
 | [`app.show-graph`](app.md#appshow-graph--show-the-graph) | Show the graph | Operation | — | Documented |
-| [`app.show-working-changes`](app.md#appshow-working-changes--show-the-working-changes) | Show the working changes | Operation | M1 | Differs |
+| [`app.show-working-changes`](app.md#appshow-working-changes--show-the-working-changes) | Show the working changes | Operation | M1 | Documented |
 | [`app.zoom`](app.md#appzoom--zoom-the-interface) | Zoom the interface | Operation | — | Documented |
 | [`app.git-console`](app.md#appgit-console--git-console) | Git Console | View | — | Documented |
 | [`app.terminal-drawer`](app.md#appterminal-drawer--integrated-terminal) | Integrated terminal | View | M5 | Documented |
@@ -445,7 +445,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`settings.import`](settings.md#settingsimport--import-the-settings-from-a-file) | Import the settings from a file | Operation | M2 | Differs |
 | [`settings.reset`](settings.md#settingsreset--reset-preferences) | Reset preferences | Operation | M5 | Differs |
 | [`settings.clear-recent`](settings.md#settingsclear-recent--clear-the-recent-repositories) | Clear the recent repositories | Operation | M5 | Differs |
-| [`settings.theme`](settings.md#settingstheme--color-theme) | Color theme | Operation | M1 | Differs |
+| [`settings.theme`](settings.md#settingstheme--color-theme) | Color theme | Operation | M1 | Documented |
 | [`settings.interface-text`](settings.md#settingsinterface-text--interface-font-size-and-scroll-speed) | Interface font size and scroll speed | Operation | — | Documented |
 | [`settings.identity`](settings.md#settingsidentity--set-the-git-identity) | Set the git identity | Operation | — | Documented |
 | [`settings.autocrlf`](settings.md#settingsautocrlf--gits-line-ending-conversion) | Git's line ending conversion | Operation | M3 | Differs |
@@ -537,7 +537,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
-| [`undo.undo`](undo.md#undoundo--undo-the-last-git-action) | Undo the last git action | Operation | M1 | Differs |
+| [`undo.undo`](undo.md#undoundo--undo-the-last-git-action) | Undo the last git action | Operation | M1 | Documented |
 | [`undo.redo`](undo.md#undoredo--redo-what-the-last-undo-took-back) | Redo what the last Undo took back | Operation | — | Documented |
 
 ## Worktrees

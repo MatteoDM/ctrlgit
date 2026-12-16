@@ -293,22 +293,24 @@ Selects the WIP row so the inspector lists the Unstaged, Staged and Conflicts li
 - **Commands**: `PaletteCommand::ShowWorkingChanges`
 - **Offered when**: a repository is open.
 - **Thread**: window; reads nothing.
-- **Danger**: None (see **Differs**).
+- **Danger**: None: with picks of the merge tool not saved it leaves the merge tool and its picks, as the back keys.
 - **Undo**: nothing to undo.
 - **After**: the Graph tab is shown, the bisect view and the file view closed, the WIP row selected alone and scrolled
   into view, any diff and the merge tool closed.
-- **Refuses**: "Open a repository first".
+- **Refuses**: "Open a repository first"; with picks of the merge tool not saved, the status bar says *Your picks in
+  the merge tool for '<path>' are not saved: save them, or close the merge tool to drop them*: the Graph tab is shown
+  and the bisect view closed, the merge tool and the selection stay (the *Changes* tab and the other callers of
+  `show_working_changes` alike).
 - **Uses**: `changes.show`.
-- **Tested by**: *none*.
-- **Differs**: it closes the merge tool without looking at picks not saved yet (`app.rs:2623`), while the back keys
-  refuse to close it then (`app/shortcuts.rs:83`) and leaving the repository asks: the picks are lost without asking.
+- **Tested by**:
+  `app/e2e_tests/conflicts.rs::app_show_working_changes__keeps_the_merge_tool_while_its_picks_are_not_saved`.
 
 Acceptance:
 
 - [ ] With a commit selected, *View: Show Working Changes* selects only the WIP row and the inspector shows the working
       changes.
-- [ ] With the merge tool open and picks not saved, the command keeps the merge tool open and says the picks are not
-      saved (wanted; today it drops them).
+- [ ] With the merge tool open and picks not saved, the command, from any tab, shows the graph with the merge tool
+      still open and says the picks are not saved.
 
 ### `app.zoom` — Zoom the interface
 

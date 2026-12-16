@@ -128,7 +128,11 @@ or from the Stash Changes dialog with a message and the choice of including the 
   `run_git_action_async` (cancellable), the dialog's stash as a queued job of the repository.
 - **Danger**: Confirm, because the reset after the stash deletes ignored files where the last commit has a file, the
   untracked ones too without *Include untracked*, and the changes of a file marked *Assume Unchanged*: asked only then.
-  *Stash Anyway* puts those files in the bin first when `ctrlgit.discard.moveToTrash` is on.
+  *Stash Anyway* puts those files in the bin first when `ctrlgit.discard.moveToTrash` is on; with *Include untracked*,
+  of such a folder only its ignored files (`git ls-files --others --ignored --directory`, a folder all ignored as one;
+  file by file when git lists nothing there, a `.gitignore` naming the folder itself): its untracked files go into the
+  stash, as `git stash -u` saves them (applying that stash while the file is back puts back its changes to tracked
+  files, then fails on the folder's files and keeps the stash).
 - **Undo**: not by `undo.undo`: a stash writes `reset: moving to HEAD`, which Undo passes over. `stash.pop` brings the
   changes back.
 - **After**: the status bar says *Stash completed* (quick stash) or *Saved changes to stash* (dialog); `HEAD` is
@@ -145,6 +149,7 @@ or from the Stash Changes dialog with a message and the choice of including the 
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_toolbar_stash_then_pop_restores_the_change`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_sidebar_stash_with_message_saves_a_named_stash`,
   `ctrlgit-core/tests/git_autostash.rs::stash_save__an_ignored_folder_its_gitignore_names_where_the_commit_has_a_file_is_asked_about`,
+  `ctrlgit-core/tests/git_autostash.rs::stash_save__stash_anyway_bins_only_the_ignored_files_of_a_folder_where_the_commit_has_a_file`,
   `ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_stash_that_would_lose_an_assume_unchanged_change_asks_first`,
   `ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_stash_clicked_twice_asks_once`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_push_reports_success_without_creating_a_stash`,

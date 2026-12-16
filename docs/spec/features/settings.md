@@ -478,10 +478,15 @@ Chooses the colors of the whole window among the presets, or makes up to three t
   three custom slots `custom`, `custom-2`, `custom-3`, each a map of `#rrggbb` by color key (`background`, `accent`, …)
   with an optional `name` and `lanes`; a key it lacks takes Dark+'s color. An unknown theme id shows Dark+. CtrlGit
   keeps the theme whatever the system's light or dark mode.
+- **Asks**: **Customize <preset>**, **Save to <slot>**, **Copy → <slot>** and *Start from*, over a custom slot whose
+  colors are its own (not empty, not those written), ask in place under the previews: *Replace the colors of
+  '<slot>'? They are kept nowhere else.* **Cancel** / **Replace**; an empty slot or one with those colors is written
+  without a question. The question goes with the page, as *Reset Defaults*' does: another tab, another page of
+  Settings or *Reset Defaults* drops it, nothing written.
 - **Thread**: *window*; the colors are applied in the next frame and saved (`settings.save`).
-- **Danger**: None for choosing a theme; **Customize <preset>**, **Save to <slot>**, **Copy → <slot>** and *Start from*
-  replace the colors of a custom slot (its name is kept).
-- **Undo**: choosing another theme keeps the custom colors for later; a slot's colors replaced are not kept.
+- **Danger**: None for choosing a theme; **Replace** replaces the colors of a custom slot (its name is kept).
+- **Undo**: choosing another theme keeps the custom colors for later; a slot's colors replaced are not kept, which
+  the question says.
 - **After**: the window takes the colors at once; a custom slot chosen empty starts from the theme in use.
 - **Settings**: `ctrlgit.ui.theme`, `ctrlgit.ui.customTheme`, `ctrlgit.ui.customTheme2`, `ctrlgit.ui.customTheme3`.
 - **Uses**: `settings.save`, `app.material-file-icons`, `graph.lanes`.
@@ -489,10 +494,8 @@ Chooses the colors of the whole window among the presets, or makes up to three t
   `settings.rs::e2e_settings_three_theme_slots_and_export_import_portability`,
   `settings.rs::e2e_custom_theme_hex_fields_show_their_whole_value`,
   `crates/ctrlgit-core/src/config.rs::three_custom_theme_slots_round_trip_and_resolve_by_id`,
-  `config.rs::corrupt_single_theme_slot_or_non_finite_numbers_recover_without_losing_other_slots`.
-- **Differs**: **Customize <preset>**, **Save to <slot>**, **Copy → <slot>** and *Start from* write over the colors of a
-  custom slot the user may have made, without asking and with no way back (`theme_picker.rs:55`, `70`, `353`, `442`);
-  the product's promise is that what is lost is said and asked first.
+  `config.rs::corrupt_single_theme_slot_or_non_finite_numbers_recover_without_losing_other_slots`,
+  `app/e2e_tests/settings.rs::settings_theme__replacing_the_colors_of_a_custom_slot_asks_first`.
 
 Acceptance:
 
@@ -503,6 +506,10 @@ Acceptance:
 - [ ] *Nord*, **Save to Custom 2**, the slot name *Aurora Nord*: the card reads *Aurora Nord* and
       `ctrlgit.ui.customTheme2.name` is `Aurora Nord`; **Copy → Custom 3** copies its accent to `custom-3`.
 - [ ] A file with `"ctrlgit.theme": "custom-1"` reads `ctrlgit.ui.theme` `custom`.
+- [ ] With *Aurora Nord*'s accent changed, *Dracula* then **Save to Aurora Nord** asks *Replace the colors of 'Aurora
+      Nord'? They are kept nowhere else.*; **Cancel** keeps the accent, **Replace** writes Dracula's colors and keeps
+      the name.
+- [ ] A question left open, then Settings left and opened again, is gone and the slot's colors are unchanged.
 
 ### `settings.interface-text` — Interface font size and scroll speed
 

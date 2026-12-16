@@ -461,7 +461,7 @@ fn stash(pair: &Pair, untracked: bool) -> ctrlgit_core::AppResult<()> {
 
 /// A stash with the untracked files: an ignored file in a folder where the last commit has a
 /// file and a change to a file marked *Assume Unchanged* are lost (Git 2.56); *Stash Anyway*
-/// puts both in the bin first, and the stash keeps the rest. The marked file is back as the
+/// puts both in the bin first (the folder's ignored file alone), and the stash keeps the rest. The marked file is back as the
 /// index has it, still marked.
 #[test]
 fn a_stash_with_the_untracked_files_bins_what_it_would_delete() {
@@ -477,14 +477,14 @@ fn a_stash_with_the_untracked_files_bins_what_it_would_delete() {
         preview.lost,
         vec!["a.txt".to_string(), "x/keep.log".to_string()]
     );
-    assert_eq!(preview.to_trash, vec!["a.txt".to_string(), "x".to_string()]);
-    let binned = stash_asked(pair.root(), true, &preview, NOT_STASHED).expect("stash anyway");
-    assert_eq!(binned, vec!["a.txt".to_string(), "x/".to_string()]);
-    stash(&pair, true).expect("the stash");
     assert_eq!(
-        bin().get("x/keep.log").map(String::as_str),
-        Some("secret\n")
+        preview.to_trash,
+        vec!["a.txt".to_string(), "x/keep.log".to_string()]
     );
+    let binned = stash_asked(pair.root(), true, &preview, NOT_STASHED).expect("stash anyway");
+    assert_eq!(binned, vec!["a.txt".to_string(), "x/keep.log".to_string()]);
+    stash(&pair, true).expect("the stash");
+    assert_eq!(bin().get("keep.log").map(String::as_str), Some("secret\n"));
     assert_eq!(bin().get("a.txt").map(String::as_str), Some("my local a\n"));
     assert_eq!(
         fs::read_to_string(pair.down.join("a.txt")).expect("a"),
@@ -500,8 +500,8 @@ fn a_stash_with_the_untracked_files_bins_what_it_would_delete() {
 /// The same folder where its `.gitignore` names the folder itself (`x/`, as `build/` or
 /// `node_modules/`, or `x`): git lists no `x/` whose name the index has, and the stash with the
 /// untracked files deleted the folder's files unasked (Windows verification of the 0.33 plan,
-/// phase 8; Git 2.56: "LOST" with either pattern). Named, and binned by *Stash Anyway*, as with
-/// `*.log`.
+/// phase 8; Git 2.56: "LOST" with either pattern). Named, and binned by *Stash Anyway* file by
+/// file, as with `*.log`.
 #[test]
 fn stash_save__an_ignored_folder_its_gitignore_names_where_the_commit_has_a_file_is_asked_about() {
     for pattern in ["x/", "x"] {
@@ -514,18 +514,85 @@ fn stash_save__an_ignored_folder_its_gitignore_names_where_the_commit_has_a_file
         let preview = stash_preview(pair.root(), true, NOT_STASHED).expect("preview");
         assert_eq!(preview.refusal, None, "{pattern}");
         assert_eq!(preview.lost, vec!["x/out.bin".to_string()], "{pattern}");
-        assert_eq!(preview.to_trash, vec!["x".to_string()], "{pattern}");
+        assert_eq!(preview.to_trash, vec!["x/out.bin".to_string()], "{pattern}");
         let binned = stash_asked(pair.root(), true, &preview, NOT_STASHED).expect("stash anyway");
-        assert_eq!(binned, vec!["x/".to_string()], "{pattern}");
+        assert_eq!(binned, vec!["x/out.bin".to_string()], "{pattern}");
         stash(&pair, true).expect("the stash");
         assert_eq!(
-            bin().get("x/out.bin").map(String::as_str),
+            bin().get("out.bin").map(String::as_str),
             Some("built\n"),
             "{pattern}"
         );
         assert_eq!(fs::read_to_string(pair.down.join("x")).expect("x"), "x\n");
         assert!(!pair.exists("free.txt"), "stashed");
     }
+}
+
+/// A folder where the last commit has a file holds untracked files and ignored ones: `git stash
+/// push --include-untracked` saves the untracked ones and its reset deletes only the ignored ones
+/// (Git 2.56: `x/mine.c` and `x/sub/n.c` in the stash's third parent, `x/keep.log` and
+/// `x/sub/q.log` gone). *Stash Anyway* puts only the ignored ones in the bin, a folder all
+/// ignored as one (`x/logs/`, as git lists it), and the stash keeps the rest: binned whole, the
+/// folder took the untracked files with it and the stash never had them (review of the 0.33,
+/// minor 18).
+#[test]
+fn stash_save__stash_anyway_bins_only_the_ignored_files_of_a_folder_where_the_commit_has_a_file() {
+    let pair = Pair::new(true);
+    fs::remove_file(pair.down.join("x")).expect("rm x");
+    pair.write("x/keep.log", "ignored\n");
+    pair.write("x/mine.c", "untracked\n");
+    pair.write("x/sub/n.c", "untracked too\n");
+    pair.write("x/sub/q.log", "ignored too\n");
+    pair.write("x/logs/1.log", "one\n");
+    pair.write("x/logs/2.log", "two\n");
+    let preview = stash_preview(pair.root(), true, NOT_STASHED).expect("preview");
+    assert_eq!(preview.refusal, None);
+    assert_eq!(
+        preview.lost,
+        vec![
+            "x/keep.log".to_string(),
+            "x/logs/1.log".to_string(),
+            "x/logs/2.log".to_string(),
+            "x/sub/q.log".to_string()
+        ],
+        "the question names only what the stash does not save"
+    );
+    assert_eq!(
+        preview.to_trash,
+        vec![
+            "x/keep.log".to_string(),
+            "x/logs".to_string(),
+            "x/sub/q.log".to_string()
+        ]
+    );
+    let binned = stash_asked(pair.root(), true, &preview, NOT_STASHED).expect("stash anyway");
+    assert_eq!(
+        binned,
+        vec![
+            "x/keep.log".to_string(),
+            "x/logs/".to_string(),
+            "x/sub/q.log".to_string()
+        ]
+    );
+    assert!(pair.exists("x/mine.c") && pair.exists("x/sub/n.c"));
+    stash(&pair, true).expect("the stash");
+    assert_eq!(
+        bin().into_iter().collect::<Vec<_>>(),
+        vec![
+            ("keep.log".to_string(), "ignored\n".to_string()),
+            ("logs/1.log".to_string(), "one\n".to_string()),
+            ("logs/2.log".to_string(), "two\n".to_string()),
+            ("q.log".to_string(), "ignored too\n".to_string()),
+        ],
+        "the bin has the ignored files only"
+    );
+    let saved = pair.git(&["show", "--name-only", "--format=", "stash@{0}^3"]);
+    assert_eq!(
+        saved.lines().collect::<Vec<_>>(),
+        vec!["x/mine.c", "x/sub/n.c"],
+        "the stash saved the untracked files, as `git stash -u` does"
+    );
+    assert_eq!(fs::read_to_string(pair.down.join("x")).expect("x"), "x\n");
 }
 
 /// Without the untracked files, the stash's reset also deletes an untracked file in such a

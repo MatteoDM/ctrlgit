@@ -1060,6 +1060,7 @@ fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut C
         });
     }
     if reset_now {
+        crate::theme_picker::forget_slot_question(ui.ctx());
         *config = ctrlgit_core::config::preferences_reset(config);
         // The default AI provider's key, if one is saved, as at startup.
         ctrlgit_core::secrets::fill(config);
@@ -1280,6 +1281,7 @@ pub fn render_settings_content(
             .auto_shrink([false, false]);
         if state.body_shown_for.replace(page) != Some(page) {
             body = body.vertical_scroll_offset(0.0);
+            crate::theme_picker::forget_slot_question(ui.ctx());
         }
         // Asked for its Large Repositories section (the note, a menu, the palette): the page
         // goes there once it was drawn and knows where the section starts.

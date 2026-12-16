@@ -64,7 +64,9 @@ impl CtrlGitApp {
 
     /// Adds `ident` as a co-author of the commit being written.
     pub(super) fn add_coauthor(&mut self, ident: &str) {
-        self.show_working_changes();
+        if !self.show_working_changes() {
+            return;
+        }
         self.inspector_state.add_coauthor(ident);
         self.set_status(format!("Co-authored-by: {ident}"));
     }
