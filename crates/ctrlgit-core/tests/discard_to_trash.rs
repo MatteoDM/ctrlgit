@@ -2,6 +2,8 @@
 //! Tests never reach the system's bin: `ctrlgit_core::trash` gives them a folder of their own,
 //! [`ctrlgit_core::trash::stand_in_folder`], which is read here.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::ops::{discard_all, discard_files, discard_unstaged_files};
@@ -1057,4 +1059,139 @@ fn deinit_and_delete_name_and_bin_a_broken_repository_in_the_submodule() {
     ctrlgit_core::ops::delete_submodule(parent.root(), "lib", "lib", false).expect("delete");
     assert!(!parent.path().join("lib").exists());
     assert_eq!(bin_items("copy-r653x").len(), 1);
+}
+
+/// A submodule checked out at the commit its parent records, holding two folders tracked in it
+/// with a repository each, which no status lists (git takes the index's files for its own and
+/// skips every `.git`): `tracked-<tag>/`, whose `.git` git does not open (a clone copied halfway
+/// and added with `git add -A`), and `valid-<tag>/`, a repository with a commit of its own made
+/// in a folder the submodule tracks. With `embedded`, also `emb-<tag>/`, a repository the
+/// submodule records as a gitlink with no `.gitmodules` entry, its `.git` a folder.
+fn checked_out_holding_repositories_in_tracked_folders(
+    tag: &str,
+    embedded: bool,
+) -> (TestRepo, TestRepo) {
+    let (parent, library) = checked_out_holding_a_broken_repository(tag);
+    let sub = parent.path().join("lib");
+    fs::remove_dir_all(sub.join(format!("copy-{tag}"))).unwrap();
+    git(&sub, &["config", "user.name", "T"]);
+    git(&sub, &["config", "user.email", "t@example.invalid"]);
+    parent.write(&format!("lib/tracked-{tag}/f.txt"), "tracked\n");
+    parent.write(&format!("lib/valid-{tag}/v.txt"), "tracked too\n");
+    git(&sub, &["add", "-A"]);
+    if embedded {
+        let emb = sub.join(format!("emb-{tag}"));
+        fs::create_dir_all(&emb).unwrap();
+        git(&emb, &["init", "-q", "-b", "main"]);
+        git(&emb, &["config", "user.name", "T"]);
+        git(&emb, &["config", "user.email", "t@example.invalid"]);
+        fs::write(emb.join("e.txt"), "embedded\n").unwrap();
+        git(&emb, &["add", "e.txt"]);
+        git(&emb, &["commit", "-qm", "embedded"]);
+        git(&sub, &["add", &format!("emb-{tag}")]);
+    }
+    git(&sub, &["commit", "-qm", "folders"]);
+    git(parent.path(), &["add", "lib"]);
+    git(parent.path(), &["commit", "-qm", "record lib"]);
+    let broken = sub.join(format!("tracked-{tag}/.git"));
+    fs::create_dir_all(broken.join("objects/aa")).unwrap();
+    fs::create_dir_all(broken.join("refs/heads")).unwrap();
+    fs::write(broken.join("objects/aa/object"), "history\n").unwrap();
+    fs::write(broken.join(format!("marker-tracked-{tag}")), "").unwrap();
+    let valid = sub.join(format!("valid-{tag}"));
+    git(&valid, &["init", "-q", "-b", "main"]);
+    git(&valid, &["config", "user.name", "T"]);
+    git(&valid, &["config", "user.email", "t@example.invalid"]);
+    git(&valid, &["add", "v.txt"]);
+    git(&valid, &["commit", "-qm", "its own history"]);
+    fs::write(valid.join(format!(".git/marker-valid-{tag}")), "").unwrap();
+    assert_eq!(
+        git(&sub, &["status", "--porcelain", "--untracked-files=all"]),
+        "",
+        "git lists none of them"
+    );
+    (parent, library)
+}
+
+/// The 0.34 plan, phase 1b (roadmap, counter-review of 2026-12-06): `git submodule deinit`
+/// deletes a repository in a folder the submodule tracks, `.git` and all, and the reads looked
+/// for repositories only in its untracked folders. *Deinitialize* names them before the click and
+/// the bin takes them whole first, as it does a repository among the untracked files (Matteo,
+/// 2026-12-16).
+#[test]
+fn submodule_deinit__names_and_bins_a_repository_in_a_folder_the_submodule_tracks() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let (parent, _library) = checked_out_holding_repositories_in_tracked_folders("t1b", false);
+    let lost = ctrlgit_core::ops::submodule_uncommitted(parent.root(), "lib").unwrap();
+    assert!(lost.any(), "{lost:?}");
+    for folder in ["tracked-t1b/", "valid-t1b/"] {
+        assert!(lost.named.contains(&folder.to_string()), "{lost:?}");
+    }
+    let shown = preview_of(&parent, false);
+    assert!(shown.refusal.is_none(), "{shown:?}");
+    // Their `.git` only: the tracked files are in the clone's commits.
+    for git_dir in ["lib/tracked-t1b/.git", "lib/valid-t1b/.git"] {
+        assert!(shown.to_trash.contains(&git_dir.to_string()), "{shown:?}");
+    }
+    ctrlgit_core::ops::deinit_submodule(parent.root(), "lib", false).expect("deinit");
+    assert!(!parent.path().join("lib/tracked-t1b").exists());
+    let broken = binned_git_dir("marker-tracked-t1b");
+    assert_eq!(
+        fs::read_to_string(broken.join("objects/aa/object")).unwrap(),
+        "history\n"
+    );
+    assert!(binned_git_dir("marker-valid-t1b").join("HEAD").is_file());
+}
+
+/// The `.git` folder in the tests' bin holding the file `marker`.
+fn binned_git_dir(marker: &str) -> PathBuf {
+    let found: Vec<PathBuf> = bin_items(".git")
+        .into_iter()
+        .filter(|item| item.join(marker).exists())
+        .collect();
+    assert_eq!(found.len(), 1, "{marker}: {found:?}");
+    found[0].clone()
+}
+
+/// Phase 1b, *Delete This Submodule…* (`deinit -f`): the same. An embedded repository the
+/// submodule records (a gitlink with no `.gitmodules` entry) is named too, its history being in
+/// its folder; git's `absorbgitdirs`, which the deletion runs first, then fails on it ("could not
+/// lookup name for submodule"), before anything is moved or deleted.
+#[test]
+fn submodule_delete__names_and_bins_an_embedded_repository_and_one_in_a_tracked_folder() {
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let (parent, _library) = checked_out_holding_repositories_in_tracked_folders("t1c", false);
+    let shown = preview_of(&parent, true);
+    for item in ["lib/tracked-t1c/.git", "lib/valid-t1c/.git"] {
+        assert!(shown.to_trash.contains(&item.to_string()), "{shown:?}");
+    }
+    ctrlgit_core::ops::delete_submodule(parent.root(), "lib", "lib", false).expect("delete");
+    assert!(!parent.path().join("lib").exists());
+    assert!(
+        binned_git_dir("marker-tracked-t1c")
+            .join("objects/aa/object")
+            .is_file()
+    );
+    assert!(binned_git_dir("marker-valid-t1c").join("HEAD").is_file());
+
+    let (parent, _library) = checked_out_holding_repositories_in_tracked_folders("t1e", true);
+    let lost = ctrlgit_core::ops::submodule_uncommitted(parent.root(), "lib").unwrap();
+    for folder in ["emb-t1e/", "tracked-t1e/", "valid-t1e/"] {
+        assert!(lost.named.contains(&folder.to_string()), "{lost:?}");
+    }
+    let shown = preview_of(&parent, true);
+    assert!(
+        shown.to_trash.contains(&"lib/emb-t1e".to_string()),
+        "{shown:?}"
+    );
+    let done = ctrlgit_core::ops::delete_submodule(parent.root(), "lib", "lib", false);
+    assert!(done.is_err(), "{done:?}");
+    assert!(parent.path().join("lib/emb-t1e/.git").is_dir());
+    assert!(
+        parent
+            .path()
+            .join("lib/tracked-t1e/.git/objects/aa/object")
+            .is_file()
+    );
+    assert!(bin_items("emb-t1e").is_empty());
 }

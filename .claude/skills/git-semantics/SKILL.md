@@ -121,6 +121,27 @@ app runs `hard_reset_unasked` (an empty preview): refused, naming what would go 
 whenever anything would go, `lost_staged` included. Tests: `tests/hard_reset.rs`, the generator's `HardReset`,
 `e2e_hard_reset_confirmation_*`, `e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away`.
 
+**A repository where a checkout writes a file.** Where `HEAD` has a gitlink and the commit checked out has a file or
+a link (at that path or a folder above it), `git checkout`, `git switch` (`--recurse-submodules` too) and `git reset
+--keep` delete the gitlink's folder with the repository in it, `.git` and uncommitted work, and say only *Switched
+to* (Git 2.56; a submodule keeps its history in the Git directory). Every `checkout_step` of `checkout <target>`,
+`checkout -b <name> <start>` and `reset --keep <target>`, the fast-forward of a remote branch's checkout and the
+`reset --keep` of *Reset Local to Here* first run `working_tree_guard::refuse_repositories_a_move_deletes` (one `git
+diff-tree HEAD <target>`; for `git checkout <name>` the branch `refs/heads/<name>` first, as git takes it before a tag
+of that name): a repository at
+any depth there is refused before git runs, naming it, as the Hard Reset refuses it, also for a clean submodule
+(*Deinitialize* it first; Matteo, 2026-12-16). A folder or nothing at that path: git leaves the repository, and the
+checkout runs. Not yet for merge, pull, rebase, cherry-pick or bisect (roadmap). Tests:
+`tests/checkout_over_a_gitlink.rs`. The discards to `HEAD` (*Discard all changes*, `discard_files`) refuse in the
+same way a repository in a folder holding files of `HEAD` the index no longer has there
+(`refuse_repositories_written_from_head`, `git diff --cached --diff-filter=DT`: a clone staged as a gitlink where
+`HEAD` has a folder, whose files `git restore --source=HEAD` writes over the clone's; not a staged change of a file the
+index still tracks there, which is this repository's), and *Discard all changes* that takes the staged files of a
+repository it keeps out of the index says *Unstaged the files of …*, never *Nothing was discarded*, also before the
+first commit. Tests:
+`changes_discard_all__refuses_to_write_head_s_files_into_a_clone_staged_where_a_folder_was`,
+`changes_discard_all__says_it_unstaged_the_files_of_a_repository_it_kept`.
+
 **A repository extension CtrlGit does not know.** The guard copies rules of git; an
 `extensions.*` changes how git stores or reads the repository. git reads them from the common
 Git directory's `config` (no `include`): at `core.repositoryFormatVersion` 1 one git does not
@@ -175,7 +196,10 @@ in the way, as a folder where an added file was (to the bin first, or kept with 
 `going_back_refuses_to_replace_a_file_of_an_ignored_repository_with_a_folder`,
 `going_back_does_not_move_a_nested_submodule_with_submodule_recurse`,
 `discard_all_names_a_moved_submodule_folder_with_no_git`,
-`discard_all_before_the_first_commit_keeps_a_submodule_whose_git_is_broken`. *Delete Submodule* and that preview list untracked files whatever the submodule's
+`discard_all_before_the_first_commit_keeps_a_submodule_whose_git_is_broken`. *Deinitialize* and *Delete Submodule*
+also name the repositories no status lists in a folder the submodule tracks (sound or broken) or at a gitlink it does
+not declare (`repositories_in_tracked_folders`), and the bin takes the `.git` of the first, the second whole, before
+`deinit` (`submodule_deinit__names_and_bins_a_repository_in_a_folder_the_submodule_tracks`). *Delete Submodule* and that preview list untracked files whatever the submodule's
 `status.showUntrackedFiles` hides (`deinit -f` and `clean` delete them all the same). Tests:
 `deleting_a_submodule_named_with_brackets_leaves_the_one_its_pattern_matches`,
 `discarding_untracked_files_deletes_only_the_ones_listed`,

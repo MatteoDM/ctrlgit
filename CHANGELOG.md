@@ -45,6 +45,24 @@ and stops if the section is missing.
 - **A message changed at an `edit` stop of a rebase is kept**: with nothing staged, *Continue Rebase* went on and
   the commit kept its old message; it now amends the message first (not while changes are left unstaged, which git
   refuses to continue with).
+- **A checkout no longer deletes a submodule's folder where the branch has a file**: where the branch checked out has a
+  file and the current one a submodule or a repository added inside it (at that path or in a folder above), git
+  deleted the repository, its `.git` and its uncommitted work, and CtrlGit said only *Checked out*. The checkout is
+  now refused before git runs, naming the repository (*Deinitialize it first if it is a submodule, or move it out*),
+  as a Hard Reset is; so are *Create Branch Here…* with a checkout, Undo and Redo of a checkout or a reset, a drop of
+  commits, *Reset Local to Here* and the fast-forward after checking out a remote branch.
+- ***Deinitialize Submodule…* and *Delete This Submodule…* name a repository in a folder the submodule tracks**: a
+  repository there (a clone added with `git add -A`, a `git init` with commits of its own, sound or with a broken
+  `.git`) or recorded with no `.gitmodules` entry went with the folder, history and all, unnamed and not in the bin.
+  The dialog now names it by its folder, and with the bin on its `.git` (an embedded repository whole) goes there
+  first.
+- ***Discard all changes* no longer writes into a clone staged where a folder was**: with a committed folder replaced
+  by a clone staged in its place, it wrote the last commit's files into the clone over its own changes, while the
+  confirmation said the folder stayed. It is now refused, and the confirmation says so when it opens, as a Hard Reset
+  is.
+- ***Discard all changes* says it unstaged the files of a repository it kept**: with only the staged files of a broken
+  repository to discard, it took them out of the index and said *Nothing was discarded*; it now says *Unstaged the
+  files of '<folder>/'*.
 
 ## [0.33.0] - 2026-12-16
 

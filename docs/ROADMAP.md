@@ -822,14 +822,6 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   `--cherry-pick`, le cartelle si creano una volta, e i numeri prima/dopo sono misurati anche su
   Windows. **S–M.**
 
-- [ ] ***Delete* e *Deinitialize* di un sottomodulo con un `.git` rotto in una cartella tracciata**
-  (contro-revisione del 06/12/2026, resto della voce corretta quel giorno): la lettura cerca i
-  repository rotti e bare solo nelle cartelle non tracciate del sottomodulo, come i discard
-  (`kept_repositories`). Una cartella i cui file sono in stage o tracciati nel sottomodulo (un clone
-  copiato a metà e aggiunto con `git add -A`) ha il suo `.git` cancellato da `deinit` senza essere
-  nominato né messo nel Cestino (ci vanno solo i suoi file elencati). Il discard copre il caso con
-  `keep_repositories_holding` sui file dell'indice; qui costerebbe una visita delle cartelle di
-  tutti i file del sottomodulo all'apertura del dialogo: da misurare su un sottomodulo grande.
 - [ ] **`GIT_NO_LAZY_FETCH` non impostato** (review 2026-12-01b, fase 1): in un partial clone una
   lettura di CtrlGit può avviare un fetch dal remote promisor (rete, attesa, credenziali) su
   un'azione che dovrebbe solo leggere. Fatto: la variabile nell'ambiente dei processi git di
@@ -917,14 +909,6 @@ Trovati provando i casi della fase 7 del piano dopo la review (26/11/2026):
   *Commit/Push without hooks* né il retry; resta il messaggio di git. Con Git 2.54, 2.55 e 2.56.
   Spegnerli funziona (anche con 2.54, corretto nella fase 7); manca solo riconoscerli: servono i
   nomi e gli eventi dalla config che `trust` già legge all'apertura.
-- [ ] ***Discard all changes* e i file in stage di un repository rotto** (contro-revisione della
-  fase 7, 26/11/2026): con i file di una cartella dal `.git` rotto in stage (`git add -A`), il
-  `reset` li toglie dall'indice e il `clean` tiene la cartella con il suo `.git` (corretto), ma
-  quel togliere non conta come scartato (la lista di `reset` non lo dice): il messaggio può dire
-  "Nothing was discarded". Contarlo chiederebbe l'indice di prima letto per intero. Lo stesso
-  per ogni discard (review 2026-11-26, fase 2): un unstage fatto da un discard non conta come
-  "scartato". (Dal 27/11,
-  fase 2 della review del 26/11, quei file non vanno più nel Cestino.)
 
 Sottomoduli e repository annidati (contro-revisione del 24/11/2026 sui commit `cd270d5`..`9208f8b`,
 passata Windows; plausibili, non riprodotti; il discard con `submodule.recurse` e *Sync URL* sono
@@ -1408,12 +1392,39 @@ Pull request e CI (dallo stesso piano):
     chiede con *Force*, e il dialogo lo dice. **Fatto quando** Matteo decide se il dialogo debba
     nominare i repository annidati dentro (lettura del guard) o se resta così, e la voce va nei
     *Limiti noti*.
-- [ ] **Il checkout verso un ramo dove un gitlink di `HEAD` è un file cancella il repository**
-  ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md), minore 3; non è una regressione, ed è ciò che fa `git checkout` a
-  mano). `ops::checkout` dice *Checked out 'old'* e la cartella `a/` sparisce con `.git` e il lavoro
-  dentro (un sottomodulo vero tiene `.git/modules/a`, ma perde il lavoro non committato): il checkout
-  non passa dal guard (`ops/branch.rs:76`). **Fatto quando** il checkout rifiuta come l'*Hard Reset*,
-  nominando il repository, con un test core. **M.**
+- [ ] **Merge, pull, rebase, cherry-pick e bisect sopra un gitlink: il repository va come nel
+  checkout** (trovato dalla fase 1b della 0.34, 16/12/2026, provato con git 2.56 per `merge
+  --ff-only`): dove `HEAD` ha un gitlink e il commit d'arrivo un file (a quel percorso o in una
+  cartella sopra), git cancella la cartella con il repository, il suo `.git` e il lavoro non
+  committato, e non dice niente. La fase 1b lo rifiuta per ogni checkout, `reset --keep` (drop,
+  Undo, Redo) e il fast-forward del checkout di un ramo remoto
+  (`working_tree_guard::refuse_repositories_a_move_deletes`, chiamata da `checkout_step`); non per
+  `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `stash apply` né per i passi di `bisect`
+  (il commit lo sceglie git). La guida lo dice. **Fatto quando** ognuna rifiuta prima di git
+  nominando il repository (per merge e rebase il commit d'arrivo non è uno solo: servono i commit
+  della serie), con un test per ciascuna. **M.**
+- [ ] **Un clone in una cartella ignorata dove il ramo ha un file** (contro-revisione della fase
+  1b della 0.34, 16/12/2026, provato con git 2.56): dove `HEAD` non ha un gitlink, un clone in una
+  cartella ignorata (`.gitignore`) è cancellato da `git checkout` senza parola quando il ramo ha un
+  file a quel percorso o in una cartella tracciata sopra; uno non tracciato e non ignorato git lo
+  rifiuta da sé. La fase 1b guarda solo i gitlink di `HEAD` (una `git diff-tree`). **Fatto quando**
+  il checkout rifiuta anche questo, nominandolo, con un test, senza leggere le cartelle ignorate a
+  ogni checkout (solo i percorsi dove il ramo scrive un file che `HEAD` non ha). **S–M.**
+- [ ] **R4 dentro un sottomodulo** (contro-revisione della fase 1b della 0.34, 16/12/2026,
+  plausibile, non riprodotto): *Discard Submodule Changes* (`submodule.rs`, `discard_changes_in`)
+  non passa `unstaged_in` del discard al messaggio: i file in stage di un repository rotto dentro il
+  sottomodulo tolti dall'indice possono ancora dire "Nothing was discarded". **Fatto quando** lo
+  dice come *Discard all changes* (*Unstaged the files of …*), con un test. **S.**
+- [ ] **Un sottomodulo che registra un repository embedded non si toglie** (trovato dalla fase 1b
+  della 0.34, 16/12/2026): *Deinitialize* e *Delete This Submodule…* di un sottomodulo con dentro
+  un gitlink senza voce in `.gitmodules` falliscono con il messaggio di git (`git submodule
+  absorbgitdirs`: *fatal: could not lookup name for submodule 'emb'*), prima di toccare qualcosa:
+  niente si perde, la guida lo dice. **Fatto quando** l'azione dice che cosa fare (registrarlo come
+  sottomodulo o toglierlo dal sottomodulo) prima di git, o lo salta in `absorbgitdirs`, con un
+  test. Plausibile, non riprodotto, stesso codice: un repository bare in una cartella tracciata del
+  sottomodulo va nel Cestino intero (`kept_repositories`), file tracciati compresi, e allora
+  `deinit` senza *Force* rifiuta dopo il Cestino ("local modifications"); **Fatto quando** il
+  Cestino ne prende solo i file non tracciati, o la voce si chiude provato che non succede. **S.**
 - [ ] **La lista dell'app mostra un repository al percorso di un file come cancellato e non
   tracciato** (trovato il 07/12/2026 dalla fase 6 del piano
   [`PIANO_RISTRUTTURAZIONE_RESIDUI.md`](reviews/PIANO_RISTRUTTURAZIONE_RESIDUI.md), insegnando al
@@ -1440,12 +1451,6 @@ Pull request e CI (dallo stesso piano):
   - *Discard Submodule Changes* con un file del sottomodulo sostituito da un repository lo tiene ma
     lo dice due volte ("… is a repository of its own…" e "'sub/f/' stayed: …"). **Fatto quando** lo
     dice una volta, con un test;
-  - una cartella committata `d/` sostituita da un clone messo in stage come gitlink (`git rm -r
-    --cached d; git add d`: `AM d`, `D  d/x.txt`): il discard verso `HEAD` della cartella e
-    *Discard all changes* scrivono il `d/x.txt` di `HEAD` dentro il clone, sopra la sua modifica
-    (il `.git` resta). La conferma lo nomina perso (o nel Cestino), ma dice anche `d/` tenuto come
-    sottomodulo: contraddittoria. *Hard Reset* lì rifiuta. **Fatto quando** la conferma non dice
-    tenuto ciò in cui git scrive (o il discard rifiuta come l'*Hard Reset*), con un test.
 - [ ] **Generatore: "fatto in parte" accanto a un sottomodulo dal `.git` rotto** (trovato il
   07/12/2026 dalle corse lunghe della fase 6, c'era già alla base: provato con il guard della base).
   *Discard All Unstaged* a Cestino spento, con un sottomodulo spostato dal `.git` rotto non dato
@@ -1571,8 +1576,8 @@ Pull request e CI (dallo stesso piano):
     senza modifica in stage, ma la domanda non lo nomina; da decidere.
 
 - [ ] **Punti aperti delle correzioni della review 2026-11-26** (sezione 12, righe delle fasi;
-  quelli della ristrutturazione sono nella sua voce, in *Alta priorità*; l'unstage non contato nella
-  voce *Discard all changes e i file in stage di un repository rotto*):
+  quelli della ristrutturazione sono nella sua voce, in *Alta priorità*; l'unstage non contato da
+  *Discard all changes* è corretto dalla fase 1b della 0.34):
   - un repository con un sottomodulo illeggibile chiede la fiducia all'apertura (fase 3; scelta:
     "not read is not safe", `trust.rs`; da decidere se saltarlo come fa git);
   - in una selezione multipla un repository embedded non si riconosce come tale (solo dal diff

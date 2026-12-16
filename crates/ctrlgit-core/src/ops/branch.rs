@@ -118,8 +118,9 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
             None,
         ) {
             Ok(_) => return Ok(format!("Checked out '{branch_name}' tracking '{ref_name}'")),
-            // Created and checked out: only the files are missing.
-            Err(partly @ AppError::PartlyDone(_)) => return Err(partly),
+            // Created and checked out: only the files are missing. Refused before git ran: a
+            // repository in the way, which the same checkout without `--track` would meet too.
+            Err(stop @ (AppError::PartlyDone(_) | AppError::Refused(_))) => return Err(stop),
             Err(_) => {}
         }
         // A remote-tracking ref whose remote is not configured cannot be tracked.
@@ -194,7 +195,11 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
             "Checked out '{branch_name}', which has diverged from '{ref_name}' ({ahead} ahead, {behind} behind): pull to integrate, or reset it to '{ref_name}'"
         ));
     }
-    match git_exec(root, &["merge", "--ff-only", &remote]) {
+    // The fast-forward moves the working tree too: not over a repository it would delete.
+    let fast_forwarded =
+        super::working_tree_guard::refuse_repositories_a_move_deletes(root, &remote, false)
+            .and_then(|()| git_exec(root, &["merge", "--ff-only", &remote]));
+    match fast_forwarded {
         Ok(_) => Ok(format!(
             "Checked out '{branch_name}' and fast-forwarded it to '{ref_name}'"
         )),
@@ -314,6 +319,18 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
         .trim()
         .parse::<usize>()
         .unwrap_or(0);
+    // `reset --keep` deletes a repository where the remote branch has a file, as a checkout does.
+    if let Err(refused) =
+        super::working_tree_guard::refuse_repositories_a_move_deletes(root, &remote, false)
+    {
+        return Err(if current.trim() == branch {
+            refused
+        } else {
+            AppError::PartlyDone(format!(
+                "Checked out '{branch}', but it was not reset to '{remote_branch}': {refused}"
+            ))
+        });
+    }
     git_exec(root, &["reset", "--keep", &remote])?;
     Ok(if dropped == 0 {
         format!("Reset '{branch}' to '{remote_branch}'")

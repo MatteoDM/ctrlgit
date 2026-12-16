@@ -701,6 +701,15 @@ impl<'r> Guard<'r> {
             if bin {
                 assumed_given = self.assumed_given(tracked.pathspecs)?;
             }
+            if tracked.base.is_some() {
+                let reached: Vec<String> = changed
+                    .iter()
+                    .chain(written.iter().map(|(file, _)| file))
+                    .chain(&exact_files)
+                    .cloned()
+                    .collect();
+                refuse_repositories_written_from_head(self.root, &reached, nothing_done)?;
+            }
         }
         let written: Vec<(&str, bool)> = written
             .iter()
@@ -1482,6 +1491,7 @@ impl<'r> Guard<'r> {
             blocked: self.blocked.clone(),
             aside: self.aside.clone(),
             binned: self.binned,
+            unstaged_in: Vec::new(),
         }
     }
 
@@ -3096,6 +3106,10 @@ pub(crate) struct Outcome {
     pub(crate) aside: Vec<String>,
     /// Whether the bin took anything.
     pub(crate) binned: bool,
+    /// The kept repositories (folders from the top, ending in `/`) whose staged files the discard
+    /// took out of the index and left on disk with them: an unstaging, said as done (the 0.34
+    /// plan, phase 1b).
+    pub(crate) unstaged_in: Vec<String>,
 }
 
 impl Outcome {
@@ -3156,27 +3170,63 @@ impl Outcome {
         sentences.extend(kept_repositories_sentence(kept));
         sentences.extend(in_the_way_sentence(&self.blocked, ""));
         let text = sentences.join(" ");
+        // What left the index and stays on disk: done, though nothing else was.
+        let unstaged = (!self.unstaged_in.is_empty()).then(|| {
+            let names: Vec<&String> = self.unstaged_in.iter().collect();
+            format!("the files of {}", quoted_names(&names))
+        });
         let and_then = |message: String| {
             let stop = if message.trim_end().ends_with('.') {
                 ""
             } else {
                 "."
             };
-            format!("{}{stop} Also, {text}", message.trim_end())
+            match &unstaged {
+                Some(unstaged) => format!(
+                    "{}{stop} Also, it unstaged {unstaged}, which stay on disk, and {text}",
+                    message.trim_end()
+                ),
+                None => format!("{}{stop} Also, {text}", message.trim_end()),
+            }
         };
-        match done {
-            Ok(()) if !anything_else => {
+        match (done, &unstaged) {
+            (Ok(()), None) if !anything_else => {
                 Err(AppError::Refused(format!("Nothing was discarded: {text}")))
             }
-            Ok(()) => Err(AppError::PartlyDone(format!(
-                "Discarded the other changes{}, but {text}",
+            (Ok(()), Some(unstaged)) if !anything_else => Err(AppError::PartlyDone(format!(
+                "Unstaged {unstaged}{}, but {text}",
                 self.in_the_bin()
             ))),
-            Err(AppError::PartlyDone(message)) => Err(AppError::PartlyDone(and_then(message))),
+            (Ok(()), unstaged) => Err(AppError::PartlyDone(format!(
+                "Discarded the other changes{}{}, but {text}",
+                unstaged
+                    .as_ref()
+                    .map(|unstaged| format!(" and unstaged {unstaged}"))
+                    .unwrap_or_default(),
+                self.in_the_bin()
+            ))),
+            (Err(AppError::PartlyDone(message)), _) => Err(AppError::PartlyDone(and_then(message))),
             // Refused by what came before (a submodule or an embedded repository was all the
-            // rest): still nothing discarded, and these are said too.
-            Err(AppError::Refused(message)) => Err(AppError::Refused(and_then(message))),
-            Err(other) => Err(other),
+            // rest): still nothing discarded, and these are said too; but for an unstaging.
+            (Err(AppError::Refused(message)), None) => Err(AppError::Refused(and_then(message))),
+            (Err(AppError::Refused(message)), Some(unstaged)) => {
+                let rest = message
+                    .strip_prefix("Nothing was discarded: ")
+                    .unwrap_or(&message)
+                    .trim_end();
+                // After "but": "Could not put submodule …" in lower case.
+                let mut letters = rest.chars();
+                let rest: String = letters
+                    .next()
+                    .map(|first| first.to_lowercase().chain(letters).collect())
+                    .unwrap_or_default();
+                let stop = if rest.ends_with('.') { "" } else { "." };
+                Err(AppError::PartlyDone(format!(
+                    "Unstaged {unstaged}{}, but {rest}{stop} Also, {text}",
+                    self.in_the_bin()
+                )))
+            }
+            (Err(other), _) => Err(other),
         }
     }
 
@@ -3764,6 +3814,7 @@ impl ChangesPlan<'_> {
             })
             .collect();
         let everything = [".".to_string()];
+        let mut unstaged_before_head: Vec<String> = Vec::new();
         if self.restore_tracked {
             if self.has_head {
                 // `--no-quiet` over a `reset.quiet=true`: its list is what this reads. A gitlink
@@ -3804,6 +3855,23 @@ impl ChangesPlan<'_> {
                     }
                 }
             } else {
+                // Before the first commit every file of the index goes from it: those inside a
+                // repository kept stay on disk, unstaged (read only when one is kept).
+                if !guard.kept.is_empty() {
+                    let mut args = vec!["--literal-pathspecs", "ls-files", "-z", "--"];
+                    args.extend(guard.kept.iter().map(|kept| kept.path.as_str()));
+                    let staged = nul_separated(&git_exec(root, &args)?);
+                    unstaged_before_head = guard
+                        .kept
+                        .iter()
+                        .filter(|kept| {
+                            staged
+                                .iter()
+                                .any(|file| file.starts_with(kept.path.as_str()))
+                        })
+                        .map(|kept| kept.path.clone())
+                        .collect();
+                }
                 git_exec(root, &["read-tree", "--empty"])?;
             }
         }
@@ -3823,10 +3891,29 @@ impl ChangesPlan<'_> {
             .chain(self.untracked.iter().cloned())
             .collect();
         remove_folders_left_empty(root, &gone);
+        // The files the index added inside a repository kept (a broken one's, staged with `git
+        // add -A`): the `reset` took them out of the index, and they stay on disk with it.
+        let mut outcome = guard.outcome();
+        outcome.unstaged_in = unstaged_before_head;
+        if self.restore_tracked && self.has_head {
+            let mut unstaged_in: Vec<String> = guard
+                .kept
+                .iter()
+                .filter(|kept| {
+                    self.added_files
+                        .iter()
+                        .any(|file| file.starts_with(kept.path.as_str()))
+                })
+                .map(|kept| kept.path.clone())
+                .collect();
+            unstaged_in.sort();
+            unstaged_in.dedup();
+            outcome.unstaged_in = unstaged_in;
+        }
         Ok(DiscardedIn {
             kept: guard.nested_repositories(),
             anything_else,
-            outcome: guard.outcome(),
+            outcome,
         })
     }
 }
@@ -5212,6 +5299,61 @@ impl Guard<'_> {
     }
 }
 
+/// Refuses a discard back to `HEAD` that would write `HEAD`'s files into another repository, or
+/// replace them, over its own work: a repository (with a `.git`, sound or broken, or a bare one)
+/// in a folder above one of the `paths` the restore reaches (from the top) holding files of
+/// `HEAD` the index no longer has there (deleted from it, or of another type: a gitlink). The
+/// case: a committed folder replaced by a clone staged as a gitlink (`git rm -r --cached d`, `git
+/// add d`), where `git restore --staged --worktree --source=HEAD` writes `HEAD`'s `d/x.txt` over
+/// the clone's and exits 0. Refused as the *Hard Reset* refuses it (Matteo, 2026-12-16, the 0.34
+/// plan, phase 1b). Not a change staged to a file the index still tracks there (`M`): that file
+/// is this repository's, and its unstaged change is discarded the same way. A `stat` or two per
+/// folder above `paths` (each once), and one `git diff --cached` of the repositories found, only
+/// when one is.
+fn refuse_repositories_written_from_head(
+    root: &str,
+    paths: &[String],
+    nothing_done: &str,
+) -> AppResult<()> {
+    let found = repositories_reached(root, paths)?;
+    if found.is_empty() {
+        return Ok(());
+    }
+    let mut args = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--cached",
+        "--name-only",
+        "-z",
+        "--no-renames",
+        "--ignore-submodules=all",
+        "--diff-filter=DT",
+        "HEAD",
+        "--",
+    ];
+    args.extend(found.iter().map(String::as_str));
+    let staged = nul_separated(&git_exec(root, &args)?);
+    let written: Vec<&String> = found
+        .iter()
+        .filter(|folder| staged.iter().any(|path| path.starts_with(folder.as_str())))
+        .collect();
+    if written.is_empty() {
+        return Ok(());
+    }
+    let (is, it) = if written.len() == 1 {
+        ("is a Git repository", "it")
+    } else {
+        ("are Git repositories", "them")
+    };
+    Err(AppError::Refused(format!(
+        "{nothing_done}: {} {is} where the last commit has files that this discard writes back: \
+         git would write them into {it}, over {} own work, and CtrlGit does not do that. Move {it} out of this repository's folder, then discard \
+         again.",
+        quoted_names(&written),
+        if written.len() == 1 { "its" } else { "their" },
+    )))
+}
+
 /// The empty blob's id, in a SHA-1 and in a SHA-256 repository: what an entry of `git add -N`
 /// shows in a diff of the index.
 const EMPTY_BLOBS: [&str; 2] = [
@@ -5267,6 +5409,206 @@ fn repositories_reached(root: &str, paths: &[String]) -> AppResult<Vec<String>> 
     );
     found.sort();
     Ok(found)
+}
+
+/// A repository [`repositories_in_tracked_folders`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TrackedRepository {
+    /// Its folder, from the top of the repository read, ending in `/`.
+    pub(crate) folder: String,
+    /// Whether it is at a gitlink (an embedded repository), whose files no commit of the
+    /// repository read holds: it goes whole. Else it is in a folder of tracked files, whose
+    /// commits hold them, and only its `.git` is what no commit holds.
+    pub(crate) at_gitlink: bool,
+}
+
+impl TrackedRepository {
+    /// What the bin takes of it before `git submodule deinit` deletes it, from the same top: the
+    /// folder of an embedded repository, the `.git` of one in a tracked folder (taking the
+    /// tracked files too would make `deinit` without `--force` refuse, as they would be deleted).
+    pub(crate) fn to_bin(&self) -> String {
+        if self.at_gitlink {
+            self.folder.trim_end_matches('/').to_string()
+        } else {
+            format!("{}.git", self.folder)
+        }
+    }
+}
+
+/// The repositories of the repository at `repo_root` that no status lists as repositories and
+/// that are not in its untracked folders ([`kept_repositories`] finds those): a folder above a
+/// file of its index with a `.git`, sound or broken (git takes the index's files for its own and
+/// skips the `.git`: a clone copied halfway and added with `git add -A`, a `git init` in a tracked
+/// folder), and a gitlink with no `.gitmodules` entry whose folder has a `.git` (an embedded
+/// repository). `git submodule deinit` deletes them with the submodule's folder, history and all
+/// (the 0.34 plan, phase 1b). The submodules `repo_root` declares are left out: their Git
+/// directory is moved into the parent's first, and their work is read on its own. Sorted, the
+/// outermost only. One `git ls-files --stage` and a `stat` or two per folder above the index's
+/// files, each folder once.
+pub(crate) fn repositories_in_tracked_folders(
+    repo_root: &str,
+) -> AppResult<Vec<TrackedRepository>> {
+    let listed = git_exec(repo_root, &["ls-files", "--stage", "-z"])?;
+    let declared: HashSet<String> = if Path::new(repo_root).join(".gitmodules").exists() {
+        crate::git::parse::declared_submodules(repo_root, false)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|(path, _)| format!("{path}/"))
+            .collect()
+    } else {
+        HashSet::new()
+    };
+    // Whether each folder looked at ends the look (a repository, a declared submodule, not a
+    // real folder) or not.
+    let mut seen: HashMap<String, bool> = HashMap::new();
+    let mut found: Vec<TrackedRepository> = Vec::new();
+    for entry in nul_separated(&listed) {
+        let Some((meta, path)) = entry.split_once('\t') else {
+            continue;
+        };
+        // The folders above the file, and a gitlink's own folder.
+        let gitlink = meta.starts_with("160000 ");
+        let own = gitlink.then(|| format!("{path}/"));
+        let folders = path
+            .match_indices('/')
+            .map(|(at, _)| (path[..=at].to_string(), false))
+            .chain(own.map(|folder| (folder, true)));
+        for (folder, at_gitlink) in folders {
+            if let Some(stop) = seen.get(&folder) {
+                if *stop {
+                    break;
+                }
+                continue;
+            }
+            let dir = Path::new(repo_root).join(&folder);
+            let stop = declared.contains(&folder)
+                || !std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir());
+            let repository = !stop && std::fs::symlink_metadata(dir.join(".git")).is_ok();
+            seen.insert(folder.clone(), stop || repository);
+            if repository {
+                found.push(TrackedRepository { folder, at_gitlink });
+            }
+            if stop || repository {
+                break;
+            }
+        }
+    }
+    found.sort_by(|a, b| a.folder.cmp(&b.folder));
+    found.dedup_by(|a, b| a.folder == b.folder);
+    Ok(found)
+}
+
+/// Refuses a move of `HEAD` and the working tree to `target` (a checkout, `reset --keep`) that
+/// would delete a repository: where `HEAD` has a gitlink and `target` has a file or a link, at
+/// that path or at a folder above it, git deletes the gitlink's folder to write the file, with
+/// the repository in it, its `.git` and its uncommitted work, and says only *Switched to*
+/// (`git checkout`, `git switch`, `--recurse-submodules` and `reset --keep` alike, Git 2.56; a
+/// submodule keeps its history in the Git directory, not its work). Refused, as the *Hard Reset*
+/// refuses a repository in its way, when that folder holds a repository at any depth (a `.git`,
+/// sound or broken, a submodule's, or a bare one; Matteo, 2026-12-16, the 0.34 plan, phase 1b).
+/// The caller's message says what failed ("Checkout failed: "), so the refusal starts with the
+/// repository. Where `target` has a folder or nothing at that path git leaves the repository,
+/// and nothing is refused. `branch_first`: `target` is the name of `git checkout <name>`, which
+/// takes the branch of that name before a tag of it (`rev-parse` takes the tag): read as
+/// `refs/heads/<name>` when there is one (looked up in process). One `git diff-tree` of `HEAD`
+/// against `target`, and a walk of each such folder only; nothing is refused when either can't be read (an unborn `HEAD`, a name git does
+/// not know): git then says what it says.
+pub(crate) fn refuse_repositories_a_move_deletes(
+    root: &str,
+    target: &str,
+    branch_first: bool,
+) -> AppResult<()> {
+    let diff_tree = |to: &str| {
+        git_exec(
+            root,
+            &[
+                "diff-tree",
+                "-r",
+                "-z",
+                "--no-renames",
+                "--no-abbrev",
+                "--diff-filter=ADT",
+                "HEAD",
+                to,
+                "--",
+            ],
+        )
+    };
+    let full_id = matches!(target.len(), 40 | 64) && target.bytes().all(|b| b.is_ascii_hexdigit());
+    let branch = format!("refs/heads/{target}");
+    let read = if branch_first
+        && !full_id
+        && !target.starts_with("refs/")
+        && super::branch::reference_exists(root, &branch)
+    {
+        diff_tree(&branch)
+    } else {
+        diff_tree(target)
+    };
+    let Ok(out) = read else {
+        return Ok(());
+    };
+    // `:<HEAD's mode> <target's mode> <ids> <status>`, then the path.
+    let mut gitlinks_gone: Vec<String> = Vec::new();
+    let mut files_written: HashSet<String> = HashSet::new();
+    let mut fields = out.split('\0');
+    while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
+        let mut parts = meta.trim_start_matches(':').split(' ');
+        let (Some(ours), Some(theirs)) = (parts.next(), parts.next()) else {
+            continue;
+        };
+        if ours == "160000" && theirs != "160000" {
+            gitlinks_gone.push(path.to_string());
+        }
+        if matches!(theirs, "100644" | "100755" | "120000") {
+            files_written.insert(path.to_string());
+        }
+    }
+    let mut found: Vec<String> = gitlinks_gone
+        .into_iter()
+        .filter(|gitlink| {
+            files_written.contains(gitlink)
+                || gitlink
+                    .match_indices('/')
+                    .any(|(at, _)| files_written.contains(&gitlink[..at]))
+        })
+        .filter(|gitlink| {
+            let dir = Path::new(root).join(gitlink);
+            std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
+                && holds_a_repository_at(&dir)
+        })
+        .map(|gitlink| format!("{gitlink}/"))
+        .collect();
+    if found.is_empty() {
+        return Ok(());
+    }
+    found.sort();
+    let names: Vec<&String> = found.iter().collect();
+    let (is, it, its, deinitialize) = if names.len() == 1 {
+        (
+            "is a Git repository",
+            "it",
+            "its",
+            "Deinitialize it first if it is a submodule",
+        )
+    } else {
+        (
+            "are Git repositories",
+            "them",
+            "their",
+            "Deinitialize the submodules among them first",
+        )
+    };
+    // A commit named by its id (Undo's) is said as the graph shows it.
+    let shown = if full_id { &target[..7] } else { target };
+    let shown = shown.strip_prefix("refs/remotes/").unwrap_or(shown);
+    Err(AppError::Refused(format!(
+        "{} {is} where '{shown}' has a file: git would delete {it} with {its} uncommitted work \
+         (and the history a .git folder holds), and CtrlGit does not delete repositories. \
+         {deinitialize} (the history of a submodule stays), or move {it} out of this \
+         repository's folder, then try again.",
+        quoted_names(&names)
+    )))
 }
 
 // ---------------------------------------------------------------------------------------------
