@@ -67,8 +67,9 @@ impl CtrlGitApp {
     /// Stage All (`git add -A`): what the unstaged list shows on the click must leave it.
     pub(super) fn stage_all_changes(&mut self) {
         let paths = self.listed_paths(false);
-        // The untracked folders that are repositories of their own: asked first, as for one.
-        let repositories = self.nested_repositories();
+        // The untracked folders that are repositories of their own, and a repository where a
+        // file was: asked first, as for one.
+        let repositories = self.repositories_staged_as_commits();
         if !repositories.is_empty() {
             let others = paths.iter().any(|path| !repositories.contains(path));
             self.ask_stage_nested(None, repositories, others);

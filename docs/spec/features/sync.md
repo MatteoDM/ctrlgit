@@ -232,6 +232,7 @@ Pushes the branch checked out to where git pushes it; a branch without upstream 
 - **Uses**: `submodule.push-first`, `sync.push-refused`, `sync.where-to-push`, `hooks.retry-without-hooks`,
   `account.credential-prompt`, `ssh.passphrase-prompt`, `ssh.known-host-prompt`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::first_push_sets_upstream_and_later_shows_ahead_count`,
+  `test_push_ops.rs::sync_push__the_tags_a_push_sends_are_recorded_with_one_git_process`,
   `test_push_ops.rs::push_without_any_remote_returns_clear_error`,
   `crates/ctrlgit-core/tests/current_branch_named_like_a_tag.rs::the_first_push_of_the_branch_sets_its_upstream`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_the_toolbar_counts_the_commits_to_pull_and_to_push`,
@@ -264,11 +265,13 @@ Pushes the branch checked out to a remote and branch the user names, which may h
 - **Thread**: background, as a git action (*Push to <remote>/<target>*); cancellable.
 - **Danger**: None: git refuses what would replace commits.
 - **Undo**: not undone.
-- **After**: *Pushed to <remote>/<target>*; failure *Push to <remote>/<target> failed: <message>*.
+- **After**: *Pushed to <remote>/<target>*; failure *Push to <remote>/<target> failed: <message>*. A tag
+  `push.followTags` sent along is recorded as the remote's, as `sync.push-refused` says.
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: *Check out a branch to
   push it*. Core: *Choose a remote to push to.*, *'<target>' is not a valid branch name.*
 - **Uses**: `submodule.push-first`, `hooks.retry-without-hooks`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says`,
+  `test_push_ops.rs::sync_push__the_tags_a_push_sends_are_recorded_with_one_git_process`,
   `crates/ctrlgit-core/tests/current_branch_named_like_a_tag.rs::a_push_to_a_branch_of_another_name_sends_the_branch_not_heads_slash_it`,
   `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_push_to_asks_about_a_commit_on_no_branch_and_pushes_anyway_on_request`.
 
@@ -338,11 +341,16 @@ never forcing silently.
 - **After**: *Force-pushed '<b>' (--force-with-lease) successfully*. The remote moved since: *Nothing pushed:
   '<remote/b>' changed since it was last fetched. It is fetched now: push again to see what is new there*. Each button
   acts only on the branch it is about: *Nothing was pushed: '<b>' is no longer checked out. Check it out and push
-  again.*
+  again.* A refusal says *Nothing pushed* only when git updated nothing on the remote: a tag `push.followTags` sent in
+  the same push is said first (*Pushed tag 'v1'; not done: …*, `ops::what_a_push_sent`, from the report git
+  writes on its standard error) and recorded among the remote's tags, their commits read in one `git rev-parse`
+  (`remote_tags::remember_remote_tags`, one write of the list).
 - **Uses**: `sync.pull`, `compare.range-diff`, `sync.integrate-and-replace`, `sync.force-push`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::a_push_refused_after_a_rewrite_here_is_explained_and_replaces_the_old_version`,
   `test_push_ops.rs::a_push_refused_for_a_colleagues_commit_is_explained_as_theirs`,
   `test_push_ops.rs::replacing_refuses_when_the_remote_moved_since_the_last_fetch_until_it_is_fetched`,
+  `test_push_ops.rs::sync_push_refused__the_report_of_a_push_names_only_the_refs_git_updated`,
+  `test_push_ops.rs::sync_push_refused__a_stale_replacement_that_sent_a_tag_records_it`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch`,
   `remotes.rs::e2e_own_commits_from_another_computer_are_pulled_first_and_replaced_only_when_confirmed`,
   `remotes.rs::e2e_a_force_push_or_pull_asked_for_a_branch_never_acts_on_one_checked_out_since`.
@@ -357,6 +365,8 @@ Acceptance:
       see what is new there*.
 - [ ] A colleague's commit on the remote opens **Push Rejected** naming its author.
 - [ ] A branch checked out elsewhere since the dialog opened is not pushed, and the status says so.
+- [ ] With `push.followTags` and a new annotated tag, a push refused because the remote moved says *Pushed tag 'v1';
+      not done: …*, not *Nothing pushed*, and the tag shows as on the remote.
 
 ### `sync.integrate-and-replace` — Integrate a colleague's commits, then replace
 

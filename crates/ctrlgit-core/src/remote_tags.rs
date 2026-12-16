@@ -180,12 +180,25 @@ fn refresh_where(root: &str, read: impl Fn(&str) -> bool) -> AppResult<()> {
 
 /// Records that `tag` now exists on `remote` (after pushing it).
 pub fn remember_remote_tag(root: &str, remote: &str, tag: &str, commit: &str) -> AppResult<()> {
+    remember_remote_tags(root, remote, &[(tag.to_string(), commit.to_string())])
+}
+
+/// Records that `remote` now has each `(tag, commit)`, in one read and one write of the list:
+/// the tags a push sent.
+pub fn remember_remote_tags(root: &str, remote: &str, tags: &[(String, String)]) -> AppResult<()> {
+    if tags.is_empty() {
+        return Ok(());
+    }
     let root_path = Path::new(root);
     let mut cache = read_cache(root_path);
-    cache.entries.retain(|(r, t, _)| !(r == remote && t == tag));
+    let named: std::collections::HashSet<&str> = tags.iter().map(|(t, _)| t.as_str()).collect();
     cache
         .entries
-        .push((remote.to_string(), tag.to_string(), commit.to_string()));
+        .retain(|(r, t, _)| !(r == remote && named.contains(t.as_str())));
+    cache.entries.extend(
+        tags.iter()
+            .map(|(tag, commit)| (remote.to_string(), tag.clone(), commit.clone())),
+    );
     write_cache(root_path, cache)
 }
 

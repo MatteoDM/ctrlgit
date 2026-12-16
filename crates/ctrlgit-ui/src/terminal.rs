@@ -186,9 +186,12 @@ impl TerminalDrawerState {
             let mut kept = Vec::with_capacity(input.events.len());
             for event in input.events.drain(..) {
                 match event {
-                    Event::Key { key, modifiers, .. } if window_keeps(key, modifiers) => {
-                        kept.push(event)
-                    }
+                    Event::Key {
+                        key,
+                        physical_key,
+                        modifiers,
+                        ..
+                    } if window_keeps(key, physical_key, modifiers) => kept.push(event),
                     Event::Key { .. }
                     | Event::Text(_)
                     | Event::Paste(_)
@@ -427,12 +430,45 @@ fn resolve_color(color: vt100::Color, default: Color32, bold: bool) -> Color32 {
 }
 
 /// The keys the window keeps while the terminal has the keyboard (interface review 0.33, C7,
-/// X6): the command palette (Ctrl+Shift+P) and the terminal drawer's own key (Ctrl+`), to
-/// close it. Neither means anything to a shell.
-pub(crate) fn window_keeps(key: Key, modifiers: Modifiers) -> bool {
+/// X6): the command palette (Ctrl+Shift+P) and the terminal drawer's own key
+/// ([`is_drawer_key`]), to close it.
+pub(crate) fn window_keeps(key: Key, physical_key: Option<Key>, modifiers: Modifiers) -> bool {
     let palette = key == Key::P && modifiers.command && modifiers.shift && !modifiers.alt;
-    let drawer = key == Key::Backtick && modifiers.ctrl && !modifiers.shift && !modifiers.alt;
-    palette || drawer
+    palette || is_drawer_key(key, physical_key, modifiers)
+}
+
+/// The terminal drawer's key: Ctrl (Control on macOS too) with the key left of 1, without Shift
+/// or Alt, on every layout. The key is read where it is on the keyboard as well as for what it
+/// writes: egui gets what the layout writes without Ctrl when it knows that key (`\` on an
+/// Italian keyboard, `0` on a Hungarian one), and the key where it is otherwise (the targeted
+/// review of 0.33, I3). So on those layouts that key with Ctrl never reaches the shell (it was
+/// `Ctrl+\`, SIGQUIT; Matteo's decision D2, 16/12/2026).
+pub(crate) fn is_drawer_key(key: Key, physical_key: Option<Key>, modifiers: Modifiers) -> bool {
+    modifiers.ctrl
+        && !modifiers.shift
+        && !modifiers.alt
+        && (key == Key::Backtick || physical_key == Some(Key::Backtick))
+}
+
+/// Takes this frame's events of the drawer's key ([`is_drawer_key`]) out of `input`, so that
+/// what the layout makes of it (`Ctrl+0`, the zoom, on a Hungarian keyboard) does nothing else,
+/// and says whether it was pressed.
+pub(crate) fn take_drawer_key(input: &mut egui::InputState) -> bool {
+    let mut pressed = false;
+    input.events.retain(|event| match event {
+        Event::Key {
+            key,
+            physical_key,
+            modifiers,
+            pressed: down,
+            ..
+        } if is_drawer_key(*key, *physical_key, *modifiers) => {
+            pressed |= *down;
+            false
+        }
+        _ => true,
+    });
+    pressed
 }
 
 /// Bytes a key sends to the shell, as xterm sends them.

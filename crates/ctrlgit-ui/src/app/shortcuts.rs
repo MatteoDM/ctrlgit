@@ -348,6 +348,12 @@ impl CtrlGitApp {
         // they wait for it, as Ctrl+H, Ctrl+, and Undo do (interface review 0.33, C7). F5 under
         // a question read the repository again, Ctrl+B moved the panels it was drawn over.
         let on_top = self.something_on_top(&ctx);
+        // Ctrl+` is the terminal drawer's, Control on macOS too (interface review 0.33, X6): the
+        // key left of 1 on every layout, taken before the zoom reads Ctrl+0 (the targeted review
+        // of 0.33, I3).
+        if !on_top && ui.input_mut(crate::terminal::take_drawer_key) {
+            self.execute_palette_command(PaletteCommand::ToggleTerminal);
+        }
         // Zoom by 10% steps (egui's own keyboard zoom is off, see `configure_theme`).
         let zoom_key = ui.input(|i| {
             if on_top || !(i.modifiers.command || i.modifiers.ctrl) {
@@ -379,17 +385,6 @@ impl CtrlGitApp {
             })
         {
             self.execute_palette_command(PaletteCommand::ToggleConsole);
-        }
-        // Ctrl+` is the terminal drawer's, Control on macOS too (interface review 0.33, X6).
-        if !on_top
-            && ui.input(|i| {
-                i.modifiers.ctrl
-                    && !i.modifiers.shift
-                    && !i.modifiers.alt
-                    && i.key_pressed(egui::Key::Backtick)
-            })
-        {
-            self.execute_palette_command(PaletteCommand::ToggleTerminal);
         }
         let code_on_screen = self.editor_file_path.is_some()
             || self.inspector_state.diff_content.is_some()

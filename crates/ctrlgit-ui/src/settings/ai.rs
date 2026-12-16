@@ -545,7 +545,11 @@ fn model_row(
         ui,
         title,
         desc,
-        Key::App("ctrlgit.ai.model"),
+        // Each field its own key (the targeted review of 0.33, minor 11).
+        Key::App(match which {
+            ModelField::Messages => "ctrlgit.ai.model",
+            ModelField::Conflicts => "ctrlgit.ai.conflict_model",
+        }),
         field_w + button_w + 20.0,
         |ui| {
             if lists {

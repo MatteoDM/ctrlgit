@@ -541,7 +541,8 @@ branch's history without the others.
   in `ctrlgit_core::repo::refresh_repo_state`.
 - **Implemented in**: `CtrlGitApp::set_solo(Option<String>)` (`app/refresh.rs`); the `BranchAction::Solo`,
   `SoloRemote` and `ExitSolo` arms (`app/actions.rs`); the banner in `app.rs`.
-- **Entry points**: *Solo this Branch in Graph* in a local or remote branch's menu (sidebar and graph chip); on the
+- **Entry points**: *Solo Branch '<name>' in Graph* (`labels::solo_in_graph`) in a local or remote branch's menu
+  (sidebar and graph chip), beside *Hide Branch '<name>' in Graph* (targeted review of 0.33, minor 22); on the
   soloed branch, *Show All Branches (exit solo)*; the banner's **Show All Branches**.
 - **Plan**: the walk starts only from the soloed refs (in-process, or `git log … --stdin` with the refs on standard
   input): a local branch and its upstream; a remote branch and the local branches that track it. Stashes made on a
@@ -557,7 +558,8 @@ branch's history without the others.
   `e2e_tests/branches.rs::e2e_solo_mode_shows_the_upstream_and_hides_other_branches`,
   `e2e_tests/branches.rs::e2e_solo_mode_ends_when_the_branch_is_deleted`,
   `e2e_tests/remotes.rs::e2e_solo_mode_on_a_remote_branch_shows_its_history`,
-  `crates/ctrlgit-core/tests/test_stash_ops.rs::solo_mode_shows_the_stashes_made_on_its_history`.
+  `crates/ctrlgit-core/tests/test_stash_ops.rs::solo_mode_shows_the_stashes_made_on_its_history`,
+  `e2e_tests/branches.rs::graph_hide_ref__a_branchs_menu_names_it_to_hide_show_or_solo`.
 - **Differs**: no palette command solos the branch checked out or leaves solo, though both have a target without the
   mouse (`feature-completeness` skill; `modals/command_palette.rs` has none). §18 of the guide says the other branches
   are dimmed; the code does not walk them at all (`graph/canvas.rs:2181-2200`).
@@ -584,8 +586,9 @@ what it hides.
   `toggle_mute_stash`, `remember_hidden_refs`, `restore_hidden_refs`, `forget_vanished_mutes` (`app/refresh.rs`);
   the eyes in `crates/ctrlgit-ui/src/sidebar/mod.rs`.
 - **Entry points**: the eye of a local branch, remote branch, tag, remote-only tag or stash row (shown on hover); the
-  section eyes of LOCAL, REMOTE, each remote, each branch folder, TAGS and STASHES; *Hide Branch in Graph* / *Show
-  Branch in Graph* in a branch's menu; *Hide Tag '<t>' in Graph* / *Show Tag '<t>' in Graph* in a tag's menu (sidebar,
+  section eyes of LOCAL, REMOTE, each remote, each branch folder, TAGS and STASHES; *Hide Branch '<b>' in Graph* /
+  *Show Branch '<b>' in Graph* in a local or remote branch's menu (`labels::hide_in_graph`, as the tags' and stashes';
+  targeted review of 0.33, minor 22); *Hide Tag '<t>' in Graph* / *Show Tag '<t>' in Graph* in a tag's menu (sidebar,
   local or remote tag, and graph) and *Hide Stash 'stash@{N}' in Graph* / *Show Stash …* in a stash's (sidebar, and the
   stash row of the graph): near the end of the tag and stash menus, after a separator, before what deletes (interface
   review 0.33, B6). The palette finds *View: Show All Hidden Branches, Tags and Stashes* by `mute` and `unmute` too.
@@ -610,7 +613,8 @@ what it hides.
   `e2e_tests/branches.rs::e2e_a_branch_deleted_while_another_is_hidden_leaves_the_graph_whole`,
   `e2e_tests/stash.rs::e2e_single_tags_and_stashes_show_again_after_hide_all`,
   `crates/ctrlgit-core/tests/history_pages.rs::a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on`,
-  `e2e_tests/branches.rs::graph_hide_ref__e2e_the_hidden_bar_fits_700_px_with_one_eye`.
+  `e2e_tests/branches.rs::graph_hide_ref__e2e_the_hidden_bar_fits_700_px_with_one_eye`,
+  `e2e_tests/branches.rs::graph_hide_ref__a_branchs_menu_names_it_to_hide_show_or_solo`.
 
 Acceptance:
 
@@ -639,8 +643,8 @@ Shows again everything the eyes hid in the repository, in one step.
 - **Danger**: None.
 - **Undo**: none; the eyes hide them again.
 - **After**: every branch, tag and stash is drawn; the repository's entry leaves `ctrlgit.graph.hiddenRefs`; solo, if
-  on, stays. From the palette, status *Unmuted all branches, tags, and stashes in graph*; the banner's button says
-  nothing.
+  on, stays. From the palette, status *Showing all hidden branches, tags and stashes in the graph again*; the
+  banner's button says nothing.
 - **Refuses**: the palette: *Nothing is hidden in the graph*.
 - **Settings**: `ctrlgit.graph.hiddenRefs`.
 - **Uses**: `graph.hide-ref`.
@@ -689,7 +693,10 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   Branch '<origin/b>'…* (`branch.delete-remote`) for each remote branch; **Tags on This Commit** ▸ with *Delete Tag
   '<t>'…* and *Delete Tag '<t>' from Remote…* for each tag and *Delete All N Tags…* with two or more (`tag.delete`,
   `tag.delete-remote`); on a stash row, *Hide Stash 'stash@{N}' in Graph* (`graph.hide-ref`) and *Drop Stash…*
-  (`stash.drop`). Every entry that deletes is red. The *Stashes (n)* submenu, with *Pop Latest Stash* and *Apply Latest
+  (`stash.drop`). Every entry that deletes is red. On a stash row there is no fast-forward, merge, rebase or reset: the
+  stash's commit, whose parent is the index, is no place for a branch (targeted review of 0.33, decision D4,
+  16/12/2026); its cherry-pick and revert stay (roadmap). The two submenus, as every menu that names a branch or a
+  tag, are at most 420 points wide (`popup::within_window`; targeted review of 0.33, minor 1). The *Stashes (n)* submenu, with *Pop Latest Stash* and *Apply Latest
   Stash*, is on the uncommitted-changes (WIP) row's menu only, not on a commit's. An entry that cannot run is greyed
   with its reason, such as *A merge commit can't be dropped: revert it instead*. With several commits selected and the
   menu on one of them, it says *N commits selected* and offers only what acts on them all, first *Cherry-Pick N
@@ -707,7 +714,9 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   `graph.rs::graph_commit_menu__e2e_copy_commit_message_copies_the_whole_message`,
   `crates/ctrlgit-ui/src/graph/canvas.rs::two_compared_commits_go_from_the_older_to_the_newer`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::graph_commit_menu__deletions_are_last_in_submenus_of_their_own`,
-  `branches.rs::graph_commit_menu__has_only_what_acts_on_the_commit`.
+  `branches.rs::graph_commit_menu__has_only_what_acts_on_the_commit`,
+  `branches.rs::graph_commit_menu__a_stash_row_offers_no_fast_forward_merge_rebase_or_reset`,
+  `e2e_tests/menus.rs::graph_commit_menu__the_branches_and_tags_submenus_keep_to_420_points`.
 
 Acceptance:
 
@@ -727,3 +736,6 @@ Acceptance:
 - [ ] *Search Code at This Commit…* opens Search Code on that commit.
 - [ ] On a stash row, the menu starts with *Stash: stash@{0}* and its stash entries, and ends with *Hide Stash
       'stash@{0}' in Graph* and *Drop Stash…*.
+- [ ] On a stash row, no *Fast-forward …*, *Merge into …*, *Rebase … onto this* or *Reset '<branch>' to Here*.
+- [ ] With a branch and a tag of 200 characters on a commit, **Branches on This Commit** and **Tags on This Commit**
+      are at most 420 points wide, their entries cut with "…".

@@ -255,3 +255,69 @@ fn tag_delete__a_tag_only_a_remote_has_is_deleted_from_that_remote_whatever_its_
         }
     );
 }
+
+/// The targeted review of 0.33, minor 3: in the list of a commit's labels the graph opens on
+/// hover, a tag with a warning or a cloud says what the remotes have, as its single badge and
+/// its TAGS row do, even when its name is not shortened there.
+#[test]
+fn tag_remote_tags__a_marked_tag_among_a_commits_labels_says_what_the_remote_has() {
+    run_isolated!(
+        "tag_remote_tags__a_marked_tag_among_a_commits_labels_says_what_the_remote_has",
+        |area| {
+            let (_origin, me) = origin_and_clone(area, "me");
+            let base = head_hash(&me);
+            git(&me, &["tag", "moved"]);
+            fs::write(me.join("b.txt"), "b\n").expect("write b.txt");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "second"]);
+            git(&me, &["tag", "published"]);
+            git(&me, &["push", "-q", "origin", "main", "moved", "published"]);
+            git(&me, &["tag", "-f", "moved"]);
+            git(
+                &me,
+                &["branch", "a-branch-with-a-much-longer-name-than-the-tags"],
+            );
+            ctrlgit_core::ops::fetch(&me.to_string_lossy(), false).expect("fetch");
+            let mut d = open(&me);
+            d.run_until("origin's tags", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.tags_on_remotes.contains_key("moved")
+                        && r.tags_on_remotes.contains_key("published")
+                })
+            });
+            d.settle();
+            let short = &base[..7];
+            for (tag, said) in [
+                (
+                    "moved",
+                    format!("On origin 'moved' points to {short}, not to this commit"),
+                ),
+                ("published", "Also on origin".to_string()),
+            ] {
+                hover(&mut d, pos2(5.0, 5.0));
+                expand_labels(&mut d, "Branch label main");
+                let label = format!("Tag label {tag}");
+                let rect = d
+                    .widgets
+                    .iter()
+                    .find(|w| w.label == label)
+                    .map(|w| w.rect)
+                    .unwrap_or_else(|| panic!("no {label}; visible: {:?}", d.visible_labels()));
+                hover(&mut d, rect.center());
+                for _ in 0..60 {
+                    d.clock += 1.0 / 60.0;
+                    d.step(Vec::new());
+                }
+                // The tooltip painted over the graph (TAGS' rows name it too, as accessible text).
+                let tooltip = format!("Tag: '{tag}'");
+                assert!(
+                    d.texts
+                        .iter()
+                        .any(|t| t.text.starts_with(&tooltip) && t.text.contains(&said)),
+                    "{tag}: {said:?} not shown; visible: {:?}",
+                    d.visible_labels()
+                );
+            }
+        },
+    );
+}

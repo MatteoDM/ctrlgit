@@ -309,7 +309,7 @@ Saved Credentials** forgets every one.
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/git.rs` (card **Credentials**: **Save credentials in the system
   keychain**, **Forget Saved Credentials**); `crates/ctrlgit-ui/src/app.rs` (`request_forget_credentials`, the
   outcome from the keychain's thread); `crates/ctrlgit-ui/src/app/messages.rs`.
-- **Entry points**: *Settings → Git*, card **Credentials**.
+- **Entry points**: *Settings → Git & Identity*, card **Credentials**.
 - **Commands**: none.
 - **Plan**: no git command: git asks CtrlGit's helper `get`, and tells it `store` and `erase`.
 - **Thread**: background (the keychain's thread); a keychain that does not answer in 5 s is given up for the session

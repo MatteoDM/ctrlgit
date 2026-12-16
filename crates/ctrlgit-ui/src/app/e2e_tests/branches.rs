@@ -666,7 +666,7 @@ fn e2e_solo_mode_has_a_visible_exit_button() {
         let mut d = Driver::open(&repo);
 
         d.context_click_label("Branch label topic");
-        d.click_label("\u{E47C} Solo this Branch in Graph");
+        d.click_label(&crate::labels::solo_in_graph("topic"));
         d.run_until("solo mode", |app| {
             app.solo_ref.as_deref() == Some("refs/heads/topic") && !app.is_refreshing
         });
@@ -697,7 +697,7 @@ fn e2e_solo_mode_lays_out_only_the_branch() {
         assert_eq!(d.app.graph_state.max_lanes, 2);
 
         d.context_click_label("Branch label main");
-        d.click_label("\u{E47C} Solo this Branch in Graph");
+        d.click_label(&crate::labels::solo_in_graph("main"));
         d.run_until("solo mode on main", solo_loaded);
         d.settle();
         let rows = graph_hashes(&d.app);
@@ -741,7 +741,7 @@ fn e2e_solo_mode_shows_the_upstream_and_hides_other_branches() {
             let mut d = Driver::open(&repo);
             d.settle();
             d.context_click_label("Branch label topic");
-            d.click_label("\u{E47C} Solo this Branch in Graph");
+            d.click_label(&crate::labels::solo_in_graph("topic"));
             d.run_until("solo mode on topic", solo_loaded);
             d.settle();
 
@@ -892,7 +892,7 @@ fn e2e_solo_mode_ends_when_the_branch_is_deleted() {
         let mut d = Driver::open(&repo);
         d.settle();
         d.context_click_label("Branch label topic");
-        d.click_label("\u{E47C} Solo this Branch in Graph");
+        d.click_label(&crate::labels::solo_in_graph("topic"));
         d.run_until("solo mode on topic", solo_loaded);
 
         git(&repo, &["branch", "-q", "-D", "topic"]);
@@ -3529,6 +3529,113 @@ fn graph_commit_menu__has_only_what_acts_on_the_commit() {
             d.context_click_label("base");
             d.settle();
             assert_eq!(d.enabled(&reset), Some(true), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// The targeted review of 0.33, decision D4: a stash's row has no fast-forward, merge, rebase or
+/// reset of the branch to the stash's commit (a merge commit whose parent is the index), whose
+/// menu the graph would otherwise offer as for any commit ahead of the branch. A commit's row
+/// still has them.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_commit_menu__a_stash_row_offers_no_fast_forward_merge_rebase_or_reset() {
+    run_isolated!(
+        "graph_commit_menu__a_stash_row_offers_no_fast_forward_merge_rebase_or_reset",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "push", "-q", "-m", "parked work"]);
+            git(&repo, &["checkout", "-q", "-b", "older", "HEAD~1"]);
+            fs::write(repo.join("scratch.txt"), "scratch\n").expect("write scratch.txt");
+            let mut d = Driver::open(&repo);
+            d.run_until("the stash in the graph", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.stashes.is_empty())
+            });
+            d.settle();
+            let offered = |d: &Driver| -> Vec<String> {
+                d.visible_labels()
+                    .into_iter()
+                    .filter(|l| {
+                        l.contains("Fast-forward 'older'")
+                            || l.contains("Merge into 'older'")
+                            || l.contains("Rebase 'older' onto this")
+                            || l.contains(&crate::labels::reset_to_here("older"))
+                    })
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .into_iter()
+                    .collect()
+            };
+            d.context_click_label("parked work");
+            d.settle();
+            assert!(d.has("Stash: stash@{0}"), "{:?}", d.visible_labels());
+            assert_eq!(
+                offered(&d),
+                Vec::<String>::new(),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // `second`, a commit ahead of `older`: all four.
+            d.context_click_label("second");
+            d.settle();
+            assert_eq!(offered(&d).len(), 4, "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// The targeted review of 0.33, minor 22: a branch's menu names the branch to hide, show or solo
+/// in the graph (*Hide Branch 'topic' in Graph*, as tags and stashes are named), in Title Case;
+/// a remote branch's menu too.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_hide_ref__a_branchs_menu_names_it_to_hide_show_or_solo() {
+    run_isolated!(
+        "graph_hide_ref__a_branchs_menu_names_it_to_hide_show_or_solo",
+        |area| {
+            let (_origin, repo) = origin_and_clone(area, "me");
+            git(&repo, &["branch", "topic"]);
+            fs::write(repo.join("scratch.txt"), "scratch\n").expect("write scratch.txt");
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.context_click_label("Local branch topic");
+            assert!(
+                d.has("\u{E220} Hide Branch 'topic' in Graph"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has("\u{E47C} Solo Branch 'topic' in Graph"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has("\u{E47C} Solo this Branch in Graph"));
+            d.click_label("\u{E220} Hide Branch 'topic' in Graph");
+            d.run_until("topic hidden", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| crate::branch_menu::is_muted(r, "topic"))
+                    && !app.is_refreshing
+            });
+            d.settle();
+            d.context_click_label("Local branch topic");
+            assert!(
+                d.has("\u{E220} Show Branch 'topic' in Graph"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            d.context_click_label("Remote branch origin/main");
+            assert!(
+                d.has("\u{E220} Hide Branch 'origin/main' in Graph"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("\u{E47C} Solo Branch 'origin/main' in Graph"));
         }
     );
 }

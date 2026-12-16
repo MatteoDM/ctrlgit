@@ -225,6 +225,7 @@ pub fn parse_status(output: &str) -> WorkingState {
         hidden_submodules: Vec::new(),
         nested_repositories: Vec::new(),
         nested_without_commit: Vec::new(),
+        nested_where_files_were: Vec::new(),
     }
 }
 

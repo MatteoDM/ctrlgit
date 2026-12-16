@@ -2309,9 +2309,10 @@ pub fn render_sidebar(
                             ui.ctx(),
                             &state.last_repo_root,
                         );
-                        let lfs = (ctrlgit_core::ops::is_lfs_installed()
-                            && lfs_state.has_lfs_attributes)
-                            .then_some(&lfs_state);
+                        // Whether a file is tracked is read in its menu, from git's attributes
+                        // (a `.gitattributes` of a folder too: the targeted review of 0.33, I4).
+                        let lfs = ctrlgit_core::ops::is_lfs_installed()
+                            .then_some((state.last_repo_root.as_str(), &lfs_state));
                         let open_folders = if is_filtering {
                             &mut state.filter_folders
                         } else {

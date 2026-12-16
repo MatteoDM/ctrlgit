@@ -178,6 +178,12 @@ pub fn hide_in_graph(kind: &str, name: &str, hidden: bool) -> String {
     }
 }
 
+/// Show only a branch's history in the graph (the solo view), named as *Hide Branch 'x' in
+/// Graph* is (the targeted review of 0.33, minor 22).
+pub fn solo_in_graph(name: &str) -> String {
+    format!("\u{E47C} Solo Branch '{name}' in Graph")
+}
+
 /// Every name of this module, with what follows it: for the tests of the rules.
 #[cfg(test)]
 pub(crate) fn all() -> Vec<(String, Follows)> {
@@ -231,6 +237,7 @@ pub(crate) fn all() -> Vec<(String, Follows)> {
         (unlock_lfs_files(2), Runs),
         (hide_in_graph("Branch", "main", false), Runs),
         (hide_in_graph("Tag", "v1.0", true), Runs),
+        (solo_in_graph("main"), Runs),
     ]
 }
 

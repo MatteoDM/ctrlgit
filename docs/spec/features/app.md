@@ -39,6 +39,8 @@ beside what cannot run, and a second step for a command that needs a choice.
   now* when some listed can't run (*items* in a second step, *files* in `app.quick-open`); at the left, in the room
   left, the keys (*↑↓ navigate · ↵ select · Esc close · > commands*) or a reason, cut with "…" and whole on hover,
   at the theme's small size.
+- **Keys**: `↑`, `↓`, `Page Up` and `Page Down` are taken before the search box sees them: they move the selection,
+  never the caret (`↑` put it before the `> `, and the palette searched files; targeted review of 0.33, minor 25).
 - **Uses**: `app.palette-ranking`, `app.quick-open`; the second step lists branches (`branch.checkout`,
   `merge.into-current`, `rebase.onto`, `branch.delete`), recent repositories (`repo.open-recent`,
   `repo.open-in-background-tab`), categories (`repo.move-to-category`) and tabs (`repo.switch-tab`).
@@ -49,12 +51,14 @@ beside what cannot run, and a second step for a command that needs a choice.
   `e2e_tests/tools.rs::e2e_command_palette_and_quick_file_open`,
   `e2e_tests/palette.rs::e2e_the_palette_offers_only_what_opens_a_repository_without_one`,
   `command_palette.rs::app_command_palette__the_footer_counts_in_the_singular_and_says_what_cant_run`,
-  `e2e_tests/palette.rs::app_command_palette__e2e_a_long_reason_leaves_the_title_whole_and_the_count_in_view`.
+  `e2e_tests/palette.rs::app_command_palette__e2e_a_long_reason_leaves_the_title_whole_and_the_count_in_view`,
+  `e2e_tests/palette.rs::app_command_palette__the_arrows_move_the_selection_not_the_caret`.
 
 Acceptance:
 
 - [ ] `Ctrl+Shift+P` opens the palette with the query `> ` and the hint *Type a command to run…*; `Ctrl+Shift+P` again
       or `Esc` closes it without running anything.
+- [ ] `↑` then typing `fetch` reads `> fetch` and lists *Git: Fetch All Remotes*.
 - [ ] In a repository with no remote, nothing typed: *Git: Fetch All Remotes* is listed dimmed after the commands that
       can run; typing `fetch all` lists it dimmed after the commands that can run too, with "This repository has no remote"; `Enter` on it shows that reason in
       the footer and runs no git.
@@ -390,7 +394,9 @@ while other repositories are shown.
   (*View → Terminal Drawer*) and `app/actions.rs` (palette).
 - **Entry points**: *Terminal* in the status bar, left of *Git Console* (tooltip *Toggle the integrated terminal at the
   repository root (Ctrl+`)*), *View → Terminal Drawer*, the command palette, `` Ctrl+` `` (`Shortcut::ToggleTerminal`,
-  Control on macOS too), which also closes it from the shell. With no repository the status bar's button is off and the
+  Control on macOS too), which also closes it from the shell. The key is read by its place, `Ctrl` with the key left of
+  `1` (`physical_key == Backtick`, `terminal::is_drawer_key`), on any layout; on layouts where that key types another
+  character (Italian `\`) `Ctrl` with it no longer reaches the shell (decision D2 of phase 10b, 16/12/2026). With no repository the status bar's button is off and the
   key says *Open a repository first*.
 - **Commands**: `PaletteCommand::ToggleTerminal`
 - **Offered when**: always; its keys wait while a dialog, the palette or a menu is open (from the terminal they pass, `app.terminal-drawer`'s own keys).
@@ -407,7 +413,8 @@ while other repositories are shown.
   `e2e_tests/tools.rs::e2e_terminals_keep_running_across_repositories_until_killed`,
   `e2e_tests/tools.rs::e2e_closing_ctrlgit_ends_the_terminals_of_every_repository`,
   `terminal.rs::keys_send_what_xterm_sends`, `terminal.rs::cursor_position_queries_are_answered`,
-  `e2e_tests/tools.rs::app_terminal_drawer__e2e_ctrl_backtick_opens_the_drawer_and_ctrl_j_the_console`.
+  `e2e_tests/tools.rs::app_terminal_drawer__e2e_ctrl_backtick_opens_the_drawer_and_ctrl_j_the_console`,
+  `e2e_tests/tools.rs::app_terminal_drawer__the_key_left_of_1_opens_and_closes_it_on_any_layout`.
 
 Acceptance:
 
@@ -419,6 +426,8 @@ Acceptance:
 - [ ] Closing CtrlGit ends every shell of every repository.
 - [ ] *View: Toggle Terminal Drawer* and `` Ctrl+` `` open the drawer with the keyboard in the shell, as the button
       does; `` Ctrl+` `` in the shell closes it.
+- [ ] With an Italian layout (`setxkbmap it`), `Ctrl` with the key left of `1` opens the drawer and closes it from the
+      shell.
 
 ### `app.status-message` — Status message
 

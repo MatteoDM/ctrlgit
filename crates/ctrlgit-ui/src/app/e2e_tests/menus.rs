@@ -462,3 +462,58 @@ fn sync_force_push__e2e_the_repository_menu_sets_force_push_apart() {
         }
     );
 }
+
+/// The targeted review of 0.33, minor 1: the commit menu's submenus *Branches on This Commit*
+/// and *Tags on This Commit* keep to [`crate::popup::MENU_MAX_WIDTH`] as the menu does, their
+/// entries cut with "…" instead of wrapped.
+#[test]
+fn graph_commit_menu__the_branches_and_tags_submenus_keep_to_420_points() {
+    run_isolated!(
+        "graph_commit_menu__the_branches_and_tags_submenus_keep_to_420_points",
+        |area| {
+            const LONG_TAG: &str = "release-candidate-for-the-platform-authentication-service-with-the-new-device-code-flow-and-the-rotated-signing-keys-v1.0.0-rc.1";
+            const LONG_BRANCH: &str = "feature/PLATFORM-1111-replace-the-legacy-authentication-flow-with-the-device-code-flow-and-rotate-keys";
+            let repo = fixture_repo(area);
+            git(&repo, &["tag", LONG_TAG, "HEAD~1"]);
+            git(&repo, &["branch", LONG_BRANCH, "HEAD~1"]);
+            let mut d = Driver::open(&repo);
+            d.viewport = vec2(1600.0, 1000.0);
+            d.settle_until_still();
+            let widest = crate::popup::MENU_MAX_WIDTH + 4.0;
+            let entries = |d: &Driver, needle: &str| -> Vec<(String, f32)> {
+                d.widgets
+                    .iter()
+                    .filter(|w| w.role == Role::Button && w.label.contains(needle))
+                    .map(|w| (w.label.clone(), w.rect.width()))
+                    .collect()
+            };
+
+            d.context_click_label("base");
+            d.click_label("\u{E478} Tags on This Commit");
+            d.settle();
+            let tags = entries(&d, LONG_TAG);
+            assert!(!tags.is_empty(), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.key(Key::Escape, Modifiers::NONE);
+
+            d.context_click_label("base");
+            d.click_label("\u{E278} Branches on This Commit");
+            d.settle();
+            let branches = entries(&d, LONG_BRANCH);
+            assert!(!branches.is_empty(), "{:?}", d.visible_labels());
+
+            let too_wide: Vec<_> = tags
+                .iter()
+                .chain(branches.iter())
+                .filter(|(_, w)| *w > widest)
+                .collect();
+            assert!(too_wide.is_empty(), "wider than {widest}: {too_wide:?}");
+            let rename = format!("\u{E3B4} Rename Branch '{LONG_BRANCH}'…");
+            assert!(has_entry_menu_open(&d, &rename), "{:?}", d.visible_labels());
+            assert!(
+                !drawn_whole(&d, &rename),
+                "the entry is cut with \"…\", not wrapped"
+            );
+        },
+    );
+}

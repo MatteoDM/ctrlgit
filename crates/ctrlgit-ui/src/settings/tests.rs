@@ -198,3 +198,14 @@ fn what_waits_for_a_server_follows_it_when_one_before_it_is_removed() {
     ssh.server_removed(0);
     assert_eq!(ssh.add_after_generate, Some(ForgeTestTarget::Server(2)));
 }
+
+/// The targeted review of 0.33, minor 24: the description of *Diff, Blame & Merge* names what
+/// its title promises, the merge tool, and the Markdown preview it also holds.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn settings_open__the_diff_page_says_it_holds_the_merge_tool() {
+    let description = SettingsCategory::DiffBlame.description();
+    assert!(description.contains("merge tool"), "{description}");
+    assert!(description.contains("blame"), "{description}");
+    assert!(description.contains("Markdown preview"), "{description}");
+}

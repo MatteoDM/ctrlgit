@@ -1141,7 +1141,7 @@ impl AppConfig {
         // An OpenAI model of a file of before 0.33, once the key is known. Not a repair: the file
         // as it was is kept beside it (`config.v<N>.json.bak`).
         if !self.secrets_pending {
-            let answered = crate::secrets::status() == crate::secrets::SecretsStatus::Keychain;
+            let answered = keychain_answered(&crate::secrets::status());
             self.ai.settle_model_of_an_older_version(answered);
         }
         // Not a repair: older files are read this way, and the user is told nothing.
@@ -2275,6 +2275,27 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
     }
 }
 
+/// Whether the keychain gave its answer about the keys of an earlier session, for the model of
+/// an OpenAI file of before 0.33 ([`crate::ai::AiConfig::settle_model_of_an_older_version`]):
+/// read, or known to hold nothing because there is none (no Secret Service, no keychain in
+/// use). Not while it is read, nor when it did not answer in time or is locked: it may still
+/// hold the key, and the model then waits for a later start. Waiting on a machine with no
+/// keychain kept the model forever (the targeted review of 0.33, minor 27, and its
+/// counter-review).
+pub(crate) fn keychain_answered(status: &crate::secrets::SecretsStatus) -> bool {
+    match status {
+        crate::secrets::SecretsStatus::Loading => false,
+        crate::secrets::SecretsStatus::Keychain => true,
+        crate::secrets::SecretsStatus::SessionOnly(why) => {
+            !why.contains(crate::credential_cache::KEYCHAIN_DID_NOT_ANSWER)
+                && !why
+                    .to_lowercase()
+                    .split(|c: char| !c.is_alphanumeric())
+                    .any(|word| word == "locked")
+        }
+    }
+}
+
 #[cfg(test)]
 #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod tests {
@@ -2811,6 +2832,60 @@ mod tests {
         assert_eq!(config.config_version, CONFIG_SCHEMA_VERSION);
     }
 
+    /// A keychain that did not answer in time, or is locked, may still hold the key: the model
+    /// waits; one that is not there holds none (the counter-review of 0.33 phase 10b).
+    #[test]
+    fn settings_read__a_keychain_that_did_not_answer_or_is_locked_keeps_the_0_32_model_for_later() {
+        use crate::secrets::SecretsStatus;
+        assert!(!keychain_answered(&SecretsStatus::Loading));
+        assert!(keychain_answered(&SecretsStatus::Keychain));
+        assert!(keychain_answered(&SecretsStatus::SessionOnly(
+            "no keychain in use".into()
+        )));
+        assert!(keychain_answered(&SecretsStatus::SessionOnly(
+            "Platform secure storage failure: The name org.freedesktop.secrets was not provided"
+                .into()
+        )));
+        assert!(!keychain_answered(&SecretsStatus::SessionOnly(
+            crate::credential_cache::KEYCHAIN_DID_NOT_ANSWER.into()
+        )));
+        assert!(!keychain_answered(&SecretsStatus::SessionOnly(
+            "the collection is locked".into()
+        )));
+        // "locked" as a word, not inside another one.
+        assert!(keychain_answered(&SecretsStatus::SessionOnly(
+            "access blocked by policy".into()
+        )));
+    }
+
+    /// The targeted review of 0.33, minor 27: an OpenAI file of 0.32 without a key, read where
+    /// no keychain answers (a store in memory only, as the tests' and a Linux without a Secret
+    /// Service), forgets the model 0.32 never sent, instead of waiting for a keychain forever and
+    /// giving it to Codex as `-m` or to Copilot as `--model`.
+    #[test]
+    #[allow(non_snake_case)] // Named after its card (R11.1).
+    fn settings_read__a_keyless_openai_model_of_0_32_is_forgotten_without_a_keychain() {
+        let file = r#"{"ctrlgit.configVersion": 3, "ctrlgit.ai": {"provider": "OpenAi",
+            "model": "gpt-4o-mini", "conflict_model": "", "api_key": "",
+            "endpoint": "https://api.openai.com/v1", "prompt_style": "Standard", "max_tokens": 300,
+            "temperature": 0.2}}"#;
+        let status = crate::secrets::status();
+        assert!(
+            matches!(status, crate::secrets::SecretsStatus::SessionOnly(_)),
+            "tests have no keychain: {status:?}"
+        );
+        let (mut config, _) = parse_config(file);
+        if !config.ai.effective_api_key().is_empty() {
+            eprintln!("OPENAI_API_KEY is set here: the model was the API's, nothing to check");
+            return;
+        }
+        for _ in 0..3 {
+            config.sanitize();
+        }
+        assert_eq!(config.ai.chosen_model(), None);
+        assert!(!config.ai.model_of_an_older_version);
+    }
+
     #[test]
     #[allow(non_snake_case)] // Named after its card (R11.1).
     fn settings_read__a_file_of_before_0_33_forgets_the_ai_models_the_user_never_chose() {
@@ -2835,17 +2910,19 @@ mod tests {
         assert_eq!(config.ai.model, "old-default");
         assert_eq!(config.ai.conflict_model, "old-conflicts");
         assert!(!config.ai.model_of_an_older_version);
-        // Without one, Codex or Copilot answered with their own; tests have no keychain, so the
-        // model waits for one that answers, and the mark is written to wait in the file (unless
-        // the environment has a key, as a developer's may: then it was the API's, and stays).
+        // Without one, Codex or Copilot answered with their own; tests have no keychain, which
+        // is an answer: the model is forgotten at once (unless the environment has a key, as a
+        // developer's may: then it was the API's, and stays). Only a keychain still being read
+        // makes it wait, the mark written in the file.
         let (config, _) = parse_config(&file("OpenAi", ""));
-        assert_eq!(config.ai.model, "old-default");
         let keyless = config.ai.effective_api_key().is_empty();
-        assert_eq!(config.ai.model_of_an_older_version, keyless);
+        let waits = keyless && crate::secrets::status() == crate::secrets::SecretsStatus::Loading;
+        assert_eq!(config.ai.model.is_empty(), keyless && !waits);
+        assert_eq!(config.ai.model_of_an_older_version, waits);
         let saved = serde_json::to_string(&config.ai).unwrap();
         assert_eq!(
             saved.contains("model_of_an_older_version"),
-            keyless,
+            waits,
             "{saved}"
         );
         // A custom endpoint `cli://agy` was Antigravity.

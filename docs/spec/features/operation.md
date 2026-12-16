@@ -279,7 +279,8 @@ goes on with the next one.
 - **Entry points**: the panel's **Skip commit <hash>** / **Skip this commit** / **Skip this patch** (hover *Drop this
   commit (and any resolution of its conflicts) and go on with the next one*); the command palette.
 - **Commands**: `PaletteCommand::SkipCommit` (*Git: Skip the Commit the Operation Stopped At…*; during a rebase *Git:
-  Skip the Commit the Rebase Stopped At…*).
+  Skip the Commit the Rebase Stopped At…*; while patches are applied, *Git: Skip Patch…*, targeted review of 0.33,
+  minor 16).
 - **Offered when**: a rebase, cherry-pick, revert or `am` is in progress (not a merge).
 - **Asks**: **Skip Commit**: *Skip commit <hash> and go on with the <rebase|drop|cherry-pick|revert>? Its changes,
   and how you resolved its conflicts, are dropped.* (*Skip this commit …* without a hash); **Keep commit** (or `Esc`)
@@ -303,6 +304,7 @@ goes on with the next one.
   skip.*; a failure: **Could not skip commit <hash>: <error>**.
 - **Uses**: `operation.panel`.
 - **Tested by**: `tests/interrupted_ops.rs::skipping_drops_the_conflicting_commit_of_a_rebase_and_refuses_a_merge`,
+  `crates/ctrlgit-ui/src/modals/command_palette.rs::operation_skip__a_patch_of_git_am_is_skipped_as_a_patch`,
   `tests/rebase_rescheduled_step.rs::operation_skip__goes_on_with_the_commit_after_the_one_a_hook_refused`,
   `tests/rebase_rescheduled_step.rs::operation_skip__keeps_a_second_pick_of_the_commit_a_hook_refused`,
   `tests/rebase_rescheduled_step.rs::operation_skip__goes_on_after_a_second_commit_a_hook_refused`,
@@ -327,7 +329,7 @@ Acceptance:
 - [ ] With every Git from 2.39, **Skip commit** on a rebase step a hook refused, the first or a later one, goes on
       with the next commit.
 - [ ] A patch of `git am` stopped on a conflict asks **Skip Patch** with **Keep patch** and **Skip patch**, and says
-      *Skipped this patch*.
+      *Skipped this patch*; the palette lists *Git: Skip Patch…*.
 
 ### `operation.abort` — Abort the operation
 

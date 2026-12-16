@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks the specification against itself and the code: every card well formed, no dangling identifier, no word the
 # glossary avoids (in the documents and in the strings of the sources), every palette command on one card (R2.6), every setting on the settings page (R8.6), every card
-# that differs planned in the roadmap. Rewrites the catalog's index (features/README.md), keeping its statuses.
+# that differs planned in the roadmap, every `Settings → <page>` a page that exists. Rewrites the catalog's index (features/README.md), keeping its statuses.
 #
 #   docs/spec/check.sh            the checks of the verify skill
 #   docs/spec/check.sh --tests    also lists the cards with no test named after them (R11.1, slow)
@@ -25,3 +25,6 @@ python3 docs/spec/catalog.py docs/spec --index --fix-eol --ignore "$ignore" \
     --setting-pattern 'rename = "(ctrlgit\.[^"]+)"' \
     --strings crates/ctrlgit-ui/src,crates/ctrlgit-core/src \
     "${extra[@]}"
+
+# Every `Settings → <page>` of the documents names a page that exists, also when split over two lines.
+python3 docs/spec/settings_refs.py

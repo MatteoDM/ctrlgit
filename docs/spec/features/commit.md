@@ -46,7 +46,7 @@ Makes a commit of what is staged, with the message typed in the box, recorded as
   template (commit.template): git refuses a commit whose template was not edited."*; a submodule staged in the middle
   of an operation: *"Submodule '<path>' is in the middle of a <operation>: finish or abort it there, or unstage it,
   before committing"*; git's refusal as *Commit failed: …*, with a hint for a missing identity (*Git doesn't know who
-  you are yet: set your name and email in Settings > Git & Identity.*).
+  you are yet: set your name and email in Settings → Git & Identity.*).
 - **Uses**: `commit.setup-note`, `commit.template`, `commit.previous-messages`, `commit.sign`, `hooks.stop-note`,
   `undo.undo`.
 - **Tested by**: `app/e2e_tests/changes.rs::e2e_changes_commit_staged_file`,

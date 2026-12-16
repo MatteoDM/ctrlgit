@@ -131,7 +131,7 @@ impl SettingsCategory {
                 "Large File Storage (LFS) tracking, auto-prune, and file locks"
             }
             SettingsCategory::DiffBlame => {
-                "Comparison diff presentation style and inline git blame behavior"
+                "How diffs and files are shown, blame, the built-in merge tool and the Markdown preview"
             }
             SettingsCategory::Editor => {
                 "Code font size, tab width, line endings and Git's CRLF conversion"

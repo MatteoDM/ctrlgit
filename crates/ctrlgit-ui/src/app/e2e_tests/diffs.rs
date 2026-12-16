@@ -3784,3 +3784,92 @@ fn pick_cherry_pick__e2e_the_commits_made_are_selected_and_counted() {
         },
     );
 }
+
+/// The targeted review of 0.33, I4: with `*.fbx filter=lfs` in `game/.gitattributes` only, the
+/// *Git LFS* submenu of `game/assets/hero.fbx` in Changes offers *Lock LFS File*, as git's
+/// attributes say, and no *Track '*.fbx'* for a file LFS tracks already. A file no attribute
+/// tracks has no lock entry. Needs `git-lfs` (a stand-in on Unix: only its presence is read).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn lfs_lock__a_file_a_folders_gitattributes_tracks_can_be_locked_from_changes() {
+    run_isolated!(
+        "lfs_lock__a_file_a_folders_gitattributes_tracks_can_be_locked_from_changes",
+        |area| {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let bin = area.join("lfs-bin");
+                fs::create_dir_all(&bin).unwrap();
+                let stub = bin.join("git-lfs");
+                fs::write(&stub, "#!/bin/sh\nexit 0\n").unwrap();
+                fs::set_permissions(&stub, fs::Permissions::from_mode(0o755)).unwrap();
+                let path = format!(
+                    "{}:{}",
+                    bin.display(),
+                    std::env::var("PATH").unwrap_or_default()
+                );
+                // SAFETY: the child test process, before the app and its threads start.
+                unsafe { std::env::set_var("PATH", &path) };
+            }
+            if !ctrlgit_core::ops::is_lfs_installed() {
+                return;
+            }
+            let shows =
+                |d: &Driver, label: &str| d.visible_labels().iter().any(|l| l.contains(label));
+            let repo = fixture_repo(area);
+            fs::create_dir_all(repo.join("game/assets")).unwrap();
+            fs::write(
+                repo.join("game/.gitattributes"),
+                "*.fbx filter=lfs diff=lfs merge=lfs -text\n",
+            )
+            .unwrap();
+            fs::write(repo.join("game/assets/hero.fbx"), "v1\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "lfs in a folder"]);
+            fs::write(repo.join("game/assets/hero.fbx"), "v2\n").unwrap();
+            fs::write(repo.join("a.txt"), "changed\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("hero.fbx modified", |app| {
+                app.repo_state.as_ref().is_some_and(|r| {
+                    r.working
+                        .unstaged
+                        .iter()
+                        .any(|f| f.path == "game/assets/hero.fbx")
+                })
+            });
+            d.settle();
+            d.context_click_label("hero.fbx");
+            d.click_label(crate::labels::GIT_LFS_SUBMENU);
+            d.settle();
+            assert!(
+                shows(&d, crate::labels::MANAGE_LFS_LOCKS),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                shows(&d, crate::labels::LOCK_LFS_FILE),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                !shows(&d, "Track '*.fbx' with Git LFS"),
+                "LFS tracks it already"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // A file no attribute tracks.
+            d.context_click_label("a.txt");
+            d.click_label(crate::labels::GIT_LFS_SUBMENU);
+            d.settle();
+            assert!(
+                shows(&d, crate::labels::MANAGE_LFS_LOCKS),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!shows(&d, crate::labels::LOCK_LFS_FILE));
+            assert!(shows(&d, "Track '*.txt' with Git LFS"));
+        }
+    );
+}

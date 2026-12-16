@@ -123,17 +123,22 @@ pub(crate) fn replace_failed(root: &str, branch: &str, remote_branch: &str, erro
     if !error.contains("stale info") {
         return format!("Force push failed: {error}");
     }
-    match ctrlgit_core::ops::fetch_push_target(root, branch) {
+    let refusal = match ctrlgit_core::ops::fetch_push_target(root, branch) {
         Ok(()) => format!(
-            "Nothing pushed: '{remote_branch}' changed since it was last fetched. It is fetched now: push again to see what is new there"
+            "{}'{remote_branch}' changed since it was last fetched. It is fetched now: push again to see what is new there",
+            ctrlgit_core::ops::NOTHING_PUSHED
         ),
         Err(fetch_error) => {
             log::warn!("fetching '{remote_branch}' after a stale lease failed: {fetch_error}");
             format!(
-                "Nothing pushed: '{remote_branch}' changed since it was last fetched. Fetch, then push again to see what is new there"
+                "{}'{remote_branch}' changed since it was last fetched. Fetch, then push again to see what is new there",
+                ctrlgit_core::ops::NOTHING_PUSHED
             )
         }
-    }
+    };
+    // A tag `push.followTags` sent in the same push is on the remote all the same (the targeted
+    // review of 0.33, I1).
+    ctrlgit_core::ops::refusal_after_what_was_sent(error, refusal)
 }
 
 /// How the message of *Integrate and Replace* stopped on a conflict starts: said as it is, not as

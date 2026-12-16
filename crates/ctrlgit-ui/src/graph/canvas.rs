@@ -837,9 +837,11 @@ fn expanded_ref_labels(
                     for label in labels {
                         let (_, rect) = ui.allocate_space(vec2(width, chip_h));
                         let painter = ui.painter().with_clip_rect(rect.expand(1.0));
-                        // Only a name shortened here has a tooltip: on the others it would
-                        // cover the labels under it.
-                        let shortened = label.natural_width(ui) > width + 0.5;
+                        // Only a name shortened here, and a tag whose mark (a warning or a
+                        // cloud) says something of the remotes, have a tooltip: on the others it
+                        // would cover the labels under it (the targeted review of 0.33, minor 3).
+                        let shortened = label.natural_width(ui) > width + 0.5
+                            || matches!(label, RefLabel::Tag(_, Some(on)) if tag_mark(on).is_some());
                         let clicked = ref_label_chip(
                             ui,
                             &painter,
@@ -3432,6 +3434,10 @@ pub fn render_graph_canvas(
                     // A stash's row: its own actions first. Hiding and dropping it are at the end, with
                     // what deletes (interface review 0.33, X3).
                     let stash_opt = state.stashes_by_hash.get(row.hash.as_str());
+                    // A stash's commit is no commit of the history: fast-forwarding, merging,
+                    // rebasing or resetting the branch to it would bring in its merge commit, the
+                    // index as a parent (the targeted review of 0.33, decision D4).
+                    let is_stash_row = stash_opt.is_some();
                     if let Some(stashes) = stash_opt {
                         for s in stashes {
                             ui.horizontal(|ui| {
@@ -3550,7 +3556,9 @@ pub fn render_graph_canvas(
                         crate::popup::close(ui);
                     }
                     // Fast-Forward Actions
-                    if let Some(ref current) = repo.branch {
+                    if let Some(ref current) = repo.branch
+                        && !is_stash_row
+                    {
                         // Only where the branch is behind the commit: diverged, `--ff-only` refuses.
                         let can_fast_forward = repo.head.as_deref().is_some_and(|head| {
                             head != row.hash && state.is_ancestor(repo, head, &row.hash) != Some(false)
@@ -3633,6 +3641,7 @@ pub fn render_graph_canvas(
                     let contained = on_branch;
                     if let Some(ref current) = repo.branch
                         && !contained
+                        && !is_stash_row
                     {
                         if ui.button(format!("\u{E280} Merge into '{}'", current)).clicked() {
                             requested_action = Some(GraphAction::Merge(row.hash.clone()));
@@ -3669,6 +3678,7 @@ pub fn render_graph_canvas(
                         "\u{E038} {}",
                         labels::reset_to_here(repo.branch.as_deref().unwrap_or("HEAD"))
                     );
+                    if !is_stash_row {
                     crate::buttons::ui_or_why(ui, reset_why, |ui| {
                         ui.menu_button(reset_title, |ui| {
                             if ui.button(labels::SOFT_RESET).on_hover_text("git reset --soft: the changes of the commits after it stay staged").clicked() {
@@ -3685,6 +3695,7 @@ pub fn render_graph_canvas(
                             }
                         });
                     });
+                    }
                     ui.separator();
                     if maybe_on_branch
                         && ui
@@ -3877,7 +3888,7 @@ pub fn render_graph_canvas(
                         ui.separator();
                     }
                     if local_branches.is_some() || remote_branches.is_some() {
-                        ui.menu_button("\u{E278} Branches on This Commit", |ui| {
+                        ui.menu_button("\u{E278} Branches on This Commit", |ui| crate::popup::within_window(ui, |ui| {
                             if let Some(branches) = local_branches {
                                 for b in branches {
                                     if ui.button(format!("\u{E3B4} Rename Branch '{}'…", b.name)).clicked() {
@@ -3928,10 +3939,12 @@ pub fn render_graph_canvas(
                                     }
                                 }
                             }
-                        });
+                        }));
                     }
                     if let Some(tags) = tags_on_commit {
-                        ui.menu_button("\u{E478} Tags on This Commit", |ui| {
+                        // The submenus keep to the menu's width too (the targeted review of 0.33,
+                        // minor 1): long names are cut with "…", never wrapped.
+                        ui.menu_button("\u{E478} Tags on This Commit", |ui| crate::popup::within_window(ui, |ui| {
                             for t in tags {
                                 if ui.button(crate::buttons::danger_item(format!("\u{E4A6} Delete Tag '{}'…", t.name), true))
                                     .on_hover_text(format!("Delete the local tag '{}'", t.name))
@@ -3961,7 +3974,7 @@ pub fn render_graph_canvas(
                                     crate::popup::close(ui);
                                 }
                             }
-                        });
+                        }));
                     }
                     if let Some(stashes) = stash_opt {
                         for s in stashes {

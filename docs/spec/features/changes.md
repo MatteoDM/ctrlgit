@@ -80,9 +80,14 @@ every change of the Unstaged list.
   `Space` on the file shown; the diff header's whole-file button; the command palette.
 - **Commands**: `PaletteCommand::StageAll` (*Git: Stage All Changes*).
 - **Offered when**: the Unstaged list has files.
-- **Asks**: only when the paths cover a folder that is a Git repository of its own (`?? nested/`):
+- **Asks**: only when the paths cover a folder that is a Git repository of its own (`?? nested/`), or a repository
+  cloned where a committed file was (` T f`, `WorkingState::repositories_staged_as_commits`):
   `PromptModal::StageNestedRepositories`, leave them out or embed them as git does (one with no commit is never
-  offered for embedding).
+  offered for embedding); for the second kind the question adds *'f' stands where a committed file was: its commit
+  replaces that file.* and *Left out, it stays listed as the file it replaced, which the last commit still has.*,
+  without the `.gitignore` advice nor *Add as Submodule…* (`git submodule add` refuses a name the index has), and
+  *Stage the Rest* says it was left out, *not staged*. A link (to a checkout) where the file was is not asked about:
+  git records the link.
 - **Reads**: the list in memory: a submodule listed only for the work inside it is left out (git would stage
   nothing), the submodules `ignore = all` hides are kept out (`WorkingState::hidden_submodules`).
 - **Plan**: `git add -- :(literal)<path>…` (split over several commands past about 24,000 characters of paths);
@@ -106,7 +111,9 @@ every change of the Unstaged list.
   `app/e2e_tests/changes.rs::e2e_a_double_click_on_a_changed_file_stages_it`,
   `tests/ops_workflows_e2e.rs::stage_and_unstage_take_paths_literally`,
   `app/action_check.rs::what_went_says_nothing_and_what_stayed_is_named`,
-  `app/e2e_tests/submodules.rs::e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do`.
+  `app/e2e_tests/submodules.rs::e2e_a_submodule_with_work_inside_is_in_the_changes_and_says_what_to_do`,
+  `crates/ctrlgit-core/tests/submodule_management.rs::changes_stage__a_clone_where_a_committed_file_was_is_asked_about_as_a_nested_repository`,
+  `app/e2e_tests/changes.rs::changes_stage__a_clone_where_a_committed_file_was_asks_before_staging`.
 
 Acceptance:
 
@@ -116,6 +123,8 @@ Acceptance:
 - [ ] **Stage Folder** on `src/` stages every change under `src/`, subfolders and untracked files included, in one
       `git add` for up to thousands of paths.
 - [ ] Staging a folder that holds an untracked Git repository asks before anything runs.
+- [ ] Staging a clone made where a committed file `f` was (listed ` T f`) asks the same question first, which says its
+      commit would replace that file.
 - [ ] A file another program changes again right after the stage is named: *Not staged: git reported no error, but
       'b.txt' still has unstaged changes (another program may have changed it again)*.
 
@@ -484,7 +493,10 @@ Tells git to leave a tracked file's local changes alone on this machine, or to l
   *Stop Assuming Unchanged (--no-assume-unchanged)*, *Skip Worktree (--skip-worktree)*, *Stop Skipping Worktree
   (--no-skip-worktree)*; with several files selected and the click on one of them, the submenu is *Local Ignore: N
   Files* and acts on the whole selection (interface review 0.33, B6); ✕ in **Locally Ignored Files**.
-- **Offered when**: the entry matching the files' current mark: *Stop …* when every one of them has it.
+- **Offered when**: the entry matching the files' current mark: *Stop …* when every one of them has it. Only the files
+  of the index count: an untracked file (Unstaged `?`) or a deletion staged (Staged `D`) is left out of the selection
+  and of its count (git refuses the whole `update-index` for one, marking none; targeted review of 0.33, minor 28);
+  on such a file alone the submenu is not shown.
 - **Plan**: `git update-index --assume-unchanged -- <path>` (`--no-assume-unchanged`, `--skip-worktree`,
   `--no-skip-worktree`).
 - **Thread**: *background*, the repository's job queue.
@@ -496,12 +508,15 @@ Tells git to leave a tracked file's local changes alone on this machine, or to l
 - **Tested by**: `tests/discard_invariants.rs::the_apps_list_of_files_marked_assume_unchanged_is_gits`,
   `tests/sparse_locally_ignored.rs::a_sparse_checkout_s_files_are_not_locally_ignored`,
   `app/e2e_tests/changes.rs::e2e_locally_ignored_files_fit_the_inspector_and_draw_only_the_rows_in_view`,
-  `changes.rs::changes_mark_locally_ignored__local_ignore_acts_on_the_whole_selection`.
+  `changes.rs::changes_mark_locally_ignored__local_ignore_acts_on_the_whole_selection`,
+  `changes.rs::changes_mark_locally_ignored__a_new_file_in_the_selection_is_left_out`.
 
 Acceptance:
 
 - [ ] With `f1.txt` and `f2.txt` selected, *Local Ignore: 2 Files* → *Assume Unchanged (--assume-unchanged)* marks both
       and leaves `f3.txt` alone.
+- [ ] With `f1.txt`, `f2.txt` and the new `new.txt` selected, the submenu is *Local Ignore: 2 Files* and marks the two;
+      on `new.txt` alone there is no *Local Ignore*.
 - [ ] *Assume Unchanged (--assume-unchanged)* on `config.json` runs `git update-index --assume-unchanged --
       config.json`, and the file leaves Unstaged and appears in **Locally Ignored Files** with *assumed*.
 - [ ] ✕ on that row runs `git update-index --no-assume-unchanged -- config.json`.

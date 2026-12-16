@@ -270,11 +270,24 @@ impl CtrlGitApp {
     }
 
     /// The nested repositories a Stage of `paths` covers (the folder itself, or a folder
-    /// holding it). In memory.
+    /// holding it), and those standing where a file was (` T f`: the targeted review of 0.33,
+    /// I2). In memory.
     pub(super) fn nested_repositories_covered(&self, paths: &[String]) -> Vec<String> {
         self.repo_state.as_ref().map_or_else(Vec::new, |repo| {
-            ctrlgit_core::ops::nested_repositories_covered(paths, &repo.working.nested_repositories)
+            ctrlgit_core::ops::nested_repositories_covered(
+                paths,
+                &repo.working.repositories_staged_as_commits(),
+            )
         })
+    }
+
+    /// Every repository a Stage All asks about first: the nested ones and those standing where
+    /// a file was.
+    pub(super) fn repositories_staged_as_commits(&self) -> Vec<String> {
+        self.repo_state
+            .as_ref()
+            .map(|repo| repo.working.repositories_staged_as_commits())
+            .unwrap_or_default()
     }
 }
 
@@ -514,10 +527,26 @@ pub(crate) fn state_words(repository: &NestedRepository) -> String {
 }
 
 /// What the confirmation of a Stage covering nested repositories says: what git does with
-/// them, and the ways out.
+/// them, and the ways out. A repository standing where a committed file was (listed `f`, no
+/// slash) is said so: its commit replaces that file.
 pub(crate) fn stage_nested_question(repositories: &[String]) -> String {
     let names: Vec<String> = repositories.iter().map(|r| format!("'{r}'")).collect();
-    match names.as_slice() {
+    let where_files_were: Vec<String> = repositories
+        .iter()
+        .filter(|r| !r.ends_with('/'))
+        .map(|r| format!("'{r}'"))
+        .collect();
+    let replaces = match where_files_were.as_slice() {
+        [] => String::new(),
+        [one] => {
+            format!(" {one} stands where a committed file was: its commit replaces that file.")
+        }
+        more => format!(
+            " {} stand where committed files were: their commits replace those files.",
+            super::prompt_modal::listed_names(more)
+        ),
+    };
+    let question = match names.as_slice() {
         [one] => format!(
             "{one} is a Git repository of its own, not a submodule. git add records only the \
              commit it has checked out (an embedded repository): not its files, and clones of \
@@ -529,7 +558,8 @@ pub(crate) fn stage_nested_question(repositories: &[String]) -> String {
              of this repository get empty folders with no way to fetch them.",
             super::prompt_modal::listed_names(more)
         ),
-    }
+    };
+    format!("{question}{replaces}")
 }
 
 /// What the confirmation of a Stage says of the nested repositories with no commit yet:
@@ -594,7 +624,13 @@ pub(crate) fn nested_staged_message(
         .cloned()
         .collect();
     if !asked_out.is_empty() {
-        message.push_str(&format!("; {} left out, untracked", quoted(&asked_out)));
+        // A repository where a file was (` T f`) is not untracked: its row stays as it was.
+        let stays = if asked_out.iter().all(|r| r.ends_with('/')) {
+            "untracked"
+        } else {
+            "not staged"
+        };
+        message.push_str(&format!("; {} left out, {stays}", quoted(&asked_out)));
     }
     let refused: Vec<String> = done
         .without_commit

@@ -13,7 +13,8 @@ checked-out commit were never downloaded.
 
 - **Kind**: View
 - **Function**: `ctrlgit_core::ops::is_lfs_installed() -> bool` (once per process),
-  `ops::get_lfs_local_state(root) -> LfsState` (`.gitattributes` only), `ops::get_lfs_state(root) -> LfsState`.
+  `ops::get_lfs_local_state(root) -> LfsState` (the top-level `.gitattributes` only, `[attr]` macro lines skipped;
+  the object store of the common Git directory, shared by linked worktrees), `ops::get_lfs_state(root) -> LfsState`.
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/lfs.rs` (`render_git_lfs_section`, `refresh_lfs_state`).
 - **Entry points**: *Settings → Git LFS*, card **Git LFS System Status & Repository Setup**.
 - **Reads**: `git-lfs` on `PATH` or next to git (Git for Windows' `ucrt64\bin`, `mingw64\bin`, `clangarm64\bin`), once
@@ -31,7 +32,8 @@ checked-out commit were never downloaded.
 - **Uses**: `settings.open`, `lfs.install`, `lfs.pull`.
 - **Tested by**: `crates/ctrlgit-core/tests/lfs_ops.rs::the_lfs_state_counts_files_and_pull_downloads_the_missing_ones`,
   `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::lfs_files_not_downloaded_are_counted`,
-  `rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`.
+  `rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`,
+  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_status__a_linked_worktree_finds_the_store_of_its_repository`.
 
 Acceptance:
 
@@ -85,9 +87,9 @@ Downloads the LFS files of the checked-out commit that are only pointers in the 
 - **Offered when**: a repository is open, `git-lfs` is installed and the repository uses Git LFS. The palette says why
   not, for this command and the other three Git LFS commands (*Git LFS: Manage Locks…*, *Prune Local LFS Objects*,
   *Fetch All LFS Objects*), before git refuses: *Git LFS is not installed: install it (git-lfs), then restart
-  CtrlGit* or *This repository does not use Git LFS: no pattern of .gitattributes has filter=lfs, and it has no LFS
-  files* (a pattern of the top-level `.gitattributes` or the store `.git/lfs/objects` counts) (interface review
-  0.33, X15). The page's buttons need `git-lfs`.
+  CtrlGit* or *This repository does not use Git LFS: no pattern of the top-level .gitattributes has filter=lfs, and it
+  has no LFS files* (a pattern of the top-level `.gitattributes` or the store `lfs/objects` of the common Git directory
+  counts; a folder's `.gitattributes` is not read here, and the text says so) (interface review 0.33, X15). The page's buttons need `git-lfs`.
 - **Plan**: `git lfs pull`.
 - **Thread**: background (the repository's job queue; **Cancel** stops it).
 - **Danger**: None: git-lfs writes only files that are pointers.
@@ -266,7 +268,10 @@ selected at once.
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::lfs_lock(root, path)`, `ops::lfs_unlock(root, path, false)`; whether a file is
-  tracked, `ops::lfs_tracks(state, path)` (a pattern of `.gitattributes` with `filter=lfs` matches it).
+  tracked, `ops::lfs_tracked_by_attributes(root, paths)`: its attributes say `filter=lfs` as `git check-attr` reads
+  them (the `.gitattributes` of its folder and of those above, `.git/info/attributes`, macros, `-filter`), in process
+  with gix's attribute stack, once for all the paths of a menu; with in-process reads off, `ops::lfs_tracked(state,
+  paths)` on the top-level patterns (targeted review of 0.33, I4; decision D3, 16/12/2026).
 - **Implemented in**: `CtrlGitApp::lfs_lock` (`crates/ctrlgit-ui/src/app.rs`), `render_lfs_menu`
   (`crates/ctrlgit-ui/src/inspector/mod.rs`), `LfsAction::Unlock { force: false }`
   (`crates/ctrlgit-ui/src/settings/mod.rs`), the **Unlock** of `PromptModal::LfsLocks`.
@@ -275,8 +280,10 @@ selected at once.
   selected when the file clicked is one of several selected; **Unlock** in the locks dialog and in *Settings → Git
   LFS*.
 - **Offered when**: the *Git LFS* submenu when LFS is installed or used in the repository; its lock entries, and those
-  of the Files tab, only for the files a pattern of `.gitattributes` tracks (the others of a selection are left out;
-  interface review 0.33, X15).
+  of the Files tab, only for the files git's attributes send through LFS (the others of a selection are left out;
+  interface review 0.33, X15). The menu reads them when it opens and keeps the answer two seconds for those paths
+  (`inspector::lfs_tracked_cached`, an egui temporary): never a read per frame. On the Linux kernel's tree a read
+  takes 1.3 ms for one file (up to 25 ms the first time), 3.9 ms for 1 000.
 - **Plan**: `git lfs lock <path>`; `git lfs unlock <path>`; one each for several files, in one job, the first refusal
   stopping it.
 - **Thread**: background (the repository's job queue).
@@ -288,12 +295,17 @@ selected at once.
   *Failed to unlock '<path>': <error>*; *Unlock failed: <error>*.
 - **Uses**: `lfs.locks`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_lfs_locks_dialog_unlocks_yours_and_asks_before_forcing_theirs`,
-  `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::lfs_lock__a_file_is_tracked_only_when_a_pattern_of_gitattributes_matches_it`.
+  `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::lfs_lock__a_file_is_tracked_only_when_a_pattern_of_gitattributes_matches_it`,
+  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_lock__a_file_a_folders_gitattributes_tracks_is_tracked_as_git_check_attr_says`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::lfs_lock__a_file_a_folders_gitattributes_tracks_can_be_locked_from_changes`;
+  the cost, `crates/ctrlgit-core/tests/bench_lfs_attributes.rs` (ignored, `CTRLGIT_BENCH_REPO`).
 
 Acceptance:
 
 - [ ] A file no `.gitattributes` LFS pattern matches has no *Lock LFS File* in its menus; `art/hero.psd` under
       `*.psd filter=lfs` has it.
+- [ ] `game/a.txt` under `game/.gitattributes` with `*.txt filter=lfs` has *Lock LFS File* in the Changes list's menu,
+      as `git check-attr filter game/a.txt` says `lfs`.
 - [ ] **Lock LFS File** on `art/hero.psd` runs `git lfs lock art/hero.psd` and says *Locked LFS file 'art/hero.psd'*.
 - [ ] **Unlock** on one's own lock in the dialog runs `git lfs unlock <path>` without a question.
 - [ ] A lock the server refuses says *Failed to lock '<path>':* with its error.

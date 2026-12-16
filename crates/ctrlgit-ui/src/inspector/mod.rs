@@ -2006,6 +2006,8 @@ pub fn render_inspector(
                                         ui,
                                         &f_path,
                                         &unstaged_selected,
+                                        &repo.working.unstaged,
+                                        false,
                                         &repo.working.assume_unchanged,
                                         &repo.working.skip_worktree,
                                         &mut requested_action,
@@ -2435,6 +2437,8 @@ pub fn render_inspector(
                                         ui,
                                         &f_path,
                                         &staged_selected,
+                                        &repo.working.staged,
+                                        true,
                                         &repo.working.assume_unchanged,
                                         &repo.working.skip_worktree,
                                         &mut requested_action,
@@ -3890,6 +3894,39 @@ pub fn lfs_local_state_cached(ctx: &egui::Context, root: &str) -> ctrlgit_core::
     })
 }
 
+/// The files of `targets` Git LFS tracks, as git's attributes say
+/// ([`ctrlgit_core::ops::lfs_tracked_by_attributes`]: a `.gitattributes` of a folder too, the
+/// targeted review of 0.33, I4), read once for the menu opened on them and kept while it stays
+/// open on the same files, read again at most every 2 seconds as the patterns are: never per
+/// frame. Without in-process reads, the top-level patterns of `lfs` ([`ctrlgit_core::ops::lfs_tracked`]).
+pub fn lfs_tracked_cached(
+    ctx: &egui::Context,
+    root: &str,
+    lfs: &ctrlgit_core::ops::LfsState,
+    targets: &[String],
+) -> Vec<String> {
+    type Cached = (String, Vec<String>, std::time::Instant, Vec<String>);
+    let cache_id = egui::Id::unique("ctrlgit_lfs_attributes_cache");
+    let now = std::time::Instant::now();
+    if let Some((cached_root, cached_targets, at, tracked)) =
+        ctx.data(|d| d.get_temp::<Cached>(cache_id))
+        && cached_root == root
+        && cached_targets == targets
+        && now.duration_since(at) < std::time::Duration::from_secs(2)
+    {
+        return tracked;
+    }
+    let tracked = ctrlgit_core::ops::lfs_tracked_by_attributes(root, targets)
+        .unwrap_or_else(|| ctrlgit_core::ops::lfs_tracked(lfs, targets.iter().map(String::as_str)));
+    ctx.data_mut(|d| {
+        d.insert_temp::<Cached>(
+            cache_id,
+            (root.to_string(), targets.to_vec(), now, tracked.clone()),
+        )
+    });
+    tracked
+}
+
 /// The files a menu of a file list acts on: the selection when the file clicked is in it and it
 /// has several, else the file clicked (interface review 0.33, B6).
 fn menu_targets(file_path: &str, selected: &[String]) -> Vec<String> {
@@ -3901,8 +3938,9 @@ fn menu_targets(file_path: &str, selected: &[String]) -> Vec<String> {
 }
 
 /// Context submenu for Git LFS file locking and pattern tracking. Lock and Unlock act on the
-/// files selected that a pattern of `.gitattributes` tracks, and show only when there is one
-/// (interface review 0.33, B6 and X15).
+/// files selected that Git LFS tracks as git's attributes say ([`lfs_tracked_cached`]), and show
+/// only when there is one (interface review 0.33, B6 and X15; the targeted review of 0.33, I4).
+/// *Track* is not offered for a file LFS tracks already.
 pub fn render_lfs_menu(
     ui: &mut Ui,
     root: &str,
@@ -3917,11 +3955,9 @@ pub fn render_lfs_menu(
     let lfs = lfs_local_state_cached(ui.ctx(), root);
     if lfs.installed || lfs.has_lfs_attributes {
         ui.menu_button(crate::labels::GIT_LFS_SUBMENU, |ui| {
-            // Only while the submenu is open, the patterns parsed once for the whole selection.
-            let tracked = ctrlgit_core::ops::lfs_tracked(
-                &lfs,
-                menu_targets(file_path, selected).iter().map(String::as_str),
-            );
+            // Only while the submenu is open, read once for the whole selection.
+            let tracked =
+                lfs_tracked_cached(ui.ctx(), root, &lfs, &menu_targets(file_path, selected));
             if !tracked.is_empty() {
                 let (lock, unlock) = if tracked.len() == 1 {
                     (
@@ -3968,7 +4004,9 @@ pub fn render_lfs_menu(
                         *requested_action = Some(InspectorAction::LfsUntrackPattern(pat));
                         crate::popup::close(ui);
                     }
-                } else if ui.button(format!("Track '{pat}' with Git LFS")).clicked() {
+                } else if !tracked.iter().any(|path| path == file_path)
+                    && ui.button(format!("Track '{pat}' with Git LFS")).clicked()
+                {
                     ui.ctx().data_mut(|d| {
                         d.remove::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(
                             cache_id,
@@ -3992,15 +4030,41 @@ pub fn render_lfs_menu(
 
 /// Context submenu to assume-unchanged or skip-worktree on files: the files selected, or the one
 /// clicked (interface review 0.33, B6). An entry undoes a flag when every one of them has it.
+/// Only the files the index has: `git update-index` refuses the whole command for a file it
+/// lacks (an untracked file, a deletion staged), marking none; the title counts the others, and
+/// with none the submenu is not drawn (the targeted review of 0.33, minor 28). `files` is the
+/// list the menu is in, the staged one when `staged`.
+#[allow(clippy::too_many_arguments)]
 pub fn render_local_ignore_menu(
     ui: &mut Ui,
     file_path: &str,
     selected: &[String],
+    files: &[ctrlgit_core::FileChange],
+    staged: bool,
     assume_unchanged: &[String],
     skip_worktree: &[String],
     requested_action: &mut Option<InspectorAction>,
 ) {
-    let paths = menu_targets(file_path, selected);
+    let picked = menu_targets(file_path, selected);
+    let not_in_index: std::collections::HashSet<&str> = files
+        .iter()
+        .filter(|f| {
+            if staged {
+                f.status == "D"
+            } else {
+                f.status == "?"
+            }
+        })
+        .map(|f| f.path.as_str())
+        .collect();
+    let paths: Vec<String> = picked
+        .iter()
+        .filter(|path| !not_in_index.contains(path.as_str()))
+        .cloned()
+        .collect();
+    if paths.is_empty() {
+        return;
+    }
     // Sets: a selection of thousands of files against as many flagged ones, every frame the
     // menu is open.
     let has_all = |flagged: &[String]| {
@@ -4011,6 +4075,8 @@ pub fn render_local_ignore_menu(
     let is_skipped = has_all(skip_worktree);
     let title = if paths.len() > 1 {
         format!("Local Ignore: {} Files", paths.len())
+    } else if picked.len() > 1 {
+        "Local Ignore: 1 File".to_string()
     } else {
         "Local Ignore (update-index)".to_string()
     };

@@ -1660,6 +1660,31 @@ fn settings_open__every_setting_is_on_the_page_the_reference_names_with_its_key_
     );
 }
 
+/// The targeted review of 0.33, minor 11: *Model for Conflicts* names its own key in its
+/// tooltip, `ctrlgit.ai.conflict_model`, not the messages' model's.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn ai_models__each_model_field_names_its_own_key() {
+    run_isolated!("ai_models__each_model_field_names_its_own_key", |area| {
+        let mut d = Driver::open(&fixture_repo(area));
+        let pages = settings_pages_drawn(&mut d);
+        let (_, ai) = pages
+            .iter()
+            .find(|(page, _)| *page == crate::settings::SettingsCategory::AiAssistant.title())
+            .expect("the AI Assistant page");
+        let keys: std::collections::BTreeSet<&str> = ai
+            .keys
+            .iter()
+            .map(String::as_str)
+            .filter(|k| k.ends_with("model"))
+            .collect();
+        assert_eq!(
+            keys.into_iter().collect::<Vec<_>>(),
+            ["ctrlgit.ai.conflict_model", "ctrlgit.ai.model"]
+        );
+    });
+}
+
 /// The string literals of a Rust source, without comments, each with its line: a text written
 /// over several lines with `\` is one text.
 fn string_literals(source: &str) -> Vec<(usize, String)> {

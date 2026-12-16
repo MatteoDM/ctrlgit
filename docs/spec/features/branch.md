@@ -530,7 +530,8 @@ Moves a branch forward to a commit or another branch it is behind, without a mer
 - **Offered when**: the branch is behind the target (an ancestor of it); hidden otherwise. To its upstream: behind it
   with no commit of its own, as the last refresh counted (no git), the upstream not gone, the branch not checked out
   in another worktree, and during an operation neither the branch checked out nor the branch being rebased; else the
-  command is dimmed with *No branch is behind its upstream without commits of its own: Fetch first*.
+  command is dimmed with *No branch is behind its upstream without commits of its own: Fetch first*; in a repository
+  with no remote, with *This repository has no remote* (targeted review of 0.33, minor 7).
 - **Asks**: the autostash question when `merge.autoStash` would make git stash and delete files (branch checked out
   only).
 - **Plan**: checked out: `git merge --ff-only <target>`. Another branch: `git rev-parse --verify <to>^{commit}`,
@@ -550,7 +551,8 @@ Moves a branch forward to a commit or another branch it is behind, without a mer
   `e2e_tests/branches.rs::e2e_branch_menu_fast_forwards_and_rebases_the_current_branch`,
   `branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`,
   `e2e_tests/branch_drag_and_drop.rs::branch_fast_forward__a_branch_behind_its_upstream_from_the_palette_and_its_menu`,
-  `crates/ctrlgit-ui/src/branch_menu.rs::branch_fast_forward__behind_their_upstream_leaves_out_what_git_would_refuse`.
+  `crates/ctrlgit-ui/src/branch_menu.rs::branch_fast_forward__behind_their_upstream_leaves_out_what_git_would_refuse`,
+  `crates/ctrlgit-ui/src/modals/command_palette.rs::app_command_palette__lists_what_cannot_run_last_and_says_why`.
 
 Acceptance:
 
@@ -701,7 +703,9 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   '<origin/x>' has N commit(s) '<b>' never had, which a force push would delete. Merge or rebase
   them first.*); a plain push the remote refuses because it moved since it was last fetched says *Nothing pushed:
   '<origin/x>' has commits '<b>' lacks. Fetch, then merge or rebase '<b>' and push again.* (git's words are in the Git
-  Console); `compare.show`; `pr.create`.
+  Console); when git sent a tag in that push (`push.followTags`), what it sent comes first instead of *Nothing pushed*
+  (*Pushed tag 'v1'; not done: …*, `ops::refusal_after_what_was_sent`) and the tag is recorded as the remote's;
+  `compare.show`; `pr.create`.
 - **Thread**: every action runs in the background.
 - **Danger**: the force push asks first (decision D25) and is leased on a tip the branch contained
   (`lease_on_integrated_tip`): commits the branch never had are refused. The dialog has no plain `--force` for it.
@@ -718,6 +722,7 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   `branch_drag_and_drop.rs::branch_drag_and_drop__the_local_branch_dragged_behind_is_fast_forwarded`,
   `branch_drag_and_drop.rs::branch_drag_and_drop__a_force_push_from_the_menu_asks_first`,
   `branch_drag_and_drop.rs::branch_drag_and_drop__a_refused_force_push_says_to_merge_or_rebase_first`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__a_refused_push_that_sent_a_tag_says_so_and_marks_it_published`,
   `branch_drag_and_drop.rs::branch_drag_and_drop__a_branch_dropped_on_a_remote_row_acts_as_on_its_remote_branch`,
   `crates/ctrlgit-ui/src/branch_menu.rs::branch_drag_and_drop__two_branches_on_one_commit_offer_only_the_note`,
   `branch_menu.rs::branch_drag_and_drop__a_branch_ahead_of_its_upstream_is_pushed_without_set_upstream`,

@@ -1232,7 +1232,7 @@ fn e2e_solo_mode_on_a_remote_branch_shows_its_history() {
             let mut d = Driver::open_with(&repo, |app| app.sidebar_state.remotes_open = true);
             d.settle();
             d.context_click_label("Remote branch origin/feature");
-            d.click_label("\u{E47C} Solo this Branch in Graph");
+            d.click_label(&crate::labels::solo_in_graph("origin/feature"));
             d.run_until("solo mode on origin/feature", solo_loaded);
             d.settle();
 
