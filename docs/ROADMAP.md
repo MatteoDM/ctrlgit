@@ -29,7 +29,7 @@ altri 21 minori (4, 5, 7–10, 12–19, 21–27) sono nelle voci qui sotto che l
 
 Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md) (diff `v0.31.0..a254e7ae`). I1–I9 e i minori 1, 7, 25 e 26 corretti prima della release (fase 8b di [`reviews/PIANO_0_32.md`](reviews/PIANO_0_32.md)); gli altri 25 minori (2–6, 8–24, 27–29) e le domande D3–D7 sono chiusi nella 0.33 ([`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)): i minori 2–6 e le domande D3 e D6 nella fase 3, i minori 8–10 e 18–23, il residuo di I1 e le domande D4, D5 e D7 nella fase 4 (il residuo di I1 e il minore 20 erano nei *Known issues* della 0.32.0), i minori 11–17, 24, 27 e 28 nella fase 5, il 29 come limite (*Limiti noti*). Le misure della fase 5 sono in [`reviews/MISURA_FASE5_0.33.md`](reviews/MISURA_FASE5_0.33.md): la lettura dello stato più lenta nella 0.31.0 che nella 0.30.1 era disposizione del codice (allineati, 2–6 ms, non 25), e la voce è chiusa.
 
-Revisione mirata della 0.33, 16/12/2026: [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md) (diff `v0.32.0..71254e73`, fase 10 di [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)). Nessun bloccante, 4 importanti (I1–I4) e 28 minori, più 5 punti che c'erano già nella 0.32.0. La fase 10b (16/12/2026) ha corretto i 4 importanti, 13 minori e il menu dello stash nel grafo; il resto è nella voce *Correzioni della revisione mirata della 0.33* (*Media priorità*).
+Revisione mirata della 0.33, 16/12/2026: [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md) (diff `v0.32.0..71254e73`, fase 10 di [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)). Nessun bloccante, 4 importanti (I1–I4) e 28 minori, più 5 punti che c'erano già nella 0.32.0. La fase 10b (16/12/2026) ha corretto i 4 importanti, 13 minori e il menu dello stash nel grafo, la 10c altri 4 minori (2, 15, 17, 19) e il test del deinit instabile su Windows; il resto è nella voce *Correzioni della revisione mirata della 0.33* (*Media priorità*).
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
@@ -202,18 +202,21 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md); ogni punto ha lì il file e la riga, la
   riproduzione con il suo test esplorativo e la correzione proposta). La fase 10b (16/12/2026, decisioni D1–D5 di
   Matteo in [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)) ha corretto I1–I4, i minori 1, 3, 5, 7, 11, 14, 16, 20,
-  22, 24, 25, 27 e 28 e il primo punto *Fuori dal diff* (il menu dello stash nel grafo, D4), ognuno con il suo test.
-  Restano qui:
-  - **Minori** (correzione S salvo dove detto): il menu del trascinamento oltre i 420 punti in una finestra stretta (2);
-    la domanda a git oltre la pagina lenta e senza stop, con due `merge-base --is-ancestor` e il processo fermato alla
+  22, 24, 25, 27 e 28 e il primo punto *Fuori dal diff* (il menu dello stash nel grafo, D4), ognuno con il suo test;
+  la fase 10c (16/12/2026) i minori 2, 15, 17 e 19. Restano qui:
+  - **Minori** (correzione S salvo dove detto): la domanda a git oltre la pagina lenta e senza stop, con due `merge-base --is-ancestor` e il processo fermato alla
     chiusura del menu (4, S–M); `remote.<r>.skipFetchAll` contattato con `ls-remote` dopo ogni fetch (6); tornare alla
     0.32 e poi alla 0.33 rimette i vecchi modelli (8); i parser di `agy models` e `codex debug models` (9); le liste a
     pagine con un cursore che non avanza (10); *Preview* nella scelta dell'account per creare un repository e per la
-    chiave SSH (12); *new merge request* nella palette (13); la domanda di *Restart Conflicts* promette il Cestino che
-    rifiuterebbe (15, S–M); D3 con il file mostrato risolto altrove (17); *Stash Anyway* e i non tracciati di una
-    cartella al posto di un file (18, M); il dialogo di Discard con il rifiuto noto prima del clic (19); un'azione con
+    chiave SSH (12); *new merge request* nella palette (13); *Stash Anyway* e i non tracciati di una
+    cartella al posto di un file (18, M); un'azione con
     due nomi e "checkout" come verbo (21, con la voce dei nomi B1/B2); le copie che non lo dicono nella barra di stato
-    (23); F3 dopo *Continue* di un cherry-pick fermato (26, S/M).
+    (23); F3 dopo *Continue* di un cherry-pick fermato (26, S/M). Dalla contro-revisione della 10c: la domanda di
+    *Restart Conflicts* legge il Cestino quando si apre, e il clic usa l'impostazione del momento: se *Move discarded
+    files to the Recycle Bin* cambia mentre la domanda è aperta (se le Impostazioni si possono aprire sopra), il
+    pulsante resta come la lettura lo ha lasciato, come nelle altre domande che leggono il Cestino; e se il thread
+    della lettura non parte (`read_then_in` lo dice nella barra di stato), la domanda resta in attesa finché la si
+    chiude (S).
   - **Fuori dal diff** (c'erano già nella 0.32.0): *Confirm Force Delete Branch* dice "permanently discard" quando un
     altro ramo ha quei commit; il trascinamento sull'upstream divergente offre una PR del ramo verso sé stesso;
     `recentRepos` non prende i repository aperti dalla riga di comando; *Saved in the system keychain* con *No token
@@ -243,15 +246,6 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
 
   **Fatto quando** ogni punto qui sopra è corretto con un test che fallisce senza la correzione, oppure Matteo ha
   deciso di lasciarlo; i punti si possono dividere in voci proprie. **S–M** in tutto.
-
-- [ ] **`submodules::e2e_deinitialize_names_the_work_and_bins_it_with_the_bin_on` instabile su Windows** (trovato
-  nella suite completa della fase 10b della 0.33, 16/12/2026, `target/win-logs/20261216-094319-test.log` del worktree
-  della fase). Il test aspetta che il sottomodulo risulti non inizializzato e poi legge la barra di stato, che diceva
-  ancora *Deinitializing submodule 'deps/lib'…* invece di *Deinitialized submodule…*: un refresh (dal watcher) ha letto
-  lo stato dopo `git submodule deinit -f` ma prima che il job finisse e scrivesse il suo messaggio. La fase non tocca
-  il deinit; su Linux passa, e da solo sul nodo Windows passa 3 volte su 3 (stesso codice, 16/12/2026). Stessa famiglia della voce qui sotto (il refresh non aspetta i job locali). **Correzione
-  probabile**: il test aspetta anche la fine dei job (`jobs_and_their_refresh_done`, come fanno gli altri) prima di leggere la
-  barra. **S**.
 
 - [ ] **`rewrite::fd_drop_a_shift_click_range_with_delete` instabile su Windows sotto carico** (trovato nella fase 4
   della 0.33, 14/12/2026). Nelle suite complete sul nodo Windows: passato il 07/12 e alle 16:26 del 14/12, fallito

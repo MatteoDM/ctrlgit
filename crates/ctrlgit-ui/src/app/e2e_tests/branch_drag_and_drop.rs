@@ -1316,3 +1316,49 @@ fn branch_drag_and_drop__the_row_dropped_on_shows_no_tooltip_over_the_menu() {
         },
     );
 }
+
+/// A branch with a 100-character name dragged in a 900x700 window: the drop menu keeps the rule
+/// of the menus that name what they act on, as wide as its longest entry up to 420 points, the
+/// names cut with "…", and inside the window (review of the 0.33, minor 2: its entries were 952
+/// points wide, past the window's edge).
+#[test]
+fn branch_drag_and_drop__the_menu_keeps_to_the_menu_width_inside_a_narrow_window() {
+    run_isolated!(
+        "branch_drag_and_drop__the_menu_keeps_to_the_menu_width_inside_a_narrow_window",
+        |area| {
+            const LONG: &str = "feature/PLATFORM-1111-replace-the-legacy-authentication-flow-with-the-device-code-flow-and-rotate-keys";
+            let (_origin, me) = origin_and_clone(area, "me");
+            git(&me, &["branch", LONG, "main"]);
+            git(&me, &["checkout", "-q", LONG]);
+            fs::write(me.join("topic.txt"), "topic\n").expect("write topic.txt");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "topic"]);
+            git(&me, &["checkout", "-q", "main"]);
+            let mut d = open(&me);
+            d.viewport = vec2(900.0, 700.0);
+            d.settle_until_still();
+            drop_answered(&mut d, &format!("Local branch {LONG}"), "Local branch main");
+            d.settle();
+            let entries: Vec<(String, Rect)> = d
+                .widgets
+                .iter()
+                .filter(|w| w.role == Role::Button && w.label.contains("feature/PLATFORM"))
+                .map(|w| (w.label.clone(), w.rect))
+                .collect();
+            assert!(!entries.is_empty(), "{:?}", d.visible_labels());
+            let widest = crate::popup::menu_width(&d.ctx) + 4.0;
+            for (label, rect) in &entries {
+                assert!(
+                    rect.width() <= widest,
+                    "{label}: {} > {widest}",
+                    rect.width()
+                );
+                assert!(
+                    rect.left() >= 0.0 && rect.right() <= d.viewport.x,
+                    "{label}: {rect:?} outside the {:?} window",
+                    d.viewport
+                );
+            }
+        }
+    );
+}

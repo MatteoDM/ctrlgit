@@ -97,6 +97,61 @@ pub fn restart_conflict_resolution(
     root: &str,
     paths: Option<&[String]>,
 ) -> AppResult<RestartedConflicts> {
+    let (target_list, unmerged, resolve_undo) = restart_targets(root, paths);
+    if target_list.is_empty() {
+        return Ok(RestartedConflicts::default());
+    }
+    let binned =
+        super::working_tree_guard::restart_conflicts(root, &target_list, &unmerged, &resolve_undo)?;
+    Ok(RestartedConflicts {
+        files: target_list.len(),
+        binned,
+    })
+}
+
+/// What the system's bin would make of what [`restart_conflict_resolution`] of `paths` gives it
+/// ([`super::bin_read`]), read now and changing nothing: its question says a refusal before the
+/// click and keeps *Put markers back* off, as the other questions that use the bin do (review of
+/// the 0.33, minor 15: the question promised the bin, the click was then refused). With the bin
+/// off, or one that never refuses, nothing is read; a refusal of the guard (a repository in the
+/// way) is the restart's own, said at the click; a read that fails keeps the button off
+/// ([`super::BinRead::not_checked`]).
+///
+/// Reads: as the restart before it runs git: `git ls-files --unmerged` (in process when it can),
+/// `git ls-files --resolve-undo` when a file is resolved, and the guard's hashes of the files.
+pub fn restart_conflicts_bin(
+    root: &str,
+    paths: Option<&[String]>,
+) -> super::working_tree_preview::BinRead {
+    use super::working_tree_preview::{BinRead, as_preview, bin_read_of, refused_by_the_bin};
+    if !super::working_tree_preview::the_bin_is_read() {
+        return BinRead::default();
+    }
+    let (target_list, unmerged, resolve_undo) = restart_targets(root, paths);
+    if target_list.is_empty() {
+        return BinRead::default();
+    }
+    match as_preview(super::working_tree_guard::restart_conflicts_preview(
+        root,
+        &target_list,
+        &unmerged,
+        &resolve_undo,
+    )) {
+        Ok(preview) => bin_read_of(root, refused_by_the_bin(root, preview)),
+        Err(error) => BinRead::not_checked(&error.to_string()),
+    }
+}
+
+/// The files [`restart_conflict_resolution`] of `paths` puts back in conflict (every conflict
+/// of the commit with `None`), in order, with the index's unmerged and resolve-undo records.
+fn restart_targets(
+    root: &str,
+    paths: Option<&[String]>,
+) -> (
+    Vec<String>,
+    std::collections::BTreeMap<String, super::working_tree_guard::StageRecords>,
+    std::collections::BTreeMap<String, super::working_tree_guard::StageRecords>,
+) {
     let unmerged = if crate::git::inproc::enabled() {
         match crate::git::inproc::unmerged_stage_records(root) {
             Ok(records) => records,
@@ -131,17 +186,7 @@ pub fn restart_conflict_resolution(
         let wanted: std::collections::HashSet<&str> = filter.iter().map(String::as_str).collect();
         targets.retain(|p| wanted.contains(p.as_str()));
     }
-    if targets.is_empty() {
-        return Ok(RestartedConflicts::default());
-    }
-
-    let target_list: Vec<String> = targets.iter().cloned().collect();
-    let binned =
-        super::working_tree_guard::restart_conflicts(root, &target_list, &unmerged, &resolve_undo)?;
-    Ok(RestartedConflicts {
-        files: targets.len(),
-        binned,
-    })
+    (targets.into_iter().collect(), unmerged, resolve_undo)
 }
 
 /// Clears the index's resolve-undo records before a `git apply --3way` of CtrlGit's (*Apply

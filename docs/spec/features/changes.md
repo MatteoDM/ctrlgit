@@ -181,11 +181,15 @@ staged stays staged.
   Changes in Folder...** in a folder's menu; the diff header's whole-file discard.
 - **Offered when**: the Unstaged list has files.
 - **Asks**: `PromptModal::DestructiveConfirm`, *Discard Changes* / *Discard All Unstaged Changes*: *"Discard the
-  unstaged changes in N file(s)? Their staged changes are kept; untracked files among them will be deleted. The files
+  unstaged changes in N file(s)? Their staged changes are kept; untracked files among them will be removed. The files
   as they are now go to the Recycle Bin, where you can restore them."* (the first 5 paths, then *… and N more*), or
-  *"Discard all the unstaged changes (N file(s))? What is staged is kept; untracked files will be deleted. …"*.
-  It opens at once, reads the working tree on a thread (`ops::working_tree_preview`) with *Checking what else the
-  discard reaches…*, and turns its button (*Discard changes* / *Discard unstaged changes*) on only once read.
+  *"Discard all the unstaged changes (N file(s))? What is staged is kept; untracked files will be removed. …"*; with
+  the bin off *"… will be deleted. This cannot be undone."*. It opens at once, reads the working tree on a thread
+  (`ops::working_tree_preview`) with *Checking what else the discard reaches…*, and turns its button (*Discard
+  changes* / *Discard unstaged changes*) on only once read. A discard the read finds refused says *"This discard can't
+  run as things are, and nothing is changed."* in place of the question (above the paths), the reason below it in the
+  present (`prompt_modal::refusal_before_the_click`: *"'f/' stays: it is a folder where git has a file, …"*), and its
+  button stays off.
 - **Reads**: the guard's preview: what goes to the bin, repositories kept (nested, broken, bare), files marked
   Assume Unchanged or Skip Worktree, what stands in git's way, submodules put back or kept.
 - **Plan**: files: `git restore --no-recurse-submodules --worktree -- :(literal)<path>…`, then `git clean -fd --
@@ -204,7 +208,7 @@ staged stays staged.
   shown closes.
 - **Refuses**: the confirmation re-reads before the first command: *"Nothing was discarded: the working tree changed
   since the question. …"*; a folder that is a Git repository of its own is refused before git runs (the question says
-  *"… CtrlGit does not delete repositories, so this discard will be refused…"*); a file in conflict or a name not valid
+  *"… CtrlGit does not delete repositories, so this discard can't run…"*); a file in conflict or a name not valid
   UTF-8 stops it before any file is touched; a bin that refuses stops git from running; a list holding only
   submodules with work inside: *"Nothing was discarded: the changes listed are inside submodules. Discard Submodule
   Changes (a submodule's row, or its menu in the sidebar) shows and discards them"*.
@@ -215,6 +219,8 @@ staged stays staged.
   `tests/discard_to_trash.rs::discarded_files_go_to_the_bin_and_git_restores_the_tracked_ones`,
   `app/e2e_tests/changes.rs::e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not_show`,
   `app/e2e_tests/changes.rs::e2e_a_discarded_file_goes_to_the_bin_and_the_question_says_so`,
+  `app/e2e_tests/changes.rs::changes_discard__e2e_a_refusal_known_before_the_click_is_said_in_the_present`,
+  `app/e2e_tests/changes.rs::changes_discard__untracked_files_are_not_said_deleted_beside_the_bin`,
   `tests/working_tree_preview.rs::a_discard_stops_when_it_would_lose_what_the_question_did_not_name`.
 
 Acceptance:
@@ -229,6 +235,8 @@ Acceptance:
 - [ ] A file saved after the question in a folder being deleted stops the discard with *Nothing was discarded: the
       working tree changed since the question*, nothing moved to the bin.
 - [ ] Discarding `nested/`, a repository of its own, is refused before git runs, also with the confirmation off.
+- [ ] Discarding `f`, a committed file replaced by a clone, shows *This discard can't run as things are, and nothing is
+      changed.* and *'f/' stays: …*, no promise of the bin, the button off.
 - [ ] With `ctrlgit.confirm.discardFiles` off, ↺ discards at once.
 
 ### `changes.discard-all` — Discard all changes back to the last commit
@@ -245,7 +253,8 @@ files deleted. During a merge, cherry-pick or revert it also ends that operation
 - **Commands**: `PaletteCommand::DiscardAll` (*Git: Discard All Changes…*).
 - **Offered when**: something is staged or unstaged.
 - **Asks**: *Discard All Changes*: *"Discard all uncommitted changes? Staged and unstaged edits will be reverted, and
-  untracked files will be deleted. …"*, button *Discard all changes*; during a merge, cherry-pick or revert *"Discard
+  untracked files will be removed. …"* (*deleted* with the bin off), button *Discard all changes*; refused by the read,
+  *"This discard can't run as things are, and nothing is changed."* with the reason, as `changes.discard`; during a merge, cherry-pick or revert *"Discard
   all uncommitted changes and end the merge in progress? …"* with *Discard all and end the merge* (always asked); during
   a rebase or drop it says the operation stays in progress. The guard's read turns the button on.
 - **Plan**: `git -c core.quotePath=false reset --no-quiet HEAD`, `git checkout --no-recurse-submodules -- .`,

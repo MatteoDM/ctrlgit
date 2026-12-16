@@ -5607,6 +5607,38 @@ pub(crate) fn restart_conflicts(
     unmerged: &std::collections::BTreeMap<String, StageRecords>,
     resolve_undo: &std::collections::BTreeMap<String, StageRecords>,
 ) -> AppResult<Vec<String>> {
+    let files = restart_files(targets, unmerged, resolve_undo);
+    let mut guard = Guard::new(root);
+    guard.plan_conflict_files(&files, true, NOTHING_RESTARTED)?;
+    let result = (|| {
+        guard.bin_planned(NOTHING_RESTARTED)?;
+        put_conflicts_back(root, targets, unmerged, resolve_undo)
+    })();
+    guard.finish(result)?;
+    Ok(guard.binned_as_named())
+}
+
+/// What [`restart_conflicts`] would do, read now and changing nothing ([`Guard::preview`]): what
+/// the bin would take, for its question (`ops::restart_conflicts_bin`).
+pub(crate) fn restart_conflicts_preview(
+    root: &str,
+    targets: &[String],
+    unmerged: &std::collections::BTreeMap<String, StageRecords>,
+    resolve_undo: &std::collections::BTreeMap<String, StageRecords>,
+) -> AppResult<WorkingTreePreview> {
+    let files = restart_files(targets, unmerged, resolve_undo);
+    let mut guard = Guard::new(root);
+    guard.plan_conflict_files(&files, true, NOTHING_RESTARTED)?;
+    Ok(guard.preview())
+}
+
+/// The files of `targets` with the versions of their conflict, as [`Guard::plan_conflict_files`]
+/// takes them: a submodule's conflict is left out (no file of the user's is written over).
+fn restart_files(
+    targets: &[String],
+    unmerged: &std::collections::BTreeMap<String, StageRecords>,
+    resolve_undo: &std::collections::BTreeMap<String, StageRecords>,
+) -> Vec<(String, Vec<(String, String)>)> {
     let versions_of = |path: &String| -> Vec<(String, String)> {
         unmerged
             .get(path)
@@ -5616,20 +5648,11 @@ pub(crate) fn restart_conflicts(
             .map(|(mode, id, _)| (mode.clone(), id.clone()))
             .collect()
     };
-    let files: Vec<(String, Vec<(String, String)>)> = targets
+    targets
         .iter()
         .map(|path| (path.clone(), versions_of(path)))
-        // A submodule's conflict: no file of the user's is written over.
         .filter(|(_, versions)| !versions.iter().any(|(mode, _)| mode == "160000"))
-        .collect();
-    let mut guard = Guard::new(root);
-    guard.plan_conflict_files(&files, true, NOTHING_RESTARTED)?;
-    let result = (|| {
-        guard.bin_planned(NOTHING_RESTARTED)?;
-        put_conflicts_back(root, targets, unmerged, resolve_undo)
-    })();
-    guard.finish(result)?;
-    Ok(guard.binned_as_named())
+        .collect()
 }
 
 /// The commands of [`restart_conflicts`], in as few as fit: the files with both sides (and no

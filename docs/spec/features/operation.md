@@ -70,8 +70,8 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   the rebase is in progress (a known limit, Matteo's decision D6 of 14/12/2026). A terminal's `--continue` a hook
   refused is a stop. Once per stop: closed, it stays closed until the next stop. Another tab shown
   meanwhile, the repository comes back as it was left at the same stop: the merge tool closed stays closed, open it
-  comes back on the file it showed, if that is still in conflict (Matteo's decision D3 of 14/12/2026); closing the tab
-  forgets it. A stop in another repository opens nothing: the status bar says *'<name>' stopped on
+  comes back on the file it showed, if that is still in conflict (Matteo's decision D3 of 14/12/2026), else on the next
+  conflict, as after that file is resolved in it (review of the 0.33, minor 17); closing the tab forgets it. A stop in another repository opens nothing: the status bar says *'<name>' stopped on
   N conflicted file(s): switch to it to resolve them, then continue, or abort* (*Stopped at … (in <name>)* for an
   `edit`), and the view opens when that repository is shown again.
 - **Offered when**: `RepoState::operation` is set.
@@ -118,6 +118,7 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   `app/e2e_tests/stop_view.rs::operation_panel__a_stop_at_an_edit_after_a_conflict_closes_the_merge_tool`,
   `app/e2e_tests/stop_view.rs::operation_panel__continue_with_no_summary_keeps_the_open_diff`,
   `app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_as_it_was_left`,
+  `app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_on_the_next_conflict_if_its_file_was_resolved`,
   `tests/test_hooks.rs::a_reword_refused_by_prepare_commit_msg_keeps_its_message`.
 - **Differs**: the rerere state is read on the window's thread (`crates/ctrlgit-ui/src/inspector/operation_panel.rs:253`):
   `get_rerere_info` lists `rr-cache` and checks each entry with a `stat`, reads `MERGE_RR` and the configuration,

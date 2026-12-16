@@ -124,6 +124,7 @@ resolution by picking lines and conflicts or by typing, then save it.
   `ctrlgit-ui/src/inspector/conflict_merge/tests/picks.rs::conflict_resolve__reset_output_keeps_the_picks_made_when_opened`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_reset_output_asks_and_puts_the_output_back`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_as_it_was_left`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_on_the_next_conflict_if_its_file_was_resolved`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_the_output_header_leaves_no_empty_band`,
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_b_names_the_stash_applied_in_conflict`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_drag_from_the_line_numbers_selects_nothing`,
@@ -170,6 +171,8 @@ Acceptance:
 - [ ] Another repository's tab shown at a stop, then this one again: the merge tool open on the second conflicted file
       comes back on it; closed, it stays closed; once the tab is closed and the repository opened again, the stop
       shows again on the first file.
+- [ ] The merge tool left open on `b.txt`, `b.txt` resolved in a terminal while another tab is shown: back, the merge
+      tool is open on `a.txt`, still in conflict.
 - [ ] At 1000x700, the panels shown or not, the Output's header leaves no empty band above the text.
 - [ ] A drag that starts on a pane's line numbers selects no text; a click there still ticks the line.
 - [ ] Scrolled sideways, the Output shows a line between its line numbers and the text.
@@ -384,7 +387,8 @@ Acceptance:
 Brings the conflicts of this commit back as git left them, replacing what was picked, typed, saved or marked resolved.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::restart_conflict_resolution(root, paths) -> AppResult<RestartedConflicts>`.
+- **Function**: `ctrlgit_core::ops::restart_conflict_resolution(root, paths) -> AppResult<RestartedConflicts>`; its
+  question reads the bin with `ctrlgit_core::ops::restart_conflicts_bin(root, paths) -> BinRead`.
 - **Implemented in**: `CtrlGitApp::restart_conflicts` (`crates/ctrlgit-ui/src/app/conflicts.rs`),
   `PromptModal::RestartConflictsConfirm` (`app/prompt_modal.rs`).
 - **Entry points**: **Restart Conflicts** in the bar under the action bar (*Reset all conflicts of this commit back to
@@ -396,7 +400,12 @@ Brings the conflicts of this commit back as git left them, replacing what was pi
 - **Asks**: **Restart Conflicts**: "Put the conflict markers back in <what>? What you wrote or picked to resolve them is
   replaced: each file as it is on disk now goes to the <bin> first, unless it is exactly one side's version or the
   base, which stay to pick again." (with the bin off: "… is lost: Move discarded files to the <bin> is off in Settings →
-  Confirmations."); **Keep resolutions** (the default, `Esc`) or **Put markers back**.
+  Confirmations."); **Keep resolutions** (the default, `Esc`) or **Put markers back**. It opens at once
+  (`CtrlGitApp::ask_restart_conflicts`); with the bin on and one that may refuse (Windows), what the bin would make of
+  the files is read on a thread, *Checking what the Recycle Bin would keep…* meanwhile and *Put markers back* off
+  until then; a bin that would not keep them is said in its place (*This can't run with the Recycle Bin: …*), the
+  question promises nothing of the bin (*… What you wrote or picked to resolve them is replaced.*), and the button
+  stays off.
 - **Reads**: `git ls-files --unmerged -z` and, during an operation or after such an apply, `git ls-files
   --resolve-undo -z`.
 - **Plan**: `git checkout --conflict=merge -- ':(literal)<path>' …` in batches for the files with both sides; a file
@@ -417,6 +426,7 @@ Brings the conflicts of this commit back as git left them, replacing what was pi
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_restart_after_an_apply_from_a_stash_leaves_a_merge_already_committed_alone`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_a_side_git_refuses_is_said_and_restart_runs_once`,
+  `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_restart__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
   `ctrlgit-ui/src/modals/command_palette.rs::restart_conflicts_is_offered_only_with_something_to_put_back`.
 
 Acceptance:
@@ -424,6 +434,8 @@ Acceptance:
 - [ ] After `a.txt` was saved resolved during a merge, **Restart Conflicts** asks; **Put markers back** makes `a.txt`
       unmerged again with git's markers, and the resolution is in the bin.
 - [ ] **Keep resolutions** changes nothing.
+- [ ] With a bin that would not keep `a.txt` as resolved by hand, the question says why nothing can run, promises
+      nothing of the bin, and *Put markers back* stays off; `a.txt` is unchanged.
 - [ ] A modify/delete conflict marked resolved comes back unmerged with its two stages.
 - [ ] Just after git stopped, with nothing resolved, *Git: Restart Conflict Resolution…* is dimmed with "Nothing
       resolved yet: no conflict to restart".

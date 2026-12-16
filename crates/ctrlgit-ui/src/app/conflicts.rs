@@ -372,7 +372,7 @@ impl CtrlGitApp {
                                 .clicked()
                             && !self.conflict_job_waits(&self.repo_root.clone(), "Restart conflict resolution")
                         {
-                            self.open_dialog(self.repo_root.clone(), PromptModal::RestartConflictsConfirm { paths: None });
+                            self.ask_restart_conflicts(None);
                         }
                         if let Some(kind) = operation.clone()
                             && ui
@@ -1063,9 +1063,6 @@ impl CtrlGitApp {
         self.stop_shown_at_once = Some(self.repo_root.clone());
     }
 
-    /// Goes to the first conflicted file as soon as git stops on it, not once the whole
-    /// repository is read again, which takes seconds on a long history. The refresh then fills
-    /// in the conflicts panel around it.
     /// Once `resolved` are resolved, opens the next file in conflict in the merge tool (the
     /// first after them, else the first), or closes it when none is left. The list is the last refresh's, with no git on the UI thread;
     /// the index is read only when that list is older than the files just resolved (they are not
@@ -1107,6 +1104,63 @@ impl CtrlGitApp {
             None => self.close_conflict_editor(),
         }
         Ok(())
+    }
+
+    /// *Restart Conflicts*' question for `paths` (`None`: every conflict of the commit), opened
+    /// at once: with the bin on, what the bin would make of the files it throws away is read on
+    /// a thread (`ops::restart_conflicts_bin`), *Put markers back* off until then, and a refusal
+    /// is said before the click and keeps it off, as the other questions that use the bin do
+    /// (review of the 0.33, minor 15: the question promised the bin, then the click was refused).
+    pub(crate) fn ask_restart_conflicts(&mut self, paths: Option<Vec<String>>) {
+        static NEXT_READING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let reading = NEXT_READING.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let root = self.repo_root.clone();
+        // With the bin off, or one that never refuses, there is nothing to read.
+        let bin = (!ctrlgit_core::ops::the_bin_is_read()).then(ctrlgit_core::ops::BinRead::default);
+        let read = bin.is_none();
+        self.open_dialog(
+            root.clone(),
+            PromptModal::RestartConflictsConfirm {
+                paths: paths.clone(),
+                bin,
+                reading,
+            },
+        );
+        if !read {
+            return;
+        }
+        self.read_then_in(
+            &root,
+            "conflicts to restart",
+            // A read that stops says so in the question, which would otherwise wait for it.
+            move |root| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ctrlgit_core::ops::restart_conflicts_bin(root, paths.as_deref())
+                }))
+                .unwrap_or_else(|_| ctrlgit_core::ops::BinRead::not_checked("the read stopped"))
+            },
+            move |app, read| {
+                // The question is set aside while an answer applies (`apply_answer`), or waits
+                // behind another dialog.
+                let waiting = app
+                    .answer_under_dialog
+                    .as_mut()
+                    .map(|(modal, _, _)| modal)
+                    .into_iter()
+                    .chain(app.prompt_modal.as_mut())
+                    .chain(app.pending_modal.iter_mut().map(|(_, _, modal)| modal));
+                for modal in waiting {
+                    if let PromptModal::RestartConflictsConfirm {
+                        bin, reading: of, ..
+                    } = modal
+                        && *of == reading
+                    {
+                        *bin = Some(read);
+                        break;
+                    }
+                }
+            },
+        );
     }
 
     pub(super) fn close_conflict_editor(&mut self) {
@@ -1191,24 +1245,48 @@ impl CtrlGitApp {
         }
         // Back at the stop the repository was left at (another tab shown meanwhile): as it
         // was left, a merge tool closed stays closed and one open comes back on its file, if
-        // that is still in conflict (decision D3 of Matteo, 14/12/2026). Another stop is shown.
+        // that is still in conflict (decision D3 of Matteo, 14/12/2026), else on the next
+        // conflict, as when that file is resolved here (review of the 0.33, minor 17: it stayed
+        // closed with conflicts left). Another stop is shown.
         if let Some((stop, file)) = self.conflict_stop_left.take()
             && stop == key
         {
             self.last_auto_opened_conflict_key = Some(key);
-            let file = file.and_then(|path| {
-                repo.working
-                    .conflicts
-                    .iter()
-                    .find(|conflict| conflict.path == path)
-                    .cloned()
-            });
-            if let Some(file) = file
+            if let Some(path) = file
                 && self.inspector_state.conflict_editor.is_none()
             {
+                let conflicts: Vec<String> = repo
+                    .working
+                    .conflicts
+                    .iter()
+                    .map(|conflict| conflict.path.clone())
+                    .collect();
                 // The tab it was left on stays in front.
                 let tab = self.active_tab;
-                self.open_conflict_file(file);
+                // The state shown first on the return is the one the tab was left with: the file
+                // may have been resolved since (in a terminal), which opening it finds out, as the
+                // index says. Then, as after a file resolved in the merge tool, the next conflict,
+                // from the index read once more (the cached list is older than that), quietly.
+                let open = |app: &mut Self, path: String| {
+                    app.try_open_conflict_file(FileChange {
+                        status: "C".to_string(),
+                        path,
+                        old_path: None,
+                    })
+                    .is_ok()
+                };
+                if !(conflicts.contains(&path) && open(self, path.clone()))
+                    && let Ok(mut remaining) = get_unresolved_conflict_paths(&self.repo_root)
+                {
+                    remaining.sort();
+                    let next = remaining
+                        .iter()
+                        .position(|conflict| *conflict > path)
+                        .unwrap_or(0);
+                    if let Some(next) = remaining.into_iter().nth(next) {
+                        open(self, next);
+                    }
+                }
                 self.active_tab = tab;
             }
             return;
@@ -1290,7 +1368,15 @@ impl CtrlGitApp {
         operation_step_of(self.repo_state.as_ref()?)
     }
 
-    pub(super) fn open_conflict_file(&mut self, mut file: FileChange) {
+    pub(super) fn open_conflict_file(&mut self, file: FileChange) {
+        if let Err(error) = self.try_open_conflict_file(file) {
+            self.set_status(format!("Could not open conflict: {}", error));
+        }
+    }
+
+    /// [`Self::open_conflict_file`], saying nothing when the file can't be opened (no longer in
+    /// conflict in the index, say): the caller decides.
+    fn try_open_conflict_file(&mut self, mut file: FileChange) -> Result<(), String> {
         match new_conflict_editor(
             &self.repo_root,
             &file.path,
@@ -1314,10 +1400,9 @@ impl CtrlGitApp {
                 self.commit_detail = None;
                 self.multi_commit_detail = None;
                 self.active_tab = AppTab::Graph;
+                Ok(())
             }
-            Err(error) => {
-                self.set_status(format!("Could not open conflict: {}", error));
-            }
+            Err(error) => Err(error.to_string()),
         }
     }
 

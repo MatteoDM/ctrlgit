@@ -1,4 +1,5 @@
 //! Working changes: staging, discarding, committing, the file lists.
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 use super::*;
 
@@ -3086,7 +3087,7 @@ fn e2e_a_nested_repository_is_never_said_discarded() {
         assert!(
             d.has_text_starting_with(
                 "'nested/' is a Git repository: CtrlGit does not delete repositories, so this \
-                 discard will be refused. Leave it out, or delete it from the file manager."
+                 discard can't run. Leave it out, or delete it from the file manager."
             ),
             "{:?}",
             d.visible_labels()
@@ -4546,7 +4547,7 @@ fn e2e_a_refused_discard_promises_nothing_else() {
             ]));
         d.settle_until_still();
         let refused = d.has_text_starting_with(
-            "'nested/' is a Git repository: CtrlGit does not delete repositories, so this discard will be refused.",
+            "'nested/' is a Git repository: CtrlGit does not delete repositories, so this discard can't run.",
         );
         let promised = d
             .texts
@@ -5142,7 +5143,12 @@ fn e2e_a_discard_of_only_a_kept_repositorys_files_is_refused_in_the_question() {
                     ),
                     "{refusal}"
                 );
-                assert!(d.has_text_starting_with("Nothing was discarded: 'remote.git/'"));
+                // Said before the click, in the present (review of the 0.33, minor 19).
+                assert!(
+                    d.has_text_starting_with("'remote.git/' stays: it is a bare Git repository")
+                );
+                assert!(d.has_text_starting_with("This discard can't run as things are"));
+                assert!(!d.has_text_starting_with("Nothing was discarded"));
                 assert_eq!(d.enabled(label), Some(false), "{action:?}");
                 d.click_label(label);
                 d.settle();
@@ -5791,4 +5797,108 @@ fn changes_stage__a_clone_where_a_committed_file_was_asks_before_staging() {
             );
         },
     );
+}
+
+/// A file replaced by a clone (` T f`) and discarded: the guard refuses before the click, and the
+/// question says so in one sentence in the present in place of what the discard would do, with
+/// no promise of the bin above the reason (review of the 0.33, minor 19: *The files as they are
+/// now go to the Trash* above *Nothing was discarded: 'f/' stayed…*, the button off).
+#[test]
+fn changes_discard__e2e_a_refusal_known_before_the_click_is_said_in_the_present() {
+    run_isolated!(
+        "changes_discard__e2e_a_refusal_known_before_the_click_is_said_in_the_present",
+        |area| {
+            let repo = fixture_repo(area);
+            let clone = area.join("clone");
+            fs::create_dir_all(&clone).unwrap();
+            git(&clone, &["init", "-q", "-b", "main"]);
+            git(&clone, &["config", "user.name", "N"]);
+            git(&clone, &["config", "user.email", "n@example.invalid"]);
+            fs::write(clone.join("x.txt"), "x\n").unwrap();
+            git(&clone, &["add", "-A"]);
+            git(&clone, &["commit", "-qm", "nested"]);
+            fs::remove_file(repo.join("a.txt")).unwrap();
+            fs::rename(&clone, repo.join("a.txt")).unwrap();
+            let mut d = Driver::open(&repo);
+            d.run_until("the type change read", |app| {
+                !app.is_refreshing
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        r.working
+                            .unstaged
+                            .iter()
+                            .any(|f| f.path == "a.txt" && f.status == "T")
+                    })
+            });
+            d.settle();
+            let action = DestructiveAction::DiscardFiles(vec!["a.txt".into()]);
+            let label = prompt_modal::destructive_question(&action).1;
+            d.app.request_destructive(action);
+            d.run_until("the guard's read", |app| {
+                matches!(
+                    &app.prompt_modal,
+                    Some(PromptModal::DestructiveConfirm {
+                        read: GuardRead::Read(_),
+                        ..
+                    })
+                )
+            });
+            d.settle();
+            let drawn = d.visible_labels().join("\n");
+            assert!(
+                drawn.contains("This discard can't run as things are, and nothing is changed."),
+                "{drawn}"
+            );
+            assert!(
+                drawn.contains("'a.txt/' stays: it is a folder where git has a file"),
+                "{drawn}"
+            );
+            for promise in [
+                "go to the",
+                "Discard the unstaged changes",
+                "will be deleted",
+                "Nothing was discarded",
+                "stayed",
+            ] {
+                assert!(!drawn.contains(promise), "{promise}: {drawn}");
+            }
+            assert_eq!(d.enabled(label), Some(false));
+            d.click_label("Cancel");
+            d.settle();
+            assert!(repo.join("a.txt/.git").is_dir(), "the clone stays");
+        }
+    );
+}
+
+/// With the bin on, the untracked files a discard reaches go there with the rest: the question
+/// says they are removed, not deleted beside the bin's promise (review of the 0.33, minor 19:
+/// *untracked files among them will be deleted* beside *go to the Recycle Bin*). With the bin off
+/// they are deleted, as before.
+#[test]
+fn changes_discard__untracked_files_are_not_said_deleted_beside_the_bin() {
+    let bin = ctrlgit_core::trash::bin_name();
+    for action in [
+        DestructiveAction::DiscardFiles(vec!["dir/b.txt".into()]),
+        DestructiveAction::DiscardUnstaged(Vec::new()),
+        DestructiveAction::DiscardAll {
+            operation: None,
+            repositories: Vec::new(),
+        },
+        DestructiveAction::DiscardAll {
+            operation: Some("merge".into()),
+            repositories: Vec::new(),
+        },
+        DestructiveAction::DiscardAll {
+            operation: Some("rebase".into()),
+            repositories: Vec::new(),
+        },
+    ] {
+        // The bin on for this thread only, as a discard confirmed after its question runs.
+        let question = ctrlgit_core::trash::with_the_bin_as_asked(true, || {
+            prompt_modal::destructive_question(&action).0
+        });
+        assert!(question.contains("untracked files"), "{question}");
+        assert!(question.contains("will be removed"), "{question}");
+        assert!(!question.contains("will be deleted"), "{question}");
+        assert!(question.contains(&format!("go to the {bin}")), "{question}");
+    }
 }

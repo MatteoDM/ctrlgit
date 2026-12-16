@@ -3026,8 +3026,12 @@ fn deinitialize_names_the_work_and_bins_it_as_said(area: &Path, bin: bool) {
         "{drawn}"
     );
     d.click_label("Deinitialize Submodule");
-    d.run_until("the submodule deinitialized", |app| {
-        submodule(app, "deps/lib").is_some_and(|s| !s.initialized)
+    // The job's end too, not only a read that saw the submodule deinitialized: a refresh of the
+    // watcher can read it after `git submodule deinit -f` and before the job ends and says so
+    // (unstable on Windows in the suite of the 0.33's phase 10b).
+    d.run_until("the submodule deinitialized and its job done", |app| {
+        jobs_and_their_refresh_done(app)
+            && submodule(app, "deps/lib").is_some_and(|s| !s.initialized)
     });
     d.settle();
     assert!(!sub.join("lib.txt").exists());

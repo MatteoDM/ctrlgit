@@ -873,6 +873,48 @@ fn conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_as_it_was_left() {
     );
 }
 
+/// D3 when the file the merge tool showed was resolved elsewhere (a terminal) while another tab
+/// was shown, with another file still in conflict: the merge tool comes back on that one, as
+/// when a file is resolved in it, not closed (review of the 0.33, minor 17; the 0.32 showed the
+/// stop).
+#[test]
+fn conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_on_the_next_conflict_if_its_file_was_resolved()
+ {
+    run_isolated!(
+        "conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_on_the_next_conflict_if_its_file_was_resolved",
+        |area| {
+            let first = two_file_merge_conflict_repo(area);
+            let second = fixture_repo(&area.join("other"));
+            let mut d = Driver::open_with_config(&first, fill_window_config());
+            merge_tool_filling_the_window(&mut d);
+            d.app.open_conflict_file(FileChange {
+                status: "C".to_string(),
+                path: "b.txt".to_string(),
+                old_path: None,
+            });
+            d.settle();
+            assert_eq!(merge_tool_file(&d).as_deref(), Some("b.txt"));
+
+            back_to(&mut d, &second);
+            fs::write(first.join("b.txt"), "resolved in a terminal\n").unwrap();
+            git(&first, &["add", "b.txt"]);
+            back_to(&mut d, &first);
+            for _ in 0..5 {
+                d.settle();
+            }
+            assert_eq!(
+                merge_tool_file(&d).as_deref(),
+                Some("a.txt"),
+                "the conflict left is shown"
+            );
+            assert!(
+                d.app.repo_root == first.to_string_lossy(),
+                "the tab stays in front"
+            );
+        },
+    );
+}
+
 /// The Output's header at 1000x700 and around it, with the panels shown and filling the
 /// window: at most two rows, and no empty band between them and the text (review of the 0.32,
 /// minor 6: a row holding only Combine's empty place).

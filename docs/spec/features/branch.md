@@ -713,7 +713,9 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
 - **After**: `Esc`, a click elsewhere or *Cancel* closes the menu without running anything; it acts only on the
   repository it was opened in. The menu is a popup of the window's panels: no tooltip of theirs (the row dropped on,
   under the pointer) is drawn over it. A merge into a branch not checked out that git refuses after the checkout says
-  so first: *Merge into '<b>' failed: '<b>' is checked out now, no longer '<was>'. <git's message>*.
+  so first: *Merge into '<b>' failed: '<b>' is checked out now, no longer '<was>'. <git's message>*. The menu keeps the
+  rule of the menus that name what they act on (`popup::within_window`): as wide as its longest entry up to 420
+  points, less in a narrow window, the names cut with "…" and whole on hover.
 - **Uses**: `branch.fast-forward`, `merge.into-current`, `rebase.onto`, `rebase.interactive`, `sync.push`,
   `sync.force-push`, `compare.show`, `pr.create`, `branch.track-remote`, `submodule.push-first`.
 - **Tested by**: `e2e_tests/branch_drag_and_drop.rs::branch_drag_and_drop__main_behind_dropped_on_origin_main_is_fast_forwarded`,
@@ -752,7 +754,8 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   `branch_drag_and_drop.rs::branch_drag_and_drop__with_merge_ff_false_the_merge_commit_is_offered_too`,
   `branch_drag_and_drop.rs::branch_drag_and_drop__a_push_the_remote_refuses_says_to_fetch_and_integrate_first`,
   `branch_drag_and_drop.rs::branch_drag_and_drop__a_refused_merge_into_another_branch_says_it_is_checked_out_now`,
-  `branch_drag_and_drop.rs::branch_drag_and_drop__the_row_dropped_on_shows_no_tooltip_over_the_menu`.
+  `branch_drag_and_drop.rs::branch_drag_and_drop__the_row_dropped_on_shows_no_tooltip_over_the_menu`,
+  `branch_drag_and_drop.rs::branch_drag_and_drop__the_menu_keeps_to_the_menu_width_inside_a_narrow_window`.
 
 Acceptance:
 
@@ -768,6 +771,8 @@ Acceptance:
 - [ ] *Force Push '<b>' to '<origin/x>'…* opens **Force Push** and pushes nothing until *Force Push with Lease* is
       clicked.
 - [ ] Two branches on the same commit show *'<s>' and '<t>' point at the same commit.* and no merge.
+- [ ] A branch with a 100-character name dropped in a 900x700 window: no entry is wider than the menu's 420 points or
+      past the window's edge.
 - [ ] With a page of 100 commits of a longer history, `b` and `origin/b` diverged in the first rows offer no
       *Fast-forward* and no plain *Push*, and show the note *'b' and 'origin/b' have diverged…*.
 - [ ] With the graph filtered by a path and a page of 100 commits, a branch merged into `main` with `-s ours`
