@@ -3958,3 +3958,119 @@ fn a_recursive_update_looks_at_the_submodules_of_the_commit_it_checks_out_first(
         "MINE\n"
     );
 }
+
+/// The targeted review of 0.33, I2: a clone made where a committed file `f` stood is listed
+/// ` T f` (git's own status), and `git add f` records its commit with no `.gitmodules`, as for a
+/// nested repository. The refresh names it, so that a Stage covering it asks first; leaving it
+/// out stages the rest and records nothing for it, embedding it records the commit as git does.
+/// Not a symbolic link where a file was, nor a file where a link was.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn changes_stage__a_clone_where_a_committed_file_was_is_asked_about_as_a_nested_repository() {
+    let area = TestArea::new("nested_where_a_file_was");
+    let parent = area.repo("parent");
+    commit_file(&parent, "f", "x\n", "f");
+    commit_file(&parent, "g.txt", "g\n", "g");
+    std::fs::remove_file(parent.join("f")).unwrap();
+    repository_at(&parent.join("f"));
+    std::fs::write(parent.join("g.txt"), "changed\n").unwrap();
+    assert_eq!(
+        git(&parent, &["status", "--porcelain"]),
+        " T f\n M g.txt\n",
+        "git's own status"
+    );
+
+    let (state, _) = full_state(&parent);
+    assert_eq!(state.working.nested_where_files_were, ["f"]);
+    assert!(state.working.nested_repositories.is_empty());
+    let asked = ctrlgit_core::ops::nested_repositories_covered(
+        &["f".to_string()],
+        &state.working.repositories_staged_as_commits(),
+    );
+    assert_eq!(asked, ["f"]);
+    assert!(state.working.is_repository_staged_as_a_commit("f"));
+
+    let trust = ctrlgit_core::ops::NestedTrust::default();
+    let left = ctrlgit_core::ops::stage_with_nested_repositories(
+        root(&parent),
+        None,
+        &asked,
+        ctrlgit_core::ops::NestedStaging::LeaveOut,
+        &[],
+        &trust,
+    )
+    .expect("stage the rest");
+    assert_eq!(left.left_out, ["f"]);
+    assert_eq!(
+        git(&parent, &["diff", "--cached", "--name-only"]),
+        "g.txt\n"
+    );
+    assert_eq!(
+        git(&parent, &["ls-files", "-s", "f"]).split(' ').next(),
+        Some("100644")
+    );
+
+    let embedded = ctrlgit_core::ops::stage_with_nested_repositories(
+        root(&parent),
+        Some(&["f".to_string()]),
+        &asked,
+        ctrlgit_core::ops::NestedStaging::Embed,
+        &[],
+        &trust,
+    )
+    .expect("embed it");
+    assert_eq!(embedded.embedded, ["f"]);
+    assert_eq!(
+        git(&parent, &["ls-files", "-s", "f"]).split(' ').next(),
+        Some("160000")
+    );
+
+    // A symbolic link where a file was is a type change too, and no repository.
+    #[cfg(unix)]
+    {
+        commit_file(&parent, "h.txt", "h\n", "h");
+        std::fs::remove_file(parent.join("h.txt")).unwrap();
+        std::os::unix::fs::symlink("g.txt", parent.join("h.txt")).unwrap();
+        let (state, _) = full_state(&parent);
+        assert!(
+            state
+                .working
+                .unstaged
+                .iter()
+                .any(|f| f.path == "h.txt" && f.status == "T"),
+            "{:?}",
+            state.working.unstaged
+        );
+        assert!(
+            !state
+                .working
+                .nested_where_files_were
+                .contains(&"h.txt".to_string())
+        );
+
+        // A link to a checkout where a file was: git records the link (`120000`), not a commit,
+        // so nothing is asked (the counter-review of 0.33 phase 10b).
+        commit_file(&parent, "lib", "l\n", "lib");
+        std::fs::remove_file(parent.join("lib")).unwrap();
+        let other = area.repo("other");
+        commit_file(&other, "own.txt", "own\n", "its own");
+        std::os::unix::fs::symlink(&other, parent.join("lib")).unwrap();
+        let (state, _) = full_state(&parent);
+        assert!(
+            state
+                .working
+                .unstaged
+                .iter()
+                .any(|f| f.path == "lib" && f.status == "T"),
+            "{:?}",
+            state.working.unstaged
+        );
+        assert!(
+            !state
+                .working
+                .nested_where_files_were
+                .contains(&"lib".to_string()),
+            "a link is no repository staged as a commit"
+        );
+    }
+}

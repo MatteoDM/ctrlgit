@@ -733,6 +733,9 @@ impl PaletteCommand {
             PaletteCommand::ContinueWithoutHooks => {
                 format!("Git: Continue {operation} Without Hooks").into()
             }
+            // `git am` stops at a patch, as its dialog says (the targeted review of 0.33,
+            // minor 16).
+            PaletteCommand::SkipCommit if operation == "Patch" => "Git: Skip Patch…".into(),
             PaletteCommand::SkipCommit => {
                 format!("Git: Skip the Commit the {operation} Stopped At…").into()
             }
@@ -1119,7 +1122,7 @@ impl PaletteCommand {
                 Some("Git LFS is not installed: install it (git-lfs), then restart CtrlGit")
             }
             ViewLfsLocks | LfsPrune | LfsPull | LfsFetchAll if !c.uses_lfs => Some(
-                "This repository does not use Git LFS: no pattern of .gitattributes has filter=lfs, and it has no LFS files",
+                "This repository does not use Git LFS: no pattern of the top-level .gitattributes has filter=lfs, and it has no LFS files",
             ),
             Fetch | PruneRemotes | CheckoutPullRequest | RefreshPullRequests if !c.has_remotes => {
                 Some(NO_REMOTE)
@@ -1184,6 +1187,9 @@ impl PaletteCommand {
                 Some("No remote branch to track yet: push the branch, or fetch")
             }
             UnsetUpstream if !c.has_upstream => Some("The current branch has no upstream"),
+            // Without a remote, Fetch is off too: say why first (the targeted review of 0.33,
+            // minor 7).
+            FastForwardToUpstream if !c.has_remotes => Some(NO_REMOTE),
             FastForwardToUpstream if !c.behind_upstream => {
                 Some("No branch is behind its upstream without commits of its own: Fetch first")
             }
@@ -1964,10 +1970,22 @@ impl CommandPaletteModal {
         }
 
         // Keyboard handling
-        let key_up = ctx.input(|i| i.key_pressed(Key::ArrowUp));
-        let key_down = ctx.input(|i| i.key_pressed(Key::ArrowDown));
-        let key_page_up = ctx.input(|i| i.key_pressed(Key::PageUp));
-        let key_page_down = ctx.input(|i| i.key_pressed(Key::PageDown));
+        // Taken from the input before the search box sees them: there ↑ and Page Up moved the
+        // caret before "> ", and what was typed next searched files (the targeted review of
+        // 0.33, minor 25), with any modifier held: Ctrl+↑ (⌘↑) moves the caret to the start too.
+        let take = |key: Key| {
+            ctx.input_mut(|i| {
+                let before = i.events.len();
+                i.events.retain(|event| {
+                    !matches!(event, egui::Event::Key { key: k, pressed: true, .. } if *k == key)
+                });
+                i.events.len() != before
+            })
+        };
+        let key_up = take(Key::ArrowUp);
+        let key_down = take(Key::ArrowDown);
+        let key_page_up = take(Key::PageUp);
+        let key_page_down = take(Key::PageDown);
         let key_enter = ctx.input(|i| i.key_pressed(Key::Enter));
         let key_escape = ctx.input(|i| i.key_pressed(Key::Escape));
 
@@ -2608,6 +2626,21 @@ mod tests {
         assert_eq!(PaletteCommand::LfsOpenSettings.unavailable(&missing), None);
     }
 
+    /// The targeted review of 0.33, minor 16: at a stop of `git am` the palette's Skip speaks of
+    /// a patch, as the dialog it opens (*Skip Patch*).
+    #[test]
+    #[allow(non_snake_case)] // Named after its card (R11.1).
+    fn operation_skip__a_patch_of_git_am_is_skipped_as_a_patch() {
+        let context = PaletteContext {
+            operation: Some("am".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            PaletteCommand::SkipCommit.title_in(&context),
+            "Git: Skip Patch…"
+        );
+    }
+
     #[test]
     fn the_commands_that_finish_an_operation_name_it() {
         let mut context = everything();
@@ -3008,6 +3041,15 @@ mod tests {
             .find(|row| row.command == PaletteCommand::Push)
             .expect("Push is listed with nothing typed");
         assert_eq!(push.unavailable, Some("This repository has no remote"));
+        // Not "Fetch first", with Fetch off too (the targeted review of 0.33, minor 7).
+        let fast_forward = rows
+            .iter()
+            .find(|row| row.command == PaletteCommand::FastForwardToUpstream)
+            .expect("listed with nothing typed");
+        assert_eq!(
+            fast_forward.unavailable,
+            Some("This repository has no remote")
+        );
         assert_eq!(rows.len(), PaletteCommand::ALL.len());
 
         let rows = modal.command_rows("push to remote");

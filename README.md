@@ -40,7 +40,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
   - If a local branch already exists: checks out `XXX` and runs `git merge --ff-only origin/XXX` to cleanly align local and remote branches without merge commit clutter.
 - **Stash Rows**: A stash has no label: its row has a purple node, a dashed line and its message, what was typed first and what Git added after it.
   - **Left-Click**: Shows the stash in the inspector.
-  - **Right-Click**: Opens dedicated stash actions (*Apply Stash*, *Pop Stash*, *Branch from…*, then *Hide Stash in Graph*, and *Drop Stash…* last), above the entries of its commit.
+  - **Right-Click**: Opens dedicated stash actions (*Apply Stash*, *Pop Stash*, *Branch from Stash…*, then *Hide Stash in Graph*, and *Drop Stash…* last), above the entries of its commit.
 - **Interactive Tag Badges**: Warning-yellow badges with one-click checkout.
 - **Remote Tags**: Tags that exist on a remote but not locally (e.g. deleted only locally) appear as dashed badges with a cloud icon in the graph and the sidebar, ready to restore or delete from the remote.
 - **Worktree Badges**: Cyan chips displaying linked worktrees with quick jump.
@@ -52,7 +52,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
 - **Select Lines Like Text**: drag, `Shift` + arrows, double or triple click, or click line numbers; `Ctrl + Click` picks single lines.
 - **Stage & Discard Selected Changes**:
   - Right-click menu on the selection: **Stage Selected Lines**, **Discard Selected Lines** (or **Unstage Selected Lines** in a staged diff), and the same buttons in the diff header.
-  - Generates unified patches applied via `git apply --cached` (for staging) or `git apply --reverse` (for discarding) directly to the working directory.
+  - Generates unified patches applied via `git apply --cached` (for staging) or `git apply --reverse` (for discarding) directly to the working tree.
 - **Hierarchical File Tree & Flat File List**: Toggle between directory tree structure and flat file list in the stage inspector, with whole-row directory expanding and a *Collapse All* / *Expand All Folders* button in the header of a commit's, a comparison's and the working changes' files.
 - **File and Folder Icons by Type**: from the Material Icon Theme, in every tree and list of files — files by name and extension (`Cargo.toml`, `package.json`, `Dockerfile`, `.rs`, `.ts`…), folders by name (`src`, `tests`, `docs`, `.github`…) open and closed, with light variants in light themes; one switch in *Settings → Appearance* brings back the simple icons.
 - **Multi-Commit Selection Inspector**: `Ctrl + Click` two commits on any branch to compare them, or more to view their aggregated diff; `Shift + Click` selects a range along the history of a branch.
@@ -63,7 +63,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
 - **Dedicated Stash Context Menu**: Right-click any stash commit in the graph to:
   - **Apply Stash**: Applies changes to the working tree and keeps the stash in the list (`git stash apply`).
   - **Pop Stash**: Applies changes and immediately drops the stash (`git stash pop`).
-  - **Branch from Stash...**: Opens a modal to create and checkout a new branch directly from the stash state (`git stash branch <name> <ref>`).
+  - **Branch from Stash…**: Opens a modal to create and check out a new branch directly from the stash state (`git stash branch <name> <ref>`).
   - **Drop Stash**: Discards the stash entry safely (`git stash drop`).
   - **View Stash Diff in Stage**: Loads the full patch into the inspector.
 - **Working Tree & Commit Context Stashing**:
@@ -85,7 +85,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
 - **Light on the network and the memory**: every request runs off the UI thread and can be cancelled, the lists draw only the rows in view (thousands of repositories), and what the services listed is kept in a bounded cache, emptied by *Refresh* and freed when the window closes.
 
 ### 🛡️ Safety & Guardrails
-- **Never-Automatic Force Push**: a push Git rejects is explained before anything is forced. When every commit only the remote has is yours and was part of your branch (an amend, a reword, a rebase, a reset), the **Force Push** dialog lists them and offers *Force Push with Lease*, *Compare…* or *Pull*, and the toolbar's Push already reads **Force Push ↑N**; when someone else pushed, **Push Rejected** names their commits and authors and offers *Pull*, *Integrate and Replace* (their commits re-applied on top of yours, then a leased force push) or *Force Push…*, whose confirmation says which of their commits it would delete. A force push is leased (`--force-with-lease`) unless you choose *Force*, and it pushes only the branch it names, while that branch is checked out. See [the User Guide, section 7](docs/USER_GUIDE.md#7-safe-force-push-with-lease).
+- **Never-Automatic Force Push**: a push Git rejects is explained before anything is forced. When every commit only the remote has is yours and was part of your branch (an amend, a reword, a rebase, a reset), the **Force Push** dialog lists them and offers *Force Push with Lease*, *Compare…* or *Pull*, and the toolbar's Push already reads **Force Push ↑N**; when someone else pushed, **Push Rejected** names their commits and authors and offers *Pull*, *Integrate and Replace* (their commits re-applied on top of yours, then a leased force push) or *Force Push…*, whose confirmation says which of their commits it would delete. A force push is leased (`--force-with-lease`) unless you choose *Force Push (--force)*, and it pushes only the branch it names, while that branch is checked out. See [the User Guide, section 7](docs/USER_GUIDE.md#7-safe-force-push-with-lease).
 - **UTF-8 Multibyte Boundary Protection**: Safe string slicing guarantees preventing CLI logging panics when parsing non-ASCII or multibyte character output.
 - **Safe Terminal Spawning**: Launches native external terminals (`kitty`, `alacritty`, `wezterm`, `gnome-terminal`, `xterm`, etc.) via detached process groups without blocking or crashing the parent UI.
 
@@ -155,7 +155,7 @@ ctrlgit-app/
 │   │   │   └── watcher.rs        # Multi-threaded filesystem watcher (crossbeam + notify)
 │   │   └── tests/                # Integration tests against temporary Git repositories
 │   └── ctrlgit-ui/               # Immediate-mode desktop interface (egui 0.37 + wgpu)
-│       ├── tests/                # Headless UI tests (conflict editor, public widgets)
+│       ├── tests/                # Headless UI tests (merge tool, public widgets)
 │       └── src/
 │           ├── app.rs            # Top-level CtrlGitApp, workbench layout, prompt modals, routing
 │           ├── app/e2e_tests/    # Headless end-to-end tests driving the whole app, by topic
@@ -168,7 +168,7 @@ ctrlgit-app/
 │           ├── icons.rs          # Icons (bundled Phosphor font) and status badges
 │           ├── inspector/
 │           │   ├── blame_view.rs # File editor and interactive blame viewer
-│           │   ├── conflict_merge/   # In-place two-sided merge conflict editor (state, layout, ai, find, render)
+│           │   ├── conflict_merge/   # The merge tool, in place: two sides and the output (state, layout, ai, find, render)
 │           │   ├── diff_view.rs  # Unified & Side-by-Side diff renderer with drag-selection
 │           │   ├── file_tree.rs  # Hierarchical stage tree & flat file list
 │           │   └── mod.rs        # Commit detail, multi-commit compare, stage controls

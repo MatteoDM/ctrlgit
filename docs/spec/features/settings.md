@@ -33,7 +33,10 @@ Reads `config.json` when CtrlGit starts, keeping every value it can and saying w
      `ctrlgit.ui.customThemeSlots` array split into the three slots, `custom-1` becoming `custom`; below version 3, a
      file on the old defaults (zoom 1.2, fonts 13 and 12) takes the new ones, any other zoom is divided by 1.1; below
      version 4, the AI model of Copilot and Antigravity (a custom `cli://agy` too) is emptied, and that of OpenAI once a
-     keychain that answered and the environment have no key (CtrlGit had chosen it, the field hidden);
+     keychain that answered and the environment have no key (CtrlGit had chosen it, the field hidden); with no keychain
+     at all (`SecretsStatus::SessionOnly` for a Linux without a Secret Service, `config::keychain_answered`) there is
+     no key to wait for, and the model is emptied at once; one that did not answer in time or is locked keeps it for a
+     later start (targeted review of 0.33, minor 27);
   5. the whole object read at once; when that fails, key by key, and each key that cannot be read takes its default
      and is named;
   6. `sanitize`: numbers clamped to their bounds (the table below), an unknown value of a choice set to its default,
@@ -55,6 +58,8 @@ Reads `config.json` when CtrlGit starts, keeping every value it can and saying w
 - **Uses**: `settings.save`, `app.status-message`.
 - **Tested by**: `crates/ctrlgit-core/src/config.rs::one_unreadable_value_keeps_the_other_settings`,
   `config.rs::settings_read__a_file_of_before_0_33_forgets_the_ai_models_the_user_never_chose`,
+  `config.rs::settings_read__a_keyless_openai_model_of_0_32_is_forgotten_without_a_keychain`,
+  `config.rs::settings_read__a_keychain_that_did_not_answer_or_is_locked_keeps_the_0_32_model_for_later`,
   `config.rs::a_file_cut_short_is_kept_and_said_to_be_unreadable`, `config.rs::a_setting_of_the_wrong_type_is_named`,
   `config.rs::a_file_not_utf8_costs_only_its_wrong_character_and_is_kept_byte_for_byte`,
   `config.rs::version_2_files_on_the_old_sizes_take_the_new_defaults`,
@@ -188,7 +193,8 @@ the commands that open a given category. The window that the code still had for 
   (`CONFIG_SCHEMA_VERSION`), **Export…**, **Import…** and **Reset Defaults**. The column is as wide as the longest page
   name with its icon (`settings_column_width`), at most a third of the window (where the names are shortened with
   "…"), and never narrower than the sidebar; its edge doesn't move it. On the right **Exit Settings (Esc)**, *Settings › <category>* with
-  the category's description, then its cards. Each category opens at its top. Where the cards moved in 0.33 (interface
+  the category's description, then its cards (the description of **Diff, Blame & Merge** names the merge tool and the
+  Markdown preview, which it holds; targeted review of 0.33, minor 24). Each category opens at its top. Where the cards moved in 0.33 (interface
   review, D1–D5): **General** has, besides its own cards, *Remote Updates* with the row **Fetch button**
   (`ctrlgit.toolbar.fetchAction`: *Fetch All*, *Pull (as set in Settings)*, *Pull (merge)*, *Pull (fast-forward
   only)*, *Pull (rebase)*, the choices of the arrow beside the action bar's Fetch; `ToolbarFetchMode`, whose `pullMerge`
@@ -217,6 +223,7 @@ the commands that open a given category. The window that the code still had for 
   `settings.reset`, `settings.clear-recent`, `settings.theme`, `settings.identity`, `settings.autocrlf`,
   `large-repo.settings`, `account.connect`, `ssh.connection-mode`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_tabs_menu_and_settings_round_trip`,
+  `crates/ctrlgit-ui/src/settings/tests.rs::settings_open__the_diff_page_says_it_holds_the_merge_tool`,
   `settings.rs::e2e_a_settings_page_opens_at_its_top`, `settings.rs::e2e_a_settings_search_without_results_says_so`,
   `settings.rs::e2e_a_settings_search_finds_rows_by_their_words_and_shows_only_them`,
   `settings.rs::e2e_every_settings_page_fits_the_narrowest_window`,

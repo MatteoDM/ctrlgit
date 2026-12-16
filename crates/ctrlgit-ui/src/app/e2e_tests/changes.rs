@@ -5594,6 +5594,63 @@ fn changes_mark_locally_ignored__local_ignore_acts_on_the_whole_selection() {
     );
 }
 
+/// The targeted review of 0.33, minor 28: with a new file in the selection, *Local Ignore*
+/// counts and marks the files the index has (git refused the whole command for the new one,
+/// and none was marked); on the new file alone it is not offered.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn changes_mark_locally_ignored__a_new_file_in_the_selection_is_left_out() {
+    run_isolated!(
+        "changes_mark_locally_ignored__a_new_file_in_the_selection_is_left_out",
+        |area| {
+            let repo = fixture_repo(area);
+            for i in 1..=2 {
+                fs::write(repo.join(format!("f{i}.txt")), format!("initial {i}\n")).unwrap();
+            }
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "two files"]);
+            for i in 1..=2 {
+                fs::write(repo.join(format!("f{i}.txt")), format!("modified {i}\n")).unwrap();
+            }
+            fs::write(repo.join("new.txt"), "new\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.click_label("Changes");
+            d.run_until("the files listed", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.unstaged.iter().any(|f| f.path == "new.txt"))
+            });
+            d.settle();
+            // The new file alone: nothing to mark.
+            d.app.inspector_state.selected_files.clear();
+            d.settle();
+            d.context_click_label("new.txt");
+            assert!(d.has("Copy Relative Path"), "{:?}", d.visible_labels());
+            assert!(
+                !d.has("Local Ignore (update-index)"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            for p in ["f1.txt", "f2.txt", "new.txt"] {
+                d.app.inspector_state.selected_files.insert(p.to_string());
+            }
+            d.settle();
+            d.context_click_label("f1.txt");
+            assert!(!d.has("Local Ignore: 3 Files"));
+            d.click_label("Local Ignore: 2 Files");
+            d.click_label("Assume Unchanged (--assume-unchanged)");
+            d.run_until("both files assumed unchanged", |_| {
+                let listed = git_stdout(&repo, &["ls-files", "-v"]);
+                listed.lines().any(|l| l == "h f1.txt") && listed.lines().any(|l| l == "h f2.txt")
+            });
+            assert!(git_stdout(&repo, &["ls-files", "--others"]).contains("new.txt"));
+        }
+    );
+}
+
 /// A file's menu copies its relative and its full path, and says so in the status bar, as the
 /// Files tab does; *Reveal in File Manager* says what it opened in one way from every place
 /// (interface review 0.33, X13 and X14).
@@ -5632,5 +5689,106 @@ fn app_context_menus__a_files_menu_copies_both_paths_and_says_so() {
                 "Opened in the file manager: the repository's folder"
             );
         }
+    );
+}
+
+/// The targeted review of 0.33, I2: a clone made where a committed file `f` stood is listed
+/// ` T f`, and `git add` would record its commit with no `.gitmodules`. Stage of its row and
+/// Stage all ask first, as for a nested repository; nothing runs before the answer, and leaving
+/// it out stages the rest only.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn changes_stage__a_clone_where_a_committed_file_was_asks_before_staging() {
+    run_isolated!(
+        "changes_stage__a_clone_where_a_committed_file_was_asks_before_staging",
+        |area| {
+            let inner = area.join("inner");
+            fs::create_dir_all(&inner).unwrap();
+            git(&inner, &["init", "-q", "-b", "main"]);
+            git(&inner, &["config", "user.name", "Inner"]);
+            git(&inner, &["config", "user.email", "inner@example.invalid"]);
+            git(&inner, &["commit", "-q", "--allow-empty", "-m", "inner"]);
+            let repo = fixture_repo(area);
+            fs::write(repo.join("f"), "x\n").unwrap();
+            git(&repo, &["add", "f"]);
+            git(&repo, &["commit", "-qm", "f"]);
+            fs::remove_file(repo.join("f")).unwrap();
+            git(
+                area,
+                &[
+                    "clone",
+                    "-q",
+                    inner.to_str().unwrap(),
+                    repo.join("f").to_str().unwrap(),
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.run_until("f listed as a repository where a file was", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.nested_where_files_were == ["f"])
+            });
+            d.click_label("Changes");
+            d.settle();
+
+            // Its row's Stage.
+            d.app.stage_paths(vec!["f".to_string()]);
+            d.run_until("the question", |app| {
+                app.reads_pending == 0 && super::hooks::idle(app)
+            });
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Stage a Git Repository"));
+            assert!(
+                d.has_text_starting_with("'f' is a Git repository of its own"),
+                "{:?}",
+                d.visible_labels()
+            );
+            // The index has its name: `.gitignore` would leave it listed and `git submodule
+            // add` refuses it, so neither is offered (the counter-review of 0.33 phase 10b).
+            assert!(
+                d.has_text_starting_with("Left out, it stays listed as the file it replaced"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!d.has_text_starting_with("To record where it comes from too"));
+            assert!(
+                !d.visible_labels()
+                    .iter()
+                    .any(|l| l.contains("Add as Submodule")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(egui::Key::Escape, egui::Modifiers::NONE);
+            d.settle();
+            assert!(d.dialog_title().is_none());
+
+            // Stage all.
+            d.click_label("Stage all");
+            d.run_until("the question", |app| {
+                app.reads_pending == 0 && super::hooks::idle(app)
+            });
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Stage a Git Repository"));
+            assert!(
+                git_stdout(&repo, &["diff", "--cached", "--name-only"])
+                    .trim()
+                    .is_empty(),
+                "nothing runs before the answer"
+            );
+            d.click_label("Stage the Rest");
+            d.run_until("the stage and its check", jobs_and_their_refresh_done);
+            assert_eq!(
+                status_text(&d.app),
+                "Staged 1 file(s); 'f' left out, not staged"
+            );
+            assert_eq!(
+                git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+                "dir/b.txt"
+            );
+            assert!(
+                git_stdout(&repo, &["ls-files", "-s", "f"]).starts_with("100644"),
+                "no gitlink recorded"
+            );
+        },
     );
 }

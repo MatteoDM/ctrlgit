@@ -1012,7 +1012,9 @@ fn app_command_palette__e2e_a_long_reason_leaves_the_title_whole_and_the_count_i
     run_isolated!(
         "app_command_palette__e2e_a_long_reason_leaves_the_title_whole_and_the_count_in_view",
         |area| {
-            let repo = fixture_repo(area);
+            // A remote, or the reason is the short "This repository has no remote".
+            let (_origin, repo) = origin_and_clone(area, "me");
+            fs::write(repo.join("scratch.txt"), "scratch\n").expect("write scratch.txt");
             let mut d = Driver::open(&repo);
             d.viewport = vec2(700.0, 800.0);
             d.settle_until_still();
@@ -1043,6 +1045,32 @@ fn app_command_palette__e2e_a_long_reason_leaves_the_title_whole_and_the_count_i
                 footer_reason.right() <= count.rect.left(),
                 "the reason stops before the count"
             );
+        }
+    );
+}
+
+/// The targeted review of 0.33, minor 25: ↑, ↓, Page Up and Page Down move the selection of
+/// the palette and never the caret of its search box. ↑ moved it before "> ", and `fetch`
+/// typed next gave `fetch>`, a search of files with nothing found.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_command_palette__the_arrows_move_the_selection_not_the_caret() {
+    run_isolated!(
+        "app_command_palette__the_arrows_move_the_selection_not_the_caret",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            palette_with(&mut d, "");
+            for key in [Key::ArrowDown, Key::ArrowUp, Key::PageDown, Key::PageUp] {
+                d.key(key, Modifiers::NONE);
+            }
+            d.key(Key::ArrowUp, Modifiers::NONE);
+            // With Ctrl (⌘) held too: the search box took it to the start of the line.
+            d.key(Key::ArrowUp, Modifiers::COMMAND);
+            d.type_text("fetch");
+            d.settle();
+            assert_eq!(d.app.command_palette.query, "> fetch");
+            assert!(d.has("Git: Fetch All Remotes"), "{:?}", d.visible_labels());
         }
     );
 }

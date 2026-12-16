@@ -2088,3 +2088,148 @@ fn sec_a_push_url_with_a_leading_space_runs_a_command_when_a_refused_push_is_exp
         "the push target's branch was fetched"
     );
 }
+
+/// git's report of a push (`git push` writes it on its standard error) read for the refs it
+/// updated: a refused ref, one up to date and git's other lines are not among them (the targeted
+/// review of 0.33, I1).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_push_refused__the_report_of_a_push_names_only_the_refs_git_updated() {
+    let report = "To /tmp/origin.git\n \
+                  ! [rejected]        main -> main (fetch first)\n \
+                  * [new tag]         rel -> rel\n \
+                  * [new branch]      topic -> topic\n \
+                  + 1234567...89abcde feature -> feature (forced update)\n   \
+                  1234567..89abcde  fix -> fix\n \
+                  - [deleted]         old\n \
+                  = [up to date]      same -> same\n\
+                  error: failed to push some refs to '/tmp/origin.git'\n\
+                  hint: Updates were rejected because the remote contains work that you do not\n";
+    let updated: Vec<(String, bool)> = ctrlgit_core::ops::refs_a_push_updated(report)
+        .into_iter()
+        .map(|r| (r.to, r.new_tag))
+        .collect();
+    assert_eq!(
+        updated,
+        vec![
+            ("rel".to_string(), true),
+            ("topic".to_string(), false),
+            ("feature".to_string(), false),
+            ("fix".to_string(), false),
+            ("old".to_string(), false),
+        ]
+    );
+    let refused = "To /tmp/origin.git\n ! [rejected]        main -> main (fetch first)\n\
+                   error: failed to push some refs to '/tmp/origin.git'\n";
+    assert_eq!(ctrlgit_core::ops::what_a_push_sent(refused), None);
+    assert_eq!(
+        ctrlgit_core::ops::refusal_after_what_was_sent(
+            refused,
+            format!("{}'origin/main' moved.", ctrlgit_core::ops::NOTHING_PUSHED)
+        ),
+        "Nothing pushed: 'origin/main' moved."
+    );
+    let with_tag = "To /tmp/origin.git\n ! [rejected]        main -> main (fetch first)\n \
+                    * [new tag]         rel -> rel\n";
+    assert_eq!(
+        ctrlgit_core::ops::refusal_after_what_was_sent(
+            with_tag,
+            format!("{}'origin/main' moved.", ctrlgit_core::ops::NOTHING_PUSHED)
+        ),
+        "Pushed tag 'rel'; not done: 'origin/main' moved."
+    );
+}
+
+/// With `push.followTags`, a replacement git refuses for a stale lease still sends the annotated
+/// tag of the branch: the error holds git's line for it and the remote tag list records it, so
+/// the window does not say that nothing was pushed (the targeted review of 0.33, I1).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_push_refused__a_stale_replacement_that_sent_a_tag_records_it() {
+    let team = team("refusal_follow_tags");
+    let me = team.me.to_str().unwrap();
+    colleague_with_own_email(&team);
+    amend_my_commit(&team);
+    colleague_pushes(&team, "colleague.txt");
+    git(&team.me, &["tag", "-a", "rel", "-m", "release"]);
+    git(&team.me, &["config", "push.followTags", "true"]);
+
+    let stale = refusal(&team);
+    let error = ctrlgit_core::ops::push_replacing(me, "main", &stale.tip).expect_err("stale lease");
+    let error = error.to_string();
+    assert!(error.contains("stale info"), "{error}");
+    assert_eq!(
+        git(&team.origin, &["tag", "-l"]),
+        "rel",
+        "git sent the tag in the same push"
+    );
+    assert_eq!(
+        ctrlgit_core::ops::what_a_push_sent(&error).as_deref(),
+        Some("Pushed tag 'rel'")
+    );
+    let local = vec![ctrlgit_core::types::NamedRef {
+        name: "rel".to_string(),
+        hash: git(&team.me, &["rev-parse", "rel^{commit}"]),
+    }];
+    let seen = ctrlgit_core::remote_tags::remote_tags_seen(me, &local);
+    assert!(
+        seen.on_remotes
+            .get("rel")
+            .is_some_and(|on| on.same_commit == vec!["origin".to_string()]),
+        "the remote tag list knows 'rel' on origin: {:?}",
+        seen.on_remotes
+    );
+}
+
+/// The tags `push.followTags` sends along are recorded as the remote's with one `git rev-parse`
+/// for all of them, also by *Push To…*: one process per tag was seconds on a first push of a
+/// repository with many tags under an antivirus (the targeted review of 0.33, I1, its
+/// counter-review).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_push__the_tags_a_push_sends_are_recorded_with_one_git_process() {
+    let team = team("follow_tags_batch");
+    let me = team.me.to_str().unwrap();
+    std::fs::write(team.me.join("g.txt"), "more\n").expect("write");
+    git(&team.me, &["add", "g.txt"]);
+    git(&team.me, &["commit", "-qm", "more"]);
+    let names: Vec<String> = (1..=5).map(|i| format!("v{i}")).collect();
+    for name in &names {
+        git(&team.me, &["tag", "-a", name, "-m", name]);
+    }
+    git(&team.me, &["config", "push.followTags", "true"]);
+
+    let canonical = std::fs::canonicalize(&team.me).expect("canonical");
+    let rev_parses = || {
+        ctrlgit_core::get_git_command_log()
+            .into_iter()
+            .filter(|entry| {
+                std::fs::canonicalize(&entry.repo_path).is_ok_and(|path| path == canonical)
+                    && entry.command.contains("rev-parse")
+                    && entry.command.contains("refs/tags/")
+            })
+            .count()
+    };
+    let before = rev_parses();
+    ctrlgit_core::ops::push_to(me, "origin", "main", false).expect("push to");
+    assert_eq!(rev_parses() - before, 1, "one process for the five tags");
+    assert_eq!(git(&team.origin, &["tag", "-l"]).lines().count(), 5);
+
+    let local: Vec<ctrlgit_core::types::NamedRef> = names
+        .iter()
+        .map(|name| ctrlgit_core::types::NamedRef {
+            name: name.clone(),
+            hash: git(&team.me, &["rev-parse", &format!("{name}^{{commit}}")]),
+        })
+        .collect();
+    let seen = ctrlgit_core::remote_tags::remote_tags_seen(me, &local);
+    for name in &names {
+        assert!(
+            seen.on_remotes
+                .get(name)
+                .is_some_and(|on| on.same_commit == vec!["origin".to_string()]),
+            "{name} is on origin: {:?}",
+            seen.on_remotes
+        );
+    }
+}

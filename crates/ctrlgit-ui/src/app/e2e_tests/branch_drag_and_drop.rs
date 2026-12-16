@@ -410,6 +410,55 @@ fn branch_drag_and_drop__a_push_the_remote_refuses_says_to_fetch_and_integrate_f
     );
 }
 
+/// With `push.followTags`, the push the remote refuses for the branch still sends the
+/// annotated tag on it: the status says the tag went and what was not done, never *Nothing
+/// pushed*, and the tag's label knows it is on `origin` before any fetch (the targeted review of
+/// 0.33, I1).
+#[test]
+fn branch_drag_and_drop__a_refused_push_that_sent_a_tag_says_so_and_marks_it_published() {
+    run_isolated!(
+        "branch_drag_and_drop__a_refused_push_that_sent_a_tag_says_so_and_marks_it_published",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let other = clone_of(area, &origin, "other");
+            fs::write(other.join("theirs.txt"), "theirs\n").expect("write theirs.txt");
+            git(&other, &["add", "."]);
+            git(&other, &["commit", "-qm", "theirs"]);
+            git(&other, &["push", "-q", "origin", "main"]);
+            fs::write(me.join("mine.txt"), "mine\n").expect("write mine.txt");
+            git(&me, &["add", "mine.txt"]);
+            git(&me, &["commit", "-qm", "mine"]);
+            git(&me, &["tag", "-a", "rel", "-m", "release"]);
+            git(&me, &["config", "push.followTags", "true"]);
+            let mut d = open(&me);
+            d.drag_label_onto("Local branch main", "Remote branch origin/main");
+            d.click_label("\u{E4C0} Push 'main' to 'origin/main'");
+            d.run_until("the push refused and the tag read as published", |app| {
+                app.branch_drop_menu.is_none()
+                    && jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.tags_on_remotes.contains_key("rel"))
+            });
+            assert!(
+                git_stdout(&origin, &["tag", "-l"])
+                    .lines()
+                    .any(|t| t == "rel"),
+                "git pushed the tag"
+            );
+            let said = status_text(&d.app);
+            assert_eq!(
+                said,
+                "Pushed tag 'rel'; not done: 'origin/main' has commits 'main' lacks. Fetch, then merge or rebase 'main' and push again.",
+            );
+            assert!(crate::app::is_failure_status(&said), "{said}");
+            let on = &d.app.repo_state.as_ref().unwrap().tags_on_remotes["rel"];
+            assert_eq!(on.same_commit, vec!["origin".to_string()]);
+        },
+    );
+}
+
 /// A merge into a branch not checked out checks it out first; git then refuses the merge (a
 /// change in the working tree it would overwrite): the status says which branch is checked out
 /// now (the targeted review of 0.32, minor 23).

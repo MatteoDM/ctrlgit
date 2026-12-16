@@ -1140,6 +1140,65 @@ fn ai_models__e2e_the_list_comes_from_the_provider_and_the_name_goes_as_it_is() 
     );
 }
 
+/// The targeted review of 0.33, I3: `` Ctrl+` `` is the key left of 1 on every layout. On an
+/// Italian keyboard egui gets `\\` for it (physical key `Backtick`): it opens the drawer, and
+/// closes it from the shell, which never gets `Ctrl+\\` (SIGQUIT) from it (decision D2). On a
+/// Hungarian one it is `0`: the drawer opens and the zoom stays as it is.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_terminal_drawer__the_key_left_of_1_opens_and_closes_it_on_any_layout() {
+    run_isolated!(
+        "app_terminal_drawer__the_key_left_of_1_opens_and_closes_it_on_any_layout",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.key_with_layout(Key::Backslash, Key::Backtick, Modifiers::CTRL);
+            d.run_until("the shell to start", |app| {
+                app.terminal_state.screen_text().is_some()
+            });
+            assert!(
+                d.app.terminal_state.is_open,
+                "opened on an Italian keyboard"
+            );
+            assert!(
+                d.ctx.memory(|m| m.has_focus(TerminalDrawerState::id())),
+                "the shell has the keyboard"
+            );
+            d.key_with_layout(Key::Backslash, Key::Backtick, Modifiers::CTRL);
+            d.settle();
+            assert!(
+                !d.app.terminal_state.is_open,
+                "closed from the shell, the key kept by the window"
+            );
+
+            // Hungarian: the key writes 0, and Ctrl+0 is the zoom's reset.
+            d.key(Key::Plus, Modifiers::CTRL);
+            d.settle();
+            let zoom = d.app.config.ui_zoom_factor;
+            assert!(zoom > 1.0, "zoomed in first: {zoom}");
+            d.key_with_layout(Key::Num0, Key::Backtick, Modifiers::CTRL);
+            d.settle();
+            assert!(
+                d.app.terminal_state.is_open,
+                "opened on a Hungarian keyboard"
+            );
+            assert_eq!(d.app.config.ui_zoom_factor, zoom, "the zoom stays");
+            d.key_with_layout(Key::Num0, Key::Backtick, Modifiers::CTRL);
+            d.settle();
+            assert!(
+                !d.app.terminal_state.is_open,
+                "closed on a Hungarian keyboard"
+            );
+            assert_eq!(d.app.config.ui_zoom_factor, zoom, "the zoom stays");
+            // Ctrl+0 itself still resets it.
+            d.key(Key::Num0, Modifiers::CTRL);
+            d.settle();
+            assert!(d.app.config.ui_zoom_factor < zoom);
+        }
+    );
+}
+
 /// `` Ctrl+` `` opens the terminal drawer, as in the editors professionals use, and closes it
 /// from the shell that has the keyboard; `Ctrl+J` is the Git Console's alone. *View* shows the
 /// drawer's key (interface review 0.33, X6, C7).

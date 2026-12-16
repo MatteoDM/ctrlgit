@@ -3207,6 +3207,12 @@ pub(super) fn render_prompt_modal(
                         } else {
                             super::nested_repos::NO_COMMIT_YET
                         };
+                        // A clone made where a committed file was (` T f`, no `/`): the index
+                        // has its name, so `.gitignore` leaves it listed and `git submodule add`
+                        // refuses it ("already exists in the index"); leaving it out keeps the
+                        // file's row as it is (the targeted review of 0.33, I2, its counter-review).
+                        let where_files_were = repositories.iter().all(|r| !r.ends_with('/'));
+                        let some_where_files_were = repositories.iter().any(|r| !r.ends_with('/'));
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(super::nested_repos::stage_nested_question(repositories))
@@ -3217,10 +3223,12 @@ pub(super) fn render_prompt_modal(
                         ui.add_space(4.0);
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(if repositories.len() == 1 {
-                                    "To record where it comes from too, add it as a submodule; to keep it out of this repository, add it to .gitignore (its row's menu)."
-                                } else {
-                                    "To record where they come from too, add them as submodules; to keep them out of this repository, add them to .gitignore (their rows' menus)."
+                                egui::RichText::new(match (where_files_were, repositories.len() == 1) {
+                                    (true, true) => "Left out, it stays listed as the file it replaced, which the last commit still has.",
+                                    (true, false) => "Left out, they stay listed as the files they replaced, which the last commit still has.",
+                                    (false, true) => "To record where it comes from too, add it as a submodule; to keep it out of this repository, add it to .gitignore (its row's menu).",
+                                    (false, false) if some_where_files_were => "Those in place of a committed file stay listed as that file when left out; the others can be added as submodules, or kept out of this repository with .gitignore (their rows' menus).",
+                                    (false, false) => "To record where they come from too, add them as submodules; to keep them out of this repository, add them to .gitignore (their rows' menus).",
                                 })
                                 .color(text_secondary()),
                             )
@@ -3259,7 +3267,11 @@ pub(super) fn render_prompt_modal(
                                 if *others
                                     && ui
                                         .add(solid_button("Stage the Rest", Tone::Accent))
-                                        .on_hover_text("Stage everything else and leave the repositories untracked")
+                                        .on_hover_text(if repositories.iter().all(|r| r.ends_with('/')) {
+                                            "Stage everything else and leave the repositories untracked"
+                                        } else {
+                                            "Stage everything else and leave the repositories as they are, not staged"
+                                        })
                                         .clicked()
                                 {
                                     *run = Some(stage(ctrlgit_core::ops::NestedStaging::LeaveOut));
@@ -3285,7 +3297,9 @@ pub(super) fn render_prompt_modal(
                             if safe_choice(ui, "Cancel", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                                 close = true;
                             }
-                            if let [one] = repositories.as_slice() {
+                            if let [one] = repositories.as_slice()
+                                && one.ends_with('/')
+                            {
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     if ui
                                         .add_enabled(

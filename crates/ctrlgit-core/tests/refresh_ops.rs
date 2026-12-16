@@ -621,6 +621,38 @@ fn tag_remote_tags__a_pull_lists_the_remotes_tags() {
     assert_eq!(state.remote_tag_lists_read, ["origin"]);
 }
 
+/// The targeted review of 0.33, minor 5: the *Fetch* of one remote (the sidebar's) reads that
+/// remote's tag list, as a fetch of every remote reads theirs: a tag deleted after it stays on
+/// screen as the remote's. Another remote, not fetched, is not asked.
+#[test]
+fn tag_remote_tags__fetching_one_remote_lists_its_tags() {
+    let area = TestArea::new("remote_tags_fetch_one");
+    let (remote, local) = published_tags(&area);
+    let mirror = area.0.join("mirror.git");
+    git(
+        &area.0,
+        &["clone", "-q", "--bare", root(&remote), "mirror.git"],
+    );
+    git(&local, &["remote", "add", "mirror", root(&mirror)]);
+    let before = last_command_id();
+    ctrlgit_core::ops::fetch_remote_named(root(&local), "origin", false).expect("fetch origin");
+    let listed: Vec<String> = commands_since(&local, before)
+        .into_iter()
+        .filter(|entry| entry.command.contains("ls-remote"))
+        .map(|entry| entry.command)
+        .collect();
+    assert_eq!(listed.len(), 1, "{listed:?}");
+    assert!(listed[0].ends_with("origin"), "{listed:?}");
+    git(&local, &["tag", "-d", "v2"]);
+    let (state, _) = full_state(&local);
+    assert!(
+        state.remote_only_tags.iter().any(|t| t.name == "v2"),
+        "{:?}",
+        state.remote_only_tags
+    );
+    assert_eq!(state.remote_tag_lists_read, ["origin"]);
+}
+
 /// A clone made by CtrlGit reads the list at once.
 #[test]
 fn tag_remote_tags__a_clone_lists_the_remotes_tags() {

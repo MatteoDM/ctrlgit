@@ -537,6 +537,14 @@ pub struct WorkingState {
     /// 2026-11-25, phase 8). A commit made in one since is seen by the next read of its panel.
     #[serde(rename = "nestedWithoutCommit", default)]
     pub nested_without_commit: Vec<String>,
+    /// Git repositories standing where a file of the index was (a clone made where a committed
+    /// file `f` stood), as listed (`f`): `git status` lists ` T f`, never `?? f/`, and `git add f`
+    /// records the repository's commit (a gitlink with no `.gitmodules` entry), as for a nested
+    /// repository. A Stage covering one asks first as for those (the targeted review of 0.33,
+    /// I2). Found with them, a probe of `<path>/.git` per type-changed row, only when the status
+    /// changed.
+    #[serde(rename = "nestedWhereFilesWere", default)]
+    pub nested_where_files_were: Vec<String>,
 }
 
 impl WorkingState {
@@ -550,6 +558,21 @@ impl WorkingState {
     /// its own ([`WorkingState::nested_repositories`]).
     pub fn is_nested_repository(&self, path: &str) -> bool {
         self.nested_repositories.iter().any(|p| p == path)
+    }
+
+    /// The repositories a Stage asks about before `git add` records their commit: the nested
+    /// ones and those standing where a file was ([`WorkingState::nested_where_files_were`]).
+    pub fn repositories_staged_as_commits(&self) -> Vec<String> {
+        self.nested_repositories
+            .iter()
+            .chain(&self.nested_where_files_were)
+            .cloned()
+            .collect()
+    }
+
+    /// Whether `path` (as listed) is one of [`WorkingState::repositories_staged_as_commits`].
+    pub fn is_repository_staged_as_a_commit(&self, path: &str) -> bool {
+        self.is_nested_repository(path) || self.nested_where_files_were.iter().any(|p| p == path)
     }
 }
 

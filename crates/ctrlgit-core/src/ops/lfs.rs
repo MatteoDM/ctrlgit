@@ -72,14 +72,19 @@ pub fn lfs_next_to_git(git: &Path) -> Option<PathBuf> {
 pub fn get_lfs_local_state(root: &str) -> LfsState {
     let installed = is_lfs_installed();
     let root = std::path::Path::new(root);
-    // In a linked worktree `.git` is a file, and the store is not looked for: its patterns are.
-    let git_dir = root.join(".git");
+    // The store is the repository's, shared by its linked worktrees: in the common Git
+    // directory (the targeted review of 0.33, I4). One read of a `.git` file in a linked one.
+    let store = match crate::git::gitdir::resolve_git_dirs(root) {
+        Some(dirs) => dirs.common_dir.join("lfs").join("objects"),
+        None => root.join(".git").join("lfs").join("objects"),
+    };
     let mut has_lfs_attributes = false;
     let mut tracked_patterns = Vec::new();
     if let Ok(content) = std::fs::read_to_string(root.join(".gitattributes")) {
         for line in content.lines() {
             let trimmed = line.trim();
-            if trimmed.starts_with('#') || trimmed.is_empty() {
+            // A macro (`[attr]lfs filter=lfs …`) defines a name, it tracks no file.
+            if trimmed.starts_with('#') || trimmed.is_empty() || trimmed.starts_with("[attr]") {
                 continue;
             }
             if trimmed.contains("filter=lfs") {
@@ -96,7 +101,7 @@ pub fn get_lfs_local_state(root: &str) -> LfsState {
     LfsState {
         installed,
         has_lfs_attributes,
-        has_lfs_objects: git_dir.join("lfs").join("objects").is_dir(),
+        has_lfs_objects: store.is_dir(),
         tracked_patterns,
         ..LfsState::default()
     }
@@ -143,6 +148,47 @@ pub fn lfs_tracked<'a>(state: &LfsState, paths: impl IntoIterator<Item = &'a str
         })
         .map(str::to_string)
         .collect()
+}
+
+/// The paths of `paths` (from the top of the working tree) that Git LFS tracks, as git applies
+/// attributes to them (`git check-attr filter`): `filter=lfs` from the `.gitattributes` of every
+/// folder from the top down to the file's (a deeper one wins, a missing one read from the index
+/// as git does), the Git directory's `info/attributes` and `core.attributesFile`, with macros
+/// (`[attr]`), quoted patterns and `-filter` as git reads them (the targeted review of 0.33,
+/// I4: a pattern in `game/.gitattributes` was not seen). In process, gix's attribute stack:
+/// the `.gitattributes` of the folders on the way read once for all the paths, no git process.
+/// `None` when in-process reads are off or the repository can't be opened there: the top-level
+/// patterns then answer ([`lfs_tracked`]). Reads the disk: never per frame (the menus cache it
+/// for the paths they were opened on).
+pub fn lfs_tracked_by_attributes(root: &str, paths: &[String]) -> Option<Vec<String>> {
+    let repo = crate::git::inproc::open(root).ok()?;
+    let index = repo.index_or_empty().ok()?;
+    let mut stack = repo
+        .attributes_only(
+            &index,
+            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
+        )
+        .ok()?;
+    let mut outcome = stack.selected_attribute_matches(["filter"]);
+    let mut tracked = Vec::new();
+    for path in paths {
+        let relative = path.replace('\\', "/");
+        let relative = relative.trim_end_matches('/');
+        if relative.is_empty() {
+            continue;
+        }
+        let Ok(entry) = stack.at_entry(relative, Some(gix::index::entry::Mode::FILE)) else {
+            continue;
+        };
+        if entry.matching_attributes(&mut outcome)
+            && outcome.iter_selected().any(|m| {
+                matches!(m.assignment.state, gix::attrs::StateRef::Value(value) if value.as_bstr() == "lfs")
+            })
+        {
+            tracked.push(path.clone());
+        }
+    }
+    Some(tracked)
 }
 
 /// The locks of `git lfs locks --json`, or of `--verify --json` (`{"ours": [..], "theirs": [..]}`),

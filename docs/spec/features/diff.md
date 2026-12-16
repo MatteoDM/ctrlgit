@@ -33,8 +33,8 @@ whole file, with or without whitespace changes at the ends of lines.
   `hex_toggle`), `inspector/diff_view.rs`.
 - **Entry points**: a click (or `↑`/`↓`) on a file of the Unstaged or Staged list, of a commit's, a stash's or several
   commits' files; in the diff bar the mode buttons **Unified Diff** and **Side-by-Side Diff**, **Show Full File** /
-  **Show Changes Only**, **Show Leading/Trailing Whitespace Differences**; **Close diff (Esc)**; *Settings → Diff &
-  Blame* (*Default diff style*, *Collapse unchanged regions*, *Show leading/trailing whitespace differences*).
+  **Show Changes Only**, **Show Leading/Trailing Whitespace Differences**; **Close diff (Esc)**;
+  *Settings → Diff, Blame & Merge* (*Default diff style*, *Collapse unchanged regions*, *Show leading/trailing whitespace differences*).
 - **Offered when**: a repository is open and a file row is chosen. A control that does not apply to what is shown
   (the text controls over a hex diff, blame or the file) is dimmed, never hidden.
 - **Reads**: the file's diff (`diff.read-file-diff`) on the diff reader thread; whitespace changes hidden by

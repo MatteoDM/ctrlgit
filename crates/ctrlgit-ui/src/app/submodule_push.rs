@@ -508,8 +508,16 @@ impl CtrlGitApp {
                             failed_after(pushed_before, e)
                         } else if force.is_none() && crate::app::is_push_rejection(&e) {
                             // The remote moved since it was last fetched (the targeted review
-                            // of 0.32, minor 20); git's words are in the Git Console.
-                            failed_after(pushed_before, push_rejected(&remote, &target, &local))
+                            // of 0.32, minor 20); git's words are in the Git Console. What git
+                            // sent all the same (a tag of `push.followTags`) is said first (the
+                            // targeted review of 0.33, I1).
+                            failed_after(
+                                pushed_before,
+                                ctrlgit_core::ops::refusal_after_what_was_sent(
+                                    &e,
+                                    push_rejected(&remote, &target, &local),
+                                ),
+                            )
                         } else {
                             failed_after(
                                 pushed_before,

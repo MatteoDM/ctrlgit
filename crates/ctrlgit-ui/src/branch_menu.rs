@@ -1029,19 +1029,14 @@ pub fn remote_branch_menu(
     } else {
         item(
             ui,
-            "\u{E47C} Solo this Branch in Graph".into(),
+            crate::labels::solo_in_graph(name).into(),
             "",
             BranchAction::SoloRemote(name.to_string()),
         );
     }
-    let mute_label = if muted {
-        "\u{E220} Show Branch in Graph"
-    } else {
-        "\u{E220} Hide Branch in Graph"
-    };
     item(
         ui,
-        mute_label.into(),
+        crate::labels::hide_in_graph("Branch", name, muted).into(),
         "",
         BranchAction::ToggleMute(name.to_string()),
     );
@@ -2154,23 +2149,15 @@ pub fn local_branch_menu(
     } else {
         item(
             ui,
-            "\u{E47C} Solo this Branch in Graph".into(),
+            crate::labels::solo_in_graph(name).into(),
             BranchAction::Solo(name.clone()),
         );
     }
-    if is_muted(repo, name) {
-        item(
-            ui,
-            "\u{E220} Show Branch in Graph".into(),
-            BranchAction::ToggleMute(name.clone()),
-        );
-    } else {
-        item(
-            ui,
-            "\u{E220} Hide Branch in Graph".into(),
-            BranchAction::ToggleMute(name.clone()),
-        );
-    }
+    item(
+        ui,
+        crate::labels::hide_in_graph("Branch", name, is_muted(repo, name)).into(),
+        BranchAction::ToggleMute(name.clone()),
+    );
     ui.separator();
     item(
         ui,

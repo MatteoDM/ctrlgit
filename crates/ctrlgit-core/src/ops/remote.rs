@@ -888,7 +888,9 @@ pub fn push_to(root: &str, remote: &str, remote_branch: &str, set_upstream: bool
         args.push("--set-upstream");
     }
     args.extend([remote, refspec.as_str()]);
-    git_exec(root, &args)?;
+    // A tag `push.followTags` sends along is recorded as the remote's (the targeted review of
+    // 0.33, I1).
+    push_to_remote(root, remote, &args)?;
     Ok(())
 }
 
@@ -949,7 +951,7 @@ pub fn push_branch_to(
         _ => {}
     }
     args.extend([remote, refspec.as_str()]);
-    let output = git_exec(root, &args)?;
+    let output = push_to_remote(root, remote, &args)?;
     let msg = if output.trim().is_empty() {
         format!("Pushed '{local_branch}' to '{remote}/{remote_branch}'")
     } else {
@@ -1099,7 +1101,10 @@ fn push_with(
             refspec = format!("refs/heads/{branch}:{}", target.remote_ref);
             args.extend([target.remote.as_str(), refspec.as_str()]);
         }
-        git_exec(root, &args)?;
+        match &target {
+            Some(Ok(target)) => push_to_remote(root, &target.remote, &args)?,
+            _ => git_exec(root, &args)?,
+        };
         return Ok(());
     }
 
@@ -1137,7 +1142,7 @@ fn push_with(
     // than one"); the upstream set is the same.
     let refspec = format!("refs/heads/{branch}");
     args.extend(["--set-upstream", remote.as_str(), refspec.as_str()]);
-    git_exec(root, &args)?;
+    push_to_remote(root, &remote, &args)?;
     Ok(())
 }
 
@@ -1279,6 +1284,169 @@ fn lease_on_integrated_tip(
 /// and a push the remote refused from the drop menu. Shown as it is, never after "… failed:",
 /// and as a failure.
 pub const NOTHING_PUSHED: &str = "Nothing pushed: ";
+
+/// A ref a push updated on the remote, as git's report names it (`git push` prints one line per
+/// ref on its standard error: ` <flag> <summary> <from> -> <to>`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PushedRef {
+    /// The name on the remote, shortened as git prints it (`rel`, `main`).
+    pub to: String,
+    /// The local name it came from; empty for a deletion.
+    pub from: String,
+    /// A tag the push created (`[new tag]`), as `push.followTags` sends one with a branch.
+    pub new_tag: bool,
+}
+
+/// The refs a push updated, read from git's report (its standard error, or the error of a push
+/// that failed): the lines flagged ` ` (fast-forward), `+` (forced), `-` (deleted) and `*` (new).
+/// A refused ref (`!`) or one already up to date (`=`) is not one. A push the remote refused for
+/// one ref may still have updated others: with `push.followTags` the annotated tags of the branch
+/// go in the same push (the targeted review of 0.33, I1). git's messages are English
+/// (`english_messages`).
+pub fn refs_a_push_updated(report: &str) -> Vec<PushedRef> {
+    let mut refs = Vec::new();
+    for line in report.lines() {
+        let mut chars = line.chars();
+        let (Some(' '), Some(flag), Some(' ')) = (chars.next(), chars.next(), chars.next()) else {
+            continue;
+        };
+        if !matches!(flag, ' ' | '+' | '-' | '*') {
+            continue;
+        }
+        let rest = chars.as_str().trim_start();
+        // The summary: `[new tag]`, `[deleted]`… or `abc..def`.
+        let (summary, names) = if rest.starts_with('[') {
+            match rest.find(']') {
+                Some(end) => (&rest[..=end], rest[end + 1..].trim_start()),
+                None => continue,
+            }
+        } else {
+            match rest.split_once(' ') {
+                Some((summary, names)) => (summary, names.trim_start()),
+                None => continue,
+            }
+        };
+        // Ref names hold no space: what follows the last name is git's reason, `(forced update)`.
+        let (from, to) = match names.split_once(" -> ") {
+            Some((from, to)) => (from.trim(), to.split(' ').next().unwrap_or_default()),
+            None if flag == '-' => ("", names.split(' ').next().unwrap_or_default()),
+            None => continue,
+        };
+        if to.is_empty() {
+            continue;
+        }
+        refs.push(PushedRef {
+            to: to.to_string(),
+            from: from.to_string(),
+            new_tag: flag == '*' && summary == "[new tag]",
+        });
+    }
+    refs
+}
+
+/// What a push whose report is `report` sent, in a few words (*Pushed tag 'rel'*), or `None`
+/// when git updated nothing there: a refused push says "Nothing pushed" only then.
+pub fn what_a_push_sent(report: &str) -> Option<String> {
+    let refs = refs_a_push_updated(report);
+    if refs.is_empty() {
+        return None;
+    }
+    let tags: Vec<String> = refs
+        .iter()
+        .filter(|r| r.new_tag)
+        .map(|r| format!("'{}'", r.to))
+        .collect();
+    let others: Vec<String> = refs
+        .iter()
+        .filter(|r| !r.new_tag)
+        .map(|r| format!("'{}'", r.to))
+        .collect();
+    let mut parts = Vec::new();
+    match tags.len() {
+        0 => {}
+        1 => parts.push(format!("tag {}", tags[0])),
+        _ => parts.push(format!("tags {}", tags.join(", "))),
+    }
+    if !others.is_empty() {
+        parts.push(others.join(", "));
+    }
+    Some(format!("Pushed {}", parts.join(" and ")))
+}
+
+/// A refusal that starts with [`NOTHING_PUSHED`], said after what the push sent all the same
+/// (`report`, git's words): *Pushed tag 'rel'; not done: …*. As it is when git sent nothing.
+pub fn refusal_after_what_was_sent(report: &str, refusal: String) -> String {
+    match (
+        what_a_push_sent(report),
+        refusal.strip_prefix(NOTHING_PUSHED),
+    ) {
+        (Some(sent), Some(rest)) => format!("{sent}; not done: {rest}"),
+        _ => refusal,
+    }
+}
+
+/// Records in the remote tag list ([`crate::remote_tags`]) the tags a push to `remote` created,
+/// read from its report: the label of a tag sent with `push.followTags` shows it published
+/// without waiting for the next fetch. Their commits are read in one `git rev-parse` (a run of
+/// them past the command line's length), and the list is written once, however many tags went
+/// (a first push of a repository with a thousand tags sends them all). A tag whose commit can't
+/// be read is left to that fetch.
+fn remember_tags_sent(root: &str, remote: &str, report: &str) {
+    let sent: Vec<(String, String)> = refs_a_push_updated(report)
+        .into_iter()
+        .filter(|r| r.new_tag)
+        .map(|r| {
+            let local = if r.from.is_empty() {
+                r.to.clone()
+            } else {
+                r.from.clone()
+            };
+            (local, r.to)
+        })
+        .collect();
+    if sent.is_empty() {
+        return;
+    }
+    let revisions: Vec<String> = sent
+        .iter()
+        .map(|(local, _)| format!("refs/tags/{local}^{{commit}}"))
+        .collect();
+    let mut commits: Vec<String> = Vec::with_capacity(sent.len());
+    for batch in super::index::command_line_batches(&revisions) {
+        let mut args = vec!["rev-parse"];
+        args.extend(batch.iter().map(String::as_str));
+        match git_exec(root, &args) {
+            Ok(out) if out.lines().count() == batch.len() => {
+                commits.extend(out.lines().map(|l| l.trim().to_string()));
+            }
+            // One of them is not a commit (a tag of a tree): those of this run wait for the
+            // next fetch, as they would have one by one.
+            _ => commits.extend(batch.iter().map(|_| String::new())),
+        }
+    }
+    let known: Vec<(String, String)> = sent
+        .into_iter()
+        .zip(commits)
+        .filter(|(_, commit)| !commit.is_empty())
+        .map(|((_, tag), commit)| (tag, commit))
+        .collect();
+    let _ = crate::remote_tags::remember_remote_tags(root, remote, &known);
+}
+
+/// `git push <args>` to `remote`, remembering the tags it created there ([`remember_tags_sent`]),
+/// whether the push succeeded or was refused for another ref. Returns git's standard output.
+fn push_to_remote(root: &str, remote: &str, args: &[&str]) -> AppResult<String> {
+    match crate::git::exec::git_exec_with_stderr(root, args) {
+        Ok((stdout, stderr)) => {
+            remember_tags_sent(root, remote, &stderr);
+            Ok(stdout)
+        }
+        Err(error) => {
+            remember_tags_sent(root, remote, &error.to_string());
+            Err(error)
+        }
+    }
+}
 
 /// What a lease refused for commits the branch never had suggests: where no plain `--force` is
 /// offered (the drop menu's force push), the caller says something else instead.
@@ -1936,7 +2104,7 @@ pub fn push_replacing(root: &str, branch: &str, expected_tip: &str) -> AppResult
         args.push("--set-upstream");
     }
     args.extend([target.remote.as_str(), refspec.as_str()]);
-    git_exec(root, &args)?;
+    push_to_remote(root, &target.remote, &args)?;
     Ok(())
 }
 
@@ -2133,7 +2301,11 @@ pub fn fetch_remote_named(root: &str, name: &str, prune: bool) -> AppResult<Stri
         args.push("--prune");
     }
     args.push(name);
-    git_exec(root, &args)
+    let fetched = git_exec(root, &args)?;
+    // Its tag list too, as a fetch of every remote reads theirs: *Delete Tag* then knows what
+    // it has (the targeted review of 0.33, minor 5). An unreachable remote keeps its last list.
+    let _ = crate::remote_tags::refresh_remote_tags_of(root, Some(name));
+    Ok(fetched)
 }
 
 /// Prunes stale branches for all configured remotes: one `git remote prune <remotes>...`.

@@ -825,11 +825,18 @@ impl Driver {
 
     /// egui takes modifier state from `ModifiersChanged`, not from the key event itself.
     fn key(&mut self, key: Key, modifiers: Modifiers) {
+        self.key_with_layout(key, key, modifiers);
+    }
+
+    /// A key as a keyboard layout other than the US one sends it: `key` is what the layout
+    /// writes there without Ctrl (egui-winit's logical key), `physical` where the key is (the
+    /// key left of 1 writes `\` on an Italian keyboard: `Backslash`, physical `Backtick`).
+    fn key_with_layout(&mut self, key: Key, physical: Key, modifiers: Modifiers) {
         self.step(vec![Event::ModifiersChanged(modifiers)]);
         for pressed in [true, false] {
             self.step(vec![Event::Key {
                 key,
-                physical_key: Some(key),
+                physical_key: Some(physical),
                 pressed,
                 repeat: false,
                 modifiers,

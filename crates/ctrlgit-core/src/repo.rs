@@ -434,7 +434,8 @@ fn list_work_inside_submodules<'a>(
 /// repository there and did not look inside; a probe of its `.git` (a folder, or the file of a
 /// worktree or of a submodule taken out of the index) says so for certain. One probe per such
 /// folder, on the refresh's thread, only when the status changed; for each one found, a few
-/// more say whether it has a commit yet ([`crate::git::gitdir::has_no_commit_yet`]).
+/// more say whether it has a commit yet ([`crate::git::gitdir::has_no_commit_yet`]). And a probe
+/// per type-changed row ([`WorkingState::nested_where_files_were`]).
 fn mark_nested_repositories(root: &Path, working: &mut WorkingState) {
     // With whether each `.git` is a folder (not a link to one), which the commit check reuses.
     let nested: Vec<(String, bool)> = working
@@ -454,6 +455,20 @@ fn mark_nested_repositories(root: &Path, working: &mut WorkingState) {
         .map(|(path, _)| path.clone())
         .collect();
     working.nested_repositories = nested.into_iter().map(|(path, _)| path).collect();
+    // A clone where a committed file was: git lists ` T f` (its HEAD names a commit) and `git
+    // add f` records that commit, as for a nested repository (the targeted review of 0.33, I2).
+    working.nested_where_files_were = working
+        .unstaged
+        .iter()
+        .filter(|file| file.status == "T")
+        // A real folder: a link to a checkout put there is recorded as a link (`120000`), not
+        // as a commit, and the probe below would follow it.
+        .filter(|file| {
+            std::fs::symlink_metadata(root.join(&file.path)).is_ok_and(|m| m.file_type().is_dir())
+        })
+        .filter(|file| std::fs::symlink_metadata(root.join(&file.path).join(".git")).is_ok())
+        .map(|file| file.path.clone())
+        .collect();
 }
 
 /// Fingerprints `.gitmodules`, each submodule's own history and its status entries in the

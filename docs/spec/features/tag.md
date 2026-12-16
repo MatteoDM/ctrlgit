@@ -211,7 +211,8 @@ a local tag says whether the remotes have it, on its commit or on another one.
 - **Function**: `ctrlgit_core::remote_tags::refresh_remote_tags(root)` (`git ls-remote --tags <remote>`, one per
   remote, after a fetch, a clone and a background fetch, even when the fetch of another remote failed, then
   `refresh_remote_tags_except` without the remotes that failed; never after a cancelled one) and `refresh_remote_tags_of(root, Some(remote))` (the remote a pull fetched from, after a pull
-  that fetched); `remote_tags::remote_tags_seen(root, local_tags)` at the refresh, from the
+  that fetched, and the remote of the sidebar's *Fetch* on one remote, `ops::fetch_remote_named`; targeted review of
+  0.33, minor 5); `remote_tags::remote_tags_seen(root, local_tags)` at the refresh, from the
   cache `ctrlgit/remote-tags` (`docs/spec/data.md`): `RepoState::remote_only_tags`, `RepoState::tags_on_remotes`
   (per local tag, the remotes with it on the same commit and those with it on another), and
   `RepoState::remote_tag_lists_read` (the remotes whose list was read at least once).
@@ -224,7 +225,8 @@ a local tag says whether the remotes have it, on its commit or on another one.
   locally or never fetched).* and *Double-click to restore it, right-click for more*. The eye hides it in the graph.
   A local tag a remote has on the same commit has a cloud at the right of its badge and of its TAGS row, tooltip *Also
   on <remotes>*; one a remote has on another commit a warning icon instead, tooltip *On <remote> '<t>' points to
-  <short>, not to this commit: pushing it is refused* (Matteo's choice, 14/12/2026). The menu of a tag only remotes
+  <short>, not to this commit: pushing it is refused* (Matteo's choice, 14/12/2026). In the list of a commit's labels
+  (the graph's *N more labels*), such a tag's row has the same tooltip (targeted review of 0.33, minor 3). The menu of a tag only remotes
   have ends, in red, with **Delete Tag from '<remote>'…** for each remote that has it, whatever its name
   (`tag.delete-remote`; interface review 0.33).
 - **Uses**: `sync.fetch`, `sync.background-fetch`, `sync.pull`, `repo.clone`, `tag.restore`, `tag.delete-remote`,
@@ -240,7 +242,9 @@ a local tag says whether the remotes have it, on its commit or on another one.
   `refresh_ops.rs::tag_remote_tags__a_pushed_tag_does_not_count_as_the_remotes_list_read`,
   `refresh_ops.rs::tag_remote_tags__a_fetch_of_an_unreachable_only_remote_lists_nothing`,
   `refresh_ops.rs::tag_remote_tags__a_parallel_fetch_failing_for_one_remote_still_lists_the_others`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/remote_tags.rs::tag_remote_tags__a_published_tag_has_a_cloud_and_a_moved_one_a_warning`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/remote_tags.rs::tag_remote_tags__a_published_tag_has_a_cloud_and_a_moved_one_a_warning`,
+  `refresh_ops.rs::tag_remote_tags__fetching_one_remote_lists_its_tags`,
+  `remote_tags.rs::tag_remote_tags__a_marked_tag_among_a_commits_labels_says_what_the_remote_has`.
 
 Acceptance:
 
@@ -249,6 +253,7 @@ Acceptance:
 - [ ] Once restored it is listed as a local tag only.
 - [ ] After a clone, a pull that fetched, or a fetch or background fetch where one remote failed, the other remotes'
       tags are listed.
+- [ ] *Fetch* on `origin` in the sidebar reads `origin`'s tag list, and no other remote's.
 - [ ] A local tag pushed to `origin` has a cloud in the graph and in TAGS; one `origin` has on another commit has a
       warning icon and says the commit there.
 - [ ] A remote with no tags counts as read; a cache written by an older version is still read.

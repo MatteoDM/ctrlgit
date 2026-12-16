@@ -35,7 +35,7 @@ and stops if the section is missing.
 - **A tag says whether the remotes have it**: a local tag a remote has on the same commit shows a small
   cloud at the right of its badge in the graph and of its row in TAGS, its tooltip naming the remotes; one
   a remote has on another commit shows a warning icon, whose tooltip says where the remote's points
-  (pushing it would be refused). Read from the remotes' tag lists CtrlGit already keeps: nothing more runs.
+  (pushing it would be refused). The tooltip shows in the list of a commit's labels too. Read from the remotes' tag lists CtrlGit already keeps: nothing more runs.
 - **Git: Fast-forward Branch to Its Upstream…** in the palette lists the branches behind their upstream
   with no commit of their own and brings the one picked up to date without checking it out; the menu of
   such a branch not checked out offers *Fast-forward '<b>' to '<origin/b>'*.
@@ -86,7 +86,7 @@ and stops if the section is missing.
 - **A binary file one side deleted** gets the same buttons as a text file (who deleted it, *Keep
   modified version*, *Delete the file*), saying why it is not shown.
 - **Skipping a patch of `git am` speaks of a patch**: *Skip Patch*, *Keep patch*, *Skip patch*,
-  *Skipped this patch*.
+  *Skipped this patch*, and the palette's *Git: Skip Patch…*.
 - **After a file is resolved, the next one is the one after it** in git's order, then from the top,
   instead of the first one left.
 - **The AI's models come from the provider, not from CtrlGit**: the button beside *Model Identifier* and
@@ -105,7 +105,9 @@ and stops if the section is missing.
 - **Settings of 0.32 and before forget the AI models CtrlGit chose for them**: once, the model of
   Copilot and Antigravity, and of OpenAI without a key (Codex or Copilot answered), is emptied, so that
   each CLI keeps using its own; any other model stays as it was. For OpenAI this waits for the keychain:
-  with a key the model was the API's, and stays. The old file is kept beside the new one
+  with a key the model was the API's, and stays; with no keychain at all (a Linux without a Secret
+  Service) there is no key to wait for, while a keychain locked or too slow to answer keeps the model
+  until a later start. The old file is kept beside the new one
   (`config.v<N>.json.bak`).
 - **The menus**: *File*, *Repository*, *View* and *Help* stay on the title bar while they fit (they
   folded under 1550 pixels); *View* starts with *Graph*, *Compare* and *Reflog Explorer* (`Ctrl+H`) and
@@ -115,7 +117,9 @@ and stops if the section is missing.
 - **Keys**: `Ctrl+W` closes the file shown, then the tab, and so does the palette's *Tabs: Close Tab*,
   which shows its key; a repository's only tab stays, and says why.
   ``Ctrl+` `` opens the terminal drawer and `Ctrl+J` the Git Console (``Ctrl+` `` opened the console);
-  from the terminal, `Ctrl+Shift+P` and ``Ctrl+` `` reach the window. Under a dialog, the palette or a
+  from the terminal, `Ctrl+Shift+P` and ``Ctrl+` `` reach the window. ``Ctrl+` `` is `Ctrl` with the key
+  left of `1` on any keyboard layout (on an Italian one it is `\`), so that key with `Ctrl` no longer
+  reaches the shell. Under a dialog, the palette or a
   menu, `Ctrl+B`, `Ctrl+Shift+B`, `Ctrl+J`, ``Ctrl+` ``, `F5`, the zoom, `Alt+Z` and `Ctrl+Shift+V` wait,
   as `Ctrl+H` and Undo did. Every key shown in a tooltip, a menu or the Shortcuts page comes from one
   list, with `⌘` on macOS.
@@ -136,7 +140,7 @@ and stops if the section is missing.
 - **Deleting one branch asks first**, in red, as deleting several did; destructive entries of the menus
   are red, *Delete Tag*, *Remove Worktree…* and *Discard Changes in Folder…* among them. *Delete Category…* of a category with repositories asks and says where they go; *Clear Token…*
   and a server's *Remove…* ask; *Prune Stale Branches* says how many branches it took, and which.
-- **Several commits selected** offer only what acts on them all: *Checkout*, *Merge*, *Rebase*, *Reset*
+- **Several commits selected** offer only what acts on them all: *Check Out*, *Merge*, *Rebase*, *Reset*
   and the copies of one commit are gone from that menu.
 - **After a cherry-pick of several commits** the new commits are selected, and the status says *Cherry-picked
   N commits onto <branch>*.
@@ -147,18 +151,25 @@ and stops if the section is missing.
   *Commit* (two words), *Force Push…*, *Apply Stash*, *Pop Stash*, *Drop Stash…*, *Stash Changes…*, *Quick
   Stash (Include Untracked)*, *Soft*, *Mixed* and *Hard Reset* under *Reset 'main' to Here*, *Reveal in File
   Manager*, *Open in Merge Tool*, *Lock LFS File*, *Unlock LFS File*, *Manage LFS Locks…*, *Hide … in Graph*
-  without "(Mute)", *Copy Commit Link*. The palette still finds the old words ("switch", "mute", "view
-  locked files"). Entries are in Title Case, with "…" only when they ask something first.
+  without "(Mute)" and naming what it hides (*Hide Branch 'main' in Graph*, *Solo Branch 'main' in
+  Graph*), *Copy Commit Link*. The palette still finds the old words ("switch", "mute", "view
+  locked files"). These entries are in Title Case, with "…" only when they ask something first; the others
+  follow in a later release.
 - **The menu of a commit starts with what is done every day**; renaming and deleting the branches and tags
   on it are last, in the submenus *Branches on This Commit* and *Tags on This Commit*. *Stashes* is on the
   row of the uncommitted changes only, *Reset* is off with HEAD detached (and says why), unless a rebase or another operation is stopped there, *Hide … in Graph*
   comes after the other entries of a tag or a stash, the pull requests' list actions are on the PULL
   REQUESTS header and *Prune Worktrees* on the WORKTREES header.
-- **Local Ignore and Git LFS act on every file selected**, as the menu counts them; *Lock LFS File* shows
-  only for a file a pattern of `.gitattributes` tracks.
+- **Local Ignore and Git LFS act on every file selected**, as the menu counts them: *Local Ignore* on the
+  files git tracks (a new file, or a deletion staged, is left out and not counted; on such a file alone it
+  is not offered), since git refused the whole command for one and marked none. *Lock LFS File* shows only
+  for a file git's attributes send through Git LFS, as `git check-attr` says: a `.gitattributes` in a
+  folder counts too, and `.git/info/attributes` (with *Read backend* on *Git only*, the top-level
+  `.gitattributes` alone). A linked worktree finds its repository's LFS files.
 - **A tag only a remote has is deleted from each remote that has it**, whatever its name: the menu offered
   it only when a remote was called `origin`.
-- **Settings in their place**: *Diff & Blame* is *Diff, Blame & Merge*, with a *Merge Tool* card (its rows
+- **Settings in their place**: *Diff & Blame* is *Diff, Blame & Merge*, whose description names the merge
+  tool and the Markdown preview, with a *Merge Tool* card (its rows
   were on Appearance too); *Move discarded files to the Trash* is on *General* (*Discarded Files*), with
   *Large Repositories*; the SSH key is added to accounts on the *SSH* page alone (each account has a link
   there), made with *Generate SSH Key…*; the Git LFS page has one *Pull LFS Files*; Export and Import are in
@@ -211,12 +222,14 @@ and stops if the section is missing.
   remote failed**: the remotes' tag lists were read only after a fetch that fully succeeded, so a tag
   deleted in a fresh clone, or in a repository with one remote offline, vanished as if no remote had it.
   Now a clone and every fetch read them (a remote that does not answer keeps its last list), and a pull
-  that fetched reads the list of its remote.
+  that fetched, or the *Fetch* of one remote in the sidebar, reads the list of its remote.
 - **The drop menu of branches past the commits loaded asks git** how they stand (`git rev-list
   --left-right --count`, on a thread, "Reading how … stand in the history…" meanwhile) instead of
   offering every action, both fast-forwards included (*Known issues* of 0.32.0).
 - **A push from the drop menu that the remote refuses** because it moved says *Nothing pushed: … Fetch,
-  then merge or rebase … and push again* instead of git's message alone (*Known issues* of 0.32.0).
+  then merge or rebase … and push again* instead of git's message alone (*Known issues* of 0.32.0). When
+  git sent a tag in the same push (`push.followTags`), it says so instead (*Pushed tag 'v1'; not done:
+  …*), and the tag shows as on the remote.
 - **With a merge, rebase, cherry-pick or revert in progress the drop menu offers no merge, rebase or
   checkout**, which git refused, and says why.
 - **A merge from the drop menu into a branch not checked out, refused by git after the checkout**, says
@@ -224,8 +237,8 @@ and stops if the section is missing.
 - **The tooltip of the row a branch is dropped on** no longer comes up over the drop menu.
 - **A click on a branch folder while the refs filter has text** closes it for that filter; it changed
   unseen what the folder showed once the filter was cleared.
-- **After *Replace the Remote Branch*, *Force (--force)* pushes in the repository asked about only**, as
-  *Force with Lease* does.
+- **After the *Force Push* question, *Force Push (--force)* pushes in the repository asked about only**, as
+  *Force Push with Lease* does.
 - **The merge tool's buttons for a file one side deleted run fewer git processes**: *Delete the file* one,
   *Keep modified version* at most two on a file as git left it (there were up to three), which counts on
   Windows with an antivirus.
@@ -255,7 +268,8 @@ and stops if the section is missing.
   menu of a remote branch, or a file's *Filter Graph by '…'* with a long path, was as wide as the
   window. The menus of a commit and of its labels in the graph, of the sidebar's branches, tags,
   stashes, remotes, submodules and worktrees (and their "…" buttons), of every file and folder, and the
-  *Pop* button's are now as wide as their longest entry up to 420 points (wider with a larger
+  *Pop* button's, and the commit's submenus *Branches on This Commit* and *Tags on This Commit*, are
+  now as wide as their longest entry up to 420 points (wider with a larger
   interface font, narrower on a narrow window); a longer
   entry is shortened with "…" and shown whole in a tooltip on hover, and a menu taller than the
   window scrolls. A commit's menu with many branches on it ran past the bottom of the window,
@@ -264,7 +278,20 @@ and stops if the section is missing.
   question, with the remote's name.
 - **Compare, the Reflog and the terminal with no repository** started git and showed its errors on the
   first screen.
-- **The palette opened again after a pick** put what was typed before its `> `, so it searched files.
+- **The palette opened again after a pick** put what was typed before its `> `, so it searched files; so
+  did ↑ (or Page Up) pressed before typing. ↑, ↓, Page Up and Page Down now move only the selection.
+- **The menu of a stash's row in the graph** offered to fast-forward, merge, rebase or reset the branch to
+  the stash's commit, a commit whose parent is the index; it no longer does.
+- **Staging a clone put where a committed file was** asks first, as for any repository of its own, and the
+  question says its commit would replace that file, and that left out it stays listed as that file (no
+  *.gitignore* advice nor *Add as Submodule…*, which git refuses for a name the index has); *Stage the
+  Rest* says it was left out, not staged. A link to a checkout put there is staged as the link git
+  records.
+- ***Git: Fast-forward Branch to Its Upstream…*** in a repository with no remote says so; it said *Fetch
+  first*, with *Fetch* dimmed too.
+- ***Settings → AI Assistant* says why nothing can go** without the words of a refused request
+  (*nothing was sent*) and without sending you to the page you are on (*choose one below*). The tooltip
+  of *Model for Conflicts* names its own key, `ctrlgit.ai.conflict_model`.
 - ***Git: Range-Diff Current Branch with Its Upstream…*** with the upstream gone did nothing; it is dimmed
   with the reason. The reason of *Continue Without Hooks* named *Git: Retry Without Hooks*, which the palette
   listed under another title.

@@ -359,8 +359,9 @@ pub fn render_repo_tree_node(
     }
 }
 
-/// `lfs`: the repository's LFS patterns when it uses Git LFS; the menus of the files they track
-/// offer to lock them (interface review 0.33, X15). `heights`
+/// `lfs`: the repository's root and LFS state when Git LFS is installed; the menus of the files
+/// it tracks, as git's attributes say ([`crate::inspector::lfs_tracked_cached`]), offer to lock
+/// them (interface review 0.33, X15; the targeted review of 0.33, I4). `heights`
 /// keeps what the folders measured, given the shape of `expanded_folders` beforehand
 /// (`FolderHeights::shape`, `expanded_shape`).
 pub fn render_repo_tree_node_actions(
@@ -370,7 +371,7 @@ pub fn render_repo_tree_node_actions(
     expanded_folders: &mut HashSet<String>,
     heights: &mut FolderHeights,
     depth: usize,
-    lfs: Option<&ctrlgit_core::ops::LfsState>,
+    lfs: Option<(&str, &ctrlgit_core::ops::LfsState)>,
 ) -> Option<RepoTreeAction> {
     let mut selected = None;
 
@@ -586,7 +587,16 @@ pub fn render_repo_tree_node_actions(
                     selected = Some(RepoTreeAction::FilterGraph(f_path.clone()));
                     crate::popup::close(ui);
                 }
-                if lfs.is_some_and(|lfs| ctrlgit_core::ops::lfs_tracks(lfs, &f_path)) {
+                // Read once for the menu opened on this file, never per frame.
+                if lfs.is_some_and(|(root, lfs)| {
+                    !crate::inspector::lfs_tracked_cached(
+                        ui.ctx(),
+                        root,
+                        lfs,
+                        std::slice::from_ref(&f_path),
+                    )
+                    .is_empty()
+                }) {
                     ui.separator();
                     if ui
                         .button(format!("\u{E308} {}", crate::labels::LOCK_LFS_FILE))
@@ -1540,6 +1550,8 @@ pub fn render_working_tree_node(
                                 ui,
                                 &f_path,
                                 &relevant_selected,
+                                all_files,
+                                is_staged,
                                 assume_unchanged,
                                 skip_worktree,
                                 &mut action,

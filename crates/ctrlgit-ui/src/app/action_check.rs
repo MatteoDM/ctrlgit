@@ -72,7 +72,9 @@ impl Expectation {
             }
             // A repository of its own a Stage left out (asked to, or with no commit yet): the
             // job's message says so.
-            if matches!(self.kind, Expected::Staged) && working.is_nested_repository(&file.path) {
+            if matches!(self.kind, Expected::Staged)
+                && working.is_repository_staged_as_a_commit(&file.path)
+            {
                 continue;
             }
             let path = file.path.trim_end_matches('/');

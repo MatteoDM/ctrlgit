@@ -214,8 +214,9 @@ pub struct AiConfig {
     pub ask_before_sending: bool,
     /// Read from a file of before 0.33 (schema 3) whose provider is OpenAI: its model was the
     /// user's only if a key sent the requests to the API, and the key is known only once the
-    /// keychain answered ([`AiConfig::settle_model_of_an_older_version`]). Written while it
-    /// waits, so that a keychain slow or locked at the first start still decides it later.
+    /// keychain answered, or there is none ([`AiConfig::settle_model_of_an_older_version`]).
+    /// Written while the keychain is still being read, so that one slow at the first start
+    /// still decides it later.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub model_of_an_older_version: bool,
 }
@@ -292,8 +293,8 @@ impl AiConfig {
     /// Decides, once, whether the model of an OpenAI file of before 0.33 was the user's: with a
     /// key (keychain or environment) the API took it, and it stays; with none, Codex or Copilot
     /// answered with their own and it was CtrlGit's default of then, so it is emptied, but only
-    /// when the keychain answered: one locked or slow may still hold the key, and a model is
-    /// never thrown away on a guess.
+    /// when the keychain answered, or there is none (`config::keychain_answered`): one locked
+    /// or slow may still hold the key, and a model is never thrown away on a guess.
     pub fn settle_model_of_an_older_version(&mut self, keychain_answered: bool) {
         if !self.model_of_an_older_version {
             return;
@@ -1520,6 +1521,20 @@ fn route_with(
     }
 }
 
+/// A refusal of [`route_with`] or [`AiProvider::needs_model`] as the *AI Assistant* page says it,
+/// before anything is tried: nothing about what was sent, and the fields it names are on that
+/// page, below it (the targeted review of 0.33, minor 14).
+fn said_on_the_page(refusal: &str) -> String {
+    refusal
+        .replace(
+            ": nothing was sent. Configure it in Settings → AI Assistant",
+            ": enter its key below",
+        )
+        .replace(" in Settings → AI Assistant", " below")
+        .replace(": nothing was sent.", ".")
+        .replace(" Nothing was sent.", "")
+}
+
 impl AiConfig {
     /// Whether the endpoint and the numbers of the request count with these settings: a CLI
     /// has neither. It only looks at what is remembered, so it can run on every frame.
@@ -1556,16 +1571,13 @@ impl AiConfig {
                 }
             })
             .map_err(|error| {
-                if Some(error.as_str()) != self.provider.needs_model() {
-                    return error;
-                }
-                // Said before anything is tried: nothing to say about what was sent.
-                let error = error.trim_end_matches(" Nothing was sent.");
+                let needs_model = Some(error.as_str()) == self.provider.needs_model();
+                let error = said_on_the_page(&error);
                 // Commit messages wait for a model; conflicts may have their own.
-                if self.conflict_model.trim().is_empty() {
-                    error.to_string()
-                } else {
+                if needs_model && !self.conflict_model.trim().is_empty() {
                     format!("{error} Conflicts can go: they use Model for Conflicts.")
+                } else {
+                    error
                 }
             })
     }
@@ -4041,6 +4053,39 @@ mod tests {
         assert!(!with_model_hint("model not found".into(), None).contains(hint));
     }
 
+    /// The targeted review of 0.33, minor 14: at rest the *AI Assistant* page says why nothing
+    /// can go without the tail of a refused send (*nothing was sent*), and without sending the
+    /// user to the page they are on.
+    #[test]
+    fn ai_provider__the_page_says_why_nothing_can_go_without_a_refused_sends_words() {
+        let none = |_: AiCli| false;
+        let copilot = config(AiProvider::Copilot, "");
+        let openai = config(AiProvider::OpenAi, "https://api.openai.com/v1");
+        let said: Vec<String> = [
+            route_with(&copilot, true, none).expect_err("no CLI"),
+            route_with(&openai, true, none).expect_err("no key, no CLI"),
+            AiProvider::OpenAi
+                .needs_model()
+                .expect("a model")
+                .to_string(),
+        ]
+        .iter()
+        .map(|refusal| said_on_the_page(refusal))
+        .collect();
+        assert_eq!(
+            said,
+            [
+                "The GitHub Copilot CLI ('copilot') is not installed.",
+                "No API key for OpenAI / Codex and its CLI is not installed: enter its key below or set OPENAI_API_KEY.",
+                "No model is chosen for OpenAI: choose one below.",
+            ]
+        );
+        for text in &said {
+            assert!(!text.to_lowercase().contains("nothing was sent"), "{text}");
+            assert!(!text.contains("Settings →"), "{text}");
+        }
+    }
+
     #[test]
     fn ai_provider__no_model_is_a_default_and_each_api_says_when_it_needs_one() {
         for p in AiProvider::all() {
@@ -4088,10 +4133,7 @@ mod tests {
         let mut ollama = config(AiProvider::Ollama, "http://127.0.0.1:9");
         ollama.model = String::new();
         let note = ollama.recipient_note().expect_err("no model");
-        assert_eq!(
-            note,
-            "No model is chosen for Ollama: choose one in Settings → AI Assistant."
-        );
+        assert_eq!(note, "No model is chosen for Ollama: choose one below.");
         ollama.conflict_model = "qwen3:8b".into();
         let note = ollama
             .recipient_note()

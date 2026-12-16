@@ -73,14 +73,17 @@ Ollama, or a custom endpoint, and the model, whose name goes to it as it is.
   - **An empty model** (the default; `default`, which versions before 0.33 wrote, counts as empty): a CLI gets no
     option and uses its own default; Gemini's API gets `gemini-flash-latest`, Google's alias for its latest Flash; a
     custom endpoint gets no `model` and its server decides. OpenAI, Anthropic and Ollama want a name and have no such
-    alias: nothing is read or sent, and the palette, **AI Generate** (dimmed, its tooltip) and Settings say why.
+    alias: nothing is read or sent, and the palette, **AI Generate** (dimmed, its tooltip) and Settings say why. The
+    page says it in its own words (`recipient_note`, `said_on_the_page`): without *nothing was sent*, which belongs
+    to a request refused, and with *below* for *in Settings → AI Assistant*: *No model is chosen for OpenAI: choose
+    one below.* (targeted review of 0.33, minor 14).
   - `sanitize` repairs the endpoint and the numbers, never a model; a saved configuration is never moved to another
     provider.
   - Only Ollama at a loopback address with a local model *stays on this computer*.
   - Switching provider loads that provider's key from the keychain.
   - Refusals: "The Antigravity CLI ('agy') is not installed: nothing was sent.", "The GitHub Copilot CLI ('copilot') is
     not installed: nothing was sent.", "No API key for {provider} and its CLI is not installed: nothing was sent.
-    Configure it in Settings > AI Assistant or set {VAR}.", "No model is chosen for {OpenAI|Anthropic|Ollama}:
+    Configure it in Settings → AI Assistant or set {VAR}.", "No model is chosen for {OpenAI|Anthropic|Ollama}:
     choose one in Settings → AI Assistant. Nothing was sent."
   - Example: OpenAI, no key, `codex` missing, `copilot` installed → `copilot`; with `OPENAI_API_KEY` set → the endpoint,
     described *OpenAI ({model}) at api.openai.com*; Claude without a key and no model, *Claude Code CLI (Anthropic), its
@@ -97,13 +100,14 @@ Ollama, or a custom endpoint, and the model, whose name goes to it as it is.
   `ai.rs::ai_provider__a_model_typed_reaches_every_cli_as_it_is_and_none_leaves_it_its_own`,
   `ai.rs::ai_provider__sanitize_repairs_the_numbers_and_never_a_model`,
   `ai.rs::ai_provider__a_refusal_that_speaks_of_the_model_says_where_to_choose_another`,
+  `ai.rs::ai_provider__the_page_says_why_nothing_can_go_without_a_refused_sends_words`,
   `crates/ctrlgit-core/tests/ai_recipient.rs::ai_provider__a_model_typed_reaches_each_cli_as_it_is_and_their_lists_come_from_them`,
   `crates/ctrlgit-core/src/secrets.rs::each_ai_provider_keeps_its_own_key`.
 
 Acceptance:
 
 - [ ] Claude without a key and without the `claude` CLI refuses with "No API key for Anthropic Claude and its CLI is
-      not installed: nothing was sent. Configure it in Settings > AI Assistant or set ANTHROPIC_API_KEY."
+      not installed: nothing was sent. Configure it in Settings → AI Assistant or set ANTHROPIC_API_KEY."
 - [ ] Claude with a key in Settings goes to `https://api.anthropic.com/v1` with the key in `x-api-key`.
 - [ ] Copilot without `copilot` installed refuses and names `copilot`.
 - [ ] The key typed for OpenAI is not shown when switching to Claude.
@@ -153,7 +157,9 @@ not in the list can still be typed.
 - **Refuses**: "The provider refused the list of models: {its words}", "The provider answered HTTP {status} to the list
   of models.", "The provider's list of models is not JSON.", "{CLI} could not list its models: {reason}", "{CLI}
   listed no models in 30 seconds."; the refusals of `ai.provider` (no key and no CLI).
-- **Settings**: `ctrlgit.ai` → `provider`, `endpoint`, `model`, `conflict_model`; the key in the keychain.
+- **Settings**: `ctrlgit.ai` → `provider`, `endpoint`, `model`, `conflict_model`; the key in the keychain. The
+  tooltip of each field's title names its own key, `ctrlgit.ai.model` and `ctrlgit.ai.conflict_model` (targeted
+  review of 0.33, minor 11).
 - **Uses**: `ai.provider`.
 - **Tested by**: `crates/ctrlgit-core/src/ai/models_tests.rs` (`ai_models__openai_lists_what_writes_text_newest_first_with_its_key`,
   `ai_models__a_custom_endpoint_is_asked_without_a_key_when_it_has_none`,
@@ -164,7 +170,8 @@ not in the list can still be typed.
   `ai_models__codex_lists_its_catalog_without_the_hidden_ones_in_its_order`,
   `ai_models__only_the_clis_with_a_command_that_lists_them_are_asked`),
   `crates/ctrlgit-core/tests/ai_recipient.rs::ai_provider__a_model_typed_reaches_each_cli_as_it_is_and_their_lists_come_from_them`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/tools.rs::ai_models__e2e_the_list_comes_from_the_provider_and_the_name_goes_as_it_is`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/tools.rs::ai_models__e2e_the_list_comes_from_the_provider_and_the_name_goes_as_it_is`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::ai_models__each_model_field_names_its_own_key`.
 
 Acceptance:
 
