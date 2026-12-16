@@ -29,23 +29,39 @@ Switches the working tree to another local branch from the graph, the sidebar or
 - **Thread**: background, on the repository's queue of local jobs (`queue_local_job_in`), after the writes queued
   before it; cancellable (`sync.cancel`).
 - **Danger**: None. Uncommitted changes git would overwrite make it refuse, or go through `branch.checkout-with-changes`.
+  Where the branch has a file and `HEAD` a gitlink (at that path or a folder above it) whose folder holds a repository,
+  git deletes the repository with its `.git` and its uncommitted work and says only *Switched to*: CtrlGit refuses
+  before git runs (`working_tree_guard::refuse_repositories_a_move_deletes`, one `git diff-tree HEAD <branch>`), as
+  `reset.hard` does. The same check guards every checkout of a branch or commit, `git reset --keep` (a drop, Undo and
+  Redo) and the fast-forward of `branch.track-remote`.
 - **Undo**: `undo.undo` checks the previous branch out again (the reflog's `checkout: moving from A to B`).
 - **After**: the status message *Checked out '<branch>'*; the label shows *Checking out '<branch>'…* while it runs.
 - **Refuses**: palette: "Open a repository first", "The repository has no commit yet", "Finish or abort the operation
   in progress first". A git refusal is said as *Checkout failed: <git's message>*. A file git could not replace is
-  `branch.file-in-use`.
+  `branch.file-in-use`. A repository in the way: *Checkout failed: 'a/' is a Git repository where '<branch>'
+  has a file: git would delete it with its uncommitted work (and the history a .git folder holds), and CtrlGit does
+  not delete repositories. Deinitialize it first if it is a submodule (the history of a submodule stays), or move it
+  out of this repository's folder, then try again.*, nothing changed. Where the branch has a folder or nothing at that
+  path git leaves the repository, and the checkout runs.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`, `branch.file-in-use`, `undo.undo`, `app.command-palette`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_graph_branch_label_checks_out_on_double_click_only`,
   `branches.rs::e2e_sidebar_checks_out_a_branch_from_its_context_menu`,
   `branches.rs::e2e_the_sidebar_rows_are_reached_with_the_arrows_and_enter_checks_out`,
   `e2e_tests/palette.rs::e2e_the_palette_switches_and_merges_branches_in_two_steps`,
-  `crates/ctrlgit-core/src/ops/tests.rs::test_live_checkout_and_fast_forward`.
+  `crates/ctrlgit-core/src/ops/tests.rs::test_live_checkout_and_fast_forward`,
+  `crates/ctrlgit-core/tests/checkout_over_a_gitlink.rs::branch_checkout__refuses_a_branch_with_a_file_where_a_repository_is`,
+  `checkout_over_a_gitlink.rs::branch_checkout__refuses_a_file_above_a_repository_deeper_in`,
+  `checkout_over_a_gitlink.rs::branch_checkout__refuses_a_submodule_whose_history_is_in_the_git_directory`,
+  `checkout_over_a_gitlink.rs::branch_checkout__runs_where_the_branch_has_a_folder_or_nothing`,
+  `checkout_over_a_gitlink.rs::branch_checkout__reads_the_branch_not_a_tag_of_its_name`.
 
 Acceptance:
 
 - [ ] A double-click on the chip of branch `feature` runs `git checkout feature` and the status says *Checked out
       'feature'*; a single click only selects its commit.
+- [ ] On `main`, where `a` is a repository (a gitlink, with a change inside), checking out `old`, where `a` is a file,
+      is refused naming `'a/'`: `git checkout` does not run, and `a/.git` and the change are still there.
 - [ ] *Git: Check Out Branch…* lists every local branch but the current one, then the remote
       branches; picking `feature` checks it out.
 - [ ] With a merge in progress the palette shows *Git: Check Out Branch…* dimmed with "Finish or abort the operation in
@@ -132,7 +148,9 @@ out and brought up to date when it already tracks it.
   *Checked out '<b>', <n> commit(s) behind '<origin/b>': it tracks '<other>', so it was not moved*, *Checked out
   '<b>', which has diverged from '<origin/b>' (<a> ahead, <n> behind): pull to integrate, or reset it to '<origin/b>'*.
 - **Refuses**: *Checkout failed: <git's message>*; a checkout done in part adds *'<b>' was not brought up to date with
-  '<origin/b>'.*
+  '<origin/b>'.* A repository where the branch has a file is refused as in `branch.checkout`; one where only the
+  fast-forward would delete it leaves the branch checked out and says *Checked out '<b>', but could not fast-forward
+  it to '<origin/b>': '<a>/' is a Git repository where …*.
 - **Settings**: `ctrlgit.checkout.autostash`.
 - **Uses**: `branch.reset-local-to-remote`, `branch.checkout-with-changes`, `branch.file-in-use`.
 - **Tested by**: `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::checkout_of_a_remote_branch_says_when_the_local_one_has_diverged`,
@@ -184,14 +202,18 @@ commits only the local branch has.
   (Undo brings them back)*.
 - **Refuses**: *No local branch tracking '<origin/b>' points elsewhere: nothing to reset*; *'<x>' is not a remote
   branch.*; during a merge, rebase, cherry-pick or revert (`undo::refuse_during_operation`); *Reset failed: <git's
-  message>* when changes would be overwritten and autostash is off.
+  message>* when changes would be overwritten and autostash is off. A repository `git reset --keep` would delete (a
+  gitlink's folder where the remote branch has a file) is refused before it, as in `branch.checkout` (*Reset failed:
+  'a/' is a Git repository where 'origin/b' has a file: …*); after a checkout of the branch it says *Checked out
+  '<b>', but it was not reset to '<origin/b>': …*.
 - **Settings**: `ctrlgit.checkout.autostash`.
 - **Uses**: `branch.checkout-with-changes`, `undo.undo`, `reset.to-commit`.
 - **Tested by**: `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::reset_local_to_a_rewritten_remote_branch_keeps_changes_and_can_be_undone`,
   `ops_workflows_e2e.rs::reset_local_to_remote_refuses_to_overwrite_changes_unless_autostashed`,
   `crates/ctrlgit-core/tests/branch_ops.rs::resetting_a_branch_to_its_remote_branch_takes_it_not_a_local_branch_of_its_name`,
   `crates/ctrlgit-core/tests/file_in_use.rs::reset_local_to_remote_stops_after_a_checkout_with_a_file_in_use`,
-  `e2e_tests/remotes.rs::e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here`.
+  `e2e_tests/remotes.rs::e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here`,
+  `crates/ctrlgit-core/tests/checkout_over_a_gitlink.rs::branch_reset_local_to_remote__refuses_a_remote_branch_with_a_file_where_a_repository_is`.
 
 Acceptance:
 
@@ -295,14 +317,16 @@ Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
   *A branch named '<other>' exists: git can't also have '<name>' below it. Rename or delete '<other>' first*,
   *'<name>' is a folder of branches ('<other>'): git can't also have a branch named '<name>'*, and the rules of
   `ops::ref_name_problem` (*A name can't contain spaces: use "-" or "_"*, *A name can't start with "-"*, *No part of a
-  name can end with ".lock"*, …). git's refusal: *Error: <message>*.
+  name can end with ".lock"*, …). git's refusal: *Error: <message>*. A repository the checkout of `<at>` would delete
+  is refused as in `branch.checkout`, before the branch is made.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`.
 - **Tested by**: `e2e_tests/branches.rs::e2e_toolbar_branch_prompt_creates_and_checks_out_a_branch`,
   `branches.rs::e2e_graph_context_menu_creates_a_branch_at_a_commit`,
   `branches.rs::e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along`,
   `crates/ctrlgit-core/tests/ref_names.rs::a_branch_beside_a_folder_of_the_same_name_is_refused_as_git_refuses_it`,
-  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
+  `crates/ctrlgit-core/tests/checkout_over_a_gitlink.rs::branch_create__refuses_to_check_out_a_new_branch_where_a_repository_is_in_the_way`.
 
 Acceptance:
 

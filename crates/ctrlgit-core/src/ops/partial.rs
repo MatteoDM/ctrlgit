@@ -273,6 +273,10 @@ pub(crate) fn checkout_step(
     whose: &str,
     after: Option<&str>,
 ) -> AppResult<String> {
+    // A repository git would delete where the commit has a file: refused before git runs.
+    if let Some((target, branch_first)) = moved_to(args) {
+        super::working_tree_guard::refuse_repositories_a_move_deletes(root, target, branch_first)?;
+    }
     let (stdout, stderr) = match crate::git::exec::git_exec_env_with_stderr(root, args, envs) {
         Ok(output) => output,
         Err(error) => return Err(post_checkout_failed(root, error, done, whose, after)),
@@ -283,6 +287,21 @@ pub(crate) fn checkout_step(
     } else {
         let submodules = submodules_git_could_not_update(&stderr);
         Err(not_updated(&done(), &files, &submodules, whose, after))
+    }
+}
+
+/// The commit a [`checkout_step`] moves `HEAD` and the working tree to: the last argument of
+/// `git checkout <target>`, `git checkout -b <name> [--track] <start>` and `git reset --keep
+/// <target>`, with whether git takes a branch of that name before a tag of it (`git checkout
+/// <name>` alone does; a start point and `reset` read it as `rev-parse` does). `None` for a step
+/// whose target git picks (a bisect) or that does not move (`checkout -b <name>` alone).
+fn moved_to<'a>(args: &[&'a str]) -> Option<(&'a str, bool)> {
+    match args {
+        ["checkout", "-b", _] => None,
+        ["checkout", target] => Some((target, true)),
+        ["checkout", .., target] if args.len() >= 2 => Some((target, false)),
+        ["reset", "--keep", target] => Some((target, false)),
+        _ => None,
     }
 }
 

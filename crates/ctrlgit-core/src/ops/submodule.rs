@@ -1348,8 +1348,9 @@ fn bin_not_checked_out(root: &str, path: &str, nothing_done: &str) -> AppResult<
 /// tracked files and its untracked files (also those `status.showUntrackedFiles=no` hides, and a
 /// repository of its own inside it, whole), its ignored files and folders, its files marked
 /// *Assume Unchanged* or *Skip Worktree* with changes, in it and in the submodules nested in it
-/// checked out, and
-/// what the folder of a nested one not checked out holds. Without `force`, `None` when git
+/// checked out, the repositories no status lists (a broken or bare one among its untracked files
+/// whole, an embedded one whole, the `.git` of one in a folder it tracks: the 0.34 plan, phase
+/// 1b), and what the folder of a nested one not checked out holds. Without `force`, `None` when git
 /// refuses it then ([`deinit_needs_force`]: uncommitted changes, untracked files, another commit
 /// checked out or staged). A few git commands
 /// per repository checked out in it; read on a thread (the confirmation's, the action's).
@@ -1393,10 +1394,17 @@ fn work_deinit_deletes(root: &str, path: &str, force: bool) -> AppResult<Option<
                     .into_iter()
                     .map(|file| format!("{prefix}{file}")),
             );
+            // A repository in a tracked folder goes as its `.git`: the tracked files are in the
+            // clone's commits, and binning them would make `deinit` refuse a change.
             work.extend(
-                repositories_no_list_shows(&repo_root)?
+                super::working_tree_guard::kept_repositories(&repo_root, &[".".to_string()])?
                     .into_iter()
-                    .map(|folder| format!("{prefix}{folder}")),
+                    .map(|kept| format!("{prefix}{}", kept.path)),
+            );
+            work.extend(
+                super::working_tree_guard::repositories_in_tracked_folders(&repo_root)?
+                    .into_iter()
+                    .map(|repository| format!("{prefix}{}", repository.to_bin())),
             );
             if depth < crate::git::parse::NESTED_SUBMODULE_DEPTH
                 && repo.join(".gitmodules").exists()
@@ -1573,7 +1581,11 @@ fn read_submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWork
         };
         let files_inside = found.untracked.iter().filter(|file| inside(file)).count();
         lost.untracked = lost.untracked - files_inside + unlisted_repositories.len();
-        lost.named.retain(|file| !inside(file));
+        // Only the untracked ones go into the folder's name: a changed tracked file in a
+        // repository in a tracked folder is still counted and named as changed.
+        let untracked: std::collections::HashSet<&String> = found.untracked.iter().collect();
+        lost.named
+            .retain(|file| !(inside(file) && untracked.contains(file)));
         lost.named.extend(unlisted_repositories);
         lost.named.sort_unstable();
         lost.named.dedup();
@@ -1586,15 +1598,25 @@ fn read_submodule_uncommitted(root: &str, path: &str) -> AppResult<SubmoduleWork
 /// repositories no status lists as one: a folder whose `.git` git does not open (a half-copied
 /// clone: git skips the `.git` and lists nothing else of it) and a bare repository (listed file
 /// by file), in its untracked folders, as the other discards find them to keep them
-/// ([`super::working_tree_guard::kept_repositories`]). Paths from `repo_root`, ending in `/`.
-/// One `git ls-files` and a walk of the untracked folders.
+/// ([`super::working_tree_guard::kept_repositories`]); and any repository in a folder of its
+/// tracked files or at a gitlink it does not declare, sound or broken, which no status lists
+/// either ([`super::working_tree_guard::repositories_in_tracked_folders`]: the 0.34 plan, phase
+/// 1b). Paths from `repo_root`, ending in `/`. Two `git ls-files`, a walk of the untracked folders
+/// and a `stat` or two per tracked folder.
 fn repositories_no_list_shows(repo_root: &str) -> AppResult<Vec<String>> {
-    Ok(
+    let mut found: Vec<String> =
         super::working_tree_guard::kept_repositories(repo_root, &[".".to_string()])?
             .into_iter()
             .map(|kept| kept.path)
-            .collect(),
-    )
+            .collect();
+    found.extend(
+        super::working_tree_guard::repositories_in_tracked_folders(repo_root)?
+            .into_iter()
+            .map(|repository| repository.folder),
+    );
+    found.sort();
+    found.dedup();
+    Ok(found)
 }
 
 /// Puts the submodule at `path` back as the parent records it, doing what `shown`, the preview

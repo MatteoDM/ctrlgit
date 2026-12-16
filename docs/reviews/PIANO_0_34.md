@@ -54,7 +54,7 @@ falso (`diff.hex-diff`, fase 8).
 | Fase | Che cosa | Taglia | Stato |
 | :--- | :--- | :--- | :--- |
 | 1 | Niente si perde, prima parte: Undo del reset, temi personalizzati, scelte del merge tool, *Stash Anyway*, il messaggio perso a un `edit` del rebase | M | fatta: 16/12/2026, le tre schede *Documented*, RS1 tolto, il minore 18 e il messaggio all'`edit` corretti, ognuno con il suo test |
-| 1b | Niente si perde, seconda parte: i repository annidati (checkout sopra un gitlink, *Deinitialize* con un `.git` rotto, discard dentro un clone in stage, *Discard all* che dice "Nothing was discarded") | M | da fare |
+| 1b | Niente si perde, seconda parte: i repository annidati (checkout sopra un gitlink, *Deinitialize* con un `.git` rotto, discard dentro un clone in stage, *Discard all* che dice "Nothing was discarded") | M | fatta: 16/12/2026, le quattro voci corrette, ognuna con il suo test; due voci nuove in roadmap (merge, pull, rebase, cherry-pick e bisect sopra un gitlink; il sottomodulo con un embedded che git non toglie) |
 | 1c | Niente si perde, terza parte: il generatore di invarianti (classi 4 e 5, "and N more", molti casi), i minori dell'autostash, il resolve-undo, l'Hard Reset su Windows | M–L | da fare |
 | 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | da fare |
 | 2b | Bersagli sbagliati senza scheda: il *Save* nell'altro repository, *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M | da fare |
@@ -384,3 +384,29 @@ fase 9b, poi `/release`, che lancia Matteo (o la regia, se lui lo chiede).
   conflitto); la domanda dei temi se ne va con la pagina (altra scheda, altra pagina di Settings, *Reset Defaults*);
   *Show Working Changes* con scelte non salvate mostra comunque il grafo; *Stash Anyway* mette nel Cestino come
   una sola una cartella tutta ignorata.
+
+### 16/12/2026, fase 1b
+
+Il principio, per tutte: un repository annidato, con il suo lavoro, non sparisce mai senza che la domanda prima
+dell'azione lo nomini; se git lo rifiuterebbe, CtrlGit rifiuta.
+- **Checkout sopra un gitlink**: prima di ogni checkout (di un ramo o di un commit, *Create Branch Here…* con il
+  checkout, il fast-forward del checkout di un ramo remoto, Undo e Redo di un checkout) e di ogni `reset --keep` (drop,
+  Undo di un reset, *Reset Local to Here*), dove `HEAD` ha un gitlink e la destinazione un file o un link (a quel
+  percorso o in una cartella sopra; il ramo di quel nome prima di un tag dello stesso nome, come fa `git checkout`),
+  se la cartella contiene un repository a qualsiasi profondità CtrlGit rifiuta
+  senza toccare niente, come l'*Hard Reset*, e dice di fare *Deinitialize* (un sottomodulo) o di spostarlo. Sempre,
+  anche per un sottomodulo assorbito e pulito. Restano fuori merge, pull, rebase, cherry-pick e bisect (voce di
+  roadmap).
+- ***Delete* e *Deinitialize***: la lettura cerca anche i repository nelle cartelle dei file tracciati del sottomodulo,
+  rotti e validi, e un embedded con il `.git` cartella; li nomina come cartelle e, a Cestino acceso, li mette nel
+  Cestino prima del `deinit`. Non rifiuta. Deciso nel codice: di un repository in una cartella tracciata va nel
+  Cestino solo il `.git` (i file sono nei commit del sottomodulo, e prenderli faceva rifiutare `deinit` senza
+  *Force*); un embedded va intero.
+- **Discard verso `HEAD` dentro un clone in stage**: rifiuta tutto, prima di toccare qualcosa, come l'*Hard Reset*;
+  la conferma lo dice all'apertura, con il pulsante spento. Precisato dopo la contro-revisione: rifiuta quando nella
+  cartella del repository ci sono file di `HEAD` che l'indice non ha più lì (cancellati dall'indice, o di un altro
+  tipo: il gitlink). Una modifica in stage di un file che questo repository tiene in quella cartella è sua, e il
+  discard la scarta come scarta la stessa modifica non in stage.
+- **Lo stage tolto conta**: *Discard all changes* che toglie dall'indice i file di un repository tenuto lo dice
+  (*Unstaged the files of …*), mai *Nothing was discarded* quando l'indice è cambiato, anche prima del primo commit. Il discard dei file lascia
+  quei file in stage, e lì *Nothing was discarded* è vero.

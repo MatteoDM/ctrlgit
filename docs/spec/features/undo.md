@@ -67,7 +67,9 @@ entry that action left, and refuses anything it cannot put back exactly.
   with other content, read as a hard one): the same sentence, with git's message, which names a file in the way, and
   nothing moves; a commit or reset with files in conflict (a stash applied in conflict, no operation in progress):
   *Some files are in conflict: resolve them (or discard them) first, then Undo.*, before anything moves; a checkout
-  whose file git could not replace names it.
+  whose file git could not replace names it; a checkout or `reset --keep` back to a commit with a file where a
+  repository is (a gitlink's folder now): *Undo failed: 'a/' is a Git repository where '<commit>' has a file: …*,
+  as `branch.checkout` refuses it, before anything moves.
 - **Uses**: `reflog.show`, `sync.force-push`, `rebase.drop-commits`, `reset.to-commit`.
 - **Tested by**: `tests/ops_workflows_e2e.rs::undo_of_a_commit_keeps_the_staging_area`,
   `tests/ops_workflows_e2e.rs::undo_refuses_a_merge_a_pull_or_a_rebase`,
@@ -82,7 +84,8 @@ entry that action left, and refuses anything it cannot put back exactly.
   `tests/undo_reset.rs::undo_undo__a_mixed_reset_with_a_file_changed_since_is_refused`,
   `tests/undo_reset.rs::undo_undo__a_reset_run_in_a_terminal_is_undone_by_the_same_rule`,
   `tests/undo_reset.rs::undo_undo__files_in_conflict_refuse_it_before_anything_moves`,
-  `tests/undo_reset.rs::undo_undo__a_mixed_reset_over_a_moved_submodule_commit_puts_it_back_whatever_the_configuration`.
+  `tests/undo_reset.rs::undo_undo__a_mixed_reset_over_a_moved_submodule_commit_puts_it_back_whatever_the_configuration`,
+  `tests/checkout_over_a_gitlink.rs::undo_undo__refuses_to_check_out_back_where_a_repository_is_in_the_way`.
 
 Acceptance:
 

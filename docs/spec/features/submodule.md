@@ -465,12 +465,17 @@ that *Initialize* brings it back.
   checked out*, and lists only those).
 - **Asks**: *Deinitialize Submodule*: what no commit holds and goes with the folder (changed and untracked files by
   name, the first six and how many more; ignored files and folders; *Assume Unchanged* or *Skip Worktree* files with
-  changes; a folder whose `.git` git cannot open; nested submodules too), where it goes (the bin or deleted), and
+  changes; a folder whose `.git` git cannot open; a repository in a folder the submodule tracks, sound or broken, and
+  an embedded one (a gitlink with no `.gitmodules` entry), named as their folders: git deletes them with their history
+  and no status lists them; nested submodules too), where it goes (the bin or deleted), and
   **Force (--force: delete its uncommitted work too)**, unticked.
 - **Reads**: the submodule's work (on a thread when the dialog opens) and `git rm -q -n -- :(literal)<path>` for
   whether git refuses without `--force`.
-- **Plan**: `git submodule absorbgitdirs -- :(literal)<path>` (a `.git` folder inside), the work to the bin when on,
-  then `git submodule deinit [-f] -- :(literal)<path>`.
+- **Plan**: `git submodule absorbgitdirs -- :(literal)<path>` (a `.git` folder inside), the work to the bin when on
+  (of a repository in a tracked folder only its `.git`, whose files the submodule's commits hold; an embedded one
+  whole), then `git submodule deinit [-f] -- :(literal)<path>`. The repositories in tracked folders are found with one
+  `git ls-files --stage` per repository checked out and a `stat` or two per tracked folder
+  (`working_tree_guard::repositories_in_tracked_folders`).
 - **Thread**: background: the read with `read_then`, the deinit on the repository's job queue.
 - **Danger**: Destructive, because the folder's files go, the ignored ones even without *Force*: named in the dialog,
   in the Recycle Bin first with `ctrlgit.discard.moveToTrash` on.
@@ -489,12 +494,15 @@ that *Initialize* brings it back.
   `submodules.rs::e2e_deinitialize_names_the_work_and_deletes_it_with_the_bin_off`,
   `submodules.rs::e2e_a_submodule_is_opened_and_deinitialized_from_the_palette`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_submodule_add_deinit_and_sync`,
-  `crates/ctrlgit-core/tests/fsmonitor_missed_change.rs::a_submodule_deinit_refuses_a_change_the_monitor_missed`.
+  `crates/ctrlgit-core/tests/fsmonitor_missed_change.rs::a_submodule_deinit_refuses_a_change_the_monitor_missed`,
+  `crates/ctrlgit-core/tests/discard_to_trash.rs::submodule_deinit__names_and_bins_a_repository_in_a_folder_the_submodule_tracks`.
 
 Acceptance:
 
 - [ ] A submodule with a changed file shows the file's name and **Deinitialize Submodule** off until **Force** is
       ticked.
+- [ ] A folder the submodule tracks holding a `.git` (a half-copied clone added with `git add -A`, or a `git init` with
+      its own commit) is named in the dialog, and with the bin on its `.git` is in the bin after the deinit.
 - [ ] With **Force** and the bin on, the changed file is in the Recycle Bin and the status bar ends with *what its
       folder held is in the* bin's name.
 - [ ] A clean submodule is deinitialized with `git submodule deinit -- :(literal)<path>` and its folder is empty;
@@ -517,7 +525,8 @@ its clone only when asked.
 - **Offered when**: the repository has submodules (*No submodules*).
 - **Asks**: *Delete Submodule*: the work no commit holds (changed and untracked files by name, the first six and how
   many more; ignored, *Assume Unchanged* and *Skip Worktree* files counted; files in the folder of one not checked
-  out; read from the files, whatever `submodule.<name>.ignore` says), where it goes, **Also delete its clone (commits
+  out; the repositories in it no status lists, as `submodule.deinit` names them; read from the files, whatever
+  `submodule.<name>.ignore` says), where it goes, **Also delete its clone (commits
   found only there are lost)** or **Also delete its history (commits found only there are lost)** for a `.git` folder
   inside, unticked; **Cancel** / **Delete Submodule**.
 - **Reads**: the submodule's work and its clone (`.git/modules/<name>`, the worktree's own in a linked worktree, or
@@ -546,7 +555,8 @@ its clone only when asked.
   `submodule_management.rs::deleting_a_submodules_clone_never_deletes_outside_its_modules_folder`,
   `submodule_management.rs::a_submodule_never_checked_out_is_deleted_too`,
   `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_delete_submodule_takes_it_out_and_stages_the_change`,
-  `submodules.rs::e2e_deleting_a_submodule_set_to_ignore_its_changes_still_says_what_is_lost`.
+  `submodules.rs::e2e_deleting_a_submodule_set_to_ignore_its_changes_still_says_what_is_lost`,
+  `crates/ctrlgit-core/tests/discard_to_trash.rs::submodule_delete__names_and_bins_an_embedded_repository_and_one_in_a_tracked_folder`.
 
 Acceptance:
 
@@ -557,6 +567,8 @@ Acceptance:
 - [ ] With `.gitmodules` changed and not staged, **Delete Submodule** is off and **Stage .gitmodules** runs `git add`
       of it.
 - [ ] Deleting `lib[1]` leaves `lib1` and its work.
+- [ ] A repository in a folder the submodule tracks, or embedded in it, is named in the dialog as its folder, and
+      with the bin on goes there (its `.git`, or the embedded folder whole) before the folder is deleted.
 
 ### `submodule.push-first` — Push the submodule commits a push records
 

@@ -264,16 +264,30 @@ files deleted. During a merge, cherry-pick or revert it also ends that operation
 - **Danger**: Destructive, because staged and unstaged work is lost; `ctrlgit.confirm.discardAll`, except that ending
   a merge, cherry-pick or revert is always asked; the bin with `ctrlgit.discard.moveToTrash`.
 - **Undo**: none; the bin keeps the files.
-- **After**: *Discarded all working tree changes*, with *(in the Trash)* when the bin took something.
+- **After**: *Discarded all working tree changes*, with *(in the Trash)* when the bin took something. The staged
+  files of a repository it keeps (a broken one's, added with `git add -A`) leave the index and stay on disk with it:
+  *Unstaged the files of 'tools/broken/', but 'tools/broken/' stayed: …*, or *Discarded the other changes and unstaged
+  the files of 'tools/broken/', but …*, never *Nothing was discarded* once the index changed.
 - **Refuses**: palette *"The working tree is clean"*; changes only inside submodules: *"Nothing was discarded: the
-  changes listed are inside submodules. …"*; *Discard all failed: …* with git's or the guard's reason.
+  changes listed are inside submodules. …"*; *Discard all failed: …* with git's or the guard's reason. A repository
+  holding files of the last commit that the index no longer has there (a committed folder `d/` replaced by a clone
+  staged as a gitlink, `D  d/x.txt`): *Nothing was discarded: 'd/' is a Git repository where the last commit has files
+  that this discard writes back: git would write them into it, over its own work, and CtrlGit does not do that. Move
+  it out of this repository's folder, then discard again.*, said by the confirmation when it opens (its button off),
+  as `reset.hard` refuses it; not a staged change of a file the index still tracks there, which is this repository's
+  and is discarded as its unstaged change is.
 - **Settings**: `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard`, `operation.abort`.
 - **Tested by**: `tests/discard_to_trash.rs::discard_all_bins_every_change_and_a_deleted_file_is_just_restored`,
   `app/e2e_tests/conflicts.rs::e2e_discard_all_during_a_merge_says_it_ends_the_merge`,
   `app/e2e_tests/changes.rs::e2e_discard_all_is_cancelled_by_default_and_keeps_changes`,
   `app/e2e_tests/changes.rs::e2e_discard_all_deletes_untracked_files_after_confirmation`,
-  `tests/working_tree_preview.rs::the_question_of_discard_all_says_the_staged_change_of_an_assume_unchanged_file_goes`.
+  `tests/working_tree_preview.rs::the_question_of_discard_all_says_the_staged_change_of_an_assume_unchanged_file_goes`,
+  `tests/discard_nested_repositories.rs::changes_discard_all__refuses_to_write_head_s_files_into_a_clone_staged_where_a_folder_was`,
+  `tests/discard_nested_repositories.rs::changes_discard_all__says_it_unstaged_the_files_of_a_repository_it_kept`,
+  `tests/discard_nested_repositories.rs::changes_discard_all__says_it_unstaged_the_files_of_a_repository_kept_before_the_first_commit`,
+  `tests/discard_nested_repositories.rs::changes_discard_all__says_it_unstaged_when_the_rest_was_refused`,
+  `tests/discard_nested_repositories.rs::changes_discard_all__discards_a_staged_change_of_a_file_tracked_beside_a_repository`.
 
 Acceptance:
 
@@ -283,6 +297,10 @@ Acceptance:
       `MERGE_HEAD` is gone.
 - [ ] With `ctrlgit.confirm.discardAll` off, the question is still asked during a cherry-pick.
 - [ ] With a clean working tree the palette command is dimmed with *The working tree is clean*.
+- [ ] With `d/` committed and replaced by a clone staged as a gitlink whose `x.txt` has a change, the confirmation
+      says *This discard can't run as things are* naming `'d/'`, its button off; the clone's change stays.
+- [ ] With the files of a broken repository staged and nothing else changed, the status says *Unstaged the files of
+      '<folder>/'*, not *Nothing was discarded*, and they are no longer staged.
 
 ### `changes.stage-lines` — Stage or unstage selected lines and hunks
 

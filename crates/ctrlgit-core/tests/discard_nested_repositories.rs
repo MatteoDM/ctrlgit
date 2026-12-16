@@ -577,15 +577,57 @@ fn a_broken_repository_in_an_untracked_folder_is_kept_and_named() {
 
     // Its files staged (`git add -A` takes them, never its `.git`): *Discard all changes*
     // unstages them and keeps the folder whole, its `.git` (counter-review of phase 7: the `.git`
-    // went) and its files (none to the bin since phase 2 of the plan of review 2026-11-26). The
-    // unstaging is not counted as discarded (roadmap): "Nothing was discarded" names it.
+    // went) and its files (none to the bin since phase 2 of the plan of review 2026-11-26).
     git(&parent, &["add", "-A"]);
-    let message = match discard_all(s(&parent)).map(|_| ()) {
-        Err(AppError::PartlyDone(message) | AppError::Refused(message)) => message,
-        other => panic!("{other:?}"),
-    };
+    let message = partly_done(discard_all(s(&parent)).map(|_| ()));
     kept(&message);
     assert_eq!(git(&parent, &["diff", "--cached", "--name-only"]), "");
+}
+
+/// The 0.34 plan, phase 1b (roadmap *Discard all changes e i file in stage di un repository
+/// rotto*): *Discard all changes* takes the staged files of a broken repository out of the index
+/// and keeps them on disk with it; it said "Nothing was discarded", though the index changed. The
+/// unstaging counts as done and is said (Matteo, 2026-12-16), alone or with the rest. A discard
+/// of files leaves them staged, and says nothing was discarded, which is so.
+#[test]
+fn changes_discard_all__says_it_unstaged_the_files_of_a_repository_it_kept() {
+    let area = Area::new("unstaged_kept");
+    let parent = area.parent();
+    let (broken, object) = broken_repository(&parent, "tools/broken", "broken_marker.txt");
+    git(&parent, &["add", "-A"]);
+    let message = partly_done(discard_all(s(&parent)).map(|_| ()));
+    assert!(
+        message.starts_with("Unstaged the files of 'tools/broken/'"),
+        "{message}"
+    );
+    assert!(message.contains("'tools/broken/' stayed"), "{message}");
+    assert!(object.is_file() && broken.join("broken_marker.txt").is_file());
+    assert_eq!(git(&parent, &["diff", "--cached", "--name-only"]), "");
+
+    git(&parent, &["add", "-A"]);
+    write(&parent, "root.txt", "changed\n");
+    let message = partly_done(discard_all(s(&parent)).map(|_| ()));
+    assert!(
+        message
+            .starts_with("Discarded the other changes and unstaged the files of 'tools/broken/'"),
+        "{message}"
+    );
+    assert_eq!(
+        fs::read_to_string(parent.join("root.txt")).unwrap(),
+        "root\n"
+    );
+
+    git(&parent, &["add", "-A"]);
+    match discard_files(s(&parent), &["tools/".to_string()]) {
+        Err(AppError::Refused(message)) => {
+            assert!(message.starts_with("Nothing was discarded"), "{message}")
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        git(&parent, &["diff", "--cached", "--name-only"]),
+        "tools/broken/broken_marker.txt\n"
+    );
 }
 
 /// A repository cloned where a committed file was (` T f`, as `git status` lists it, the in-process
@@ -635,4 +677,136 @@ fn changes_discard__a_repository_cloned_where_a_file_was_stays_and_is_counted_on
         ctrlgit_core::repo::working_status(s(&parent)).expect("status"),
         " T f\0"
     );
+}
+
+/// A committed folder `d/` replaced by a clone staged as a gitlink (`git rm -r --cached d`, the
+/// clone, `git add d`: `AM d`, `D  d/x.txt`), the clone's own `x.txt` changed.
+fn clone_staged_where_a_folder_was(area: &Area) -> (PathBuf, PathBuf) {
+    let parent = area.parent();
+    write(&parent, "d/x.txt", "head\n");
+    git(&parent, &["add", "d"]);
+    git(&parent, &["commit", "-qm", "d is a folder"]);
+    git(&parent, &["rm", "-rq", "--cached", "d"]);
+    fs::remove_dir_all(parent.join("d")).unwrap();
+    let clone = nested_repository(&parent, "d", "clone-1b.txt");
+    write(&clone, "x.txt", "the clone's\n");
+    git(&clone, &["add", "x.txt"]);
+    git(&clone, &["commit", "-qm", "x"]);
+    write(&clone, "x.txt", "mine\n");
+    git(&parent, &["add", "d"]);
+    let status = ctrlgit_core::repo::working_status(s(&parent)).expect("status");
+    assert!(status.contains("D  d/x.txt"), "{status:?}");
+    (parent, clone)
+}
+
+/// The 0.34 plan, phase 1b (roadmap, counter-review of phase 6 of the restructuring's residues):
+/// going back to `HEAD` writes `HEAD`'s `d/x.txt` into the clone, over its own change (`git
+/// restore -SW --source=HEAD` exits 0), and the confirmation said `d/` kept all the same. Every
+/// discard to `HEAD` that reaches it refuses before anything, as the *Hard Reset* does, and its
+/// confirmation says so when it opens (Matteo, 2026-12-16).
+#[test]
+fn changes_discard_all__refuses_to_write_head_s_files_into_a_clone_staged_where_a_folder_was() {
+    let area = Area::new("clone_staged");
+    let (parent, clone) = clone_staged_where_a_folder_was(&area);
+    let untouched = |message: &str| {
+        assert!(message.starts_with("Nothing was discarded"), "{message}");
+        assert!(message.contains("'d/'"), "{message}");
+        assert!(message.contains("Git repository"), "{message}");
+        assert_eq!(
+            fs::read_to_string(clone.join("x.txt")).unwrap(),
+            "mine\n",
+            "{message}"
+        );
+        assert!(clone.join(".git").is_dir());
+        let status = ctrlgit_core::repo::working_status(s(&parent)).expect("status");
+        assert!(status.contains("D  d/x.txt"), "{message}: {status:?}");
+    };
+    for action in [
+        ctrlgit_core::ops::WorkingTreeAction::DiscardAll,
+        ctrlgit_core::ops::WorkingTreeAction::DiscardFiles(vec!["d".to_string()]),
+        ctrlgit_core::ops::WorkingTreeAction::DiscardFiles(vec!["d/x.txt".to_string()]),
+    ] {
+        let preview = ctrlgit_core::ops::working_tree_preview(s(&parent), &action).expect("read");
+        let refusal = preview
+            .refusal
+            .clone()
+            .unwrap_or_else(|| panic!("{action:?}: {preview:?}"));
+        untouched(&refusal);
+    }
+    for paths in [vec!["d".to_string()], vec!["d/x.txt".to_string()]] {
+        match discard_files(s(&parent), &paths) {
+            Err(AppError::Refused(message)) => untouched(&message),
+            other => panic!("{paths:?}: {other:?}"),
+        }
+    }
+    match discard_all(s(&parent)).map(|_| ()) {
+        Err(AppError::Refused(message)) => untouched(&message),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A staged change of a file this repository tracks in a folder that holds a repository too is
+/// this repository's own: *Discard all changes* discards it, as it does the same change unstaged,
+/// and leaves the repository (counter-review of phase 1b: refused only when staged).
+#[test]
+fn changes_discard_all__discards_a_staged_change_of_a_file_tracked_beside_a_repository() {
+    let area = Area::new("tracked_beside");
+    let parent = area.parent();
+    write(&parent, "tools/a.txt", "committed\n");
+    git(&parent, &["add", "tools/a.txt"]);
+    git(&parent, &["commit", "-qm", "tools"]);
+    git(&parent.join("tools"), &["init", "-q", "-b", "main"]);
+    write(&parent, "tools/a.txt", "changed\n");
+    git(&parent, &["add", "tools/a.txt"]);
+    match discard_all(s(&parent)) {
+        Ok(_) | Err(AppError::PartlyDone(_)) => {}
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(
+        fs::read_to_string(parent.join("tools/a.txt")).unwrap(),
+        "committed\n"
+    );
+    assert!(parent.join("tools/.git").is_dir());
+}
+
+/// Before the first commit *Discard all changes* empties the index: the staged files of a broken
+/// repository it keeps leave it too, and it says so (counter-review of phase 1b).
+#[test]
+fn changes_discard_all__says_it_unstaged_the_files_of_a_repository_kept_before_the_first_commit() {
+    let area = Area::new("unstaged_unborn");
+    let parent = area.0.join("unborn");
+    fs::create_dir_all(&parent).unwrap();
+    git(&parent, &["init", "-q", "-b", "main"]);
+    let (broken, object) = broken_repository(&parent, "tools/broken", "broken_unborn.txt");
+    git(&parent, &["add", "-A"]);
+    let message = partly_done(discard_all(s(&parent)).map(|_| ()));
+    assert!(
+        message.starts_with("Unstaged the files of 'tools/broken/'"),
+        "{message}"
+    );
+    assert!(object.is_file() && broken.join("broken_unborn.txt").is_file());
+    assert_eq!(git(&parent, &["ls-files"]), "");
+}
+
+/// The rest of the discard refused by what came first (an embedded repository at another commit,
+/// kept for the work in it) while the staged files of a broken repository left the index: the
+/// message starts with what was done, never with *Nothing was discarded* (counter-review of
+/// phase 1b: it said both).
+#[test]
+fn changes_discard_all__says_it_unstaged_when_the_rest_was_refused() {
+    let area = Area::new("unstaged_refused");
+    let parent = area.parent();
+    let embedded = nested_repository(&parent, "emb", "emb.txt");
+    git(&parent, &["add", "emb"]);
+    git(&parent, &["commit", "-qm", "emb"]);
+    write(&embedded, "emb.txt", "moved\n");
+    git(&embedded, &["commit", "-qam", "moved on"]);
+    broken_repository(&parent, "tools/broken", "broken_refused.txt");
+    git(&parent, &["add", "tools"]);
+    let message = partly_done(discard_all(s(&parent)).map(|_| ()));
+    assert!(
+        message.starts_with("Unstaged the files of 'tools/broken/'"),
+        "{message}"
+    );
+    assert!(!message.contains("Nothing was discarded"), "{message}");
 }
