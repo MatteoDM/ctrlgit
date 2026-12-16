@@ -29,6 +29,8 @@ altri 21 minori (4, 5, 7–10, 12–19, 21–27) sono nelle voci qui sotto che l
 
 Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md) (diff `v0.31.0..a254e7ae`). I1–I9 e i minori 1, 7, 25 e 26 corretti prima della release (fase 8b di [`reviews/PIANO_0_32.md`](reviews/PIANO_0_32.md)); gli altri 25 minori (2–6, 8–24, 27–29) e le domande D3–D7 sono chiusi nella 0.33 ([`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)): i minori 2–6 e le domande D3 e D6 nella fase 3, i minori 8–10 e 18–23, il residuo di I1 e le domande D4, D5 e D7 nella fase 4 (il residuo di I1 e il minore 20 erano nei *Known issues* della 0.32.0), i minori 11–17, 24, 27 e 28 nella fase 5, il 29 come limite (*Limiti noti*). Le misure della fase 5 sono in [`reviews/MISURA_FASE5_0.33.md`](reviews/MISURA_FASE5_0.33.md): la lettura dello stato più lenta nella 0.31.0 che nella 0.30.1 era disposizione del codice (allineati, 2–6 ms, non 25), e la voce è chiusa.
 
+Revisione mirata della 0.33, 16/12/2026: [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md) (diff `v0.32.0..71254e73`, fase 10 di [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)). Nessun bloccante, 4 importanti (I1–I4) e 28 minori, più 5 punti che c'erano già nella 0.32.0; le correzioni le sceglie Matteo per la fase 10b. Finché non sono scelte stanno tutti nella voce *Correzioni della revisione mirata della 0.33* (*Media priorità*).
+
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
 (filoni A–D, in `main` dal 15/11).
@@ -156,6 +158,32 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   problems*; con una contro-revisione. Lettori in parallelo per area (skill `project-spec`). **L.**
 
 ### Media priorità
+
+- [ ] **Correzioni della revisione mirata della 0.33** (16/12/2026,
+  [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md); ogni punto ha lì il file e la riga, la
+  riproduzione con il suo test esplorativo e la correzione proposta). Matteo sceglie quali entrano nella fase 10b, prima
+  di `/release`; gli altri restano qui, ciascuno con il suo *Fatto quando*.
+  - **Importanti**: I1, un push rifiutato dal menu del trascinamento dice *Nothing pushed* anche quando
+    `push.followTags` ha mandato un tag (fase 4); I2, *Stage* di un clone messo al posto di un file committato non
+    chiede più (fase 8); I3, `` Ctrl+` `` irraggiungibile con la tastiera italiana e SIGQUIT alla shell (6b); I4,
+    *Lock LFS File* sparisce con i pattern in un `.gitattributes` di una cartella (6c).
+  - **Minori 1–28**: la larghezza dei sottomenu del commit e del menu del trascinamento (1, 2), il tooltip del tag
+    spostato nella lista del grafo (3), la domanda a git oltre la pagina lenta e senza stop (4), il *Fetch* di un remoto
+    e `skipFetchAll` per le liste dei tag (5, 6), un motivo della palette (7), l'AI (8–11, 14, 27: ritorno alla 0.32,
+    parser di `agy` e `codex`, pagine che non avanzano, chiave del tooltip, frasi a riposo, il modello della 0.32 senza
+    portachiavi), *Preview* e *merge request* (12, 13), *Restart Conflicts* e il Cestino (15), *Skip Patch* nella palette
+    (16), D3 su un file risolto altrove (17), *Stash Anyway* e i non tracciati di una cartella (18), il dialogo di
+    Discard (19), frasi false nei documenti (20), nomi doppi e nomi senza il ramo (21, 22), copie senza messaggio (23),
+    la descrizione di *Diff, Blame & Merge* (24), ↑ nella palette (25), F3 dopo *Continue* (26), *Local Ignore* con un
+    file nuovo nella selezione (28).
+  - **Fuori dal diff** (c'erano già nella 0.32.0): il menu di uno stash nel grafo offre fast-forward, merge, rebase e
+    reset sul commit dello stash; *Confirm Force Delete Branch* dice "permanently discard" quando un altro ramo ha quei
+    commit; il trascinamento sull'upstream divergente offre una PR del ramo verso sé stesso; `recentRepos` non prende i
+    repository aperti dalla riga di comando; *Saved in the system keychain* con *No token set*.
+
+  **Fatto quando** ogni punto è corretto con un test che fallisce senza la correzione, oppure Matteo ha deciso di
+  lasciarlo, e ciò che resta dopo la 10b ha qui una voce sua con il suo *Fatto quando*. Gli importanti non corretti
+  sono nei *Known issues* della 0.33.0. **S–M** in tutto.
 
 - [ ] **`rewrite::fd_drop_a_shift_click_range_with_delete` instabile su Windows sotto carico** (trovato nella fase 4
   della 0.33, 14/12/2026). Nelle suite complete sul nodo Windows: passato il 07/12 e alle 16:26 del 14/12, fallito
