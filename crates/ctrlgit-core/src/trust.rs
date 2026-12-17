@@ -843,7 +843,7 @@ fn working_tree_elsewhere(dir: &Path, entries: &[Entry]) -> Option<RepoCommand> 
             } else {
                 dirs.git_dir.join(set)
             };
-            let reached = std::fs::canonicalize(&set).ok();
+            let reached = reached(&set);
             if reached.as_deref() == Some(opened.as_path()) {
                 return None;
             }
@@ -1349,6 +1349,74 @@ fn is_lfs_guard(line: &str) -> bool {
     !text.contains(['"', '$', '`'])
 }
 
+/// Where `path` (absolute) leads, its links followed: the system's `realpath` first. When that
+/// refuses, one part at a time, as git's own loop does (`strbuf_realpath`): each step is the
+/// folder already reached and one name more, so no step is long. macOS's `realpath` stops at
+/// 1024 characters (`PATH_MAX`), and a `core.worktree` padded past it (`/././…`) still leads git
+/// somewhere, which the trust question must say (phase 1d of the 0.34 plan). `None` when a part
+/// is missing. Only the trust check calls it, on its thread.
+fn reached(path: &Path) -> Option<PathBuf> {
+    reached_with(path, |path| std::fs::canonicalize(path))
+}
+
+/// The most names [`reached_with`] looks up one by one: a hostile value of thousands of names
+/// that each exist would otherwise cost as many file opens (each slowed by the antivirus on
+/// Windows). Past it the value is said as written, and still counted.
+const MOST_PARTS_LOOKED_UP: usize = 4096;
+
+/// [`reached`], with the system's `realpath` given, so a test can give it macOS's limit.
+fn reached_with(
+    path: &Path,
+    canonicalize: impl Fn(&Path) -> std::io::Result<PathBuf>,
+) -> Option<PathBuf> {
+    if let Ok(whole) = canonicalize(path) {
+        return Some(whole);
+    }
+    if !path.is_absolute() {
+        return None;
+    }
+    use std::path::Component;
+    let mut root = PathBuf::new();
+    // The folder reached so far, canonical: no link left in it.
+    let mut at: Option<PathBuf> = None;
+    // A name looked up once in a folder is not looked up again: `x/../x/../…` costs one.
+    let mut looked_up: std::collections::HashMap<PathBuf, PathBuf> =
+        std::collections::HashMap::new();
+    for part in path.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => root.push(part),
+            Component::CurDir => {}
+            Component::ParentDir | Component::Normal(_) => {
+                let from = match at.take() {
+                    Some(folder) => folder,
+                    None => canonicalize(&root).ok()?,
+                };
+                at = Some(match part {
+                    // Up from a canonical folder is its parent (a root's is itself): no link to
+                    // follow, and a verbatim Windows path (`\\?\`) takes no `..`.
+                    Component::ParentDir => from.parent().map_or(from.clone(), Path::to_path_buf),
+                    _ => {
+                        let next = from.join(part);
+                        match looked_up.get(&next) {
+                            Some(found) => found.clone(),
+                            None if looked_up.len() < MOST_PARTS_LOOKED_UP => {
+                                let found = canonicalize(&next).ok()?;
+                                looked_up.insert(next, found.clone());
+                                found
+                            }
+                            None => return None,
+                        }
+                    }
+                });
+            }
+        }
+    }
+    match at {
+        Some(folder) => Some(folder),
+        None => canonicalize(&root).ok(),
+    }
+}
+
 /// `path` canonical, without Windows' `\\?\` prefix.
 fn dunce_canonical(path: &Path) -> PathBuf {
     let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
@@ -1370,6 +1438,76 @@ fn same_path(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `repo.trust`: a `core.worktree` padded past the length the system's `realpath` takes
+    /// (1024 characters on macOS) is still followed to where git works, as git follows it, one
+    /// part at a time: the trust question showed the raw value, cut before the folder (macOS
+    /// runner, phase 1d of the 0.34 plan). `..` after a link goes up from where the link leads,
+    /// as for git. A part that is missing leads nowhere.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn repo_trust__a_core_worktree_longer_than_the_systems_limit_is_followed_as_git_does() {
+        let area = std::env::temp_dir().join(format!(
+            "ctrlgit_trust_long_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(area.join("a/b")).expect("folders");
+        std::fs::create_dir_all(area.join("www")).expect("the folder git works in");
+        // Removed however the test ends.
+        struct Remove(PathBuf);
+        impl Drop for Remove {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _remove = Remove(area.clone());
+        // Without Windows' `\\?\`: on a verbatim path `join` drops `.` and resolves `..` as text,
+        // and the padded paths below would be short ones.
+        let area = dunce_canonical(&area);
+        let www = std::fs::canonicalize(area.join("www")).expect("canonical www");
+        // macOS's realpath: nothing longer than 1024 characters.
+        let limited = |path: &Path| {
+            if path.as_os_str().len() > 1024 {
+                Err(std::io::Error::other("File name too long"))
+            } else {
+                std::fs::canonicalize(path)
+            }
+        };
+        let padded = |rest: &str| {
+            let path = area.join(format!("{}{rest}", "./".repeat(600)));
+            assert!(path.as_os_str().len() > 1024, "{}", path.display());
+            path
+        };
+        assert_eq!(reached_with(&padded("www"), limited), Some(www.clone()));
+        assert_eq!(
+            reached_with(&padded("a/b/../../www"), limited),
+            Some(www.clone())
+        );
+        assert_eq!(reached_with(&padded("a/missing/../../www"), limited), None);
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(area.join("a/b"), area.join("link")).expect("a link");
+            // `link/..` is `a`, where the link leads, then up: `area`.
+            assert_eq!(
+                reached_with(&padded("link/../../www"), limited),
+                Some(www.clone())
+            );
+        }
+        // Short, the system's answer as before.
+        assert_eq!(reached_with(&area.join("www"), limited), Some(www));
+        // `x/../` over and over is looked up once, however long.
+        let calls = std::cell::Cell::new(0);
+        let counted = |path: &Path| {
+            calls.set(calls.get() + 1);
+            limited(path)
+        };
+        assert!(reached_with(&padded(&"a/../".repeat(5000)), counted).is_some());
+        assert!(calls.get() < 20, "{} lookups", calls.get());
+    }
 
     /// M6 of the code review of 2026-12-01: NTFS and APFS find `.git/hooks/POST-INDEX-CHANGE`
     /// when git asks for `post-index-change`, so on Windows and macOS a hook's name is compared

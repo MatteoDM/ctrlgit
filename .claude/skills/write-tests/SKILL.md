@@ -14,7 +14,14 @@ Windows and macOS and developers run the suite on their own machines:
 - Every fixture repo sets `user.name`, `user.email` (`*@example.invalid`) and
   `core.autocrlf false`, and inits with `-b main` — otherwise results differ per machine/OS.
 - Use `-q` on git setup commands and assert they succeeded with stderr in the message.
-- Compare paths after `canonicalize()` (macOS `/var` → `/private/var`, Windows `\\?\`).
+- Compare paths after `canonicalize()` (macOS `/var` → `/private/var`, Windows `\\?\` and the
+  runners' short `C:\Users\RUNNER~1`): a path a test waits for the app to show is canonical too.
+- A key in a label comes from `crate::keys::Shortcut` (`hint`, `label`), never written by hand:
+  macOS names `Shift+F7` `⇧F7` and `Ctrl+Z` `⌘Z`, and only the CI's macOS runner would see it.
+- A core test that compares a nested repository's `.git` before and after turns off git's
+  automatic maintenance in the fixtures (`-c maintenance.auto=false` in its `git`, and
+  `maintenance.auto false` in a bare repository it pushes to, whose `receive-pack` gets no `-c`):
+  the commit's `maintenance run --auto --detach` took `maintenance.lock` mid-test on macOS.
 - No sleeps for correctness; poll for a condition with a bounded loop (`run_until`).
 - Anything that calls `save_config` or `load_config` must run in an isolated child process (below).
 
@@ -87,7 +94,10 @@ fn e2e_<area>_<behaviour>() {
 ```
 
 - `run_isolated!` re-runs the test in a child process with `XDG_CONFIG_HOME` and `HOME` set to a
-  temp area, because the app saves config on many clicks. The macro adds the test's module
+  temp area, because the app saves config on many clicks. Git reads only the area's `.gitconfig`
+  (`GIT_CONFIG_GLOBAL`) and no system file (`GIT_CONFIG_NOSYSTEM`): the CI runners have Git LFS's
+  filter there; a test that needs a system file sets `GIT_CONFIG_SYSTEM` and removes
+  `GIT_CONFIG_NOSYSTEM` (`large_repos.rs`). The macro adds the test's module
   (`module_path!()`); the string must match the test function name exactly, and a child that ran
   no test fails the parent ("ran no test"). The child looks for `gh`, `glab` and the AI CLIs only
   in `cli_folder(area)` (`CTRLGIT_CLI_PATH`): a real CLI is never started, and a stand-in goes

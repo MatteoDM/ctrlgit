@@ -1731,8 +1731,8 @@ fn e2e_the_file_bars_show_the_same_actions_in_the_same_order() {
                 "Show Leading/Trailing Whitespace Differences".to_string(),
                 "Show Full File".to_string(),
                 Shortcut::WordWrap.hint("Word Wrap"),
-                "Previous Change (Shift+F7)".to_string(),
-                "Next Change (F7)".to_string(),
+                Shortcut::PreviousChange.hint("Previous Change"),
+                Shortcut::NextChange.hint("Next Change"),
                 "Unified Diff".to_string(),
                 "Side-by-Side Diff".to_string(),
             ];

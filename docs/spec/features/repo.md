@@ -910,7 +910,8 @@ them and asks.
   `repo_trust.rs::an_ordinary_repository_runs_nothing`,
   `repo_trust.rs::settings_hooks_and_included_files_that_run_commands_are_listed`,
   `repo_trust.rs::worktrees_share_the_trust_of_their_repository`,
-  `crates/ctrlgit-ui/src/app/prompt_modal.rs::repo_trust__a_remote_address_on_the_list_says_why_it_is_there`.
+  `crates/ctrlgit-ui/src/app/prompt_modal.rs::repo_trust__a_remote_address_on_the_list_says_why_it_is_there`,
+  `crates/ctrlgit-core/src/trust.rs::repo_trust__a_core_worktree_longer_than_the_systems_limit_is_followed_as_git_does`.
 
 Acceptance:
 

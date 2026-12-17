@@ -83,8 +83,9 @@ The allocator is mimalloc on every platform (`#[global_allocator]` in `main.rs`)
 ## macOS
 
 macOS is out of the 1.0 (decision D19): no machine of the setup is a Mac, and the `ctrlgit` binary has never been
-opened on one. The code below compiles for macOS and its libraries pass clippy for `aarch64-apple-darwin`; what it
-does there is read from the code, not seen.
+opened on one. The code below compiles for macOS and its libraries pass clippy for `aarch64-apple-darwin`; the test
+suite runs on the macOS runners of GitHub Actions (`macos-latest`); what the window does there is read from the code,
+not seen.
 
 | Need | Calls, libraries, crates |
 | --- | --- |
@@ -173,8 +174,8 @@ an older git lacks:
 ## What is wanted and not yet true
 
 - **macOS is not supported for the 1.0** (decision D19). Only the *CI and Release* workflow (`macos-latest`) runs the
-  suite on macOS, and GitHub Actions is blocked; the macOS code is linted from Linux and read. It becomes true when
-  Actions runs again, or when a Mac joins the setup the way the Windows node did.
+  suite on macOS, again since 16/12/2026; the macOS code is linted from Linux and read, and nobody has opened the
+  window on a Mac. It becomes true when a Mac joins the setup the way the Windows node did.
 - **Nothing is signed by a certificate.** The Windows installer is unsigned, so SmartScreen warns at first (the guide
   explains it and `SHA256SUMS.txt`); the macOS app is ad-hoc signed and not notarized. Signing is left until after the
   1.0 (decision D19).

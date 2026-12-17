@@ -96,10 +96,23 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
     ] {
         child.env_remove(key);
     }
+    // No git configuration of the machine or of whoever runs the tests: the area's `.gitconfig`
+    // is the global one even when `GIT_CONFIG_GLOBAL` names another file, and the system's is not
+    // read. The runners of GitHub Actions install Git LFS with `git lfs install --system`, and its
+    // `filter.lfs.process` made a test's `git add` start the test's stand-in `git-lfs`, which
+    // speaks no filter protocol (phase 1d of the 0.34 plan). A test that needs a system file
+    // names it (`GIT_CONFIG_SYSTEM`) and removes `GIT_CONFIG_NOSYSTEM`.
+    child
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_SYSTEM");
     let output = child
         .args(["--exact", &test_path, "--nocapture"])
         .env("XDG_CONFIG_HOME", &area)
         .env("HOME", &area)
+        .env("GIT_CONFIG_GLOBAL", area.join(".gitconfig"))
+        .env("GIT_CONFIG_NOSYSTEM", "1")
         .env(ctrlgit_core::config::CONFIG_DIR_ENV, area.join("ctrlgit"))
         .env(ctrlgit_core::ssh::SSH_DIR_ENV, area.join(".ssh"))
         .env(ctrlgit_core::forge::CLI_PATH_ENV, cli_folder(&area))

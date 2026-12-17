@@ -36,7 +36,13 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
 }
 
 fn git(root: &Path, args: &[&str]) -> String {
+    // No automatic maintenance after a fixture's commit: `git maintenance run --auto --detach`
+    // outlives the commit, and its `.git/objects/maintenance.lock` in a nested repository came
+    // after a test's first look at the files and failed the comparison (macOS runners, phase 1d
+    // of the 0.34 plan); the trace of every git process showed only the fixture's commit and
+    // its maintenance in the nested repository, never a command of CtrlGit.
     let output = common::git()
+        .args(["-c", "maintenance.auto=false"])
         .args(args)
         .current_dir(root)
         .output()
@@ -171,6 +177,12 @@ fn every_case(dir: &Path) -> PathBuf {
         &parent.join("remotes"),
         &["init", "-q", "--bare", "origin.git"],
     );
+    // A push's `git-receive-pack` gets none of the pusher's `-c` and starts the remote's
+    // automatic maintenance: off in the bare repository's own settings (see `git`).
+    git(
+        &parent.join("remotes/origin.git"),
+        &["config", "maintenance.auto", "false"],
+    );
     git(&parent, &["push", "-q", "remotes/origin.git", "main"]);
     write(&parent, "remotes/readme.txt", "untracked, listed\n");
     git(
@@ -184,6 +196,10 @@ fn every_case(dir: &Path) -> PathBuf {
     git(
         &parent.join("backup"),
         &["init", "-q", "--bare", "proj.git"],
+    );
+    git(
+        &parent.join("backup/proj.git"),
+        &["config", "maintenance.auto", "false"],
     );
     git(&parent, &["push", "-q", "backup/proj.git", "main"]);
     fs::remove_file(parent.join("backup/proj.git/HEAD")).unwrap();

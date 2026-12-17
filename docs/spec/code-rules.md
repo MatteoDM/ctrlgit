@@ -14,10 +14,11 @@ Each rule says where it comes from (**Source**) and its status:
 
 A change that needs to break a rule changes this page first, in its own commit, with the reason.
 
-GitHub Actions is blocked by billing (`AGENTS.md`): the *CI and Release* workflow (tests on Linux, Windows and macOS,
-the *Lint* job) and the *Dependencies* workflow (`cargo deny`) do not run today. The same commands run by hand: the
-`verify` skill on the Linux node before every commit, `scripts/win.sh test` and `scripts/win.sh clippy` on the Windows
-node. A rule marked *Enforced* fails one of those commands; the workflows run them again once Actions does.
+GitHub Actions runs again since 16/12/2026 (`AGENTS.md`): the *CI and Release* workflow runs the tests on Linux,
+Windows and macOS and the *Lint* job, the *Dependencies* workflow `cargo deny`, the *Specification* workflow
+`docs/spec/check.sh`. The same commands run by hand before every commit: the `verify` skill on the Linux node,
+`scripts/win.sh test` and `scripts/win.sh clippy` on the Windows node. A rule marked *Enforced* fails one of those
+commands.
 
 ## 1. Dependencies
 
