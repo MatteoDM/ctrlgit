@@ -2691,11 +2691,15 @@ impl CtrlGitApp {
     fn discard_all_action(&self) -> DestructiveAction {
         let repo = self.repo_state.as_ref();
         DestructiveAction::DiscardAll {
-            // A drop of commits is a rebase, said as a drop.
-            operation: if self.drop_in_progress() {
-                Some("drop".to_string())
-            } else {
-                repo.and_then(|repo| repo.operation.clone())
+            // A drop or a cherry-pick of the graph is a rebase, said as one.
+            operation: match self.rebase_as() {
+                crate::inspector::operation_panel::RebaseAs::Drop => Some("drop".to_string()),
+                crate::inspector::operation_panel::RebaseAs::CherryPick => {
+                    Some(prompt_modal::PICKING.to_string())
+                }
+                crate::inspector::operation_panel::RebaseAs::Rebase => {
+                    repo.and_then(|repo| repo.operation.clone())
+                }
             },
             repositories: repo.map_or_else(Vec::new, |repo| {
                 repo.working

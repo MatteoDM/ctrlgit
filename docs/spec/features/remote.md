@@ -101,22 +101,32 @@ Changes the address a remote fetches from and, when it has one of its own, the o
 - **Function**: `ctrlgit_core::ops::set_remote_url(root, name, url, push_url) -> AppResult<()>`
 - **Implemented in**: `CtrlGitApp::open_edit_remote_url` (`crates/ctrlgit-ui/src/app.rs`; the URLs come from the
   repository's last refresh, no git call), `PromptModal::EditRemoteUrl` (`app/prompt_modal.rs`).
-- **Entry points**: **Edit Remote URL...** in a remote's menu in REMOTE.
+- **Entry points**: **Edit Remote URL...** in a remote's menu in REMOTE; the command palette, *Git: Edit Remote
+  URL…*, which asks which remote (its fetch URL beside each) and opens the same dialog.
+- **Commands**: `PaletteCommand::EditRemoteUrl`
+- **Offered when**: the repository has a remote; the palette's command is dimmed with *This repository has no remote*
+  otherwise.
 - **Asks**: **Edit Remote URL**: *Change repository URL for remote '<name>'*, **Fetch URL:**, *Use separate Push URL*
   (ticked when the remote has a push URL of its own), **Push URL:**, **Save Changes** (off while a shown field is
   empty) or *Cancel*.
-- **Plan**: `git remote set-url <name> <url>`; with a push URL different from the fetch URL, also
-  `git remote set-url --push <name> <push url>`.
+- **Plan**: `git remote set-url <name> <url>`, then `git config --local -z --list` to read the repository's
+  `remote.<name>.pushurl` entries. Without a push URL of its own (*Use separate Push URL* unticked, or the fetch URL
+  typed there), `git config --local --unset-all remote.<name>.pushurl` when there is one: git then pushes to the fetch
+  URL. With another push URL: nothing when it is already one of them (several stay several); else `git config --local
+  --unset-all remote.<name>.pushurl` when there are any, and `git remote set-url --push <name> <push url>` (the dialog
+  shows one push URL; git refuses `set-url --push` over several).
 - **Thread**: background, queued (*Updating remote '<name>' URL*).
 - **Danger**: None.
 - **Undo**: not undone; edit it again.
 - **After**: *Updated URL for remote '<name>'*; failure *Error updating URL: <message>*.
 - **Refuses**: *Remote URL cannot be empty*.
 - **Tested by**: `crates/ctrlgit-core/tests/test_repo.rs::test_remote_crud_operations`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_remote_management_in_sidebar_and_modals`.
-- **Differs**: unticking *Use separate Push URL*, or typing the fetch URL there, leaves the remote's old `pushurl` in
-  place: the dialog then sends no push URL and nothing unsets it (`crates/ctrlgit-ui/src/app/prompt_modal.rs:3659`,
-  `crates/ctrlgit-core/src/ops/remote.rs:1944`), so pushes keep going to the old address. No palette command either.
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_remote_management_in_sidebar_and_modals`,
+  `crates/ctrlgit-core/tests/remote_urls.rs` (`remote_edit_url__without_a_push_url_the_old_ones_are_removed`,
+  `remote_edit_url__a_push_url_equal_to_the_fetch_url_removes_the_old_ones`,
+  `remote_edit_url__a_separate_push_url_replaces_the_old_one`, `remote_edit_url__a_remote_without_a_push_url_keeps_none`,
+  `remote_edit_url__a_push_url_kept_as_it_was_leaves_several_in_place`),
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::remote_edit_url__e2e_the_palette_edits_a_remote_and_unticking_drops_its_push_url`.
 
 Acceptance:
 
@@ -124,6 +134,10 @@ Acceptance:
 - [ ] Ticking *Use separate Push URL* with another address also runs `git remote set-url --push origin <push url>`.
 - [ ] A remote with a push URL of its own opens with the box ticked and both URLs filled.
 - [ ] With an empty **Fetch URL:** **Save Changes** stays off.
+- [ ] Unticking *Use separate Push URL* on a remote with two `pushurl` entries removes both: `git remote get-url
+      --push origin` gives the fetch URL. The fetch URL typed as the push URL does the same.
+- [ ] *Git: Edit Remote URL…* lists the remotes and opens **Edit Remote URL** on the one chosen; with no remote it is
+      dimmed with *This repository has no remote*.
 
 ### `remote.copy-url` — Copy a remote's URL
 

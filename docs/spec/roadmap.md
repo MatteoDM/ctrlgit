@@ -12,8 +12,9 @@ place: a defect on a card is its **Differs** line, and `docs/ROADMAP.md` has no 
 card (a risk's scenario, a limit measured on Windows) is an item of `docs/ROADMAP.md`, and [risks.md](risks.md) points
 to it.
 
-**In progress**: [M1](#m1--nothing-lost-without-asking), with the 0.34 plan
-([`docs/reviews/PIANO_0_34.md`](../reviews/PIANO_0_34.md)); [M0](#m0--the-workshop) is done, and what comes after is
+**Next**: [M2](#m2--settings-that-are-never-lost), with the 0.34 plan
+([`docs/reviews/PIANO_0_34.md`](../reviews/PIANO_0_34.md)); [M0](#m0--the-workshop) and
+[M1](#m1--nothing-lost-without-asking) are done, and what comes after is
 decided from [`docs/ROADMAP.md`](../ROADMAP.md). How to take a milestone: read its section, then each card it lists, in order;
 change the code until the card's **Differs** line can be removed (or change the card, when the decision is that the
 code is right), with the tests of its acceptance lines; then set the card *Documented* in the
@@ -45,8 +46,9 @@ the 0.32 plan).
 **Goal**: no action loses work, or acts on another remote than the one it names, without saying so first; Undo does
 exactly what it says.
 **Depends on**: [M0](#m0--the-workshop) (done); D27 settles the cherry-pick (Q12), D25 the force push (Q13).
-**Status**: in progress: `undo.undo`, `settings.theme` and `app.show-working-changes` are *Documented* and RS1 is
-removed (phase 1 of the 0.34 plan, 2026-12-16); the rest is its phase 2.
+**Status**: done: `undo.undo`, `settings.theme` and `app.show-working-changes` are *Documented* and RS1 is removed
+(phase 1 of the 0.34 plan, 2026-12-16); the other eight cards are *Documented*, `tag.delete-remote` has its test, RS9
+is removed and RS2 keeps only `settings.import`, which moves with its card to M2 (phase 2, 2026-12-17).
 
 ### Features
 
@@ -64,15 +66,19 @@ removed (phase 1 of the 0.34 plan, 2026-12-16); the rest is its phase 2.
 
 ### Beyond the cards
 
-- **Risks**: RS1 (removed), RS2, RS9.
-- **Decisions**: D27 (the cherry-pick stays a rebase, and the window calls it a cherry-pick); D25 (a force push from
+- **Risks**: RS1 (removed), RS2 (its M1 part: `branch.delete-remote`, `remote.edit-url`, `patch.export-archive`; the
+  rest is `settings.import`'s, in M2), RS9 (removed).
+- **Decisions**: D27 (the cherry-pick stays a rebase, and the window calls it a cherry-pick: done in phase 2 of the
+  0.34 plan); D25 (a force push from
   the drop menu asks first) is done since phase 3 of the 0.32 plan.
 
 ### Exit criteria
 
-- [ ] Every card above has a test named after it (R11.1) that fails on the code of today and passes after.
-- [ ] No card above has a **Differs** line; each is *Documented* in the index.
-- [ ] RS1, RS2 and RS9 are removed from [risks.md](risks.md).
+- [x] Every card above has a test named after it (R11.1) that fails on the code of today and passes after
+      (`tag.delete-remote` was already right: its test fixes what it does).
+- [x] No card above has a **Differs** line; each is *Documented* in the index.
+- [x] RS1 and RS9 are removed from [risks.md](risks.md); RS2 names no card of M1 any more, and leaves with
+      `settings.import` (M2).
 
 ## M2 — Settings that are never lost
 
@@ -91,13 +97,13 @@ failed save.
 
 - **Stored data**: [data.md](data.md) — a backup before any overwrite, a lock or a merge between instances, the error
   of every save shown; `commit-messages.json` gets a version.
-- **Risks**: RS3; RS13 (core tests isolated from the developer's git configuration).
+- **Risks**: RS2 (`settings.import`), RS3; RS13 (core tests isolated from the developer's git configuration).
 
 ### Exit criteria
 
 - [ ] A test reads a `config.json` that cannot be read and checks that the file is still there, unchanged, after a save.
 - [ ] Two instances saving different settings keep both, or the second says why it cannot.
-- [ ] RS3 and RS13 are removed from [risks.md](risks.md).
+- [ ] RS2, RS3 and RS13 are removed from [risks.md](risks.md).
 
 ## M3 — The window never waits
 

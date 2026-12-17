@@ -3,6 +3,16 @@
 //! external merge tool, and the AI that proposes resolutions.
 
 use super::*;
+use crate::inspector::operation_panel::RebaseAs;
+
+/// The label of the job that continues a cherry-pick of the graph (D27): git continues a
+/// rebase, so its hooks are a rebase's (`hooks::hooked_operation_of`), and the label tells it
+/// from a `git cherry-pick --continue` ("Continue cherry-pick").
+pub(crate) const PICK_CONTINUE: &str = "Continue the cherry-pick";
+
+/// The end of the label of the job that skips a commit of a cherry-pick of the graph (D27),
+/// a rebase's skip for git: "Skipping commit abc1234 of the commits picked".
+pub(crate) const PICK_SKIP_END: &str = " of the commits picked";
 
 impl CtrlGitApp {
     /// Asks before anything leaves the machine (unless Settings → AI Assistant → Ask before
@@ -252,9 +262,11 @@ impl CtrlGitApp {
             .map(|kind| crate::inspector::operation_panel::operation_texts(repo, kind));
         let step_label = crate::inspector::operation_panel::operation_step_label(repo);
         let can_restart = self.conflicts_restartable();
-        let dropping = self.drop_in_progress();
+        let rebase_as = self.rebase_as();
+        let dropping = rebase_as == RebaseAs::Drop;
         let title = match operation.as_deref() {
             Some("rebase") if dropping => "Drop in progress",
+            Some("rebase") if rebase_as == RebaseAs::CherryPick => "Cherry-pick in progress",
             Some("merge") => "Merge in progress",
             Some("rebase") => "Rebase in progress",
             Some("am") => "Patch in progress (am)",
@@ -379,13 +391,15 @@ impl CtrlGitApp {
                                 .add(tinted_button("Abort", danger()))
                                 .on_hover_text(if dropping {
                                     "Stop the drop and put the branch back as it was, the commits you were dropping included".to_string()
+                                } else if kind == "rebase" {
+                                    format!("Stop the {} and go back to where it started", rebase_as.noun())
                                 } else {
                                     format!("Stop the {kind} and go back to where it started")
                                 })
                                 .clicked()
                         {
-                            let dropping = self.drop_in_progress();
-                            self.open_dialog(self.repo_root.clone(), PromptModal::AbortOperationConfirm { operation: kind, dropping });
+                            let rebase_as = self.rebase_as();
+                            self.open_dialog(self.repo_root.clone(), PromptModal::AbortOperationConfirm { operation: kind, rebase_as });
                         }
                     },
                     |ui| {
@@ -418,7 +432,9 @@ impl CtrlGitApp {
     ) {
         let label = match kind.as_str() {
             "merge" => "Commit merge",
-            "rebase" if self.drop_in_progress() => "Continue drop",
+            "rebase" if self.rebase_as() == RebaseAs::Drop => "Continue drop",
+            // Git continues a rebase, and runs a rebase's hooks (`hooks::hooked_operation_of`).
+            "rebase" if self.rebase_as() == RebaseAs::CherryPick => PICK_CONTINUE,
             "rebase" => "Continue rebase",
             "am" => "Continue patch",
             "revert" => "Continue revert",
@@ -447,17 +463,13 @@ impl CtrlGitApp {
         });
     }
 
-    /// Whether the rebase in progress is a drop of commits from the graph (as the last refresh
-    /// read it, `OperationDetail::dropping`): said as a drop in the banner, the panel and their
-    /// confirmations.
-    pub(crate) fn drop_in_progress(&self) -> bool {
-        self.repo_state.as_ref().is_some_and(|repo| {
-            repo.operation.as_deref() == Some("rebase")
-                && repo
-                    .operation_detail
-                    .as_ref()
-                    .is_some_and(|detail| detail.dropping)
-        })
+    /// What the rebase in progress is to the user, as the last refresh read it
+    /// (`OperationDetail::dropping`, `OperationDetail::picking`): a drop or a cherry-pick of the
+    /// graph is said as one in the banner, the panel and their confirmations.
+    pub(crate) fn rebase_as(&self) -> RebaseAs {
+        self.repo_state
+            .as_ref()
+            .map_or(RebaseAs::Rebase, RebaseAs::of)
     }
 
     /// Stages conflicted files as they are on disk, then opens the next unresolved one, if any.
@@ -1450,13 +1462,33 @@ impl CtrlGitApp {
             return Some(error.to_string());
         }
         (count > 0).then(|| {
-            let files = if count == 1 {
-                "1 conflicted file".to_string()
-            } else {
-                format!("{count} conflicted files")
-            };
-            format!("Stopped on {files}: resolve them (Resolve Conflicts), then continue, or abort")
+            format!(
+                "Stopped on {}: resolve them (Resolve Conflicts), then continue, or abort",
+                conflicted_files(count)
+            )
         })
+    }
+
+    /// [`Self::conflict_stop_message`] for the job `label`: a stash applied or popped in
+    /// conflict has no operation in progress to continue or abort, and git keeps the stash
+    /// (`git stash pop` too), so its stop says that (M1, plan 0.34 phase 2, approved by Matteo
+    /// on 17/12/2026).
+    pub(super) fn conflict_stop_for(
+        &self,
+        label: &str,
+        error: &str,
+        conflicts: Option<&[String]>,
+    ) -> Option<String> {
+        let stop = self.conflict_stop_message(error, conflicts)?;
+        match stash_stop(label, &stop, conflicts) {
+            Some((files, them)) if label == "Pop stash" => Some(format!(
+                "Applied the stash with {files} and kept it, as git does: resolve {them} (Resolve Conflicts), then drop the stash"
+            )),
+            Some((files, them)) => Some(format!(
+                "Applied the stash with {files}: resolve {them} (Resolve Conflicts); the stash stays in the list"
+            )),
+            None => Some(stop),
+        }
     }
 
     /// What to say when an operation stopped on conflicts in `root`, a repository other than the
@@ -1466,6 +1498,7 @@ impl CtrlGitApp {
     pub(super) fn conflict_stop_elsewhere(
         &self,
         root: &str,
+        label: &str,
         error: &str,
         conflicts: Option<&[String]>,
     ) -> Option<String> {
@@ -1475,6 +1508,12 @@ impl CtrlGitApp {
         }
         let stop = self.conflict_stop_message(error, conflicts)?;
         let name = super::repo_display_name(root);
+        // A stash applied there in conflict: nothing in progress to look for.
+        if let Some((files, them)) = stash_stop(label, &stop, conflicts) {
+            return Some(format!(
+                "'{name}': the stash was applied with {files}: switch to it to resolve {them}"
+            ));
+        }
         let count = conflicts.map_or(0, <[String]>::len);
         // A refusal to start, or the push's own words: said as they are, naming the repository.
         if count == 0 || !stop.starts_with("Stopped on ") {
@@ -1484,13 +1523,9 @@ impl CtrlGitApp {
         // action that failed while files were in conflict): one look at its Git directory,
         // once, when the job ends.
         ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(root))?;
-        let files = if count == 1 {
-            "1 conflicted file".to_string()
-        } else {
-            format!("{count} conflicted files")
-        };
         Some(format!(
-            "'{name}' stopped on {files}: switch to it to resolve them, then continue, or abort"
+            "'{name}' stopped on {}: switch to it to resolve them, then continue, or abort",
+            conflicted_files(count)
         ))
     }
 
@@ -1621,4 +1656,30 @@ impl KeptVersion {
             KeptVersion::Added { .. } => "added",
         }
     }
+}
+
+/// "1 conflicted file", "3 conflicted files".
+fn conflicted_files(count: usize) -> String {
+    if count == 1 {
+        "1 conflicted file".to_string()
+    } else {
+        format!("{count} conflicted files")
+    }
+}
+
+/// When the job `label` is a stash applied or popped and `stop` is its stop on conflicts (not a
+/// refusal to start): how many files, and "it" or "them" for them.
+fn stash_stop(
+    label: &str,
+    stop: &str,
+    conflicts: Option<&[String]>,
+) -> Option<(String, &'static str)> {
+    let count = conflicts.map_or(0, <[String]>::len);
+    (matches!(label, "Apply stash" | "Pop stash") && count > 0 && stop.starts_with("Stopped on "))
+        .then(|| {
+            (
+                conflicted_files(count),
+                if count == 1 { "it" } else { "them" },
+            )
+        })
 }

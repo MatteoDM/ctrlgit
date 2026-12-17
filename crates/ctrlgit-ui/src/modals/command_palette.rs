@@ -9,6 +9,7 @@
 //! `feature-completeness` skill; `tests` below hold them.
 
 use crate::icons::{Codicon, paint_codicon};
+use crate::inspector::operation_panel::RebaseAs;
 use crate::keys::Shortcut;
 use crate::theme::{
     font_body, font_small, paint_row_bg, success, text_dim, text_muted, text_primary, ui_px,
@@ -36,6 +37,8 @@ pub enum PickKind {
     DropStash,
     /// The tag *Delete Tag…* deletes (asking first, as its menu does).
     DeleteTag,
+    /// The remote whose URLs *Edit Remote URL…* changes.
+    EditRemoteUrl,
     OpenRecent,
     /// A recent repository opened in the current tab, in place of the one shown.
     OpenRecentHere,
@@ -121,8 +124,9 @@ pub struct PaletteContext {
     pub worktrees_unreadable: bool,
     /// The operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `am`).
     pub operation: Option<String>,
-    /// The rebase in progress is a drop of commits from the graph: the commands say "Drop".
-    pub dropping: bool,
+    /// What the rebase in progress is to the user: the commands say "Drop" or "Cherry-pick" for
+    /// a drop or a cherry-pick of the graph.
+    pub rebase_as: RebaseAs,
     pub has_conflicts: bool,
     /// *Restart Conflicts* has something to put back, as the operation banner's button says
     /// (`CtrlGitApp::conflicts_restartable`).
@@ -357,6 +361,7 @@ pub enum PaletteCommand {
     OpenShortcuts,
     ClearPathFilter,
     AddRemote,
+    EditRemoteUrl,
     PruneRemotes,
     ToggleCommitSignoff,
     ToggleCommitGpgSign,
@@ -652,6 +657,7 @@ impl PaletteCommand {
         PaletteCommand::RangeDiffPrevious,
         PaletteCommand::RangeDiffUpstream,
         PaletteCommand::AddRemote,
+        PaletteCommand::EditRemoteUrl,
         PaletteCommand::PruneRemotes,
         PaletteCommand::AddWorktree,
         PaletteCommand::RemoveWorktree,
@@ -712,8 +718,12 @@ impl PaletteCommand {
                 .into();
         }
         let operation = match context.operation.as_deref() {
-            Some("rebase") if context.dropping => "Drop",
-            Some("rebase") => "Rebase",
+            // Each word written out: `docs/spec/user_docs.py` reads the titles from them.
+            Some("rebase") => match context.rebase_as {
+                RebaseAs::Drop => "Drop",
+                RebaseAs::CherryPick => "Cherry-pick",
+                RebaseAs::Rebase => "Rebase",
+            },
             Some("merge") => "Merge",
             Some("cherry-pick") => "Cherry-pick",
             Some("revert") => "Revert",
@@ -887,6 +897,7 @@ impl PaletteCommand {
             PaletteCommand::OpenShortcuts => "Preferences: Keyboard Shortcuts",
             PaletteCommand::ClearPathFilter => "View: Clear Path Filter from Graph",
             PaletteCommand::AddRemote => "Git: Add Remote…",
+            PaletteCommand::EditRemoteUrl => "Git: Edit Remote URL…",
             PaletteCommand::PruneRemotes => "Git: Prune All Remotes",
             PaletteCommand::ToggleCommitSignoff => "Git: Toggle Commit Sign-off (--signoff)",
             PaletteCommand::ToggleCommitGpgSign => "Git: Toggle Commit Signing (GPG / SSH)",
@@ -1124,7 +1135,9 @@ impl PaletteCommand {
             ViewLfsLocks | LfsPrune | LfsPull | LfsFetchAll if !c.uses_lfs => Some(
                 "This repository does not use Git LFS: no pattern of the top-level .gitattributes has filter=lfs, and it has no LFS files",
             ),
-            Fetch | PruneRemotes | CheckoutPullRequest | RefreshPullRequests if !c.has_remotes => {
+            Fetch | PruneRemotes | EditRemoteUrl | CheckoutPullRequest | RefreshPullRequests
+                if !c.has_remotes =>
+            {
                 Some(NO_REMOTE)
             }
             Pull | PullMerge | PullRebase | PullFastForwardOnly | PullFrom | Push | PushTo
@@ -1497,7 +1510,7 @@ impl PaletteCommand {
             OpenRepo | OpenRecent | OpenRecentHere | RevealInFileManager => Codicon::FolderOpen,
             OpenRecentInBackground | ToggleRepositoriesView => Codicon::Repo,
             MoveRepoToCategory => Codicon::Folder,
-            CloneRepo | AddRemote => Codicon::Cloud,
+            CloneRepo | AddRemote | EditRemoteUrl => Codicon::Cloud,
             InitRepo => Codicon::Repo,
             OpenInEditor => Codicon::Edit,
             OpenSettings | OpenAiSettings | LfsOpenSettings | RerereToggle => Codicon::Settings,
@@ -2523,7 +2536,7 @@ mod tests {
             removable_worktrees: true,
             worktrees_unreadable: false,
             operation: Some("rebase".to_string()),
-            dropping: false,
+            rebase_as: Default::default(),
             has_conflicts: false,
             conflicts_restartable: true,
             open_conflict_sides: true,
@@ -2649,7 +2662,7 @@ mod tests {
             PaletteCommand::ContinueOperation.title_in(&context),
             "Git: Continue Rebase"
         );
-        context.dropping = true;
+        context.rebase_as = crate::inspector::operation_panel::RebaseAs::Drop;
         assert_eq!(
             PaletteCommand::ContinueOperation.title_in(&context),
             "Git: Continue Drop"
@@ -2662,6 +2675,16 @@ mod tests {
             PaletteCommand::SkipCommit.title_in(&context),
             "Git: Skip the Commit the Drop Stopped At…"
         );
+        // A cherry-pick of the graph is a rebase for git, named a cherry-pick (D27).
+        context.rebase_as = crate::inspector::operation_panel::RebaseAs::CherryPick;
+        assert_eq!(
+            PaletteCommand::ContinueOperation.title_in(&context),
+            "Git: Continue Cherry-pick"
+        );
+        assert_eq!(
+            PaletteCommand::AbortOperation.title_in(&context),
+            "Git: Abort Cherry-pick…"
+        );
         context.operation = Some("am".into());
         assert_eq!(
             PaletteCommand::ContinueWithoutHooks.title_in(&context),
@@ -2669,7 +2692,7 @@ mod tests {
         );
         // A merge is finished by a commit, as its panel says, and has no commit to skip.
         context.operation = Some("merge".into());
-        context.dropping = false;
+        context.rebase_as = crate::inspector::operation_panel::RebaseAs::Rebase;
         assert_eq!(
             PaletteCommand::ContinueOperation.title_in(&context),
             "Git: Commit and Merge"
@@ -2797,7 +2820,7 @@ mod tests {
         let mut palette = CommandPaletteModal::new();
         let mut context = everything();
         context.operation = Some("rebase".into());
-        context.dropping = true;
+        context.rebase_as = crate::inspector::operation_panel::RebaseAs::Drop;
         palette.set_context(context);
         let at = |palette: &CommandPaletteModal, pattern: &str| {
             palette

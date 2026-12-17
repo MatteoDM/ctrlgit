@@ -716,6 +716,11 @@ pub struct OperationDetail {
     /// (`interactive_rebase::drop_commits`), stopped on a conflict.
     #[serde(default)]
     pub dropping: bool,
+    /// The rebase is a cherry-pick of the graph (`git rebase -i HEAD`, decision D27), stopped
+    /// on a conflict or a hook: the window calls it a cherry-pick
+    /// (`interactive_rebase::is_cherry_pick_in_progress`).
+    #[serde(default)]
+    pub picking: bool,
     /// With nothing in conflict, whether the staged files of the step are conflicts resolved
     /// (git's resolve-undo records, `ops::has_resolutions`), which *Restart Conflicts* can put
     /// back. Else they are the commit's own changes, as when a hook stopped a step that never

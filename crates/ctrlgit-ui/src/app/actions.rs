@@ -1139,7 +1139,7 @@ impl CtrlGitApp {
             }),
             worktrees_unreadable: repo.is_some_and(|r| r.worktrees_error.is_some()),
             operation: repo.and_then(|r| r.operation.clone()),
-            dropping: self.drop_in_progress(),
+            rebase_as: self.rebase_as(),
             has_conflicts: repo
                 .is_some_and(|r| !r.conflict_files.is_empty() || !r.working.conflicts.is_empty()),
             conflicts_restartable: self.conflicts_restartable(),
@@ -1401,6 +1401,7 @@ impl CtrlGitApp {
                 self.request_destructive(DestructiveAction::DropStash { stash_ref: value });
             }
             PickKind::DeleteTag => self.request_destructive(self.delete_tags(vec![value])),
+            PickKind::EditRemoteUrl => self.open_edit_remote_url(&value),
             PickKind::OpenRecent => self.open_repository(value),
             PickKind::OpenRecentHere => self.open_repository_here(value),
             PickKind::OpenRecentInBackground => self.open_repository_in_background(value),
@@ -1675,13 +1676,13 @@ impl CtrlGitApp {
                     let commit = repo
                         .and_then(|r| r.operation_detail.as_ref())
                         .and_then(|detail| detail.commit.clone());
-                    let dropping = self.drop_in_progress();
+                    let rebase_as = self.rebase_as();
                     self.open_dialog(
                         self.repo_root.clone(),
                         PromptModal::SkipCommitConfirm {
                             operation,
                             commit,
-                            dropping,
+                            rebase_as,
                         },
                     );
                 }
@@ -1690,12 +1691,12 @@ impl CtrlGitApp {
             PaletteCommand::AbortOperation => {
                 if let Some(operation) = self.repo_state.as_ref().and_then(|r| r.operation.clone())
                 {
-                    let dropping = self.drop_in_progress();
+                    let rebase_as = self.rebase_as();
                     self.open_dialog(
                         self.repo_root.clone(),
                         PromptModal::AbortOperationConfirm {
                             operation,
-                            dropping,
+                            rebase_as,
                         },
                     );
                 }
@@ -1974,6 +1975,28 @@ impl CtrlGitApp {
             }
             PaletteCommand::PruneRemotes => {
                 self.prune_all_remotes();
+            }
+            // The remote is chosen, as in REMOTE: never guessed (`feature-completeness`).
+            PaletteCommand::EditRemoteUrl => {
+                let items = self
+                    .repo_state
+                    .as_ref()
+                    .map(|repo| {
+                        repo.remote_details
+                            .iter()
+                            .map(|remote| PickItem {
+                                label: remote.name.clone(),
+                                detail: remote.fetch_url.clone().unwrap_or_default(),
+                                value: remote.name.clone(),
+                            })
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                self.command_palette.open_pick(
+                    PickKind::EditRemoteUrl,
+                    "Edit the URLs of remote",
+                    items,
+                );
             }
             PaletteCommand::ToggleCommitSignoff => {
                 self.inspector_state.signoff = !self.inspector_state.signoff;

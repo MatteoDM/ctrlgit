@@ -52,8 +52,12 @@ can be reordered, reworded, squashed or dropped.
 - **After**: **Cherry-picked N commits onto <branch>.** (the commits HEAD has that it had not before, one `git rev-list`
   on the job's thread), and the graph selects the commits made in place of those picked; with a merge **Cherry-picked
   N commit(s), keeping parent N**, the selection left as it was. A
-  conflict stops it (`operation.panel`): the editor's plan shows as a rebase there (*Rebase in progress*,
-  **Continue Rebase**), a `git cherry-pick -m` as a cherry-pick (*Cherry-pick in progress*).
+  conflict stops it (`operation.panel`), called a cherry-pick either way (D27): *Cherry-pick in progress*, *Cherry-pick
+  Conflicts*, *Picking commit <short hash> onto <branch>*, **Continue Cherry-pick**, **Abort** asking *Abort
+  Cherry-pick*, the palette's *Git: Continue Cherry-pick* and *Git: Abort Cherry-pick…*. The editor's plan is a rebase
+  for git: CtrlGit knows it by `rebase-merge/ctrlgit-cherry-pick` (`interactive_rebase::CHERRY_PICK_MARKER`, written
+  when it stops, gone with git's folder), continues, skips and aborts it as a rebase, with a rebase's hooks, and a
+  terminal goes on with `git rebase --continue` or `--abort`, not `git cherry-pick`.
 - **Refuses**: *Could not read the selected commits: <error>*; **Cannot cherry-pick: <error>** (*'<hash>' is not a
   commit of this repository.*); at Start: *Cannot cherry-pick: the plan was made for '<onto>', and '<now>' is checked
   out now. Open the editor again.*, *Finish or abort the operation in progress first.*; Start disabled while *Every
@@ -69,14 +73,8 @@ can be reordered, reworded, squashed or dropped.
   `app/e2e_tests/diffs.rs::e2e_rebase_editor_cherry_picks_selected_commits_dropping_one`,
   `app/e2e_tests/diffs.rs::pick_cherry_pick__e2e_the_commits_made_are_selected_and_counted`,
   `app/e2e_tests/rewrite.rs::e2e_cherry_pick_without_prompt_applies_right_away`,
-  `tests/replay_git_versions.rs::pick_cherry_pick__keeps_the_graph_order_with_each_git`.
-- **Differs**: the plan is `git rebase -i --autostash HEAD` (`crates/ctrlgit-core/src/interactive_rebase.rs`), which
-  decision D27 keeps, but the window calls a stop a rebase: the panel says *Rebase Conflicts* and *Rebasing <branch>
-  onto <branch>*, with **Continue Rebase** and **Abort Rebase**, where D27 wants *Cherry-pick Conflicts*, *Picking
-  <source> onto <target>* and buttons that name the cherry-pick; and the guide does not say that a terminal goes on with `git rebase --continue`, not
-  `git cherry-pick --continue`. Done when a cherry-pick from the graph or the Reflog stopped on a conflict shows the
-  cherry-pick's title, subtitle and buttons, with an e2e test named after this card (found in phase 5 of the 0.32
-  plan).
+  `tests/replay_git_versions.rs::pick_cherry_pick__keeps_the_graph_order_with_each_git`,
+  `app/e2e_tests/diffs.rs::pick_cherry_pick__e2e_a_stop_on_a_conflict_is_called_a_cherry_pick`.
 
 Acceptance:
 
@@ -91,6 +89,9 @@ Acceptance:
       and 2.56.
 - [ ] Checking out another branch while the editor is open makes **Start Cherry-Pick** refuse with *Cannot
       cherry-pick: the plan was made for 'main', and 'other' is checked out now. Open the editor again.*
+- [ ] A commit of `topic` picked onto `main` that conflicts shows *Cherry-pick in progress*, *Cherry-pick Conflicts*,
+      *Picking commit <short hash> onto main* and **Continue Cherry-pick**, never *Rebase*; **Abort** asks *Abort
+      Cherry-pick* and puts `main` back where it was.
 
 ### `pick.revert` — Revert commits
 

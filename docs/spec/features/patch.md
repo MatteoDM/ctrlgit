@@ -212,7 +212,8 @@ choice.
   path:* (`<repo>-<target>.zip` in the repository's top folder, `/` of the target as `-`); **Export Archive**, enabled
   with a target and a path.
 - **Plan**: `git archive --format=zip|tar.gz|tar --output=<path> [--prefix=<prefix>/] <target>` (the format from the
-  path's extension: `.tar.gz` or `.tgz`, `.tar`, else zip).
+  path's extension: `.tar.gz` or `.tgz`, `.tar`, else zip). A relative path is under the repository's top folder, as
+  for a patch; its folder is created there first.
 - **Thread**: background, a queued job (*Exporting archive to '<path>'*).
 - **Danger**: None (a file of that name is overwritten); nothing changes in the repository.
 - **Undo**: nothing to undo in the repository.
@@ -221,11 +222,8 @@ choice.
   empty"; git's refusal of an unknown target.
 - **Uses**: `graph.select-commit`, `reflog.show`.
 - **Tested by**: `ctrlgit-core/tests/test_repo.rs::test_patch_and_archive_ops`,
-  `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`.
-- **Differs**: a relative destination has its folder created where the app was started
-  (`crates/ctrlgit-core/src/ops/patch.rs:1260`, `create_dir_all` on the path as typed), while git writes the archive
-  relative to the repository: unlike a patch (`in_repository`, patch.rs:527), `out/x.zip` fails when the repository has
-  no `out` folder. The guide does not document the archive export.
+  `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`,
+  `ctrlgit-core/tests/patch_files.rs::patch_export_archive__a_relative_destination_is_written_under_the_repository`.
 
 Acceptance:
 
@@ -237,5 +235,5 @@ Acceptance:
 - [ ] With one commit selected in the graph, the palette's command is titled *Git: Export Selected Commit as Archive
       (.zip / .tar.gz)…* and opens **Export Archive** with that commit.
 - [ ] In a repository with no commit, the command is dimmed with "The repository has no commit yet".
-- [ ] A relative destination `out/x.zip` is written under the repository's top folder (fails today when `out` does not
-      exist there).
+- [ ] A relative destination `out/x.zip` is written under the repository's top folder, `out` created there; no
+      folder appears where CtrlGit was started.

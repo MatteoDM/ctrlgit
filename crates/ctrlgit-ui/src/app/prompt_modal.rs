@@ -3,6 +3,11 @@
 //! closes (`DialogRun`), so git never runs on the UI thread.
 
 use super::*;
+use crate::inspector::operation_panel::RebaseAs;
+
+/// The operation *Discard All Changes* names for a cherry-pick of the graph in progress: a
+/// rebase for git, which the discard leaves in progress (D27).
+pub(crate) const PICKING: &str = "cherry-pick of the graph";
 
 /// Irreversible actions that must be confirmed before they run.
 #[derive(Debug, Clone)]
@@ -638,8 +643,8 @@ pub enum PromptModal {
     },
     AbortOperationConfirm {
         operation: String,
-        /// The rebase is a drop of commits from the graph: said as a drop.
-        dropping: bool,
+        /// What a rebase is to the user: a drop or a cherry-pick of the graph is said as one.
+        rebase_as: RebaseAs,
     },
     /// The repository at `path` has settings or hooks of its own that run commands (`trust.rs`):
     /// it opens only if the user trusts it, under `key`.
@@ -748,8 +753,8 @@ pub enum PromptModal {
         operation: String,
         /// The commit being skipped (short hash), when known.
         commit: Option<String>,
-        /// The rebase is a drop of commits from the graph: said as a drop.
-        dropping: bool,
+        /// What a rebase is to the user: a drop or a cherry-pick of the graph is said as one.
+        rebase_as: RebaseAs,
     },
     StashSave {
         message: String,
@@ -1635,10 +1640,13 @@ fn destructive_question_counting(
                     _ => "Discard all and end the revert",
                 },
             ),
-            Some(op @ ("rebase" | "drop")) => (
+            // A cherry-pick of the graph is a rebase for git (D27): the discard leaves it in
+            // progress, as a rebase's.
+            Some(op @ ("rebase" | "drop" | PICKING)) => (
                 format!(
-                    "Discard all uncommitted changes? Staged and unstaged edits, the files you resolved included, will be reverted, and untracked files {}. The {op} stays in progress at the commit it stopped on. {}",
+                    "Discard all uncommitted changes? Staged and unstaged edits, the files you resolved included, will be reverted, and untracked files {}. The {} stays in progress at the commit it stopped on. {}",
                     untracked_go(),
+                    if op == PICKING { "cherry-pick" } else { op },
                     undo_note()
                 ),
                 "Discard all changes",
@@ -2645,7 +2653,14 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         } => "Where to Push?",
         PromptModal::PushTo { .. } => "Push To",
         PromptModal::PullFrom { .. } => "Pull From",
-        PromptModal::AbortOperationConfirm { dropping: true, .. } => "Abort Drop",
+        PromptModal::AbortOperationConfirm {
+            rebase_as: RebaseAs::Drop,
+            ..
+        } => "Abort Drop",
+        PromptModal::AbortOperationConfirm {
+            operation,
+            rebase_as: RebaseAs::CherryPick,
+        } if operation == "rebase" => "Abort Cherry-pick",
         PromptModal::AbortOperationConfirm { operation, .. } => match operation.as_str() {
             "rebase" => "Abort Rebase",
             "cherry-pick" => "Abort Cherry-pick",
@@ -2919,10 +2934,11 @@ pub(super) fn render_prompt_modal(
                             );
                         });
                     }
-                    PromptModal::AbortOperationConfirm { operation, dropping } => {
+                    PromptModal::AbortOperationConfirm { operation, rebase_as } => {
+                        let dropping = &(*rebase_as == RebaseAs::Drop);
                         let name = match operation.as_str() {
                             "am" => "patch",
-                            _ if *dropping => "drop",
+                            "rebase" => rebase_as.noun(),
                             _ => operation.as_str(),
                         };
                         let btn_label = format!("Abort {name}");
@@ -3783,9 +3799,9 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::SkipCommitConfirm { operation, commit, dropping } => {
+                    PromptModal::SkipCommitConfirm { operation, commit, rebase_as } => {
                         let patch = operation == "am";
-                        let operation_name = if *dropping { "drop" } else { operation.as_str() };
+                        let operation_name = if operation == "rebase" { rebase_as.noun() } else { operation.as_str() };
                         let what = if patch {
                             "this patch".to_string()
                         } else {
@@ -3811,7 +3827,15 @@ pub(super) fn render_prompt_modal(
                                     // The operation in the label: a hook may stop the next commit,
                                     // and the note names it (`hooks::hooked_operation_of`).
                                     let noun = if operation == "am" { "patch" } else { operation_name };
-                                    let label = if patch { "Skipping this patch".to_string() } else { format!("Skipping {what} of the {noun}") };
+                                    // A cherry-pick of the graph is a rebase's skip for git, and
+                                    // its hooks a rebase's (D27).
+                                    let label = if patch {
+                                        "Skipping this patch".to_string()
+                                    } else if operation == "rebase" && *rebase_as == RebaseAs::CherryPick {
+                                        format!("Skipping {what}{}", super::conflicts::PICK_SKIP_END)
+                                    } else {
+                                        format!("Skipping {what} of the {noun}")
+                                    };
                                     *run = DialogRun::job(queue(label, None, move |root| {
                                         skip_operation(root, &operation)
                                             .map(|()| format!("Skipped {what}"))

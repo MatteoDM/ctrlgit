@@ -149,15 +149,17 @@ roadmap, e [`risks.md`](spec/risks.md) rimanda a lei. Le schede sono controllate
 fase 6 della 0.32 ([`reviews/PASSATA_SPECIFICA_0.32.md`](reviews/PASSATA_SPECIFICA_0.32.md)). M0, il
 controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
 
-- [ ] **M1 — Niente si perde senza chiedere** ([M1](spec/roadmap.md#m1--nothing-lost-without-asking)):
-  11 schede, i rischi RS1, RS2 e RS9. La fase 1 del piano 0.34 (16/12/2026) ha chiuso `undo.undo`,
-  `settings.theme` e `app.show-working-changes` e tolto RS1; restano (fase 2 del piano) le 8 schede, RS2 e RS9:
-  le azioni distruttive o sul remoto sbagliato senza la conferma promessa, i
-  messaggi sbagliati dopo uno stash applicato in conflitto o una ricerca dei commit persi annullata, il
-  cherry-pick che resta un rebase ma si chiama cherry-pick nella finestra (D27, era la voce *Il cherry-pick
-  fermo su un conflitto si chiama Rebase Conflicts*). **M.**
+- [x] **M1 — Niente si perde senza chiedere** ([M1](spec/roadmap.md#m1--nothing-lost-without-asking)):
+  11 schede, i rischi RS1, RS2 e RS9. **Chiusa** con le fasi 1 (16/12/2026: `undo.undo`, `settings.theme`,
+  `app.show-working-changes`, RS1 tolto) e 2 (17/12/2026) del piano 0.34: lo stash applicato in conflitto dice che
+  lo stash resta e niente da continuare, la ricerca dei commit persi annullata non dice più *No lost commits* e si
+  ferma col cambio di repository, il cherry-pick fermo si chiama cherry-pick (D27, era la voce *Il cherry-pick fermo su
+  un conflitto si chiama Rebase Conflicts*), *Use separate Push URL* tolto toglie i `pushurl` (e *Git: Edit Remote
+  URL…* nella palette), l'archivio con destinazione relativa va nel repository, `tag.delete-remote` ha il suo test;
+  RS9 tolto, RS2 resta solo per `settings.import` e passa a M2.
 - [ ] **M2 — Impostazioni che non si perdono mai**
-  ([M2](spec/roadmap.md#m2--settings-that-are-never-lost)): 3 schede, i rischi RS3 e RS13. Il
+  ([M2](spec/roadmap.md#m2--settings-that-are-never-lost)): 3 schede, i rischi RS2 (`settings.import`, da M1), RS3
+  e RS13. Il
   `config.json` illeggibile sovrascritto con i valori di partenza, più istanze senza lock, i test che
   leggono la configurazione git dello sviluppatore. Serve prima la risposta di Matteo a Q4–Q6 di
   [`decisions.md`](spec/decisions.md#open-questions). **M.**
@@ -1017,6 +1019,20 @@ Pull request e CI (dallo stesso piano):
   scelta da fare per tutti i servizi insieme.
 
 ### Bassa priorità
+
+- [ ] **Edit Remote URL e un `pushInsteadOf`** (fase 2 del piano 0.34, 17/12/2026). La finestra prende i due
+  indirizzi da `git remote -v`, che scrive l'indirizzo di push già riscritto da `url.<base>.pushInsteadOf`: un remote
+  senza `pushurl` si apre con *Use separate Push URL* spuntato, e *Save Changes* scrive quell'indirizzo come
+  `pushurl`. Il push va dove andava, ma la regola non vale più per quel remote (anche se poi si cambia la fetch URL).
+  Com'era prima della fase 2, che ha corretto solo la spunta tolta. **Fatto quando** la finestra legge
+  `remote.<nome>.pushurl` invece di `git remote -v` (una lettura in più all'apertura del dialogo, fuori dal thread
+  della finestra) e spunta solo un `pushurl` vero, con un test. **S.**
+- [ ] **I casi rari lasciati dalla fase 2 del piano 0.34** (17/12/2026). (1) Un `~` scritto nella destinazione
+  dell'archivio (e di una patch) non è la cartella dell'utente: diventa una cartella `~` nel repository; la guida dice
+  di dare il percorso intero. (2) *Edit Remote URL* toglie i `pushurl` di `.git/config` (`git config --local`): uno in
+  un file incluso (`include.path`) o in `config.worktree` resta, e il push non va alla fetch URL. **Fatto quando**
+  il `~` iniziale si espande come in una shell, e i `pushurl` si leggono con l'origine (`--show-origin`) e si tolgono
+  dal loro file o la finestra dice dove sono; ognuno con un test. **S.**
 
 - [ ] **Un `core.worktree` relativo di un worktree collegato si risolve a testo su Windows** (contro-revisione della
   fase 1d del piano 0.34, 16/12/2026, solo lettura). In `trust.rs::working_tree_elsewhere` la cartella Git di un

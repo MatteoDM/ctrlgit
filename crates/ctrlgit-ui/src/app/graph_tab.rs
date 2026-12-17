@@ -174,12 +174,12 @@ impl CtrlGitApp {
                                         .as_ref()
                                         .and_then(|repo| repo.operation_detail.as_ref())
                                         .and_then(|detail| detail.commit.clone());
-                                    let dropping = self.drop_in_progress();
-                                    self.open_dialog(self.repo_root.clone(), PromptModal::SkipCommitConfirm { operation, commit, dropping });
+                                    let rebase_as = self.rebase_as();
+                                    self.open_dialog(self.repo_root.clone(), PromptModal::SkipCommitConfirm { operation, commit, rebase_as });
                                 }
                                 InspectorAction::AbortOperation(operation) => {
-                                    let dropping = self.drop_in_progress();
-                                    self.open_dialog(self.repo_root.clone(), PromptModal::AbortOperationConfirm { operation, dropping });
+                                    let rebase_as = self.rebase_as();
+                                    self.open_dialog(self.repo_root.clone(), PromptModal::AbortOperationConfirm { operation, rebase_as });
                                 }
                                 InspectorAction::MarkResolved(paths) => {
                                     self.mark_conflicts_resolved(paths, false);

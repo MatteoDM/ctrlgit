@@ -10,6 +10,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 /// (`ops::lost_commits`) instead of a reflog.
 pub const LOST_COMMITS: &str = "Lost commits";
 
+/// What the list of lost commits says once its search ended before it finished (**Cancel**, a
+/// failure): never that nothing is lost.
+pub const LOST_SEARCH_UNFINISHED: &str =
+    "The search did not finish, so nothing is listed. Reload to search again.";
+
 /// A search for lost commits running on its thread, which `cancel` stops.
 #[derive(Debug, Clone)]
 pub struct LostRead {
@@ -57,6 +62,9 @@ pub struct ReflogState {
     pub loaded_key: Option<String>,
     /// The search for lost commits, while it runs.
     pub lost: Option<LostRead>,
+    /// The last search for lost commits ended before it finished (stopped, or failed): the
+    /// empty list says so, never that nothing is lost.
+    pub lost_unfinished: bool,
 }
 
 impl ReflogState {
@@ -69,6 +77,7 @@ impl ReflogState {
     pub fn stop_lost_search(&mut self) {
         if let Some(read) = self.lost.take() {
             read.cancel.store(true, Ordering::Relaxed);
+            self.lost_unfinished = true;
         }
     }
 }
@@ -88,6 +97,7 @@ impl Default for ReflogState {
             dirty: true,
             loaded_key: None,
             lost: None,
+            lost_unfinished: false,
         }
     }
 }
@@ -197,6 +207,7 @@ impl CtrlGitApp {
         self.reflog_state.dirty = false;
         self.reflog_state.loaded_key = Some(key);
         self.reflog_state.stop_lost_search();
+        self.reflog_state.lost_unfinished = false;
         self.reflog_state.entries.clear();
         self.reflog_state.last_filter.clear();
         self.reflog_state.filtered_indices.clear();
@@ -218,7 +229,11 @@ impl CtrlGitApp {
                     cancel,
                 })
             }
-            Err(e) => self.set_status(format!("Could not look for lost commits: {e}")),
+            Err(e) => {
+                // Not searched: the list must not say nothing is lost.
+                self.reflog_state.lost_unfinished = true;
+                self.set_status(format!("Could not look for lost commits: {e}"))
+            }
         }
     }
 
@@ -241,10 +256,12 @@ impl CtrlGitApp {
         }
         match found {
             Err(e) if ctrlgit_core::git::exec::is_cancelled(&e.to_string()) => {
+                self.reflog_state.lost_unfinished = true;
                 self.set_status("Stopped looking for lost commits");
             }
             Err(e) => {
                 self.reflog_state.entries.clear();
+                self.reflog_state.lost_unfinished = true;
                 self.set_status(format!("Could not look for lost commits: {e}"));
             }
             Ok(commits) => {
@@ -413,7 +430,9 @@ impl CtrlGitApp {
                                 }
                             } else {
                                 ui.label(
-                                    egui::RichText::new(if lost {
+                                    egui::RichText::new(if lost && self.reflog_state.lost_unfinished {
+                                        "stopped".to_string()
+                                    } else if lost {
                                         format!("{total_count} lost")
                                     } else {
                                         format!("{total_count} entries")
@@ -627,6 +646,8 @@ impl CtrlGitApp {
                     ui.label(
                         egui::RichText::new(if lost && self.reflog_state.lost.is_some() {
                             "Looking for commits nothing reaches any more…"
+                        } else if lost && self.reflog_state.lost_unfinished {
+                            LOST_SEARCH_UNFINISHED
                         } else if lost && self.reflog_state.entries.is_empty() {
                             "No lost commits: every commit is on a branch, a tag, a stash or a reflog. Commits only a reflog holds are listed under HEAD and the branches."
                         } else if self.reflog_state.entries.is_empty() {
