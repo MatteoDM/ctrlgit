@@ -63,7 +63,7 @@ falso (`diff.hex-diff`, fase 8).
 | 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | da fare |
 | 4 | Ciò che rompe l'app: crash log senza backtrace, worktree con `-z`, thread senza `run_caught`, immagini, reword a metà operazione | M | da fare |
 | 5 | M6: la guida dice il vero (5 schede: per ognuna si sceglie se cambia il codice o la guida) | S–M | da fare |
-| 6a | M3, prima parte: il conteggio per thread; le letture di `git config` e del disco di Settings, apertura, storia, AI | M | da fare |
+| 6a | M3, prima parte: il conteggio per thread; le letture di `git config` e del disco di Settings, apertura, storia (il kernel fino in fondo: ISO-8859-1, righe più leggere), AI | M–L | da fare |
 | 6b | M3, seconda parte: i `git add` dei conflitti in coda, rerere, pannello dell'operazione, `update-refs`, push dei sottomoduli | M | da fare |
 | 6c | M3, terza parte: il blame (tutta la scheda), la vista di un file, gli attributi di LFS, i budget | M | da fare |
 | 7 | I repository con centinaia di sottomoduli: l'apertura e le scansioni a ogni refresh | M | da fare |
@@ -255,7 +255,13 @@ Dalla voce *Difetti del codice trovati dalla passata sui documenti*:
 - le immagini BMP, ICO e TIFF mandate al visore che non le legge: su Linux falliscono tutte e tre; su Windows BMP si
   legge e su macOS TIFF, perché altri crate accendono quei formati (domanda D-A); il test che fallisce prima usa ICO,
   o gira su Linux;
-- riformulare l'ultimo commit durante un'operazione ferma (domanda D-B), legato alla fase 1 (il messaggio a un `edit`).
+- riformulare l'ultimo commit durante un'operazione ferma (domanda D-B), legato alla fase 1 (il messaggio a un `edit`);
+- **il reword di un commit vecchio in un'altra codifica** (trovato dall'analisi d'impatto del 17/12/2026, c'era già):
+  `rewrite_commit_object` (`ops/reword.rs:182-228`) sul commit riformulato toglie l'intestazione `encoding` ma copia la
+  riga `author` con i byte Latin-1 grezzi (il nuovo commit, ora UTF-8, ha un nome d'autore non valido), e sui
+  discendenti tiene `encoding ISO-8859-1` ma scrive il committer UTF-8 di `git var`. git (amend, rebase) converte con
+  `repo_logmsg_reencode`. Il test di oggi (`ops/tests.rs:206`) usa solo nomi ASCII: uno nuovo con un autore Latin-1, che
+  fallisce prima.
 
 **Fatto quando:** ognuno è corretto con il suo test; i punti di questa voce che vanno nella fase 8 (testi e colori)
 sono detti lì.
@@ -281,6 +287,74 @@ M3, 14 schede (RS4, RS5, e RS14 per QA15–QA19), divise in tre fasi:
   [`repo.open`](../spec/features/repo.md) (`commit.gpgSign` a ogni apertura e cambio di scheda),
   [`graph.load-more`](../spec/features/graph.md) (`rev-list --count`), [`ai.commit-message`](../spec/features/ai.md)
   (la ricerca della CLI).
+  - **In `graph.load-more`, subito dopo il conteggio per thread: la storia che si ferma** (dall'analisi dei due client sul kernel Linux, 17/12/2026;
+    aggiunto al piano da Matteo lo stesso giorno). Il kernel (1 510 630 commit) oggi non si scorre fino in fondo: 1 000
+    righe in 193 ms, un milione in 85 s, poi dopo 600 s si è fermi a 1 255 075 righe (2,0 GB di heap, picco 5,5 GB). La
+    causa: 212 commit dell'agosto 2011 con `encoding ISO-8859-1`. La camminata in-process li rifiuta
+    (`git/inproc_state.rs:129-132`), la lettura completa che segue (`Reload`) ricammina fino allo stesso commit e fallisce
+    di nuovo, e da lì CtrlGit passa per sempre a `git log --skip=N` (`repo.rs:1343-1395`): ogni pagina da 500 rilegge
+    1,2 milioni di commit. Correzione (S, rischio basso), con la regola stretta che l'analisi d'impatto del 17/12 ha
+    verificato contro il codice di git (`pretty.c`, `utf8.c`):
+    - un solo aiuto, usato dai **tre** lettori che oggi rinunciano (la camminata `LogWalk::next` e `range_commits` in
+      `git/inproc_state.rs`, `commit_detail` in `git/inproc.rs`) e da `inproc_push::rewritten_here`, che oggi non controlla la codifica e mostra
+      U+FFFD dove git mostra il testo (senza farlo fallire: un errore lì toglie *Force Push* dalla toolbar);
+    - git converte **tutti** i campi (autore, committer, messaggio), non solo il messaggio: si convertono i campi che gix
+      ha già separato dai byte grezzi, mai il buffer intero riletto (gix toglie gli spazi Unicode, git no);
+    - si decodifica **solo** ISO-8859-1 e i suoi nomi (`ISO-8859-1`, `ISO8859-1`, `ISO_8859-1`, `LATIN1`, `LATIN-1`,
+      maiuscole indifferenti), byte per carattere (`b as char`), come fa iconv: **non** con `encoding_rs`, che lo
+      tratta come windows-1252 e cambierebbe i byte 0x80–0x9F; un commit con un byte NUL resta a git (git lo tronca);
+    - ogni altra codifica (Shift_JIS, cp1252, un nome sconosciuto o vuoto) resta a git come oggi: le tabelle di iconv e
+      di `encoding_rs` differiscono, e un byte non valido fa uscire grezzo l'intero commit;
+    - l'intestazione `encoding` si cerca anche fra le intestazioni extra (gix la riconosce solo subito dopo
+      `committer`, git ovunque): oggi i tre controlli non la vedono e mostrano testo sbagliato.
+
+    Niente scrive indietro il testo letto in-process (reword, amend e rebase leggono con git): nessun messaggio può
+    essere riscritto nella codifica sbagliata per colpa di questo passo. Prima di scrivere il codice si conta quali
+    nomi di codifica usa davvero il kernel (`git log --all --format=%e | sort | uniq -c`).
+
+    I test (fixture scritte con `git hash-object -t commit`, perché su Windows le variabili d'ambiente non portano byte
+    Latin-1): in `inproc_vs_cli.rs` il commit Latin-1 dentro `graph_log_matches_git`,
+    `graph_show__a_latin1_commit_reads_in_process_as_git_log_reencodes_it`,
+    `graph_select_commit__the_detail_of_a_latin1_commit_is_what_git_show_gives`,
+    `pr_proposal__a_latin1_commit_gives_the_title_and_body_git_gives` (riscrive il test di oggi che si aspetta un
+    errore, righe 2399-2413), `graph_show__a_commit_in_an_encoding_not_decoded_here_is_left_to_git` (Shift_JIS, nome
+    sconosciuto, vuoto, intestazione fuori posto, NUL); in `history_pages.rs`
+    `graph_load_more__a_latin1_commit_past_the_first_page_is_read_in_process_without_a_full_read` e
+    `graph_load_more__a_commit_left_to_git_past_the_first_page_reads_on_with_git`;
+    (`history_pages.rs` riceve `#![allow(non_snake_case)]`, come `inproc_vs_cli.rs`, per i nomi della regola R11.1);
+    in `test_push_ops.rs` `sync_push_refused__a_rewritten_latin1_commit_is_named_as_git_names_it`; un test unitario sui
+    byte 0x80–0x9F.
+    Poi il benchmark sul kernel fino all'ultima riga (atteso circa 2,5 minuti), con il numero misurato in QA12 (oggi
+    cita 700 000 righe); QA9 (l'equivalenza con git) nomina le fixture Latin-1 di `inproc_vs_cli.rs`;
+    `ARCHITECTURE.md:364` (oggi: "commits in another encoding are left to git") e `:420` (fra ciò che passa a git), le
+    schede `graph.load-more`, `graph.show`, `pr.proposal`, il `CHANGELOG`.
+  - **Righe più leggere, la parte sicura** (dall'analisi d'impatto del 17/12/2026, scelta da Matteo lo stesso giorno;
+    nessun comportamento cambia, le righe non sono mai scritte su disco):
+    1. prima, il test che manca: il grafo di un repository `--object-format=sha256` uguale a `git log` (oggi un test fa
+       un reword in un repository SHA-256, ma nessuno ne confronta il grafo con `git log`; le letture in-process lo
+       lasciano a git, e gix è compilato solo con `sha1`);
+    2. via `Row.graph` e i tipi `GraphRow`/`GraphLine` del core, mai letti (S; circa −56 byte a riga);
+    3. autore ed email condivisi fra le righe come `Arc<str>` (M, rischio basso): l'interner sta in `HistoryWalk` (viaggia
+       con il cursore e con la prima pagina tenuta, si libera con l'ultima scheda che lo usa; mai uno statico globale),
+       uno per chiamata nella ricerca e in `get_commits`; byte esatti, senza normalizzare; i confronti fra stati
+       (`refresh.rs` `replacements`, la selezione dopo un reword) restano sul contenuto; `Serialize` con
+       `serialize_with` (il test `inproc_setting.rs` confronta lo stato in JSON); da riscrivere la stima in byte di
+       `keep_first_page` (il limite di 8 MB) e la riga CHECK del benchmark (`e2e_tests/bench.rs:200-240`).
+
+    Numeri prima e dopo con `bench_graph_navigation` sul kernel (MB vivi, byte a riga, fotogrammi) e
+    `bench_history_pages`. **Non** in questa fase: gli hash e i genitori come tipo compatto (L, rischio medio: SHA-256,
+    hash abbreviati, percorsi a ogni fotogramma, le camminate degli antenati), da decidere con i passi 3 e 4
+    dell'analisi (commit-graph nella camminata, il modello a indice).
+  - **Con la correzione della codifica, se Matteo lo vuole (piccolo, solo letture):** `--encoding=UTF-8` sulle letture
+    del testo dei commit che non lo passano: il grafo, la ricerca, i dettagli e il push rifiutato (`repo.rs:1386,
+    1756, 2427, 2515, 2573, 2591`, `git show` a `repo.rs:2109`, `ops/remote.rs:1972`), e anche bisect (`bisect.rs:200`),
+    la storia di un file (`ops/history.rs:332`, `ops/line_history.rs:48`), i commit persi (`ops/lost.rs:86`), gli stash
+    (`ops/stash.rs:531`), il piano del rebase interattivo (`interactive_rebase.rs:193, 284, 787`) e `ops/remote.rs:2045`. Oggi con
+    `i18n.logOutputEncoding` diverso da UTF-8 le righe lette da git mostrano U+FFFD per ogni commit non ASCII, quelle
+    lette in-process no. Test: `graph_show__rows_are_utf8_whatever_i18n_log_output_encoding_says`.
+  - Nelle schede `graph.load-more` e [`graph.select-commit`](../spec/features/graph.md), due righe già sbagliate oggi:
+    `graph.select-commit` nomina `oldest_first`, che non esiste più, e il **Differs** di `graph.load-more` cita
+    `app.rs:5189-5192`, ora `5325-5333`.
 - **6b**: [`conflict.save`](../spec/features/conflict.md), [`conflict.mark-resolved`](../spec/features/conflict.md),
   [`conflict.open-in-merge-tool`](../spec/features/conflict.md) (i `git add` in coda),
   [`conflict.rerere-run`](../spec/features/conflict.md) (più la guida, che non nomina rerere),
