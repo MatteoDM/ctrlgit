@@ -1436,6 +1436,16 @@ fn e2e_a_first_start_outside_a_repository_shows_the_first_screen_and_runs_no_git
             ] {
                 assert_eq!(command.unavailable(&context), None, "{command:?}");
             }
+            // The *Init* tab asked git's defaults on a thread (one `git config` in the temporary
+            // folder); its command takes its id when it ends, so on a slow machine it could end
+            // after the `before` below and count as the second start's (CI, Windows, 17/12/2026).
+            d.run_until("the new repository's defaults read", |_| {
+                ctrlgit_core::get_git_command_log()
+                    .into_iter()
+                    .any(|entry| {
+                        entry.id > before && entry.command.starts_with("git config --includes")
+                    })
+            });
 
             // Started again from `/`, as a launcher does: the same.
             let root = folder.ancestors().last().unwrap().to_path_buf();

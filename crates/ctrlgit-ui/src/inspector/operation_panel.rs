@@ -10,17 +10,74 @@ use crate::theme::*;
 use ctrlgit_core::types::{FileChange, RepoState};
 use egui::{CornerRadius, Rect, Sense, Ui, pos2, vec2};
 
+/// What a rebase in progress is to the user: git sees a rebase in all three, and its continue,
+/// skip and abort are a rebase's.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RebaseAs {
+    #[default]
+    Rebase,
+    /// A drop of commits from the graph (`interactive_rebase::drop_commits`).
+    Drop,
+    /// A cherry-pick of the graph (`git rebase -i HEAD`, decision D27).
+    CherryPick,
+}
+
+impl RebaseAs {
+    /// What the rebase in progress in `repo` is, as its last read found it; `Rebase` when no
+    /// rebase is in progress.
+    pub fn of(repo: &RepoState) -> Self {
+        match repo.operation_detail.as_ref() {
+            Some(detail) if repo.operation.as_deref() == Some("rebase") && detail.dropping => {
+                Self::Drop
+            }
+            Some(detail) if repo.operation.as_deref() == Some("rebase") && detail.picking => {
+                Self::CherryPick
+            }
+            _ => Self::Rebase,
+        }
+    }
+
+    /// "rebase", "drop", "cherry-pick": the operation in a sentence.
+    pub fn noun(self) -> &'static str {
+        match self {
+            Self::Rebase => "rebase",
+            Self::Drop => "drop",
+            Self::CherryPick => "cherry-pick",
+        }
+    }
+
+    /// "Rebase", "Drop", "Cherry-pick": the operation in a title or on a button.
+    pub fn title(self) -> &'static str {
+        match self {
+            Self::Rebase => "Rebase",
+            Self::Drop => "Drop",
+            Self::CherryPick => "Cherry-pick",
+        }
+    }
+}
+
 /// Title, subtitle and the label of the finishing button for `kind`.
 pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String) {
     let detail = repo.operation_detail.as_ref();
     let source = detail.map(|d| d.source.as_str()).unwrap_or("?");
     let target = detail.map(|d| d.target.as_str()).unwrap_or("?");
+    let rebase_as = RebaseAs::of(repo);
     match kind {
         // A drop of commits from the graph (`interactive_rebase::drop_commits`) is a rebase.
-        "rebase" if detail.is_some_and(|d| d.dropping) => (
+        "rebase" if rebase_as == RebaseAs::Drop => (
             "Drop Conflicts".to_string(),
             format!("Dropping commits from {source}: replaying the ones after them onto {target}"),
             "Continue Drop".to_string(),
+        ),
+        // So is a cherry-pick of the graph (D27): said as a cherry-pick, the commit it stopped
+        // at onto the branch (`source`, the branch rebased, as for any rebase).
+        "rebase" if rebase_as == RebaseAs::CherryPick => (
+            "Cherry-pick Conflicts".to_string(),
+            match detail.and_then(|d| d.commit.as_deref()) {
+                Some(commit) => format!("Picking commit {commit} onto {source}"),
+                None => format!("Picking onto {source}"),
+            },
+            "Continue Cherry-pick".to_string(),
         ),
         "merge" => (
             "Merge Conflicts".to_string(),
@@ -52,11 +109,9 @@ pub fn operation_texts(repo: &RepoState, kind: &str) -> (String, String, String)
 
 /// What the operation `kind` is called in a sentence: "stopped the rebase", "stopped the drop".
 pub fn operation_noun(repo: &RepoState, kind: &str) -> &'static str {
-    let dropping = repo.operation_detail.as_ref().is_some_and(|d| d.dropping);
     match kind {
-        "rebase" if dropping => "drop",
+        "rebase" => RebaseAs::of(repo).noun(),
         "merge" => "merge",
-        "rebase" => "rebase",
         "am" => "patch",
         "revert" => "revert",
         _ => "cherry-pick",

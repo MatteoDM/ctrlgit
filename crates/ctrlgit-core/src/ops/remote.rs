@@ -2241,8 +2241,13 @@ pub fn rename_remote(root: &str, old_name: &str, new_name: &str) -> AppResult<()
     Ok(())
 }
 
-/// Changes the fetch and optional push URL for a remote:
-/// `git remote set-url <name> <new_url>` and optionally `--push`.
+/// Changes the fetch and optional push URL for a remote: `git remote set-url <name> <new_url>`.
+/// Without a push URL of its own (`push_url` `None`, empty or the fetch URL), git pushes to the
+/// fetch URL: every `remote.<name>.pushurl` of the repository goes (`git config --unset-all`),
+/// or pushes would keep going to the old address. A push URL already among them leaves them as
+/// they are (several stay several); another replaces them (`git remote set-url --push`, which
+/// git refuses over several), as the dialog shows one (M1, plan 0.34 phase 2, approved by
+/// Matteo on 17/12/2026).
 pub fn set_remote_url(
     root: &str,
     name: &str,
@@ -2257,12 +2262,33 @@ pub fn set_remote_url(
     if new_url.is_empty() {
         return Err(AppError::General("Remote URL cannot be empty".to_string()));
     }
+    not_an_option(name, "remote")?;
     git_exec(root, &["remote", "set-url", name, new_url])?;
-    if let Some(push) = push_url
+    let key = format!("remote.{name}.pushurl");
+    // The repository's own (`--local`: one in the user's file is not this dialog's to remove),
+    // listed whole: `--get-all` exits 1 when there is none. git prints the key's section and
+    // name in lower case, the remote's name as it is.
+    let listing = git_exec(root, &["config", "--local", "-z", "--list"])?;
+    let configured: Vec<&str> = crate::git::parse::config_z_entries(&listing)
+        .filter(|(entry, _)| *entry == key)
+        .map(|(_, url)| url.trim())
+        .filter(|url| !url.is_empty())
+        .collect();
+    match push_url
         .map(str::trim)
         .filter(|p| !p.is_empty() && *p != new_url)
     {
-        git_exec(root, &["remote", "set-url", "--push", name, push])?;
+        Some(push) if configured.contains(&push) => {}
+        Some(push) => {
+            if !configured.is_empty() {
+                git_exec(root, &["config", "--local", "--unset-all", &key])?;
+            }
+            git_exec(root, &["remote", "set-url", "--push", name, push])?;
+        }
+        None if !configured.is_empty() => {
+            git_exec(root, &["config", "--local", "--unset-all", &key])?;
+        }
+        None => {}
     }
     Ok(())
 }

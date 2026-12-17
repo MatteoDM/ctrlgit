@@ -264,6 +264,11 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         current_step,
         total_steps,
         dropping: kind == "rebase" && crate::interactive_rebase::is_drop_in_progress(&git_dir),
+        // A cherry-pick of the graph (D27): `source` stays the branch, as for any rebase (the
+        // drop menu and the merge tool read it so); the window says *Picking commit <commit>
+        // onto <source>*.
+        picking: kind == "rebase"
+            && crate::interactive_rebase::is_cherry_pick_in_progress(&git_dir),
         staged_are_resolutions: false,
         // A reword of CtrlGit's whose amend failed stops on its `exec` line: a stop too.
         waits_for_user: kind == "rebase" && (reword.is_some() || rebase_waits_for_user(&git_dir)),

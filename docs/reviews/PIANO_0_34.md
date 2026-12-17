@@ -57,7 +57,7 @@ falso (`diff.hex-diff`, fase 8).
 | 1b | Niente si perde, seconda parte: i repository annidati (checkout sopra un gitlink, *Deinitialize* con un `.git` rotto, discard dentro un clone in stage, *Discard all* che dice "Nothing was discarded") | M | fatta: 16/12/2026, le quattro voci corrette, ognuna con il suo test; due voci nuove in roadmap (merge, pull, rebase, cherry-pick e bisect sopra un gitlink; il sottomodulo con un embedded che git non toglie) |
 | 1c | Niente si perde, terza parte: il generatore di invarianti (classi 4 e 5, "and N more", molti casi), i minori dell'autostash, il resolve-undo, l'Hard Reset su Windows | M–L | fatta: 16/12/2026, classi 4 e 5 e "and N more" corrette (test fissi, fuori da `KNOWN`), minori 7 e 8 della 0.31 e 5 della 0.30.1 chiusi con un test, l'Hard Reset e i discard su Windows rifiutano un file tenuto aperto (QA8 con test); `KNOWN` tiene la classe 3 e l'elenco dell'app; 24 000 casi su Linux sul codice finale (solo la classe 3 nota, 8 volte, e la classe nuova, 1 volta); i 24 000 su Windows rimandati da Matteo (voce in roadmap); una voce nuova in roadmap (la classe *Discarded the other changes*) |
 | 1d | La CI di GitHub verde: i 16 test che falliscono sui runner (macOS, Windows, Linux), divisi in 5 gruppi | S–M | fatta: 16/12/2026, cause verificate: 1) la manutenzione automatica di git dopo i commit della preparazione (trace2 di ogni processo: CtrlGit non lancia git nell'annidato), spenta negli helper dei test e nei bare che ricevono push; 2) B non canonico nel test (l'app apre B, l'ipotesi della fiducia era sbagliata); 3) tasti scritti a mano nei test, ora da `keys.rs`; 4) il filtro LFS sta nella configurazione **di sistema** dei runner (`git lfs install --system`), quindi il figlio dei test e2e legge solo il `.gitconfig` dell'area (`GIT_CONFIG_GLOBAL`) e niente di sistema (`GIT_CONFIG_NOSYSTEM`); il resto di RS13 (i comandi di CtrlGit nei test di `ctrlgit-core`) resta nella 3b; 5) causa nell'app, decisa con Matteo: su macOS `realpath` rifiuta oltre 1024 caratteri e la domanda di fiducia tagliava dove lavora git, ora `trust.rs` segue il percorso una parte alla volta come git (una cache per nome e al più 4096 nomi cercati), con un test; due voci nuove in roadmap (*Next Match (Enter)* su macOS; un `core.worktree` relativo risolto a testo su Windows, dalla contro-revisione); la CI sul ramo la conferma la regia |
-| 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | da fare |
+| 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | fatta: 17/12/2026, le cinque schede *Documented*, ognuna con i suoi test che falliscono prima, e `tag.delete-remote` col suo; *Git: Edit Remote URL…* nella palette e la sezione dell'archivio nella guida (D-C); RS9 tolto, RS2 tiene solo `settings.import` e passa a M2; M1 chiusa; una voce nuova in roadmap (*Edit Remote URL e un `pushInsteadOf`*) |
 | 2b | Bersagli sbagliati senza scheda: lo stato che sopravvive al cambio di repository (cursore della sidebar, bisect, il *Save* in coda e tre messaggi), *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M–L | da fare |
 | 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | da fare |
 | 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | da fare |
@@ -605,3 +605,42 @@ passata sul codice finale. La corsa rimandata è una voce della roadmap.
 Deciso nel codice: la `PartlyDone` del checkout fallito dopo lo stash non cambia il messaggio nella finestra (la UI
 riconosce un *fatto in parte* dal testo, e il testo resta *Checkout failed: …* con lo stash nominato); cambia il tipo
 per chi chiama dal core e per il generatore.
+
+### 17/12/2026, fase 2
+
+Le tre regole proposte da questa fase, approvate da Matteo:
+- **Stash applicato in conflitto**: niente è in corso, quindi niente *continue, or abort*. Apply: *Applied the stash
+  with N conflicted file(s): resolve it (them) (Resolve Conflicts); the stash stays in the list*; Pop: *Applied the
+  stash with N conflicted file(s) and kept it, as git does: resolve it (them) (Resolve Conflicts), then drop the
+  stash*; in un altro repository: *'<repo>': the stash was applied with N conflicted file(s): switch to it to resolve
+  it (them)* (prima diceva *Apply stash failed in …* con l'errore di git).
+- **`pushurl`**: spunta tolta, o Push URL uguale alla Fetch URL → `git config --local --unset-all
+  remote.<nome>.pushurl` (tutti, quando ce ne sono), così il push va alla Fetch URL come per git senza `pushurl`.
+- **Cherry-pick (D27)**: un marcatore `rebase-merge/ctrlgit-cherry-pick` (come quello del drop, scritto quando il
+  rebase su `HEAD` si ferma, se ne va con la cartella di git) e la finestra dice cherry-pick ovunque diceva rebase per
+  quella fermata: barra, pannello (*Picking commit <hash> onto <ramo>*), **Continue Cherry-pick**, le domande di Abort,
+  Skip e *Discard All Changes* (che lascia il cherry-pick in corso, come un rebase), i comandi della palette e il
+  messaggio di fine (*Continue cherry-pick completed*). Il reflog resta *rebase*; la guida dice che da terminale si continua con `git rebase --continue`.
+
+Deciso nel codice, seguendo git:
+- **Più `pushurl` e un indirizzo di push nuovo**: git rifiuta `git remote set-url --push` sopra più valori (*multiple
+  values*, e CtrlGit falliva così anche quando si cambiava solo la Fetch URL). Ora un indirizzo di push già fra quelli
+  configurati lascia tutto com'è (più restano più); un indirizzo nuovo li sostituisce tutti (il dialogo ne mostra uno
+  solo). Si leggono solo quelli del repository (`--local`): un `pushurl` del file dell'utente non è del dialogo.
+- **Il *Continue* e lo *Skip* del cherry-pick fatto come rebase** hanno un'etichetta loro (*Continue the cherry-pick*,
+  *Skipping commit … of the commits picked*): per git sono un rebase, e la nota di un hook che li ferma deve dire gli
+  hook di un `rebase --continue` (solo `prepare-commit-msg`), non quelli di un `cherry-pick --continue`.
+- **La ricerca dei commit persi** si ferma quando si mostra un altro repository (anche in un'altra scheda), come con
+  **Cancel**; tornando, la lista si cerca di nuovo. Una ricerca che fallisce dice anch'essa *stopped*, mai *No lost commits*.
+- **L'archivio** con destinazione relativa va sotto la cartella principale del repository, come una patch; il
+  percorso scritto è quello che il messaggio nomina.
+- **Il test instabile su Windows** (`e2e_a_first_start_outside_a_repository_shows_the_first_screen_and_runs_no_git`,
+  CI rossa sul main a `6b9cd990`, aggiunto da Matteo alla fase): la scheda *Init* legge i valori di partenza di git su
+  un thread (`git config` nella cartella temporanea), e un comando prende il suo id quando finisce; sul runner lento
+  finiva dopo il `before` della seconda partenza e contava come suo. Il test ora aspetta quella lettura prima di
+  prendere il `before` (con `run_until`, nessuna attesa fissa); l'app non cambia.
+
+Resta fuori, scritto in `docs/ROADMAP.md` (*Bassa priorità*): *Edit Remote URL e un `pushInsteadOf`* (la finestra legge
+gli indirizzi da `git remote -v`, già riscritti, e salvando scrive quello di push come `pushurl`; com'era prima). E
+*I casi rari lasciati dalla fase 2* (un `~` nella destinazione dell'archivio; un `pushurl` in un file incluso o in
+`config.worktree`, che il dialogo non toglie): la guida li dice.

@@ -279,17 +279,19 @@ Brings a stash's changes back into the working tree and keeps it in the list.
 - **Undo**: when git left conflicts, `stash.undo-apply`; otherwise not by `undo.undo` (no `HEAD` move): discard the
   changes (`changes.discard`), the stash is still in the list.
 - **After**: *Apply stash completed*; the working changes it brought are selected. Left in conflict, the files are
-  under **Conflicts** in the working changes and the merge tool opens on the first one.
+  under **Conflicts** in the working changes and the merge tool opens on the first one, and the status says *Applied
+  the stash with N conflicted file(s): resolve it (them) (Resolve Conflicts); the stash stays in the list*: nothing is
+  in progress to continue or abort. Applied in conflict in a repository not shown: *'<repo>': the stash was applied
+  with N conflicted file(s): switch to it to resolve it (them)*.
 - **Refuses**: palette: "No stashes"; git's refusal of local changes in the way, as "Apply stash failed: …"; "A Git
   operation is already running".
 - **Uses**: `conflict.list`, `conflict.resolve`, `stash.undo-apply`.
 - **Tested by**: `ctrlgit-core/src/ops/tests.rs::test_live_stash_operations`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_applied_onto_conflicts_shows_the_working_changes`,
   `ctrlgit-core/tests/test_stash_ops.rs::a_stash_applied_in_conflict_is_undone_and_kept`,
-  `ctrlgit-core/tests/test_stash_ops.rs::a_stash_apply_is_not_remembered_over_the_users_own_files`.
-- **Differs**: a stash applied in conflict says *Stopped on N conflicted file(s): resolve them (Resolve Conflicts),
-  then continue, or abort*, but nothing is in progress to continue or abort (the guide: "git has nothing to abort");
-  `crates/ctrlgit-ui/src/app/conflicts.rs:1172` words every conflict stop alike.
+  `ctrlgit-core/tests/test_stash_ops.rs::a_stash_apply_is_not_remembered_over_the_users_own_files`,
+  `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_apply__a_conflict_says_the_stash_stays_and_nothing_to_continue_or_abort`,
+  `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_apply__a_conflict_in_another_repository_names_it_without_continue_or_abort`.
 
 Acceptance:
 
@@ -297,6 +299,9 @@ Acceptance:
       still has the stash.
 - [ ] An apply that conflicts on `a.txt` leaves it unmerged, listed under **Conflicts**, the stash still in the list,
       and opens the merge tool on `a.txt`.
+- [ ] That apply says *Applied the stash with 1 conflicted file: resolve it (Resolve Conflicts); the stash stays in
+      the list*, never *continue, or abort*; in a repository not shown, *'<repo>': the stash was applied with 1
+      conflicted file: switch to it to resolve it*.
 - [ ] An apply over a file of the stash the user had changed before is not remembered: *Undo Stash Apply…* is not
       offered afterwards.
 - [ ] With no stash, the command is listed dimmed with "No stashes".
@@ -323,13 +328,14 @@ conflicts).
 - **Danger**: None: the stash is removed only once applied without conflict.
 - **Undo**: not by `undo.undo`; a popped stash is found again with *Find dropped stashes* (`reflog.lost-commits`,
   *Restore to Stash List*). In conflict, `stash.undo-apply`.
-- **After**: *Pop stash completed*; the working changes it brought are selected.
+- **After**: *Pop stash completed*; the working changes it brought are selected. Left in conflict, git keeps the
+  stash, and the status says *Applied the stash with N conflicted file(s) and kept it, as git does: resolve it (them)
+  (Resolve Conflicts), then drop the stash*; the rest as `stash.apply`.
 - **Refuses**: palette: "No stashes"; git's refusals as "Pop stash failed: …"; "A Git operation is already running".
 - **Uses**: `stash.apply`, `stash.undo-apply`, `reflog.lost-commits`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_toolbar_stash_then_pop_restores_the_change`,
-  `ctrlgit-core/tests/test_stash_ops.rs::an_autostash_never_pops_a_stash_of_the_user`.
-- **Differs**: a pop in conflict is said with the same *…then continue, or abort* as `stash.apply`
-  (`crates/ctrlgit-ui/src/app/conflicts.rs:1172`).
+  `ctrlgit-core/tests/test_stash_ops.rs::an_autostash_never_pops_a_stash_of_the_user`,
+  `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_pop__a_conflict_says_the_stash_is_kept_and_to_drop_it_once_resolved`.
 
 Acceptance:
 
@@ -337,7 +343,8 @@ Acceptance:
       empty.
 - [ ] The **Pop** button's right-click menu lists one *Pop 'stash@{N}' (message)* per stash; choosing `stash@{1}`
       runs `git stash pop stash@{1}`.
-- [ ] A pop that conflicts leaves the stash in `git stash list`.
+- [ ] A pop that conflicts leaves the stash in `git stash list` and says *Applied the stash with 2 conflicted files and
+      kept it, as git does: resolve them (Resolve Conflicts), then drop the stash*.
 - [ ] With no stash, **Pop** is disabled and *Git: Pop Latest Stash* is dimmed with "No stashes".
 
 ### `stash.apply-file` — Apply one file from a stash

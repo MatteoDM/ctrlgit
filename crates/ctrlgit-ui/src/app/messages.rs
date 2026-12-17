@@ -331,6 +331,7 @@ impl CtrlGitApp {
                         ) && !label.starts_with("Restore file")
                             && let Some(stop) = self.conflict_stop_elsewhere(
                                 &root,
+                                &label,
                                 &message,
                                 conflicts.as_deref(),
                             ) =>
@@ -510,7 +511,7 @@ impl CtrlGitApp {
                     if is_lock_file_error(&message) {
                         self.offer_stale_lock_removal();
                     }
-                    let stopped = self.conflict_stop_message(&message, conflicts.as_deref());
+                    let stopped = self.conflict_stop_for(&label, &message, conflicts.as_deref());
                     if stopped.is_some() {
                         self.open_first_conflict_now(conflicts.as_deref().unwrap_or_default());
                         self.drop_refresh_in_flight();
@@ -1030,7 +1031,7 @@ impl CtrlGitApp {
             self.writes_ended(
                 &root,
                 result.as_ref().err().map(String::as_str),
-                &format!("{label} cancelled"),
+                &format!("{} cancelled", said_as(&label)),
                 None,
             );
             if let Err(error) = &result
@@ -1038,9 +1039,9 @@ impl CtrlGitApp {
             {
                 let name = repo_display_name(&root);
                 self.set_status(if root == self.repo_root {
-                    format!("{label} cancelled")
+                    format!("{} cancelled", said_as(&label))
                 } else {
-                    format!("{label} cancelled in {name}")
+                    format!("{} cancelled in {name}", said_as(&label))
                 });
                 if root == self.repo_root {
                     // *Publish and Create* stopped while pushing: the window goes back to its
@@ -1066,15 +1067,20 @@ impl CtrlGitApp {
                     self.keep_hook_stop_unread(&root, &label, error, conflicts.as_deref());
                 }
                 match result {
-                    Ok(()) => self.set_status(format!("{label} completed in {name}")),
+                    Ok(()) => self.set_status(format!("{} completed in {name}", said_as(&label))),
                     Err(error)
-                        if let Some(stop) =
-                            self.conflict_stop_elsewhere(&root, &error, conflicts.as_deref()) =>
+                        if let Some(stop) = self.conflict_stop_elsewhere(
+                            &root,
+                            &label,
+                            &error,
+                            conflicts.as_deref(),
+                        ) =>
                     {
                         self.set_status(stop)
                     }
                     Err(error) => self.set_status(format!(
-                        "{label} failed in {name}: {}",
+                        "{} failed in {name}: {}",
+                        said_as(&label),
                         super::push_refusal::readable(super::submodule_push::readable(&error))
                     )),
                 }
@@ -1114,7 +1120,7 @@ impl CtrlGitApp {
                         // No longer shallow: its command and banner go.
                         self.after_repo_layout_changed();
                     }
-                    Some(format!("{} completed", label))
+                    Some(format!("{} completed", said_as(&label)))
                 }
                 // Submodule commits no remote has: nothing was pushed, the question says why.
                 // The pull request window says it itself, and is on top.
@@ -1177,17 +1183,23 @@ impl CtrlGitApp {
                     None
                 }
                 Err(_error)
-                    if matches!(label.as_str(), "Continue rebase" | "Continue drop")
-                        && conflicts.as_ref().is_some_and(|paths| !paths.is_empty()) =>
+                    if matches!(
+                        label.as_str(),
+                        "Continue rebase" | "Continue drop" | super::conflicts::PICK_CONTINUE
+                    ) && conflicts.as_ref().is_some_and(|paths| !paths.is_empty()) =>
                 {
                     self.open_first_conflict_now(conflicts.as_deref().unwrap_or_default());
-                    let what = if label == "Continue drop" { "Drop" } else { "Rebase" };
+                    let what = match label.as_str() {
+                        "Continue drop" => "Drop",
+                        super::conflicts::PICK_CONTINUE => "Cherry-pick",
+                        _ => "Rebase",
+                    };
                     Some(format!(
                         "{what} paused at conflicts in the next commit; resolve them and continue"
                     ))
                 }
                 Err(error) if is_lock_file_error(&error) && self.offer_stale_lock_removal() => {
-                    Some(format!("{label} failed: a Git lock file is in the way"))
+                    Some(format!("{} failed: a Git lock file is in the way", said_as(&label)))
                 }
                 Err(error) if label.starts_with("Continue") && error.contains("is now empty") => Some(
                     "Nothing is left to commit once the conflicts were resolved: skip this commit, or abort"
@@ -1200,11 +1212,11 @@ impl CtrlGitApp {
                 // A retry refused before it ran: CtrlGit's own sentence, as it is.
                 Err(error) if hooks::is_retry_refusal(&error) => Some(error),
                 Err(error) => {
-                    let stopped = self.conflict_stop_message(&error, conflicts.as_deref());
+                    let stopped = self.conflict_stop_for(&label, &error, conflicts.as_deref());
                     if stopped.is_some() {
                         self.open_first_conflict_now(conflicts.as_deref().unwrap_or_default());
                     }
-                    Some(stopped.unwrap_or_else(|| format!("{} failed: {}", label, error)))
+                    Some(stopped.unwrap_or_else(|| format!("{} failed: {}", said_as(&label), error)))
                 }
             };
             self.status_after_refresh = status;
@@ -1399,5 +1411,15 @@ impl CtrlGitApp {
         {
             ctx.request_repaint_after(Duration::from_millis(100));
         }
+    }
+}
+
+/// A job's label as its status line says it: the cherry-pick replayed as a rebase has a label of
+/// its own, apart from `git cherry-pick --continue`'s, that reads as the user's action.
+fn said_as(label: &str) -> &str {
+    if label == super::conflicts::PICK_CONTINUE {
+        "Continue cherry-pick"
+    } else {
+        label
     }
 }

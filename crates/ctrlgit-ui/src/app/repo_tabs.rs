@@ -155,6 +155,7 @@ impl CtrlGitApp {
                 if self.repo_root == path {
                     // Said with the removal: no read follows to say it later.
                     closed = self.close_what_is_about_the_repository_left("");
+                    self.reflog_state.stop_lost_search();
                     self.repo_root.clear();
                     self.repo_state = None;
                 }
@@ -214,6 +215,8 @@ impl CtrlGitApp {
                 if let Some(closed) = self.close_what_is_about_the_repository_left("") {
                     self.set_status(closed);
                 }
+                // Its search for lost commits too: nobody sees its list any more.
+                self.reflog_state.stop_lost_search();
                 self.repo_root.clear();
                 self.repo_state = None;
             }

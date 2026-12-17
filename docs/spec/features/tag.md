@@ -130,7 +130,8 @@ Deletes a tag on the remote tags go to; the local tag stays.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_remote_branches_and_tags_are_deleted_on_the_remote_after_confirmation`,
   `crates/ctrlgit-core/tests/branch_ops.rs::deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::tags_go_to_the_remote_the_branch_pushes_to`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/remote_tags.rs::tag_delete__a_tag_only_a_remote_has_is_deleted_from_that_remote_whatever_its_name`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/remote_tags.rs::tag_delete__a_tag_only_a_remote_has_is_deleted_from_that_remote_whatever_its_name`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::tag_delete_remote__e2e_asks_then_deletes_only_the_tag_on_the_remote`.
 
 Acceptance:
 

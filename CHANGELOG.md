@@ -16,6 +16,8 @@ and stops if the section is missing.
 ### Added
 - **A security policy**: `SECURITY.md` says how to report a vulnerability privately (GitHub's private vulnerability
   reporting, never a public issue) and that the latest release gets the fixes; the README links it.
+- ***Git: Edit Remote URL…* in the command palette**: it asks which remote, then opens the same **Edit Remote URL**
+  dialog as the remote's menu in the sidebar.
 
 ### Changed
 - **The README and the user guide say what CtrlGit does, and nothing more**: every sentence of the README, the user
@@ -32,6 +34,24 @@ and stops if the section is missing.
   the undone reset again the same way: a mixed reset redone no longer writes over the files.
 
 ### Fixed
+- **Unticking *Use separate Push URL* takes the old push URL away**: *Edit Remote URL* left the remote's
+  `pushurl` in place when the box was unticked or the fetch URL typed there, so pushes kept going to the old address.
+  Now every push URL of the remote goes and `git push` uses the fetch URL, as git does for a remote with none; a push
+  URL kept as it was leaves several in place, where saving used to fail with git's *multiple values*.
+- **A stash applied in conflict says what is true**: the status bar said *…then continue, or abort*, with nothing in
+  progress to continue or abort. It now says the stash was applied with N conflicted files and stays in the list (a
+  pop: kept, as git does, to drop once they are resolved).
+- **A cherry-pick stopped on a conflict is called a cherry-pick**: one started from the graph's editor showed
+  *Rebase in progress*, **Rebase Conflicts**, **Continue Rebase** and *Abort Rebase*. It now shows the cherry-pick's
+  bar, panel (*Picking commit abc1234 onto main*), buttons, questions and palette commands; git still runs it as a
+  rebase, which the guide says, so a terminal goes on with `git rebase --continue`.
+- **A cancelled or failed search for lost commits no longer says nothing is lost**: after **Cancel**, or an error of
+  `git fsck`, the Reflog's *Lost Commits* said *No lost commits* and *0 lost* though the search never finished; it now
+  says *stopped* and to reload.
+  Showing another repository stops the search too, instead of letting `git fsck` walk the whole history.
+- **An archive exported to a relative path goes into the repository**: its folder was created where CtrlGit was
+  started, and the export failed when the repository had no such folder; the path is now taken from the repository's
+  top folder, as for a patch. The user guide describes the archive export.
 - **Replacing a custom theme's colors asks first**: *Customize*, *Save to Custom 2 / 3*, *Copy →* and *Start from*
   wrote over a custom slot's colors without a word; over a slot with colors of its own they now ask, *Replace the
   colors of '<slot>'?*, with **Cancel** and **Replace**.

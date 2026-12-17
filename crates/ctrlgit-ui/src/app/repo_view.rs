@@ -366,6 +366,9 @@ impl CtrlGitApp {
         self.compare_collapsed_files = view.compare_collapsed_files;
         self.compare_closed_folders = view.compare_closed_folders;
 
+        // A search for lost commits of the repository left stops: nobody sees its list, and
+        // `git fsck` would walk the whole history for it (M1, plan 0.34 phase 2).
+        self.reflog_state.stop_lost_search();
         self.reflog_state = super::reflog_view::ReflogState {
             selected_ref: view.reflog_ref,
             filter: view.reflog_filter,

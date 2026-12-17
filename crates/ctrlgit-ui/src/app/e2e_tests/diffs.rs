@@ -3873,3 +3873,91 @@ fn lfs_lock__a_file_a_folders_gitattributes_tracks_can_be_locked_from_changes() 
         }
     );
 }
+
+/// D27 (M1, plan 0.34 phase 2): a cherry-pick of the graph is a `git rebase -i HEAD`, and its
+/// stop on a conflict is called a cherry-pick: the bar, the panel, its buttons and the question
+/// of Abort, which puts the branch back.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn pick_cherry_pick__e2e_a_stop_on_a_conflict_is_called_a_cherry_pick() {
+    run_isolated!(
+        "pick_cherry_pick__e2e_a_stop_on_a_conflict_is_called_a_cherry_pick",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-qb", "topic", "HEAD~1"]);
+            fs::write(repo.join("a.txt"), "one\ntopic\n").unwrap();
+            git(&repo, &["commit", "-qam", "topic clash"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["stash", "pop", "-q"]);
+            let main_before = git_stdout(&repo, &["rev-parse", "main"]).trim().to_string();
+            let picked = git_stdout(&repo, &["rev-parse", "topic"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+            d.app.selected_hashes = [picked.clone()].into_iter().collect();
+            d.context_click_label("topic clash");
+            d.click_label("\u{E830} Cherry-Pick 1 commit(s)...");
+            d.target("Start Cherry-Pick").expect("the editor is shown");
+            d.click_label("Start Cherry-Pick");
+            d.run_until("the cherry-pick to stop", |app| {
+                app.rebase_editor.is_none()
+                    && !app.git_action_running()
+                    && app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.operation.is_some())
+            });
+            d.run_until("the repository read", jobs_and_their_refresh_done);
+            d.settle();
+            assert!(has_unmerged_files(&repo), "git stopped at the conflict");
+            let short = &picked[..7];
+            assert!(d.has("Cherry-pick in progress"), "{:?}", d.visible_labels());
+            // The branch stays the rebase's `source`, as the drop menu and the merge tool read it.
+            assert_eq!(
+                d.app
+                    .repo_state
+                    .as_ref()
+                    .and_then(|r| r.operation_detail.as_ref())
+                    .map(|detail| detail.source.as_str()),
+                Some("main")
+            );
+            assert!(!d.has("Rebase in progress"), "{:?}", d.visible_labels());
+
+            // The panel, the merge tool closed.
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.has("Cherry-pick Conflicts"), "{:?}", d.visible_labels());
+            assert!(
+                d.has(&format!("Picking commit {short} onto main")),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(d.has("Continue Cherry-pick"), "{:?}", d.visible_labels());
+            for rebase in ["Rebase Conflicts", "Continue Rebase", "Abort Rebase"] {
+                assert!(!d.has(rebase), "{rebase}: {:?}", d.visible_labels());
+            }
+
+            // Abort asks about the cherry-pick, and puts the branch back.
+            d.app.execute_palette_command(
+                crate::modals::command_palette::PaletteCommand::AbortOperation,
+            );
+            d.settle();
+            assert!(d.has("Abort Cherry-pick"), "{:?}", d.visible_labels());
+            d.click_label("Abort cherry-pick");
+            d.run_until("the abort", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.operation.is_none())
+            });
+            assert_eq!(status_text(&d.app), "cherry-pick aborted");
+            assert_eq!(
+                git_stdout(&repo, &["rev-parse", "main"]).trim(),
+                main_before
+            );
+        },
+    );
+}

@@ -1,4 +1,5 @@
 //! Stashes.
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 use super::*;
 
@@ -33,15 +34,10 @@ fn e2e_a_stash_applied_onto_conflicts_shows_the_working_changes() {
     run_isolated!(
         "e2e_a_stash_applied_onto_conflicts_shows_the_working_changes",
         |area| {
-            let repo = fixture_repo(area);
-            git(&repo, &["stash", "push", "-q", "-m", "clashes"]);
-            fs::write(repo.join("dir/b.txt"), "bee committed\n").expect("write");
-            git(&repo, &["commit", "-qam", "clash"]);
+            let repo = stash_that_conflicts(area);
             let stash = git_stdout(&repo, &["rev-parse", "stash@{0}"])
                 .trim()
                 .to_string();
-            // A change of another file, which the stash does not touch.
-            fs::write(repo.join("notes.txt"), "unrelated\n").expect("write");
             let mut d = Driver::open(&repo);
             d.app.selected_hashes.clear();
             d.app.selected_hashes.insert(stash);
@@ -57,6 +53,115 @@ fn e2e_a_stash_applied_onto_conflicts_shows_the_working_changes() {
                 d.app.selected_hashes.contains("WORKTREE") && d.app.inspector_state.is_working_tree,
                 "the conflict is a working-tree change to resolve, not the stash still selected"
             );
+        }
+    );
+}
+
+/// A repository whose `stash@{0}` changes `dir/b.txt`, committed differently since: applying
+/// it stops on that file.
+fn stash_that_conflicts(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    git(&repo, &["stash", "push", "-q", "-m", "clashes"]);
+    fs::write(repo.join("dir/b.txt"), "bee committed\n").expect("write");
+    git(&repo, &["commit", "-qam", "clash"]);
+    // A change of another file, which the stash does not touch.
+    fs::write(repo.join("notes.txt"), "unrelated\n").expect("write");
+    repo
+}
+
+/// The status bar once the stash job ran and the refresh after it ended.
+fn status_after_stash_job(d: &mut Driver, label: &'static str) -> String {
+    let stash_ref = "stash@{0}";
+    d.app.run_git_action_async(label, move |root| {
+        if label == "Pop stash" {
+            ctrlgit_core::stash_pop(&root, stash_ref)
+        } else {
+            ctrlgit_core::stash_apply(&root, stash_ref)
+        }
+        .map_err(|e| e.to_string())
+    });
+    d.run_until("the stash job to stop at its conflict", |app| {
+        app.git_actions.is_empty() && !app.is_refreshing
+    });
+    d.app
+        .status_message
+        .as_ref()
+        .map(|(m, _)| m.clone())
+        .unwrap_or_default()
+}
+
+/// M1 (plan 0.34, phase 2): a stash applied in conflict has no operation in progress, so the
+/// status says what is true: the stash stays, and there is nothing to continue or abort.
+#[test]
+fn stash_apply__a_conflict_says_the_stash_stays_and_nothing_to_continue_or_abort() {
+    run_isolated!(
+        "stash_apply__a_conflict_says_the_stash_stays_and_nothing_to_continue_or_abort",
+        |area| {
+            let repo = stash_that_conflicts(area);
+            let mut d = Driver::open(&repo);
+            let status = status_after_stash_job(&mut d, "Apply stash");
+            assert!(has_unmerged_files(&repo), "git stopped at the conflict");
+            assert_eq!(
+                status,
+                "Applied the stash with 1 conflicted file: resolve it (Resolve Conflicts); the stash stays in the list"
+            );
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
+        }
+    );
+}
+
+/// M1 (plan 0.34, phase 2): a pop in conflict keeps the stash, as git does, and says so.
+#[test]
+fn stash_pop__a_conflict_says_the_stash_is_kept_and_to_drop_it_once_resolved() {
+    run_isolated!(
+        "stash_pop__a_conflict_says_the_stash_is_kept_and_to_drop_it_once_resolved",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("a.txt"), "one\ntwo\nstashed\n").expect("write");
+            git(&repo, &["stash", "push", "-q", "-m", "clashes"]);
+            fs::write(repo.join("dir/b.txt"), "bee committed\n").expect("write");
+            fs::write(repo.join("a.txt"), "one\ntwo\ncommitted\n").expect("write");
+            git(&repo, &["commit", "-qam", "clash"]);
+            fs::write(repo.join("notes.txt"), "unrelated\n").expect("write");
+            let mut d = Driver::open(&repo);
+            let status = status_after_stash_job(&mut d, "Pop stash");
+            assert!(has_unmerged_files(&repo), "git stopped at the conflicts");
+            assert_eq!(
+                status,
+                "Applied the stash with 2 conflicted files and kept it, as git does: resolve them (Resolve Conflicts), then drop the stash"
+            );
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
+        }
+    );
+}
+
+/// M1 (plan 0.34, phase 2): a stash applied in conflict in a repository not shown names it,
+/// with no operation to continue or abort there either.
+#[test]
+fn stash_apply__a_conflict_in_another_repository_names_it_without_continue_or_abort() {
+    run_isolated!(
+        "stash_apply__a_conflict_in_another_repository_names_it_without_continue_or_abort",
+        |area| {
+            let repo = stash_that_conflicts(&area.join("first"));
+            let other = fixture_repo(&area.join("second"));
+            let mut d = Driver::open(&repo);
+            d.app.run_git_action_async("Apply stash", |root| {
+                ctrlgit_core::stash_apply(&root, "stash@{0}").map_err(|e| e.to_string())
+            });
+            // Another repository shown before the apply comes back.
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the stop said", |app| {
+                status_text(app).contains("conflicted file")
+            });
+            assert!(has_unmerged_files(&repo), "git stopped at the conflict");
+            let status = status_text(&d.app);
+            assert!(
+                status.ends_with(
+                    ": the stash was applied with 1 conflicted file: switch to it to resolve it"
+                ) && status.starts_with("'repo"),
+                "{status}"
+            );
+            assert!(!status.contains("continue"), "{status}");
         }
     );
 }
@@ -875,6 +980,132 @@ fn e2e_a_branch_from_a_stash_takes_its_changes_and_drops_it() {
                 "bee changed\n"
             );
         },
+    );
+}
+
+/// The Reflog on *Lost commits* with a search that never ends by itself (its sender kept),
+/// standing for `git fsck` on a large repository; the flag its **Cancel** sets.
+fn lost_search_running(
+    d: &mut Driver,
+) -> (
+    std::sync::Arc<std::sync::atomic::AtomicBool>,
+    crossbeam_channel::Sender<ctrlgit_core::AppResult<Vec<ctrlgit_core::ops::LostCommit>>>,
+) {
+    d.app.find_lost_commits();
+    d.app.reflog_state.stop_lost_search();
+    // A search running, as it is once it started: not stopped.
+    d.app.reflog_state.lost_unfinished = false;
+    let (tx, rx) = crossbeam_channel::bounded(1);
+    let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    d.app.reflog_state.lost = Some(crate::app::reflog_view::LostRead {
+        root: d.app.repo_root.clone(),
+        rx,
+        cancel: cancel.clone(),
+    });
+    d.settle();
+    assert!(
+        d.has("Searching the repository…"),
+        "{:?}",
+        d.visible_labels()
+    );
+    (cancel, tx)
+}
+
+/// M1 (plan 0.34, phase 2): a search stopped with **Cancel** never says that nothing is lost:
+/// it never finished.
+#[test]
+fn reflog_lost_commits__cancel_never_says_no_lost_commits() {
+    run_isolated!(
+        "reflog_lost_commits__cancel_never_says_no_lost_commits",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let (cancel, _tx) = lost_search_running(&mut d);
+            d.click_label("Cancel");
+            d.settle();
+            assert!(cancel.load(std::sync::atomic::Ordering::Relaxed));
+            assert_eq!(status_text(&d.app), "Stopped looking for lost commits");
+            let labels = d.visible_labels();
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| label.starts_with("No lost commits")),
+                "{labels:?}"
+            );
+            assert!(!d.has("0 lost"), "{labels:?}");
+            assert!(d.has("stopped"), "{labels:?}");
+            assert!(
+                d.has(crate::app::reflog_view::LOST_SEARCH_UNFINISHED),
+                "{labels:?}"
+            );
+
+            // Reload searches again.
+            d.app.reflog_state.dirty = true;
+            d.app.load_reflog_if_needed();
+            d.run_until("the search again", |app| app.reflog_state.lost.is_none());
+            d.settle();
+            assert!(d.has("0 lost"), "{:?}", d.visible_labels());
+        }
+    );
+}
+
+/// M1 (plan 0.34, phase 2): a search that fails (`git fsck` refused, its thread gone) never
+/// says that nothing is lost either.
+#[test]
+fn reflog_lost_commits__a_failed_search_never_says_no_lost_commits() {
+    run_isolated!(
+        "reflog_lost_commits__a_failed_search_never_says_no_lost_commits",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let (_cancel, tx) = lost_search_running(&mut d);
+            tx.send(Err(ctrlgit_core::AppError::General(
+                "fatal: bad object".to_string(),
+            )))
+            .unwrap();
+            d.run_until("the failure", |app| app.reflog_state.lost.is_none());
+            d.settle();
+            assert!(
+                status_text(&d.app).starts_with("Could not look for lost commits"),
+                "{}",
+                status_text(&d.app)
+            );
+            let labels = d.visible_labels();
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| label.starts_with("No lost commits")),
+                "{labels:?}"
+            );
+            assert!(!d.has("0 lost"), "{labels:?}");
+            assert!(
+                d.has(crate::app::reflog_view::LOST_SEARCH_UNFINISHED),
+                "{labels:?}"
+            );
+        }
+    );
+}
+
+/// M1 (plan 0.34, phase 2): another repository shown stops the search for lost commits, as
+/// **Cancel** does: `git fsck` does not walk the whole history for a list nobody sees.
+#[test]
+fn reflog_lost_commits__switching_repository_stops_the_search() {
+    run_isolated!(
+        "reflog_lost_commits__switching_repository_stops_the_search",
+        |area| {
+            let repo = fixture_repo(&area.join("first"));
+            let other = fixture_repo(&area.join("second"));
+            let mut d = Driver::open(&repo);
+            let (cancel, _tx) = lost_search_running(&mut d);
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the other repository", |app| {
+                app.repo_root == other.to_string_lossy()
+            });
+            assert!(
+                cancel.load(std::sync::atomic::Ordering::Relaxed),
+                "the search of the first repository was stopped"
+            );
+        }
     );
 }
 

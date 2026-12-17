@@ -3639,3 +3639,114 @@ fn e2e_a_forks_force_push_confirmation_names_the_fork_it_replaces() {
         }
     );
 }
+
+/// M1 (plan 0.34, phase 2): *Git: Edit Remote URL…* asks which remote, opens its dialog, and
+/// unticking *Use separate Push URL* takes the old push URL away: `git push` then goes to the
+/// fetch URL, as git does for a remote with no push URL of its own.
+#[test]
+fn remote_edit_url__e2e_the_palette_edits_a_remote_and_unticking_drops_its_push_url() {
+    run_isolated!(
+        "remote_edit_url__e2e_the_palette_edits_a_remote_and_unticking_drops_its_push_url",
+        |area| {
+            use crate::modals::command_palette::{PaletteCommand, PaletteMode, PickKind};
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &[
+                    "remote",
+                    "add",
+                    "origin",
+                    "https://example.invalid/fetch.git",
+                ],
+            );
+            git(
+                &repo,
+                &[
+                    "remote",
+                    "set-url",
+                    "--push",
+                    "origin",
+                    "https://example.invalid/old-push.git",
+                ],
+            );
+            let mut d = Driver::open(&repo);
+            d.run_until("origin read", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.remotes.contains(&"origin".to_string()))
+            });
+
+            d.app.execute_palette_command(PaletteCommand::EditRemoteUrl);
+            d.settle();
+            assert_eq!(d.app.command_palette.mode, PaletteMode::Pick);
+            assert_eq!(
+                d.app.command_palette.pick_kind,
+                Some(PickKind::EditRemoteUrl)
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Edit Remote URL"));
+            assert!(
+                d.has("https://example.invalid/old-push.git"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Use separate Push URL");
+            d.click_label("Save Changes");
+            d.run_until("the URLs saved", |app| app.local_jobs_pending == 0);
+            assert_eq!(
+                git_stdout(&repo, &["remote", "get-url", "--push", "origin"]).trim(),
+                "https://example.invalid/fetch.git"
+            );
+        }
+    );
+}
+
+/// The card's own test (M1 wants one for each, R11.1): **Delete Tag from Remote** asks, runs
+/// `git push origin --delete refs/tags/v1` on the answer, keeps the local tag and a branch of
+/// the same name on the remote, and *Cancel (Esc)* leaves the tag there.
+#[test]
+fn tag_delete_remote__e2e_asks_then_deletes_only_the_tag_on_the_remote() {
+    run_isolated!(
+        "tag_delete_remote__e2e_asks_then_deletes_only_the_tag_on_the_remote",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            git(&me, &["tag", "v1"]);
+            git(&me, &["push", "-q", "origin", "v1", "main:refs/heads/v1"]);
+            fs::write(me.join("scratch.txt"), "untracked\n").expect("write scratch.txt");
+            let mut d = Driver::open_with(&me, |app| app.sidebar_state.tags_open = true);
+            let has_ref = |name: &str| remote_refs(&origin).iter().any(|r| r == name);
+
+            d.context_click_label("v1");
+            d.click_label("\u{E4A6} Delete Tag from Remote…");
+            assert_eq!(
+                d.dialog_title().as_deref(),
+                Some("Confirm Delete Remote Tag"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.has("Are you sure you want to delete tag 'v1' from the remote 'origin'?"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Cancel (Esc)");
+            d.settle();
+            assert!(has_ref("refs/tags/v1"));
+
+            d.context_click_label("v1");
+            d.click_label("\u{E4A6} Delete Tag from Remote…");
+            d.click_label("Delete Tag from Remote");
+            d.run_until("v1 to leave the remote", |app| {
+                app.local_jobs_pending == 0 && !has_ref("refs/tags/v1")
+            });
+            assert_eq!(status_text(&d.app), "Deleted remote tag 'v1' from origin");
+            assert!(has_ref("refs/heads/v1"), "the branch of its name stays");
+            assert_eq!(
+                git_stdout(&me, &["tag"]).trim(),
+                "v1",
+                "the local tag stays"
+            );
+        }
+    );
+}

@@ -249,23 +249,25 @@ commits of a branch deleted once its reflog expired, so they can be brought back
   `git log --no-walk=unsorted --stdin --format=%H%x00%P%x00%an%x00%at%x00%s%x00` with the hashes on standard input;
   for those that look like a stash (a message *WIP on …:* or *On …:* and two parents or more), the same for their
   second parents (a stash's is *index on …*).
-- **Thread**: *background* (`ctrlgit-lost-commits`), only when asked, never again by itself; **Cancel** stops `git
-  fsck` (not the `git log` after it). No cap; the list is virtualized.
+- **Thread**: *background* (`ctrlgit-lost-commits`), only when asked, never again by itself; **Cancel**, and another
+  repository shown, stop `git fsck` (not the `git log` after it). No cap; the list is virtualized.
 - **After**: newest first; columns *STATE* (*lost*), *KIND* (*stash* or *commit*), commit, message, time (the commit's),
   author; *N lost*. Status *Found 1 lost commit*, *Found 3 lost commits*, or *No lost commits: every commit is on a
   branch, a tag, a stash or a reflog*. A commit only a reflog holds is not lost: it is under `HEAD` or its branch.
 - **Refuses**: the palette: *Open a repository first*. *Searching the repository…* meanwhile; *Stopped looking for lost
-  commits*; *Could not look for lost commits: <error>*.
+  commits*, with *stopped* in place of the count and the list saying *The search did not finish, so nothing is
+  listed. Reload to search again.*, never that nothing is lost; *Could not look for lost commits: <error>*, with the same
+  *stopped* and list.
 - **Uses**: `reflog.show`, `reflog.restore-stash`.
 - **Tested by**: `crates/ctrlgit-core/tests/lost_commits.rs::a_dropped_stash_is_found_as_a_stash_and_put_back_in_the_list`,
   `lost_commits.rs::the_commit_of_a_deleted_branch_whose_reflog_expired_is_found`,
   `lost_commits.rs::a_commit_a_reflog_still_holds_is_not_lost`,
   `lost_commits.rs::a_cancelled_search_says_so`,
   `crates/ctrlgit-core/src/ops/lost.rs::tests::stash_messages_are_told_from_others`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_dropped_stash_is_found_and_put_back_in_the_list`.
-- **Differs**: after **Cancel** the list says *No lost commits: every commit is on a branch, a tag, a stash or a
-  reflog…* and *0 lost*, though the search never finished (`app/reflog_view.rs:616-617`, `69-73`). Switching
-  repository tab does not stop a running search (`app/repo_view.rs:324-328`): `git fsck` goes on to the end.
+  `crates/ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_dropped_stash_is_found_and_put_back_in_the_list`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stash.rs::reflog_lost_commits__cancel_never_says_no_lost_commits`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stash.rs::reflog_lost_commits__a_failed_search_never_says_no_lost_commits`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stash.rs::reflog_lost_commits__switching_repository_stops_the_search`.
 
 Acceptance:
 
@@ -276,6 +278,10 @@ Acceptance:
 - [ ] **Find dropped stashes** shows the Reflog on *Lost Commits*; the lost stash's menu has neither *View in Commit
       Graph* nor *Copy Reflog Selector*.
 - [ ] A search cancelled before it starts ends with a cancelled error.
+- [ ] **Cancel** during the search says *Stopped looking for lost commits* and *stopped*, never *No lost commits* nor
+      *0 lost*; **Reload Reflog** searches again.
+- [ ] A search that fails says *Could not look for lost commits: <error>* and *stopped*, never *No lost commits*.
+- [ ] Showing another repository while it searches stops `git fsck`.
 - [ ] With nothing lost, the palette's command says *No lost commits: every commit is on a branch, a tag, a stash or a
       reflog*.
 

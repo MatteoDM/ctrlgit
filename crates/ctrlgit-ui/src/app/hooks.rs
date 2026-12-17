@@ -391,7 +391,9 @@ pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
         // The last commit's message changed with `git commit --amend` (an older one's is
         // rewritten without git running a hook).
         "Committing" | "Rewording the last commit" => HookedOperation::Commit,
-        "Continue rebase" | "Continue drop" => HookedOperation::RebaseContinue,
+        "Continue rebase" | "Continue drop" | super::conflicts::PICK_CONTINUE => {
+            HookedOperation::RebaseContinue
+        }
         "Continue cherry-pick" | "Continue revert" | "Commit merge" => {
             HookedOperation::ReplayContinue
         }
@@ -403,7 +405,9 @@ pub(crate) fn hooked_operation_of(label: &str) -> Option<HookedOperation> {
         // A skipped commit, then git goes on with the next one, which a hook may stop as a
         // continue's (`Skipping commit 1a2b3c4 of the rebase`).
         _ if lower.starts_with("skipping ")
-            && (lower.ends_with(" of the rebase") || lower.ends_with(" of the drop")) =>
+            && (lower.ends_with(" of the rebase")
+                || lower.ends_with(" of the drop")
+                || lower.ends_with(super::conflicts::PICK_SKIP_END)) =>
         {
             HookedOperation::RebaseContinue
         }
@@ -450,6 +454,13 @@ fn noun(operation: HookedOperation, label: &str) -> String {
                 || lower.ends_with(" of the drop") =>
         {
             "the drop".into()
+        }
+        // A cherry-pick of the graph continued or skipped through (D27).
+        HookedOperation::RebaseContinue
+            if label == super::conflicts::PICK_CONTINUE
+                || lower.ends_with(super::conflicts::PICK_SKIP_END) =>
+        {
+            "the cherry-pick".into()
         }
         HookedOperation::RebaseStart | HookedOperation::RebaseContinue => "the rebase".into(),
         HookedOperation::Am => "the patch".into(),
@@ -1205,6 +1216,21 @@ mod tests {
             noun(HookedOperation::RebaseContinue, "Continue drop"),
             "the drop"
         );
+        // A cherry-pick of the graph is a rebase for git (D27), said as a cherry-pick.
+        for label in [
+            super::super::conflicts::PICK_CONTINUE,
+            "Skipping commit 1a2b3c4 of the commits picked",
+        ] {
+            assert_eq!(
+                hooked_operation_of(label),
+                Some(HookedOperation::RebaseContinue),
+                "{label}"
+            );
+            assert_eq!(
+                noun(HookedOperation::RebaseContinue, label),
+                "the cherry-pick"
+            );
+        }
         assert_eq!(
             noun(
                 HookedOperation::RebaseContinue,

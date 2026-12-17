@@ -1257,7 +1257,8 @@ fn already_applied(stdout: &str, patch: &Path) -> Option<String> {
 }
 
 /// Exports a repository commit or tree-ish as a compressed archive (`git archive`).
-/// Supports `.zip`, `.tar.gz`, `.tgz`, `.tar`.
+/// Supports `.zip`, `.tar.gz`, `.tgz`, `.tar`. A relative `output_path` is under the repository
+/// at `root`; the path written is returned.
 pub fn export_archive(
     root: &str,
     tree_ish: &str,
@@ -1270,6 +1271,9 @@ pub fn export_archive(
             "Tree-ish revision cannot be empty".to_string(),
         ));
     }
+    // Relative to the repository's top folder, as git reads `--output` there and as a patch's
+    // destination is (M1, plan 0.34 phase 2): never where CtrlGit was started.
+    let output_path = in_repository(root, output_path);
     if let Some(parent) = output_path.parent() {
         std::fs::create_dir_all(parent)?;
     }
@@ -1301,5 +1305,5 @@ pub fn export_archive(
     args.push(tree_ish.to_string());
 
     git_exec(root, &args)?;
-    Ok(output_path.to_path_buf())
+    Ok(output_path)
 }

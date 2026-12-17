@@ -340,13 +340,13 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`patch.check`](patch.md#patchcheck--test-whether-a-patch-applies) | Test whether a patch applies | Read | — | Documented |
 | [`patch.export`](patch.md#patchexport--export-a-commit-as-a-patch) | Export a commit as a patch | Operation | M4 | Differs |
 | [`patch.export-working`](patch.md#patchexport-working--export-the-working-changes-as-a-patch) | Export the working changes as a patch | Operation | M6 | Documented |
-| [`patch.export-archive`](patch.md#patchexport-archive--export-a-commit-as-an-archive) | Export a commit as an archive | Operation | M1 | Differs |
+| [`patch.export-archive`](patch.md#patchexport-archive--export-a-commit-as-an-archive) | Export a commit as an archive | Operation | M1 | Documented |
 
 ## Cherry-pick and revert
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
-| [`pick.cherry-pick`](pick.md#pickcherry-pick--cherry-pick-commits-onto-the-current-branch) | Cherry-pick commits onto the current branch | Operation | M1 | Differs |
+| [`pick.cherry-pick`](pick.md#pickcherry-pick--cherry-pick-commits-onto-the-current-branch) | Cherry-pick commits onto the current branch | Operation | M1 | Documented |
 | [`pick.revert`](pick.md#pickrevert--revert-commits) | Revert commits | Operation | — | Documented |
 
 ## Pull requests and merge requests
@@ -382,7 +382,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`reflog.reset`](reflog.md#reflogreset--reset-the-current-branch-to-a-reflog-entry) | Reset the current branch to a reflog entry | Operation | — | Documented |
 | [`reflog.export`](reflog.md#reflogexport--export-a-reflog-entry-as-a-patch-or-an-archive) | Export a reflog entry as a patch or an archive | Operation | — | Documented |
 | [`reflog.copy`](reflog.md#reflogcopy--copy-a-reflog-entrys-hash-or-selector) | Copy a reflog entry's hash or selector | View | — | Documented |
-| [`reflog.lost-commits`](reflog.md#refloglost-commits--lost-commits-and-dropped-stashes) | Lost commits and dropped stashes | Read | M1 | Differs |
+| [`reflog.lost-commits`](reflog.md#refloglost-commits--lost-commits-and-dropped-stashes) | Lost commits and dropped stashes | Read | M1 | Documented |
 | [`reflog.restore-stash`](reflog.md#reflogrestore-stash--restore-a-dropped-stash-to-the-stash-list) | Restore a dropped stash to the stash list | Operation | — | Documented |
 
 ## Remotes
@@ -392,7 +392,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`remote.add`](remote.md#remoteadd--add-a-remote) | Add a remote | Operation | — | Documented |
 | [`remote.rename`](remote.md#remoterename--rename-a-remote) | Rename a remote | Operation | M4 | Differs |
 | [`remote.remove`](remote.md#remoteremove--remove-a-remote) | Remove a remote | Operation | M4 | Differs |
-| [`remote.edit-url`](remote.md#remoteedit-url--change-a-remotes-urls) | Change a remote's URLs | Operation | M1 | Differs |
+| [`remote.edit-url`](remote.md#remoteedit-url--change-a-remotes-urls) | Change a remote's URLs | Operation | M1 | Documented |
 | [`remote.copy-url`](remote.md#remotecopy-url--copy-a-remotes-url) | Copy a remote's URL | Operation | — | Documented |
 | [`remote.fetch`](remote.md#remotefetch--fetch-one-remote) | Fetch one remote | Operation | — | Documented |
 | [`remote.prune`](remote.md#remoteprune--prune-stale-remote-branches) | Prune stale remote branches | Operation | — | Documented |
@@ -472,8 +472,8 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`stash.save`](stash.md#stashsave--stash-the-working-changes) | Stash the working changes | Operation | M5 | Differs |
 | [`stash.save-staged`](stash.md#stashsave-staged--stash-the-staged-changes-only) | Stash the staged changes only | Operation | M5 | Differs |
 | [`stash.save-files`](stash.md#stashsave-files--stash-chosen-files) | Stash chosen files | Operation | — | Documented |
-| [`stash.apply`](stash.md#stashapply--apply-a-stash-and-keep-it) | Apply a stash and keep it | Operation | M1 | Differs |
-| [`stash.pop`](stash.md#stashpop--pop-a-stash) | Pop a stash | Operation | M1 | Differs |
+| [`stash.apply`](stash.md#stashapply--apply-a-stash-and-keep-it) | Apply a stash and keep it | Operation | M1 | Documented |
+| [`stash.pop`](stash.md#stashpop--pop-a-stash) | Pop a stash | Operation | M1 | Documented |
 | [`stash.apply-file`](stash.md#stashapply-file--apply-one-file-from-a-stash) | Apply one file from a stash | Operation | — | Documented |
 | [`stash.drop`](stash.md#stashdrop--drop-one-or-several-stashes) | Drop one or several stashes | Operation | M4 | Documented |
 | [`stash.clear`](stash.md#stashclear--clear-all-stashes) | Clear all stashes | Operation | — | Documented |

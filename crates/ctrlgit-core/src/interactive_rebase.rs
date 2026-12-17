@@ -558,6 +558,12 @@ pub const DROP_REFLOG_ACTION: &str = "ctrlgit-drop";
 /// ([`is_drop_in_progress`]).
 pub const DROP_MARKER: &str = "rebase-merge/ctrlgit-drop";
 
+/// In the Git directory once a cherry-pick of the graph stopped (the `git rebase -i HEAD` of
+/// [`RebaseTarget::OntoHead`], decision D27), in git's own `rebase-merge` folder as
+/// [`DROP_MARKER`], holding the tip it started from: the window calls the stop a cherry-pick
+/// while git sees a rebase ([`is_cherry_pick_in_progress`]).
+pub const CHERRY_PICK_MARKER: &str = "rebase-merge/ctrlgit-cherry-pick";
+
 /// The command of the `exec` line that gives a reworded commit its new message, before the
 /// message file's path. `--no-verify` skips `pre-commit` and `commit-msg`, as git's own `reword`
 /// does not run `pre-commit`; `prepare-commit-msg` still runs, as for `git commit -F`.
@@ -952,6 +958,19 @@ pub fn is_drop_in_progress(git_dir: &Path) -> bool {
         && (base.is_empty() || read("rebase-merge/onto").is_some_and(|onto| onto.trim() == base))
 }
 
+/// Whether the rebase in progress in the Git directory `git_dir` is a cherry-pick of the graph:
+/// [`CHERRY_PICK_MARKER`] names the tip git's `rebase-merge/orig-head` holds (a rebase started
+/// later in a terminal has its own `rebase-merge` folder, without the marker).
+pub fn is_cherry_pick_in_progress(git_dir: &Path) -> bool {
+    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let (Some(marker), Some(orig)) = (read(CHERRY_PICK_MARKER), read("rebase-merge/orig-head"))
+    else {
+        return false;
+    };
+    let head = marker.lines().next().unwrap_or("").trim();
+    !head.is_empty() && head == orig.trim()
+}
+
 /// Whether `git reset --keep` refused because uncommitted changes are in the way ("Entry 'f' not
 /// uptodate", "would be overwritten").
 pub(crate) fn keep_refused(message: &str) -> bool {
@@ -1221,16 +1240,25 @@ fn run_interactive_rebase_as(
     let todo_file = work_dir.join("todo");
     std::fs::write(&todo_file, build_todo(steps, &work_dir, &stacked)?)?;
     // The tip the rebase starts from and its base, as git's `rebase-merge/orig-head` and `onto`
-    // hold them: written in `rebase-merge` if the drop stops, so it goes with the rebase.
-    let drop_marker = if reflog_action == Some(DROP_REFLOG_ACTION) {
+    // hold them: written in `rebase-merge` if the drop or the cherry-pick (D27) stops, so it
+    // goes with the rebase.
+    let marker = if reflog_action == Some(DROP_REFLOG_ACTION) {
         let head = git_exec(root, &["rev-parse", "HEAD"])?;
         let base = match target {
             RebaseTarget::Branch { base: Some(base) } => base.as_str(),
             _ => "",
         };
         Some(format!("{}\n{base}\n", head.trim()))
+    } else if *target == RebaseTarget::OntoHead {
+        let head = git_exec(root, &["rev-parse", "HEAD"])?;
+        Some(format!("{}\n", head.trim()))
     } else {
         None
+    };
+    let marker_file = if *target == RebaseTarget::OntoHead {
+        CHERRY_PICK_MARKER
+    } else {
+        DROP_MARKER
     };
     let sequence_editor = format!("cp {}", shell_quote(&todo_file));
 
@@ -1263,10 +1291,10 @@ fn run_interactive_rebase_as(
         crate::ops::with_files_set_aside(root, &replay, || git_exec_env(root, &args, &env));
     let in_progress =
         || crate::git::gitdir::detect_operation(Path::new(root)).as_deref() == Some("rebase");
-    if let (Some(marker), Some(git_dir)) = (&drop_marker, work_dir.parent())
+    if let (Some(marker), Some(git_dir)) = (&marker, work_dir.parent())
         && in_progress()
     {
-        let _ = std::fs::write(git_dir.join(DROP_MARKER), marker);
+        let _ = std::fs::write(git_dir.join(marker_file), marker);
     }
     match result {
         // Stopped at an `edit`: the message files stay for the `exec` lines still to run.

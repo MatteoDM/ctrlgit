@@ -1065,3 +1065,22 @@ fn a_series_already_in_the_branch_is_not_said_to_commit_nothing_when_git_am_woul
     let _ = fs::remove_dir_all(&both.0);
     repo.assert_clean();
 }
+
+/// M1 (plan 0.34, phase 2): a relative destination is under the repository's top folder, as
+/// git reads it and as a patch's is (`in_repository`), never where CtrlGit was started.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn patch_export_archive__a_relative_destination_is_written_under_the_repository() {
+    let repo = Repo::new("archive_relative");
+    let folder = format!("ctrlgit-archive-out-{}", std::process::id());
+    let relative = Path::new(&folder).join("x.zip");
+    let cwd = std::env::current_dir().unwrap();
+    let result = ctrlgit_core::ops::export_archive(repo.root(), "HEAD", &relative, None);
+    // Before the fix the folder was made here, where the test runs.
+    let made_here = cwd.join(&folder).exists();
+    let _ = fs::remove_dir_all(cwd.join(&folder));
+    let written = result.expect("the archive is written");
+    assert!(!made_here, "no folder where the process started");
+    assert_eq!(written, repo.path(&folder).join("x.zip"));
+    assert!(fs::metadata(&written).unwrap().len() > 0);
+}
