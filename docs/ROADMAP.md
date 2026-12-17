@@ -946,9 +946,58 @@ Sicurezza e flusso:
 
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
 - [ ] **Storia molto lunga** (piano [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md)):
-  il caricamento fino in fondo al kernel è passato da 261 s a 54 s (nel `CHANGELOG.md`). Restano: provare il
-  walker di gix per un ordine nativo «figli prima dei genitori» (apertura sul kernel con e senza commit-graph
-  sotto circa mezzo secondo); decidere se chiedere le firme di più schermate in un solo `git log --no-walk %G?`
+  il caricamento fino in fondo al kernel è passato da 261 s a 54 s (nel `CHANGELOG.md`).
+  **La milestone dopo la 0.34** (analisi del 17/12/2026 di Client N e Client O, due client che aprono il kernel e
+  arrivano al primo commit in pochi istanti; scelta di Matteo lo stesso giorno; numeri, fonti e codice letto in
+  [`reviews/ANALISI_STORIA_GRANDE_0.34.md`](reviews/ANALISI_STORIA_GRANDE_0.34.md)). I passi 1 e 2 dell'analisi sono nella
+  fase 6a del piano 0.34 (i commit ISO-8859-1 letti in-process, le righe più leggere). Misure sul kernel (1 510 630
+  commit al clone, nodo Linux): oggi un milione di righe in 85–87 s e 1,58 GB, poi ci si ferma a 1,25 milioni.
+  - **F1, l'ordine dal commit-graph** (M, rischio medio). Le date prese dal commit-graph non fanno guadagnare niente
+    (12,3 µs per commit la camminata di oggi, 12,2 con le date del commit-graph: il testo va decompresso comunque,
+    9,5 µs). Il guadagno vero è un altro: nel kernel 7
+    coppie figlio/genitore hanno le date invertite a più di 10 000 righe (`MAX_LOOKAHEAD`), e ognuna fa scattare
+    `misplaced` e una rilettura completa (`Reload`) delle righe già caricate (righe 30 377, 672 814, 784 815, 792 719,
+    1 041 390, 1 087 015, 1 436 180): dalla seconda in poi, oltre le 600 000 righe, sono **pause di 13–30 s** a chi
+    scorre (misurate) e picchi di memoria (due copie delle righe insieme: 4,5–5 GB, stima); la prima costa circa 0,4 s
+    (stima). Il commit-graph c'è spesso senza che l'utente l'abbia chiesto: la manutenzione automatica di git lo
+    scrive dopo una fetch (comparso sul clone del kernel durante la prova, non verificato). L'ordine «figli prima dei genitori» calcolato dal commit-graph
+    (0,71 s per tutto il kernel, una ventina di MB) le toglie, dà subito il totale dei commit e la posizione di
+    un commit non ancora caricato (il `rev-list --count --all ^<hash>` sparisce del tutto, nemmeno in background:
+    la fase 6a della 0.34 lo toglie già dal thread della finestra) e le prime righe con la camminata limitata dalle
+    generazioni. L'ordine diventa quello di `git log --date-order` dove le date sono
+    invertite (oggi è un riordino nostro che non corrisponde a nessun comando): QA11 cambia riferimento per l'ordine del
+    grafo (`git rev-list --date-order`; ahead/behind e i commit del push no), i test di QA12 sul `Reload` per
+    `misplaced` perdono l'oggetto. Il
+    percorso con git resta com'è (`--date-order` costa 1,06 s per 1 000 righe con commit-graph, 11,5 s senza). Senza
+    commit-graph, shallow, grafts, replace refs, in-process spento: il modello di oggi. Su Windows il file si apre a
+    ogni lettura e non si tiene mappato (git gc non potrebbe cancellarlo); `core.commitGraph=false` si rispetta.
+    **Fatto quando** sul kernel con il commit-graph le prime righe arrivano sotto circa mezzo secondo e lo scorrimento
+    fino in fondo non ha più pause di rilettura; senza commit-graph resta il modello a pagine di oggi (il criterio
+    "sotto mezzo secondo anche senza commit-graph" della voce di prima si lascia: senza il file serve leggere gli
+    oggetti, circa 18 s per un indice).
+  - **F2, le pagine in catena** (S–M): oggi il thread della storia lavora il 55% del tempo, perché la pagina dopo parte
+    solo quando la finestra ha preso quella prima; lettura in anticipo, corsie in parallelo al testo, testo su 2–3
+    thread. Vale anche nel modello a pagine.
+  - Stima con i passi 1 e 2 e F1+F2: il kernel fino all'ultima riga in 25–35 s, **1,8–2,1 GB** (stime dalle misure:
+    oggi circa 1 570 byte vivi a riga, di cui testo 440, struttura `Row` 330, corsie 240, `hash_to_idx` 100 e circa
+    460 non attribuiti; la parte sicura del passo 2 toglie circa 136 byte, gli hash compatti 250–330, F1 circa 50).
+    Basta a chi scorre (già oggi si caricano circa 20 000 righe al secondo, misurato fino a 500 000: più di quanto scorra
+    una persona), non a chi cerca: arrivare al 2015 (riga 1 014 000 circa) resterebbe sui 20 s (stima).
+  - **Da decidere dopo aver misurato F1+F2: F3–F6, il modello a indice** come Client N e Client O (indice compatto di
+    tutta la storia, testo solo per le righe in vista): *Fine* in meno di 1 s e 0,1–0,15 GB a qualsiasi profondità
+    (stime). F3, la storia intera a blocchi (L, rischio alto: circa 60 punti del codice usano le righe; scorrimento
+    tenuto come riga più scostamento oltre circa 600 000 righe; *Load more* e `initialLoadCommits` spariscono); F4,
+    *Find in Graph* su tutta la storia (M); F5, un indice per vista (M); F6, il refresh (S–M). Le quattro scelte, con
+    il consiglio dell'analisi: la ricerca come scansione in-process in background, annullabile, con la stessa
+    `CommitSearchQuery::matches` (3,45 s sul kernel con 6 thread); segnaposto per autore, messaggio e data finché il
+    blocco arriva (2–4 ms per 256 righe), con lettura in anticipo; un indice ricostruito a ogni cambio di vista (0,7 s
+    nel caso peggiore, ordine identico a git); senza commit-graph il modello a pagine più il riquadro *Speed Up*
+    (scriverlo noi toccherebbe il repository dell'utente). F3 vale se resta l'obiettivo «il kernel fino in fondo in un
+    attimo su un portatile da 8 GB». Con F3 si decide anche il resto delle righe compatte: hash e genitori come tipo
+    compatto (L, rischio medio: SHA-256, hash abbreviati, percorsi a ogni fotogramma); prima si misurano i circa 460
+    byte a riga non attribuiti, estendendo la riga CHECK di `e2e_tests/bench.rs`, perché pesano più degli hash.
+
+  Restano anche: decidere se chiedere le firme di più schermate in un solo `git log --no-walk %G?`
   (oggi uno per schermata con un commit firmato: 516 in una corsa di 700 000 righe; `graph/canvas.rs` mette in
   `signatures_wanted` le righe in vista, `app/messages.rs` le chiede a blocchi di 128); e il percorso
   con git, dove ogni pagina è `git log --skip=N` (566 ms a N = 1 000 000).

@@ -288,7 +288,7 @@ M3, 14 schede (RS4, RS5, e RS14 per QA15–QA19), divise in tre fasi:
   [`graph.load-more`](../spec/features/graph.md) (`rev-list --count`), [`ai.commit-message`](../spec/features/ai.md)
   (la ricerca della CLI).
   - **In `graph.load-more`, subito dopo il conteggio per thread: la storia che si ferma** (dall'analisi dei due client sul kernel Linux, 17/12/2026;
-    aggiunto al piano da Matteo lo stesso giorno). Il kernel (1 510 630 commit) oggi non si scorre fino in fondo: 1 000
+    aggiunto al piano da Matteo lo stesso giorno). Il kernel (1 510 630 commit nella storia di `HEAD`, 1 510 633 righe nel grafo) oggi non si scorre fino in fondo: 1 000
     righe in 193 ms, un milione in 85 s, poi dopo 600 s si è fermi a 1 255 075 righe (2,0 GB di heap, picco 5,5 GB). La
     causa: 212 commit dell'agosto 2011 con `encoding ISO-8859-1`. La camminata in-process li rifiuta
     (`git/inproc_state.rs:129-132`), la lettura completa che segue (`Reload`) ricammina fino allo stesso commit e fallisce
@@ -303,28 +303,39 @@ M3, 14 schede (RS4, RS5, e RS14 per QA15–QA19), divise in tre fasi:
     - si decodifica **solo** ISO-8859-1 e i suoi nomi (`ISO-8859-1`, `ISO8859-1`, `ISO_8859-1`, `LATIN1`, `LATIN-1`,
       maiuscole indifferenti), byte per carattere (`b as char`), come fa iconv: **non** con `encoding_rs`, che lo
       tratta come windows-1252 e cambierebbe i byte 0x80–0x9F; un commit con un byte NUL resta a git (git lo tronca);
-    - ogni altra codifica (Shift_JIS, cp1252, un nome sconosciuto o vuoto) resta a git come oggi: le tabelle di iconv e
-      di `encoding_rs` differiscono, e un byte non valido fa uscire grezzo l'intero commit;
+    - ogni altra codifica (Shift_JIS, cp1252, ISO-8859-2, un nome sconosciuto o vuoto) la converte git, ma **solo per quel
+      commit**: la camminata in-process gli chiede quei commit della pagina (`git log --no-walk --stdin
+      --encoding=UTF-8` con il formato della storia) e va avanti, senza passare a git per tutto il resto; le tabelle di
+      iconv e di `encoding_rs` differiscono, e un byte non valido fa uscire grezzo l'intero commit, quindi il testo di
+      quei commit lo dà git com'è. Il kernel ne ha bisogno: dei suoi 212 commit non UTF-8, 191 sono `ISO-8859-1`
+      (righe 1 244 905–1 245 505, 2011) e **21 `ISO-8859-2`** (righe 1 339 112–1 340 329, 2009; conteggio del 17/12/2026
+      con `git log --all --format=%e`): con il solo ISO-8859-1 la camminata si fermerebbe di nuovo a 1,34 milioni di
+      righe;
     - l'intestazione `encoding` si cerca anche fra le intestazioni extra (gix la riconosce solo subito dopo
       `committer`, git ovunque): oggi i tre controlli non la vedono e mostrano testo sbagliato.
 
     Niente scrive indietro il testo letto in-process (reword, amend e rebase leggono con git): nessun messaggio può
-    essere riscritto nella codifica sbagliata per colpa di questo passo. Prima di scrivere il codice si conta quali
-    nomi di codifica usa davvero il kernel (`git log --all --format=%e | sort | uniq -c`).
+    essere riscritto nella codifica sbagliata per colpa di questo passo.
 
     I test (fixture scritte con `git hash-object -t commit`, perché su Windows le variabili d'ambiente non portano byte
     Latin-1): in `inproc_vs_cli.rs` il commit Latin-1 dentro `graph_log_matches_git`,
     `graph_show__a_latin1_commit_reads_in_process_as_git_log_reencodes_it`,
     `graph_select_commit__the_detail_of_a_latin1_commit_is_what_git_show_gives`,
     `pr_proposal__a_latin1_commit_gives_the_title_and_body_git_gives` (riscrive il test di oggi che si aspetta un
-    errore, righe 2399-2413), `graph_show__a_commit_in_an_encoding_not_decoded_here_is_left_to_git` (Shift_JIS, nome
-    sconosciuto, vuoto, intestazione fuori posto, NUL); in `history_pages.rs`
+    errore, righe 2399-2413), `graph_show__a_commit_in_an_encoding_not_decoded_here_is_left_to_git` (Shift_JIS, ISO-8859-2,
+    nome sconosciuto, vuoto, intestazione fuori posto, NUL: il testo è quello di git); in `history_pages.rs`
     `graph_load_more__a_latin1_commit_past_the_first_page_is_read_in_process_without_a_full_read` e
-    `graph_load_more__a_commit_left_to_git_past_the_first_page_reads_on_with_git`;
+    `graph_load_more__a_failed_in_process_read_past_the_first_page_reads_on_with_git` (un errore che non è di codifica:
+    resta il `Reload` e poi `--skip`, come oggi);
     (`history_pages.rs` riceve `#![allow(non_snake_case)]`, come `inproc_vs_cli.rs`, per i nomi della regola R11.1);
     in `test_push_ops.rs` `sync_push_refused__a_rewritten_latin1_commit_is_named_as_git_names_it`; un test unitario sui
     byte 0x80–0x9F.
-    Poi il benchmark sul kernel fino all'ultima riga (atteso circa 2,5 minuti), con il numero misurato in QA12 (oggi
+    Un test in più: `graph_load_more__a_commit_in_another_encoding_is_read_by_git_alone_and_the_walk_goes_on` (un commit
+    ISO-8859-2 dopo la prima pagina: nessun `Reload`, un solo `git log --no-walk` per quel commit, le righe uguali a
+    git). Poi il benchmark sul kernel fino all'ultima riga del grafo (1 510 633 righe: tutte le ref; atteso circa 3
+    minuti, stima): comprende ancora 6 riletture complete (dalla riga 672 814, date invertite oltre `MAX_LOOKAHEAD`) con
+    pause di 13–30 s e picchi di memoria, che toglie la milestone F1 della roadmap, non questa fase; il numero misurato
+    va in QA12 (oggi
     cita 700 000 righe); QA9 (l'equivalenza con git) nomina le fixture Latin-1 di `inproc_vs_cli.rs`;
     `ARCHITECTURE.md:364` (oggi: "commits in another encoding are left to git") e `:420` (fra ciò che passa a git), le
     schede `graph.load-more`, `graph.show`, `pr.proposal`, il `CHANGELOG`.
