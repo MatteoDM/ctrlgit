@@ -3,6 +3,8 @@
 //! Windows refuses a key other users can read). Every `ssh-keygen` found is tried: the one on
 //! PATH, Git for Windows' and the system's on Windows. With none, the test says so and passes.
 
+mod common;
+
 use ctrlgit_core::git::exec::find_system_git;
 use ctrlgit_core::ssh::keys::{generate_ed25519, public_path_for};
 use std::path::{Path, PathBuf};

@@ -98,7 +98,13 @@ The safe run also gives the app **its own settings** on Linux (`XDG_CONFIG_HOME`
 `target/demo-config`), so your real `~/.config/ctrlgit/config.json`, recent repositories included,
 is left alone. On macOS and Windows that variable is not read: set `CTRLGIT_CONFIG_DIR` to a scratch
 folder to keep a manual run away from your settings (on every platform the settings, the window's
-state, the commit message history and the avatar cache then go there).
+state, the commit message history and the avatar cache then go there, and the keychain entries go
+under the service `CtrlGit (<that folder>)`, never the `CtrlGit` of your real tokens).
+
+The tests of `ctrlgit-core` read none of your git configuration: `src/test_isolation.rs`, included
+by every test binary through `tests/common`, points `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` at
+empty files of the process's own before `main`. A new integration test file starts with
+`mod common;` (`tests/source_texts.rs` checks it).
 
 Both run tasks set `RUST_BACKTRACE=1`: if the app panics, the terminal shows where. The same report
 is written to `ctrlgit_crash.log` in the system temporary folder (`/tmp` on Linux, `%TEMP%` on

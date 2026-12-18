@@ -3,6 +3,8 @@
 //! file of its own: the folder is made once per process, and this test needs to make it.
 #![cfg(windows)]
 
+mod common;
+
 use ctrlgit_core::git::exec::no_hooks_dir;
 use std::path::PathBuf;
 use std::process::Command;

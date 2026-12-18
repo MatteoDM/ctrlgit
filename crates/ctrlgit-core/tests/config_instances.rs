@@ -8,6 +8,8 @@
 
 #![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
+mod common;
+
 use ctrlgit_core::config::{CONFIG_DIR_ENV, load_config_checked, save_config};
 use std::fs;
 use std::path::Path;

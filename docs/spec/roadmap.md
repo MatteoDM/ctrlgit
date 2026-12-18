@@ -12,9 +12,9 @@ place: a defect on a card is its **Differs** line, and `docs/ROADMAP.md` has no 
 card (a risk's scenario, a limit measured on Windows) is an item of `docs/ROADMAP.md`, and [risks.md](risks.md) points
 to it.
 
-**Next**: [M2](#m2--settings-that-are-never-lost), with the 0.34 plan
-([`docs/reviews/PIANO_0_34.md`](../reviews/PIANO_0_34.md)); [M0](#m0--the-workshop) and
-[M1](#m1--nothing-lost-without-asking) are done, and what comes after is
+**Next**: [M6](#m6--the-guide-tells-the-truth) (phase 5), then [M3](#m3--the-window-never-waits) (phases 6a–6c), with the 0.34 plan
+([`docs/reviews/PIANO_0_34.md`](../reviews/PIANO_0_34.md)); [M0](#m0--the-workshop),
+[M1](#m1--nothing-lost-without-asking) and [M2](#m2--settings-that-are-never-lost) are done, and what comes after is
 decided from [`docs/ROADMAP.md`](../ROADMAP.md). How to take a milestone: read its section, then each card it lists, in order;
 change the code until the card's **Differs** line can be removed (or change the card, when the decision is that the
 code is right), with the tests of its acceptance lines; then set the card *Documented* in the
@@ -84,10 +84,11 @@ is removed and RS2 keeps only `settings.import`, which moves with its card to M2
 
 **Goal**: the user's settings, accounts list and message history survive a damaged file, a second instance and a
 failed save.
-**Depends on**: [M0](#m0--the-workshop); Q4 and Q5 answered (D28, D29), Q6 to answer.
-**Status**: in progress: `settings.read` and `settings.save` are *Documented*, the two exit criteria on
-`config.json` hold with their tests, and the slider's save leaves RS4 (phase 3 of the 0.34 plan, 2026-12-18);
-`settings.import`, `commit-messages.json` (RS3) and RS13 are phase 3b.
+**Depends on**: [M0](#m0--the-workshop); Q4, Q5 and Q6 answered (D28, D29, D30).
+**Status**: done: `settings.read` and `settings.save` are *Documented*, the two exit criteria on `config.json` hold
+with their tests, and the slider's save leaves RS4 (phase 3 of the 0.34 plan, 2026-12-18); `settings.import` asks and
+keeps what belongs to the machine, `commit-messages.json` has a version, its copies and a merge, and the core tests
+read no git configuration of the developer (phase 3b, 2026-12-18).
 
 ### Features
 
@@ -109,7 +110,10 @@ failed save.
 - [x] Two instances saving different settings keep both, or the second says why it cannot
       (`settings_save__two_instances_keep_each_others_changes_to_the_same_lists`,
       `settings_save__instances_saving_at_once_keep_every_change`).
-- [ ] RS2, RS3 and RS13 are removed from [risks.md](risks.md).
+- [x] RS2, RS3 and RS13 are removed from [risks.md](risks.md)
+      (`settings_import__e2e_asks_first_keeps_a_copy_and_what_belongs_here`,
+      `commit_previous_messages__two_instances_keep_each_others_messages`,
+      `core_tests__ctrlgit_s_git_reads_no_configuration_of_whoever_runs_them`).
 
 ## M3 — The window never waits
 

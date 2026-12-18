@@ -27,13 +27,8 @@ const COUNT: usize = 600;
 fn isolate_git() {
     // SAFETY: the only test of this binary calls this before it starts any process.
     unsafe {
-        let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&empty);
-        std::env::set_var("GIT_CONFIG_GLOBAL", &empty);
-        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        // The user's global and system files are already empty ones of this process's
+        // (`common`, `src/test_isolation.rs`).
         std::env::set_var("GIT_CONFIG_COUNT", "1");
         std::env::set_var("GIT_CONFIG_KEY_0", "protocol.file.allow");
         std::env::set_var("GIT_CONFIG_VALUE_0", "always");
@@ -179,8 +174,9 @@ fn the_push_check_of_hundreds_of_submodules_fits_on_a_command_line() {
     git(&parent, &["commit", "-qm", "submodules"]);
 
     let root = parent.to_str().unwrap();
+    let reads = common::in_process_reads();
     for in_process in [false, true] {
-        ctrlgit_core::git::inproc::set_enabled(in_process);
+        reads.set(in_process);
         clear_git_command_log();
         let found = unpushed_submodules(root, Some("main"), Some("origin"))
             .unwrap_or_else(|e| panic!("in process {in_process}: {e}"));
@@ -218,5 +214,4 @@ fn the_push_check_of_hundreds_of_submodules_fits_on_a_command_line() {
             );
         }
     }
-    ctrlgit_core::git::inproc::set_enabled(true);
 }

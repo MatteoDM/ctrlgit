@@ -41,8 +41,9 @@ fn a_sparse_checkout_s_files_are_not_locally_ignored() {
     git(&repo, &["commit", "-qm", "one"]);
     let root = repo.to_str().unwrap();
 
+    let reads = common::in_process_reads();
     let listed = |inproc: bool| {
-        ctrlgit_core::git::inproc::set_enabled(inproc);
+        reads.set(inproc);
         ctrlgit_core::ops::list_locally_ignored_files(root)
             .unwrap()
             .into_iter()
@@ -66,6 +67,6 @@ fn a_sparse_checkout_s_files_are_not_locally_ignored() {
     for inproc in [true, false] {
         assert_eq!(listed(inproc), Vec::<String>::new(), "in process: {inproc}");
     }
-    ctrlgit_core::git::inproc::set_enabled(true);
+    drop(reads);
     let _ = std::fs::remove_dir_all(&area);
 }

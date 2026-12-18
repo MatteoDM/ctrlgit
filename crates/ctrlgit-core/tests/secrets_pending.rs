@@ -4,6 +4,8 @@
 //!
 //! One test in its own binary: the keychain of the settings is one per process.
 
+mod common;
+
 use ctrlgit_core::config::{
     CONFIG_DIR_ENV, fill_pending_secrets, load_config_checked, load_config_checked_without_waiting,
     save_config,

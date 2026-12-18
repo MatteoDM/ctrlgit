@@ -8,6 +8,8 @@
 //! Like the other benchmarks it reads with no user or system git configuration, unless
 //! `CTRLGIT_BENCH_USER_CONFIG=1`.
 
+mod common;
+
 use ctrlgit_core::repo::local_branches;
 use ctrlgit_core::{clear_git_command_log, get_git_command_log};
 use std::time::{Duration, Instant};

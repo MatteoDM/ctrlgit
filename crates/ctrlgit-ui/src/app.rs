@@ -1553,6 +1553,7 @@ impl CtrlGitApp {
         let sidebar_state = SidebarState::with_saved_sections(&config);
         let initial_refresh_interval = config.repository_refresh_interval_seconds;
         let update_check = update_check::UpdateCheck::from_config(&config);
+        let (message_history, history_problem) = message_history::load_message_history();
         let mut app = Self {
             repo_root: root_str.clone(),
             repo_state: None,
@@ -1699,7 +1700,7 @@ impl CtrlGitApp {
             graph_state,
             sidebar_state,
             inspector_state: InspectorState {
-                message_history: message_history::load_message_history(),
+                message_history,
                 ..InspectorState::default()
             },
             inspector_hovered: false,
@@ -1877,6 +1878,9 @@ impl CtrlGitApp {
             splash: None,
         };
         app.inspector_state.push_after_commit = app.config.commit_push_after;
+        if let Some(problem) = history_problem {
+            app.set_status_named(message_history::problem_message(&problem));
+        }
         if let Some(message) = not_reopened {
             // Shown once the repository has loaded, instead of "Repository refreshed".
             app.status_after_refresh = Some(AfterRead {
@@ -5992,6 +5996,7 @@ impl eframe::App for CtrlGitApp {
             // Asked in place, the question of *Reset Defaults* goes with the page however it is
             // left (Esc, Ctrl+,, a tab): it is not waiting there when Settings opens again.
             self.settings_state.confirm_reset = false;
+            self.settings_state.confirm_import = None;
             crate::theme_picker::forget_slot_question(ui.ctx());
             crate::settings::receive_ssh_answers(
                 ui.ctx(),

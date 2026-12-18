@@ -7,6 +7,8 @@
 //! Like the UI benchmarks it reads with no user or system git configuration, unless
 //! `CTRLGIT_BENCH_USER_CONFIG=1`.
 
+mod common;
+
 use ctrlgit_core::git::exec::git_exec;
 use ctrlgit_core::git::{inproc, parse::STATUS_ARGS};
 use ctrlgit_core::repo::working_status;

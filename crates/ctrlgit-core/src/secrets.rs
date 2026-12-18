@@ -477,28 +477,41 @@ fn server_account(account: &ForgeAccountConfig, default_host: &str) -> Option<St
 
 /// Everything CtrlGit saved for the settings.
 fn load(keychain: &dyn Keychain) -> Result<BTreeMap<String, String>, String> {
-    let list = keychain.read(SAVED_LIST)?.unwrap_or_default();
     let mut saved = BTreeMap::new();
-    for entry in list.lines().filter(|line| !line.is_empty()) {
-        if let Some(secret) = keychain.read(entry)? {
-            saved.insert(entry.to_string(), secret);
+    for entry in read_list(keychain)? {
+        if let Some(secret) = keychain.read(&entry)? {
+            saved.insert(entry, secret);
         }
     }
     Ok(saved)
 }
 
+/// The entries the keychain's list names now.
+fn read_list(keychain: &dyn Keychain) -> Result<BTreeSet<String>, String> {
+    let list = keychain.read(SAVED_LIST)?.unwrap_or_default();
+    Ok(list
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
 /// Writes the entries of `wanted` that differ from `saved` (what the keychain holds) and deletes
-/// those gone; `saved` follows each step that succeeded.
+/// those gone; `saved` follows each step that succeeded. The list is read again first and only
+/// this process's entries change in it: another CtrlGit may have listed a token since this one
+/// read the keychain, and an entry missing from the list is never read again.
 fn write_changes(
     keychain: &dyn Keychain,
     saved: &mut BTreeMap<String, String>,
     wanted: &BTreeMap<String, String>,
 ) -> Result<(), String> {
-    let mut listed: BTreeSet<String> = saved.keys().cloned().collect();
+    let mut written = read_list(keychain)?;
+    let mut listed: BTreeSet<String> = written.iter().chain(saved.keys()).cloned().collect();
     // Listed before it is written: an entry missing from the list is never read again.
     if wanted.keys().any(|entry| !listed.contains(entry)) {
         listed.extend(wanted.keys().cloned());
         write_list(keychain, &listed)?;
+        written.clone_from(&listed);
     }
     for (entry, secret) in wanted {
         if saved.get(entry) != Some(secret) {
@@ -514,9 +527,10 @@ fn write_changes(
     for entry in gone {
         keychain.delete(&entry)?;
         saved.remove(&entry);
+        listed.remove(&entry);
     }
-    if listed.len() != saved.len() {
-        write_list(keychain, &saved.keys().cloned().collect())?;
+    if listed != written {
+        write_list(keychain, &listed)?;
     }
     Ok(())
 }
@@ -814,6 +828,51 @@ mod tests {
         store.save(&own);
         store.flush(WAIT);
         assert_eq!(keychain.get(server), None);
+    }
+
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn settings_save__a_token_another_instance_saved_meanwhile_is_kept() {
+        let keychain = FakeKeychain::default();
+        let mut first = AppConfig::default();
+        first.integrations.github.token = "gh-secret".into();
+        let a = keychain.store();
+        a.save(&first);
+        a.flush(WAIT);
+
+        // A second CtrlGit, started now, adds a server of its own.
+        let b = keychain.store();
+        let mut second = AppConfig::default();
+        b.fill(&mut second);
+        second
+            .integrations
+            .custom_hosts
+            .push(custom("git.corp.internal", "corp-secret"));
+        b.save(&second);
+        b.flush(WAIT);
+
+        // The first one, which never saw that server, saves a new secret, then removes one.
+        first.ai.provider = AiProvider::OpenAi;
+        first.ai.api_key = "sk-secret".into();
+        a.save(&first);
+        a.flush(WAIT);
+        first.integrations.github.token.clear();
+        a.save(&first);
+        a.flush(WAIT);
+
+        // The next start still reads the second one's token.
+        let mut restarted = AppConfig::default();
+        restarted
+            .integrations
+            .custom_hosts
+            .push(custom("git.corp.internal", ""));
+        keychain.store().fill(&mut restarted);
+        assert_eq!(
+            restarted.integrations.custom_hosts[0].token, "corp-secret",
+            "{:?}",
+            keychain.entries
+        );
+        assert_eq!(keychain.get("forge:github.com"), None, "removed here");
     }
 
     #[test]

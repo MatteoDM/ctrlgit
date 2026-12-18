@@ -8,6 +8,8 @@
 //!
 //! It reads with no user or system git configuration.
 
+mod common;
+
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};

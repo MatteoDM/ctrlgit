@@ -157,12 +157,15 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   un conflitto si chiama Rebase Conflicts*), *Use separate Push URL* tolto toglie i `pushurl` (e *Git: Edit Remote
   URL…* nella palette), l'archivio con destinazione relativa va nel repository, `tag.delete-remote` ha il suo test;
   RS9 tolto, RS2 resta solo per `settings.import` e passa a M2.
-- [ ] **M2 — Impostazioni che non si perdono mai**
+- [x] **M2 — Impostazioni che non si perdono mai**
   ([M2](spec/roadmap.md#m2--settings-that-are-never-lost)): 3 schede, i rischi RS2 (`settings.import`, da M1), RS3
-  e RS13. Fase 3 del piano 0.34 (18/12/2026): `settings.read` e `settings.save` *Documented*, `config.json` illeggibile
-  mai scritto (D29, *Retry*), più istanze con lock e merge a tre (D28), backup datati, il cursore salvato al rilascio;
-  i due criteri d'uscita su `config.json` hanno i loro test. Resta la fase 3b: `settings.import`,
-  `commit-messages.json` (Q6, RS3), i test che leggono la configurazione git dello sviluppatore (RS13). **M.**
+  e RS13. **Chiusa** con le fasi 3 e 3b del piano 0.34 (18/12/2026). Fase 3: `settings.read` e `settings.save`
+  *Documented*, `config.json` illeggibile mai scritto (D29, *Retry*), più istanze con lock e merge a tre (D28), backup
+  datati, il cursore salvato al rilascio. Fase 3b: `settings.import` chiede, fa una copia datata e tiene ciò che è di
+  questa macchina (*Preferences: Import Settings…* nella palette); `ctrlgit.ai` letto campo per campo;
+  `commit-messages.json` con versione 2, copie datate, taglio invece della sostituzione e merge fra istanze (D30, era
+  Q6); la lista del portachiavi riletta prima di scriverla; i test di `ctrlgit-core` senza la configurazione git di
+  chi li lancia; `CTRLGIT_CONFIG_DIR` con un servizio del portachiavi suo. RS2, RS3 e RS13 tolti.
 - [ ] **M3 — La finestra non aspetta mai** ([M3](spec/roadmap.md#m3--the-window-never-waits)): 14
   schede, i rischi RS4, RS5 e RS14 (i budget). git e il disco ancora sul thread della finestra
   (`commit.gpgSign` all'apertura, `rev-list --count`, la vista di un file letta per intero, il
@@ -872,6 +875,20 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   - la barra *Settings are not being saved* sta sopra il grafo e la prima schermata, non sopra *Compare* e *Reflog*
     (come quella di *Git was not found*);
   - una finestra di CtrlGit 0.33 o precedente aperta insieme scrive ancora il file intero.
+- [ ] **Impostazioni e cronologia dei messaggi, ciò che la fase 3b della 0.34 lascia fuori** (18/12/2026, dalla
+  contro-revisione):
+  - la lista `settings:saved` del portachiavi è riletta subito prima di scriverla, ma senza un lock fra i processi: due
+    salvataggi nello stesso istante possono ancora toglierne una voce (il token resta nel portachiavi, non è più
+    elencato);
+  - `commit-messages.json` è letto sul thread della finestra prima del primo fotogramma: un file fra 4 e 64 MB (solo
+    uno rovinato o scritto a mano: CtrlGit lo tiene sotto 1 MB) è letto, copiato e tagliato lì, e uno oltre 64 MB può
+    aspettare il lock fino a 2 s; da spostare su un thread, con i messaggi che arrivano dopo;
+  - un `commit-messages.json` di una versione più nuova è copiato e letto senza dirlo nella barra di stato;
+  - fuori da `ctrlgit-core` i test leggono ancora la configurazione git di chi li lancia: i test unitari di
+    `ctrlgit-ui` fuori dal figlio isolato degli e2e e quelli di `apps/ctrlgit` che lanciano `git` (`diff_tool_batch.rs`,
+    `diff_tool_environment.rs`, `askpass.rs`);
+  - otto file di test di `ctrlgit-core` spengono le letture in process con un lucchetto loro invece di
+    `common::in_process_reads()` (funziona, ma sono due modi per la stessa cosa).
 - [ ] **Windows: *Discard* con il Cestino, ciò che resta** (era nella sezione 2: è codice;
   [verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md), sezioni 5 e 9): corretti il
   02/12/2026 il rifiuto quando il Cestino non terrebbe i file, la stima
@@ -2156,11 +2173,11 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   `[[ -d "$wanted" ]]`; con un percorso assoluto, l'esempio di `docs/DEVELOPMENT.md`, va. **Fatto
   quando** `scripts/test-guard-with-git.sh ./bin` lanciato fuori dalla radice prende quella `./bin`.
   **S.**
-- [ ] **Portachiavi nelle prove dell'app** (review 2026-11-18, fase 12): `CTRLGIT_CONFIG_DIR` non isola
-  il portachiavi, su nessun sistema: il servizio è sempre `CtrlGit` (`credential_cache.rs`), e
-  `use_keychain_service_for_tests` l'app non la chiama mai. Fatto: con `CTRLGIT_CONFIG_DIR` un
-  servizio ricavato dalla cartella. Sblocca le prove di *Gestione credenziali* e di `Esc` sopra
-  *Settings* (sezione 2) senza toccare le credenziali vere.
+- [x] **Portachiavi nelle prove dell'app** — fatto il 18/12/2026 (fase 3b del piano 0.34): con
+  `CTRLGIT_CONFIG_DIR` il servizio è `CtrlGit (<cartella assoluta>)` (`credential_cache::keychain_service_for`), anche
+  per l'helper delle credenziali di git, che eredita l'ambiente; chi usava la variabile riscrive i token una volta
+  (CHANGELOG, README, guida). Sblocca le prove di *Gestione credenziali* e di `Esc` sopra *Settings* (sezione 2)
+  senza toccare le credenziali vere.
 - [ ] **Sovrapposizioni con le icone nei test** (era in *Media priorità*): il controllo dei test
   (`layout_problems`) confronta solo testo con testo, e `IconHit` ha solo il centro; la
   versione nel piede delle Impostazioni coperta dal bottone della cartella e il nome di una scheda
@@ -2174,12 +2191,12 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
 - [ ] **Altri casi non provati** (review 2026-11-18, sezione 11; era nella sezione 2: test da scrivere
   su Linux, la bomba in un container con un limite di memoria): una bomba di decodifica vera
   nell'anteprima Markdown (M21); i menu dei file su un submodule e su una selezione multipla.
-- [ ] **Il flag globale `inproc` spento dai test senza lucchetto**: `nested_repositories`
-  (`IN_PROCESS_SWITCH`, 27/11/2026), `discard_protections.rs`, `history_pages.rs`,
-  `working_tree_preview.rs` e `submodule_orphan_entry.rs` hanno il loro lucchetto; `test_hooks.rs`
-  e `test_conflict_ops.rs` lo spengono ancora in un test senza lucchetto mentre gli altri girano, e
-  `commit_template.rs` lo lascia spento dopo il suo test (gli altri due test del binario girano con
-  git). Fatto: un helper unico in `tests/common`, con lucchetto e rimessa a `true`.
+- [x] **Il flag globale `inproc` spento dai test senza lucchetto** — fatto il 18/12/2026 (fase 3b del piano
+  0.34): `common::in_process_reads()` in `tests/common` prende un lucchetto del binario e rimette le letture in
+  process a `true` quando il test finisce, anche fallito; lo usano `test_hooks.rs`, `test_conflict_ops.rs`,
+  `commit_template.rs`, `sparse_locally_ignored.rs` e `submodule_push_command_lines.rs`. I file che avevano già il
+  loro lucchetto (`nested_repositories`, `discard_protections.rs`, `history_pages.rs`, `working_tree_preview.rs`,
+  `submodule_orphan_entry.rs`, `inproc_setting.rs`, `git_autostash.rs`) restano com'erano.
 - [ ] **L'hook `rustfmt.sh` e le righe CRLF su Windows** (`.claude/hooks/rustfmt.sh`): sceglie
   `newline_style` guardando solo il file scritto, così un file nuovo in LF che contiene
   `mod common;` fa riscrivere a rustfmt anche `tests/common/mod.rs` in LF (contenuto uguale, ma con
@@ -2226,7 +2243,12 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   changed while it was opened". Pista: una lettura in-process partita con le letture spente, o il
   config del repository riscritto da un test vicino mentre è aperto. Passato nella suite nativa
   Linux del 21/11/2026 (omarchy), nessun avvistamento dopo. Da chiudere se non si rivede entro le
-  prossime tre suite complete.
+  prossime tre suite complete. **18/12/2026 (fase 3b del piano 0.34)**: i test di `ctrlgit-core` non leggono più il
+  `~/.gitconfig` e il file di sistema veri, che ogni processo della macchina condivide (un'altra sessione, un'altra
+  suite), ma file vuoti loro (`src/test_isolation.rs`); e un `~/.gitconfig` che git non legge, perché
+  `GIT_CONFIG_GLOBAL` lo sostituisce, non conta più come configurazione cambiata (`user_config_files`). È la pista più
+  probabile per *changed while it was opened*, non una causa provata: 40 giri del binario, tre alla volta, tutti
+  passati. Resta la regola delle tre suite.
 - [ ] **`exercise_window` alla finestra minima** (review 2026-11-18, fase 11): `Driver::window`
   conta come "dentro" un dialogo anche i controlli della finestra principale che copre; per
   provare tutti i dialoghi a 800×500 servono i controlli presi dall'albero di AccessKit (review

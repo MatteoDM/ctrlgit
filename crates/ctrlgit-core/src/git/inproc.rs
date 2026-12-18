@@ -374,16 +374,7 @@ fn config_files_stamp(root: &std::path::Path) -> ConfigStamp {
         files.push(dirs.common_dir.join("config"));
         files.push(dirs.git_dir.join("config.worktree"));
     }
-    if let Some(path) = std::env::var_os("GIT_CONFIG_GLOBAL") {
-        files.push(PathBuf::from(path));
-    }
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"));
-    if let Some(home) = home.map(PathBuf::from) {
-        files.push(home.join(".gitconfig"));
-        let xdg =
-            std::env::var_os("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
-        files.push(xdg.join("git").join("config"));
-    }
+    files.extend(user_config_files(|name| std::env::var_os(name)));
     files.extend(
         SYSTEM_CONFIG_PATHS
             .lock()
@@ -413,6 +404,26 @@ fn config_files_stamp(root: &std::path::Path) -> ConfigStamp {
             .collect(),
         git: crate::git::exec::custom_git_executable(),
     }
+}
+
+/// The user's global configuration files git reads, from the environment `var`: the file
+/// `GIT_CONFIG_GLOBAL` names, in place of `~/.gitconfig` and `$XDG_CONFIG_HOME/git/config` (as
+/// git and gitoxide take it). A change to a file git does not read is no change to the
+/// configuration: counting `~/.gitconfig` with `GIT_CONFIG_GLOBAL` set let any write to it (by
+/// another program) send the in-process reads back to git as "changed while it was opened".
+fn user_config_files(var: impl Fn(&str) -> Option<std::ffi::OsString>) -> Vec<PathBuf> {
+    // Set, even empty, it is the only one git reads (`git_global_config_paths`).
+    if let Some(path) = var("GIT_CONFIG_GLOBAL") {
+        return vec![PathBuf::from(path)];
+    }
+    let Some(home) = var("HOME")
+        .or_else(|| var("USERPROFILE"))
+        .map(PathBuf::from)
+    else {
+        return Vec::new();
+    };
+    let xdg = var("XDG_CONFIG_HOME").map_or_else(|| home.join(".config"), PathBuf::from);
+    vec![home.join(".gitconfig"), xdg.join("git").join("config")]
 }
 
 /// By repository, the files its configuration reads that [`config_files_stamp`] does not list
@@ -2912,6 +2923,35 @@ mod tests {
     /// A panic while the pool was held (gix opening a repository) leaves its lock poisoned: the
     /// reads after it still use the pool, instead of every one falling back to git for the rest
     /// of the session.
+    #[test]
+    fn the_user_configuration_is_the_global_file_git_reads() {
+        use std::ffi::OsString;
+        let env = |vars: &'static [(&'static str, &'static str)]| {
+            move |name: &str| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| OsString::from(value))
+            }
+        };
+        assert_eq!(
+            user_config_files(env(&[("HOME", "/h"), ("GIT_CONFIG_GLOBAL", "/t/own")])),
+            [PathBuf::from("/t/own")],
+            "the home's files are not read"
+        );
+        assert_eq!(
+            user_config_files(env(&[("HOME", "/h"), ("XDG_CONFIG_HOME", "/x")])),
+            [
+                PathBuf::from("/h/.gitconfig"),
+                PathBuf::from("/x/git/config")
+            ]
+        );
+        assert_eq!(
+            user_config_files(env(&[("HOME", "/h"), ("GIT_CONFIG_GLOBAL", "")])),
+            [PathBuf::new()],
+            "set, even empty, git reads no other"
+        );
+    }
+
     #[test]
     fn the_pool_still_serves_after_a_panic_poisoned_its_lock() {
         let dir =

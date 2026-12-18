@@ -7,6 +7,8 @@
 //!
 //! Like the other benchmarks it reads with no user or system git configuration.
 
+mod common;
+
 use ctrlgit_core::CtrlGitConfig;
 use ctrlgit_core::repo::{HistoryPage, assemble_repo_state, load_more_history};
 use std::time::Instant;

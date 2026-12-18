@@ -1,6 +1,6 @@
 # Piano della 0.34: meno difetti
 
-Stato: approvato da Matteo il 16/12/2026 (Q4, Q5 e Q5b risposte il 18/12/2026; Q6 ancora da rispondere, prima della fase 3b). Parte da `main` a `35161536` (la v0.33.0 e la fase dei documenti
+Stato: approvato da Matteo il 16/12/2026 (Q4, Q5, Q5b e Q6 risposte il 18/12/2026). Parte da `main` a `35161536` (la v0.33.0 e la fase dei documenti
 allineati).
 
 **Perché.** La 0.33 doveva essere la candidata alla 1.0 ([`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md)), con
@@ -61,7 +61,7 @@ falso (`diff.hex-diff`, fase 8).
 | 2b | Bersagli sbagliati senza scheda: lo stato che sopravvive al cambio di repository (cursore della sidebar, bisect, il *Save* in coda e tre messaggi), *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M–L | fatta: 18/12/2026, le cinque voci di roadmap chiuse (minori 14 e 21, i 9 nomi ambigui, tutta la voce di `--update-refs`, il `.gitmodules` del commit spinto) e i sei casi del cambio di repository, ognuno con un test che fallisce prima (i sei con un e2e A → cambio → B, in `e2e_tests/switched.rs`); nel registro di `repo_windows.rs` la frase generica è tolta, ogni gruppo di campi dice il suo perché e il cursore della sidebar è fra ciò che il cambio azzera; una voce nuova in roadmap (i nomi oscurati da altri `refs/<x>` in *Compare*, più una nota sulle pieghe di *Compare*); i quattro stati che parlano del repository sbagliato, trovati dalla verifica del registro, sono la fase 2c |
 | 2c | Lo stato che resta dal repository precedente, i casi trovati dalla verifica del registro nella 2b: il fetch in background di A che fa B occupato (`auto_fetch_running`), lo spinner del blame che non finisce in B (`diff_blame_source`), l'ultima frase di A nella barra di B (`status_message`), i job di A che tengono aperto il merge tool di B (`local_jobs_pending`), i commit di un cherry-pick di A selezionati in ritardo (`picked_commits`) | S–M | fatta: 18/12/2026, i cinque casi corretti, ognuno con un e2e A → cambio → B in `e2e_tests/switched.rs` che fallisce prima: il fetch porta la sua radice, la fonte del blame si azzera, la frase della barra di A è ridetta nominando A (una frase che nomina già il suo repository non è nominata di nuovo), i job contati per radice, i commit di un cherry-pick selezionati solo sopra la selezione da cui è partito (anche al ritorno, mai dopo); nel registro di `repo_windows.rs` il gruppo a parte non c'è più; dalla contro-revisione anche `half_done_due` non più azzerato dalla fine di un lavoro di un altro repository, il Performance Report che non parte durante un fetch di qualsiasi repository, un cherry-pick ricordato per repository; una voce nuova in roadmap (il fallimento del fetch di un repository non mostrato) |
 | 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | fatta: 18/12/2026, `settings.read` e `settings.save` *Documented* (D28, D29); ogni salvataggio rilegge il file sotto un lock fra processi e fa un merge a tre (liste voce per voce, chiavi della finestra di chi salva); un file che c'è ma non si legge è riletto 5 volte e poi mai scritto, uscita compresa, con la barra *Settings are not being saved*, **Retry**, **Show in Folder** e il comando della palette; backup datati, i 10 più recenti; i valori di una versione più nuova riscritti com'erano; niente più scrittura sul posto quando il rename fallisce; gli errori dei salvataggi detti nella barra di stato; il cursore salva al rilascio (prima 26 salvataggi in un trascinamento, dopo 1: Linux, e Windows dove il trascinamento intero passa da 74,2 a 43,9 ms); i due criteri d'uscita di M2 su `config.json` con i loro test, che falliscono senza la correzione; RS3 tiene solo `commit-messages.json`, il cursore esce da RS4, T12 mitigato; tre contro-revisioni, 16 punti corretti (7, 6 e 3), quelli di comportamento con un test; una voce nuova in roadmap (ciò che la fase lascia fuori su `config.json`) |
-| 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | da fare |
+| 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | fatta: 18/12/2026, `settings.import` *Documented*: chiede in fondo a Settings, copia `config.json` in un backup datato (senza copia non importa), tiene ciò che *Reset Defaults* tiene e aggiunge dal file solo ciò che manca, mai un token; *Preferences: Import Settings…* nella palette; `ctrlgit.ai` letto campo per campo (un `enabled`, `provider` o `endpoint` illeggibile tiene l'AI spenta); `commit-messages.json` alla versione 2 con il test sul file registrato dalla 0.33, copie datate, taglio invece della sostituzione, lock e merge per repository fra istanze, *Clear History* che vale anche per i messaggi dell'altra finestra (D30, era Q6); la lista del portachiavi riletta prima di scriverla; i test di `ctrlgit-core` senza la configurazione git di chi li lancia (`src/test_isolation.rs` prima di `main`) e l'helper unico del flag `inproc`; `CTRLGIT_CONFIG_DIR` con un servizio del portachiavi suo; RS2, RS3 e RS13 tolti, M2 chiusa; `inproc_setting` senza causa provata (40 giri sotto carico passati, resta la regola delle tre suite); una contro-revisione, 9 punti: 3 di comportamento corretti con un test (l'AI con un provider illeggibile, *Clear History* fra finestre, la cartella dei test in `/tmp` condivisa), 5 di documenti corretti, 2 nella voce nuova in roadmap (il lock della lista del portachiavi, la lettura all'avvio; con ciò che la fase 3b lascia fuori) |
 | 4 | Ciò che rompe l'app: crash log senza backtrace, worktree con `-z`, thread senza `run_caught`, immagini, reword a metà operazione | M | da fare |
 | 5 | M6: la guida dice il vero (5 schede: per ognuna si sceglie se cambia il codice o la guida) | S–M | da fare |
 | 6a | M3, prima parte: il conteggio per thread; le letture di `git config` e del disco di Settings, apertura, storia (il kernel fino in fondo: ISO-8859-1, righe più leggere), AI | M–L | da fare |
@@ -830,3 +830,55 @@ repository lo sostituisce: non seleziona niente (serve la lista dei commit fatti
   salvataggio costa (mediana di 50, release) 1,6 ms su Linux contro 0,5 ms prima, 3,7 ms sul nodo Windows con
   l'antivirus contro 2,0 ms (`bench_settings_save_large_config`); senza la scorciatoia era 3,5 ms su Linux. I campi
   di testo che salvano a ogni tasto restano in roadmap.
+
+### 18/12/2026, Q6 (prima della fase 3b)
+
+- **Q6**: la proposta del piano, con un avviso. `commit-messages.json` ha un numero di versione, con migrazione, e un
+  test legge un file vecchio registrato (come chiede `data.md`). Un file che non si legge si mette da parte come copia
+  datata, sullo stesso modello dei backup di `config.json`, e si riparte da una cronologia vuota; **lo si dice una
+  volta nella barra di stato, con il percorso della copia**. Un file oltre il limite non si sostituisce più: si legge
+  e si tolgono i messaggi più vecchi. Q4 vale anche qui: con più istanze la cronologia si unisce repository per
+  repository, con il lock e l'idea del merge della fase 3.
+
+### 18/12/2026, fase 3b (le proposte della sessione, tutte e quattro sì)
+
+- **L'import chiede e tiene**: dopo aver scelto il file (letto e controllato prima: un file non valido dà l'errore
+  senza domanda) chiede, nello stesso posto di *Reset Defaults*, *Import the settings of <file>? …* con **Cancel** e
+  **Import settings**; prima di sostituire scrive un backup datato di `config.json` (`config.<data>.json.bak`, i 10
+  più recenti) e ne dice il percorso. Dal file prende le preferenze (ciò che *Reset Defaults* rimette ai valori di
+  partenza); il resto resta quello di qui e dal file si aggiunge solo ciò che manca: i repository recenti e le
+  categorie in coda; lo stato per repository (rami nascosti, first-parent, istruzioni dell'AI, nota della
+  velocità) solo per i repository che qui non ne hanno; i repository fidati **mai** dal file (la fiducia si decide
+  su ogni macchina); account e server di qui, più i server del file che mancano, senza token; nessun token cancellato
+  dal portachiavi; schede aperte, ultimo repository e controllo degli aggiornamenti di qui. Nella palette
+  *Preferences: Import Settings…*, che apre Settings e il selettore.
+- **I backup di `commit-messages.json`**: `commit-messages.<AAAAMMGG-HHMMSS>.json.bak` accanto al file, i 10 più
+  recenti. Il formato `{"version": 2, "repositories": […]}`; il file senza versione è la 1 e si legge com'è. Oltre
+  4 MB: copia datata, poi letto e senza i messaggi più vecchi; oltre 64 MB non si legge: spostato da parte come copia
+  datata e cronologia vuota. Un file di una versione più nuova: copia datata, poi si legge ciò che questa versione
+  capisce. Con più istanze un lock (`commit-messages.json.lock`) e un merge a tre per repository e per messaggio; un
+  *Clear History* resta, i messaggi dell'altra finestra restano.
+- **L'avviso nella barra di stato**, una volta all'avvio: *Could not read commit-messages.json: the previous commit
+  messages start empty. The file as it was is in <percorso>.*; oltre il limite: *commit-messages.json was over 4 MB:
+  the oldest messages were left out. The file as it was is in <percorso>.*
+- **Il portachiavi con `CTRLGIT_CONFIG_DIR`**: con la variabile il servizio è `CtrlGit (<cartella assoluta>)`, per i
+  segreti delle impostazioni e per le credenziali git; senza, niente cambia. Chi usa già la variabile reinserisce i
+  token una volta (CHANGELOG, README e guida lo dicono).
+- **`ctrlgit.ai` letto a metà**: i campi che mancano prendono il valore di partenza, un campo illeggibile torna al suo
+  valore di partenza da solo; se è `enabled` a non leggersi, l'AI resta spenta.
+
+### 18/12/2026, fase 3b (decisioni prese durante la fase)
+
+- **Il messaggio del taglio** dice *over 4 MB* per un file oltre 4 MB e *over its limits* per uno fra 1 e 4 MB (oltre
+  i 64 KB per repository o 1 MB in tutto): tutti e due copiati prima del taglio.
+- **L'import rifiutato** mentre `config.json` non si è potuto leggere, anche dal bottone **Import…** (la palette lo
+  diceva già): niente di importato si salverebbe.
+- **I test di `ctrlgit-core`** usano `GIT_CONFIG_GLOBAL` e `GIT_CONFIG_SYSTEM` su file vuoti del processo, non
+  `GIT_CONFIG_NOSYSTEM` come il figlio degli e2e: con quella variabile gitoxide non legge nessun file di sistema,
+  nemmeno quello di un `git` scelto in Settings, e il test dell'altra installazione (`inproc_setting.rs`) cadeva. I file
+  stanno in una cartella per utente, `0700`, nel temporaneo.
+- **Un `provider` o un `endpoint` illeggibile** in `ctrlgit.ai` spegne l'AI come un `enabled` illeggibile (dalla
+  contro-revisione: con un provider di una versione più nuova il diff andava, senza chiedere, a un provider scelto da
+  CtrlGit); nel file di una versione più nuova l'interruttore e il campo restano com'erano.
+- **Clear History** dimentica nel file anche i messaggi che l'altra finestra aveva scritto per quel repository
+  (`save_clearing`), dalla contro-revisione: prima tornavano al riavvio.

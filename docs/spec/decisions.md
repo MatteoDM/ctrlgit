@@ -471,7 +471,7 @@ the other changed, which stays. Lists and per-repository maps changed on both si
 AI instructions, worktree lists, links, self-hosted servers); a custom theme is one whole. The keys of the window
 (open tabs, last repository, panel widths and visibility, the sidebar's open sections, the merge tool's split) are
 always the saver's. The saving instance does not take the other's changes into memory: it sees them at its next
-start. `commit-messages.json` gets a per-repository union in phase 3b of the 0.34 plan.
+start. `commit-messages.json` is merged the same way, repository by repository (D30).
 
 Why: two windows change the same lists all the time (a repository opened or trusted in each), and with the last save
 winning one of them was forgotten without a word (`settings.save`).
@@ -506,6 +506,27 @@ until CtrlGit closes unless Retry reads it.
 
 *Matteo, 18/12/2026 (0.34 plan, phase 3; was Q5 and Q5b).*
 
+## D30 — A history of the user's text is never written over without a copy
+
+`commit-messages.json` has a version (2; a file without one is version 1, read as it is). A file that cannot be read
+as a history is copied to `commit-messages.<date>-<time>.json.bak` (the ten latest kept) and the history starts empty;
+without that copy the file is not written. A file over 4 MB or over its limits is copied, then trimmed, the oldest
+messages first; one over 64 MB is moved aside unread; the status bar says these, with the copy's path. One of a newer
+version is copied, then read, without a word. Each save takes the lock of `commit-messages.json.lock`, reads the file
+again and merges it repository by repository with what this process last read or wrote: what another CtrlGit added is
+kept, and *Clear History* forgets the repository's messages in the file, the other's included. The keychain's list of
+entries is read again just before it is written, so a token another instance saved is kept (no lock between the
+processes: two saves at the same moment can still drop one from the list).
+
+Why: a damaged or large file, or a second window, replaced the whole history at the next commit, silently (RS3).
+
+Rejected: accepting the loss (the messages are the user's text); a backup without a status message (the user would
+not know where the messages went).
+
+Cost: each commit reads the history file once more.
+
+*Matteo, 18/12/2026 (0.34 plan, phase 3b; was Q6).*
+
 ## Open questions
 
 - **Q1** — Why is every HTTP request a `curl` process rather than a Rust HTTP client in the process? Each request pays
@@ -518,8 +539,6 @@ until CtrlGit closes unless Retry reads it.
   antivirus? On the Windows node it is 1.04 to 1.16 times since the walk for untracked files runs on several
   threads (phase 1 of the 0.32 plan, `docs/reviews/MISURA_FASE1_0.32.md`); the *Performance Report* of the work
   computer is awaited (roadmap, *Alta priorità*; D3; area `repo.`).
-- **Q6** — `commit-messages.json` has no version, and a file that cannot be parsed is read as empty and replaced at the
-  next commit. Is that loss accepted for a history of messages ([data.md](data.md#what-is-stored); area `commit.`)?
 - **Q7** — The avatars' cache on disk has no bound and no eviction, against Rule 6 of the `performance` skill. Should it
   get one (area `forge.`)?
 - **Q8** — Which areas move first to the `Outcome` contract of D1, and is a plan engine (one place for the Git Console,

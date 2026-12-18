@@ -249,7 +249,7 @@ fn e2e_previous_commit_messages_come_back_with_the_arrows_the_menu_and_the_palet
             assert_eq!(d.app.inspector_state.commit_message, "First message");
 
             // Kept for the next start of CtrlGit.
-            let saved = ctrlgit_core::commit_message::MessageHistory::load(&file);
+            let (saved, _) = ctrlgit_core::commit_message::MessageHistory::load(&file);
             assert_eq!(
                 saved.messages(&d.app.repo_root),
                 ["Second, refused\n\nIts body", "First message"]
@@ -431,6 +431,65 @@ fn e2e_the_commit_button_is_whole_at_the_window_s_first_size() {
                 }
             }
             assert!(failures.is_empty(), "{failures:#?}");
+        }
+    );
+}
+
+/// A `commit-messages.json` that cannot be read is copied aside and said once in the status bar,
+/// with where the copy is (decision Q6 of the 0.34 plan); the next commit starts the history
+/// again, and the copy stays.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_previous_messages__e2e_a_damaged_file_is_said_with_its_copy() {
+    run_isolated!(
+        "commit_previous_messages__e2e_a_damaged_file_is_said_with_its_copy",
+        |area| {
+            let repo = fixture_repo(area);
+            let file = ctrlgit_core::commit_message::MessageHistory::default_path();
+            fs::create_dir_all(file.parent().expect("config folder")).expect("config folder");
+            fs::write(&file, "{\"repositories\": [").expect("damage the history");
+            let mut d = Driver::open_trusted(&repo);
+            let copies: Vec<_> = fs::read_dir(file.parent().expect("config folder"))
+                .expect("read the config folder")
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.starts_with("commit-messages.") && name.ends_with(".json.bak")
+                        })
+                })
+                .collect();
+            assert_eq!(copies.len(), 1, "one dated copy");
+            assert_eq!(
+                fs::read_to_string(&copies[0]).expect("read the copy"),
+                "{\"repositories\": ["
+            );
+            let said: Vec<_> = d
+                .app
+                .console_state
+                .messages
+                .iter()
+                .filter(|note| note.text.contains("commit-messages.json"))
+                .map(|note| note.text.clone())
+                .collect();
+            assert_eq!(
+                said,
+                [format!(
+                    "Could not read commit-messages.json: the previous commit messages start \
+                     empty. The file as it was is in {}.",
+                    copies[0].display()
+                )],
+                "said once"
+            );
+
+            d.click_label("Changes");
+            commit_typed(&mut d, &repo, "one.txt", "After the damage");
+            d.run_until("the history to be saved", |_| {
+                fs::read_to_string(&file).is_ok_and(|text| text.contains("After the damage"))
+            });
+            assert!(copies[0].exists(), "the copy stays");
         }
     );
 }

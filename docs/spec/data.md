@@ -22,13 +22,13 @@ folder is not moved by it.
 | What | Where | Format | Written by | Read by | May it be lost? |
 | --- | --- | --- | --- | --- | --- |
 | **Settings** | config folder, `config.json` | JSON object, pretty-printed; keys `ctrlgit.<area>.<name>` (see [What never changes](#what-never-changes)); `ctrlgit.configVersion` (now 4) and `ctrlgit.appVersion` | `config::save_config`, on every change the window makes to `AppConfig` and in `on_exit`; Settings *Import* and *Reset Defaults* through the same save | `config::load_config_checked_without_waiting` when the window opens (`CtrlGitApp::new`), `load_config` elsewhere | **No**: the user's preferences, the recent repositories and their categories, the open tabs, which repositories are trusted, what each repository hides in the graph |
-| Settings as they were before a repair | config folder, `config.json.bak` | the original bytes (secrets removed) | `read_config_file`, when a value was unreadable, clamped or repaired, or the file was not JSON or not UTF-8 | the user, by hand | It is the only copy of what was lost; overwritten by the next repair |
+| Settings as they were before a repair or an import | config folder, `config.<YYYYMMDD-HHMMSS>.json.bak`, the ten latest kept (an older version's `config.json.bak` is left alone) | the original bytes (secrets removed) | `read_config_file`, when a value was unreadable, clamped or repaired, or the file was not JSON or not UTF-8 (unless the latest copy holds the same bytes); `back_up_config_file`, before Settings *Import* | the user, by hand, or *Import* | Yes, past the ten latest |
 | Settings before a version migration | config folder, `config.v<N>.json.bak` (`N` = the file's old version) | the original text (secrets removed) | `read_config_file`, at each load of an older version until the next save rewrites it | the user, by hand | Yes, once the migrated file is saved |
 | Settings being written | config folder, `config.json.tmp` | the new text | `write_atomic_json`, renamed over `config.json` at once | nobody | Yes; left only by a crash between write and rename |
-| **Commit messages written** | config folder, `commit-messages.json` | JSON `{"repositories":[{"root":…,"messages":[…]}]}`, newest first; at most 64 KB a repository and 1 MB in all; **no version** | `MessageHistory::save` on a thread of its own (`app/message_history.rs`), when a commit is asked for | `MessageHistory::load`, once at startup | Not without asking: they are the user's text (↑ / ↓ in the summary, the history menu) |
+| **Commit messages written** | config folder, `commit-messages.json`; its copies `commit-messages.<YYYYMMDD-HHMMSS>.json.bak` | JSON `{"version":2,"repositories":[{"root":…,"messages":[…]}]}`, newest first; at most 64 KB a repository and 1 MB in all | `MessageHistory::save` on a thread of its own (`app/message_history.rs`), when a commit is asked for, under the lock of `commit-messages.json.lock`, merged with the file | `MessageHistory::load`, once at startup | Not without asking: they are the user's text (↑ / ↓ in the summary, the history menu) |
 | Window place and size | config folder, `window.ron` | RON, eframe's storage: key `window` holding egui-winit's `WindowSettings` (`normal_geometry`, `fullscreen`, `maximized`); egui's own memory is not saved (`persist_egui_memory` is `false`) | the app's `WindowState::save` through eframe's storage, on exit and every 30 seconds when it changed | eframe, before the first frame | Yes: the window opens maximized, as the first time |
-| Secrets: forge tokens, the AI key, SSH passphrases (when the user chooses) | the system's keychain (Secret Service, macOS Keychain, Windows Credential Manager), service `CtrlGit`, entries `forge:<host>`, `ai:<provider>`, `ssh-passphrase:<fingerprint>`, and the list `settings:saved` | the secret as text | `secrets` on its own thread (`ctrlgit-secrets`), 400 ms after the last change, only what changed | `secrets::use_keychain` once at startup, on that thread | **No**; an unreachable keychain keeps them in memory for the session and Settings says so |
-| HTTPS credentials a remote accepted | the system's keychain, service `CtrlGit`, entries `git:<protocol>://<host>[/<path>]` | user name and password or token | `credential_cache` (CtrlGit as git's last `credential.helper`), with `ctrlgit.git.saveCredentials` (on by default); erased when the remote refuses them | the same, for every git CtrlGit starts | Yes: git asks again |
+| Secrets: forge tokens, the AI key, SSH passphrases (when the user chooses) | the system's keychain (Secret Service, macOS Keychain, Windows Credential Manager), service `CtrlGit` (with `CTRLGIT_CONFIG_DIR`, `CtrlGit (<absolute folder>)`), entries `forge:<host>`, `ai:<provider>`, `ssh-passphrase:<fingerprint>`, and the list `settings:saved` | the secret as text | `secrets` on its own thread (`ctrlgit-secrets`), 400 ms after the last change, only what changed | `secrets::use_keychain` once at startup, on that thread | **No**; an unreachable keychain keeps them in memory for the session and Settings says so |
+| HTTPS credentials a remote accepted | the system's keychain, the same service as the secrets, entries `git:<protocol>://<host>[/<path>]` | user name and password or token | `credential_cache` (CtrlGit as git's last `credential.helper`), with `ctrlgit.git.saveCredentials` (on by default); erased when the remote refuses them | the same, for every git CtrlGit starts | Yes: git asks again |
 | **Authors' pictures** | cache folder, `avatars/<sha256 of the URL>.img` (a picture), `.none` (the service has none), `.part` (a download in progress) | the image as the server sent it (PNG, JPEG or GIF); empty marker files | `avatars::pictures_cached_first`, on the `ctrlgit-avatars` thread; a download goes to `.part` and is renamed | the same; a picture is fresh 7 days, "no picture" 12 hours, a stale one is shown until the new one arrives | Yes. **No bound and no eviction**: the folder only grows |
 | Tags on remotes | the repository's common Git directory, `ctrlgit/remote-tags` | text: the line `# ctrlgit remote-tags 2`, then, sorted, one `remote<TAB>` (two fields, the second empty) for each remote whose list was read, tags or not, and one `remote<TAB>tag<TAB>commit` a line; **the first line is its version** | `remote_tags` after every fetch, background fetch and clone (`git ls-remote --tags` per remote; a remote that does not answer keeps its lines) and pull that fetched (its remote only), and after pushing or deleting a remote tag; written only when its content changed (its mtime is part of the history fingerprint) | the refresh (`RepoState::remote_only_tags`, `tags_on_remotes`, `remote_tag_lists_read`) | Yes: rebuilt at the next fetch |
 | A stash applied in conflict, for *Undo Stash Apply* | the (per-worktree) Git directory, `ctrlgit-stash-applied` | NUL-separated fields; first field `ctrlgit-stash-applied 3` | `ops::stash` after an apply, a pop, or the autostash put back, that git left in conflict | `ops::undo_stash_apply`, `stash_apply_undo_plan` | Yes, at the cost of the undo of that apply |
@@ -64,7 +64,7 @@ removed, every other byte kept, the file replaced at once).
 | File | Version | Older | Newer | Damaged |
 | --- | --- | --- | --- | --- |
 | `config.json` | `ctrlgit.configVersion` (1 when missing) | migrated in memory when read ([Migrations](#migrations)); the original kept as `config.v<N>.json.bak`; written as version 4 at the next save | read: known keys are used, unknown keys kept (`unknown_settings`) and written back with the file's version number (`a_file_of_a_newer_version_keeps_its_version_when_saved`); a known key whose type the newer version changed reads as its default, says nothing, and is written back as it was until it is changed here (D29, `settings_save__a_newer_versions_value_this_one_cannot_read_is_written_back_as_it_was`). A key whose meaning changed without its type is still written back with this version's meaning when it is changed here | see below |
-| `commit-messages.json` | none | — | a field it does not know is ignored and dropped at the next save | read as empty; **replaced at the next commit** |
+| `commit-messages.json` | `version` (1 when missing: 0.33 and before), 2 from 0.34 | read as it is ([Migrations](#migrations)); written as version 2 at the next commit | copied to a dated backup, then read: unknown fields are ignored, and the file is written as version 2 at the next commit | see below |
 | `window.ron` | eframe's, none of its own | — | — | eframe logs it and starts without it; rewritten at the next save |
 | `ctrlgit-stash-applied` | first field `ctrlgit-stash-applied 3` | version 2 read (no folders); older not read, and the undo not offered | not read | not read; the undo not offered |
 | `ctrlgit/remote-tags` | `# ctrlgit remote-tags 2` (first line), from 0.33 | none: a file without it was written before 0.33, and each remote it lists counts as read (that version wrote only the remotes it read) | — | lines that split in neither three nor `remote<TAB>` are skipped (a version before 0.33 skips the first line and the `remote<TAB>` lines, and reads the rest as before; it rewrites the file without them); rewritten after the next fetch |
@@ -90,9 +90,17 @@ removed, every other byte kept, the file replaced at once).
 The dated backups are made only when the latest one does not hold the same bytes, and the ten latest are kept; a
 `config.json.bak` of an earlier version is left alone.
 
-`commit-messages.json` has the same pattern without any message: a file that fails to parse, or is over 4 MB, is read
-as an empty history, and the next commit writes that history (one message) over it
-([Q6](decisions.md#open-questions)).
+**What the loader of `commit-messages.json` does** (`MessageHistory::load`,
+[D30](decisions.md#d30--a-history-of-the-users-text-is-never-written-over-without-a-copy)): the status bar says the
+first three cases with the copy's path.
+
+- **Not JSON, or not its shape**: an empty history; the file is copied to `commit-messages.<YYYYMMDD-HHMMSS>.json.bak`
+  (the ten latest kept, as `config.json`'s); a copy that cannot be made leaves the file unwritten.
+- **Over 4 MB, or over its limits** (64 KB a repository, 1 MB in all): copied aside, then read and trimmed, the oldest
+  messages first.
+- **Over 64 MB**: moved aside unread (under the lock), an empty history.
+- **There but not readable**: an empty history, logged; a save that cannot read it writes nothing.
+- **Of a newer version**: copied aside, then read; nothing is said.
 
 ## Migrations
 
@@ -104,9 +112,11 @@ as an empty history, and the next commit writes that history (one message) over 
 | any | any | Secrets written by versions before 2026-11-02 (`ctrlgit.integrations.<account>.token`, `custom_hosts[].token`, `ctrlgit.ai.api_key`) move to the keychain and are removed from `config.json` and from every `config.*.json.bak` beside it | `secrets::migrate`, `config::remove_secrets_from_files` | `old_config_files_move_their_secrets_to_the_keychain` (`secrets.rs`) |
 | any | any | Keys added since a file was written take their defaults (serde `default`); a few defaults differ for older files on purpose | `AppConfig`'s `#[serde(default = …)]`, `AppConfig::sanitize` | the `older_config_files_*` tests of `config.rs` (pull requests, file icons, startup animation, CI status, sizes, avatars, date format, AI and LFS, commit and push, tabs, update check, the bin, prune on fetch, SSH, trees) |
 | any | any | Forge accounts on a server of their own become self-hosted servers; an Azure DevOps server gets the collection it was read in | `IntegrationsConfig::sanitize` | `older_accounts_on_a_server_of_their_own_become_self_hosted_servers`, `an_azure_server_of_an_older_version_gets_the_collection_it_was_read_in` |
+| `commit-messages.json` 1 (no `version`) | 2 | Only the version: the repositories and their messages are read as they are, and written with `"version":2` | `commit_message::history::read_file`, `MessageHistory::save` | `commit_previous_messages__a_file_of_0_33_is_read_and_written_with_its_version` (`commit_message/history.rs`), on a file recorded with 0.33 (`tests/fixtures/commit-messages-0.33.json`) |
 | `ctrlgit-stash-applied 2` | 3 | version 3 also keeps the folders the apply created; 2 is read without them; an unversioned record is not read | `ops::stash` | the *Undo Stash Apply* tests of `tests/test_stash_ops.rs` |
 
-The old files these tests read are JSON texts written inside the tests, not files recorded from a release.
+The old `config.json` files these tests read are JSON texts written inside the tests, not files recorded from a
+release; the `commit-messages.json` of 0.33 is a file that version wrote.
 
 ## How it is written
 
@@ -114,9 +124,11 @@ The old files these tests read are JSON texts written inside the tests, not file
   and renames it over the file. A rename that fails (on Windows, the target held open) is tried 5 times, 100 ms apart;
   then the temporary file is removed and the save fails, the file left as it was: nothing is written in place. Inside
   one process the `CONFIG_FILE` mutex, and between processes the system's lock on `config.json.lock`, keep a settings
-  save and the removal of old secrets from overwriting each other.
-- **The backups** (`config.<YYYYMMDD-HHMMSS>.json.bak`, `config.v<N>.json.bak`) are written in place (`fs::write`),
-  not atomically.
+  save and the removal of old secrets from overwriting each other; `commit-messages.json` has its own lock,
+  `commit-messages.json.lock`.
+- **The backups** (`config.<YYYYMMDD-HHMMSS>.json.bak`, `config.v<N>.json.bak`,
+  `commit-messages.<YYYYMMDD-HHMMSS>.json.bak`) are written in place (`fs::write`), not atomically; an import of the
+  settings (`settings.import`) writes one of `config.json` first.
 - **`window.ron`**: eframe's storage writes it in place on a thread of its own (`File::create`).
 - **`remote-tags`** and **`ctrlgit-stash-applied`**: written in place (`fs::write`).
 - **Avatars**: downloaded to `.part`, then renamed to `.img`.
@@ -125,20 +137,24 @@ The old files these tests read are JSON texts written inside the tests, not file
   `config.json.lock` and merges three sides: the settings as this process last read or wrote them, the file now, and
   this process's settings ([D28](decisions.md#d28--instances-merge-their-settings-when-they-save), `settings.save`): a
   repository opened, trusted or hidden in one window is kept when another saves; the window's keys (tabs, widths) are
-  the saver's. `commit-messages.json` is still read once at startup and written whole, so the last process to commit
-  wins there (phase 3b of the 0.34 plan). Both windows share the keychain entries, which are written per entry.
+  the saver's. `commit-messages.json` is merged the same way at each save, repository by repository: what either
+  process added is kept, and *Clear History* forgets a repository's messages in the file, the other process's too.
+  Both windows share the keychain entries, which are written per entry; the list `settings:saved` is read again just
+  before it is written, so an entry another process added is kept (without a lock between processes: two saves at the
+  same moment can still drop one from the list).
 - **Several tabs of one window** share one `AppConfig` and one history: no conflict.
 
 ## What never changes
 
 These names are promises: renaming one needs a migration and a test.
 
-- **File names**: `config.json`, `config.json.bak`, `config.v<N>.json.bak`, `commit-messages.json`, `window.ron` in
+- **File names**: `config.json`, `config.json.bak`, `config.v<N>.json.bak`, `commit-messages.json`,
+  `commit-messages.<YYYYMMDD-HHMMSS>.json.bak`, `window.ron` in
   the config folder; `avatars/` in the cache folder; `ctrlgit_crash.log` in the temporary folder; in a Git directory
   `ctrlgit/remote-tags`, `ctrlgit-stash-applied`, `ctrlgit-set-aside/`, `ctrlgit-rebase/`, `ctrlgit-reword/`,
   `rebase-merge/ctrlgit-drop`, `ctrlgit-integrate`.
 - **The variable** `CTRLGIT_CONFIG_DIR`.
-- **Keychain names**: the service `CtrlGit`; the entries `forge:<host>`, `ai:<provider>`,
+- **Keychain names**: the service `CtrlGit`, and `CtrlGit (<absolute folder>)` with `CTRLGIT_CONFIG_DIR`; the entries `forge:<host>`, `ai:<provider>`,
   `ssh-passphrase:<fingerprint>`, `settings:saved`, `git:<protocol>://<host>[/<path>]`.
 - **Reflog marks**: `[ctrlgit-undo]`, `[ctrlgit-redo]`, `ctrlgit-undo reset`, `ctrlgit-redo reset`, `ctrlgit-drop`.
   An older CtrlGit's entries must stay undoable.

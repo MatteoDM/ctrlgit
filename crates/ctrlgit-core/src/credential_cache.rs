@@ -114,8 +114,32 @@ pub fn use_keychain_service_for_tests(service: String) -> bool {
     TEST_SERVICE.set(service).is_ok()
 }
 
+/// The service of this process's entries: [`KEYCHAIN_SERVICE`], or one of their own for the
+/// settings of another folder ([`keychain_service_for`]).
 fn keychain_service() -> &'static str {
-    TEST_SERVICE.get().map_or(KEYCHAIN_SERVICE, String::as_str)
+    static SERVICE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(service) = TEST_SERVICE.get() {
+        return service;
+    }
+    SERVICE.get_or_init(|| {
+        keychain_service_for(std::env::var_os(crate::config::CONFIG_DIR_ENV).as_deref())
+    })
+}
+
+/// The keychain service of the settings in `config_dir` (`CTRLGIT_CONFIG_DIR`): with a folder
+/// of their own, `CtrlGit (<absolute folder>)`, so that a CtrlGit started on scratch settings
+/// (a test, a manual run) reads and writes its own tokens, passwords and git credentials, never
+/// those of the user's settings; [`KEYCHAIN_SERVICE`] without one (decision of 18/12/2026,
+/// phase 3b of the 0.34 plan). The git credential helper, started by git with the app's
+/// environment, takes the same.
+pub fn keychain_service_for(config_dir: Option<&std::ffi::OsStr>) -> String {
+    match config_dir.filter(|dir| !dir.is_empty()) {
+        Some(dir) => {
+            let dir = std::path::absolute(dir).unwrap_or_else(|_| std::path::PathBuf::from(dir));
+            format!("{KEYCHAIN_SERVICE} ({})", dir.display())
+        }
+        None => KEYCHAIN_SERVICE.to_string(),
+    }
 }
 /// The entry listing the others (no secret in it), so that they can all be forgotten.
 const SAVED_LIST: &str = "git:saved";
@@ -508,6 +532,23 @@ mod tests {
     }
 
     const STORED: &str = "protocol=https\nhost=dev.azure.com\nusername=me\npassword=pat-1\n";
+
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn settings_read__a_config_folder_of_its_own_has_a_keychain_service_of_its_own() {
+        use std::ffi::OsStr;
+        assert_eq!(keychain_service_for(None), KEYCHAIN_SERVICE);
+        assert_eq!(keychain_service_for(Some(OsStr::new(""))), KEYCHAIN_SERVICE);
+        let folder = std::env::temp_dir().join("ctrlgit-scratch-settings");
+        assert_eq!(
+            keychain_service_for(Some(folder.as_os_str())),
+            format!("CtrlGit ({})", folder.display())
+        );
+        // A relative folder is named as the absolute one CtrlGit reads.
+        let relative = keychain_service_for(Some(OsStr::new("scratch")));
+        let absolute = std::path::absolute("scratch").expect("absolute");
+        assert_eq!(relative, format!("CtrlGit ({})", absolute.display()));
+    }
 
     #[test]
     fn a_saved_credential_answers_after_a_restart_until_it_is_refused() {

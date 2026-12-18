@@ -188,7 +188,7 @@ the palette.
 
 - **Kind**: View
 - **Function**: `ctrlgit_core::commit_message::MessageHistory` (`record`, `messages`, `clear`, `load`, `save`),
-  `crates/ctrlgit-core/src/commit_message.rs`.
+  `crates/ctrlgit-core/src/commit_message/history.rs`.
 - **Implemented in**: `crates/ctrlgit-ui/src/app/message_history.rs`: `record_commit_message`,
   `save_message_history`, `open_previous_messages_pick`, `use_previous_message`, `clear_message_history`;
   `InspectorState::step_history`, `previous_messages_menu` (`inspector/mod.rs`).
@@ -196,17 +196,31 @@ the palette.
   History**); the command palette (a second step lists them).
 - **Commands**: `PaletteCommand::UsePreviousCommitMessage` (*Git: Use a Previous Commit Message…*).
 - **Offered when**: a message was written in this repository.
-- **Reads**: `commit-messages.json` beside `config.json`, read once at start.
+- **Reads**: `commit-messages.json` beside `config.json` (version 2, `docs/spec/data.md`), read once at start. A
+  file that cannot be read is copied aside (`commit-messages.<YYYYMMDD-HHMMSS>.json.bak`, the 10 latest kept) and the
+  history starts empty; one over 4 MB or over its limits is copied aside, then trimmed; one over 64 MB is moved aside
+  unread: the status bar says these three, with the copy's path. One of a newer CtrlGit is copied aside, then read,
+  without a word; one that is there but cannot be read (permissions, a lock) starts empty, is logged, and is not
+  written over.
 - **Thread**: *window* in memory; the file is written on a thread of its own (`commit-message-history`), the newest
-  copy only.
+  copy only, under a lock (`commit-messages.json.lock`) and merged per repository with what another CtrlGit saved
+  meanwhile: what either added is kept, a message either removed stays removed, and *Clear History* forgets the
+  repository's messages in the file, another window's included (`MessageHistory::save_clearing`).
 - **After**: the chosen message replaces the box's; `↓` past the newest gives back what was being written. A message
   is kept as soon as a commit is asked for, so a refused or cancelled one is there too. *Clear History* says *Forgot
   the commit messages of this repository*.
 - **Refuses**: palette *"No commit message written in this repository yet"*.
 - **Settings**: none; the limits are 64 KB per repository and 1 MB in all, the oldest going first.
 - **Tested by**: `app/e2e_tests/commit_box.rs::e2e_previous_commit_messages_come_back_with_the_arrows_the_menu_and_the_palette`,
-  `src/commit_message.rs::messages_are_kept_per_repository_newest_first_within_their_limits`,
-  `src/commit_message.rs::the_history_is_saved_and_read_back`.
+  `app/e2e_tests/commit_box.rs::commit_previous_messages__e2e_a_damaged_file_is_said_with_its_copy`,
+  `src/commit_message/history.rs::messages_are_kept_per_repository_newest_first_within_their_limits`,
+  `src/commit_message/history.rs::commit_previous_messages__the_history_is_saved_and_read_back`,
+  `src/commit_message/history.rs::commit_previous_messages__a_file_of_0_33_is_read_and_written_with_its_version`,
+  `src/commit_message/history.rs::commit_previous_messages__a_damaged_file_is_kept_aside_and_said`,
+  `src/commit_message/history.rs::commit_previous_messages__a_file_over_4_mb_loses_nothing`,
+  `src/commit_message/history.rs::commit_previous_messages__a_file_too_large_to_read_is_moved_aside`,
+  `src/commit_message/history.rs::commit_previous_messages__a_newer_versions_file_is_kept_aside_then_read`,
+  `src/commit_message/history.rs::commit_previous_messages__two_instances_keep_each_others_messages`.
 
 Acceptance:
 
@@ -217,6 +231,9 @@ Acceptance:
 - [ ] With no message in this repository the palette command is dimmed with *No commit message written in this
       repository yet*.
 - [ ] The messages of one repository never show in another.
+- [ ] A `commit-messages.json` that cannot be read leaves a dated copy beside it, and the status bar names it.
+- [ ] A file over 4 MB is copied aside before its oldest messages are left out.
+- [ ] Two CtrlGit windows that each commit keep both messages in the file.
 
 ### `commit.co-authors` — Add a co-author
 
