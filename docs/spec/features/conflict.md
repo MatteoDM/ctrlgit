@@ -59,7 +59,8 @@ resolution by picking lines and conflicts or by typing, then save it.
   a click on a line, **Clear Selections**, **Combine**, *Take all of A* / *Take all of B*, **Discard edits**, ▲/▼ or
   `F7` / `Shift+F7` (*Next conflict, after the last the first (F7)*), `Alt+Up` / `Alt+Down` between conflicted files,
   `Ctrl+F` for find, `Esc` (*Close the merge tool (Esc)*, after the find bar), **Save and mark resolved**
-  (`conflict.save`), **Open in <tool>** (`conflict.open-in-merge-tool`), **Auto-resolve with AI**
+  (`conflict.save`) or `Ctrl+S` (from the Output and the find bar too; when the button is off, the status bar says
+  its reason and nothing is written), **Open in <tool>** (`conflict.open-in-merge-tool`), **Auto-resolve with AI**
   (`conflict.resolve-with-ai`), **Keep base version** (`conflict.keep-base`); for a file that cannot be shown as text,
   *Use current version (…)* / *Use incoming version (…)* (`conflict.use-side`); for a file one side deleted and the
   other changed, no panes: *This file was deleted on one side and changed on the other*, which side did what, **Keep
@@ -130,12 +131,8 @@ resolution by picking lines and conflicts or by typing, then save it.
   `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_drag_from_the_line_numbers_selects_nothing`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_line_parts_the_output_numbers_from_the_text_scrolled_sideways`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/scroll.rs::conflict_resolve__scrolling_down_past_the_end_never_draws_the_text_back`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_resolve__the_merge_tool_closes_on_a_resolved_file_while_another_repository_has_a_job`.
-- **Differs**: `Ctrl+S` does not save the Output, though the Keyboard Shortcuts page
-  (`crates/ctrlgit-ui/src/settings/shortcuts.rs:236`, "Save the file being edited, or the merge tool's Output") and
-  the acceptance line below promise it: only the file editor takes the key
-  (`crates/ctrlgit-ui/src/inspector/code_editor.rs:921`), and `inspector/conflict_merge/` and `app/shortcuts.rs` have
-  no handler for it.
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_resolve__the_merge_tool_closes_on_a_resolved_file_while_another_repository_has_a_job`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__ctrl_s_saves_the_output_and_marks_it_resolved`.
 
 Acceptance:
 
@@ -164,7 +161,8 @@ Acceptance:
       line numbers.
 - [ ] A file opened in the merge tool before the repository is read after the stop keeps what was typed in it once
       the repository is read.
-- [ ] `Ctrl+S` with every conflict resolved in the Output saves and stages the file (fails today).
+- [ ] `Ctrl+S` with every conflict resolved, the keyboard in the Output, saves and stages the file; with a conflict
+      still open it writes nothing and the status bar says *Resolve every conflict first: …*.
 - [ ] **Reset Output** is disabled until a line is picked or typed; after *Take all of B* it asks *Reset the Output of
       '<path>'?*: **Keep** changes nothing, **Reset** puts the Output back as it was opened, with the picks
       `ctrlgit.conflicts.autoResolve` made then; the file on disk is unchanged. *Git: Reset the Merge Tool's Output…*
@@ -190,7 +188,10 @@ Writes the Output over the working file and stages it, which marks the conflict 
 - **Function**: `ctrlgit_core::ops::save_conflict_resolution_with(root, path, text, line_ending) -> AppResult<()>`.
 - **Implemented in**: the `InspectorAction` arm of **Save and mark resolved** in `crates/ctrlgit-ui/src/app/graph_tab.rs`
   (lines 525-560).
-- **Entry points**: **Save and mark resolved** in the merge tool's header.
+- **Entry points**: **Save and mark resolved** in the merge tool's header (its tooltip names `Ctrl+S`); `Ctrl+S` in the
+  merge tool, also from its Output and find bar (`merge_save_keyed`, `app/shortcuts.rs`), the same action with the
+  same question, only when the button is on: else the status bar says the button's reason
+  (`conflict_merge::save_refusal`), nothing written.
 - **Offered when**: every conflict is resolved, by picks or by editing its lines and removing its markers, and no
   conflict marker was typed elsewhere (`can_save`).
 - **Asks**: only when AI answers of low confidence were not reviewed: **Answers Not Reviewed**.
@@ -210,7 +211,8 @@ Writes the Output over the working file and stages it, which marks the conflict 
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel`,
   `ctrlgit-core/tests/test_conflict_ops.rs::edited_conflict_resolution_is_written_and_staged`,
   `ctrlgit-core/tests/test_conflict_ops.rs::refuses_to_mark_file_resolved_while_markers_remain`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_save__a_save_waiting_in_a_repository_never_saves_in_another`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_save__a_save_waiting_in_a_repository_never_saves_in_another`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__ctrl_s_saves_the_output_and_marks_it_resolved`.
 - **Differs**: `git add` runs on the window's thread (`save_conflict_resolution_with`,
   `crates/ctrlgit-ui/src/app/graph_tab.rs`), where the `performance` and `feature-completeness` skills want a write in
   `queue_local_job`; the sides and the restart already run in the queue (`conflict.use-side`). On Windows with an

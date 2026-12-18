@@ -490,6 +490,7 @@ impl CtrlGitApp {
             compare_list_reveal: _,
             shown_editor: _,
             back_keys_taken: _,
+            merge_save_keyed: _,
             views_open: _,
             inspector_hovered: _,
             side_panels: _,

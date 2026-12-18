@@ -1544,76 +1544,106 @@ fn e2e_compare_selects_and_copies_the_text_of_a_diff() {
 #[test]
 fn e2e_compare_edit_mode_keeps_the_line_at_the_top() {
     run_isolated!("e2e_compare_edit_mode_keeps_the_line_at_the_top", |area| {
-        let repo = fixture_repo(area);
-        let text: String = (1..=300).map(|l| format!("line {l:04}\n")).collect();
-        fs::write(repo.join("long.txt"), &text).expect("write long.txt");
-        git(&repo, &["add", "long.txt"]);
-        git(&repo, &["commit", "-qm", "long"]);
-        fs::write(
-            repo.join("long.txt"),
-            text.replace("line 0151\n", "line 0151 changed\n"),
-        )
-        .expect("edit long.txt");
-        // Only long.txt: the fixture's edit of dir/b.txt stays in the working tree.
-        git(&repo, &["add", "long.txt"]);
-        git(&repo, &["commit", "-qm", "change"]);
-
-        let mut d = Driver::open(&repo);
-        d.app.config.flow_diff_collapse_unchanged = false;
-        d.app.config.diff_style = diff_style_of(DiffMode::Unified).into();
-        d.app.compare_base = "HEAD~1".into();
-        d.app.compare_target = "HEAD".into();
-        open_compare(&mut d);
-        let wheel = |d: &mut Driver, delta: Vec2| {
-            d.step(vec![Event::PointerMoved(pos2(700.0, 500.0))]);
-            let delta = d.pixels_for_points(delta);
-            d.step(vec![Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta,
-                phase: egui::TouchPhase::Move,
-                modifiers: Modifiers::NONE,
-                source: egui::MouseWheelSource::Wheel,
-            }]);
-            d.settle_until_still();
-        };
-        d.click_label("long.txt");
-        d.settle_until_still();
-        wheel(&mut d, vec2(0.0, -2000.0));
-        let seen = d
-            .app
-            .compare_spot_in_view("long.txt")
-            .expect("long.txt in view");
-        assert!(seen.line > 30, "{seen:?}");
-
-        d.click_label(&crate::toolbar::edit_file_label());
-        d.settle_until_still();
-        assert_eq!(d.app.compare_editing.as_deref(), Some("long.txt"));
-        let editing = d.app.editors["long.txt"]
-            .spot()
-            .expect("the editor's scroll");
-        assert_eq!(editing.line, seen.line, "{editing:?} against {seen:?}");
-        assert!(
-            (editing.into - seen.into).abs() < 1.0,
-            "{editing:?} against {seen:?}"
-        );
-
-        wheel(&mut d, vec2(0.0, -1000.0));
-        let left = d.app.editors["long.txt"]
-            .spot()
-            .expect("the editor's scroll");
-        assert!(left.line > editing.line, "{left:?}");
-        d.click_label("Back to the Comparison (Esc)");
-        d.settle_until_still();
-        assert_eq!(d.app.compare_editing, None);
-        let back = d
-            .app
-            .compare_spot_in_view("long.txt")
-            .expect("long.txt in view");
-        assert_eq!(
-            back.line, left.line,
-            "{back:?} against the editor's {left:?}"
-        );
+        edit_mode_goes_back_to_the_editor_s_line(area, |d| {
+            d.click_label("Back to the Comparison (Esc)");
+        });
     },);
+}
+
+/// `Esc` leaves the edit mode as *Back to the Comparison (Esc)* does: the stream at the line the
+/// editor had at its top (0.34 plan, phase 5: `Esc` left the stream where it was before).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn compare_edit_file__esc_goes_back_to_the_line_the_editor_had_at_its_top() {
+    run_isolated!(
+        "compare_edit_file__esc_goes_back_to_the_line_the_editor_had_at_its_top",
+        |area| {
+            edit_mode_goes_back_to_the_editor_s_line(area, |d| {
+                // The editor opens with the keyboard: the first Esc leaves the text, the next
+                // one the edit mode.
+                for _ in 0..2 {
+                    if d.app.compare_editing.is_some() {
+                        d.key(Key::Escape, Modifiers::NONE);
+                        d.settle_until_still();
+                    }
+                }
+            });
+        },
+    );
+}
+
+/// A long file scrolled in Compare, edited, scrolled further in the editor, and left with
+/// `leave`: the stream shows the line the editor had at its top.
+fn edit_mode_goes_back_to_the_editor_s_line(area: &Path, leave: impl Fn(&mut Driver)) {
+    let repo = fixture_repo(area);
+    let text: String = (1..=300).map(|l| format!("line {l:04}\n")).collect();
+    fs::write(repo.join("long.txt"), &text).expect("write long.txt");
+    git(&repo, &["add", "long.txt"]);
+    git(&repo, &["commit", "-qm", "long"]);
+    fs::write(
+        repo.join("long.txt"),
+        text.replace("line 0151\n", "line 0151 changed\n"),
+    )
+    .expect("edit long.txt");
+    // Only long.txt: the fixture's edit of dir/b.txt stays in the working tree.
+    git(&repo, &["add", "long.txt"]);
+    git(&repo, &["commit", "-qm", "change"]);
+
+    let mut d = Driver::open(&repo);
+    d.app.config.flow_diff_collapse_unchanged = false;
+    d.app.config.diff_style = diff_style_of(DiffMode::Unified).into();
+    d.app.compare_base = "HEAD~1".into();
+    d.app.compare_target = "HEAD".into();
+    open_compare(&mut d);
+    let wheel = |d: &mut Driver, delta: Vec2| {
+        d.step(vec![Event::PointerMoved(pos2(700.0, 500.0))]);
+        let delta = d.pixels_for_points(delta);
+        d.step(vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta,
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]);
+        d.settle_until_still();
+    };
+    d.click_label("long.txt");
+    d.settle_until_still();
+    wheel(&mut d, vec2(0.0, -2000.0));
+    let seen = d
+        .app
+        .compare_spot_in_view("long.txt")
+        .expect("long.txt in view");
+    assert!(seen.line > 30, "{seen:?}");
+
+    d.click_label(&crate::toolbar::edit_file_label());
+    d.settle_until_still();
+    assert_eq!(d.app.compare_editing.as_deref(), Some("long.txt"));
+    let editing = d.app.editors["long.txt"]
+        .spot()
+        .expect("the editor's scroll");
+    assert_eq!(editing.line, seen.line, "{editing:?} against {seen:?}");
+    assert!(
+        (editing.into - seen.into).abs() < 1.0,
+        "{editing:?} against {seen:?}"
+    );
+
+    wheel(&mut d, vec2(0.0, -1000.0));
+    let left = d.app.editors["long.txt"]
+        .spot()
+        .expect("the editor's scroll");
+    assert!(left.line > editing.line, "{left:?}");
+    leave(&mut d);
+    d.settle_until_still();
+    assert_eq!(d.app.compare_editing, None);
+    let back = d
+        .app
+        .compare_spot_in_view("long.txt")
+        .expect("long.txt in view");
+    assert_eq!(
+        back.line, left.line,
+        "{back:?} against the editor's {left:?}"
+    );
 }
 
 /// Review 2026-11-18, M22: Ctrl+C in Compare copies the text selected in a diff, also once that

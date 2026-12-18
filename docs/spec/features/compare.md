@@ -169,11 +169,13 @@ Edits the working tree's copy of a compared file in place of the stream, with Ct
 
 - **Kind**: Operation
 - **Function**: `CodeEditor::open(repo_root, path)` (`crates/ctrlgit-ui/src/inspector/code_editor.rs`); saved by
-  `save_editor_file` (`app/diffs.rs`).
-- **Implemented in**: `compare_edit`, `render_compare_editor` (`crates/ctrlgit-ui/src/app/compare_view.rs`).
+  `save_editor_file` (`app/diffs.rs`); left by `compare_leave_editor` (`app/compare_view.rs`).
+- **Implemented in**: `compare_edit`, `render_compare_editor`, `compare_leave_editor`
+  (`crates/ctrlgit-ui/src/app/compare_view.rs`); `Esc` in `handle_shortcuts` (`app/shortcuts.rs`).
 - **Entry points**: the pencil of the bar (*Edit File (Ctrl+S saves)*) or of a file's header (*Edit '<path>' Here (its
-  working-tree copy)*); *Edit in CtrlGit* in a file's menu; `Ctrl+S` saves; *Back to the Comparison (Esc)* or the
-  *Comparison (Esc)* tab goes back; `Alt+↑`/`Alt+↓` edit the previous or next file.
+  working-tree copy)*); *Edit in CtrlGit* in a file's menu; `Ctrl+S` saves; *Back to the Comparison (Esc)*, the
+  *Comparison (Esc)* tab or `Esc` goes back (typing in the file, the first `Esc` leaves the text); `Alt+↑`/`Alt+↓` edit
+  the previous or next file.
 - **Offered when**: the file is in the working tree, whatever the two sides are; a raster image opens the image diff
   instead.
 - **Asks**: when the file changed on disk since it was opened: *File Changed on Disk* (`diff.edit-file`).
@@ -182,7 +184,8 @@ Edits the working tree's copy of a compared file in place of the stream, with Ct
 - **Danger**: Confirm, because saving over a file changed on disk replaces that change.
 - **Undo**: `Ctrl+Z` undoes the typing while editing; a save is not taken back by `undo.undo`.
 - **After**: *Saved '<path>'*; when a side is the working tree, that file's diff is read again. The editor opens at
-  the stream's line at the top of the view, else at the first changed line.
+  the stream's line at the top of the view, else at the first changed line; going back (button, tab or `Esc`), the
+  stream shows the line the editor had at its top.
 - **Refuses**: *'<path>' can't be edited here.* with *It is not in the working tree: the edit mode edits the files on
   disk, and '<head>' is checked out. Check out '<target>' to edit its files.*, or *'<path>' is too large to edit here
   (N KB).*, *'<path>' is not UTF-8 text: edit it in another editor.*, *'<path>' is a binary file.*
@@ -190,11 +193,9 @@ Edits the working tree's copy of a compared file in place of the stream, with Ct
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/compare.rs::e2e_compare_edit_mode_edits_the_file_in_place_of_the_stream`,
   `e2e_tests/compare.rs::e2e_compare_edit_mode_reads_a_file_it_cannot_edit_once`,
   `e2e_tests/compare.rs::e2e_compare_edit_mode_keeps_the_line_at_the_top`,
+  `e2e_tests/compare.rs::compare_edit_file__esc_goes_back_to_the_line_the_editor_had_at_its_top`,
   `e2e_tests/compare.rs::e2e_compare_with_the_working_tree`,
   `e2e_tests/compare.rs::e2e_file_view_and_compare_view_built_in_editor_and_context_menus`.
-- **Differs**: the guide (§21) says `Esc` goes back to the stream at the line the editor had at its top; `Esc` only
-  leaves the edit mode (`app/shortcuts.rs:534-535`): the line is brought back only by the button or the tab
-  (`app/compare_view.rs:2678-2688`).
 
 Acceptance:
 
@@ -203,6 +204,8 @@ Acceptance:
 - [ ] Comparing with the working tree, a save shows `+bee saved` in that file's diff.
 - [ ] A file not in the working tree says *'<path>' can't be edited here.* and is checked only once.
 - [ ] *Back to the Comparison (Esc)* shows the stream at the line the editor had at its top.
+- [ ] `Esc` (a second one when the text has the keyboard) does the same: the stream at the line the editor had at its
+      top, not where the stream was before the edit.
 
 ### `compare.range-diff` — Range-diff: two versions of a branch
 

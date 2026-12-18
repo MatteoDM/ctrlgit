@@ -33,7 +33,7 @@ and stops if the section is missing.
 - **The README and the user guide say what CtrlGit does, and nothing more**: every sentence of the README, the user
   guide, the architecture and development guides and the release notes was checked against the code, and about 200
   that were wrong, out of date or unmeasured were corrected or removed. Among them: a branch or tag label checks out
-  on a double-click, not a click; `Ctrl+S` does not save in the merge tool (its button does); *Merge Tool Fills the
+  on a double-click, not a click; *Merge Tool Fills the
   Window* was described backwards; a panic's backtrace is written only with `RUST_BACKTRACE=1`; there are no macOS
   builds; and no speed or memory figure is given that a measure does not back (the old "60 FPS" is gone).
 - **Undo of a reset puts back exactly what the reset changed, or refuses**: it reads from the index and the files
@@ -44,6 +44,22 @@ and stops if the section is missing.
   the undone reset again the same way: a mixed reset redone no longer writes over the files.
 
 ### Fixed
+- **`Ctrl+S` saves in the merge tool**, as the Keyboard Shortcuts page said: it is **Save and mark resolved**, from
+  the Output and the find bar too, with the same question about AI answers not reviewed. While a conflict is still
+  open it writes nothing and the status bar says why. Nothing took the key before.
+- **`Esc` in Compare's edit mode goes back to the line the editor had at its top**, as *Back to the Comparison* does;
+  it left the stream where it was before the file was edited.
+- **A commit's file in the file view offers the history of lines**: *Show History of Selected Lines* in its menu, and
+  *Show History of Line N* in its blame, with the lines as that commit has them. The file view opened from a Markdown
+  link or with *Previous/Next File* never offered it, and its blame's entry was always off. That blame is now the
+  commit's: reached with the blame on it said *Loading* for good, and a change of the blame's settings showed the
+  working tree's copy.
+- **The Files tab follows the files of the repository**: a commit, checkout, pull or `git rm` that adds or removes
+  files shows in the tree at the next refresh, with the tree left on screen meanwhile; it used to wait for **Reload
+  Files** or a repository switch. The list is read again only when the index changed, on a thread.
+- ***Line Endings of Saved Files* says what it applies to**: the merge tool's Output when it is saved. The file editor
+  keeps each file's own line endings, as it always did and as other editors do; the setting's text said it applied to
+  every file CtrlGit writes.
 - **The crash log has the backtrace**: `ctrlgit_crash.log` now holds where the panic happened whatever the
   environment says; started from a menu, a dock or a file manager it said only *disabled backtrace*.
 - **Worktrees whose folder name starts or ends with a space**, or holds a line break, are listed with their real

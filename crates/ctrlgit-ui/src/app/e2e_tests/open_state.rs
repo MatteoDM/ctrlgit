@@ -256,6 +256,90 @@ fn history_files_tab__reload_keeps_the_open_folders_that_remain() {
     );
 }
 
+/// A commit, then a checkout, that change the files of the index (made outside, as in a
+/// terminal): the Files tab lists them at the refresh that sees the index changed, with no
+/// *Reload Files*, and keeps the tree on screen while it reads them (0.34 plan, phase 5: the list
+/// stayed as it was until a reload or a repository switch).
+#[test]
+fn history_files_tab__a_commit_or_checkout_that_adds_or_removes_files_is_listed() {
+    run_isolated!(
+        "history_files_tab__a_commit_or_checkout_that_adds_or_removes_files_is_listed",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            show_files(&mut d);
+            let listed = |app: &CtrlGitApp, path: &str| {
+                app.sidebar_state.repo_files.iter().any(|file| file == path)
+            };
+            assert!(!listed(&d.app, "added.txt"));
+
+            fs::write(repo.join("added.txt"), "new\n").expect("write added.txt");
+            git(&repo, &["add", "added.txt"]);
+            git(&repo, &["commit", "-qm", "add a file"]);
+            d.app.refresh_state();
+            let always_loaded = std::cell::Cell::new(true);
+            d.run_until("the committed file listed", |app| {
+                always_loaded.set(always_loaded.get() && app.sidebar_state.files_loaded);
+                listed(app, "added.txt") && app.sidebar_state.cached_tree.is_some()
+            });
+            assert!(
+                always_loaded.get(),
+                "the tree stays while the files are read"
+            );
+            d.settle();
+            assert!(d.has("added.txt"), "{:?}", d.visible_labels());
+
+            git(&repo, &["checkout", "-q", "HEAD~1"]);
+            d.app.refresh_state();
+            d.run_until("the file the checkout removed gone", |app| {
+                always_loaded.set(always_loaded.get() && app.sidebar_state.files_loaded);
+                !listed(app, "added.txt") && app.sidebar_state.cached_tree.is_some()
+            });
+            assert!(
+                always_loaded.get(),
+                "the tree stays while the files are read"
+            );
+            d.settle();
+            assert!(!d.has("added.txt"), "{:?}", d.visible_labels());
+        },
+    );
+}
+
+/// The files are read again only when the index changed: a refresh that sees a file edited
+/// (the index as it was) starts no `git ls-files`.
+#[test]
+fn history_files_tab__a_refresh_with_the_index_unchanged_reads_no_files() {
+    run_isolated!(
+        "history_files_tab__a_refresh_with_the_index_unchanged_reads_no_files",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            show_files(&mut d);
+            let before = last_git_command_id();
+            fs::write(repo.join("a.txt"), "one\ntwo\nedited\n").expect("edit a.txt");
+            d.app.refresh_state();
+            d.run_until("the edit seen", |app| {
+                !app.is_refreshing
+                    && app.repo_state.as_ref().is_some_and(|repo| {
+                        repo.working
+                            .unstaged
+                            .iter()
+                            .any(|file| file.path == "a.txt")
+                    })
+            });
+            for _ in 0..5 {
+                d.settle();
+            }
+            let commands = git_commands_since(&repo, before);
+            assert!(
+                !commands.iter().any(|command| command.contains("ls-files")),
+                "{commands:?}"
+            );
+            assert!(d.app.sidebar_state.files_loading.is_none());
+        },
+    );
+}
+
 /// Back in a repository whose Files tab was shown, after the sidebar was not drawn with the
 /// other one: the files listed, as many as were left, once a load started by the return ends.
 fn the_files_tree_is_back(d: &mut Driver, listed: usize) {

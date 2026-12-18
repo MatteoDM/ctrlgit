@@ -535,9 +535,16 @@ impl CtrlGitApp {
                     .feature_off(ctrlgit_core::ai::AiFeature::Conflicts)
                     .is_some();
                 let conflict_action = render_conflict_merge(ui, editor).or(queued_save);
+                // Ctrl+S is the button's: it saves when the button would, else says why.
+                let keyed = std::mem::take(&mut self.merge_save_keyed);
+                let key_refused = keyed.then(|| crate::inspector::conflict_merge::save_refusal(editor)).flatten();
+                let conflict_action = conflict_action.or((keyed && key_refused.is_none()).then_some(ConflictMergeAction::Save));
                 self.config.conflicts_panes_share = editor.panes_share;
                 if std::mem::take(&mut editor.panes_share_dropped) {
                     self.save_settings();
+                }
+                if let Some(why) = key_refused {
+                    self.set_status(why);
                 }
 
                 match conflict_action {
@@ -1011,7 +1018,7 @@ impl CtrlGitApp {
                             let heat = BlameHeat::from_config(&self.config);
                             let line_history = match &self.diff_blame_source {
                                 Some((Some(_), _)) => Ok(()),
-                                _ => Err("This is the blame of the working tree: a line's history is read in a commit"),
+                                _ => Err(crate::inspector::blame_view::WORKING_TREE_BLAME),
                             };
                             let mut asked = None;
                             render_interactive_blame(ui, &file.path, blame, heat, &mut self.blame_jump_commit, line_history, &mut asked);
@@ -1297,6 +1304,8 @@ impl CtrlGitApp {
                     close_editor = true;
                 }
 
+                // A commit's file offers the history of the lines selected in it.
+                self.editor_view.offer_line_history = revision.is_some();
                 render_file_editor_view(
                     ui,
                     file_path,
@@ -1356,6 +1365,17 @@ impl CtrlGitApp {
                         }
                         self.load_editor_file(file_path);
                     }
+                }
+                if std::mem::take(&mut self.editor_view.line_history_asked) {
+                    self.show_selected_lines_history();
+                }
+                if let (Some(line), Some(rev)) = (text_requests.line_history, revision.clone()) {
+                    self.open_line_history(super::line_history::LineHistoryTarget {
+                        rev,
+                        path: file_path.clone(),
+                        start: line,
+                        end: line,
+                    });
                 }
                 if text_requests.save_edit {
                     self.save_editor_file(file_path);

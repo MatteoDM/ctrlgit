@@ -50,7 +50,13 @@ pub struct TextRequests {
     pub toggle_preview: bool,
     /// The preview's Mermaid switch was clicked.
     pub toggle_diagrams: bool,
+    /// *Show History of Line N* in the blame of a commit's file.
+    pub line_history: Option<u32>,
 }
+
+/// Why the blame of the working tree's file offers no line's history.
+pub const WORKING_TREE_BLAME: &str =
+    "This is the blame of the working tree: a line's history is read in a commit";
 
 /// Central File Editor / Viewer supporting full code inspection and interactive Git Blame toggle
 pub fn render_file_editor_view(
@@ -215,14 +221,19 @@ pub fn render_file_editor_view(
             other_body(ui);
         } else if is_blame_active {
             if let Some(blame) = blame_result {
+                // A commit's file: its lines are that commit's; the working tree's have none yet.
+                let line_history = match text.revision {
+                    Some(_) => Ok(()),
+                    None => Err(WORKING_TREE_BLAME),
+                };
                 render_interactive_blame(
                     ui,
                     file_path,
                     blame,
                     blame_heat,
                     on_select_commit,
-                    Err("Open the file's diff in a commit to read a line's history"),
-                    &mut None,
+                    line_history,
+                    &mut requests.line_history,
                 );
             } else {
                 ui.centered_and_justified(|ui| {

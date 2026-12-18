@@ -77,16 +77,20 @@ followed across moves and renames.
 - **Implemented in**: `line_history_target() -> Result<LineHistoryTarget, &'static str>`, `open_line_history`,
   `show_selected_lines_history` (`crates/ctrlgit-ui/src/app/line_history.rs`); shown by the file history's view.
 - **Entry points**: *Show History of Selected Lines* in a diff's right-click menu (also the diff of a file's history)
-  and in the file shown as committed (`history.file-as-committed`); *Show History of Line N* on a line of the blame;
-  the palette.
+  and in the file shown as committed: the diff panel's (`history.file-as-committed`) and the file view of a commit's
+  file (a Markdown link, *Previous/Next File* there over a commit's files, *Open Markdown Preview* of a commit's
+  file); *Show History of Line N* on a line of the blame,
+  of a commit's diff or of a commit's file view; the palette.
 - **Commands**: `PaletteCommand::ShowLineHistory` (*File: Show History of Selected Lines (git log -L)*).
 - **Offered when**: lines are selected. The lines are numbered as the commit of the diff has them (a deleted file: as
-  its parent had them); in a diff of the working tree, as the last commit has them (the left side).
+  its parent had them); in a diff of the working tree, as the last commit has them (the left side); in a commit's file
+  view, as that commit has them. The working tree's file view and its blame offer none (*These lines are not committed
+  yet: they have no history*, *This is the blame of the working tree: …*).
 - **Plan**: `git -c core.quotePath=false log -L<start>,<end>:<path> --no-color --no-ext-diff --src-prefix=a/
   --dst-prefix=b/ --format=… <rev>`; each commit's diff comes from the same output.
 - **Thread**: *background* (`ctrlgit-line-history`), streamed, no limit, cancelled when the view closes.
 - **After**: the history view lists the commits newest first, its header *2 commits of line 2* or *of lines 2–3*; no
-  branch menu.
+  branch menu. Asked from a commit's file view, it takes the file view's place, as its own *File History* does.
 - **Refuses**: the palette and the status bar: *Select lines in a file's diff or in the file first*; *These lines are
   not committed yet: they have no history*; *Part of this file is staged: open its staged diff, whose left side is the
   last commit*; *This file is not committed yet: it has no history*. The blame: *This is the blame of the working
@@ -97,11 +101,9 @@ followed across moves and renames.
   `line_history.rs::a_name_with_a_space_or_a_quote_is_read_as_it_is`,
   `crates/ctrlgit-core/src/ops/line_history.rs::tests::commits_are_read_across_the_pieces_git_writes_them_in`,
   `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_the_history_of_selected_lines_from_the_diff_the_file_and_the_blame`,
-  `e2e_tests/diffs.rs::e2e_the_history_of_lines_selected_in_a_file_history_s_diff`.
-- **Differs**: the guide says lines can be picked in the file as a commit has it; in the file view of a commit's file
-  (Previous/Next File in the file view, a Markdown link) *Show History of Selected Lines* is never offered
-  (`offer_line_history` is set only at `app/diffs.rs:244`) and the blame's *Show History of Line N* is always disabled
-  with *Open the file's diff in a commit to read a line's history* (`inspector/blame_view.rs:231`).
+  `e2e_tests/diffs.rs::e2e_the_history_of_lines_selected_in_a_file_history_s_diff`,
+  `e2e_tests/diffs.rs::history_line_history__lines_selected_in_a_commit_s_file_view_list_their_commits`,
+  `e2e_tests/diffs.rs::history_line_history__a_commit_s_file_reached_with_the_blame_on_is_blamed_at_that_commit`.
 
 Acceptance:
 
@@ -112,6 +114,11 @@ Acceptance:
 - [ ] *Show History of Line 1* in a commit's blame lists the commit that wrote it.
 - [ ] Lines 3 to 2 are refused with *Lines 3 to 2 are not a range of the file*; a revision `--output=x` is refused.
 - [ ] Lines added in the working tree and not committed say *These lines are not committed yet: they have no history*.
+- [ ] In the file view of a commit's file, lines 2 to 3 selected list the commits of `-L2,3:a.txt` at that commit,
+      and *Show History of Line 1* in its blame lists *base*; in the working tree's file view the palette says *These
+      lines are not committed yet: they have no history*.
+- [ ] A commit's file reached with the blame on (a link, *Previous/Next File*) is blamed at that commit, and again at
+      it when the blame's settings change: *Show History of Line N* reads the commit's line N.
 
 ### `history.blame` — Blame
 
@@ -251,16 +258,25 @@ The sidebar's **Files** tab: the tree of the files git tracks, to open one, filt
   opens a file by name (`app.quick-open`).
 - **Plan**: `git ls-files --stage -t -z`, leaving out skip-worktree entries and submodules (the files of the index, not
   untracked files).
-- **Thread**: the list is read on a thread (`ctrlgit-list-files`), again only on a repository switch, **Reload Files**
-  or a sparse-checkout change; the tree is rebuilt when the filter or the count changes; rows out of view are skipped.
-  Opening a file reads it on the window's thread (once per click).
+- **Thread**: the list is read on a thread (`ctrlgit-list-files`), and again on a repository switch, **Reload Files**,
+  a sparse-checkout change, and when a refresh sees the index changed (`WorkingState::index_stamp`, its size and time,
+  which the refresh reads anyway: a commit, checkout, pull or `git rm` that adds or removes files), while the tab is
+  shown or as soon as it is shown again. A read again keeps the tree on screen, compares the list's hash on the
+  thread, and hands the list over only when it differs (a stage, which writes the index, changes nothing on screen);
+  one that fails keeps the list. The tree is rebuilt when the list, the filter or the count changes; rows out of view
+  are skipped. Opening a file reads it on the window's thread (once per click). Measured on the Linux kernel (97 371
+  files, the Linux node, 18/12/2026): a read again is one `git ls-files --stage -t -z` of 31 ms (median of 7) on the
+  thread; on the Windows node, 100,001 files (`files100k`), 168–174 ms (7 runs). Never two at once: one starts only
+  when the last is done. Nothing more per frame than comparing two stamps, and no more reads of the index per refresh
+  (`repo.rs::a_moved_submodules_history_is_read_once_a_tick` counts them).
 - **After**: the file opens in the file view, read-only, the working tree's copy (a file deleted on disk: as `HEAD` has
   it); the tree stays and the inspector steps aside. With a sparse checkout: *Sparse checkout: some folders only* and
   *Choose Folders…* (`large-repo.sparse-folders`). Every folder starts closed; the folders opened are kept for
   each repository while CtrlGit runs (`RepoView`), across the Refs tab, the other tabs and other repositories,
   and start closed again after a restart. While the filter has text every folder with a match shows open, from a
   set of its own (`filter_folders`) that leaves the folders the user opened unchanged; emptied, the tree is as it was. A list read again (**Reload
-  Files**, a sparse-checkout change, the return to the repository) keeps the open folders that are still there.
+  Files**, a sparse-checkout change, the return to the repository, the index changed) keeps the open folders that are
+  still there.
 - **Refuses**: *Loading files…*, *No files found*.
 - **Uses**: `diff.edit-file`, `graph.path-filter`, `history.file-history`, `history.blame`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_a_file_from_the_files_tree_keeps_the_tree_and_hides_the_inspector`,
@@ -270,9 +286,9 @@ The sidebar's **Files** tab: the tree of the files git tracks, to open one, filt
   `e2e_tests/large_repos.rs::e2e_sparse_checkout_folders_are_chosen_from_the_tree`,
   `e2e_tests/open_state.rs::history_files_tab__folders_start_closed_and_stay_on_return_from_git_refs`,
   `open_state.rs::history_files_tab__the_filter_leaves_the_open_folders_as_they_were`,
-  `open_state.rs::history_files_tab__reload_keeps_the_open_folders_that_remain`.
-- **Differs**: the list is not read again after a commit, checkout or pull adds or removes files: only **Reload
-  Files** or a repository switch reads it (`sidebar/mod.rs:1907-1916`, `2156`).
+  `open_state.rs::history_files_tab__reload_keeps_the_open_folders_that_remain`,
+  `open_state.rs::history_files_tab__a_commit_or_checkout_that_adds_or_removes_files_is_listed`,
+  `open_state.rs::history_files_tab__a_refresh_with_the_index_unchanged_reads_no_files`.
 
 Acceptance:
 
@@ -285,6 +301,9 @@ Acceptance:
 - [ ] With `dir` and `gone` open, `gone` removed and **Reload Files**, only `dir` stays open (`kept`, never opened,
       stays closed).
 - [ ] A skip-worktree file and a submodule are not listed.
+- [ ] A file committed from a terminal is listed after the next refresh, and a checkout that removes it takes it out,
+      with no *Reload Files* and the tree on screen all along.
+- [ ] A refresh that sees a file edited, the index unchanged, starts no `git ls-files`.
 
 ### `history.search-code` — Search code at a commit
 

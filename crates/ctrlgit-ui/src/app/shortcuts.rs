@@ -136,6 +136,13 @@ impl CtrlGitApp {
                 editor.step_conflict(forward);
             }
         }
+        // Ctrl+S types nothing either: the merge tool's *Save and mark resolved*, from its output
+        // and its find bar too (`render_graph_tab` runs it, or says why it can't).
+        self.merge_save_keyed = nothing_on_top
+            && self
+                .merge_tool_on_screen()
+                .is_some_and(|editor| !ctx.text_edit_focused() || editor.has_text_focus(&ctx))
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
         // A changed file being edited (a diff's File mode) opens with the keyboard in it:
         // Alt+↑/↓ still step through the changed files there, as in Compare. Its arrows and
         // other keys stay the text's.
@@ -565,7 +572,7 @@ impl CtrlGitApp {
                 // Typing in the file, Esc leaves the text first; then it leaves the edit mode.
                 // The Graph's search, filter and diff are not on screen here: Esc leaves them be.
                 if self.compare_editing.is_some() && !ui.ctx().egui_wants_keyboard_input() {
-                    self.compare_editing = None;
+                    self.compare_leave_editor();
                 } else if self.compare_editing.is_none() && self.compare_image.is_none() {
                     // In the stream, Esc drops the text selected in a diff, as in the diff view.
                     self.compare_stream.selection = None;

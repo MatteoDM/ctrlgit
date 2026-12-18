@@ -1953,6 +1953,67 @@ fn e2e_the_file_of_a_diff_is_edited_completed_and_saved() {
     );
 }
 
+/// The file editor keeps each file's own line endings whatever *Line Endings of Saved Files*
+/// says: that setting is the merge tool's Output's, as other editors keep a file's endings and
+/// apply theirs to new files only (0.34 plan, phase 5: Settings said it applied to every file
+/// CtrlGit writes).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn diff_edit_file__a_save_keeps_the_file_s_line_endings_whatever_the_setting() {
+    run_isolated!(
+        "diff_edit_file__a_save_keeps_the_file_s_line_endings_whatever_the_setting",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("dir/b.txt"), "bee\nchanged\n").expect("write b.txt");
+            fs::write(repo.join("a.txt"), "one\r\ntwo\r\n").expect("write a.txt");
+            let mut d = Driver::open(&repo);
+            for (setting, file, path, saved) in [
+                ("crlf", "b.txt", "dir/b.txt", "bee\nchanged\nend"),
+                ("lf", "a.txt", "a.txt", "one\r\ntwo\r\nend"),
+            ] {
+                d.app.config.editor_line_ending = setting.into();
+                d.click_label(file);
+                d.run_until("the diff", |app| {
+                    app.inspector_state
+                        .selected_file
+                        .as_ref()
+                        .is_some_and(|f| f.path == path)
+                        && app.inspector_state.diff_content.is_some()
+                });
+                // The file mode stays from one file to the next.
+                if !d.app.diff_file_mode {
+                    d.click_label(&crate::toolbar::edit_file_label());
+                    d.settle();
+                }
+                assert!(d.app.diff_file_mode, "{path} in the file mode");
+                // The caret on the first line (a click there): the last one is empty.
+                let first = saved.split('\n').next().unwrap_or_default().trim_end();
+                let at = d
+                    .texts
+                    .iter()
+                    .find(|hit| hit.text.starts_with(first))
+                    .map(|hit| pos2(hit.rect.left() + 2.0, hit.rect.top() + 4.0))
+                    .unwrap_or_else(|| panic!("{first} drawn: {:?}", d.visible_labels()));
+                d.click(at);
+                d.key(Key::ArrowDown, Modifiers::NONE);
+                d.key(Key::ArrowDown, Modifiers::NONE);
+                d.type_text("end");
+                d.key(Key::S, Modifiers::COMMAND);
+                d.settle();
+                assert_eq!(
+                    fs::read_to_string(repo.join(path)).unwrap(),
+                    saved,
+                    "{path} saved with ctrlgit.editor.lineEnding {setting}"
+                );
+                // Leave the text, then the diff.
+                d.key(Key::Escape, Modifiers::NONE);
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+            }
+        },
+    );
+}
+
 #[test]
 fn e2e_the_history_of_a_file_lists_its_commits_and_their_diffs() {
     run_isolated!(
@@ -2930,6 +2991,167 @@ fn e2e_the_history_of_selected_lines_from_the_diff_the_file_and_the_blame() {
             d.context_click_label("one");
             d.click_label("Show History of Line 1");
             d.run_until("the history of line 1", |app| line_history_of(app, (1, 1)));
+            assert_eq!(history_subjects(&d.app), vec!["base"]);
+        }
+    );
+}
+
+/// The file view of a commit's file (a Markdown link, *Previous/Next File* there over a
+/// commit's files) offers the history of the lines selected in it, and its blame the history of a line,
+/// numbered as that commit has them; the working tree's copy says why it has none (0.34 plan,
+/// phase 5: the guide promised it, the entry was never offered and the blame's always off).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn history_line_history__lines_selected_in_a_commit_s_file_view_list_their_commits() {
+    run_isolated!(
+        "history_line_history__lines_selected_in_a_commit_s_file_view_list_their_commits",
+        |area| {
+            use crate::inspector::code_view::{TextPos, TextSelection};
+            let repo = fixture_repo(area);
+            fs::write(repo.join("a.txt"), "one\nTWO\nthree\n").expect("write a.txt");
+            git(&repo, &["add", "a.txt"]);
+            git(&repo, &["commit", "-qm", "change two"]);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            // A later change in the working tree: the commit's lines are the ones read.
+            fs::write(repo.join("a.txt"), "zero\none\nTWO\nthree\n").expect("edit a.txt");
+            let expected = |range: &str| -> Vec<String> {
+                git_stdout(&repo, &["log", range, "--format=%s", "-s", &head])
+                    .lines()
+                    .filter(|l| !l.is_empty())
+                    .map(str::to_string)
+                    .collect()
+            };
+            let line_history_of = |lines: (u32, u32)| {
+                move |app: &CtrlGitApp| {
+                    app.editor_history_active
+                        && app.file_history.as_ref().is_some_and(|h| {
+                            h.lines == Some(lines)
+                                && !h.loading
+                                && h.diff.as_ref().is_some_and(|(_, d)| d.is_ok())
+                        })
+                }
+            };
+            let mut d = Driver::open(&repo);
+            d.app
+                .open_file_at("a.txt".into(), Some(head.clone()), false, None, None);
+            d.run_until("a.txt as the commit has it", |app| {
+                app.editor_revision.as_deref() == Some(head.as_str())
+                    && app
+                        .editor_file_content
+                        .as_deref()
+                        .is_some_and(|text| text.starts_with("one"))
+            });
+            d.settle();
+            assert_eq!(
+                d.app.line_history_target().err(),
+                Some(super::super::line_history::SELECT_LINES)
+            );
+
+            // Lines 2 to 3 selected, from the text's menu.
+            d.app.editor_view.selection = Some(TextSelection {
+                side: 0,
+                anchor: TextPos::new(1, 0),
+                caret: TextPos::new(2, 5),
+            });
+            d.settle();
+            d.context_click_label("three");
+            d.click_label("Show History of Selected Lines");
+            d.run_until("the history of lines 2 to 3", line_history_of((2, 3)));
+            assert_eq!(history_subjects(&d.app), expected("-L2,3:a.txt"));
+            assert_eq!(history_subjects(&d.app), vec!["change two", "second"]);
+            assert_eq!(d.app.editor_file_path.as_deref(), Some("a.txt"));
+
+            // A line of the blame of the commit's file.
+            d.click_label("File History");
+            d.click_label("Toggle Git Blame");
+            d.run_until("the blame", |app| app.editor_blame_result.is_some());
+            d.settle();
+            d.context_click_label("one");
+            d.click_label("Show History of Line 1");
+            d.run_until("the history of line 1", line_history_of((1, 1)));
+            assert_eq!(history_subjects(&d.app), vec!["base"]);
+
+            // The working tree's copy: its lines are not a commit's.
+            d.click_label("File History");
+            d.app.open_file_at("a.txt".into(), None, false, None, None);
+            d.run_until("a.txt as the working tree has it", |app| {
+                app.editor_revision.is_none()
+                    && app
+                        .editor_file_content
+                        .as_deref()
+                        .is_some_and(|text| text.starts_with("zero"))
+            });
+            d.app.editor_view.selection = Some(TextSelection {
+                side: 0,
+                anchor: TextPos::new(1, 0),
+                caret: TextPos::new(1, 3),
+            });
+            assert_eq!(
+                d.app.line_history_target().err(),
+                Some("These lines are not committed yet: they have no history")
+            );
+        }
+    );
+}
+
+/// The blame of a commit's file view is that commit's: a file reached with the blame on (a
+/// Markdown link, *Previous/Next File* from the working tree's file view) is blamed at the
+/// commit, and so it stays when the blame's settings change. The view asked for no blame
+/// and said *Loading* for good; a change of the settings blamed the working tree's copy, whose
+/// line numbers *Show History of Line N* then read at the commit.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn history_line_history__a_commit_s_file_reached_with_the_blame_on_is_blamed_at_that_commit() {
+    run_isolated!(
+        "history_line_history__a_commit_s_file_reached_with_the_blame_on_is_blamed_at_that_commit",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("a.txt"), "one\nTWO\nthree\n").expect("write a.txt");
+            git(&repo, &["add", "a.txt"]);
+            git(&repo, &["commit", "-qm", "change two"]);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            // The working tree's copy has a line more at the top.
+            fs::write(repo.join("a.txt"), "zero\none\nTWO\nthree\n").expect("edit a.txt");
+            let blamed_at_head = |app: &CtrlGitApp| {
+                app.editor_blame_result.as_ref().is_some_and(|blame| {
+                    blame.revision.as_deref() == Some(head.as_str()) && blame.lines.len() == 3
+                })
+            };
+            let mut d = Driver::open(&repo);
+            d.app.open_editor_file("a.txt".into());
+            d.run_until("the working tree's a.txt", |app| {
+                app.editor_file_content
+                    .as_deref()
+                    .is_some_and(|text| text.starts_with("zero"))
+            });
+            d.click_label("Toggle Git Blame");
+            d.run_until("the working tree's blame", |app| {
+                app.editor_blame_result
+                    .as_ref()
+                    .is_some_and(|blame| blame.revision.is_none() && blame.lines.len() == 4)
+            });
+
+            // To the commit's copy, the blame still on.
+            d.app
+                .open_file_at("a.txt".into(), Some(head.clone()), false, None, None);
+            d.run_until("the blame of a.txt at the commit", blamed_at_head);
+
+            // The blame's settings changed: blamed again, at the commit.
+            d.app.config.blame_ignore_whitespace_and_moves =
+                !d.app.config.blame_ignore_whitespace_and_moves;
+            d.app.apply_blame_settings();
+            assert!(d.app.editor_blame_result.is_none());
+            d.run_until("the blame of a.txt at the commit, again", blamed_at_head);
+            d.settle();
+            d.context_click_label("one");
+            d.click_label("Show History of Line 1");
+            d.run_until("the history of line 1", |app| {
+                app.editor_history_active
+                    && app
+                        .file_history
+                        .as_ref()
+                        .is_some_and(|h| h.lines == Some((1, 1)) && !h.loading)
+            });
             assert_eq!(history_subjects(&d.app), vec!["base"]);
         }
     );

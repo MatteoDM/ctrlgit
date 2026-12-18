@@ -32,6 +32,20 @@ impl CtrlGitApp {
         if let Some(history) = self.file_history_on_screen() {
             return history_lines_target(history);
         }
+        if let Some(path) = self
+            .editor_file_path
+            .as_ref()
+            .filter(|_| self.file_view_on_screen())
+        {
+            if self.editor_blame_active || self.editor_edit_mode || self.markdown_preview_visible()
+            {
+                return Err(SELECT_LINES);
+            }
+            // The working tree's copy: its lines are numbered as no commit has them.
+            let rev = self.editor_revision.clone().ok_or(NOT_COMMITTED)?;
+            let selection = self.editor_view.selection.ok_or(SELECT_LINES)?;
+            return Ok(lines_of(rev, path.to_string(), selection));
+        }
         let file = self
             .inspector_state
             .selected_file
@@ -47,18 +61,7 @@ impl CtrlGitApp {
             }
             let (rev, path) = self.committed_version(file).ok_or(SELECT_LINES)?;
             let selection = self.diff_file_view.selection.ok_or(SELECT_LINES)?;
-            let (start, end) = (selection.start(), selection.end());
-            let last = if end.line > start.line && end.col == 0 {
-                end.line - 1
-            } else {
-                end.line
-            };
-            return Ok(LineHistoryTarget {
-                rev,
-                path,
-                start: start.line + 1,
-                end: last + 1,
-            });
+            return Ok(lines_of(rev, path, selection));
         }
         let (old, new) = self.inspector_state.diff_selection.file_lines;
         if old.is_none() && new.is_none() {
@@ -111,9 +114,15 @@ impl CtrlGitApp {
         // Kept while the same file's diff, or the same file in the editor, stays open
         // (`keep_file_history_on`): asked from a history, under that history's file and commit.
         let in_editor = self.editor_file_path.is_some() && self.editor_history_active;
-        let (path, at) = match self.file_history_on_screen() {
-            Some(history) => (history.path.clone(), history.at.clone()),
-            None => {
+        // Asked from the file view of a commit's file: in its place, as its own history.
+        let from_file_view = self
+            .editor_file_path
+            .clone()
+            .filter(|_| !in_editor && self.file_view_on_screen());
+        let (path, at) = match (self.file_history_on_screen(), &from_file_view) {
+            (Some(history), _) => (history.path.clone(), history.at.clone()),
+            (None, Some(path)) => (path.clone(), self.editor_revision.clone()),
+            (None, None) => {
                 let Some(file) = self.inspector_state.selected_file.clone() else {
                     return;
                 };
@@ -136,7 +145,11 @@ impl CtrlGitApp {
             self.repaint.clone(),
         );
         self.file_history = Some(state);
-        if !in_editor {
+        if from_file_view.is_some() {
+            self.editor_history_active = true;
+            self.editor_blame_active = false;
+            self.editor_edit_mode = false;
+        } else if !in_editor {
             self.diff_history_active = true;
             self.diff_blame_active = false;
             self.diff_file_mode = false;
@@ -181,6 +194,27 @@ impl CtrlGitApp {
             Ok(target) => self.open_line_history(target),
             Err(why) => self.set_status(why),
         }
+    }
+}
+
+/// The lines a selection of a file's text covers, 1-based: a selection that ends at the start of
+/// a line leaves that line out.
+fn lines_of(
+    rev: String,
+    path: String,
+    selection: crate::inspector::code_view::TextSelection,
+) -> LineHistoryTarget {
+    let (start, end) = (selection.start(), selection.end());
+    let last = if end.line > start.line && end.col == 0 {
+        end.line - 1
+    } else {
+        end.line
+    };
+    LineHistoryTarget {
+        rev,
+        path,
+        start: start.line + 1,
+        end: last + 1,
     }
 }
 

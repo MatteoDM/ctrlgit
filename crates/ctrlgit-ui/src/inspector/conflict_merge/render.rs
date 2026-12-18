@@ -68,6 +68,22 @@ fn side_letter(ui: &mut Ui, letter: &str, color: Color32) -> egui::Rect {
 /// Why the buttons that keep a version wait (`ConflictEditorState::version_running`).
 const KEEPING: &str = "Wait until the conflict being resolved or restarted is written";
 
+/// Why **Save and mark resolved** can't run now, said by its disabled button and by `Ctrl+S`;
+/// `None` when it can.
+pub fn save_refusal(state: &ConflictEditorState) -> Option<&'static str> {
+    if state.deleted_side().is_some() || state.conflict_count() == 0 {
+        Some("This file has no Output to save: choose the version to keep")
+    } else if state.version_running {
+        Some(KEEPING)
+    } else if !state.can_save() {
+        Some(
+            "Resolve every conflict first: pick lines from A or B, or edit its lines in the output and remove its conflict markers",
+        )
+    } else {
+        None
+    }
+}
+
 pub fn render_conflict_merge(
     ui: &mut Ui,
     state: &mut ConflictEditorState,
@@ -460,13 +476,19 @@ fn render_header(
                 *action = Some(ConflictMergeAction::UseBase);
             }
             if count > 0 && !deleted {
-                let save = tool_button(ui, "Save and mark resolved", diff_add(), state.can_save() && !state.version_running, 0.0)
-                    .on_hover_text("Write the output to the file and stage it as resolved")
-                    .on_disabled_hover_text(if state.version_running {
-                        KEEPING
-                    } else {
-                        "Resolve every conflict first: pick lines from A or B, or edit its lines in the output and remove its conflict markers"
-                    });
+                let refusal = save_refusal(state);
+                let save = tool_button(
+                    ui,
+                    "Save and mark resolved",
+                    diff_add(),
+                    refusal.is_none(),
+                    0.0,
+                )
+                .on_hover_text(
+                    crate::keys::Shortcut::Save
+                        .hint("Write the output to the file and stage it as resolved"),
+                )
+                .on_disabled_hover_text(refusal.unwrap_or_default());
                 if save.clicked() {
                     *action = Some(ConflictMergeAction::Save);
                 }

@@ -1290,6 +1290,8 @@ pub struct CtrlGitApp {
     /// agreed (*Save anyway*) while a conflict's version was being kept there. Only there: the
     /// switch to another repository drops it (`close_what_is_about_the_repository_left`).
     merge_save_queued: Option<(String, String)>,
+    /// `Ctrl+S` pressed this frame with the merge tool open, for the merge tool drawn after it.
+    merge_save_keyed: bool,
     /// Signatures of the graph's rows on screen, checked on a thread (`ops::signature_statuses`):
     /// the repository, the hashes asked and what git answered.
     signature_tx: crossbeam_channel::Sender<SignatureAnswer>,
@@ -1863,6 +1865,7 @@ impl CtrlGitApp {
             ai_conflicts_rx,
             ai_conflicts_request: 0,
             merge_save_queued: None,
+            merge_save_keyed: false,
             signature_tx,
             signature_rx,
             signature_in_flight: false,

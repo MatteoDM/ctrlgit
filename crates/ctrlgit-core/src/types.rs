@@ -558,6 +558,11 @@ pub struct WorkingState {
     /// changed.
     #[serde(rename = "nestedWhereFilesWere", default)]
     pub nested_where_files_were: Vec<String>,
+    /// The size and modification time of the index when the status was read (`None` when it
+    /// could not be read): the refresh hashes it, and the Files tab lists the files of the index
+    /// again when it changes (a commit, checkout, pull or `git rm` adding or removing files).
+    #[serde(skip)]
+    pub index_stamp: Option<(u64, Option<std::time::SystemTime>)>,
 }
 
 impl WorkingState {
