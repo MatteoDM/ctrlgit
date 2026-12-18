@@ -130,7 +130,12 @@ fn callers(trace: &Backtrace) -> String {
         }
     }
     if frames.is_empty() {
-        "(no symbols in the backtrace)".to_string()
+        // The raw start of the trace says why: `<unknown>` frames, other names, or nothing.
+        let raw: Vec<&str> = trace.lines().take(16).map(str::trim).collect();
+        format!(
+            "(no symbols in the backtrace; it starts: {})",
+            raw.join(" | ")
+        )
     } else {
         frames.join(" <- ")
     }
