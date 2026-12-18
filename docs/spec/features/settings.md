@@ -13,22 +13,31 @@ their versions and what may be lost. The guide describes the page in
 
 ### `settings.read` — Read the settings
 
-Reads `config.json` when CtrlGit starts, keeping every value it can and saying what it could not keep.
+Reads `config.json` when CtrlGit starts, keeping every value it can and saying what it could not keep; a file that is
+there but cannot be read is never written over ([D29](../decisions.md#d29--a-settings-file-that-cannot-be-read-is-never-written-over)).
 
 - **Kind**: Read
 - **Function**: `ctrlgit_core::config::load_config_checked() -> (AppConfig, Option<ConfigProblem>)`, with
-  `load_config_checked_without_waiting()` for the window's first load and `load_config() -> AppConfig` elsewhere;
-  inside them `read_config_file(path, bytes)`, `migrate_config_object(file)`, `parse_config_checked(content)` and
-  `AppConfig::sanitize()` (`crates/ctrlgit-core/src/config.rs`).
+  `load_config_checked_without_waiting()` for the window's first load, `load_config() -> AppConfig` elsewhere and
+  `retry_reading_config(&mut AppConfig)` for **Retry**; inside them `load_config_at(path)`, `read_with_retries`,
+  `read_config_file(path, bytes)`, `migrate_config_object(file)`, `parse_config_checked(content)`,
+  `write_dated_backup` and `AppConfig::sanitize()` (`crates/ctrlgit-core/src/config.rs`).
 - **Implemented in**: `CtrlGitApp::new` (`crates/ctrlgit-ui/src/app.rs`), which shows `config_problem_message`;
-  `CtrlGitApp::fill_pending_secrets` once the keychain answered; the forge reads (`forge.rs`, `forge/create_pr.rs`)
-  call `load_config` on their own threads.
-- **Entry points**: starting CtrlGit.
+  `CtrlGitApp::fill_pending_secrets` once the keychain answered; the banner and **Retry** in
+  `crates/ctrlgit-ui/src/app/config_file.rs`; the forge reads (`forge.rs`, `forge/create_pr.rs`) call `load_config`
+  on their own threads.
+- **Entry points**: starting CtrlGit; **Retry** in the banner *Settings are not being saved*.
+- **Commands**: `PaletteCommand::RetryReadingSettings` (*Preferences: Retry Reading the Settings File*), offered while
+  the file could not be read; otherwise it says *The settings file was read: the settings are saved*.
 - **Reads**, in order:
   1. the path: `$CTRLGIT_CONFIG_DIR/config.json`, else `<config folder>/ctrlgit/config.json` (`get_config_path`);
-  2. no file: every default, saved at once with the secrets the keychain holds;
-  3. bytes that are not UTF-8 become `�`, the rest is read;
-  4. the migrations, on the JSON object before it is read: `ctrlgit.theme`, `ctrlgit.zoomFactor`,
+  2. the bytes, read again up to 5 times, 100 ms apart, while the read fails or gives what is not a JSON object (on
+     Windows, a file another instance is renaming into place); a missing file is not waited for;
+  3. no file: every default, saved at once with the secrets the keychain holds;
+  4. a file still not read (permissions, a lock): every default, `AppConfig::file_unread` set, and the file never
+     written until it is read (`settings.save`);
+  5. bytes that are not UTF-8 become `�`, the rest is read;
+  6. the migrations, on the JSON object before it is read: `ctrlgit.theme`, `ctrlgit.zoomFactor`,
      `ctrlgit.customTheme` and `ctrlgit.ui.customTheme1` renamed to their `ctrlgit.ui.` keys, a
      `ctrlgit.ui.customThemeSlots` array split into the three slots, `custom-1` becoming `custom`; below version 3, a
      file on the old defaults (zoom 1.2, fonts 13 and 12) takes the new ones, any other zoom is divided by 1.1; below
@@ -37,22 +46,37 @@ Reads `config.json` when CtrlGit starts, keeping every value it can and saying w
      at all (`SecretsStatus::SessionOnly` for a Linux without a Secret Service, `config::keychain_answered`) there is
      no key to wait for, and the model is emptied at once; one that did not answer in time or is locked keeps it for a
      later start (targeted review of 0.33, minor 27);
-  5. the whole object read at once; when that fails, key by key, and each key that cannot be read takes its default
-     and is named;
-  6. `sanitize`: numbers clamped to their bounds (the table below), an unknown value of a choice set to its default,
+  7. the whole object read at once; when that fails, key by key, and each key that cannot be read takes its default
+     and is named; in a file of a newer version (`ctrlgit.configVersion` above 4) such a key is not named: its value
+     is written back as it was (D29), and when it is `ctrlgit.integrations` the keychain's tokens of its servers are
+     kept too (`AppConfig::newer_servers_kept`);
+  8. `sanitize`: numbers clamped to their bounds (the table below), an unknown value of a choice set to its default,
      Windows `\\?\` repository paths written plainly, recent repositories without a category put in *Repositories*,
      `ctrlgit.configVersion` raised to 4 (a newer number kept);
-  7. keys this version does not know are kept to be written back (`unknown_settings`);
-  8. the secrets from the keychain; the window's first load does not wait for it (`secrets_pending`), and the tokens
+  9. keys this version does not know are kept to be written back (`unknown_settings`);
+  10. the secrets from the keychain; the window's first load does not wait for it (`secrets_pending`), and the tokens
      and the AI key come a moment later; secrets an older version wrote in the file move to the keychain and are
-     removed from `config.json` and every `config.*.json.bak`.
-- **Thread**: *window*, once, in `CtrlGitApp::new` before the first frame; the keychain on its own thread.
-- **After**: when a value was lost, repaired or the file was not UTF-8, the file as it was is copied to
-  `config.json.bak` (byte for byte when not UTF-8); when only the version is older, to `config.v<N>.json.bak`. A loss
-  is said in the status message, as a failure (15 seconds): *Could not read config.json: the settings are back to their
-  defaults.*, *Could not read some settings in config.json (<keys>): they are back to their defaults.* or *Could not
-  read all of config.json: characters not in UTF-8 were replaced.*, each followed by *The file as it was is in
-  <path>.* when the backup was written. A clamped value writes the backup but says nothing.
+     removed from `config.json` and every `config.*.json.bak`;
+  11. the settings as read become the base of the next save's merge (`AppConfig::file_base`).
+- **Thread**: *window*, once, in `CtrlGitApp::new` before the first frame (at most 0.4 s more for a file that keeps
+  failing), and at **Retry**; the keychain on its own thread.
+- **After**: when a value was lost, repaired or the file was not UTF-8, the file as it was is copied to a dated backup,
+  `config.<YYYYMMDD-HHMMSS>.json.bak` next to it (byte for byte when not UTF-8), unless the latest backup holds the
+  same bytes; the ten latest are kept, and an older `config.json.bak` is left alone. When only the version is older,
+  to `config.v<N>.json.bak`. A loss whose backup cannot be written leaves the file unwritten, as one that cannot be
+  read. A loss is said in the status message, as a failure (15 seconds): *Could not read config.json: the settings are
+  back to their defaults.*, *Could not read some settings in config.json (<keys>): they are back to their defaults.*
+  or *Could not read all of config.json: characters not in UTF-8 were replaced.*, each followed by *The file as it was
+  is in <path>.* when the backup was written. A clamped value writes the backup but says nothing. A file not read
+  says *Could not read config.json (<error>): CtrlGit started with the default settings and will not write over the
+  file until it is read (Retry, above the graph).*, and the banner **Settings are not being saved** stays above the
+  graph and the first screen, with the path, the error, **Retry** and **Show in Folder**, until a Retry reads it.
+  A Retry that reads it takes the file's settings with the changes made since CtrlGit started laid over them (the
+  merge of `settings.save`, the window's keys merged too: the file's tabs and layout stay unless changed meanwhile;
+  the tokens typed or removed meanwhile, which the keychain did not take, as they are in the session),
+  saves them and says *Read the settings from <path>: they are saved again.*; one that cannot read it says *Could not
+  read <path> (<error>): the settings are still not saved.*, one that read it but cannot write it *Read <path>, but
+  could not write it (<error>): the settings are still not saved.*
 - **Refuses**: nothing: a damaged file never stops CtrlGit from opening.
 - **Settings**: `ctrlgit.configVersion`, `ctrlgit.appVersion`, and every key of the table below.
 - **Uses**: `settings.save`, `app.status-message`.
@@ -64,25 +88,22 @@ Reads `config.json` when CtrlGit starts, keeping every value it can and saying w
   `config.rs::a_file_not_utf8_costs_only_its_wrong_character_and_is_kept_byte_for_byte`,
   `config.rs::version_2_files_on_the_old_sizes_take_the_new_defaults`,
   `config.rs::version_hardening_clamps_bounds_migrates_legacy_keys_and_preserves_future_keys`,
+  `config.rs::settings_read__a_file_that_fails_is_read_again_a_few_times`,
+  `config.rs::settings_read__backups_are_dated_and_only_the_ten_latest_are_kept`,
+  `config.rs::settings_read__a_retry_reads_the_file_and_keeps_what_was_changed_meanwhile`,
+  `crates/ctrlgit-core/src/config_merge.rs::settings_read__a_retry_keeps_the_files_window_unless_changed_meanwhile`,
+  `config.rs::settings_save__a_file_that_cannot_be_read_is_never_written`,
+  `config.rs::settings_save__a_newer_versions_value_this_one_cannot_read_is_written_back_as_it_was`,
   `crates/ctrlgit-ui/src/app.rs::a_config_file_not_read_in_full_is_said_as_a_failure_with_its_backup`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/config_file.rs::settings_read__a_file_that_cannot_be_read_is_said_kept_on_exit_and_read_by_retry`,
   `crates/ctrlgit-core/tests/secrets_pending.rs::the_first_load_does_not_wait_for_the_keychain_and_a_save_meanwhile_keeps_its_tokens`.
-- **Differs**:
-  - A file that is there but cannot be read (permissions, a lock, Windows reading it while another process renames its
-    save into place) gives every default, **no backup**, and *Could not read config.json: the settings are back to their
-    defaults.*; the next save, at the latest on exit (`app.rs:6119`), writes the defaults over the user's file
-    (`config.rs:2038-2049`). The user's preferences, recent repositories, trust and hidden refs are lost without a copy
-    ([Q5](../decisions.md#open-questions)).
-  - There is one `config.json.bak`, written in place (`fs::write`, `config.rs:2083`): a second repair overwrites the
-    only copy of what the first one lost.
-  - A file of a newer version: a known key whose type that version changed is reset and, at the next save, written
-    back as the default; a key whose meaning changed is written back with this version's meaning (`data.md`, Versions).
 
 Acceptance:
 
 - [ ] A `config.json` whose `ctrlgit.diff.style` is `{"mode": "unified"}` keeps its recent repositories, reads
-      `ctrlgit.diff.style` as `unified`, writes `config.json.bak`, and says *Could not read some settings in config.json
-      (ctrlgit.diff.style): they are back to their defaults. The file as it was is in …config.json.bak.*
-- [ ] A file cut in half gives every default, its text in `config.json.bak`, and a message that starts *Could not read
+      `ctrlgit.diff.style` as `unified`, writes a dated backup, and says *Could not read some settings in config.json
+      (ctrlgit.diff.style): they are back to their defaults. The file as it was is in …*
+- [ ] A file cut in half gives every default, its text in a dated backup, and a message that starts *Could not read
       config.json: the settings are back to their defaults.*
 - [ ] A byte `0xE9` in a repository path reads that path with `�` in its place, every other setting kept, and the
       backup holds the original bytes.
@@ -93,51 +114,103 @@ Acceptance:
 - [ ] With no `config.json`, the file is written at once with the defaults, `ctrlgit.graph.timeFormat` `24h`; a file
       without that key reads `none`.
 - [ ] With `CTRLGIT_CONFIG_DIR=/tmp/x`, the file read is `/tmp/x/config.json`.
+- [ ] A `config.json` that cannot be read gives the defaults and the banner *Settings are not being saved*; every save,
+      the one on exit too, leaves the file byte for byte as it was; **Retry**, once it can be read, gives its recent
+      repositories, tabs and panel widths with the change made meanwhile, and saves again.
+- [ ] A read that fails twice and then gives a JSON object is read; one that always fails is tried 5 times; a missing
+      file once.
+- [ ] With twelve dated backups there, a damaged file adds one and the ten latest are kept; the same damage read again
+      adds none; `config.json.bak` is left alone.
+- [ ] A file of version 99 whose `ctrlgit.diff.style` is an object says nothing and is saved with that object until
+      the style is changed here.
 
 ### `settings.save` — Save the settings
 
-Writes the whole configuration back to `config.json` each time it changes, and once more on exit.
+Writes what this instance changed to `config.json` each time it changes, and once more on exit, merged with what other
+instances wrote meanwhile ([D28](../decisions.md#d28--instances-merge-their-settings-when-they-save)).
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::config::save_config(config: &AppConfig) -> AppResult<()>`, through
-  `export_config_to_string(config) -> AppResult<String>` and `write_atomic_json(path, json)`
-  (`crates/ctrlgit-core/src/config.rs`); the secrets through `ctrlgit_core::secrets::save(config)`.
-- **Implemented in**: `render_settings_content` (`crates/ctrlgit-ui/src/settings/mod.rs:1101`, once a frame in which a
-  row changed) and `SettingsState::saved`; every handler that changes `self.config` outside Settings (a panel toggle,
-  the end of a splitter drag, the Fetch button's mode, a column width once the mouse button is up, the passphrase
-  dialog's choice, …); `CtrlGitApp::on_exit` (`crates/ctrlgit-ui/src/app.rs:6118`).
+- **Function**: `ctrlgit_core::config::save_config(config: &mut AppConfig) -> AppResult<()>`, through
+  `save_config_at(path, config)`, `lock_config_file(path)`, `normalized_file(content)`,
+  `config_merge::merge(base, theirs, mine, WindowKeys::Mine)` and `write_atomic_json(path, json)`
+  (`crates/ctrlgit-core/src/config.rs`, `config_merge.rs`); the secrets through `ctrlgit_core::secrets::save(config)`.
+- **Implemented in**: `render_settings_content` (`crates/ctrlgit-ui/src/settings/mod.rs`, once a frame in which a row
+  changed, or once the mouse button is up after a drag: `save_after_a_drag`) and `SettingsState::saved`; every handler
+  that changes `self.config` outside Settings (a panel toggle, the end of a splitter drag, the Fetch button's mode, a
+  column width once the mouse button is up, the passphrase dialog's choice, …) through `CtrlGitApp::save_settings` or
+  `settings::save_settings`, whose failure `CtrlGitApp::say_failed_saves` says; `CtrlGitApp::on_exit`.
 - **Entry points**: none of its own: any change of a setting.
-- **Plan**: no git. A sanitized copy of the configuration, pretty-printed JSON, with `ctrlgit.configVersion` the
-  larger of the file's and 3, `ctrlgit.appVersion` the running version, the unknown keys kept, the empty
-  `ctrlgit.graph.hiddenRefs`, `ctrlgit.graph.firstParent` and `ctrlgit.ai.repositoryInstructions` left out, and no
-  token or API key; written to `config.json.tmp`, then renamed over `config.json`, under the `CONFIG_FILE` lock.
-- **Thread**: *window* (a small file); the keychain is written on the `ctrlgit-secrets` thread, 400 ms after the last
-  change, and flushed for at most 2 seconds on exit.
+- **Plan**: no git. Refused, the file and the keychain untouched, while `config.json` could not be read
+  (`AppConfig::file_unread`, `settings.read`). Otherwise: the secrets to the keychain; this instance's settings as they
+  are written (`mine`: sanitized, `ctrlgit.configVersion` at least 4, `ctrlgit.appVersion` the running version, the
+  unknown keys kept, the empty `ctrlgit.graph.hiddenRefs`, `ctrlgit.graph.firstParent` and
+  `ctrlgit.ai.repositoryInstructions` left out, no token or API key); then, under the `CONFIG_FILE` mutex and the
+  lock of `config.json.lock` (the system's lock, waited for at most 2 seconds, released when the file closes, a crash
+  too), the file read again (5 tries, as `settings.read`) and merged with three sides: the settings as this instance
+  last read or wrote them (`file_base`), the file now, and `mine`:
+  - a setting changed on one side takes that side's value, a list in its order; changed on both, `mine`; removed on
+    one side and changed on the other, the change;
+  - changed on both sides, item by item: `ctrlgit.recentRepos`, `ctrlgit.security.trustedRepositories`, `ctrlgit.repo.speedupNoteDismissed`,
+    `ctrlgit.graph.firstParent`, `ctrlgit.worktrees.linkFolders`, `ctrlgit.worktrees.copyFiles`,
+    `ctrlgit.forge.autolinks`, `mine`'s order with what the file added where the file has it; `ctrlgit.repoGroups` by
+    name (trimmed, case aside, as the app tells groups apart), each group's repositories item by item, a repository
+    left in two groups kept in the saver's; `ctrlgit.graph.hiddenRefs` and `ctrlgit.ai.repositoryInstructions` per
+    repository (what a repository hides, item by item, a repository left out of the file hiding nothing; *hide every
+    tag* or *every stash* with its list of exceptions as one, from the side that flipped it); a value of another
+    shape than this version's on a side (a newer version's) as one value; `ctrlgit.integrations` field by field, its
+    `custom_hosts` by host; `ctrlgit.ai` field by field; a custom theme as one whole;
+  - the window's keys always `mine`: `ctrlgit.openRepoTabs`, `ctrlgit.lastOpenedRepo`, `ctrlgit.sidebarWidth`,
+    `ctrlgit.inspectorWidth`, `ctrlgit.inspector.commitMessageHeight`, `ctrlgit.graph.graphWidth`, `refsWidth`,
+    `authorWidth`, `dateWidth`, `shaWidth`, `ctrlgit.showSidebar`, `ctrlgit.showInspector`,
+    `ctrlgit.sidebar.openSections`, `ctrlgit.conflicts.panesShare`;
+  - `ctrlgit.configVersion` the larger of the file's and `mine`, `ctrlgit.appVersion` `mine`.
+
+  The merge, pretty-printed with its keys in alphabetical order, goes to `config.json.tmp`, renamed over `config.json`;
+  a rename that fails is tried 5 times, 100 ms apart, then the temporary file is removed and the save fails, the file
+  as it was. A file that is no longer there is written whole; one that is not JSON is copied to a dated backup first
+  (no backup, no save). `mine` becomes the next base; the merge is not taken into memory: this instance sees another's
+  changes at its next start. Settings never read from the file (`file_base` empty) are written whole.
+- **Thread**: *window* (a small file, read and written once per save); the keychain is written on the
+  `ctrlgit-secrets` thread, 400 ms after the last change, and flushed for at most 2 seconds on exit.
 - **Danger**: None.
-- **Undo**: not applicable: the file before the save is not kept.
+- **Undo**: not applicable: the file before the save is not kept (a damaged one is, in its dated backup).
 - **After**: in Settings, **Saved** beside **Exit Settings (Esc)** for 3 seconds; when the write fails, **Settings not
   saved** in red, kept until a save works, whose tooltip says *The settings file could not be written, so these
-  changes last only until CtrlGit closes.* and the path with the error.
+  changes last only until CtrlGit closes.* and the path with the error. Outside Settings, a save that fails says
+  *Could not save the settings: <error>. The changes last until CtrlGit closes.* in the status bar; a refusal because
+  the file could not be read is said by the banner of `settings.read`, not at every change.
 - **Settings**: `ctrlgit.configVersion`, `ctrlgit.appVersion`.
 - **Uses**: `settings.read`.
 - **Tested by**: `crates/ctrlgit-core/src/config.rs::a_file_of_a_newer_version_keeps_its_version_when_saved`,
   `config.rs::hidden_refs_are_kept_per_repository_and_written_only_when_there_are_some`,
   `config.rs::instructions_of_a_repository_are_written_only_when_there_are_some`,
+  `config.rs::settings_save__two_instances_keep_each_others_changes_to_the_same_lists`,
+  `config.rs::settings_save__a_file_that_cannot_be_read_is_never_written`,
+  `config.rs::settings_save__a_rename_that_fails_leaves_the_file_as_it_was`,
+  `config.rs::settings_save__a_file_held_open_on_windows_is_not_written_in_place` (Windows),
+  `config.rs::settings_save__a_newer_versions_value_this_one_cannot_read_is_written_back_as_it_was`,
+  `crates/ctrlgit-core/src/config_merge.rs::settings_save__a_setting_changed_on_one_side_keeps_that_sides_value`,
+  `config_merge.rs::settings_save__lists_keep_what_each_side_added_and_drop_what_each_removed`,
+  `config_merge.rs::settings_save__the_window_keys_are_those_of_the_instance_saving`,
+  `config_merge.rs::settings_save__one_thing_changed_both_ways_keeps_the_savers_and_a_change_beats_a_removal`,
+  `config_merge.rs::settings_save__what_a_repository_hides_is_merged_item_by_item`,
+  `config_merge.rs::settings_save__a_repository_moved_to_two_groups_stays_in_the_savers`,
+  `config_merge.rs::settings_save__a_custom_theme_is_one_whole`,
+  `config_merge.rs::settings_save__servers_are_known_by_their_host`,
+  `config_merge.rs::settings_save__the_version_written_is_the_larger_and_the_app_version_the_savers`,
+  `config_merge.rs::settings_save__a_list_only_the_other_side_changed_keeps_its_order`,
+  `config_merge.rs::settings_save__what_a_repository_no_longer_hides_is_merged_item_by_item`,
+  `config_merge.rs::settings_save__items_added_in_a_row_stay_in_a_row`,
+  `config_merge.rs::settings_save__groups_named_alike_are_one`,
+  `config_merge.rs::settings_save__a_hidden_tags_switch_keeps_its_list`,
+  `config_merge.rs::settings_save__a_newer_versions_list_of_another_shape_is_one_value`,
+  `crates/ctrlgit-core/src/secrets.rs::settings_save__a_newer_versions_servers_keep_their_tokens`,
+  `crates/ctrlgit-core/tests/config_instances.rs::settings_save__instances_saving_at_once_keep_every_change`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/config_file.rs::settings_save__a_slider_dragged_writes_the_file_once_when_released`,
+  `config_file.rs::settings_save__a_save_that_fails_outside_settings_is_said`,
   `crates/ctrlgit-ui/src/app/e2e_tests/layout.rs::e2e_dragged_sidebar_width_is_saved`,
   `app/e2e_tests/settings.rs::e2e_settings_pick_a_theme_and_customize_its_colors`,
   `crates/ctrlgit-core/tests/secrets_pending.rs::the_first_load_does_not_wait_for_the_keychain_and_a_save_meanwhile_keeps_its_tokens`.
-- **Differs**:
-  - Several CtrlGit processes: nothing coordinates them, each writes its whole configuration, and the last to save
-    wins: a repository opened, trusted or hidden in one window is forgotten when another saves
-    ([Q4](../decisions.md#open-questions)).
-  - When the rename fails (on Windows, the file held open), the file is written in place, which is not atomic
-    (`config.rs:2113-2114`).
-  - A slider of the Settings page (zoom, font sizes, scroll speed, widths, intervals) writes `config.json` in every
-    frame its value changes while it is dragged, on the window's thread
-    (`settings/widgets.rs:186`, `228`; `settings/mod.rs:1101`), where the panel splitters save once, on release
-    (`app.rs:5671`).
-  - Outside Settings the result of a save is dropped (`let _ = save_config(…)`, for example `app.rs:3099`, `3950`,
-    `5352`): a change that could not be written is gone at the next start and nothing says so.
 
 Acceptance:
 
@@ -146,7 +219,18 @@ Acceptance:
 - [ ] A saved file has `"ctrlgit.configVersion": 4`, the running `ctrlgit.appVersion`, and no `token` or `api_key`.
 - [ ] A file read with `"ctrlgit.configVersion": 99` and a key `ctrlgit.future.thing` is saved with `99` and that key.
 - [ ] Dragging the sidebar's edge writes `config.json` once, when the button is released.
-- [ ] No `config.json.tmp` is left after a save.
+- [ ] Dragging the *Scroll Speed* slider of Settings over many frames writes `config.json` once, when it is released.
+- [ ] No `config.json.tmp` is left after a save, a failed one too.
+- [ ] Two instances that read the same file, one trusting and opening `/home/u/a`, the other `/home/u/b` and hiding a
+      branch, keep both repositories, both trusts and the hidden branch; the open tabs are those of the last to save,
+      and a theme only the first changed stays.
+- [ ] Two processes saving 15 times each at the same moment keep all 30 repositories they trusted.
+- [ ] A branch shown again in one instance while another hides a second one leaves only the second hidden; a
+      repository moved to the top of the recent list by the other instance stays there when this one saves.
+- [ ] A rename that keeps failing leaves the file as it was and the save fails; on Windows, a file held open without
+      sharing its deletion is not written in place.
+- [ ] A sidebar toggled while the settings folder cannot be written says *Could not save the settings: …* in the
+      status bar.
 
 ### `settings.open` — The Settings page
 

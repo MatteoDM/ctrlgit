@@ -2262,7 +2262,7 @@ fn flowb_category_headers_scrolled_away_stay_inside_the_list() {
             }
             groups[0].repos.insert(0, d.app.repo_root.clone());
             d.app.config.repo_groups = groups;
-            ctrlgit_core::config::save_config(&d.app.config).unwrap();
+            ctrlgit_core::config::save_config(&mut d.app.config).unwrap();
             d.app.sidebar_state.show_repo_manager = true;
             d.viewport = vec2(1280.0, 820.0);
             d.settle_until_still();

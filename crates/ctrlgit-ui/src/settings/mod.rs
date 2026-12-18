@@ -340,6 +340,10 @@ pub struct SettingsState {
     pub last_saved_time: Option<Instant>,
     /// Why the last save of the settings failed, with the file's path: shown until one works.
     pub save_error: Option<String>,
+    /// A change made while the mouse button is held (a slider dragged): saved once, when it is
+    /// released ([`save_after_a_drag`]), not in every frame the value moves (`settings.save`,
+    /// RS4).
+    pub save_when_released: bool,
     pub feedback_message: Option<(String, Instant)>,
     /// *Reset Defaults* was pressed and waits for its confirmation.
     pub confirm_reset: bool,
@@ -500,6 +504,7 @@ impl Default for SettingsState {
             search_query: String::new(),
             last_saved_time: None,
             save_error: None,
+            save_when_released: false,
             feedback_message: None,
             confirm_reset: false,
             sidebar_footer_height: 90.0,
@@ -593,6 +598,7 @@ impl SettingsState {
             // repository (`identity_loaded_for`), or a click the app takes in the same frame.
             active_category: _,
             forge_active_tab: _,
+            save_when_released: _,
             forge_test_status: _,
             forge_test_target: _,
             confirm_clear_token: _,
@@ -1466,8 +1472,50 @@ pub fn render_settings_content(
     });
 
     if changed {
-        state.saved(save_config(config));
+        if ui.input(|i| i.pointer.primary_down()) {
+            // A slider being dragged: written once, when it is let go.
+            state.save_when_released = true;
+        } else {
+            state.save_when_released = false;
+            state.saved(save_config(config));
+        }
     }
 
     exit_clicked
+}
+
+/// Saves what a drag in Settings changed once the mouse button is up: every frame, Settings
+/// shown or not (the button may be released after leaving it). A flag, nothing read.
+pub fn save_after_a_drag(
+    ctx: &egui::Context,
+    config: &mut CtrlGitConfig,
+    state: &mut SettingsState,
+) {
+    if state.save_when_released && !ctx.input(|i| i.pointer.primary_down()) {
+        state.save_when_released = false;
+        state.saved(save_config(config));
+    }
+}
+
+/// A save of the settings that failed outside the Settings page, for the window to say
+/// ([`take_failed_save`]): the latest error.
+static FAILED_SAVE: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Saves `config` (`settings.save`) from anywhere but the Settings page, which shows its own
+/// **Settings not saved**: a failure is said once in the status bar ([`take_failed_save`]).
+/// While `config.json` could not be read nothing is written, as the banner over the graph says,
+/// and that refusal is not said again at every change.
+pub fn save_settings(config: &mut CtrlGitConfig) {
+    if let Err(error) = save_config(config)
+        && config.file_unread.is_none()
+    {
+        log::warn!("could not save the settings: {error}");
+        *FAILED_SAVE.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(ctrlgit_core::config::save_error_text(&error));
+    }
+}
+
+/// The latest failure of [`save_settings`] not said yet. A lock, every frame.
+pub fn take_failed_save() -> Option<String> {
+    FAILED_SAVE.lock().unwrap_or_else(|e| e.into_inner()).take()
 }

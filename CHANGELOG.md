@@ -34,6 +34,18 @@ and stops if the section is missing.
   the undone reset again the same way: a mixed reset redone no longer writes over the files.
 
 ### Fixed
+- **Settings are no longer lost when CtrlGit runs in several windows, or when `config.json` cannot be read**: each
+  save reads the file again and writes only what that window changed, under a lock between the windows, so a
+  repository opened, trusted or hidden in one window is kept when another saves (the open tabs and the layout are
+  those of the window that saved last). A `config.json` that cannot be read when CtrlGit starts is tried again a few
+  times; then CtrlGit starts with the default settings and never writes over the file, on exit neither, and a banner
+  above the graph says so with **Retry** (also *Preferences: Retry Reading the Settings File*) and **Show in Folder**.
+  Before, the next save wrote the defaults over every preference, recent repository and trusted folder. A damaged file
+  is copied to a dated `config.<date>-<time>.json.bak` (the ten latest are kept) instead of the single
+  `config.json.bak` a later repair overwrote; a setting a newer version wrote in a form this one cannot read is kept
+  as it is; a file that cannot be replaced (held open on Windows) is no longer written in place; and a save that fails
+  outside Settings says so in the status bar instead of the change being gone at the next start.
+- **A slider of Settings writes `config.json` once, when you let it go**, not in every frame it moves.
 - **Unticking *Use separate Push URL* takes the old push URL away**: *Edit Remote URL* left the remote's
   `pushurl` in place when the box was unticked or the fetch URL typed there, so pushes kept going to the old address.
   Now every push URL of the remote goes and `git push` uses the fetch URL, as git does for a remote with none; a push

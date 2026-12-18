@@ -1692,11 +1692,11 @@ impl CtrlGitApp {
                         }
                     }
                     if sep_resp.drag_stopped() {
-                        let _ = ctrlgit_core::config::save_config(&self.config);
+                        self.save_settings();
                     }
                     if sep_resp.double_clicked() {
                         self.config.inspector_width = 300.0;
-                        let _ = ctrlgit_core::config::save_config(&self.config);
+                        self.save_settings();
                     }
 
                     let actual_right_w = ui.available_width();

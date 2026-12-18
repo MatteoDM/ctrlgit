@@ -1826,7 +1826,7 @@ fn e2e_bitbucket_pull_requests_come_from_the_server_of_an_account() {
                     kind: Some(ctrlgit_core::hosting::HostingKind::BitbucketDataCenter),
                     ..Default::default()
                 });
-            ctrlgit_core::config::save_config(&d.app.config).unwrap();
+            ctrlgit_core::config::save_config(&mut d.app.config).unwrap();
             d.app.sidebar_state.pull_requests_open = true;
             d.app.sidebar_state.pull_requests_filter_state = Some("all".to_string());
             d.app.refresh_state();
@@ -1857,7 +1857,7 @@ fn e2e_bitbucket_pull_requests_come_from_the_server_of_an_account() {
             // Without an account, a Data Center clone URL (`/scm/`) still says the service; what
             // is missing is said above the list, with the way to add it.
             d.app.config.integrations.custom_hosts.clear();
-            ctrlgit_core::config::save_config(&d.app.config).unwrap();
+            ctrlgit_core::config::save_config(&mut d.app.config).unwrap();
             let scm_url = format!("{server}/scm/PROJ/app.git");
             git(&repo, &["remote", "set-url", "origin", &scm_url]);
             d.app.refresh_state();
@@ -2977,7 +2977,7 @@ fn e2e_pull_requests_off_send_nothing_and_load_only_when_asked() {
                     kind: Some(ctrlgit_core::hosting::HostingKind::BitbucketDataCenter),
                     ..Default::default()
                 });
-            ctrlgit_core::config::save_config(&d.app.config).unwrap();
+            ctrlgit_core::config::save_config(&mut d.app.config).unwrap();
             d.app.sidebar_state.pull_requests_open = true;
             d.app.sidebar_state.pull_requests_filter_state = Some("all".to_string());
 
@@ -3101,7 +3101,7 @@ fn e2e_pull_requests_turned_off_mid_read_ignore_the_late_answer() {
                     kind: Some(ctrlgit_core::hosting::HostingKind::BitbucketDataCenter),
                     ..Default::default()
                 });
-            ctrlgit_core::config::save_config(&d.app.config).unwrap();
+            ctrlgit_core::config::save_config(&mut d.app.config).unwrap();
             d.app.sidebar_state.pull_requests_open = true;
             d.app.sidebar_state.pull_requests_filter_state = Some("all".to_string());
             d.app.refresh_state();

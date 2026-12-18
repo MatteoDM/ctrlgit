@@ -440,7 +440,7 @@ fn config_load_save_round_trips_in_an_isolated_process() {
         let mut config = load_config();
         config.editor_command = "e2e-editor --reuse-window".into();
         config.recent_repos = vec!["/tmp/repository".into()];
-        save_config(&config).expect("save isolated config");
+        save_config(&mut config).expect("save isolated config");
         let loaded = load_config();
         assert_eq!(loaded.editor_command, "e2e-editor --reuse-window");
         assert_eq!(loaded.recent_repos, ["/tmp/repository"]);

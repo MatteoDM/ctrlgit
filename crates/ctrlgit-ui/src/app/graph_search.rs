@@ -61,7 +61,7 @@ impl CtrlGitApp {
         } else {
             self.config.graph_first_parent.remove(&self.repo_root);
         }
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
         self.set_status(if on {
             "The graph shows the first-parent history: each branch's line and its merges"
         } else {

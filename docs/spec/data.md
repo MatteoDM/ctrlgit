@@ -63,29 +63,32 @@ removed, every other byte kept, the file replaced at once).
 
 | File | Version | Older | Newer | Damaged |
 | --- | --- | --- | --- | --- |
-| `config.json` | `ctrlgit.configVersion` (1 when missing) | migrated in memory when read ([Migrations](#migrations)); the original kept as `config.v<N>.json.bak`; written as version 4 at the next save | read: known keys are used, unknown keys kept (`unknown_settings`) and written back with the file's version number (`a_file_of_a_newer_version_keeps_its_version_when_saved`). **But the next save rewrites the file**: a known key whose type the newer version changed is reset to its default and written so (the original only in `config.json.bak`), and a key whose meaning changed without its type is written back with this version's meaning | see below |
+| `config.json` | `ctrlgit.configVersion` (1 when missing) | migrated in memory when read ([Migrations](#migrations)); the original kept as `config.v<N>.json.bak`; written as version 4 at the next save | read: known keys are used, unknown keys kept (`unknown_settings`) and written back with the file's version number (`a_file_of_a_newer_version_keeps_its_version_when_saved`); a known key whose type the newer version changed reads as its default, says nothing, and is written back as it was until it is changed here (D29, `settings_save__a_newer_versions_value_this_one_cannot_read_is_written_back_as_it_was`). A key whose meaning changed without its type is still written back with this version's meaning when it is changed here | see below |
 | `commit-messages.json` | none | — | a field it does not know is ignored and dropped at the next save | read as empty; **replaced at the next commit** |
 | `window.ron` | eframe's, none of its own | — | — | eframe logs it and starts without it; rewritten at the next save |
 | `ctrlgit-stash-applied` | first field `ctrlgit-stash-applied 3` | version 2 read (no folders); older not read, and the undo not offered | not read | not read; the undo not offered |
 | `ctrlgit/remote-tags` | `# ctrlgit remote-tags 2` (first line), from 0.33 | none: a file without it was written before 0.33, and each remote it lists counts as read (that version wrote only the remotes it read) | — | lines that split in neither three nor `remote<TAB>` are skipped (a version before 0.33 skips the first line and the `remote<TAB>` lines, and reads the rest as before; it rewrites the file without them); rewritten after the next fetch |
 | avatars | none | — | — | an empty `.img` counts as not cached; a picture that does not decode is not checked here |
 
-**What the loader of `config.json` does with a damaged file** (`config::load_config_checked`, `read_config_file`,
-`parse_config_checked`):
+**What the loader of `config.json` does with a damaged file** (`config::load_config_at`, `read_with_retries`,
+`read_config_file`, `parse_config_checked`; [D29](decisions.md#d29--a-settings-file-that-cannot-be-read-is-never-written-over)):
 
+- **Read again first**: a read that fails, or gives what is not a JSON object, is tried 5 times, 100 ms apart (a file
+  another instance is renaming into place on Windows); a missing file is not waited for.
 - **Not there**: the defaults, saved at once (`save_config`), with the secrets the keychain holds.
 - **Not JSON, or not an object** (cut short, another program's file): every setting is its default; the file as it
-  was is copied to `config.json.bak`; the status message says "Could not read config.json: the settings are back to
-  their defaults. The file as it was is in …". The next save writes the defaults over `config.json`. Nothing is lost
-  that the backup does not hold, as long as no later repair overwrites `config.json.bak` (there is one backup, not
-  one per event).
-- **One value of the wrong type**: only that setting resets; `config.json.bak` keeps the file; the message names the
-  setting.
-- **Not UTF-8**: the wrong bytes become `�`, the file is kept byte for byte in `config.json.bak`.
-- **There but not readable** (permissions, a lock; the code notes the case of Windows reading it while another
-  process renames its save into place): the defaults, **no backup**, the message "Could not read config.json". The
-  next save, and at the latest `on_exit`, **writes the defaults over the user's file**. This is the silent-loss case of
-  this page ([Q5](decisions.md#open-questions)).
+  was is copied to a dated backup, `config.<YYYYMMDD-HHMMSS>.json.bak`; the status message says "Could not read
+  config.json: the settings are back to their defaults. The file as it was is in …". The next save writes the defaults
+  over `config.json`; the backup holds the file.
+- **One value of the wrong type**: only that setting resets; the dated backup keeps the file; the message names the
+  setting. In a file of a newer version nothing is said and the value is written back as it was.
+- **Not UTF-8**: the wrong bytes become `�`, the file is kept byte for byte in the dated backup.
+- **There but not readable** (permissions, a lock): the defaults and the banner *Settings are not being saved*;
+  `config.json` is **never written** until **Retry** reads it, the save on exit neither. A loss whose backup cannot be
+  written is treated the same.
+
+The dated backups are made only when the latest one does not hold the same bytes, and the ten latest are kept; a
+`config.json.bak` of an earlier version is left alone.
 
 `commit-messages.json` has the same pattern without any message: a file that fails to parse, or is over 4 MB, is read
 as an empty history, and the next commit writes that history (one message) over it
@@ -108,19 +111,22 @@ The old files these tests read are JSON texts written inside the tests, not file
 ## How it is written
 
 - **`config.json`, `commit-messages.json`, an exported settings file**: `write_atomic_json` writes `<name>.json.tmp`
-  and renames it over the file. When the rename fails (on Windows, the target held open), it **writes the file in
-  place**, which is not atomic. Inside one process the `CONFIG_FILE` mutex keeps a settings save and the removal of old
-  secrets from overwriting each other.
-- **The backups** (`config.json.bak`, `config.v<N>.json.bak`) are written in place (`fs::write`), not atomically.
+  and renames it over the file. A rename that fails (on Windows, the target held open) is tried 5 times, 100 ms apart;
+  then the temporary file is removed and the save fails, the file left as it was: nothing is written in place. Inside
+  one process the `CONFIG_FILE` mutex, and between processes the system's lock on `config.json.lock`, keep a settings
+  save and the removal of old secrets from overwriting each other.
+- **The backups** (`config.<YYYYMMDD-HHMMSS>.json.bak`, `config.v<N>.json.bak`) are written in place (`fs::write`),
+  not atomically.
 - **`window.ron`**: eframe's storage writes it in place on a thread of its own (`File::create`).
 - **`remote-tags`** and **`ctrlgit-stash-applied`**: written in place (`fs::write`).
 - **Avatars**: downloaded to `.part`, then renamed to `.img`.
-- **Several CtrlGit processes.** Nothing coordinates them: there is no lock between processes and no single-instance
-  check (`ctrlgit <folder>` with CtrlGit open starts a second window; roadmap item "Una sola finestra"). Each process
-  holds the whole `AppConfig` in memory and writes all of it on every change and on exit, so **the last process to save
-  wins**: a repository opened, trusted or hidden in one window is forgotten when another, opened before, saves. The same
-  holds for `commit-messages.json` (read once at startup, written whole). Both windows share the keychain entries,
-  which are written per entry. ([Q4](decisions.md#open-questions))
+- **Several CtrlGit processes.** There is no single-instance check (`ctrlgit <folder>` with CtrlGit open starts a
+  second window; roadmap item "Una sola finestra"). Each save of `config.json` reads the file again under the lock of
+  `config.json.lock` and merges three sides: the settings as this process last read or wrote them, the file now, and
+  this process's settings ([D28](decisions.md#d28--instances-merge-their-settings-when-they-save), `settings.save`): a
+  repository opened, trusted or hidden in one window is kept when another saves; the window's keys (tabs, widths) are
+  the saver's. `commit-messages.json` is still read once at startup and written whole, so the last process to commit
+  wins there (phase 3b of the 0.34 plan). Both windows share the keychain entries, which are written per entry.
 - **Several tabs of one window** share one `AppConfig` and one history: no conflict.
 
 ## What never changes

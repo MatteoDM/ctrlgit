@@ -91,7 +91,7 @@ impl CtrlGitApp {
                 self.config.ui_zoom_factor = ctx_zoom;
                 self.applied_zoom = ctx_zoom;
                 crate::theme::apply_zoom(ctx, ctx_zoom);
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
             }
         }
         let refresh_interval_seconds = self.config.repository_refresh_interval_seconds.clamp(1, 60);
@@ -1285,7 +1285,7 @@ impl CtrlGitApp {
                         let chosen = path.to_string_lossy().to_string();
                         self.settings_state.clone_folder_input = chosen.clone();
                         self.config.clone_default_folder = chosen;
-                        let _ = ctrlgit_core::config::save_config(&self.config);
+                        self.save_settings();
                     }
                 }
                 Some(PickAsker::CloneWindow) => self.clone_repo_modal.set_destination_dir(path),
@@ -1370,7 +1370,7 @@ impl CtrlGitApp {
             self.settings_state.git_executable_input = chosen.clone();
             self.config.git_use_custom_executable = true;
             self.config.git_executable_path = chosen;
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
             ctx.request_repaint();
         }
 

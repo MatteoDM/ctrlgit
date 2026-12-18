@@ -84,8 +84,10 @@ is removed and RS2 keeps only `settings.import`, which moves with its card to M2
 
 **Goal**: the user's settings, accounts list and message history survive a damaged file, a second instance and a
 failed save.
-**Depends on**: [M0](#m0--the-workshop); Q4, Q5 and Q6 answered.
-**Status**: planned
+**Depends on**: [M0](#m0--the-workshop); Q4 and Q5 answered (D28, D29), Q6 to answer.
+**Status**: in progress: `settings.read` and `settings.save` are *Documented*, the two exit criteria on
+`config.json` hold with their tests, and the slider's save leaves RS4 (phase 3 of the 0.34 plan, 2026-12-18);
+`settings.import`, `commit-messages.json` (RS3) and RS13 are phase 3b.
 
 ### Features
 
@@ -101,8 +103,12 @@ failed save.
 
 ### Exit criteria
 
-- [ ] A test reads a `config.json` that cannot be read and checks that the file is still there, unchanged, after a save.
-- [ ] Two instances saving different settings keep both, or the second says why it cannot.
+- [x] A test reads a `config.json` that cannot be read and checks that the file is still there, unchanged, after a save
+      (`settings_save__a_file_that_cannot_be_read_is_never_written`; the one on exit:
+      `settings_read__a_file_that_cannot_be_read_is_said_kept_on_exit_and_read_by_retry`).
+- [x] Two instances saving different settings keep both, or the second says why it cannot
+      (`settings_save__two_instances_keep_each_others_changes_to_the_same_lists`,
+      `settings_save__instances_saving_at_once_keep_every_change`).
 - [ ] RS2, RS3 and RS13 are removed from [risks.md](risks.md).
 
 ## M3 — The window never waits

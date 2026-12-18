@@ -241,6 +241,36 @@ impl SecretStore {
         }
     }
 
+    /// The tokens and the AI key of `from`, the settings of this session, laid over those of
+    /// `to`, server by server: for *Retry* of a settings file that could not be read, whose
+    /// changes the keychain did not take meanwhile ([`crate::config::retry_reading_config`]).
+    /// A token typed is kept, and one removed stays removed; a server only `to` names keeps the
+    /// keychain's. While `from` waits for the keychain its empty fields say nothing: only what
+    /// was typed is laid over.
+    pub fn carry_secrets(from: &AppConfig, to: &mut AppConfig) {
+        let known = !from.secrets_pending;
+        let mut session: BTreeMap<String, String> = BTreeMap::new();
+        for (account, default_host) in accounts(&from.integrations) {
+            if let Some(entry) = server_account(account, default_host)
+                && (known || !account.token.trim().is_empty())
+            {
+                // The first account of a server, as `save` keeps it.
+                session
+                    .entry(entry)
+                    .or_insert_with(|| account.token.clone());
+            }
+        }
+        for (account, default_host) in accounts_mut(&mut to.integrations) {
+            if let Some(token) = server_account(account, default_host).and_then(|e| session.get(&e))
+            {
+                account.token = token.clone();
+            }
+        }
+        if from.ai.provider == to.ai.provider && (known || !from.ai.api_key.trim().is_empty()) {
+            to.ai.api_key = from.ai.api_key.clone();
+        }
+    }
+
     /// Takes the secrets of `config` as they are now: a token per server, the key of the
     /// selected AI provider (those of the others stay). Returns whether anything changed.
     pub fn save(&self, config: &AppConfig) -> bool {
@@ -249,19 +279,29 @@ impl SecretStore {
             return false;
         }
         let mut state = self.ready();
+        // A newer version's servers, which these settings do not name, keep their tokens; one
+        // they name has the token it has here, none when it was removed.
+        let named: BTreeSet<String> = accounts(&config.integrations)
+            .filter_map(|(account, default_host)| server_account(account, default_host))
+            .collect();
         let mut values: BTreeMap<String, String> = state
             .values
             .iter()
-            .filter(|(entry, _)| !entry.starts_with("forge:"))
+            .filter(|(entry, _)| {
+                !entry.starts_with("forge:")
+                    || (config.newer_servers_kept && !named.contains(entry.as_str()))
+            })
             .map(|(entry, secret)| (entry.clone(), secret.clone()))
             .collect();
+        let mut servers: BTreeMap<String, String> = BTreeMap::new();
         for (account, default_host) in accounts(&config.integrations) {
             let token = account.token.trim();
             if let Some(entry) = server_account(account, default_host).filter(|_| !token.is_empty())
             {
-                values.entry(entry).or_insert_with(|| token.to_string());
+                servers.entry(entry).or_insert_with(|| token.to_string());
             }
         }
+        values.extend(servers);
         let key = config.ai.api_key.trim();
         let ai = ai_account(config.ai.provider);
         if key.is_empty() {
@@ -733,6 +773,47 @@ mod tests {
                 .all(|custom| custom.token.is_empty())
         );
         assert!(other.ai.api_key.is_empty(), "OpenAI's key is not Claude's");
+    }
+
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn settings_save__a_newer_versions_servers_keep_their_tokens() {
+        let keychain = FakeKeychain::default();
+        let store = keychain.store();
+        store.save(&configured());
+        store.flush(WAIT);
+        let server = "forge:git.corp.internal";
+        assert!(keychain.get(server).is_some(), "{:?}", keychain.entries);
+
+        // A newer version's servers, read as the defaults: their tokens stay.
+        let store = keychain.store();
+        let mut newer = AppConfig {
+            newer_servers_kept: true,
+            ..AppConfig::default()
+        };
+        store.fill(&mut newer);
+        newer.integrations.github.token = "gh-changed".into();
+        store.save(&newer);
+        store.flush(WAIT);
+        assert_eq!(keychain.get(server).as_deref(), Some("corp-secret"));
+        assert_eq!(
+            keychain.get("forge:github.com").as_deref(),
+            Some("gh-changed")
+        );
+        // A server these settings name loses a token removed here: a sign-out stays one.
+        newer.integrations.github.token.clear();
+        store.save(&newer);
+        store.flush(WAIT);
+        assert_eq!(keychain.get("forge:github.com"), None);
+        assert_eq!(keychain.get(server).as_deref(), Some("corp-secret"));
+
+        // This version's own servers: one no longer named loses its token, as before.
+        let store = keychain.store();
+        let mut own = AppConfig::default();
+        store.fill(&mut own);
+        store.save(&own);
+        store.flush(WAIT);
+        assert_eq!(keychain.get(server), None);
     }
 
     #[test]

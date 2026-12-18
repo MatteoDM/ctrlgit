@@ -2306,6 +2306,7 @@ mod changes;
 mod ci;
 mod commit_box;
 mod compare;
+mod config_file;
 mod conflicts;
 mod dialogs;
 mod diffs;

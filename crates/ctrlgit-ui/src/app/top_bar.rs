@@ -1007,7 +1007,7 @@ impl CtrlGitApp {
         self.config.ui_zoom_factor = zoom;
         self.applied_zoom = zoom;
         crate::theme::apply_zoom(ctx, zoom);
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
     }
 }
 

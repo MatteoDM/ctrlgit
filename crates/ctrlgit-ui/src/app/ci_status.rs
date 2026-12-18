@@ -400,7 +400,7 @@ impl CtrlGitApp {
     /// `View: Toggle CI Status`: the setting of Settings → Cloud & Forge Integrations.
     pub(super) fn toggle_ci_status(&mut self) {
         self.config.forge_ci_status = !self.config.forge_ci_status;
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
         self.set_status(if self.config.forge_ci_status {
             "CI status shown"
         } else {

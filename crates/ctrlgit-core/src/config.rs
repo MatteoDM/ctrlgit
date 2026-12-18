@@ -1069,6 +1069,38 @@ pub struct AppConfig {
     /// cleared by the user, and is not filled again (code review 2026-11-21, 7). Never in the file.
     #[serde(skip)]
     pub secrets_held_when_loaded: std::collections::BTreeSet<String>,
+
+    /// The settings as this instance last read or wrote them, as CtrlGit writes them: the base
+    /// of the three-way merge a save makes with the file as it is then ([`save_config`],
+    /// decision Q4). `None` for settings not read from the file: a save then writes them whole.
+    /// Never in the file.
+    #[serde(skip)]
+    pub file_base: Option<std::sync::Arc<serde_json::Map<String, serde_json::Value>>>,
+
+    /// Why `config.json` could not be read when it is there (decision Q5): while set, these are
+    /// the default settings and the file is never written, on exit neither, until
+    /// [`retry_reading_config`] reads it. Never in the file.
+    #[serde(skip)]
+    pub file_unread: Option<String>,
+
+    /// The file's `ctrlgit.integrations` is a newer version's, which this one could not read and
+    /// writes back as it was (decision Q5b): the keychain's tokens of its servers are kept too,
+    /// though these settings, the defaults, do not name them. Never in the file.
+    #[serde(skip)]
+    pub newer_servers_kept: bool,
+
+    /// The text this instance last wrote to `config.json`, with the settings in it: while the
+    /// file still holds that text, the next save merges with them instead of reading and
+    /// checking the file again. Only a shortcut: `None` reads it. Never in the file.
+    #[serde(skip)]
+    pub file_written: Option<std::sync::Arc<WrittenFile>>,
+}
+
+/// What [`save_config`] last wrote, for [`AppConfig::file_written`].
+#[derive(Debug)]
+pub struct WrittenFile {
+    text: String,
+    settings: serde_json::Map<String, serde_json::Value>,
 }
 
 /// Summary returned when importing a configuration file or JSON payload.
@@ -1712,6 +1744,10 @@ impl Default for AppConfig {
             unknown_settings: BTreeMap::new(),
             secrets_pending: false,
             secrets_held_when_loaded: std::collections::BTreeSet::new(),
+            file_base: None,
+            file_unread: None,
+            newer_servers_kept: false,
+            file_written: None,
         }
     }
 }
@@ -1860,51 +1896,95 @@ struct Parsed {
 }
 
 fn parse_config_checked(content: &str) -> (AppConfig, Parsed) {
+    let (mut config, mut parsed, _) = parse_config_plain(content);
+    let repaired = with_secrets(&mut config);
+    if !parsed.unreadable {
+        parsed.repaired = repaired;
+    }
+    (config, parsed)
+}
+
+/// The settings of a config file's text, migrated, without the keychain's secrets and not
+/// sanitized; what could not be read, and the file's migrated object (`None` when it is not a
+/// JSON object).
+fn parse_config_plain(
+    content: &str,
+) -> (
+    AppConfig,
+    Parsed,
+    Option<serde_json::Map<String, serde_json::Value>>,
+) {
     let Ok(serde_json::Value::Object(mut file)) =
         serde_json::from_str::<serde_json::Value>(content)
     else {
-        let mut config = AppConfig::default();
-        with_secrets(&mut config);
         let parsed = Parsed {
             unreadable: true,
             ..Parsed::default()
         };
-        return (config, parsed);
+        return (AppConfig::default(), parsed, None);
     };
 
     migrate_config_object(&mut file);
 
-    if let Ok(mut config) =
-        serde_json::from_value::<AppConfig>(serde_json::Value::Object(file.clone()))
+    if let Ok(config) = serde_json::from_value::<AppConfig>(serde_json::Value::Object(file.clone()))
     {
-        let repaired = with_secrets(&mut config);
-        let parsed = Parsed {
-            repaired,
-            ..Parsed::default()
-        };
-        return (config, parsed);
+        return (config, Parsed::default(), Some(file));
     }
 
     let mut merged = serde_json::to_value(AppConfig::default()).unwrap_or_default();
     let mut lost = Vec::new();
-    for (key, value) in file {
+    for (key, value) in &file {
         let mut candidate = merged.clone();
-        candidate[key.as_str()] = value;
+        candidate[key.as_str()] = value.clone();
         if serde_json::from_value::<AppConfig>(candidate.clone()).is_ok() {
             merged = candidate;
         } else {
             log::warn!("ignoring unreadable setting `{key}` in config.json");
-            lost.push(key);
+            lost.push(key.clone());
         }
     }
-    let mut config: AppConfig = serde_json::from_value(merged).unwrap_or_default();
-    let repaired = with_secrets(&mut config);
+    let config: AppConfig = serde_json::from_value(merged).unwrap_or_default();
     let parsed = Parsed {
         lost,
-        repaired,
         ..Parsed::default()
     };
-    (config, parsed)
+    (config, parsed, Some(file))
+}
+
+/// The schema version a config file's object says it was written with (`1` without one).
+fn schema_of(file: &serde_json::Map<String, serde_json::Value>) -> u64 {
+    file.get("ctrlgit.configVersion")
+        .and_then(serde_json::Value::as_u64)
+        .unwrap_or(1)
+}
+
+/// The settings of a config file's text as this version writes them, the other side of the
+/// merge a save makes (`config_merge`); `None` when it is not a JSON object. A file of a newer
+/// version keeps, as they are, the values this version cannot read (decision Q5b): a key whose
+/// type that version changed.
+fn normalized_file(content: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+    let (mut config, parsed, file) = parse_config_plain(content);
+    let file = file?;
+    // No keychain here: the AI model of an older version is left to the instance that reads it.
+    config.secrets_pending = true;
+    config.sanitize();
+    let mut normalized = exported_object(&config);
+    if schema_of(&file) > u64::from(CONFIG_SCHEMA_VERSION) {
+        for key in parsed.lost {
+            if let Some(value) = file.get(&key) {
+                normalized.insert(key, value.clone());
+            }
+        }
+    }
+    Some(normalized)
+}
+
+/// `config` as [`export_config_to_string`] writes it, as a JSON object.
+fn exported_object(config: &AppConfig) -> serde_json::Map<String, serde_json::Value> {
+    match serde_json::to_value(exported(config)) {
+        Ok(serde_json::Value::Object(object)) => object,
+        _ => serde_json::Map::new(),
+    }
 }
 
 /// What reading `config.json` gave up, for the app to say once: the settings it shows are not
@@ -1919,6 +1999,10 @@ pub struct ConfigProblem {
     pub not_utf8: bool,
     /// The file as it was, kept next to it; `None` when it could not be written.
     pub backup: Option<PathBuf>,
+    /// The file is there but could not be read, even tried again ([`READ_TRIES`]): why. The
+    /// settings are the defaults and the file is not written until it is read
+    /// ([`AppConfig::file_unread`]).
+    pub not_read: Option<String>,
 }
 
 /// Gives `config` the secrets saved in the keychain, then sanitizes it (whether it repaired
@@ -2013,6 +2097,7 @@ fn without_secrets(content: &str) -> Option<String> {
 /// backups next to it, once the keychain holds them.
 pub fn remove_secrets_from_files(path: &Path) {
     let _writing = CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner());
+    let _locked = lock_config_file(path);
     let backups = path
         .parent()
         .and_then(|dir| fs::read_dir(dir).ok())
@@ -2070,34 +2155,56 @@ pub fn load_config() -> AppConfig {
     load_config_checked().0
 }
 
+/// How many times `config.json` is read when it cannot be (on Windows, read while another
+/// instance renames its save into place), and the wait between two reads: at most 0.4 s
+/// (decision of 18/12/2026, phase 3). A rename that fails is tried as often.
+pub const READ_TRIES: u32 = 5;
+pub const READ_RETRY_WAIT: std::time::Duration = std::time::Duration::from_millis(100);
+
+/// How many dated backups of `config.json` are kept (`config.<date>-<time>.json.bak`).
+pub const DATED_BACKUPS_KEPT: usize = 10;
+
 /// [`load_config`], and what it could not keep of the file, if anything. The file as it was
 /// goes to a backup next to it before the next save rewrites it.
 pub fn load_config_checked() -> (AppConfig, Option<ConfigProblem>) {
+    load_config_at(&get_config_path())
+}
+
+/// [`load_config_checked`] of the config file at `path`.
+pub fn load_config_at(path: &Path) -> (AppConfig, Option<ConfigProblem>) {
     let saves_before = *SAVES.lock().unwrap_or_else(|e| e.into_inner());
-    let path = get_config_path();
-    let (mut config, problem) = match fs::read(&path) {
-        Ok(bytes) => read_config_file(&path, bytes),
+    let (mut config, problem) = match read_with_retries(|| fs::read(path), READ_RETRY_WAIT) {
+        Ok(bytes) => read_config_file(path, bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             let mut default = AppConfig::default();
             // Settings reset by removing the file keep the tokens saved for their servers.
             with_secrets(&mut default);
-            let _ = save_config(&default);
+            default.file_base = Some(std::sync::Arc::new(exported_object(&default)));
+            if let Err(error) = save_config_at(path, &mut default) {
+                log::warn!("could not write {}: {error}", path.display());
+            }
             (default, None)
         }
         Err(error) => {
             log::warn!("could not read {}: {error}", path.display());
             let mut default = AppConfig::default();
             with_secrets(&mut default);
+            let why = error.to_string();
+            default.file_unread = Some(why.clone());
             let problem = ConfigProblem {
                 unreadable: true,
                 lost: Vec::new(),
                 not_utf8: false,
                 backup: None,
+                not_read: Some(why),
             };
             (default, Some(problem))
         }
     };
     config.sanitize();
+    if config.file_base.is_none() {
+        config.file_base = Some(std::sync::Arc::new(exported_object(&config)));
+    }
     // The servers of the accounts, for the remotes' services: read from memory from now on. A
     // file that could not be read (on Windows, read while a save renames it into place) gave
     // only the defaults: the servers known stay, or every company remote would lose its service
@@ -2111,6 +2218,31 @@ pub fn load_config_checked() -> (AppConfig, Option<ConfigProblem>) {
     (config, problem)
 }
 
+/// What `read` gives, read again up to [`READ_TRIES`] times, `wait` apart, while it fails or
+/// gives what is not a JSON object (a file being written); a file that is not there is not
+/// waited for. The last answer when none is better.
+fn read_with_retries(
+    mut read: impl FnMut() -> std::io::Result<Vec<u8>>,
+    wait: std::time::Duration,
+) -> std::io::Result<Vec<u8>> {
+    let mut tries = 1;
+    loop {
+        let answer = read();
+        let settled = match &answer {
+            Ok(bytes) => matches!(
+                serde_json::from_str::<serde_json::Value>(&String::from_utf8_lossy(bytes)),
+                Ok(serde_json::Value::Object(_))
+            ),
+            Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+        };
+        if settled || tries >= READ_TRIES {
+            return answer;
+        }
+        tries += 1;
+        std::thread::sleep(wait);
+    }
+}
+
 /// The settings in `bytes`, read from the config file at `path`, with what was lost of them.
 fn read_config_file(path: &Path, bytes: Vec<u8>) -> (AppConfig, Option<ConfigProblem>) {
     let (content, not_utf8) = match String::from_utf8(bytes) {
@@ -2120,7 +2252,17 @@ fn read_config_file(path: &Path, bytes: Vec<u8>) -> (AppConfig, Option<ConfigPro
         Err(error) => (String::from_utf8_lossy(error.as_bytes()).into_owned(), true),
     };
     let raw_schema = inspect_raw_versions(&content).map_or(1, |(v, _)| v);
-    let (config, parsed) = parse_config_checked(&content);
+    let (mut config, mut parsed) = parse_config_checked(&content);
+    if raw_schema > CONFIG_SCHEMA_VERSION && !parsed.lost.is_empty() {
+        // A newer version's values this one cannot read are written back as they are
+        // (decision Q5b, `normalized_file`): nothing is lost.
+        log::info!(
+            "keeping settings of a newer version as they are: {}",
+            parsed.lost.join(", ")
+        );
+        config.newer_servers_kept = parsed.lost.iter().any(|key| key == "ctrlgit.integrations");
+        parsed.lost.clear();
+    }
     // Backups never copy a secret: an older version's go to the keychain.
     let stripped = without_secrets(&content);
     let backup_text = stripped.as_deref().unwrap_or(&content);
@@ -2129,12 +2271,19 @@ fn read_config_file(path: &Path, bytes: Vec<u8>) -> (AppConfig, Option<ConfigPro
     if lost_something || parsed.repaired {
         // The next save rewrites the file: keep the original for the values lost. A file not
         // UTF-8 is kept byte for byte, unless it held secrets to leave out.
-        let at = path.with_extension("json.bak");
         let written = match (not_utf8, stripped.is_some()) {
-            (true, false) => fs::read(path).and_then(|raw| fs::write(&at, raw)),
-            _ => fs::write(&at, backup_text),
+            (true, false) => fs::read(path).and_then(|raw| write_dated_backup(path, &raw)),
+            _ => write_dated_backup(path, backup_text.as_bytes()),
         };
-        backup = written.is_ok().then_some(at);
+        match written {
+            Ok(at) => backup = Some(at),
+            Err(error) if lost_something => {
+                // Without its copy, the file is not written over (decision Q5).
+                log::warn!("could not back up {}: {error}", path.display());
+                config.file_unread = Some(format!("its backup could not be written: {error}"));
+            }
+            Err(_) => {}
+        }
     } else if raw_schema != CONFIG_SCHEMA_VERSION {
         // Keep a versioned backup when migrating across schema versions.
         let backup_ext = format!("v{raw_schema}.json.bak");
@@ -2144,49 +2293,314 @@ fn read_config_file(path: &Path, bytes: Vec<u8>) -> (AppConfig, Option<ConfigPro
         let path = path.to_path_buf();
         crate::secrets::migrate(&config, move || remove_secrets_from_files(&path));
     }
-    let problem = lost_something.then_some(ConfigProblem {
+    let problem = lost_something.then(|| ConfigProblem {
         unreadable: parsed.unreadable,
         lost: parsed.lost,
         not_utf8,
+        not_read: config.file_unread.clone(),
         backup,
     });
     (config, problem)
 }
 
+/// Copies `bytes`, a config file's text, next to the file at `path` as
+/// `config.<date>-<time>.json.bak`, unless the latest such backup holds them already; keeps
+/// the [`DATED_BACKUPS_KEPT`] latest. Where the copy is.
+fn write_dated_backup(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let stem = path
+        .file_stem()
+        .and_then(|stem| stem.to_str())
+        .unwrap_or("config");
+    let mut dated = dated_backups(dir, stem);
+    if let Some(latest) = dated.last()
+        && fs::read(latest).is_ok_and(|held| held == bytes)
+    {
+        return Ok(latest.clone());
+    }
+    let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let mut at = dir.join(format!("{stem}.{stamp}.json.bak"));
+    let mut n = 2;
+    while at.exists() {
+        at = dir.join(format!("{stem}.{stamp}-{n}.json.bak"));
+        n += 1;
+    }
+    fs::write(&at, bytes)?;
+    dated.push(at.clone());
+    for old in dated.iter().rev().skip(DATED_BACKUPS_KEPT) {
+        if let Err(error) = fs::remove_file(old) {
+            log::warn!("could not remove the old backup {}: {error}", old.display());
+        }
+    }
+    Ok(at)
+}
+
+/// The dated backups of the config file `<stem>.json` in `dir`, oldest first.
+fn dated_backups(dir: &Path, stem: &str) -> Vec<PathBuf> {
+    let prefix = format!("{stem}.");
+    let mut found: Vec<(String, PathBuf)> = fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .filter_map(|entry| entry.ok())
+        .filter_map(|entry| {
+            let name = entry.file_name().to_str()?.to_string();
+            let stamp = name.strip_prefix(&prefix)?.strip_suffix(".json.bak")?;
+            let (date, time) = stamp.split_once('-')?;
+            let time = time.split('-').next()?;
+            let digits = |s: &str, n: usize| s.len() == n && s.bytes().all(|b| b.is_ascii_digit());
+            (digits(date, 8) && digits(time, 6)).then(|| (name, entry.path()))
+        })
+        .collect();
+    // `-2` after the same second sorts after it; the date and time sort as text.
+    found.sort_by(|(a, _), (b, _)| {
+        let key = |name: &str| {
+            let stamp = &name[prefix.len()..name.len() - ".json.bak".len()];
+            let mut parts = stamp.splitn(3, '-');
+            let date = parts.next().unwrap_or_default().to_string();
+            let time = parts.next().unwrap_or_default().to_string();
+            let n: u32 = parts.next().and_then(|n| n.parse().ok()).unwrap_or(1);
+            (date, time, n)
+        };
+        key(a).cmp(&key(b))
+    });
+    found.into_iter().map(|(_, path)| path).collect()
+}
+
 pub(crate) fn write_atomic_json(path: &Path, json: &str) -> AppResult<()> {
+    write_atomic_json_with(path, json, |from, to| fs::rename(from, to))
+}
+
+/// [`write_atomic_json`] with `rename`: the text goes to `<name>.json.tmp`, then replaces the
+/// file. A rename that fails (on Windows, the file held open by another program or an
+/// antivirus) is tried again; when it still fails, the file is left as it was and the save
+/// fails: never written in place, which a crash or a second writer would leave half written.
+fn write_atomic_json_with(
+    path: &Path,
+    json: &str,
+    rename: impl Fn(&Path, &Path) -> std::io::Result<()>,
+) -> AppResult<()> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
     let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json)?;
-    if fs::rename(&tmp, path).is_err() {
-        fs::write(path, json)?;
-        let _ = fs::remove_file(&tmp);
+    let mut tries = 1;
+    loop {
+        match rename(&tmp, path) {
+            Ok(()) => return Ok(()),
+            Err(_) if tries < READ_TRIES => {
+                tries += 1;
+                std::thread::sleep(READ_RETRY_WAIT);
+            }
+            Err(error) => {
+                let _ = fs::remove_file(&tmp);
+                return Err(AppError::General(format!(
+                    "Could not replace {}: {error}",
+                    path.display()
+                )));
+            }
+        }
     }
-    Ok(())
+}
+
+/// The lock on `<config>.json.lock` held while `config.json` is read, merged and written: two
+/// instances do not save at once. The system's lock, released when the file closes, a crash
+/// too. Waited for at most 2 seconds; a file system without locks saves without.
+fn lock_config_file(path: &Path) -> AppResult<Option<fs::File>> {
+    if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+        fs::create_dir_all(parent)?;
+    }
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path.with_extension("json.lock"))?;
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    loop {
+        match file.try_lock() {
+            Ok(()) => return Ok(Some(file)),
+            Err(fs::TryLockError::WouldBlock) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                return Err(AppError::General(format!(
+                    "Another CtrlGit kept {} locked for 2 seconds",
+                    path.display()
+                )));
+            }
+            Err(fs::TryLockError::Error(error)) => {
+                log::warn!("no lock for {}: {error}", path.display());
+                return Ok(None);
+            }
+        }
+    }
+}
+
+/// How many times the settings were saved, by any instance of [`AppConfig`] in this process:
+/// what the benchmarks and the tests count.
+pub fn saves_so_far() -> u64 {
+    *SAVES.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// Saves `config` in `config.json`, and its secrets in the keychain ([`crate::secrets::save`]).
-pub fn save_config(config: &AppConfig) -> AppResult<()> {
+/// See [`save_config_at`].
+pub fn save_config(config: &mut AppConfig) -> AppResult<()> {
+    save_config_at(&get_config_path(), config)
+}
+
+/// Saves `config` in the config file at `path`, merged with the file as it is now (decision
+/// Q4, `config_merge`): what this instance changed since it read or wrote the file replaces
+/// what is there, the rest of the file stays as another instance may have written it. The
+/// merge is written, not taken into `config`: this instance sees the other's changes at its
+/// next start. Refused, the file and the keychain untouched, while the file could not be read
+/// ([`AppConfig::file_unread`], decision Q5).
+pub fn save_config_at(path: &Path, config: &mut AppConfig) -> AppResult<()> {
+    if let Some(why) = &config.file_unread {
+        return Err(AppError::Refused(format!(
+            "The settings are not saved: {} could not be read ({why}).",
+            path.display()
+        )));
+    }
     crate::secrets::save(config);
     {
         let mut saves = SAVES.lock().unwrap_or_else(|e| e.into_inner());
         *saves += 1;
         crate::forge::remember_forge_hosts(&config.integrations);
     }
-    let path = get_config_path();
-    let json = export_config_to_string(config)?;
+    let mine = exported_object(config);
     let _writing = CONFIG_FILE.lock().unwrap_or_else(|e| e.into_inner());
-    write_atomic_json(&path, &json)
+    let _locked = lock_config_file(path)?;
+    let written = match config.file_base.as_deref() {
+        // Settings not read from the file: written whole.
+        None => mine.clone(),
+        Some(base) => match read_with_retries(|| fs::read(path), READ_RETRY_WAIT) {
+            // Still what this instance wrote: its settings, already checked.
+            Ok(bytes)
+                if let Some(written) = config.file_written.as_deref()
+                    && written.text.as_bytes() == bytes =>
+            {
+                crate::config_merge::merge(
+                    base,
+                    &written.settings,
+                    &mine,
+                    crate::config_merge::WindowKeys::Mine,
+                )
+            }
+            Ok(bytes) => match normalized_file(&String::from_utf8_lossy(&bytes)) {
+                Some(theirs) => crate::config_merge::merge(
+                    base,
+                    &theirs,
+                    &mine,
+                    crate::config_merge::WindowKeys::Mine,
+                ),
+                None => {
+                    // Not JSON: kept aside first, then written over.
+                    write_dated_backup(path, &bytes).map_err(|error| {
+                        AppError::General(format!(
+                            "{} is damaged and its backup could not be written: {error}",
+                            path.display()
+                        ))
+                    })?;
+                    mine.clone()
+                }
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => mine.clone(),
+            Err(error) => {
+                return Err(AppError::General(format!(
+                    "Could not read {} to save the settings with it: {error}",
+                    path.display()
+                )));
+            }
+        },
+    };
+    let json = serde_json::to_string_pretty(&written)?;
+    write_atomic_json(path, &json)?;
+    config.file_base = Some(std::sync::Arc::new(mine));
+    config.file_written = Some(std::sync::Arc::new(WrittenFile {
+        text: json,
+        settings: written,
+    }));
+    Ok(())
 }
 
-/// Serializes `config` into a versioned, sanitized pretty-printed JSON string ready for export.
-pub fn export_config_to_string(config: &AppConfig) -> AppResult<String> {
+/// Reads `config.json` again after it could not be read ([`AppConfig::file_unread`]): on
+/// success `config` becomes the settings read, with what was changed since CtrlGit started laid
+/// over them (the same merge as a save), and saving starts again. What could not be kept, as
+/// [`load_config_checked`] says it; the reason when the file still cannot be read.
+pub fn retry_reading_config(config: &mut AppConfig) -> Result<Option<ConfigProblem>, RetryFailed> {
+    retry_reading_config_at(&get_config_path(), config)
+}
+
+/// A failed save as it is said: its message, without the "Error: " a general error adds.
+pub fn save_error_text(error: &AppError) -> String {
+    match error {
+        AppError::General(message) | AppError::Refused(message) => message.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// Why [`retry_reading_config`] did not end the protected mode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RetryFailed {
+    /// The file still cannot be read: why.
+    NotRead(String),
+    /// It was read, but the settings could not be written: why. Still not saved.
+    NotSaved(String),
+}
+
+/// [`retry_reading_config`] of the config file at `path`.
+pub fn retry_reading_config_at(
+    path: &Path,
+    config: &mut AppConfig,
+) -> Result<Option<ConfigProblem>, RetryFailed> {
+    // The keychain is not waited for here, a click: the secrets come as at startup.
+    let pending = WAIT_FOR_KEYCHAIN.get();
+    WAIT_FOR_KEYCHAIN.set(false);
+    let (read, problem) = load_config_at(path);
+    WAIT_FOR_KEYCHAIN.set(pending);
+    if let Some(why) = read.file_unread {
+        config.file_unread = Some(why.clone());
+        return Err(RetryFailed::NotRead(why));
+    }
+    let base = config.file_base.clone().unwrap_or_default();
+    let theirs = read.file_base.clone().unwrap_or_default();
+    // The window's keys merged too: the file's tabs and layout stay unless changed meanwhile.
+    let changed = crate::config_merge::merge(
+        &base,
+        &theirs,
+        &exported_object(config),
+        crate::config_merge::WindowKeys::Merged,
+    );
+    let text = serde_json::to_string(&changed)
+        .map_err(|error| RetryFailed::NotSaved(error.to_string()))?;
+    WAIT_FOR_KEYCHAIN.set(false);
+    let (mut retried, _) = parse_config_checked(&text);
+    WAIT_FOR_KEYCHAIN.set(pending);
+    // Tokens typed or removed meanwhile never reached the keychain (no save while the file was
+    // not read): the session's, not the keychain's.
+    crate::secrets::SecretStore::carry_secrets(config, &mut retried);
+    retried.sanitize();
+    retried.file_base = read.file_base;
+    retried.newer_servers_kept = read.newer_servers_kept;
+    save_config_at(path, &mut retried)
+        .map_err(|error| RetryFailed::NotSaved(save_error_text(&error)))?;
+    *config = retried;
+    Ok(problem)
+}
+
+/// `config` as it is written: sanitized, the version at least this one's, the running
+/// application's version.
+fn exported(config: &AppConfig) -> AppConfig {
     let mut exported = config.clone();
     exported.sanitize();
     exported.config_version = exported.config_version.max(CONFIG_SCHEMA_VERSION);
     exported.app_version = APP_VERSION.to_string();
-    Ok(serde_json::to_string_pretty(&exported)?)
+    exported
+}
+
+/// Serializes `config` into a versioned, sanitized pretty-printed JSON string ready for export.
+pub fn export_config_to_string(config: &AppConfig) -> AppResult<String> {
+    Ok(serde_json::to_string_pretty(&exported(config))?)
 }
 
 /// Exports `config` to an arbitrary file path atomically.
@@ -2228,6 +2642,11 @@ pub fn import_config_from_str(
         if config.open_repo_tabs.is_empty() && !curr.open_repo_tabs.is_empty() {
             config.open_repo_tabs = curr.open_repo_tabs.clone();
         }
+        // Still the same `config.json`: the import is merged with it as any change, and one
+        // that could not be read is still not written.
+        config.file_base = curr.file_base.clone();
+        config.file_unread = curr.file_unread.clone();
+        config.newer_servers_kept = curr.newer_servers_kept;
         config.sanitize();
     }
 
@@ -2271,6 +2690,11 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
         // Tokens still being read stay so: saving their empty fields would delete them.
         secrets_pending: current.secrets_pending,
         secrets_held_when_loaded: current.secrets_held_when_loaded.clone(),
+        // Still the same file: the reset is merged with it as any change, and a file that could
+        // not be read is still not written.
+        file_base: current.file_base.clone(),
+        file_unread: current.file_unread.clone(),
+        newer_servers_kept: current.newer_servers_kept,
         ..AppConfig::default()
     }
 }
@@ -3569,5 +3993,380 @@ mod tests {
             serde_json::from_str(&export_config_to_string(&config).unwrap()).unwrap();
         assert_eq!(saved["ctrlgit.configVersion"], 99);
         assert_eq!(saved["ctrlgit.future.thing"], serde_json::json!({ "a": 1 }));
+    }
+
+    /// Keeps the file at `path` from being read until dropped: no permission on Unix, held
+    /// open without sharing on Windows.
+    struct Unreadable {
+        #[cfg(unix)]
+        path: PathBuf,
+        #[cfg(windows)]
+        _held: fs::File,
+    }
+
+    impl Unreadable {
+        fn new(path: &Path) -> Self {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o000)).unwrap();
+            }
+            #[cfg(windows)]
+            let held = {
+                use std::os::windows::fs::OpenOptionsExt;
+                fs::OpenOptions::new()
+                    .read(true)
+                    .share_mode(0)
+                    .open(path)
+                    .unwrap()
+            };
+            assert!(
+                fs::read(path).is_err(),
+                "{} is still readable (a test run as root?)",
+                path.display()
+            );
+            Self {
+                #[cfg(unix)]
+                path: path.to_path_buf(),
+                #[cfg(windows)]
+                _held: held,
+            }
+        }
+    }
+
+    impl Drop for Unreadable {
+        fn drop(&mut self) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let _ = fs::set_permissions(&self.path, fs::Permissions::from_mode(0o644));
+            }
+        }
+    }
+
+    /// M2's first exit criterion: a `config.json` that is there but cannot be read is still
+    /// there, unchanged, after every save, the one on exit too, readable again or not.
+    #[test]
+    fn settings_save__a_file_that_cannot_be_read_is_never_written() {
+        let dir = config_folder("unreadable");
+        let path = dir.join("config.json");
+        let text = with_a_recent_repository();
+        fs::write(&path, &text).unwrap();
+
+        let held = Unreadable::new(&path);
+        let (mut config, problem) = load_config_at(&path);
+        let problem = problem.expect("said");
+        assert!(problem.not_read.is_some(), "{problem:?}");
+        assert!(config.file_unread.is_some());
+        assert!(config.recent_repos.is_empty(), "the defaults");
+
+        config.ui_theme = "light".to_string();
+        assert!(save_config_at(&path, &mut config).is_err(), "refused");
+        drop(held);
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        // Readable again, still not written until it is read: the exit's save neither.
+        assert!(save_config_at(&path, &mut config).is_err(), "refused");
+        assert_eq!(fs::read_to_string(&path).unwrap(), text);
+        assert!(!dir.join("config.json.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_read__a_retry_reads_the_file_and_keeps_what_was_changed_meanwhile() {
+        let dir = config_folder("retry");
+        let path = dir.join("config.json");
+        let file = AppConfig {
+            recent_repos: vec!["/home/u/progetto".to_string()],
+            open_repo_tabs: vec!["/home/u/progetto".to_string()],
+            diff_style: "side-by-side".to_string(),
+            sidebar_width: 400.0,
+            ..AppConfig::default()
+        };
+        let text = export_config_to_string(&file).unwrap();
+        fs::write(&path, &text).unwrap();
+
+        let held = Unreadable::new(&path);
+        let (mut config, _) = load_config_at(&path);
+        config.ui_theme = "light".to_string();
+        config.show_inspector = !config.show_inspector;
+        // A server added while the file was not read: its token never reached the keychain,
+        // and Retry keeps it. A server of its own: the test process shares one secret store.
+        config.integrations.custom_hosts.push(ForgeAccountConfig {
+            host: "retry-typed.example.invalid".to_string(),
+            token: "typed-meanwhile".to_string(),
+            ..ForgeAccountConfig::default()
+        });
+        assert!(matches!(
+            retry_reading_config_at(&path, &mut config),
+            Err(RetryFailed::NotRead(_))
+        ));
+        assert!(config.file_unread.is_some(), "still not read");
+        drop(held);
+
+        assert_eq!(retry_reading_config_at(&path, &mut config), Ok(None));
+        assert_eq!(config.file_unread, None);
+        assert_eq!(config.recent_repos, ["/home/u/progetto"], "the file's");
+        assert_eq!(config.diff_style, "side-by-side", "the file's");
+        // The window's keys are the file's too, unless changed meanwhile.
+        assert_eq!(
+            config.open_repo_tabs,
+            ["/home/u/progetto"],
+            "the file's tabs"
+        );
+        assert_eq!(config.sidebar_width, 400.0, "the file's width");
+        assert_eq!(
+            config.show_inspector, !file.show_inspector,
+            "changed meanwhile"
+        );
+        assert_eq!(config.ui_theme, "light", "the change made meanwhile");
+        assert_eq!(config.integrations.custom_hosts.len(), 1);
+        assert_eq!(config.integrations.custom_hosts[0].token, "typed-meanwhile");
+
+        // Removed while the file could not be read: still removed after Retry, though the
+        // secret store still had it.
+        let held = Unreadable::new(&path);
+        let (mut config, _) = load_config_at(&path);
+        config.integrations.custom_hosts.push(ForgeAccountConfig {
+            host: "retry-typed.example.invalid".to_string(),
+            ..ForgeAccountConfig::default()
+        });
+        drop(held);
+        assert_eq!(retry_reading_config_at(&path, &mut config), Ok(None));
+        assert_eq!(config.integrations.custom_hosts[0].token, "", "signed out");
+        let (read, _) = load_config_at(&path);
+        assert_eq!(read.recent_repos, ["/home/u/progetto"]);
+        assert_eq!(read.open_repo_tabs, ["/home/u/progetto"]);
+        assert_eq!(read.ui_theme, "light", "written");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_read__a_file_that_fails_is_read_again_a_few_times() {
+        let mut calls = 0;
+        let read = read_with_retries(
+            || {
+                calls += 1;
+                match calls {
+                    1 => Err(std::io::Error::other("held by another program")),
+                    2 => Ok(b"{\"ctrlgit.ui.th".to_vec()),
+                    _ => Ok(b"{}".to_vec()),
+                }
+            },
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(read.unwrap(), b"{}");
+        assert_eq!(calls, 3);
+
+        let mut calls = 0;
+        let read = read_with_retries(
+            || {
+                calls += 1;
+                Err(std::io::Error::other("held"))
+            },
+            std::time::Duration::ZERO,
+        );
+        assert!(read.is_err());
+        assert_eq!(calls, READ_TRIES);
+
+        let mut calls = 0;
+        let _ = read_with_retries(
+            || {
+                calls += 1;
+                Err(std::io::Error::from(std::io::ErrorKind::NotFound))
+            },
+            std::time::Duration::ZERO,
+        );
+        assert_eq!(calls, 1, "a missing file is not waited for");
+    }
+
+    /// M2's second exit criterion: two instances that change the same lists keep both.
+    #[test]
+    fn settings_save__two_instances_keep_each_others_changes_to_the_same_lists() {
+        let dir = config_folder("two_instances");
+        let path = dir.join("config.json");
+        fs::write(&path, with_a_recent_repository()).unwrap();
+        let (mut a, _) = load_config_at(&path);
+        let (mut b, _) = load_config_at(&path);
+
+        a.ensure_repo_in_group("/home/u/a", None);
+        a.trusted_repositories.push("/home/u/a".to_string());
+        a.graph_first_parent.insert("/home/u/a".to_string());
+        a.ui_theme = "light".to_string();
+        save_config_at(&path, &mut a).unwrap();
+
+        b.ensure_repo_in_group("/home/u/b", None);
+        b.trusted_repositories.push("/home/u/b".to_string());
+        b.graph_hidden_refs
+            .entry("/home/u/b".to_string())
+            .or_default()
+            .branches
+            .push("wip".to_string());
+        b.open_repo_tabs = vec!["/home/u/b".to_string()];
+        save_config_at(&path, &mut b).unwrap();
+
+        let (read, _) = load_config_at(&path);
+        for repo in ["/home/u/a", "/home/u/b", "/home/u/progetto"] {
+            assert!(read.recent_repos.iter().any(|r| r == repo), "{repo}");
+            assert!(
+                read.repo_groups
+                    .iter()
+                    .any(|g| g.repos.iter().any(|r| r == repo)),
+                "{repo} in a group"
+            );
+        }
+        assert_eq!(read.trusted_repositories, ["/home/u/a", "/home/u/b"]);
+        assert!(read.graph_first_parent.contains("/home/u/a"));
+        assert_eq!(read.graph_hidden_refs["/home/u/b"].branches, ["wip"]);
+        assert_eq!(read.ui_theme, "light", "a's, b did not change it");
+        assert_eq!(
+            read.open_repo_tabs,
+            ["/home/u/b"],
+            "the window of the last to save"
+        );
+
+        // a again: what b wrote stays, a's own change goes in.
+        a.trusted_repositories.retain(|r| r != "/home/u/a");
+        save_config_at(&path, &mut a).unwrap();
+        let (read, _) = load_config_at(&path);
+        assert_eq!(read.trusted_repositories, ["/home/u/b"]);
+        assert_eq!(read.graph_hidden_refs["/home/u/b"].branches, ["wip"]);
+        assert_eq!(read.open_repo_tabs, Vec::<String>::new(), "a's window");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_save__a_newer_versions_value_this_one_cannot_read_is_written_back_as_it_was() {
+        let dir = config_folder("newer_value");
+        let path = dir.join("config.json");
+        let mut file: serde_json::Value =
+            serde_json::from_str(&with_a_recent_repository()).unwrap();
+        file["ctrlgit.configVersion"] = serde_json::json!(99);
+        file["ctrlgit.diff.style"] = serde_json::json!({ "mode": "unified" });
+        fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+
+        let (config, problem) = load_config_at(&path);
+        assert_eq!(problem, None, "nothing is lost");
+        assert_eq!(config.diff_style, default_diff_style());
+        assert!(!config.newer_servers_kept, "this version's servers");
+        file["ctrlgit.integrations"] = serde_json::json!(["a newer shape"]);
+        fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
+        let (mut config, _) = load_config_at(&path);
+        assert!(
+            config.newer_servers_kept,
+            "their tokens kept (secrets::save)"
+        );
+        config.ui_theme = "light".to_string();
+        save_config_at(&path, &mut config).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["ctrlgit.diff.style"],
+            serde_json::json!({ "mode": "unified" })
+        );
+        assert_eq!(
+            saved["ctrlgit.integrations"],
+            serde_json::json!(["a newer shape"])
+        );
+        assert_eq!(saved["ctrlgit.configVersion"], 99);
+        assert_eq!(saved["ctrlgit.ui.theme"], "light");
+
+        // Changed here, this version's value is written.
+        config.diff_style = "side-by-side".to_string();
+        save_config_at(&path, &mut config).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["ctrlgit.diff.style"], "side-by-side");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_read__backups_are_dated_and_only_the_ten_latest_are_kept() {
+        let dir = config_folder("dated_backups");
+        let path = dir.join("config.json");
+        for day in 1..=12 {
+            fs::write(
+                dir.join(format!("config.202601{day:02}-120000.json.bak")),
+                "{}",
+            )
+            .unwrap();
+        }
+        fs::write(dir.join("config.json.bak"), "the old single backup").unwrap();
+        let cut = &with_a_recent_repository()[..40];
+        fs::write(&path, cut).unwrap();
+
+        let (_, problem) = load_config_at(&path);
+        let backup = problem.expect("said").backup.expect("a backup");
+        let name = backup.file_name().unwrap().to_str().unwrap().to_string();
+        assert!(
+            name.starts_with("config.") && name.ends_with(".json.bak") && name.len() == 31,
+            "{name}"
+        );
+        assert_eq!(fs::read_to_string(&backup).unwrap(), cut);
+        let dated = dated_backups(&dir, "config");
+        assert_eq!(dated.len(), DATED_BACKUPS_KEPT);
+        assert_eq!(dated.last(), Some(&backup));
+        assert!(!dir.join("config.20260101-120000.json.bak").exists());
+        assert!(!dir.join("config.20260103-120000.json.bak").exists());
+        assert!(dir.join("config.20260104-120000.json.bak").exists());
+        assert_eq!(
+            fs::read_to_string(dir.join("config.json.bak")).unwrap(),
+            "the old single backup"
+        );
+
+        // The same damage read again is not copied again.
+        let (_, problem) = load_config_at(&path);
+        assert_eq!(problem.expect("said").backup, Some(backup));
+        assert_eq!(dated_backups(&dir, "config").len(), DATED_BACKUPS_KEPT);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_save__a_rename_that_fails_leaves_the_file_as_it_was() {
+        let dir = config_folder("rename_fails");
+        let path = dir.join("config.json");
+        fs::write(&path, "before").unwrap();
+        let tries = std::cell::Cell::new(0);
+        let written = write_atomic_json_with(&path, "after", |_, _| {
+            tries.set(tries.get() + 1);
+            Err(std::io::Error::other("held by an antivirus"))
+        });
+        assert!(written.is_err());
+        assert_eq!(tries.get(), READ_TRIES, "tried again");
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "before",
+            "not written in place"
+        );
+        assert!(!dir.join("config.json.tmp").exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// On Windows a file held open without sharing its deletion (an antivirus, an editor) cannot
+    /// be replaced: the save fails and says so, and the file is not written in place.
+    #[cfg(windows)]
+    #[test]
+    fn settings_save__a_file_held_open_on_windows_is_not_written_in_place() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        const FILE_SHARE_WRITE: u32 = 2;
+        let dir = config_folder("held_open");
+        let path = dir.join("config.json");
+        fs::write(&path, with_a_recent_repository()).unwrap();
+        let (mut config, _) = load_config_at(&path);
+        let held = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&path)
+            .unwrap();
+        config.ui_theme = "light".to_string();
+        assert!(save_config_at(&path, &mut config).is_err());
+        drop(held);
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            with_a_recent_repository()
+        );
+        save_config_at(&path, &mut config).unwrap();
+        assert_eq!(load_config_at(&path).0.ui_theme, "light");
+        let _ = fs::remove_dir_all(&dir);
     }
 }
