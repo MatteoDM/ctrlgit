@@ -202,7 +202,9 @@ impl CtrlGitApp {
         }
         self.take_askpass_question(ctx);
         while let Ok((root, result)) = self.auto_fetch_rx.try_recv() {
-            self.auto_fetch_running = false;
+            self.auto_fetch_running = None;
+            // The fetch held the write lock: a run of writes there ends with it too.
+            self.writes_ended(&root, None, "", None);
             if root != self.repo_root {
                 continue;
             }
@@ -366,12 +368,9 @@ impl CtrlGitApp {
                     Ok(_) => None,
                 };
                 if let Some(said) = said {
-                    // The repository shown still being read (just opened): its refresh does
-                    // not say "Repository refreshed" over this.
-                    if self.is_refreshing {
-                        self.refresh_quiet_epoch = Some(self.refresh_epoch);
-                    }
-                    self.set_status(said);
+                    // The repository shown still being read (just opened): its refresh says
+                    // nothing over this.
+                    self.say_from_elsewhere(said);
                 }
                 self.repo_cache.retain(|cached| cached.root != root);
                 continue;
@@ -527,11 +526,7 @@ impl CtrlGitApp {
             // One refresh once the queue drains, not one per queued click; a refresh that
             // started while the jobs ran read the repository before they finished.
             if self.repo_work.pending_in(&root) == 0 {
-                self.status_after_refresh = self
-                    .status_message
-                    .as_ref()
-                    .map(|(m, _)| m.clone())
-                    .map(|message| self.after_read(message));
+                self.status_after_refresh = self.screen_after_read();
                 self.drop_refresh_in_flight();
                 // The refresh that starts now reads what every job of the queue left.
                 self.expectations_due = !self.expectations.is_empty();
@@ -895,10 +890,8 @@ impl CtrlGitApp {
                         self.settle_expectations();
                         self.settle_half_done();
                         self.settle_put_back();
-                        if let Some(status) =
-                            self.status_after_refresh.take().map(|said| said.message)
-                        {
-                            self.set_status(status);
+                        if let Some(said) = self.status_after_refresh.take() {
+                            self.say_after_read(said, |status| status);
                         } else if let Some(error) = selected_diff_error {
                             self.set_status(error);
                         }
@@ -923,9 +916,8 @@ impl CtrlGitApp {
                     self.settle_expectations();
                     self.settle_half_done();
                     self.settle_put_back();
-                    if let Some(status) = self.status_after_refresh.take().map(|said| said.message)
-                    {
-                        self.set_status(status);
+                    if let Some(said) = self.status_after_refresh.take() {
+                        self.say_after_read(said, |status| status);
                     }
                     continue;
                 }
@@ -1001,8 +993,8 @@ impl CtrlGitApp {
                 self.settle_expectations();
                 self.settle_half_done();
                 self.settle_put_back();
-                if let Some(status) = self.status_after_refresh.take().map(|said| said.message) {
-                    self.set_status(match url_note {
+                if let Some(said) = self.status_after_refresh.take() {
+                    self.say_after_read(said, |status| match url_note {
                         Some(note) => format!("{}. {note}", status.trim_end_matches('.')),
                         None => status,
                     });
@@ -1014,7 +1006,7 @@ impl CtrlGitApp {
                 } else if let Some(note) = url_note {
                     self.set_status(note);
                 } else if announce && !quiet {
-                    self.set_status("Repository refreshed");
+                    self.set_status_named("Repository refreshed");
                 }
                 if let Some(h) = first_match {
                     self.select_commit(h);
@@ -1025,8 +1017,10 @@ impl CtrlGitApp {
                 self.expectations_due = false;
                 self.half_done = None;
                 self.half_done_due = false;
-                if let Some(status) = self.status_after_refresh.take().map(|said| said.message) {
-                    self.set_status(format!("{} (repository refresh failed)", status));
+                if let Some(said) = self.status_after_refresh.take() {
+                    self.say_after_read(said, |status| {
+                        format!("{status} (repository refresh failed)")
+                    });
                 } else {
                     self.set_status("Failed to refresh repository");
                 }
@@ -1054,11 +1048,11 @@ impl CtrlGitApp {
                 && ctrlgit_core::git::exec::is_cancelled(error)
             {
                 let name = repo_display_name(&root);
-                self.set_status(if root == self.repo_root {
-                    format!("{} cancelled", said_as(&label))
+                if root == self.repo_root {
+                    self.set_status(format!("{} cancelled", said_as(&label)));
                 } else {
-                    format!("{} cancelled in {name}", said_as(&label))
-                });
+                    self.say_from_elsewhere(format!("{} cancelled in {name}", said_as(&label)));
+                }
                 if root == self.repo_root {
                     // *Publish and Create* stopped while pushing: the window goes back to its
                     // form, or it would wait for the push for ever.
@@ -1083,7 +1077,9 @@ impl CtrlGitApp {
                     self.keep_hook_stop_unread(&root, &label, error, conflicts.as_deref());
                 }
                 match result {
-                    Ok(()) => self.set_status(format!("{} completed in {name}", said_as(&label))),
+                    Ok(()) => {
+                        self.say_from_elsewhere(format!("{} completed in {name}", said_as(&label)))
+                    }
                     Err(error)
                         if let Some(stop) = self.conflict_stop_elsewhere(
                             &root,
@@ -1092,9 +1088,9 @@ impl CtrlGitApp {
                             conflicts.as_deref(),
                         ) =>
                     {
-                        self.set_status(stop)
+                        self.say_from_elsewhere(stop)
                     }
-                    Err(error) => self.set_status(format!(
+                    Err(error) => self.say_from_elsewhere(format!(
                         "{} failed in {name}: {}",
                         said_as(&label),
                         super::push_refusal::readable(super::submodule_push::readable(&error))
@@ -1251,7 +1247,7 @@ impl CtrlGitApp {
         }
         while let Ok(path) = self.folder_pick_rx.try_recv() {
             if path.is_dir() && self.something_on_top(ctx) {
-                self.set_status(format!(
+                self.set_status_named(format!(
                     "{} opens once the dialog is closed",
                     path.display()
                 ));
@@ -1362,9 +1358,9 @@ impl CtrlGitApp {
                 .settings_state
                 .export_settings_to_path(&self.config, &path)
             {
-                self.set_status(err);
+                self.set_status_named(err);
             } else {
-                self.set_status(format!("Exported settings to {}", path.display()));
+                self.set_status_named(format!("Exported settings to {}", path.display()));
             }
             ctx.request_repaint();
         }
@@ -1384,7 +1380,7 @@ impl CtrlGitApp {
                 Err(e) => format!("Could not forget the saved credentials: {e}"),
             };
             self.settings_state.feedback_message = Some((message.clone(), Instant::now()));
-            self.set_status(message);
+            self.set_status_named(message);
             ctx.request_repaint();
         }
 
@@ -1397,10 +1393,10 @@ impl CtrlGitApp {
                     self.applied_theme = Some(resolve_config_theme(&self.config));
                     self.applied_zoom = normalize_zoom_factor(self.config.ui_zoom_factor);
                     self.sidebar_state = SidebarState::with_saved_sections(&self.config);
-                    self.set_status(format!("Imported settings from {}", path.display()));
+                    self.set_status_named(format!("Imported settings from {}", path.display()));
                 }
                 Err(err) => {
-                    self.set_status(err);
+                    self.set_status_named(err);
                 }
             }
             ctx.request_repaint();
@@ -1420,7 +1416,7 @@ impl CtrlGitApp {
         if !self.git_actions.is_empty()
             || self.is_refreshing
             || self.more_commits_epoch.is_some()
-            || self.auto_fetch_running
+            || self.auto_fetch_running.is_some()
             || self.diff_loading
             || self.local_jobs_pending > 0
             || self.commit_detail_loading.is_some()

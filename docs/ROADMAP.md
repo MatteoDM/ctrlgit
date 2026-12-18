@@ -1335,6 +1335,12 @@ Pull request e CI (dallo stesso piano):
   del piano 0.34): `put_repo_view` ridà `compare_collapsed_files` e `compare_closed_folders`, ma il nuovo confronto
   che il ritorno chiede (`compare_last_key = None`) le azzera. **Fatto quando** sono tenute davvero, o tolte da
   `RepoView`. **S.**
+- [ ] **Il fetch in background di un repository non mostrato che fallisce non è mai detto** (18/12/2026,
+  contro-revisione della fase 2c del piano 0.34): la risposta del fetch di A arrivata mentre è mostrato B salta tutto
+  (`app/messages.rs`, il `continue` dopo `writes_ended`): né *Background fetch failed: …* né `auto_fetch_failing`, e il
+  cambio di repository azzera `auto_fetch_failing` (`repo_tabs.rs`), quindi nemmeno al ritorno su A. Il fetch successivo
+  di A lo ridice se fallisce ancora. **Fatto quando** il fallimento di A è detto nominandolo (*… (in alpha)*), o tenuto
+  per il ritorno, con un e2e A → cambio → B. **S.**
 
 - [ ] **Il rifiuto dell'Hard Reset a conferma spenta consiglia uno stash che non basta** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
   minore 5): per un file **ignorato** dice "stash it with the untracked files included", che non lo

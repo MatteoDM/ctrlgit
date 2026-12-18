@@ -59,7 +59,7 @@ falso (`diff.hex-diff`, fase 8).
 | 1d | La CI di GitHub verde: i 16 test che falliscono sui runner (macOS, Windows, Linux), divisi in 5 gruppi | S–M | fatta: 16/12/2026, cause verificate: 1) la manutenzione automatica di git dopo i commit della preparazione (trace2 di ogni processo: CtrlGit non lancia git nell'annidato), spenta negli helper dei test e nei bare che ricevono push; 2) B non canonico nel test (l'app apre B, l'ipotesi della fiducia era sbagliata); 3) tasti scritti a mano nei test, ora da `keys.rs`; 4) il filtro LFS sta nella configurazione **di sistema** dei runner (`git lfs install --system`), quindi il figlio dei test e2e legge solo il `.gitconfig` dell'area (`GIT_CONFIG_GLOBAL`) e niente di sistema (`GIT_CONFIG_NOSYSTEM`); il resto di RS13 (i comandi di CtrlGit nei test di `ctrlgit-core`) resta nella 3b; 5) causa nell'app, decisa con Matteo: su macOS `realpath` rifiuta oltre 1024 caratteri e la domanda di fiducia tagliava dove lavora git, ora `trust.rs` segue il percorso una parte alla volta come git (una cache per nome e al più 4096 nomi cercati), con un test; due voci nuove in roadmap (*Next Match (Enter)* su macOS; un `core.worktree` relativo risolto a testo su Windows, dalla contro-revisione); la CI sul ramo la conferma la regia |
 | 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | fatta: 17/12/2026, le cinque schede *Documented*, ognuna con i suoi test che falliscono prima, e `tag.delete-remote` col suo; *Git: Edit Remote URL…* nella palette e la sezione dell'archivio nella guida (D-C); RS9 tolto, RS2 tiene solo `settings.import` e passa a M2; M1 chiusa; una voce nuova in roadmap (*Edit Remote URL e un `pushInsteadOf`*) |
 | 2b | Bersagli sbagliati senza scheda: lo stato che sopravvive al cambio di repository (cursore della sidebar, bisect, il *Save* in coda e tre messaggi), *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M–L | fatta: 18/12/2026, le cinque voci di roadmap chiuse (minori 14 e 21, i 9 nomi ambigui, tutta la voce di `--update-refs`, il `.gitmodules` del commit spinto) e i sei casi del cambio di repository, ognuno con un test che fallisce prima (i sei con un e2e A → cambio → B, in `e2e_tests/switched.rs`); nel registro di `repo_windows.rs` la frase generica è tolta, ogni gruppo di campi dice il suo perché e il cursore della sidebar è fra ciò che il cambio azzera; una voce nuova in roadmap (i nomi oscurati da altri `refs/<x>` in *Compare*, più una nota sulle pieghe di *Compare*); i quattro stati che parlano del repository sbagliato, trovati dalla verifica del registro, sono la fase 2c |
-| 2c | Lo stato che resta dal repository precedente, i casi trovati dalla verifica del registro nella 2b: il fetch in background di A che fa B occupato (`auto_fetch_running`), lo spinner del blame che non finisce in B (`diff_blame_source`), l'ultima frase di A nella barra di B (`status_message`), i job di A che tengono aperto il merge tool di B (`local_jobs_pending`), i commit di un cherry-pick di A selezionati in ritardo (`picked_commits`) | S–M | da fare |
+| 2c | Lo stato che resta dal repository precedente, i casi trovati dalla verifica del registro nella 2b: il fetch in background di A che fa B occupato (`auto_fetch_running`), lo spinner del blame che non finisce in B (`diff_blame_source`), l'ultima frase di A nella barra di B (`status_message`), i job di A che tengono aperto il merge tool di B (`local_jobs_pending`), i commit di un cherry-pick di A selezionati in ritardo (`picked_commits`) | S–M | fatta: 18/12/2026, i cinque casi corretti, ognuno con un e2e A → cambio → B in `e2e_tests/switched.rs` che fallisce prima: il fetch porta la sua radice, la fonte del blame si azzera, la frase della barra di A è ridetta nominando A (una frase che nomina già il suo repository non è nominata di nuovo), i job contati per radice, i commit di un cherry-pick selezionati solo sopra la selezione da cui è partito (anche al ritorno, mai dopo); nel registro di `repo_windows.rs` il gruppo a parte non c'è più; dalla contro-revisione anche `half_done_due` non più azzerato dalla fine di un lavoro di un altro repository, il Performance Report che non parte durante un fetch di qualsiasi repository, un cherry-pick ricordato per repository; una voce nuova in roadmap (il fallimento del fetch di un repository non mostrato) |
 | 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | da fare |
 | 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | da fare |
 | 4 | Ciò che rompe l'app: crash log senza backtrace, worktree con `-z`, thread senza `run_caught`, immagini, reword a metà operazione | M | da fare |
@@ -719,3 +719,42 @@ Resta fuori, scritto in `docs/ROADMAP.md`: *Nomi oscurati da altri `refs/<x>` ne
 sulle pieghe di *Compare* ridate senza effetto. I quattro stati che parlano del repository sbagliato dopo un cambio
 (`auto_fetch_running`, `diff_blame_source`, `status_message`, `local_jobs_pending`), trovati dalla verifica del
 registro, e la nota su `picked_commits` sono la fase 2c (decisione di Matteo, 18/12/2026).
+
+### 18/12/2026, fase 2c
+
+Risposte di Matteo (le opzioni raccomandate):
+- **`status_message`** (caso 3): l'ultima frase di A ancora sulla barra al cambio è ridetta nominando A, *Staged 3
+  files (in alpha)*, come i messaggi in attesa della 2b; un fallimento di A appena detto non sparisce senza essere
+  letto (resta anche nella console).
+- **`picked_commits`** (caso 5): i commit fatti da un cherry-pick sono selezionati solo se la selezione è ancora quella
+  da cui è partito; la stessa regola restando in A (un commit cliccato mentre gira resta selezionato) e al ritorno su A
+  (subito, come se A fosse rimasto mostrato, mai al job dopo).
+
+Deciso nel codice:
+- **Di quale repository parla la frase della barra**: `status_about`, la radice mostrata quando `set_status` la dice;
+  vuota per le frasi che nominano già il loro repository, per quelle che non parlano di un repository (le
+  impostazioni, il controllo degli aggiornamenti) e per *Repository refreshed* (`set_status_named`). `AfterRead` ha
+  `named` per le stesse frasi ridette dopo la lettura. Una frase in attesa di A sostituisce quella mostrata (non si
+  dicono tutte e due), e lo stop del Performance Report sostituisce le sue frasi di avanzamento.
+- **Una frase nominata resta un fallimento**: `is_failure_status` e `is_warning_status` guardano anche ogni parte
+  della frase (unite da `; `) senza il *(in …)* finale, senza allocare (la barra lo chiede a ogni fotogramma).
+- **La frase di un repository che si apre** (*Initialized …*, un clone) parla di quel repository anche mentre aspetta
+  il controllo di fiducia: `status_about` è la sua radice.
+- **Il fetch in background**: uno alla volta in tutti i repository, come prima; tiene occupato solo il suo
+  repository, e la sua fine chiude il giro di scritture lì (`writes_ended`). Il Performance Report non parte mentre
+  gira, in qualsiasi repository (i suoi processi finirebbero nei tempi misurati).
+- **Dalla contro-revisione**: `writes_ended` di un repository non azzera più `half_done_due` di un altro (lo alza solo
+  per il suo); un cherry-pick ricordato per repository (`picked_commits` per radice), così uno avviato in B non
+  cancella quello di A.
+- **Dalla suite completa e dal suo controllo**: la frase del cambio aspetta la lettura di B per essere ridetta, e una
+  notizia di A arrivata durante quella lettura (un Restore rifiutato) veniva coperta dalla frase vecchia.
+  `say_from_elsewhere` dice ciò che finisce in un repository non mostrato (job, azioni git, merge tool, diff tool, le
+  frasi *Nothing was done: … about A*): la lettura in corso non dice niente sopra, né *Repository refreshed* né la
+  frase del cambio che ripeteva lo schermo. La frase sullo schermo ricopiata in attesa della lettura tiene il suo
+  `named` (`screen_after_read`). Restano come sono: una frase già in attesa di B prima del cambio (*… opens once the
+  dialog is closed*) vince ancora su una notizia di A, caso raro; un rifiuto rimasto un fotogramma, uguale alla frase
+  in attesa, non torna dopo la lettura se una notizia più nuova lo sostituisce.
+
+Resta fuori, scritto in `docs/ROADMAP.md`: *Il fetch in background di un repository non mostrato che fallisce non è
+mai detto*. Un cherry-pick fermato su un conflitto lascia il suo ricordo finché il prossimo cherry-pick dello stesso
+repository lo sostituisce: non seleziona niente (serve la lista dei commit fatti), quindi resta così.

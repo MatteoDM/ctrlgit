@@ -343,7 +343,11 @@ Shows the next, previous or a chosen open repository.
   the one shown (`close_what_is_about_the_repository_left`): the sidebar's keyboard cursor is reset, the bisect panel
   waits for this repository's read, a *Save* waiting for a conflict's side is dropped, a double-click opens the first
   file of its own commit only; an action's word waiting for the repository left's read, and a Settings line of an
-  action that ended there, are said at once naming it: *Push completed (in alpha)*.
+  action that ended there, are said at once naming it: *Push completed (in alpha)*; so is the status bar's last sentence
+  about it still on screen (`app.status-message`). What runs in the repository left stays its own: its background fetch
+  keeps it busy, not the one shown (`sync.background-fetch`), its jobs do not hold this one's merge tool open
+  (`conflict.resolve`), a blame on in a diff reads this repository's file (`history.blame`), and a cherry-pick that ends
+  there selects its commits on the return only (`pick.cherry-pick`).
 - **Refuses**: "Only one tab is open".
 - **Uses**: `repo.open`, `repo.tab-bar`.
 - **Tested by**: `e2e_tests/repos.rs::e2e_multi_repo_tabs_switching_and_management`,

@@ -42,23 +42,47 @@ impl CtrlGitApp {
 
     /// The commits an interactive cherry-pick in `root` made, once its job has ended: selected
     /// in the graph in place of those it picked, the newest the one a Shift+click goes from.
+    /// Not over commits the user selected meanwhile: theirs stays.
     pub(super) fn select_picked_commits(&mut self, root: &str) {
-        let Some((at, cell)) = &self.picked_commits else {
+        let Some(picking) = self.picked_done(root) else {
             return;
         };
-        if at != root {
+        if root != self.repo_root || self.selected_hashes != picking.selected {
             return;
         }
-        let Some(commits) = cell.get().cloned() else {
+        let Some((selection, last_clicked)) = made_selection(&picking) else {
             return;
         };
-        self.picked_commits = None;
-        if commits.is_empty() || root != self.repo_root {
-            return;
-        }
-        self.graph_state.last_clicked_hash = commits.first().cloned();
-        self.selected_hashes = commits.into_iter().collect();
+        self.graph_state.last_clicked_hash = last_clicked;
+        self.selected_hashes = selection;
         self.update_commit_selection_details();
+    }
+
+    /// The cherry-pick of `root`, taken once it has ended.
+    fn picked_done(&mut self, root: &str) -> Option<super::Picking> {
+        self.picked_commits
+            .get(root)
+            .is_some_and(|picking| picking.made.get().is_some())
+            .then(|| self.picked_commits.remove(root))
+            .flatten()
+    }
+
+    /// The selection given back on the return to `root`, whose cherry-pick ended while another
+    /// repository was shown: the commits it made when `kept` is still the selection it started
+    /// from, as if the repository had stayed shown; `kept` otherwise. Never later: the first job
+    /// of the repository to end after the return selected them over the user's selection.
+    pub(super) fn picked_on_return(
+        &mut self,
+        root: &str,
+        kept: (HashSet<String>, Option<String>),
+    ) -> (HashSet<String>, Option<String>) {
+        let Some(picking) = self.picked_done(root) else {
+            return kept;
+        };
+        if kept.0 != picking.selected {
+            return kept;
+        }
+        made_selection(&picking).unwrap_or(kept)
     }
 
     /// A click on a file of the inspector's list (a commit's, a comparison's, or the changes
@@ -1954,6 +1978,12 @@ fn commit_done_message(summary: &str, amend: bool) -> String {
         "" => done.to_string(),
         subject => format!("{done}\n{subject}"),
     }
+}
+
+/// The commits `picking` made, as a selection and the newest, when it made any.
+fn made_selection(picking: &super::Picking) -> Option<(HashSet<String>, Option<String>)> {
+    let made = picking.made.get().filter(|made| !made.is_empty())?;
+    Some((made.iter().cloned().collect(), made.first().cloned()))
 }
 
 #[cfg(test)]

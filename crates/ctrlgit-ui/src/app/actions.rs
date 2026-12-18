@@ -459,7 +459,7 @@ impl CtrlGitApp {
             SidebarAction::MoveRepoToCategory { path, category } => {
                 self.config.move_repo_to_group(&path, &category);
                 let _ = ctrlgit_core::config::save_config(&self.config);
-                self.set_status(format!("Moved {} to {category}", repo_display_name(&path)));
+                self.set_status_named(format!("Moved {} to {category}", repo_display_name(&path)));
             }
             SidebarAction::AddRemotePrompt => self.open_add_remote(),
             SidebarAction::EditRemoteUrlPrompt(name) => self.open_edit_remote_url(&name),

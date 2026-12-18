@@ -1,7 +1,7 @@
 //! What the repository left keeps doing once another one is shown: nothing that acts on the
-//! repository shown, and nothing said as if it were about it (phase 2b of the 0.34 plan, the
-//! read-only check of the registry of `app/repo_windows.rs` of 2026-12-16). Each test goes from a
-//! repository A to a repository B and looks for A's state there.
+//! repository shown, and nothing said as if it were about it (phases 2b and 2c of the 0.34 plan,
+//! from the read-only checks of the registry of `app/repo_windows.rs` of 2026-12-16 and
+//! 2026-12-17). Each test goes from a repository A to a repository B and looks for A's state there.
 #![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 use super::*;
@@ -519,6 +519,268 @@ fn repo_switch_tab__the_settings_page_names_the_repository_its_action_ended_in()
             assert_eq!(
                 git_stdout(&a, &["config", "--local", "commit.template"]).trim(),
                 "template.txt"
+            );
+        },
+    );
+}
+
+/// Holds the write lock of the repository at `root` on a thread of its own until the sender
+/// returned is used or dropped: what queues a write there waits for it.
+fn hold_writes(lock: crate::app::repo_work::WriteLock) -> std::sync::mpsc::Sender<()> {
+    let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
+    let (held_tx, held_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let _writing = crate::app::repo_work::hold(&lock);
+        held_tx.send(()).unwrap();
+        let _ = release_rx.recv();
+    });
+    held_rx.recv().unwrap();
+    release_tx
+}
+
+/// A's background fetch, still running once B is shown, made B busy (the toolbar said
+/// *Background fetch…*, and its Cancel stopped B's work, not the fetch) and A not.
+#[test]
+fn sync_background_fetch__a_fetch_of_the_repository_left_keeps_it_busy_and_not_the_one_shown() {
+    run_isolated!(
+        "sync_background_fetch__a_fetch_of_the_repository_left_keeps_it_busy_and_not_the_one_shown",
+        |area| {
+            let (_origin, a) = origin_and_clone(area, "alpha");
+            fs::write(a.join("new.txt"), "new\n").expect("write new.txt");
+            let b = named_fixture(area, "beta");
+            let a_root = a.to_string_lossy().into_owned();
+            let b_root = b.to_string_lossy().into_owned();
+            let mut d = Driver::open(&a);
+            d.run_until("A read", |app| !app.is_refreshing);
+            // A write of CtrlGit's holds A: its fetch starts and waits for it.
+            let release = hold_writes(d.app.repo_work.locks.of(&a_root));
+            d.app.next_auto_fetch = std::time::Instant::now();
+            d.run_until("A's background fetch", |app| {
+                app.running_here().as_deref() == Some("Background fetch")
+            });
+
+            show(&mut d, &b);
+            assert!(
+                !d.app.repo_busy(&b_root),
+                "B is busy with A's background fetch"
+            );
+            assert_eq!(d.app.running_here(), None);
+            assert!(
+                !d.has("Background fetch…"),
+                "B's toolbar says A's fetch: {:?}",
+                d.visible_labels()
+            );
+            assert!(d.app.repo_busy(&a_root), "A's fetch holds A");
+
+            release.send(()).unwrap();
+            d.run_until("A's fetch to end", |app| !app.repo_busy(&a_root));
+        },
+    );
+}
+
+/// With the blame on in the diff of `dir/b.txt` in A, B's `dir/b.txt` opened in blame mode was
+/// taken for the file blamed: its blame was never asked, and the spinner went on for ever.
+#[test]
+fn history_blame__the_file_of_the_same_path_in_the_repository_shown_gets_its_own_blame() {
+    run_isolated!(
+        "history_blame__the_file_of_the_same_path_in_the_repository_shown_gets_its_own_blame",
+        |area| {
+            let a = named_fixture(area, "alpha");
+            let b = named_fixture(area, "beta");
+            fs::write(b.join("dir/b.txt"), "bee in beta\n").expect("edit B's dir/b.txt");
+            let mut d = Driver::open(&a);
+            open_unstaged_diff(&mut d, "dir/b.txt", "bee changed");
+            d.click_label("Toggle Git Blame");
+            d.run_until("A's blame", |app| {
+                app.diff_blame_result
+                    .as_ref()
+                    .is_some_and(|blame| blame.content.iter().any(|l| l == "bee changed"))
+            });
+
+            show(&mut d, &b);
+            open_unstaged_diff(&mut d, "dir/b.txt", "bee in beta");
+            assert!(d.app.diff_blame_active, "the blame stays on, as chosen");
+            d.run_until("B's blame", |app| {
+                app.diff_blame_result
+                    .as_ref()
+                    .is_some_and(|blame| blame.content.iter().any(|l| l == "bee in beta"))
+            });
+        },
+    );
+}
+
+/// A job of A still queued or running kept B's merge tool open on a file no longer in conflict:
+/// the read of B took it for one of B's jobs between two stops.
+#[test]
+fn conflict_resolve__the_merge_tool_closes_on_a_resolved_file_while_another_repository_has_a_job() {
+    run_isolated!(
+        "conflict_resolve__the_merge_tool_closes_on_a_resolved_file_while_another_repository_has_a_job",
+        |area| {
+            let a = named_fixture(area, "alpha");
+            let b = two_file_conflicts_in(area, "beta");
+            let a_root = a.to_string_lossy().into_owned();
+            let mut d = Driver::open(&a);
+            // A job of A waits for A's write lock.
+            let release = hold_writes(d.app.repo_work.locks.of(&a_root));
+            assert!(
+                d.app
+                    .queue_local_job("Slow job", None, |_| Ok(String::new()))
+            );
+            assert_eq!(d.app.repo_work.pending_in(&a_root), 1);
+
+            show(&mut d, &b);
+            d.run_until("B's merge", in_merge_with_conflicts);
+            d.click_label("C b.txt");
+            d.run_until("B's merge tool on b.txt", |app| {
+                app.inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.path == "b.txt")
+            });
+
+            // `b.txt` resolved from a terminal.
+            git(&b, &["checkout", "--theirs", "--", "b.txt"]);
+            git(&b, &["add", "--", "b.txt"]);
+            d.app.refresh_state_with_status(false);
+            d.run_until("B read", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.iter().all(|c| c.path != "b.txt"))
+            });
+            d.settle();
+            assert!(
+                d.app.inspector_state.conflict_editor.is_none(),
+                "B's merge tool stayed open on a resolved file while A's job waited"
+            );
+            assert_eq!(
+                d.app.repo_work.pending_in(&a_root),
+                1,
+                "A's job still waits"
+            );
+
+            release.send(()).unwrap();
+            d.run_until("A's job", |app| app.local_jobs_pending == 0);
+        },
+    );
+}
+
+/// The last sentence of A (*Staged 3 files*) stayed under B, back from the cache with no
+/// *Repository refreshed*, as if about B. Said again naming A; and a sentence that names its
+/// repository already is not named again by the next switch.
+#[test]
+fn app_status_message__the_last_sentence_of_the_repository_left_names_it() {
+    run_isolated!(
+        "app_status_message__the_last_sentence_of_the_repository_left_names_it",
+        |area| {
+            let a = named_fixture(area, "alpha");
+            let b = named_fixture(area, "beta");
+            let c = named_fixture(area, "gamma");
+            let mut d = Driver::open(&a);
+            // All three read once: shown again from the cache, without "Repository refreshed".
+            show(&mut d, &b);
+            show(&mut d, &c);
+            show(&mut d, &a);
+            assert!(
+                d.app
+                    .queue_local_job("Stage", None, |_| Ok("Staged 3 files".into()))
+            );
+            d.run_until("the job and its read", jobs_and_their_refresh_done);
+            assert_eq!(status_text(&d.app), "Staged 3 files");
+            // Still on screen at the switch, however slow the machine was to get here.
+            d.app.status_message.as_mut().expect("said").1 = std::time::Instant::now();
+
+            show(&mut d, &b);
+            assert_eq!(status_text(&d.app), "Staged 3 files (in alpha)");
+            show(&mut d, &c);
+            assert_eq!(
+                status_text(&d.app),
+                "Staged 3 files (in alpha)",
+                "named again for the repository it was said in"
+            );
+        },
+    );
+}
+
+/// A repository whose `topic` has two commits to cherry-pick onto `main`, as `fixture_repo`
+/// in the folder `name` of `area`: the hashes of those two.
+fn repo_to_cherry_pick(area: &Path, name: &str) -> (PathBuf, HashSet<String>) {
+    let repo = named_fixture(area, name);
+    git(&repo, &["stash", "-q"]);
+    git(&repo, &["checkout", "-qb", "topic", "HEAD~1"]);
+    fs::write(repo.join("one.txt"), "one\n").unwrap();
+    git(&repo, &["add", "one.txt"]);
+    git(&repo, &["commit", "-qm", "topic one"]);
+    fs::write(repo.join("two.txt"), "two\n").unwrap();
+    git(&repo, &["add", "two.txt"]);
+    git(&repo, &["commit", "-qm", "topic two"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["stash", "pop", "-q"]);
+    let picked = ["topic", "topic~1"]
+        .iter()
+        .map(|rev| git_stdout(&repo, &["rev-parse", rev]).trim().to_string())
+        .collect();
+    (repo, picked)
+}
+
+/// A cherry-pick of A that ended while B was shown left its commits to select: back in A, the
+/// first job of A to end selected them over the commit the user had clicked since. Now they are
+/// selected on the return, as if A had stayed shown, and never after.
+#[test]
+fn pick_cherry_pick__the_commits_made_while_another_repository_is_shown_never_replace_a_later_selection()
+ {
+    run_isolated!(
+        "pick_cherry_pick__the_commits_made_while_another_repository_is_shown_never_replace_a_later_selection",
+        |area| {
+            let (a, picked) = repo_to_cherry_pick(area, "alpha");
+            let b = named_fixture(area, "beta");
+            let a_root = a.to_string_lossy().into_owned();
+            let mut d = Driver::open(&a);
+            d.app.selected_hashes = picked.clone();
+            // The cherry-pick waits for A's write lock: still running when B is shown.
+            let release = hold_writes(d.app.repo_work.locks.of(&a_root));
+            d.context_click_label("topic two");
+            d.click_label("\u{E830} Cherry-Pick 2 commit(s)...");
+            d.click_label("Start Cherry-Pick");
+            d.run_until("the cherry-pick queued", |app| {
+                app.rebase_editor.is_none() && app.repo_work.pending_in(&a_root) == 1
+            });
+
+            show(&mut d, &b);
+            release.send(()).unwrap();
+            d.run_until("A's cherry-pick", |app| app.local_jobs_pending == 0);
+            assert_eq!(
+                git_stdout(&a, &["log", "--format=%s", "-2", "main"]).trim(),
+                "topic two\ntopic one"
+            );
+            let made: HashSet<String> = ["main", "main~1"]
+                .iter()
+                .map(|rev| git_stdout(&a, &["rev-parse", rev]).trim().to_string())
+                .collect();
+
+            // Back in A, its selection as left: the commits made take its place.
+            show(&mut d, &a);
+            assert_eq!(d.app.selected_hashes, made, "as if A had stayed shown");
+
+            // The user clicks another commit; a job of A ends after.
+            let base = git_stdout(&a, &["rev-parse", "main~2"]).trim().to_string();
+            let row = d
+                .commit_row(&base[..7], "second")
+                .expect("the commit's row");
+            d.click(row);
+            d.settle();
+            assert_eq!(d.app.selected_hashes, HashSet::from([base.clone()]));
+            assert!(
+                d.app
+                    .queue_local_job("Stage", None, |_| Ok("Staged 1 file".into()))
+            );
+            d.run_until("the job and its read", jobs_and_their_refresh_done);
+            d.settle();
+            assert_eq!(
+                d.app.selected_hashes,
+                HashSet::from([base]),
+                "the job selected the commits made over the user's"
             );
         },
     );

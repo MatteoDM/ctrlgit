@@ -401,9 +401,9 @@ and copies a short report to the clipboard, changing nothing in the repository.
 - **Entry points**: *Help → Performance Report*; the command palette.
 - **Commands**: `PaletteCommand::PerformanceReport`
 - **Offered when**: a repository with a commit is open and nothing else is going on (palette and menu: *The repository
-  has no commit yet*, *A Performance Report is already running*, *A Git operation is running: wait for it to end*,
-  *Close the interactive rebase first*, *Close the merge tool first*, *Close the open file first*, *Answer the open
-  dialog first*).
+  has no commit yet*, *A Performance Report is already running*, *A Git operation is running: wait for it to end*, *A
+  background fetch is running: wait for it to end* (in any repository), *Close the interactive rebase first*, *Close
+  the merge tool first*, *Close the open file first*, *Answer the open dialog first*).
 - **Reads**: the open, three times (median); CtrlGit's status read and `git status` (with `core.fsmonitor=false`, no
   index lock), nine times each after one untimed read; frames while the graph, the sidebar and the inspector's list
   scroll by themselves; three clicks each: a diff opened, a stage and a discard timed up to the job queue, and a

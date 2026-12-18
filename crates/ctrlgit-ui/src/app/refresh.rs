@@ -401,7 +401,7 @@ impl CtrlGitApp {
         // the times it takes (the release review of 0.31, I2). Due, it starts when the report
         // ends.
         if minutes == 0
-            || self.auto_fetch_running
+            || self.auto_fetch_running.is_some()
             || self.perf_report.is_some()
             || self.git_action_running()
             || Instant::now() < self.next_auto_fetch
@@ -413,7 +413,7 @@ impl CtrlGitApp {
             return;
         }
 
-        self.auto_fetch_running = true;
+        self.auto_fetch_running = Some(self.repo_root.clone());
         self.next_auto_fetch = Instant::now() + Duration::from_secs(u64::from(minutes) * 60);
         let root = self.repo_root.clone();
         let prune = self.config.fetch_auto_prune;
@@ -439,7 +439,7 @@ impl CtrlGitApp {
                 ctx.request_repaint();
             });
         if spawned.is_err() {
-            self.auto_fetch_running = false;
+            self.auto_fetch_running = None;
         }
     }
 
@@ -450,7 +450,9 @@ impl CtrlGitApp {
             let path = editor.path.clone();
             // Read while a skip or a continue runs, between its reset and its next stop: the
             // file may be in conflict again in a moment. Decided once the action is done.
-            if self.git_action_running() || self.local_jobs_pending > 0 {
+            // This repository's only: a job of another one never ends here, nor asks for this
+            // read again (0.34 plan, phase 2c).
+            if self.git_action_running() || self.repo_work.pending_in(&self.repo_root) > 0 {
                 return None;
             }
             if !repo.working.conflicts.iter().any(|file| file.path == path) {
@@ -566,7 +568,20 @@ impl CtrlGitApp {
         AfterRead {
             message: message.into(),
             root: self.repo_root.clone(),
+            named: false,
         }
+    }
+
+    /// The sentence on screen, said again once the repository shown is read, named as it was:
+    /// one about another repository (said by [`Self::say_from_elsewhere`]) is never said again
+    /// as this one's.
+    pub(super) fn screen_after_read(&self) -> Option<AfterRead> {
+        let (message, _) = self.status_message.as_ref()?;
+        Some(AfterRead {
+            message: message.clone(),
+            root: self.repo_root.clone(),
+            named: self.status_about != self.repo_root,
+        })
     }
 
     pub(super) fn refresh_after_git_action(&mut self) {
@@ -575,11 +590,7 @@ impl CtrlGitApp {
         self.expectations.clear();
         self.expectations_due = false;
         if self.status_after_refresh.is_none() {
-            self.status_after_refresh = self
-                .status_message
-                .as_ref()
-                .map(|(message, _)| message.clone())
-                .map(|message| self.after_read(message));
+            self.status_after_refresh = self.screen_after_read();
         }
         self.drop_refresh_in_flight();
         self.refresh_state();

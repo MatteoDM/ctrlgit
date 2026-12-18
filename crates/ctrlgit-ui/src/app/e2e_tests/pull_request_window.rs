@@ -159,7 +159,7 @@ fn wait_for_the_pull_request_list(d: &mut Driver) {
         app.sidebar_state.pull_requests_loaded
             && !app.sidebar_state.pull_requests_loading
             && !app.is_refreshing
-            && !app.auto_fetch_running
+            && app.auto_fetch_running.is_none()
     });
     d.settle_until_still();
 }

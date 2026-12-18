@@ -2746,7 +2746,7 @@ fn e2e_a_background_fetch_that_needs_a_passphrase_is_skipped_not_failed() {
             d.run_until("the repository to load", |app| !app.is_refreshing);
             d.app.next_auto_fetch = std::time::Instant::now();
             d.run_until("the background fetch to report", |app| {
-                app.auto_fetch_failing && !app.auto_fetch_running
+                app.auto_fetch_failing && app.auto_fetch_running.is_none()
             });
             let (status, _) = d.app.status_message.clone().expect("a status");
             assert!(status.starts_with("Background fetch skipped"), "{status}");
@@ -3469,7 +3469,7 @@ fn nothing_runs(app: &CtrlGitApp) -> bool {
     !app.git_action_running()
         && !app.is_refreshing
         && app.local_jobs_pending == 0
-        && !app.auto_fetch_running
+        && app.auto_fetch_running.is_none()
 }
 
 /// A push of `main` refused while the user checked out `feature` (queued behind a slow

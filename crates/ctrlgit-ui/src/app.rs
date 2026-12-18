@@ -147,6 +147,16 @@ pub(crate) enum PickAsker {
 /// The commits an interactive cherry-pick made, newest first, given by its job when it ends.
 pub(crate) type PickedCommits = std::sync::Arc<std::sync::OnceLock<Vec<String>>>;
 
+/// An interactive cherry-pick running in a repository, or ended there: the graph selects the
+/// commits it made once it ends, in place of the selection it started from, and only while that
+/// selection is still the user's (phase 2c of the 0.34 plan).
+pub(crate) struct Picking {
+    /// The commits it made, once it has ended.
+    pub made: PickedCommits,
+    /// The commits selected when it started.
+    pub selected: HashSet<String>,
+}
+
 /// What the UI does after a local Git job succeeds.
 pub enum JobFollowUp {
     /// Update submodules if configured, as after any checkout.
@@ -576,6 +586,9 @@ pub struct AfterRead {
     /// The repository it is about: the one shown when it was said, the one being opened for a
     /// sentence about that opening, or empty for one about no repository.
     pub root: String,
+    /// It names the repository it is about, or is about none: said as it is wherever it is
+    /// said, never named again (phase 2c of the 0.34 plan).
+    pub named: bool,
 }
 
 pub struct CachedRepo {
@@ -937,6 +950,11 @@ pub struct CtrlGitApp {
     pub terminal_state: TerminalDrawerState,
 
     pub status_message: Option<(String, Instant)>,
+    /// The repository the status message is about without naming it: the one shown when it was
+    /// said ([`Self::set_status`]); empty when it names its repository or is about none
+    /// ([`Self::set_status_named`]). Still on screen when that repository is left, it is said
+    /// again naming it (phase 2c of the 0.34 plan).
+    status_about: String,
     /// The status bar said the system keychain was given up on ([`Self::say_keychain_given_up`]).
     keychain_given_up_said: bool,
     pub watcher_tx: crossbeam_channel::Sender<String>,
@@ -1000,6 +1018,8 @@ pub struct CtrlGitApp {
     /// (the Git actions too) one at a time (`repo_work`).
     repo_work: repo_work::RepoWork,
     pub local_result_rx: crossbeam_channel::Receiver<LocalJobResult>,
+    /// The local jobs queued or running in every repository, for quitting and the repaint;
+    /// one repository's are `repo_work.pending_in(root)`.
     pub local_jobs_pending: usize,
     /// The repositories where a conflict's side, its base or a restart is queued or running,
     /// with its label: one at a time there, and a second click says to wait instead of
@@ -1099,7 +1119,9 @@ pub struct CtrlGitApp {
     pub diff_tool_rx: crossbeam_channel::Receiver<(String, Result<String, String>)>,
     pub auto_fetch_tx: crossbeam_channel::Sender<(String, Result<(), String>)>,
     pub auto_fetch_rx: crossbeam_channel::Receiver<(String, Result<(), String>)>,
-    pub auto_fetch_running: bool,
+    /// The repository whose background fetch runs, one at a time: busy there only, whichever
+    /// repository is shown.
+    pub auto_fetch_running: Option<String>,
     pub next_auto_fetch: Instant,
     /// The last background fetch failed; the error is reported once, not on every retry.
     pub auto_fetch_failing: bool,
@@ -1165,9 +1187,10 @@ pub struct CtrlGitApp {
     files_inspector_override: Option<bool>,
     /// Set after an Undo; Redo restores it until another Git action runs.
     pub redo_available: bool,
-    /// The interactive cherry-pick running in a repository (its root) and, once it has finished,
-    /// the commits it made, newest first: the graph selects them (interface review 0.33, F3).
-    pub(crate) picked_commits: Option<(String, PickedCommits)>,
+    /// The last interactive cherry-pick of each repository, by root, and once it has finished
+    /// the commits it made: the graph selects them (interface review 0.33, F3), there only, and
+    /// only over the selection it started from.
+    pub(crate) picked_commits: HashMap<String, Picking>,
     /// The theme colors last applied, so a theme picked in Settings repaints on the next frame.
     applied_theme: Option<crate::theme::ThemeColors>,
     /// The hosting accounts last given to git (`account_credentials`), so they are given again
@@ -1689,6 +1712,7 @@ impl CtrlGitApp {
             terminal_state: TerminalDrawerState::default(),
 
             status_message: None,
+            status_about: String::new(),
             keychain_given_up_said: false,
             watcher_tx: tx,
             watcher_rx: rx,
@@ -1765,7 +1789,7 @@ impl CtrlGitApp {
             diff_tool_rx,
             pull_requests_settings_seen: pull_requests_settings,
             pull_requests_epoch: 0,
-            auto_fetch_running: false,
+            auto_fetch_running: None,
             next_auto_fetch: Instant::now() + FIRST_AUTO_FETCH_DELAY,
             auto_fetch_failing: false,
             git_action_tx,
@@ -1789,7 +1813,7 @@ impl CtrlGitApp {
             editor_from_files: false,
             files_inspector_override: None,
             redo_available: false,
-            picked_commits: None,
+            picked_commits: HashMap::new(),
             applied_theme: None,
             applied_accounts: None,
             applied_zoom: initial_zoom,
@@ -1858,8 +1882,9 @@ impl CtrlGitApp {
             app.status_after_refresh = Some(AfterRead {
                 message: message.clone(),
                 root: app.repo_root.clone(),
+                named: true,
             });
-            app.set_status(message);
+            app.set_status_named(message);
         }
 
         // A repository that runs commands of its own opens once the user trusts it; one not
@@ -2047,9 +2072,10 @@ impl CtrlGitApp {
             self.status_after_refresh = Some(AfterRead {
                 message: KEYCHAIN_GIVEN_UP.to_string(),
                 root: String::new(),
+                named: true,
             });
         } else {
-            self.set_status(KEYCHAIN_GIVEN_UP);
+            self.set_status_named(KEYCHAIN_GIVEN_UP);
         }
     }
 
@@ -2090,6 +2116,46 @@ impl CtrlGitApp {
             kind,
         );
         self.status_message = Some((msg, Instant::now()));
+        self.status_about.clone_from(&self.repo_root);
+    }
+
+    /// [`Self::set_status`] for a sentence never said again when the repository shown is left:
+    /// one that names the repository it is about (*… (in alpha)*), one about no repository (the
+    /// settings, the update check), or the read's own *Repository refreshed*.
+    pub(super) fn set_status_named(&mut self, msg: impl Into<String>) {
+        self.set_status(msg);
+        self.status_about.clear();
+    }
+
+    /// Says now how something of a repository no longer shown ended, `said` naming it. The read
+    /// of the repository shown, if one runs, says nothing over it: neither *Repository
+    /// refreshed* nor the sentence a switch left waiting to repeat once read, the one on screen
+    /// until now, which this newer one replaces.
+    pub(super) fn say_from_elsewhere(&mut self, said: String) {
+        if self.is_refreshing {
+            self.refresh_quiet_epoch = Some(self.refresh_epoch);
+        }
+        let repeats_the_screen = self.status_after_refresh.as_ref().is_some_and(|waiting| {
+            waiting.named
+                && self
+                    .status_message
+                    .as_ref()
+                    .is_some_and(|(on_screen, _)| *on_screen == waiting.message)
+        });
+        if repeats_the_screen {
+            self.status_after_refresh = None;
+        }
+        self.set_status_named(said);
+    }
+
+    /// Says `said`, waiting for the repository's read, now, as `text` makes it.
+    pub(super) fn say_after_read(&mut self, said: AfterRead, text: impl FnOnce(String) -> String) {
+        let message = text(said.message);
+        if said.named {
+            self.set_status_named(message);
+        } else {
+            self.set_status(message);
+        }
     }
 
     /// The pull mode, autostash and Auto-Prune chosen in Settings, used by every Pull but the
@@ -3950,7 +4016,13 @@ impl CtrlGitApp {
             matches!(editor.kind, RebaseEditorKind::CherryPick { .. })
                 .then(|| std::sync::Arc::new(std::sync::OnceLock::new()));
         if let Some(cell) = &picked {
-            self.picked_commits = Some((self.repo_root.clone(), cell.clone()));
+            self.picked_commits.insert(
+                self.repo_root.clone(),
+                Picking {
+                    made: cell.clone(),
+                    selected: self.selected_hashes.clone(),
+                },
+            );
         }
         // `git rebase -i --autostash`: asked about first when git's autostash would delete
         // something (`app/git_autostash.rs`).
@@ -4186,7 +4258,7 @@ impl CtrlGitApp {
     fn repo_busy(&self, root: &str) -> bool {
         self.git_actions.contains_key(root)
             || self.repo_work.pending_in(root) > 0
-            || (self.auto_fetch_running && root == self.repo_root)
+            || self.auto_fetch_running.as_deref() == Some(root)
     }
 
     /// What runs in the repository shown, for the toolbar: the action's or local job's label.
@@ -4194,15 +4266,15 @@ impl CtrlGitApp {
         self.running_in(&self.repo_root)
     }
 
-    /// What runs in the repository at `root`: the action's or local job's label, or the
-    /// background fetch when it is the one shown.
+    /// What runs in the repository at `root`: the action's or local job's label, or its
+    /// background fetch.
     fn running_in(&self, root: &str) -> Option<String> {
         self.git_actions
             .get(root)
             .cloned()
             .or_else(|| self.repo_work.running_in(root).map(str::to_string))
             .or_else(|| {
-                (self.auto_fetch_running && root == self.repo_root)
+                (self.auto_fetch_running.as_deref() == Some(root))
                     .then(|| "Background fetch".to_string())
             })
     }
@@ -4606,6 +4678,7 @@ impl CtrlGitApp {
                         repo_display_name(&path)
                     ),
                     root: path.clone(),
+                    named: true,
                 });
                 self.picked_folder_waiting = Some(PathBuf::from(path));
             }
@@ -6048,7 +6121,7 @@ impl eframe::App for CtrlGitApp {
                 DropMenuOutcome::Run(_) if menu.root != self.repo_root => {
                     let about = repo_display_name(&menu.root);
                     self.branch_drop_menu = None;
-                    self.set_status(format!(
+                    self.say_from_elsewhere(format!(
                         "Nothing was done: the menu was about {about}, which is no longer shown"
                     ));
                 }
@@ -6113,8 +6186,12 @@ impl eframe::App for CtrlGitApp {
                 self.status_after_refresh = Some(AfterRead {
                     message: status.clone(),
                     root: path.clone(),
+                    named: false,
                 });
+                // About the repository opened, which may wait for its trust check: still the one
+                // shown before that.
                 self.set_status(status);
+                self.status_about.clone_from(path);
             }
             Some(RepoManagementAction::Clone { .. }) | None => {}
         }
@@ -6640,7 +6717,10 @@ pub(crate) const PERF_REPORT_STOPPED: &str =
 /// what the hook may not have done (manual check 2026-11-25: the note said done, the bar in red
 /// said failed). Also [`PERF_REPORT_STOPPED`].
 pub(crate) fn is_warning_status(message: &str) -> bool {
-    let first = message.lines().next().unwrap_or_default();
+    told_by_a_part(message, warning_line)
+}
+
+fn warning_line(first: &str) -> bool {
     first.starts_with(PERF_REPORT_STOPPED)
         || ctrlgit_core::ops::only_post_checkout_hook_failed(first)
         // A rebase done, with untracked files it set aside kept in the Git directory (a failed
@@ -6661,12 +6741,30 @@ fn says_what_the_bin_took(message: &str) -> bool {
         .any(|(at, _)| first[at + IN_THE.len()..].starts_with(bin))
 }
 
-pub(crate) fn is_failure_status(message: &str) -> bool {
+/// Whether the first line of `message` is one `told` recognizes, or, when a switch named a
+/// repository in it, one of its parts joined with `; ` (*Fetch failed (in alpha); Closed …*)
+/// without that name, as it was said: what a part ends with tells it (phase 2c of the 0.34
+/// plan). No allocation: drawn every frame.
+fn told_by_a_part(message: &str, told: fn(&str) -> bool) -> bool {
     let first = message.lines().next().unwrap_or_default();
+    told(first)
+        || (first.contains(" (in ")
+            && first.split("; ").any(|part| {
+                part.strip_suffix(')')
+                    .and_then(|rest| rest.rfind(" (in "))
+                    .is_some_and(|at| told(&part[..at]))
+            }))
+}
+
+pub(crate) fn is_failure_status(message: &str) -> bool {
     // The hook's words may say "failed" too: the checkout is done all the same.
     if is_warning_status(message) {
         return false;
     }
+    told_by_a_part(message, failure_line)
+}
+
+fn failure_line(first: &str) -> bool {
     [
         "Could not ",
         "Failed ",
@@ -6763,6 +6861,10 @@ mod action_tests {
             "/home/me/notes is not a Git repository",
             "Not opened: 'file:///etc' is not a web address",
             "Resolved 'a.txt', but could not load the remaining conflicts: index.lock exists",
+            // Named by a switch (phase 2c of the 0.34 plan).
+            "Merge tool failed (in alpha)",
+            "/home/me/notes is not a Git repository (in my (old) repo)",
+            "Fetch failed (in alpha); Closed 'Search Code' unanswered: about alpha",
         ] {
             assert!(super::is_failure_status(failure), "{failure}");
         }

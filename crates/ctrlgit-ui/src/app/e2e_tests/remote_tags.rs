@@ -70,7 +70,7 @@ fn tag_delete__a_tag_deleted_from_the_graph_stays_as_the_remotes_after_a_failed_
             let me = published_with_a_broken_remote(area);
             let mut d = open_with_the_background_fetch(&me);
             d.run_until("the background fetch to read origin's tags", |app| {
-                !app.auto_fetch_running
+                app.auto_fetch_running.is_none()
                     && app.repo_state.as_ref().is_some_and(|r| {
                         r.remote_tag_lists_read
                             .iter()

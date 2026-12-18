@@ -50,7 +50,9 @@ can be reordered, reworded, squashed or dropped.
 - **Undo**: not by `undo.undo`: the last entry is a rebase (*Cannot undo "rebase (finish)" …*) or a cherry-pick
   (*Cannot undo "cherry-pick" …*); `reset.to-commit` on the commit before moves the branch back.
 - **After**: **Cherry-picked N commits onto <branch>.** (the commits HEAD has that it had not before, one `git rev-list`
-  on the job's thread), and the graph selects the commits made in place of those picked; with a merge **Cherry-picked
+  on the job's thread), and the graph selects the commits made in place of those picked, if those are still what is
+  selected (a commit clicked while it ran stays selected); ended while another repository is shown, they are selected
+  on the return, on the same terms, never later; with a merge **Cherry-picked
   N commit(s), keeping parent N**, the selection left as it was. A
   conflict stops it (`operation.panel`), called a cherry-pick either way (D27): *Cherry-pick in progress*, *Cherry-pick
   Conflicts*, *Picking commit <short hash> onto <branch>*, **Continue Cherry-pick**, **Abort** asking *Abort
@@ -74,7 +76,8 @@ can be reordered, reworded, squashed or dropped.
   `app/e2e_tests/diffs.rs::pick_cherry_pick__e2e_the_commits_made_are_selected_and_counted`,
   `app/e2e_tests/rewrite.rs::e2e_cherry_pick_without_prompt_applies_right_away`,
   `tests/replay_git_versions.rs::pick_cherry_pick__keeps_the_graph_order_with_each_git`,
-  `app/e2e_tests/diffs.rs::pick_cherry_pick__e2e_a_stop_on_a_conflict_is_called_a_cherry_pick`.
+  `app/e2e_tests/diffs.rs::pick_cherry_pick__e2e_a_stop_on_a_conflict_is_called_a_cherry_pick`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::pick_cherry_pick__the_commits_made_while_another_repository_is_shown_never_replace_a_later_selection`.
 
 Acceptance:
 
@@ -92,6 +95,8 @@ Acceptance:
 - [ ] A commit of `topic` picked onto `main` that conflicts shows *Cherry-pick in progress*, *Cherry-pick Conflicts*,
       *Picking commit <short hash> onto main* and **Continue Cherry-pick**, never *Rebase*; **Abort** asks *Abort
       Cherry-pick* and puts `main` back where it was.
+- [ ] A cherry-pick of A that ends while B is shown: back in A, its commits are selected; a commit clicked then stays
+      selected after the next job of A ends.
 
 ### `pick.revert` — Revert commits
 

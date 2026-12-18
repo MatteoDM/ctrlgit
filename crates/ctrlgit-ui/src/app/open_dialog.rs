@@ -34,7 +34,7 @@ impl CtrlGitApp {
         if root == self.repo_root {
             return false;
         }
-        self.set_status(format!(
+        self.set_status_named(format!(
             "Not asked: '{}' is about {}, which is no longer shown",
             dialog_title(modal),
             repo_display_name(root)
@@ -168,7 +168,7 @@ impl CtrlGitApp {
         }
         while let Some((root, instance, modal)) = self.pending_modal.pop_front() {
             if root != self.repo_root {
-                self.set_status(format!(
+                self.say_from_elsewhere(format!(
                     "Closed '{}' unanswered: about {}",
                     dialog_title(&modal),
                     repo_display_name(&root)

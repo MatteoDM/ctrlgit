@@ -375,11 +375,16 @@ impl CtrlGitApp {
         }
         if !self.repo_busy(root) {
             self.before_writes.remove(root);
-            // The refresh the caller starts now reads what the run left.
-            self.half_done_due = self
+            // The refresh the caller starts now reads what the run left. Another repository's
+            // run waiting for its read keeps waiting: the end of a run here (its background fetch,
+            // ended while it is no longer shown) is not that read (phase 2c of the 0.34 plan).
+            if self
                 .half_done
                 .as_ref()
-                .is_some_and(|half| half.root == root);
+                .is_some_and(|half| half.root == root)
+            {
+                self.half_done_due = true;
+            }
         }
     }
 
