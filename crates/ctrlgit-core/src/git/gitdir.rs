@@ -418,6 +418,9 @@ pub fn held_branches(root: &Path) -> Vec<(crate::types::HeldBranch, PathBuf, boo
     } else {
         dirs.common_dir.clone()
     };
+    // Named as git names it: `common_dir` read from a linked worktree is canonical, `\\?\C:\…`
+    // on Windows.
+    let main_folder = crate::git::discover::simplify_verbatim_path(main_folder);
     // The folder is read only for a worktree that holds a branch.
     let mut git_dirs = vec![(dirs.common_dir.clone(), Some(main_folder))];
     if let Ok(entries) = probe(|| fs::read_dir(dirs.common_dir.join("worktrees"))) {
@@ -437,8 +440,13 @@ pub fn held_branches(root: &Path) -> Vec<(crate::types::HeldBranch, PathBuf, boo
                 let dot_git = PathBuf::from(git_line(&probe(|| {
                     read_small_text(&git_dir.join("gitdir"))
                 })?));
+                // A relative one is resolved from `git_dir` made real, which is still there:
+                // `git worktree list` prints the real path, so a temporary folder behind a link
+                // (`/var` on macOS) or a short name (`RUNNER~1` on Windows) must not stay in it.
                 let dot_git = if dot_git.is_relative() {
-                    git_dir.join(dot_git)
+                    probe(|| git_dir.canonicalize())
+                        .unwrap_or_else(|_| git_dir.clone())
+                        .join(dot_git)
                 } else {
                     dot_git
                 };
@@ -446,7 +454,9 @@ pub fn held_branches(root: &Path) -> Vec<(crate::types::HeldBranch, PathBuf, boo
                 // absolute path `git worktree list` prints.
                 let dot_git =
                     probe(|| dot_git.canonicalize()).unwrap_or_else(|_| without_dot_dot(&dot_git));
-                dot_git.parent().map(Path::to_path_buf)
+                crate::git::discover::simplify_verbatim_path(dot_git)
+                    .parent()
+                    .map(Path::to_path_buf)
             });
             // Still held where its `gitdir` can't be read: named by its Git directory.
             let folder = folder.unwrap_or_else(|| git_dir.clone());

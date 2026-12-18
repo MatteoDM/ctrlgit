@@ -1847,11 +1847,13 @@ fn a_bisect_under_a_detached_rebase_and_a_relative_worktree_still_hold_their_bra
     let refused = ctrlgit_core::interactive_rebase::onto_rebase_plan(repo.root(), "e", "main")
         .expect_err("git would refuse to check 'e' out")
         .to_string();
+    // The real path as git prints it: never Windows' `\\?\` form, nor a short name or a link.
     let folder = std::fs::canonicalize(side_e).unwrap();
+    let folder = folder.to_string_lossy();
+    let folder = folder.strip_prefix(r"\\?\").unwrap_or(&folder);
     assert!(
         refused.contains(&format!(
-            "'e' is being rebased in the worktree at '{}'",
-            folder.display()
+            "'e' is being rebased in the worktree at '{folder}'"
         )),
         "{refused}"
     );
