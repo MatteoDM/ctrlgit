@@ -2317,6 +2317,13 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   rilanciato finché passa. **Prossimo passo**: capire se la lettura incrementale può non vedere il passo del rebase
   (granularità degli mtime su Windows, `operation_detail` letto prima che git scriva `done`), con una prova che lo
   riproduca.
+- [ ] **Test instabile `diffs::e2e_settings_lfs_actions_run_on_the_job_queue`** (CI su `main` a `e7f09d5e`,
+  18/12/2026: fallito su Linux e su macOS al primo tentativo, passato su tutti e due al rilancio; Windows verde). Dopo
+  il clic su *Prune LFS Cache Now* `lfs_actions_pending` è 0 invece di 1 (*queued, not run in the click's frame*,
+  `diffs.rs:734`): il job non risulta in coda nel frame del clic. Il test fa la sua parte vera solo dove `git-lfs` è
+  installato (i runner di GitHub), quindi sul nodo Linux, senza `git-lfs`, passa sempre. **Prossimo passo**:
+  riprodurlo con il `git-lfs` ufficiale nel `PATH` (come per le prove dal vivo di LFS) e sotto carico, e capire se il
+  clic arriva prima che la sezione sia disegnata o se il job finisce nel frame stesso.
 - [ ] **Test e2e che finiscono mentre un job scrive ancora** (fase 4b del piano 0.34, 18/12/2026). Un discard con il
   cestino sposta i file nel cestino *prima* di `git restore`, che poi scrive `.git/index.lock`: i test che aspettavano
   solo i file spariti finivano con il job ancora in corso (20 giri su 20, `index.lock` già presente in 11), e sulla CI
