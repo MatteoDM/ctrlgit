@@ -2324,6 +2324,14 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   rilanciato finché passa. **Prossimo passo**: capire se la lettura incrementale può non vedere il passo del rebase
   (granularità degli mtime su Windows, `operation_detail` letto prima che git scriva `done`), con una prova che lo
   riproduca.
+- [ ] **Test instabile `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`** (`inproc_vs_cli.rs:2161`,
+  CI Windows della PR #17, 19/12/2026, una volta): dopo `edit("five!")` la lettura dice ancora `three`. I due valori
+  hanno la stessa lunghezza, quindi `config` ha la stessa dimensione, e il test scrive di proposito senza pause: se
+  l'ora di modifica cade nello stesso istante (la granularità su Windows), il controllo che la configurazione sia
+  cambiata non vede la modifica. È forse un limite vero, non solo del test: una modifica fatta a mano in quell'istante,
+  con la stessa dimensione, resta non vista finché il file non cambia di nuovo. **Prossimo passo**: leggere come
+  `inproc` decide che `config` è cambiato (ora e dimensione, o anche il contenuto quando l'ora è recente, come fa git
+  con l'indice *racy*) e decidere se correggere il codice o il test.
 - [ ] **Test instabile `diffs::e2e_settings_lfs_actions_run_on_the_job_queue`** (CI su `main` a `e7f09d5e`,
   18/12/2026: fallito su Linux e su macOS al primo tentativo, passato su tutti e due al rilancio; Windows verde). Dopo
   il clic su *Prune LFS Cache Now* `lfs_actions_pending` è 0 invece di 1 (*queued, not run in the click's frame*,
