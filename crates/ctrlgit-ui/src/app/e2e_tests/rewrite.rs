@@ -1672,6 +1672,9 @@ fn e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no() {
             d.app
                 .execute_palette_command(PaletteCommand::OpenIdentitySettings);
             d.app.settings_state.search_query = "updateRefs".into();
+            d.run_until("rebase.updateRefs read for the card", |app| {
+                app.settings_state.git_config.is_some()
+            });
             d.settle();
             assert!(
                 d.has("Stacked Branches on Rebase (rebase.updateRefs)"),
@@ -1686,11 +1689,14 @@ fn e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no() {
                 .expect("the repository's false")
                 .center;
             d.click(this_repository_false);
-            d.settle();
-            assert_eq!(
-                git_stdout(&repo, &["config", "--local", "rebase.updateRefs"]).trim(),
-                "false"
-            );
+            d.run_until("rebase.updateRefs written by its job", |_| {
+                git_stdout(
+                    &repo,
+                    &["config", "--local", "--default=", "rebase.updateRefs"],
+                )
+                .trim()
+                    == "false"
+            });
             let part1 = git_stdout(&repo, &["rev-parse", "part1"]);
             git(&repo, &["checkout", "-q", "main"]);
             commit("m2.txt", "main moved again");

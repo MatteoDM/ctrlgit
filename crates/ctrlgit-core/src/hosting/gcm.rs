@@ -655,6 +655,7 @@ fn run_git_as(
         args.join(" ")
     );
     let mut cmd = Command::new(&git);
+    crate::git::exec::started_git(&args);
     hide_console_window(&mut cmd);
     cmd.current_dir(&dir)
         .args(&args)

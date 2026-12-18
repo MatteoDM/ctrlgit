@@ -301,6 +301,11 @@ fn e2e_settings_editor_sets_autocrlf_for_the_repository() {
 
             d.key(Key::Comma, Modifiers::CTRL);
             d.click_label("Editor & Line Endings");
+            // The card's values come from a read on a thread.
+            d.run_until("core.autocrlf read for the card", |app| {
+                app.settings_state.git_config.is_some()
+            });
+            d.settle();
             assert_eq!(d.app.config.editor_font_size, 14.0);
             assert_eq!(d.app.config.editor_tab_size, 4);
             // "input" is offered for this repository (first row) and globally (second row).
@@ -311,12 +316,18 @@ fn e2e_settings_editor_sets_autocrlf_for_the_repository() {
                 .min_by(|a, b| a.y.total_cmp(&b.y))
                 .expect("autocrlf choices are shown");
             d.click(this_repository);
-            assert_eq!(
-                ctrlgit_core::ops::get_autocrlf(repo.to_str().unwrap(), false)
-                    .as_deref()
-                    .unwrap_or(""),
-                "input"
-            );
+            let root = repo.to_str().unwrap().to_string();
+            d.run_until("core.autocrlf written by its job", |_| {
+                ctrlgit_core::ops::get_autocrlf(&root, false).as_deref() == Some("input")
+            });
+            d.run_until("the page says what git answered", |app| {
+                app.settings_state
+                    .feedback_message
+                    .as_ref()
+                    .is_some_and(|(said, _)| {
+                        said == "core.autocrlf in this repository set to input"
+                    })
+            });
             d.settle();
             d.click_label("CRLF");
             assert_eq!(d.app.config.editor_line_ending, "crlf");
@@ -471,20 +482,24 @@ fn e2e_what_may_be_a_secret_goes_to_the_ai_only_once_agreed_to() {
 fn e2e_a_commit_message_names_who_gets_the_diff() {
     run_isolated!("e2e_a_commit_message_names_who_gets_the_diff", |area| {
         let repo = fixture_repo(area);
+        // Held until the status was seen: who gets the diff is named once the thread that
+        // looks for the recipient answers (phase 6a of the 0.34 plan), before the request ends.
+        let (address, release) = held_ai_endpoint();
+        let named = format!("Ollama (llama3) at {address}");
+        let endpoint = format!("http://{address}");
         let mut d = Driver::open_with(&repo, |app| {
             app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
             app.config.ai.model = "llama3".into();
-            app.config.ai.endpoint = "http://127.0.0.1:9".into();
+            app.config.ai.endpoint = endpoint;
             // Straight to the request: the question before it is another test's.
             app.config.ai.ask_before_sending = false;
         });
         d.settle();
         d.click_label("\u{E6A2} AI Generate");
-        assert!(
-            status_text(&d.app).contains("Ollama (llama3) at 127.0.0.1:9"),
-            "{}",
-            status_text(&d.app)
-        );
+        d.run_until("the recipient named", |app| {
+            status_text(app).contains(&named)
+        });
+        release.store(true, std::sync::atomic::Ordering::SeqCst);
         d.run_until("the request to fail", |app| !app.ai_generating);
         d.settle();
         assert!(
@@ -503,7 +518,7 @@ fn e2e_a_commit_message_names_who_gets_the_diff() {
         d.click_label("AI Assistant");
         d.settle();
         assert!(
-            d.has("Goes to Ollama (llama3) at 127.0.0.1:9, and to nobody else"),
+            d.has(&format!("Goes to {named}, and to nobody else")),
             "{:?}",
             d.visible_labels()
         );
@@ -518,10 +533,7 @@ fn e2e_a_commit_message_names_who_gets_the_diff() {
             .clone()
             .expect("a result")
             .expect_err("nothing listens there");
-        assert!(
-            tested.starts_with("Ollama (llama3) at 127.0.0.1:9: "),
-            "{tested}"
-        );
+        assert!(tested.starts_with(&format!("{named}: ")), "{tested}");
     });
 }
 

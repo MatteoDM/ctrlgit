@@ -190,7 +190,13 @@ pub fn cherry_pick_plan(root: &str, hashes: &[String]) -> AppResult<Vec<PlanComm
     }
     let output = git_exec_stdin(
         root,
-        &["log", "--no-walk=unsorted", PLAN_FORMAT, "--stdin"],
+        &[
+            "log",
+            "--no-walk=unsorted",
+            "--encoding=UTF-8",
+            PLAN_FORMAT,
+            "--stdin",
+        ],
         &stdin_lines(sorted.iter().map(String::as_str)),
     )?;
     parse_plan_commits(&output)
@@ -281,7 +287,14 @@ pub fn branch_rebase_plan(
     };
     let output = git_exec(
         root,
-        &["log", "--reverse", "--topo-order", PLAN_FORMAT, &range],
+        &[
+            "log",
+            "--reverse",
+            "--topo-order",
+            "--encoding=UTF-8",
+            PLAN_FORMAT,
+            &range,
+        ],
     )?;
     Ok((base, parse_plan_commits(&output)?))
 }
@@ -393,6 +406,7 @@ fn onto_commits(
             "--cherry-mark",
             "--right-only",
             "--no-merges",
+            "--encoding=UTF-8",
             MARKED_PLAN_FORMAT,
             &symmetric,
             "--",
@@ -791,7 +805,14 @@ pub fn drop_plan(root: &str, hashes: &[String]) -> AppResult<DropPlan> {
     };
     let commits = parse_plan_records(&git_exec(
         root,
-        &["log", "--reverse", "--topo-order", PLAN_FORMAT, &range],
+        &[
+            "log",
+            "--reverse",
+            "--topo-order",
+            "--encoding=UTF-8",
+            PLAN_FORMAT,
+            &range,
+        ],
     )?)?;
     let is_selected = |hash: &str| known.contains(hash);
     if let Some((merge, _)) = commits.iter().find(|(_, parents)| *parents > 1) {

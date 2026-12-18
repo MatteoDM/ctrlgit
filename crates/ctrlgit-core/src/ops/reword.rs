@@ -5,9 +5,12 @@ use super::*;
 /// The full message of a commit (subject and body).
 pub fn commit_message(root: &str, hash: &str) -> AppResult<String> {
     not_an_option(hash, "revision")?;
-    Ok(git_exec(root, &["log", "-1", "--format=%B", hash])?
-        .trim_end()
-        .to_string())
+    Ok(git_exec(
+        root,
+        &["log", "-1", "--encoding=UTF-8", "--format=%B", hash],
+    )?
+    .trim_end()
+    .to_string())
 }
 
 /// What rewording `hash` involves: how many commits after it are replayed, and whether it is

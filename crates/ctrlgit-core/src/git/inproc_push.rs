@@ -4,6 +4,7 @@
 //! [`super::inproc`], each function gives exactly what its `git` counterpart in
 //! `ops::submodule_push` gives, or an error so the caller runs `git`.
 
+use super::commit_text::{CommitText, texts_from_git};
 use super::inproc::{InprocResult, err, open};
 use super::inproc_walk::{Walked, rev_list};
 use gix::bstr::ByteSlice;
@@ -410,22 +411,63 @@ pub fn rewritten_here(
         Walked::Commits(commits) => commits,
         Walked::MoreThan(_) => return Ok(None),
     };
-    let mut remote_only = Vec::new();
+    // Each commit's email, author and subject in UTF-8 as git prints them: converted here from
+    // ISO-8859-1, or given by git for another encoding (`commit_text`), so a commit is named as
+    // the refused push names it. A commit read here that is not the user's ends it before git
+    // is asked for the others.
+    let mut named = Vec::new();
+    let mut left_to_git = Vec::new();
     for id in only_remote {
         let commit = repo.find_commit(id).map_err(err)?;
-        let author = commit.author().map_err(err)?;
-        if super::inproc::lossy(author.email).trim().to_lowercase() != me {
+        let merge = commit.parent_ids().count() > 1;
+        let named_here = match CommitText::of(&commit.data) {
+            Some(text) => {
+                let author = commit.author().map_err(err)?;
+                let email = super::inproc::lossy(&text.text(author.email));
+                if email.trim().to_lowercase() != me {
+                    return Ok(None);
+                }
+                let message = commit.message_raw().map_err(err)?;
+                Some((
+                    email,
+                    super::inproc::lossy(&text.text(author.name)),
+                    git_subject(&text.text(message.as_ref())),
+                ))
+            }
+            None => {
+                left_to_git.push(id.to_string());
+                None
+            }
+        };
+        named.push((id, merge, named_here));
+    }
+    let mut texts = if left_to_git.is_empty() {
+        Default::default()
+    } else {
+        texts_from_git(root, &left_to_git)?
+    };
+    let mut remote_only = Vec::new();
+    for (id, merge, named_here) in named {
+        let (email, author, summary) = match named_here {
+            Some(named) => named,
+            None => {
+                let text = texts
+                    .remove(&id.to_string())
+                    .ok_or("a commit git did not give")?;
+                (text.email, text.author, text.subject)
+            }
+        };
+        if email.trim().to_lowercase() != me {
             return Ok(None);
         }
-        let message = commit.message_raw().map_err(err)?;
         remote_only.push(crate::ops::RemoteOnlyCommit {
             id: id.to_string(),
-            summary: git_subject(message.as_ref()),
-            author: super::inproc::lossy(author.name).to_string(),
+            summary,
+            author,
             mine: true,
             had: true,
             reapplied: false,
-            merge: commit.parent_ids().count() > 1,
+            merge,
         });
     }
     if remote_only.is_empty() {
@@ -466,13 +508,8 @@ pub fn rewritten_here(
 /// the upstream's tip.
 const REFLOG_LOOKED: usize = 5_000;
 
-/// `%s` of a commit message: its first paragraph, its lines joined with a space.
+/// `%s` of a commit message: its first paragraph, its lines joined with a space, trimmed of
+/// ASCII whitespace as git trims them (the graph's subject, `inproc_state::subject`).
 fn git_subject(message: &[u8]) -> String {
-    let text = String::from_utf8_lossy(message);
-    text.lines()
-        .skip_while(|line| line.trim().is_empty())
-        .take_while(|line| !line.trim().is_empty())
-        .map(str::trim_end)
-        .collect::<Vec<_>>()
-        .join(" ")
+    super::inproc_state::subject(message.as_bstr())
 }

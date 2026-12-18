@@ -122,6 +122,16 @@ impl Drop for Repo {
 /// files git does, it declines and git answers.
 pub(crate) fn open(root: &str) -> InprocResult<Repo> {
     require_enabled()?;
+    // Each in-process read checks the configuration git reads (6–8 probes) and may open the
+    // repository: counted on the window's thread, where no read of the disk belongs (M3).
+    crate::git::exec::disk_read(
+        "an in-process read (configuration check, repository open)",
+        || open_counted(root),
+    )
+}
+
+/// [`open`], once counted.
+fn open_counted(root: &str) -> InprocResult<Repo> {
     let key = PathBuf::from(root);
     let mut stamp = config_stamp(&key);
     let chosen_git_files = chosen_git_system_files()?;
@@ -724,6 +734,7 @@ fn ask_system_files(git: &std::path::Path) -> InprocResult<Option<Vec<PathBuf>>>
     }
     let null = if cfg!(windows) { "nul" } else { "/dev/null" };
     let mut cmd = std::process::Command::new(git);
+    crate::git::exec::started_git(&["config", "-lz", "--show-origin", "--show-scope"]);
     crate::git::exec::hide_console_window(&mut cmd);
     let output = cmd
         .args([
@@ -783,17 +794,13 @@ pub fn commit_detail(root: &str, hash: &str) -> InprocResult<Option<CommitDetail
         .peel_to_commit()
         .map_err(err)?;
     let decoded = commit.decode().map_err(err)?;
-    if decoded
-        .encoding
-        .is_some_and(|e| !e.eq_ignore_ascii_case(b"utf-8") && !e.eq_ignore_ascii_case(b"utf8"))
-    {
-        return Err("commit message is not UTF-8; git re-encodes it".into());
-    }
+    let text = super::commit_text::CommitText::of(&commit.data)
+        .ok_or("a commit in an encoding git converts; git reads it")?;
     let author = decoded.author().map_err(err)?;
     let committer = decoded.committer().map_err(err)?;
     let parents: Vec<String> = decoded.parents().map(|id| id.to_string()).collect();
     // `%B` is the raw message; parse_commit_detail trims it the same way.
-    let body = lossy(decoded.message).trim().to_string();
+    let body = lossy(&text.text(decoded.message)).trim().to_string();
     let subject = body.lines().next().unwrap_or("").to_string();
 
     let files = changed_files(&repo, parents.first().map(String::as_str), hash)?;
@@ -847,12 +854,12 @@ pub fn commit_detail(root: &str, hash: &str) -> InprocResult<Option<CommitDetail
     Ok(Some(CommitDetail {
         hash: commit.id.to_string(),
         parents,
-        author: lossy(author.name),
-        email: lossy(author.email),
+        author: lossy(&text.text(author.name)),
+        email: lossy(&text.text(author.email)),
         date: author.seconds(),
         subject,
-        committer: lossy(committer.name),
-        committer_email: lossy(committer.email),
+        committer: lossy(&text.text(committer.name)),
+        committer_email: lossy(&text.text(committer.email)),
         commit_date: committer.seconds(),
         body,
         files,

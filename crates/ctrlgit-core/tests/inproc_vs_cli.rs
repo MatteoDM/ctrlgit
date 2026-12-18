@@ -1292,6 +1292,26 @@ fn graph_log_matches_git() {
             "refs/remotes/origin/feature",
         ],
     );
+    // Commits in ISO-8859-1 (QA9), the header right after the committer and among other
+    // headers: read in process, as git converts them.
+    let side = fx.git(&["rev-parse", "side"]).trim().to_string();
+    let latin = common::encoded_commit(
+        fx.path(),
+        &side,
+        1_767_323_045,
+        common::LATIN1_AUTHOR,
+        b"encoding ISO-8859-1\n",
+        common::LATIN1_MESSAGE,
+    );
+    let latin = common::encoded_commit(
+        fx.path(),
+        &latin,
+        1_767_323_046,
+        common::LATIN1_AUTHOR,
+        b"x-ctrlgit-test a header before\nencoding latin-1\n",
+        b"Second \xe9t\xe9\n",
+    );
+    git_at(&fx, same, &["update-ref", "refs/heads/side", &latin]);
     // A stash with untracked files.
     fx.write("f.txt", "stashed\n");
     fx.write("untracked.txt", "u\n");
@@ -2395,20 +2415,204 @@ fn pull_request_reads_match_git() {
             (".github/sub", "160000", "commit"),
         ]
     );
+}
 
-    // A message in another encoding is left to git, which re-encodes it.
-    fx.write("latin.txt", [b'C', b'a', b'f', 0xE8, b'\n']);
-    fx.git(&["add", "latin.txt"]);
-    fx.git(&[
-        "-c",
-        "i18n.commitEncoding=ISO-8859-1",
-        "commit",
-        "-q",
-        "-F",
-        "latin.txt",
-    ]);
-    let latin = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
-    assert!(range_commits(root, &head, &latin, 10).is_err());
-    let with_git = range_commits_with_git(root, &head, &latin, 10).unwrap();
-    assert_eq!(with_git[0].subject, "Cafè");
+/// A repository whose `main` is a root commit and, on top, a commit written with `headers`
+/// (`encoding …`) and `message`, by [`common::LATIN1_AUTHOR`]: the fixture and that commit.
+fn encoded_fixture(name: &str, headers: &[u8], message: &[u8]) -> (Fixture, String) {
+    let fx = Fixture::new(name);
+    fx.write("f.txt", "1\n");
+    fx.commit("root");
+    let root_commit = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let id = common::encoded_commit(
+        fx.path(),
+        &root_commit,
+        1_767_323_045,
+        common::LATIN1_AUTHOR,
+        headers,
+        message,
+    );
+    fx.git(&["update-ref", "refs/heads/main", &id]);
+    (fx, id)
+}
+
+/// The git commands the console logged in `root` after the entry `after`.
+fn commands_in(root: &str, after: u64) -> Vec<String> {
+    ctrlgit_core::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > after && entry.repo_path == root)
+        .map(|entry| entry.command)
+        .collect()
+}
+
+fn last_command_id() -> u64 {
+    ctrlgit_core::get_git_command_log()
+        .last()
+        .map_or(0, |entry| entry.id)
+}
+
+/// Every field of the graph's rows, to compare the in-process walk with `git log`.
+fn graph_rows(commits: &[ctrlgit_core::Commit]) -> Vec<String> {
+    commits
+        .iter()
+        .map(|c| {
+            format!(
+                "{} {:?} {:?} <{:?}> {} {:?} {:?}",
+                c.hash, c.parents, c.author, c.email, c.date, c.subject, c.description
+            )
+        })
+        .collect()
+}
+
+/// `git log` with the graph's format from `HEAD`, as the graph reads it with git.
+fn graph_log_with_git(root: &str) -> Vec<ctrlgit_core::Commit> {
+    use ctrlgit_core::git::parse::{LOG_FORMAT, parse_log};
+    let format = format!("--format={LOG_FORMAT}");
+    parse_log(&git_exec(root, &["log", "-z", &format, "HEAD"]).expect("git log"))
+}
+
+#[test]
+fn graph_show__a_latin1_commit_reads_in_process_as_git_log_reencodes_it() {
+    use ctrlgit_core::git::inproc_state::{LogTip, log};
+    for headers in [
+        &b"encoding ISO-8859-1\n"[..],
+        b"encoding iso8859-1\n",
+        b"encoding ISO_8859-1\n",
+        b"encoding latin1\n",
+        b"encoding LATIN-1\n",
+        // Among the other headers, where gix does not look for it.
+        b"x-ctrlgit-test a header before\nencoding ISO-8859-1\n",
+    ] {
+        let what = String::from_utf8_lossy(headers).into_owned();
+        let (fx, _) = encoded_fixture("latin1_log", headers, common::LATIN1_MESSAGE);
+        let mark = last_command_id();
+        let ours = log(fx.root(), &[LogTip::Required("HEAD")], 10).expect("read in process");
+        assert_eq!(commands_in(fx.root(), mark), Vec::<String>::new(), "{what}");
+        assert_eq!(
+            graph_rows(&ours),
+            graph_rows(&graph_log_with_git(fx.root())),
+            "{what}"
+        );
+        let latin = &ours[0];
+        assert_eq!(latin.author, "José Müller", "{what}");
+        assert_eq!(latin.email, "josé@example.invalid", "{what}");
+        // The C1 controls of 0x80, 0x92, 0x9F (iconv), not windows-1252's euro sign and quote,
+        // and the no-break space git keeps at the end.
+        assert_eq!(
+            latin.subject, "Cafè crème \u{80}\u{92}\u{9f} fin\u{a0}",
+            "{what}"
+        );
+        assert!(latin.description.starts_with("Corps été"), "{what}");
+    }
+}
+
+#[test]
+fn graph_select_commit__the_detail_of_a_latin1_commit_is_what_git_show_gives() {
+    for headers in [
+        &b"encoding ISO-8859-1\n"[..],
+        b"x-ctrlgit-test a header before\nencoding latin1\n",
+    ] {
+        let (fx, id) = encoded_fixture("latin1_detail", headers, common::LATIN1_MESSAGE);
+        let mark = last_command_id();
+        let ours = inproc::commit_detail(fx.root(), &id).expect("read in process");
+        assert_eq!(commands_in(fx.root(), mark), Vec::<String>::new());
+        let git = get_commit_detail_cli(fx.root(), &id).expect("git show");
+        assert_eq!(
+            serde_json::to_value(&ours).unwrap(),
+            serde_json::to_value(&git).unwrap()
+        );
+        let ours = ours.expect("the commit");
+        assert_eq!(ours.author, "José Müller");
+        assert_eq!(ours.committer_email, "josé@example.invalid");
+        assert!(ours.body.starts_with("Cafè crème"), "{:?}", ours.body);
+    }
+}
+
+#[test]
+fn pr_proposal__a_latin1_commit_gives_the_title_and_body_git_gives() {
+    use ctrlgit_core::forge::range_commits_with_git;
+    use ctrlgit_core::git::inproc_state::range_commits;
+    let (fx, id) = encoded_fixture(
+        "latin1_range",
+        b"encoding ISO-8859-1\n",
+        common::LATIN1_MESSAGE,
+    );
+    let base = fx.git(&["rev-parse", "main~1"]).trim().to_string();
+    let mark = last_command_id();
+    let ours = range_commits(fx.root(), &base, &id, 10).expect("read in process");
+    assert_eq!(commands_in(fx.root(), mark), Vec::<String>::new());
+    assert_eq!(
+        ours,
+        range_commits_with_git(fx.root(), &base, &id, 10).unwrap()
+    );
+    assert_eq!(ours[0].subject, "Cafè crème \u{80}\u{92}\u{9f} fin\u{a0}");
+    assert!(ours[0].body.starts_with("Corps été"), "{:?}", ours[0].body);
+}
+
+#[test]
+fn graph_show__a_commit_in_an_encoding_not_decoded_here_is_left_to_git() {
+    use ctrlgit_core::forge::range_commits_with_git;
+    use ctrlgit_core::git::inproc_state::{LogTip, log, range_commits};
+    let cases: [(&str, &[u8], &[u8]); 7] = [
+        (
+            "Shift_JIS",
+            b"encoding Shift_JIS\n",
+            b"\x93\xfa\x96\x7b\x8c\xea\n\nbody\n",
+        ),
+        (
+            "ISO-8859-2",
+            b"encoding ISO-8859-2\n",
+            common::LATIN1_MESSAGE,
+        ),
+        ("windows-1252", b"encoding cp1252\n", common::LATIN1_MESSAGE),
+        (
+            "an unknown name",
+            b"encoding no-such-encoding\n",
+            common::LATIN1_MESSAGE,
+        ),
+        ("an empty name", b"encoding \n", common::LATIN1_MESSAGE),
+        (
+            "the header among the others",
+            b"x-ctrlgit-test a header before\nencoding ISO-8859-2\n",
+            common::LATIN1_MESSAGE,
+        ),
+        // git converts up to the NUL only.
+        (
+            "a NUL",
+            b"encoding ISO-8859-1\n",
+            b"Caf\xe8\n\nBody\0tail \xe9\n",
+        ),
+    ];
+    for (what, headers, message) in cases {
+        let (fx, id) = encoded_fixture("encoding_left_to_git", headers, message);
+        let base = fx.git(&["rev-parse", "main~1"]).trim().to_string();
+        // The graph's walk asks git for this commit alone, and gives git's text.
+        let mark = last_command_id();
+        let ours = log(fx.root(), &[LogTip::Required("HEAD")], 10).expect("the walk");
+        let asked = commands_in(fx.root(), mark);
+        assert_eq!(asked.len(), 1, "{what}: {asked:?}");
+        assert!(
+            asked[0].contains("log --no-walk --stdin"),
+            "{what}: {asked:?}"
+        );
+        assert_eq!(
+            graph_rows(&ours),
+            graph_rows(&graph_log_with_git(fx.root())),
+            "{what}"
+        );
+        // The details and the pull request's commits are read by git.
+        assert!(inproc::commit_detail(fx.root(), &id).is_err(), "{what}");
+        assert!(range_commits(fx.root(), &base, &id, 10).is_err(), "{what}");
+        let detail = ctrlgit_core::repo::get_commit_detail(fx.root(), &id).expect("details");
+        assert_eq!(
+            serde_json::to_value(&detail).unwrap(),
+            serde_json::to_value(get_commit_detail_cli(fx.root(), &id).unwrap()).unwrap(),
+            "{what}"
+        );
+        assert!(
+            !range_commits_with_git(fx.root(), &base, &id, 10)
+                .unwrap()
+                .is_empty()
+        );
+    }
 }

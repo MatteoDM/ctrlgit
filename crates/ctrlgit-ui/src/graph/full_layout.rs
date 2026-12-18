@@ -257,23 +257,17 @@ impl PageLayout {
 mod tests {
     use super::*;
     use crate::graph::GraphCanvasState;
-    use ctrlgit_core::types::{FileChange, GraphRow, Row, Scope, Stash};
+    use ctrlgit_core::types::{FileChange, Row, Scope, Stash};
 
     fn row(hash: &str, parents: &[&str]) -> Row {
         Row {
             hash: hash.to_string(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: vec![],
-                bottom: vec![],
-            },
         }
     }
 

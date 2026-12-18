@@ -2340,5 +2340,6 @@ mod submodules;
 mod switched;
 mod tools;
 mod updates;
+mod window_thread;
 mod windows;
 mod windows_pass;

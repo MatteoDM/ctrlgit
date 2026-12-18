@@ -333,6 +333,7 @@ pub fn read_file_history(
             "--follow",
             "-M",
             "--no-color",
+            "--encoding=UTF-8",
             "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
             "--name-status",
             rev,

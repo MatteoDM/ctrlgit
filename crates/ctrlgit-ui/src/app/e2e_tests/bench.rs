@@ -180,7 +180,13 @@ fn bench_graph_navigation() {
     reset_peak_mb();
     let started = std::time::Instant::now();
     let mut frames = Vec::new();
-    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    // `CTRLGIT_BENCH_DEADLINE_SECS=<s>` gives the load to the end longer than ten minutes (the
+    // whole Linux kernel);
+    let deadline_secs: u64 = std::env::var("CTRLGIT_BENCH_DEADLINE_SECS")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(600);
+    let deadline = std::time::Instant::now() + Duration::from_secs(deadline_secs);
     // `CTRLGIT_BENCH_MAX_ROWS=<n>` stops at that many rows so runs compare and do not swap;
     // `CTRLGIT_BENCH_CHECKPOINT=<n>` prints what the rows hold every n rows.
     let max_rows: usize = std::env::var("CTRLGIT_BENCH_MAX_ROWS")
@@ -203,13 +209,21 @@ fn bench_graph_navigation() {
             next_checkpoint += checkpoint;
             let repo = d.app.repo_state.as_ref().unwrap();
             let n = repo.rows.len().max(1);
+            // A row's own strings, and each author's name and email once: the rows of one
+            // author share them (`Arc<str>`, two counts before the text).
+            let mut names = HashSet::new();
             let strings: usize = repo
                 .rows
                 .iter()
                 .map(|r| {
+                    let mut shared = 0;
+                    for name in [&r.author, &r.email] {
+                        if names.insert(std::sync::Arc::as_ptr(name) as *const u8) {
+                            shared += name.len() + 16;
+                        }
+                    }
                     r.hash.capacity()
-                        + r.author.capacity()
-                        + r.email.capacity()
+                        + shared
                         + r.subject.capacity()
                         + r.description.capacity()
                         + r.parents.capacity() * std::mem::size_of::<String>()

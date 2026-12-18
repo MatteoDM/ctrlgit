@@ -4196,8 +4196,8 @@ mod tests {
         let detail = |files: usize| CommitDetail {
             hash: format!("c{files}"),
             parents: Vec::new(),
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: String::new(),
             committer: String::new(),
@@ -4247,21 +4247,15 @@ mod tests {
 
     #[test]
     fn whether_the_commit_is_on_head_follows_the_commit_head_and_rows() {
-        use ctrlgit_core::types::{GraphRow, Row};
+        use ctrlgit_core::types::Row;
         let row = |hash: &str, parents: &[&str]| Row {
             hash: hash.into(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: Vec::new(),
-                bottom: Vec::new(),
-            },
         };
         let mut repo = RepoState {
             rows: vec![
@@ -4302,22 +4296,16 @@ mod tests {
     fn whether_the_commit_is_on_head_is_kept_or_asked_again_over_rows_appended() {
         use crate::branch_menu::Ancestry;
         use crate::graph::full_layout::FullLayout;
-        use ctrlgit_core::types::{GraphRow, Row};
+        use ctrlgit_core::types::Row;
         use std::cell::Cell;
         let row = |hash: &str, parents: &[&str]| Row {
             hash: hash.into(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: Vec::new(),
-                bottom: Vec::new(),
-            },
         };
         // HEAD `c` on `b`, `d` a side branch off `a`; the first page holds `c` and `d`.
         let all = [

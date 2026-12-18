@@ -6,6 +6,7 @@
 //! function gives exactly what the `git` command it replaces would, or an error so the caller
 //! runs that command.
 
+use super::commit_text::{CommitText, texts_from_git};
 use super::inproc::{InprocResult, err, lossy, open, require_enabled};
 use crate::types::Commit;
 use gix::bstr::{BStr, ByteSlice};
@@ -119,6 +120,9 @@ impl LogWalk {
             walk_supported(&repo)?;
         }
         let mut commits = Vec::new();
+        // The commits whose text only git gives (another encoding than UTF-8 or ISO-8859-1),
+        // by their place in `commits`: asked for after the walk, all in one process.
+        let mut left_to_git = Vec::new();
         while commits.len() < count {
             let Some((_, _, id)) = self.queue.pop() else {
                 break;
@@ -126,25 +130,47 @@ impl LogWalk {
             self.queued.remove(&id);
             let commit = repo.find_commit(id).map_err(err)?;
             let decoded = commit.decode().map_err(err)?;
-            if decoded.encoding.is_some_and(|e| {
-                !e.eq_ignore_ascii_case(b"utf-8") && !e.eq_ignore_ascii_case(b"utf8")
-            }) {
-                return Err("commit message is not UTF-8; git re-encodes it".into());
-            }
             let author = decoded.author().map_err(err)?;
             let parents: Vec<gix::ObjectId> = decoded.parents().collect();
-            commits.push(Commit {
+            let mut row = Commit {
                 hash: id.to_string(),
                 parents: parents.iter().map(ToString::to_string).collect(),
-                author: lossy(author.name),
-                email: lossy(author.email),
+                author: String::new(),
+                email: String::new(),
                 date: author.seconds(),
-                subject: subject(decoded.message),
-                description: crate::git::parse::description_preview(&lossy(body(decoded.message))),
-            });
+                subject: String::new(),
+                description: String::new(),
+            };
+            match CommitText::of(&commit.data) {
+                Some(text) => {
+                    let message = text.text(decoded.message);
+                    row.author = lossy(&text.text(author.name));
+                    row.email = lossy(&text.text(author.email));
+                    row.subject = subject(message.as_ref());
+                    row.description =
+                        crate::git::parse::description_preview(&lossy(body(message.as_ref())));
+                }
+                None => left_to_git.push(commits.len()),
+            }
+            commits.push(row);
             let walked = if self.first_parent { 1 } else { parents.len() };
             for parent in parents.into_iter().take(walked) {
                 self.push(&repo, parent)?;
+            }
+        }
+        if !left_to_git.is_empty() {
+            let ids: Vec<String> = left_to_git
+                .iter()
+                .map(|&at| commits[at].hash.clone())
+                .collect();
+            let mut texts = texts_from_git(root, &ids)?;
+            for at in left_to_git {
+                let row: &mut Commit = &mut commits[at];
+                let text = texts.remove(&row.hash).ok_or("a commit git did not give")?;
+                row.author = text.author;
+                row.email = text.email;
+                row.subject = text.subject;
+                row.description = text.description;
             }
         }
         Ok(commits)
@@ -208,17 +234,14 @@ pub fn range_commits(
         }
         let commit = repo.find_commit(id).map_err(err)?;
         let decoded = commit.decode().map_err(err)?;
-        if decoded
-            .encoding
-            .is_some_and(|e| !e.eq_ignore_ascii_case(b"utf-8") && !e.eq_ignore_ascii_case(b"utf8"))
-        {
-            return Err("commit message is not UTF-8; git re-encodes it".into());
-        }
+        let text = CommitText::of(&commit.data)
+            .ok_or("a commit in an encoding git converts; git reads the range")?;
+        let message = text.text(decoded.message);
         out.push(RangeCommit {
             id: id.to_string(),
             parents: decoded.parents().map(|id| id.to_string()).collect(),
-            subject: subject(decoded.message),
-            body: lossy(body_without_leading_blank_lines(decoded.message)),
+            subject: subject(message.as_ref()),
+            body: lossy(body_without_leading_blank_lines(message.as_ref())),
         });
     }
     Ok(out)
@@ -345,7 +368,7 @@ fn peel_to_commit(
 
 /// `%s`: the first paragraph after any blank lines, its lines without trailing whitespace and
 /// joined with spaces (git's `format_subject`).
-fn subject(message: &BStr) -> String {
+pub(crate) fn subject(message: &BStr) -> String {
     let blank = |line: &[u8]| line.iter().all(|b| b" \t\n\r".contains(b));
     let lines = message
         .lines_with_terminator()

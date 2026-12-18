@@ -156,7 +156,11 @@ fn graph_ref_labels__with_the_commit_menu_open_a_second_cut_label_opens_once_and
                 d.visible_labels()
             );
 
-            // Still, with the menu and the list open, nothing more asks for another frame.
+            // Still, with the menu and the list open, nothing more asks for another frame. The
+            // menu asked which external diff tool it offers (`tool_probe`, a `git config` and a
+            // look along PATH, slow under an antivirus): its answer asks one frame when it comes,
+            // which the Windows node saw after this settle (0.34 plan, phase 6a).
+            crate::tool_probe::settle();
             d.settle();
             let causes = repaint_causes(&d);
             assert!(

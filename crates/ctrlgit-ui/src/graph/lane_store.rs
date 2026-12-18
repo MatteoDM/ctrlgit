@@ -626,7 +626,7 @@ impl LaneStoreTail {
 mod tests {
     use super::*;
     use crate::graph::lanes::{GraphLanes, LaneOptions};
-    use ctrlgit_core::types::{GraphRow, Row};
+    use ctrlgit_core::types::Row;
     use std::collections::HashSet;
 
     struct Rng(u64);
@@ -643,17 +643,11 @@ mod tests {
         Row {
             hash,
             parents,
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: Vec::new(),
-                bottom: Vec::new(),
-            },
         }
     }
 

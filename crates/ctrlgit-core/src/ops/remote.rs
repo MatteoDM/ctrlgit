@@ -1977,6 +1977,7 @@ pub fn explain_push_refusal(root: &str, branch: &str) -> AppResult<PushRefusal> 
         &[
             "log",
             &limit,
+            "--encoding=UTF-8",
             "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%s",
             &tip,
             "--not",
@@ -2053,6 +2054,7 @@ pub fn explain_push_refusal(root: &str, branch: &str) -> AppResult<PushRefusal> 
                 "log",
                 "--fixed-strings",
                 "--grep=(cherry picked from commit ",
+                "--encoding=UTF-8",
                 "--format=%B%x00",
                 &local,
                 "--not",

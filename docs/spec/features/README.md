@@ -65,7 +65,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`ai.toggle`](ai.md#aitoggle--turn-the-ai-on-or-off) | Turn the AI on or off | Operation | — | Documented |
 | [`ai.provider`](ai.md#aiprovider--choose-the-ai-provider) | Choose the AI provider | Derivation | — | Documented |
 | [`ai.models`](ai.md#aimodels--list-the-providers-models) | List the provider's models | Read | — | Documented |
-| [`ai.commit-message`](ai.md#aicommit-message--generate-a-commit-message-with-ai) | Generate a commit message with AI | Operation | M3 | Differs |
+| [`ai.commit-message`](ai.md#aicommit-message--generate-a-commit-message-with-ai) | Generate a commit message with AI | Operation | M3 | Documented |
 | [`ai.confirm-send`](ai.md#aiconfirm-send--confirm-before-sending-to-the-ai) | Confirm before sending to the AI | View | — | Documented |
 | [`ai.secret-check`](ai.md#aisecret-check--what-is-never-sent-to-the-ai) | What is never sent to the AI | Derivation | — | Documented |
 | [`ai.test-connection`](ai.md#aitest-connection--test-the-ai-connection) | Test the AI connection | Read | — | Documented |
@@ -247,7 +247,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`graph.columns`](graph.md#graphcolumns--columns-and-splitters) | Columns and splitters | View | — | Documented |
 | [`graph.lane-scroll`](graph.md#graphlane-scroll--scroll-the-lanes-sideways) | Scroll the lanes sideways | View | — | Documented |
 | [`graph.avatars`](graph.md#graphavatars--author-avatars-in-the-graph) | Author avatars in the graph | View | — | Documented |
-| [`graph.load-more`](graph.md#graphload-more--load-more-history) | Load more history | Read | M3 | Differs |
+| [`graph.load-more`](graph.md#graphload-more--load-more-history) | Load more history | Read | M3 | Documented |
 | [`graph.find`](graph.md#graphfind--find-commits-in-the-graph) | Find commits in the graph | View | — | Documented |
 | [`graph.filter-search`](graph.md#graphfilter-search--show-only-the-matching-commits) | Show only the matching commits | Read | — | Documented |
 | [`graph.path-filter`](graph.md#graphpath-filter--filter-the-graph-by-a-path) | Filter the graph by a path | View | — | Documented |
@@ -368,7 +368,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`rebase.interactive`](rebase.md#rebaseinteractive--interactive-rebase) | Interactive rebase | Operation | — | Documented |
 | [`rebase.drop-commits`](rebase.md#rebasedrop-commits--drop-commits-from-the-branch) | Drop commits from the branch | Operation | — | Documented |
 | [`rebase.squash-commits`](rebase.md#rebasesquash-commits--squash-a-commit-into-another-by-dragging-it) | Squash a commit into another by dragging it | Operation | — | Documented |
-| [`rebase.update-refs`](rebase.md#rebaseupdate-refs--choose-whether-a-rebase-moves-the-stacked-branches) | Choose whether a rebase moves the stacked branches | Operation | M3 | Differs |
+| [`rebase.update-refs`](rebase.md#rebaseupdate-refs--choose-whether-a-rebase-moves-the-stacked-branches) | Choose whether a rebase moves the stacked branches | Operation | M3 | Documented |
 
 ## Reflog and lost commits
 
@@ -401,7 +401,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
-| [`repo.open`](repo.md#repoopen--open-a-repository) | Open a repository | Operation | M3 | Differs |
+| [`repo.open`](repo.md#repoopen--open-a-repository) | Open a repository | Operation | M3 | Documented |
 | [`repo.open-recent`](repo.md#repoopen-recent--open-a-recent-repository) | Open a recent repository | Operation | — | Documented |
 | [`repo.open-in-background-tab`](repo.md#repoopen-in-background-tab--open-a-recent-repository-in-a-background-tab) | Open a recent repository in a background tab | Operation | — | Documented |
 | [`repo.drop-folders`](repo.md#repodrop-folders--open-folders-dropped-on-the-window) | Open folders dropped on the window | Operation | — | Documented |
@@ -439,7 +439,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | --- | --- | --- | --- | --- |
 | [`settings.read`](settings.md#settingsread--read-the-settings) | Read the settings | Read | M2 | Documented |
 | [`settings.save`](settings.md#settingssave--save-the-settings) | Save the settings | Operation | M2 | Documented |
-| [`settings.open`](settings.md#settingsopen--the-settings-page) | The Settings page | View | M3 | Differs |
+| [`settings.open`](settings.md#settingsopen--the-settings-page) | The Settings page | View | M3 | Documented |
 | [`settings.shortcuts`](settings.md#settingsshortcuts--keyboard-shortcuts-cheat-sheet) | Keyboard shortcuts cheat sheet | View | — | Documented |
 | [`settings.export`](settings.md#settingsexport--export-the-settings-to-a-file) | Export the settings to a file | Operation | M5 | Differs |
 | [`settings.import`](settings.md#settingsimport--import-the-settings-from-a-file) | Import the settings from a file | Operation | M2 | Documented |
@@ -448,7 +448,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`settings.theme`](settings.md#settingstheme--color-theme) | Color theme | Operation | M1 | Documented |
 | [`settings.interface-text`](settings.md#settingsinterface-text--interface-font-size-and-scroll-speed) | Interface font size and scroll speed | Operation | — | Documented |
 | [`settings.identity`](settings.md#settingsidentity--set-the-git-identity) | Set the git identity | Operation | — | Documented |
-| [`settings.autocrlf`](settings.md#settingsautocrlf--gits-line-ending-conversion) | Git's line ending conversion | Operation | M3 | Differs |
+| [`settings.autocrlf`](settings.md#settingsautocrlf--gits-line-ending-conversion) | Git's line ending conversion | Operation | M3 | Documented |
 
 ## SSH keys, connections, passphrases and known hosts
 

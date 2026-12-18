@@ -86,6 +86,7 @@ fn describe_commits(root: &str, hashes: &[String]) -> AppResult<Vec<LostCommit>>
             "log",
             "--no-walk=unsorted",
             "--stdin",
+            "--encoding=UTF-8",
             "--format=%H%x00%P%x00%an%x00%at%x00%s%x00",
         ],
         &input,

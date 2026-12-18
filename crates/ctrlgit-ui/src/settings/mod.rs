@@ -31,6 +31,7 @@ use ai::*;
 use appearance::*;
 use general::*;
 use git::*;
+pub(crate) use git::{GitConfigShown, GitConfigWrite};
 use integrations::*;
 pub(crate) use integrations::{connect_account_form, receive_sign_in};
 use large_repos::*;
@@ -394,15 +395,16 @@ pub struct SettingsState {
     pub editor_command_input: String,
     pub merge_tool_input: String,
     pub diff_tool_input: String,
-    /// `core.autocrlf` of the repository and the global config, read once per repository (git
-    /// runs a process per read) as `(repo_root, local, global)`.
-    pub autocrlf: Option<(String, Option<String>, Option<String>)>,
-    /// `rebase.updateRefs` of the repository and the global config, read once per repository
-    /// as `(repo_root, local, global)`.
-    pub update_refs: Option<(String, Option<bool>, Option<bool>)>,
-    /// `push.recurseSubmodules` of the repository and the global config, read once per
-    /// repository as `(repo_root, local, global)`.
-    pub push_recurse_submodules: Option<(String, Option<String>, Option<String>)>,
+    /// `core.autocrlf`, `rebase.updateRefs` and `push.recurseSubmodules` of the repository and
+    /// the global config, and the git's version, read together on a thread for the repository
+    /// they name: a card that finds them missing or about another repository sets
+    /// `request_git_config_read`, and a change on a card is `request_git_config_write`.
+    pub git_config: Option<GitConfigShown>,
+    /// Bumped by every write of those values, queued or ended: a read started before it is
+    /// not shown, since it may hold the value from before (a new read is asked instead).
+    pub git_config_writes: u64,
+    pub request_git_config_read: bool,
+    pub request_git_config_write: Option<GitConfigWrite>,
     pub request_clone_folder_picker: bool,
     pub request_export_settings_picker: bool,
     pub request_import_settings_picker: bool,
@@ -537,9 +539,10 @@ impl Default for SettingsState {
             editor_command_input: String::new(),
             merge_tool_input: String::new(),
             diff_tool_input: String::new(),
-            autocrlf: None,
-            update_refs: None,
-            push_recurse_submodules: None,
+            git_config: None,
+            git_config_writes: 0,
+            request_git_config_read: false,
+            request_git_config_write: None,
             request_clone_folder_picker: false,
             request_export_settings_picker: false,
             request_import_settings_picker: false,
@@ -646,9 +649,10 @@ impl SettingsState {
             editor_command_input: _,
             merge_tool_input: _,
             diff_tool_input: _,
-            autocrlf: _,
-            update_refs: _,
-            push_recurse_submodules: _,
+            git_config: _,
+            git_config_writes: _,
+            request_git_config_read: _,
+            request_git_config_write: _,
             request_clone_folder_picker: _,
             request_export_settings_picker: _,
             request_import_settings_picker: _,
@@ -708,6 +712,17 @@ impl SettingsState {
     fn queue_lfs_action(&mut self, action: LfsAction) {
         self.request_lfs_action = Some(action);
         self.lfs_actions_pending += 1;
+    }
+
+    /// A value of git's configuration written from the page: says what git answered and reads
+    /// them all again, whether it worked or not.
+    pub fn git_config_written(&mut self, result: &Result<String, String>) {
+        let message = match result {
+            Ok(message) | Err(message) => message.clone(),
+        };
+        self.feedback_message = Some((message, Instant::now()));
+        self.git_config = None;
+        self.git_config_writes += 1;
     }
 
     /// The identity queued from the page was written, or git said why not.

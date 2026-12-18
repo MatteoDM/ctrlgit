@@ -44,6 +44,27 @@ and stops if the section is missing.
   the undone reset again the same way: a mixed reset redone no longer writes over the files.
 
 ### Fixed
+- **The Linux kernel's graph scrolls to its last commit**: a commit written in ISO-8859-1 (an `encoding` header, as
+  191 of the kernel's from 2011) stopped the history read in the background, which then read every later page with
+  `git log --skip`, slower and slower, never reaching the end. Such commits are now decoded as `git log` decodes them
+  (a byte per character), in the graph, a commit's details, a pull request's proposal and *Replace the Remote Branch*;
+  a commit in any other encoding (the kernel's 21 in ISO-8859-2) is converted by git, that commit alone, and the
+  history goes on loading. The `encoding` header is found wherever it is among the headers, as git finds it.
+- **Commits read with git are UTF-8 whatever `i18n.logOutputEncoding` says**: with it set to another encoding, the
+  graph's search, a commit's details, a file's history, the rebase plans, bisect, lost commits and the authors offered
+  in the commit box showed U+FFFD for every accented letter. They now ask git for UTF-8, as the in-process reads give.
+- **The window no longer waits for git in Settings, at a tab switch, on a commit not loaded or on AI Generate**:
+  drawing the *Git & Identity*, *Submodules & Worktrees* and *Editor & Line Endings* pages (or the first search of
+  Settings) started six `git config` processes in one frame, and each choice of `core.autocrlf`,
+  `rebase.updateRefs` or `push.recurseSubmodules` wrote it in the frame of the click; they are now read together in
+  the background (*Reading git's configuration…*) and written as a job. Opening a repository or switching tabs no
+  longer reads `commit.gpgSign` on the window's thread (the commit box's *Sign* follows the refresh's read), selecting
+  a commit not loaded yet counts the commits before it in the background, and *AI Generate* looks for the provider's
+  CLI there too (*Preparing a commit message with AI...*).
+- **The graph's rows take less memory**: each row kept an unused copy of its lanes, and every row its own copy of the
+  author's name and email; the lanes are gone and the names are shared between the rows. On the Linux kernel, a
+  million rows hold 1 286 MB instead of 1 379 MB, and the whole history, 1 510 633 rows, loads to its last row in
+  279 s (`docs/spec/quality.md`, QA12).
 - **`Ctrl+S` saves in the merge tool**, as the Keyboard Shortcuts page said: it is **Save and mark resolved**, from
   the Output and the find bar too, with the same question about AI answers not reviewed. While a conflict is still
   open it writes nothing and the status bar says why. Nothing took the key before.

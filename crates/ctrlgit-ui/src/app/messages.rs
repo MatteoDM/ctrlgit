@@ -10,6 +10,7 @@ impl CtrlGitApp {
         self.bind_dialog();
         let close_requested = ctx.input(|i| i.viewport().close_requested());
         self.handle_close_request(ctx, close_requested);
+        self.follow_commit_gpg_sign();
         ctrlgit_core::git::inproc::set_enabled(self.config.git_in_process_reads);
         ctrlgit_core::git::exec::set_skip_hooks_when_replaying(
             self.config.git_skip_hooks_when_replaying,
@@ -141,6 +142,19 @@ impl CtrlGitApp {
         self.take_trust_check();
         while let Ok((root, answer)) = self.ai_commit_rx.try_recv() {
             let result = match answer {
+                AiCommitAnswer::Started(status) => {
+                    if root == self.repo_root && self.ai_generating {
+                        self.set_status(status);
+                    }
+                    continue;
+                }
+                AiCommitAnswer::NotStarted(error) => {
+                    if root == self.repo_root {
+                        self.ai_generating = false;
+                        self.set_status(format!("AI generation not started: {error}"));
+                    }
+                    continue;
+                }
                 AiCommitAnswer::Message(result) => result,
                 // Asked only where it was asked for, and over no other question.
                 AiCommitAnswer::Confirm(send) => {
@@ -312,6 +326,9 @@ impl CtrlGitApp {
                     Some(JobFollowUp::IdentitySettings) => {
                         self.settings_state.identity_applied(&named_result)
                     }
+                    Some(JobFollowUp::GitConfigSettings) => {
+                        self.settings_state.git_config_written(&named_result)
+                    }
                     // Every conflict restarted there: the message kept for its banner was the
                     // resolution's, which the restart drops as it does in the repository shown.
                     Some(JobFollowUp::ConflictsRestarted {
@@ -381,6 +398,9 @@ impl CtrlGitApp {
                 }
                 Some(JobFollowUp::IdentitySettings) => {
                     self.settings_state.identity_applied(&result)
+                }
+                Some(JobFollowUp::GitConfigSettings) => {
+                    self.settings_state.git_config_written(&result)
                 }
                 _ => {}
             }

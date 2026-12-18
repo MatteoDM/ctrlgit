@@ -51,6 +51,7 @@ pub fn read_line_history(
             "--no-ext-diff",
             "--src-prefix=a/",
             "--dst-prefix=b/",
+            "--encoding=UTF-8",
             "--format=%x1e%H%x00%P%x00%an%x00%ae%x00%at%x00%s",
             rev,
         ],

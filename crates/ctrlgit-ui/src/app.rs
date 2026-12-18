@@ -189,6 +189,9 @@ pub enum JobFollowUp {
     LfsSettings(crate::settings::LfsAction),
     /// The identity of the Settings page written: the page says how it went.
     IdentitySettings,
+    /// A value of git's configuration written from the Settings page: the page says how it
+    /// went and reads the values again.
+    GitConfigSettings,
     /// The sparse checkout or a speed-up of a large repository changed: its health and the
     /// files list are read again.
     RepoLayout,
@@ -233,6 +236,10 @@ pub type GitActionDone = (String, String, Result<(), String>, Option<Vec<String>
 /// What the thread of a commit message gives back, for its repository.
 #[derive(Debug)]
 pub enum AiCommitAnswer {
+    /// The recipient is known and the changes are being read: what the status says.
+    Started(String),
+    /// Nobody to send to (a CLI not installed, a model missing): why nothing was sent.
+    NotStarted(String),
     /// The summary and the description, or why there are none.
     Message(Result<(String, String), String>),
     /// Prepared, and not sent: the changes may hold a password or a key, so the user is asked.
@@ -1381,6 +1388,9 @@ impl CtrlGitApp {
         initial_repo: Option<PathBuf>,
         config: CtrlGitConfig,
     ) -> Self {
+        // The thread the window runs on (in the tests, the one that drives the app): what it
+        // asks of git and of the disk is counted from here (M3, `WindowThreadWork`).
+        ctrlgit_core::git::exec::mark_window_thread();
         configure_theme(ctx);
         // Before the first refresh below, so it already runs the chosen git and reader.
         ctrlgit_core::git::exec::set_git_executable(config.custom_git_executable());
@@ -1930,7 +1940,8 @@ impl CtrlGitApp {
     /// at when it was not known yet ([`Self::take_trust_check`]). It becomes the last repository
     /// and a saved tab only now that it opens.
     pub(super) fn open_at_startup(&mut self, root: String) {
-        self.inspector_state.gpg_sign = ctrlgit_core::ops::is_commit_gpgsign_enabled(&root);
+        // *Sign* follows `commit.gpgSign` once the refresh read it (`follow_commit_gpg_sign`).
+        self.inspector_state.gpg_sign = false;
         self.inspector_state.gpg_sign_toggled = false;
         if self.repo_root.is_empty() {
             self.repo_root = root.clone();
@@ -1983,38 +1994,43 @@ impl CtrlGitApp {
             return;
         }
 
-        let recipient = match ctrlgit_core::ai::ai_recipient(&self.config.ai) {
-            Ok(recipient) => recipient,
-            Err(error) => {
-                self.set_status(format!("AI generation not started: {error}"));
-                return;
-            }
-        };
-
+        // Who gets the changes depends on the programs installed: looked up on the thread (a
+        // probe per PATH folder), never on the window's (`ai.commit-message`, M3). The status
+        // names the recipient once it is known.
         self.ai_generating = true;
-        let tools = if recipient.caution().is_some() {
-            ", which keeps web search and subagents,"
-        } else {
-            ""
-        };
-        let ask = self.config.ai.ask_before_sending;
-        if ask {
-            // Nothing goes before the user saw what: the confirmation comes first.
-            self.set_status(format!(
-                "\u{E6A2} Reading the changes to show what would go to {}...",
-                recipient.describe(&self.config.ai)
-            ));
-        } else {
-            self.set_status(format!(
-                "\u{E6A2} Sending the changes to {}{tools} for a commit message...",
-                recipient.describe(&self.config.ai)
-            ));
-        }
-
+        self.set_status("\u{E6A2} Preparing a commit message with AI...");
         let tx = self.ai_commit_tx.clone();
         let ai_config = self.config.ai.clone();
+        let ask = ai_config.ask_before_sending;
         let repaint = self.repaint.clone();
         std::thread::spawn(move || {
+            let recipient = match ctrlgit_core::ai::ai_recipient(&ai_config) {
+                Ok(recipient) => recipient,
+                Err(error) => {
+                    let _ = tx.send((root, AiCommitAnswer::NotStarted(error)));
+                    repaint.request_repaint();
+                    return;
+                }
+            };
+            let tools = if recipient.caution().is_some() {
+                ", which keeps web search and subagents,"
+            } else {
+                ""
+            };
+            let status = if ask {
+                // Nothing goes before the user saw what: the confirmation comes first.
+                format!(
+                    "\u{E6A2} Reading the changes to show what would go to {}...",
+                    recipient.describe(&ai_config)
+                )
+            } else {
+                format!(
+                    "\u{E6A2} Sending the changes to {}{tools} for a commit message...",
+                    recipient.describe(&ai_config)
+                )
+            };
+            let _ = tx.send((root.clone(), AiCommitAnswer::Started(status)));
+            repaint.request_repaint();
             let answer =
                 match ctrlgit_core::ai::prepare_ai_commit_message(&root, &ai_config, recipient) {
                     Ok(send) if ask || !send.doubtful.is_empty() => {
@@ -4434,6 +4450,49 @@ impl CtrlGitApp {
         }
     }
 
+    /// Reads what the Settings page shows of git's configuration on a thread (several `git
+    /// config` and a `git --version`, each a process): once at a time for a repository, the
+    /// cards saying they are reading meanwhile. An answer that started before a write of
+    /// those values (queued or ended since) is dropped, and the card asks again.
+    fn read_git_config_shown(&mut self) {
+        const NAME: &str = "git configuration shown in Settings";
+        let key = (self.repo_root.clone(), NAME);
+        if self.reads_in_flight.contains(&key) {
+            return;
+        }
+        let pending = self.reads_pending;
+        let writes = self.settings_state.git_config_writes;
+        self.read_then(
+            NAME,
+            crate::settings::GitConfigShown::read,
+            move |app, shown| {
+                if app.settings_state.git_config_writes == writes {
+                    app.settings_state.git_config = Some(shown);
+                } else {
+                    app.settings_state.git_config = None;
+                }
+            },
+        );
+        if self.reads_pending != pending {
+            self.reads_in_flight.insert(key);
+        }
+    }
+
+    /// Writes a value of git's configuration changed on the Settings page, in the
+    /// repository's queue; the page says what git answered and reads the values again.
+    fn write_git_config(&mut self, write: crate::settings::GitConfigWrite) {
+        self.settings_state.git_config_writes += 1;
+        let label = write.label();
+        let queued =
+            self.queue_local_job(&label, Some(JobFollowUp::GitConfigSettings), move |root| {
+                write.run(root)
+            });
+        if !queued {
+            self.settings_state
+                .git_config_written(&Err(format!("Could not start {label}")));
+        }
+    }
+
     /// Writes the commit template typed on the Settings page with `git config`, in the
     /// repository's queue; the page says what git answered, and the refresh after the job reads
     /// the template into the commit box.
@@ -4723,7 +4782,9 @@ impl CtrlGitApp {
             }
             JobFollowUp::OpenRepository { path } => self.open_repository(path),
             JobFollowUp::Undone => self.redo_available = true,
-            JobFollowUp::LfsSettings(_) | JobFollowUp::IdentitySettings => {}
+            JobFollowUp::LfsSettings(_)
+            | JobFollowUp::IdentitySettings
+            | JobFollowUp::GitConfigSettings => {}
             JobFollowUp::RepoLayout => self.after_repo_layout_changed(),
             JobFollowUp::TagsPushed { commits } => self.ci_tags_pushed(&commits),
             JobFollowUp::ConflictKept { path } => self.after_conflict_kept(&path),
@@ -5490,18 +5551,47 @@ impl CtrlGitApp {
                 }
 
                 if repo.has_more {
-                    let needed_count = match git_exec(
-                        &self.repo_root,
-                        &["rev-list", "--count", "--all", &format!("^{}", hash)],
-                    ) {
-                        Ok(out) => out.trim().parse::<usize>().unwrap_or(1000) + 150,
-                        Err(_) => 1000,
-                    };
-                    self.load_more_commits(needed_count.saturating_sub(self.commit_limit));
-                    self.graph_state.scroll_to_hash = Some(hash);
+                    // How many commits come before it is a walk of the history: counted on a
+                    // thread, never on the window's (`graph.load-more`, M3), then the pages up
+                    // to it are read.
+                    let target = hash.clone();
+                    self.read_then(
+                        "commits before the one selected",
+                        move |root| {
+                            git_exec(
+                                root,
+                                &["rev-list", "--count", "--all", &format!("^{target}")],
+                            )
+                            .ok()
+                            .and_then(|out| out.trim().parse::<usize>().ok())
+                        },
+                        move |app, before| app.load_up_to(hash, before),
+                    );
                 }
             }
         }
+    }
+
+    /// Reads the pages up to the commit `hash` selected past the loaded rows, `before` commits
+    /// after the newest (`None`: not counted, 1 000 rows), and 150 more; only while it is still
+    /// the selection and still not loaded.
+    fn load_up_to(&mut self, hash: String, before: Option<usize>) {
+        if self.selected_hashes.len() != 1 || !self.selected_hashes.contains(&hash) {
+            return;
+        }
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let loaded = repo
+            .rows
+            .iter()
+            .any(|r| r.hash == hash || r.hash.starts_with(&hash) || hash.starts_with(&r.hash));
+        if loaded || !repo.has_more {
+            return;
+        }
+        let needed_count = before.map_or(1000, |before| before + 150);
+        self.load_more_commits(needed_count.saturating_sub(self.commit_limit));
+        self.graph_state.scroll_to_hash = Some(hash);
     }
 
     fn update_commit_selection_details(&mut self) {
@@ -6333,6 +6423,12 @@ impl eframe::App for CtrlGitApp {
         }
         if let Some(scope) = self.settings_state.request_signing_apply.take() {
             self.apply_signing(scope);
+        }
+        if std::mem::take(&mut self.settings_state.request_git_config_read) {
+            self.read_git_config_shown();
+        }
+        if let Some(write) = self.settings_state.request_git_config_write.take() {
+            self.write_git_config(write);
         }
         if let Some(sign) = self.settings_state.request_sign_commits.take() {
             self.apply_sign_commits(sign);
@@ -7516,21 +7612,15 @@ mod tests {
 
     #[test]
     fn the_graph_search_takes_the_hits_found_ahead_only_for_its_query_and_rows() {
-        use ctrlgit_core::types::{GraphRow, Row};
+        use ctrlgit_core::types::Row;
         let row = |hash: &str, subject: &str| Row {
             hash: hash.into(),
             parents: Vec::new(),
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: subject.into(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: Vec::new(),
-                bottom: Vec::new(),
-            },
         };
         let ctx = egui::Context::default();
         let (_folder, mut app) = app_with_no_repository(&ctx);

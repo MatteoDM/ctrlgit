@@ -2323,23 +2323,17 @@ fn upstream_items(ui: &mut Ui, repo: &RepoState, branch: &Branch) -> Option<Bran
 #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod tests {
     use super::*;
-    use ctrlgit_core::types::{GraphRow, Row};
+    use ctrlgit_core::types::Row;
 
     fn row(hash: &str, parents: &[&str]) -> Row {
         Row {
             hash: hash.into(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: Vec::new(),
-                bottom: Vec::new(),
-            },
         }
     }
 

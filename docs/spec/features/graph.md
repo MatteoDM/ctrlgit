@@ -28,8 +28,15 @@ branch at once and picks a commit to look at.
 - **Plan**: in-process (gix) walk from `refs/heads/*`, `refs/remotes/*`, `refs/tags/*`, `HEAD` and the stashes, in
   git's default order (committer date, newest first), then children put before their parents. When gix cannot answer
   (a path or message filter), git:
-  `git log -z --max-count=<n> --format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b --branches --remotes --tags
-  --ignore-missing HEAD --stdin` with the stash hashes on standard input (`GIT_OPTIONAL_LOCKS=0`).
+  `git log -z --encoding=UTF-8 --max-count=<n> --format=%H%x1f%P%x1f%an%x1f%ae%x1f%at%x1f%s%x1f%b --branches --remotes
+  --tags --ignore-missing HEAD --stdin` with the stash hashes on standard input (`GIT_OPTIONAL_LOCKS=0`).
+- **Encodings**: a row's text is what `git log --encoding=UTF-8` gives, whatever `i18n.logOutputEncoding` says
+  (`git::commit_text`). A commit whose `encoding` header (looked for among all the headers, as git does) names
+  ISO-8859-1 (`ISO-8859-1`, `ISO8859-1`, `ISO_8859-1`, `LATIN1`, `LATIN-1`, any case) is decoded in process, a byte
+  per character as iconv does (0x80–0x9F are the C1 controls, not windows-1252's characters), author, email and
+  message alike. Any other encoding, an empty name, or a NUL in a Latin-1 commit: git converts those commits alone,
+  `git log --no-walk --stdin -z --encoding=UTF-8 --format=<the same>` once per page with their ids, and the walk goes
+  on in process.
 - **Thread**: *background*: the read, the lane layout and the row index run on the refresh thread
   (`ctrlgit-bg-refresh`, `app/refresh.rs`); an answer of an older refresh is dropped; it cannot be cancelled. The
   canvas draws only the rows in view; signature checks and avatars are asked only for the rows drawn and answered on
@@ -53,7 +60,13 @@ branch at once and picks a commit to look at.
   `e2e_tests/graph.rs::e2e_signed_commit_displays_verified_badge_in_graph_and_details`,
   `crates/ctrlgit-ui/src/graph/canvas.rs::wip_summary_tests::the_wip_row_tells_files_from_submodules_with_work_inside`,
   `e2e_tests/changes.rs::e2e_lists_show_the_title_and_the_rest_of_the_message_after_it`,
-  `crates/ctrlgit-core/tests/history_pages.rs::pages_give_the_rows_of_a_full_read_in_process_and_with_git`.
+  `crates/ctrlgit-core/tests/history_pages.rs::pages_give_the_rows_of_a_full_read_in_process_and_with_git`,
+  `crates/ctrlgit-core/tests/inproc_vs_cli.rs::graph_show__a_latin1_commit_reads_in_process_as_git_log_reencodes_it`,
+  `inproc_vs_cli.rs::graph_show__a_commit_in_an_encoding_not_decoded_here_is_left_to_git`,
+  `history_pages.rs::graph_show__rows_are_utf8_whatever_i18n_log_output_encoding_says`,
+  `history_pages.rs::graph_show__the_graph_of_a_sha256_repository_is_what_git_log_gives`,
+  `crates/ctrlgit-core/src/git/commit_text.rs::graph_show__latin1_bytes_0x80_to_0x9f_are_the_c1_controls_as_iconv_gives_them`,
+  `commit_text.rs::graph_show__the_encoding_header_is_found_as_git_finds_it`.
 
 Acceptance:
 
@@ -64,6 +77,13 @@ Acceptance:
 - [ ] A commit signed with a trusted key shows the lock with *Verified*.
 - [ ] Opening a repository runs no `git log` when in-process reads are on and no filter is set.
 - [ ] The rows of the graph are the same whether read in-process or with `git log` (same hashes, same order).
+- [ ] A commit with `encoding ISO-8859-1` (or `latin-1` after another header) reads in process as `git log` shows it:
+      *Cafè crème* and the C1 controls of 0x80, 0x92, 0x9F; no git runs.
+- [ ] Commits in Shift_JIS, ISO-8859-2, cp1252, an unknown or empty encoding, or Latin-1 with a NUL read as `git log`
+      gives them, with one `git log --no-walk --stdin` for all of them.
+- [ ] With `i18n.logOutputEncoding=ISO-8859-1` the rows, the search, a commit's details, a file's history, the rebase
+      plan and the authors read with git are UTF-8.
+- [ ] The graph of a SHA-256 repository is what `git log` gives, whole and in pages.
 
 ### `graph.lanes` — Lane routing
 
@@ -194,8 +214,8 @@ Acceptance:
 Selects one commit to see it in the inspector, several to see what they bring together, or two to compare them.
 
 - **Kind**: View
-- **Function**: `history_range(rows, anchor, end)` and `oldest_first(rows, hashes)` (`graph/canvas.rs`); the keys in
-  `render_graph_canvas`.
+- **Function**: `history_range(rows, anchor, end)` and `selected_rows(hash_to_idx, rows, selected)` (the selected
+  commits in the graph's order, newest first; `graph/canvas.rs`); the keys in `render_graph_canvas`.
 - **Implemented in**: `CtrlGitApp::select_commit_in_graph` / `select_commit_internal` and
   `update_commit_selection_details` (`crates/ctrlgit-ui/src/app.rs`); the `GraphAction::SelectCommit`,
   `ToggleSelectCommit`, `SelectRange` and `OpenCommitDiff` arms (`app/graph_tab.rs`); `replacements`
@@ -221,10 +241,13 @@ Selects one commit to see it in the inspector, several to see what they bring to
   `e2e_tests/graph.rs::e2e_shift_arrows_select_a_range_and_enter_opens_the_commit`,
   `e2e_tests/graph.rs::e2e_end_selects_the_last_row_loaded`,
   `e2e_tests/graph.rs::e2e_a_reworded_commit_stays_selected_in_its_new_version`,
-  `crates/ctrlgit-ui/src/app/refresh.rs::tests::a_vanished_selection_goes_to_the_new_version_or_to_the_row_in_its_place`.
+  `crates/ctrlgit-ui/src/app/refresh.rs::tests::a_vanished_selection_goes_to_the_new_version_or_to_the_row_in_its_place`,
+  `crates/ctrlgit-core/tests/inproc_vs_cli.rs::graph_select_commit__the_detail_of_a_latin1_commit_is_what_git_show_gives`.
 
 Acceptance:
 
+- [ ] The details of a commit with `encoding ISO-8859-1`, read in process, are what `git show` gives (subject, body,
+      author, committer); a commit in another encoding is read by git.
 - [ ] In rows `m2, f2, m1, f1, base` (merges `m2`, `m1` of `f2`, `f1`), `Shift+Click` from `m2` to `base` selects
       `m2, m1, base`; from `f2` to `base`, `f2, f1, base`; from `m2` to `f1`, only `m2, f1`.
 - [ ] `Ctrl+Click` on two commits of different branches shows *Comparing 2 Commits* from the lower row to the upper.
@@ -344,7 +367,9 @@ hundreds of thousands of commits opens at once.
   loaded yet (a search, a branch's tip, *Show in Graph* elsewhere).
 - **Offered when**: the history has more commits than loaded (`has_more`).
 - **Plan**: in-process, the walk continues where it stopped; with git, the same `git log` as `graph.show` with
-  `--skip=<rows walked>`. A commit not loaded: `git rev-list --count --all ^<hash>`, then pages up to it plus 150.
+  `--skip=<rows walked>`. A commit in an encoding git must convert does not stop the walk: git reads those commits of the
+  page alone (`graph.show`, *Encodings*). A commit not loaded: `git rev-list --count --all ^<hash>` on a thread
+  (`read_then`), then, if it is still selected and not loaded, pages up to it plus 150 (`load_up_to`).
 - **Thread**: *background* (`ctrlgit-bg-history`), the page's lanes laid out there too; an older answer is dropped; it
   cannot be cancelled. The history is read again whole with the larger limit when there is no cursor (the funnel
   search, the end reached, a refresh running) or the history moved meanwhile.
@@ -356,16 +381,24 @@ hundreds of thousands of commits opens at once.
   `history_pages.rs::a_page_of_a_history_that_moved_reads_it_again`,
   `history_pages.rs::a_message_search_has_no_cursor_and_the_end_of_the_history_none_either`,
   `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_scrolling_to_the_end_of_the_graph_appends_pages_without_reading_the_history_again`,
-  `e2e_tests/graph.rs::e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it`.
-- **Differs**: selecting a commit not loaded yet runs `git rev-list --count --all ^<hash>` on the window's thread
-  (`crates/ctrlgit-ui/src/app.rs:5189-5192`), a walk of the history that blocks the window on a large repository.
+  `e2e_tests/graph.rs::e2e_selecting_a_commit_past_the_loaded_rows_loads_the_pages_up_to_it`,
+  `history_pages.rs::graph_load_more__a_latin1_commit_past_the_first_page_is_read_in_process_without_a_full_read`,
+  `history_pages.rs::graph_load_more__a_commit_in_another_encoding_is_read_by_git_alone_and_the_walk_goes_on`,
+  `history_pages.rs::graph_load_more__a_failed_in_process_read_past_the_first_page_reads_on_with_git`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::graph_load_more__e2e_selecting_a_commit_not_loaded_counts_on_a_thread`.
 
 Acceptance:
 
 - [ ] With `ctrlgit.graph.initialLoadCommits` at 50, scrolling to the end appends pages without reading the history
       again and without laying out lanes on the window's thread.
 - [ ] A page read in-process starts no git; one read by git passes `--skip` with the rows already shown.
-- [ ] Selecting `main~701` with 50 loaded appends pages up to it; the rows equal a full read with the new limit.
+- [ ] Selecting `main~701` with 50 loaded appends pages up to it; the rows equal a full read with the new limit; no
+      `rev-list` runs on the window's thread.
+- [ ] A Latin-1 commit past the first page is read in process, with no full read; one in ISO-8859-2 by one `git log
+      --no-walk --stdin`, and the next pages are in process again.
+- [ ] An in-process read that fails for another reason (a grafts file) reads the history again, then pages with
+      `--skip`.
+- [ ] The Linux kernel scrolls to its last row (1 510 633 with every ref; `quality.md`, QA12).
 - [ ] A page asked after the history moved reads it again whole.
 - [ ] The setting is clamped to 50 to 50 000.
 

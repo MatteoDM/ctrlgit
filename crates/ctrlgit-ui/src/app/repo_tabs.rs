@@ -31,6 +31,20 @@ pub(crate) fn why_no_new_tab(tabs: &[String], root: &str) -> Option<&'static str
 }
 
 impl CtrlGitApp {
+    /// *Sign* in the commit box says what git will do, `commit.gpgSign` as the last read of the
+    /// repository shown has it, until ticked or unticked by hand (`repo.open`: never read on the
+    /// window's thread at an opening or a tab switch); off until that read lands. A comparison a
+    /// frame.
+    pub(super) fn follow_commit_gpg_sign(&mut self) {
+        if self.inspector_state.gpg_sign_toggled {
+            return;
+        }
+        self.inspector_state.gpg_sign = self
+            .repo_state
+            .as_ref()
+            .is_some_and(|repo| repo.root == self.repo_root && repo.identity.sign_commits);
+    }
+
     /// File > Open Repository (Ctrl+O): the system's folder dialog, from the folder that holds
     /// the open repository, where its neighbours are. The pick arrives on `folder_pick_rx`.
     pub fn open_repository_dialog(&mut self) {
@@ -929,10 +943,12 @@ impl CtrlGitApp {
         self.hex_diff_state.reset_cache();
         self.hex_diff_override = None;
         self.ai_generating = false;
-        // No git asked about the new tab's no repository (F1).
-        self.inspector_state.gpg_sign =
-            !blank && ctrlgit_core::ops::is_commit_gpgsign_enabled(&self.repo_root);
+        // *Sign* follows `commit.gpgSign` as the refresh read it, in the background: the state
+        // kept for a tab shown before says it at once, a repository read for the first time once
+        // its read lands (`follow_commit_gpg_sign`). Nothing is read here, on the window's
+        // thread (`repo.open`, M3).
         self.inspector_state.gpg_sign_toggled = false;
+        self.follow_commit_gpg_sign();
         self.redo_available = false;
         self.selected_hashes.clear();
         self.commit_detail = None;

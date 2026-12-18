@@ -3,6 +3,8 @@
 //! ask for that full read. In-process reads are a setting global to the process, so these
 //! checks live in their own test binary.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::git::inproc;
@@ -26,13 +28,20 @@ struct TestRepo(PathBuf);
 
 impl TestRepo {
     fn new(name: &str) -> Self {
+        Self::new_with(name, &[])
+    }
+
+    /// [`Self::new`], `git init` given `init` too (`--object-format=sha256`).
+    fn new_with(name: &str, init: &[&str]) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "ctrlgit_history_pages_{name}_{}",
             std::process::id()
         ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create repository");
-        git(&dir, &["init", "-q", "-b", "main"], None);
+        let mut args = vec!["init", "-q", "-b", "main"];
+        args.extend_from_slice(init);
+        git(&dir, &args, None);
         for (key, value) in [
             ("user.name", "CtrlGit Test"),
             ("user.email", "ctrlgit-test@example.invalid"),
@@ -1410,4 +1419,303 @@ fn a_thousand_refs_in_a_search_or_a_muted_scope_go_on_gits_standard_input() {
         );
     }
     inproc::set_enabled(true);
+}
+
+/// A line of 14 commits, a minute apart, whose ninth from the top is written with `headers`
+/// (`encoding …`) and a message in Latin-1 bytes: past the first page of three rows and what it
+/// reads ahead.
+fn line_with_an_encoded_commit(name: &str, headers: &[u8]) -> TestRepo {
+    let repo = TestRepo::new(name);
+    let mut date = 1_700_000_000;
+    for i in 0..5 {
+        date += 60;
+        repo.commit("a.txt", &format!("before {i}"), date);
+    }
+    date += 60;
+    let parent = repo.git(&["rev-parse", "HEAD"]);
+    let encoded = common::encoded_commit(
+        &repo.0,
+        &parent,
+        date,
+        common::LATIN1_AUTHOR,
+        headers,
+        common::LATIN1_MESSAGE,
+    );
+    repo.git(&["reset", "-q", "--hard", &encoded]);
+    for i in 0..8 {
+        date += 60;
+        repo.commit("a.txt", &format!("after {i}"), date);
+    }
+    repo
+}
+
+/// Loads `repo` from 3 rows in pages of 3 in process: the git commands the pages ran, and the
+/// rows they gave against a full read of as many rows with git.
+fn page_through(repo: &TestRepo) -> Vec<String> {
+    inproc::set_enabled(true);
+    let mut state = full_read(repo, 3, None, None);
+    let mark = ctrlgit_core::get_git_command_log()
+        .last()
+        .map_or(0, |entry| entry.id);
+    while state.has_more {
+        let cursor = state
+            .history
+            .take()
+            .expect("a cursor while there are more rows");
+        match load_more_history(repo.root(), cursor, 3) {
+            HistoryPage::More {
+                rows,
+                has_more,
+                cursor,
+            } => {
+                state.rows.extend(rows);
+                state.has_more = has_more;
+                state.history = cursor;
+            }
+            HistoryPage::Reload => panic!("a full read asked after {} rows", state.rows.len()),
+        }
+    }
+    let commands: Vec<String> = get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > mark && entry.repo_path == repo.root())
+        .map(|entry| entry.command)
+        .collect();
+    inproc::set_enabled(false);
+    let with_git = rows(&full_read(repo, state.rows.len(), None, None));
+    inproc::set_enabled(true);
+    assert_eq!(
+        rows(&state),
+        with_git,
+        "the rows paged in process against git's"
+    );
+    assert!(
+        state.rows.iter().any(|r| r.subject.starts_with("Caf")),
+        "the commit in another encoding is among the rows"
+    );
+    commands
+}
+
+#[test]
+fn graph_load_more__a_latin1_commit_past_the_first_page_is_read_in_process_without_a_full_read() {
+    let _turn = turn();
+    let repo = line_with_an_encoded_commit("latin1-page", b"encoding ISO-8859-1\n");
+    let commands = page_through(&repo);
+    assert!(commands.is_empty(), "{commands:?}");
+    let full = full_read(&repo, 20, None, None);
+    let latin = full
+        .rows
+        .iter()
+        .find(|r| r.subject.starts_with("Caf"))
+        .unwrap();
+    assert_eq!(latin.subject, "Cafè crème \u{80}\u{92}\u{9f} fin\u{a0}");
+    assert_eq!(latin.author.to_string(), "José Müller");
+}
+
+#[test]
+fn graph_load_more__a_commit_in_another_encoding_is_read_by_git_alone_and_the_walk_goes_on() {
+    let _turn = turn();
+    let repo = line_with_an_encoded_commit("latin2-page", b"encoding ISO-8859-2\n");
+    let commands = page_through(&repo);
+    // One `git log --no-walk` for that commit, and no full read nor `--skip`.
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    assert!(
+        commands[0].contains("log --no-walk --stdin"),
+        "{commands:?}"
+    );
+    let full = full_read(&repo, 20, None, None);
+    let latin2 = full
+        .rows
+        .iter()
+        .find(|r| r.subject.starts_with("Caf"))
+        .unwrap();
+    // 0xE8 is č in ISO-8859-2.
+    assert!(
+        latin2.subject.starts_with("Cafč crčme"),
+        "{}",
+        latin2.subject
+    );
+}
+
+#[test]
+fn graph_load_more__a_failed_in_process_read_past_the_first_page_reads_on_with_git() {
+    let _turn = turn();
+    let repo = long_line("in-process-fails", 12);
+    inproc::set_enabled(true);
+    let mut state = full_read(&repo, 3, None, None);
+    // A grafts file the history's fingerprint does not see: the in-process walk refuses to go on
+    // (git's parents could differ), which is no matter of encoding.
+    let grafts = repo.0.join(".git").join("info").join("grafts");
+    std::fs::create_dir_all(grafts.parent().unwrap()).expect("create .git/info");
+    std::fs::write(&grafts, "").expect("write grafts");
+    let page = load_more_history(repo.root(), state.history.take().unwrap(), 3);
+    assert!(matches!(page, HistoryPage::Reload), "{page:?}");
+    // The full read that follows is git's, and its pages skip what is shown.
+    let mut state = full_read(&repo, 6, None, None);
+    let mark = ctrlgit_core::get_git_command_log()
+        .last()
+        .map_or(0, |entry| entry.id);
+    match load_more_history(repo.root(), state.history.take().unwrap(), 3) {
+        HistoryPage::More { rows, .. } => assert_eq!(rows.len(), 3),
+        HistoryPage::Reload => panic!("the page after the full read asked for another"),
+    }
+    let commands: Vec<String> = get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.id > mark && entry.repo_path == repo.root())
+        .map(|entry| entry.command)
+        .collect();
+    // One git, which skips the rows git has read (those shown and the ones read ahead).
+    assert_eq!(commands.len(), 1, "{commands:?}");
+    assert!(commands[0].contains("log -z --skip="), "{commands:?}");
+}
+
+#[test]
+fn graph_show__the_graph_of_a_sha256_repository_is_what_git_log_gives() {
+    // The in-process reads leave a SHA-256 repository to git (gix is built for SHA-1 alone): its
+    // graph is still git's, read whole and in pages.
+    let _turn = turn();
+    let repo = TestRepo::new_with("sha256", &["--object-format=sha256"]);
+    let mut date = 1_700_000_000;
+    let mut tick = || {
+        date += 60;
+        date
+    };
+    for i in 0..6 {
+        repo.commit("main.txt", &format!("main {i}"), tick());
+    }
+    repo.git(&["checkout", "-q", "-b", "feature", "main~3"]);
+    for i in 0..4 {
+        repo.commit("feature.txt", &format!("feature {i}"), tick());
+    }
+    repo.git(&["checkout", "-q", "main"]);
+    repo.commit("main.txt", "main after", tick());
+    repo.git(&["merge", "-q", "--no-ff", "-m", "merge feature", "feature"]);
+    repo.git(&["tag", "v1", "main~2"]);
+    let with_git: Vec<(String, Vec<String>, String, String, String, i64)> = {
+        use ctrlgit_core::git::parse::{LOG_FORMAT, parse_log};
+        let format = format!("--format={LOG_FORMAT}");
+        let out = repo.git(&[
+            "log",
+            "-z",
+            &format,
+            "--branches",
+            "--remotes",
+            "--tags",
+            "HEAD",
+        ]);
+        parse_log(&out)
+            .into_iter()
+            .map(|c| (c.hash, c.parents, c.subject, c.author, c.email, c.date))
+            .collect()
+    };
+    assert_eq!(with_git.len(), 12);
+    assert_eq!(with_git[0].0.len(), 64, "SHA-256 ids");
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        let state = full_read(&repo, 1000, None, None);
+        let graph: Vec<_> = state
+            .rows
+            .iter()
+            .map(|r| {
+                (
+                    r.hash.clone(),
+                    r.parents.clone(),
+                    r.subject.clone(),
+                    r.author.to_string(),
+                    r.email.to_string(),
+                    r.date,
+                )
+            })
+            .collect();
+        assert_eq!(graph, with_git, "in process: {in_process}");
+        assert_pages_match_full_reads(&repo, 3, &[2, 3], None, None);
+    }
+    inproc::set_enabled(true);
+}
+
+#[test]
+fn graph_show__rows_are_utf8_whatever_i18n_log_output_encoding_says() {
+    // `i18n.logOutputEncoding` makes git write commit text in another encoding: every read of a
+    // commit's text asks git for UTF-8 (`--encoding=UTF-8`), as the in-process reads give it.
+    let _turn = turn();
+    let repo = TestRepo::new("log-output-encoding");
+    repo.commit("a.txt", "first", 1_700_000_000);
+    std::fs::write(repo.0.join("b.txt"), "b\n").expect("write file");
+    repo.git(&["add", "b.txt"]);
+    git(
+        &repo.0,
+        &[
+            "-c",
+            "user.name=Zoë Brontë",
+            "commit",
+            "-qm",
+            "Été déjà vu\n\nCorps écrit",
+        ],
+        Some(1_700_000_060),
+    );
+    repo.git(&["config", "i18n.logOutputEncoding", "ISO-8859-1"]);
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    // git alone writes Latin-1 now.
+    let raw = common::git()
+        .args(["log", "-1", "--format=%s"])
+        .current_dir(&repo.0)
+        .output()
+        .expect("run git");
+    assert!(
+        std::str::from_utf8(&raw.stdout).is_err(),
+        "{:?}",
+        raw.stdout
+    );
+
+    let subject = "Été déjà vu";
+    for in_process in [false, true] {
+        inproc::set_enabled(in_process);
+        let state = full_read(&repo, 10, None, None);
+        let row = &state.rows[0];
+        assert_eq!(row.subject, subject, "in process: {in_process}");
+        assert_eq!(
+            row.author.to_string(),
+            "Zoë Brontë",
+            "in process: {in_process}"
+        );
+        assert_eq!(row.description, "Corps écrit", "in process: {in_process}");
+        let found = full_read(
+            &repo,
+            10,
+            Some(&Filter::Message {
+                query: "déjà".into(),
+            }),
+            None,
+        );
+        assert_eq!(found.rows.len(), 1, "in process: {in_process}");
+        assert_eq!(found.rows[0].subject, subject, "in process: {in_process}");
+    }
+    inproc::set_enabled(true);
+    let root = repo.root();
+    let detail = ctrlgit_core::repo::get_commit_detail_cli(root, &head)
+        .expect("git show")
+        .expect("the commit");
+    assert_eq!(
+        (detail.subject.as_str(), detail.author.as_str()),
+        (subject, "Zoë Brontë")
+    );
+    let history = ctrlgit_core::ops::file_history(root, "b.txt", None).expect("the file's history");
+    assert_eq!(history[0].subject, subject);
+    assert_eq!(history[0].author, "Zoë Brontë");
+    assert!(
+        ctrlgit_core::ops::commit_message(root, &head)
+            .expect("the message to reword")
+            .starts_with(subject)
+    );
+    let plan =
+        ctrlgit_core::interactive_rebase::cherry_pick_plan(root, std::slice::from_ref(&head))
+            .expect("the plan");
+    assert_eq!(
+        (plan[0].subject(), plan[0].author.as_str()),
+        (subject, "Zoë Brontë")
+    );
+    let authors = ctrlgit_core::commit_message::repository_authors(root, 10).expect("authors");
+    assert!(
+        authors.iter().any(|a| a.name == "Zoë Brontë"),
+        "{authors:?}"
+    );
 }

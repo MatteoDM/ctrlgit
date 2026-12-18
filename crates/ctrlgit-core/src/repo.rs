@@ -903,6 +903,7 @@ fn assemble_repo_state_with_status(
                 shown: 0,
                 internal: internal_stash_hashes.clone(),
                 solo_stashes: Vec::new(),
+                names: Names::default(),
             }
         };
         let mut walk = start(scope);
@@ -928,10 +929,11 @@ fn assemble_repo_state_with_status(
         (parsed, more, more.then(|| HistoryCursor(Arc::new(walk))))
     };
 
-    let rows: Vec<Row> = children_before_parents(commits)
-        .into_iter()
-        .map(commit_row)
-        .collect();
+    // The names a page appended later meets again are the walk's: kept with it.
+    let names = history
+        .as_ref()
+        .map_or_else(Names::default, |history| history.0.names.clone());
+    let rows: Vec<Row> = names.rows(children_before_parents(commits));
 
     let conflict_files = conflict_files_from(&working);
     let (submodules, unlisted_submodules) = crate::git::parse::read_submodules_and_unlisted(
@@ -1012,22 +1014,49 @@ fn stash_applied_of(
     crate::ops::stash_applied_with(root, &paths)
 }
 
-/// A graph row of `commit`, its lanes not laid out yet.
-fn commit_row(commit: Commit) -> Row {
-    Row {
-        hash: commit.hash,
-        parents: commit.parents,
-        author: commit.author,
-        email: commit.email,
-        date: commit.date,
-        subject: commit.subject,
-        description: commit.description,
-        graph: GraphRow {
-            col: 0,
-            color: 0,
-            top: Vec::new(),
-            bottom: Vec::new(),
-        },
+/// The authors' names and emails of a history, each kept once and shared by its rows (the Linux
+/// kernel: 1.5 million rows, about 30 000 authors). The walk's clones share it: a page clones the
+/// walk, and the names of the pages before are the ones the next page meets again.
+#[derive(Clone, Default)]
+pub(crate) struct Names(Arc<std::sync::Mutex<HashSet<Arc<str>>>>);
+
+impl Names {
+    /// The graph rows of `commits`, in their order.
+    fn rows(&self, commits: Vec<Commit>) -> Vec<Row> {
+        let mut names = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut name = |text: String| -> Arc<str> {
+            if let Some(kept) = names.get(text.as_str()) {
+                return kept.clone();
+            }
+            let kept: Arc<str> = text.into();
+            names.insert(kept.clone());
+            kept
+        };
+        commits
+            .into_iter()
+            .map(|commit| Row {
+                hash: commit.hash,
+                parents: commit.parents,
+                author: name(commit.author),
+                email: name(commit.email),
+                date: commit.date,
+                subject: commit.subject,
+                description: commit.description,
+            })
+            .collect()
+    }
+
+    /// The bytes the names hold: their text, the `Arc`s' counts and the set's slots.
+    fn bytes(&self) -> usize {
+        let names = self
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        names.iter().map(|name| name.len() + 16).sum::<usize>()
+            + names.capacity() * (std::mem::size_of::<Arc<str>>() + 1)
     }
 }
 
@@ -1087,10 +1116,7 @@ pub fn load_more_history(root: &str, cursor: HistoryCursor, count: usize) -> His
         }
         let has_more = walk.has_more();
         HistoryPage::More {
-            rows: children_before_parents(page)
-                .into_iter()
-                .map(commit_row)
-                .collect(),
+            rows: walk.names.rows(children_before_parents(page)),
             has_more,
             cursor: has_more.then(|| HistoryCursor(Arc::new(walk))),
         }
@@ -1208,12 +1234,17 @@ fn keep_first_page(root: &str, key: FirstPageKey, walk: &HistoryWalk, page: &[Co
             + c.subject.len()
             + c.description.len()
     };
-    // The commits, and about as much again for the walk's own sets of ids.
+    // The commits, about as much again for the walk's own sets of ids, and the names the walk
+    // keeps for its rows (shared with the rows shown: counted here as if they were not). The
+    // set is shared with the walk that goes on from this page too, so it grows after this count
+    // with every author met further down: bounded by the authors of the history (about 30 000
+    // in the Linux kernel, some 4 MB), and freed with the last walk and page that hold it.
     let bytes = 2 * page
         .iter()
         .chain(&walk.pending)
         .map(commit_bytes)
-        .sum::<usize>();
+        .sum::<usize>()
+        + walk.names.bytes();
     let mut kept = kept_first_pages();
     let kept = kept.get_or_insert_with(Default::default);
     let pages = &mut kept.by_root;
@@ -1288,6 +1319,8 @@ struct HistoryWalk {
     /// Solo mode: the stashes not among the tips; one based on a commit walked later would
     /// have been a tip of a full read.
     solo_stashes: Vec<Stash>,
+    /// The names of the rows given, each kept once.
+    names: Names,
 }
 
 #[derive(Clone)]
@@ -1389,6 +1422,7 @@ impl HistoryWalk {
                             log_args.push(format!("--skip={}", self.walked));
                         }
                         log_args.push(format!("--max-count={}", want));
+                        log_args.push("--encoding=UTF-8".to_string());
                         log_args.push(format!("--format={}", LOG_FORMAT));
                         log_args.extend(self.git_args.iter().cloned());
                         let str_log_args: Vec<&str> = log_args.iter().map(String::as_str).collect();
@@ -1760,7 +1794,13 @@ pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row
         .saturating_add(internal_stash_hashes.len());
     let count_arg = format!("--max-count={}", count_to_fetch);
     let format_arg = format!("--format={}", LOG_FORMAT);
-    let mut log_args = vec!["log".to_string(), "-z".to_string(), count_arg, format_arg];
+    let mut log_args = vec![
+        "log".to_string(),
+        "-z".to_string(),
+        "--encoding=UTF-8".to_string(),
+        count_arg,
+        format_arg,
+    ];
     add_user_history_refs(&mut log_args, &stashes);
     let str_log_args: Vec<&str> = log_args.iter().map(String::as_str).collect();
     let output = git_exec(root, &str_log_args)?;
@@ -1771,7 +1811,7 @@ pub fn get_commits(root: &str, offset: usize, limit: usize) -> AppResult<Vec<Row
         .skip(offset)
         .take(limit)
         .collect();
-    Ok(commits.into_iter().map(commit_row).collect())
+    Ok(Names::default().rows(commits))
 }
 
 /// The output of `git <args>`, read in process by `read` when possible; the git command runs
@@ -2151,7 +2191,10 @@ fn read_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetail>>
 #[doc(hidden)]
 pub fn get_commit_detail_cli(root: &str, hash: &str) -> AppResult<Option<CommitDetail>> {
     let format_arg = format!("--format={}", DETAIL_FORMAT);
-    let detail_out = git_exec(root, &["show", "-s", "-z", &format_arg, hash])?;
+    let detail_out = git_exec(
+        root,
+        &["show", "-s", "-z", "--encoding=UTF-8", &format_arg, hash],
+    )?;
 
     let mut detail = parse_commit_detail(&detail_out, Vec::new());
 
@@ -2469,6 +2512,7 @@ fn search_commits_universal(
             "-z".to_string(),
             "-i".to_string(),
             format!("--max-count={}", max_fetch + 50),
+            "--encoding=UTF-8".to_string(),
             format!("--format={}", LOG_FORMAT),
         ];
         if !parsed_query.authors.is_empty() {
@@ -2557,6 +2601,7 @@ fn search_commits_universal(
             "log".to_string(),
             "-z".to_string(),
             "--no-walk".to_string(),
+            "--encoding=UTF-8".to_string(),
             format!("--format={}", LOG_FORMAT),
         ];
         let hashes: Vec<String> = target_hashes.into_iter().collect();
@@ -2615,6 +2660,7 @@ fn search_commits_universal(
         "--fixed-strings".to_string(),
         format!("--grep={}", q_trimmed),
         count_arg.clone(),
+        "--encoding=UTF-8".to_string(),
         format!("--format={}", LOG_FORMAT),
     ];
     if let Ok(out) = log_in_scope(root, grep_args, &scope_args) {
@@ -2633,6 +2679,7 @@ fn search_commits_universal(
         "--fixed-strings".to_string(),
         format!("--author={}", q_trimmed),
         count_arg,
+        "--encoding=UTF-8".to_string(),
         format!("--format={}", LOG_FORMAT),
     ];
     if let Ok(out) = log_in_scope(root, author_args, &scope_args) {

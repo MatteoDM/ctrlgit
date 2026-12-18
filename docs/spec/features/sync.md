@@ -340,7 +340,9 @@ never forcing silently.
   Rejected**, naming them with their authors, **Integrate and Replace** (`sync.integrate-and-replace`), **Pull**,
   **Force Push…** (`sync.force-push`), *Cancel (Esc)*.
 - **Reads**: the push target fetched first, from where the push goes (a `pushurl` when the remote has one); the commits
-  only it has, their authors and whether the branch ever contained them (its reflog).
+  only it has, their authors and whether the branch ever contained them (its reflog). Their authors and subjects are
+  git's text in UTF-8 (`--encoding=UTF-8`); the *Force Push ↑N* look of the refresh (`ops::rewritten_here`, in
+  process) decodes a commit in ISO-8859-1 as git does and asks git for one in another encoding.
 - **Plan**: replacement: `git push --force-with-lease=<remote ref>:<tip listed> [--set-upstream] <remote>
   refs/heads/<b>:<remote ref>`.
 - **Thread**: background (the read and the push).
@@ -360,6 +362,7 @@ never forcing silently.
   `test_push_ops.rs::replacing_refuses_when_the_remote_moved_since_the_last_fetch_until_it_is_fetched`,
   `test_push_ops.rs::sync_push_refused__the_report_of_a_push_names_only_the_refs_git_updated`,
   `test_push_ops.rs::sync_push_refused__a_stale_replacement_that_sent_a_tag_records_it`,
+  `test_push_ops.rs::sync_push_refused__a_rewritten_latin1_commit_is_named_as_git_names_it`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch`,
   `remotes.rs::e2e_own_commits_from_another_computer_are_pulled_first_and_replaced_only_when_confirmed`,
   `remotes.rs::e2e_a_force_push_or_pull_asked_for_a_branch_never_acts_on_one_checked_out_since`.
@@ -373,6 +376,8 @@ Acceptance:
 - [ ] If someone pushed after the last fetch, nothing is replaced and the status says *Nothing pushed: … push again to
       see what is new there*.
 - [ ] A colleague's commit on the remote opens **Push Rejected** naming its author.
+- [ ] A rewritten commit written in ISO-8859-1 by *José Müller* is named so in the **Force Push** dialog, as `git log`
+      names it.
 - [ ] A branch checked out elsewhere since the dialog opened is not pushed, and the status says so.
 - [ ] With `push.followTags` and a new annotated tag, a push refused because the remote moved says *Pushed tag 'v1';
       not done: …*, not *Nothing pushed*, and the tag shows as on the remote.

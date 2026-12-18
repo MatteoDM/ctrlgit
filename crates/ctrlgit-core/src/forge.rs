@@ -174,6 +174,12 @@ pub const CLI_PATH_ENV: &str = "CTRLGIT_CLI_PATH";
 /// installers, npm, Cargo, Scoop and WinGet. Only in the folders of [`CLI_PATH_ENV`] when it is
 /// set.
 pub fn find_cli_binary(name: &str) -> Option<PathBuf> {
+    // A probe per PATH folder and install folder: counted on the window's thread (M3).
+    crate::git::exec::disk_read("a CLI looked up on PATH", || find_cli_binary_counted(name))
+}
+
+/// [`find_cli_binary`], once counted.
+fn find_cli_binary_counted(name: &str) -> Option<PathBuf> {
     if let Some(folders) = std::env::var_os(CLI_PATH_ENV) {
         // Empty: nowhere (`which` would read an empty entry as the current folder).
         if folders.is_empty() {

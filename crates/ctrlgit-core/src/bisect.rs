@@ -197,7 +197,7 @@ fn parse_commits(out: &str) -> Vec<BisectCommit> {
 }
 
 fn log(root: &str, args: &[&str]) -> AppResult<Vec<BisectCommit>> {
-    let mut full = vec!["log", LOG_FORMAT];
+    let mut full = vec!["log", "--encoding=UTF-8", LOG_FORMAT];
     full.extend_from_slice(args);
     Ok(parse_commits(&git_exec(root, &full)?))
 }
