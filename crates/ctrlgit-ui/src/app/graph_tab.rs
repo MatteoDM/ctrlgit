@@ -1769,6 +1769,10 @@ impl CtrlGitApp {
                             let busy = self.more_commits_epoch == Some(self.graph_rows_epoch);
                             if !self.is_refreshing && !busy && repo.has_more {
                                 self.load_more_commits(MORE_COMMITS_PAGE);
+                            } else {
+                                // Not asked this frame: the reason is not another read's.
+                                #[cfg(test)]
+                                crate::test_trace::take_reason();
                             }
                         }
                     }

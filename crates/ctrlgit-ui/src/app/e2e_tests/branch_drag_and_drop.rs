@@ -691,7 +691,14 @@ fn branch_drag_and_drop__branches_diverged_atop_a_history_longer_than_the_page_a
                 },
             );
             let rows = d.app.repo_state.as_ref().map_or(0, |repo| repo.rows.len());
-            assert!(rows < 300, "a page of the history: {rows} rows");
+            // What read the rows, and why more were asked: the whole history was there once on
+            // CI (macOS, 0.34 phase 4b, not reproduced).
+            assert!(
+                rows < 300,
+                "a page of the history: {rows} rows, commit limit {}; the reads:\n{}",
+                d.app.commit_limit,
+                crate::test_trace::notes("graph")
+            );
             let note = |d: &Driver| {
                 d.app
                     .branch_drop_menu

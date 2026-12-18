@@ -2262,6 +2262,69 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   `GIT_CONFIG_GLOBAL` lo sostituisce, non conta più come configurazione cambiata (`user_config_files`). È la pista più
   probabile per *changed while it was opened*, non una causa provata: 40 giri del binario, tre alla volta, tutti
   passati. Resta la regola delle tre suite.
+- [ ] **Test instabile `e2e_pull_requests_turned_off_mid_read_ignore_the_late_answer`** (`e2e_tests/remotes.rs`, CI
+  Linux, run `50316049401` tentativo 1, 18/12/2026; fase 4b del piano 0.34, **non riprodotto**). Fallisce l'ultima
+  asserzione (`remotes.rs:3170`), non quella dopo lo spegnimento: riaccese le pull request, la lista arriva (`asked == 2`)
+  ma due frame dopo la sezione dice *PULL REQUESTS (1) Loading...* invece di *#12: Fix the build*. Quindi è partita
+  una **terza** lettura dopo la seconda risposta, e il server del test la tiene ferma (aspetta un terzo `release`).
+  Chi la fa partire non è trovato: leggendo il codice, le sole vie dopo una lista letta sono un refresh completo
+  (`refresh_state_with_status`, che chiama sempre `auto_load_pull_requests`, anche da `pending_full_refresh`), un
+  refresh completo con `prev_forge != detected_forge`, il cambio di scheda, la palette, i clic; da guardare per prime
+  `messages.rs:984-990`, che gira su ogni risposta di refresh con uno stato nuovo, anche incrementale, e
+  `pending_full_refresh` (`messages.rs:1415`, `refresh.rs:219-222`). Il figlio sulla CI
+  è durato 0,38 s: niente fetch automatico (3 s) né refresh periodico (5 s). Provato, sempre 2 letture: 30 giri sotto
+  carico (12 processi che girano a vuoto su 6 core), 96 giri a 12 copie per volta, tre suite e2e intere di
+  `ctrlgit-ui` con la traccia (backtrace di ogni `load_pull_requests_in`, ogni refresh avviato, pendente e ricevuto),
+  16 giri con il thread del refresh (50–1000 ms) o quello delle pull request (200–300 ms) rallentati apposta. Non
+  viene dalla 3b: il test è del 21/11 e la 3b non tocca pull request né refresh. **Decisione di Matteo** (18/12/2026,
+  fase 4b): le asserzioni diventano diagnostiche. Se falliscono, dicono quante letture hanno raggiunto il server e,
+  per ogni lettura partita, l'epoca, se un refresh era in corso o in attesa e la catena delle chiamate fino al codice
+  del test; per ogni risposta, se è stata presa o scartata, con l'errore se ce n'è uno (`src/test_trace.rs`, solo nei
+  test: i simboli si leggono solo per il messaggio). **Prossimo passo**:
+  al prossimo fallimento sulla CI, leggere nel messaggio chi ha avviato la terza lettura e correggere la causa.
+- [ ] **Test instabile `branch_drag_and_drop__branches_diverged_atop_a_history_longer_than_the_page_are_said_diverged`**
+  (`e2e_tests/branch_drag_and_drop.rs:694`, CI macOS, run `50316049401` tentativo 1, 18/12/2026; fase 4b del piano
+  0.34, **non riprodotto**). Con `initial_load_commits: 100` il grafico ha 305 righe, cioè tutta la storia, subito
+  dopo `Driver::open_with_config`, e nel figlio non è partito nessun processo git oltre ai due `config --list` (uno per
+  ciascuna delle due app che `open_with` costruisce): le righe in più vengono da una lettura in processo, quindi da
+  `load_more_commits` (una pagina aggiunta, o la storia riletta con un limite più grande). Sul nodo Linux il grafico non
+  chiede mai la pagina: traccia di `wants_more` e di `load_more_commits`, 24 giri sotto carico, 12 con eventi del
+  watcher finti subito dopo l'apertura (come FSEvents, che consegna in ritardo), 3 con ogni git rallentato di 0,4 s
+  (le date dei commit "adesso" cambiano rapporto con quelle fisse del 2023), 6 con il refresh rallentato di 200–800 ms:
+  nessuna richiesta. La cache delle prime pagine (`KEPT_FIRST_PAGES_BY_ROOT`) ha il limite nella chiave: non è lei.
+  È lo stesso innesco senza causa di `e2e_tests/graph.rs:374` (*the suite once found 550 rows on a loaded machine,
+  from a trigger not found*), dove il test lo tollera. Se è un difetto vero, all'apertura su una macchina lenta si
+  legge una pagina in più. Non viene dalla 3b (test del 13/12). **Decisione di Matteo** (18/12/2026, fase 4b):
+  l'asserzione diventa diagnostica, come quella del test qui sopra. Se fallisce, dice le righe e il `commit_limit`, poi
+  ogni lettura completa applicata (righe, `has_more`, limite) e ogni richiesta di altre righe: quante, se aggiunte come
+  pagina o con la storia riletta, perché il grafico le ha chieste (le righe disegnate vicino alla fine, la riga in
+  cima da ritrovare, un clic) e la catena delle chiamate fino al codice del test; e ogni pagina scartata o non
+  aggiunta. Se dice che la prima lettura completa ha già dato tutte le righe con il limite 100, la causa è nel core
+  (`page_len`, la prima pagina tenuta in `repo.rs`), che queste note non seguono. **Prossimo passo**: al prossimo
+  fallimento sulla CI, leggere nel messaggio da dove vengono le righe in più e correggere la causa.
+- [ ] **Test instabile `submodules::e2e_a_nested_repository_with_no_commit_has_its_menu_off_before_its_panel_is_read`**
+  (trovato nella fase 4b del piano 0.34, 18/12/2026, una volta in tre suite e2e intere sul nodo Linux, senza carico in
+  più): *its panel was read already: the test checks nothing* (`submodules.rs:1991`). Il pannello è già letto quando il
+  test controlla il menu frame per frame. Non cercato: fuori dai quattro test della fase.
+- [ ] **Test instabile `stop_view::operation_panel__a_rebase_stopped_at_an_edit_or_a_break_says_no_conflict`**
+  (trovato nella fase 4b del piano 0.34, 18/12/2026, sul nodo Windows, una volta: i test di `ctrlgit-ui --lib`, 1536
+  passati e questo fallito). Fallisce `run_until("the break read")` dopo 30 s (`stop_view.rs:756`): dopo
+  `git rebase --continue` fuori dall'app e `refresh_incremental`, lo stato non dice mai fermo a un `break` senza
+  commit. Non viene dalle note diagnostiche della fase 4b: il repository ha due commit, nessun servizio e nessuna
+  pagina in più, quindi nessuna nota con backtrace; nella suite Windows intera della stessa fase era passato. Non
+  rilanciato finché passa. **Prossimo passo**: capire se la lettura incrementale può non vedere il passo del rebase
+  (granularità degli mtime su Windows, `operation_detail` letto prima che git scriva `done`), con una prova che lo
+  riproduca.
+- [ ] **Test e2e che finiscono mentre un job scrive ancora** (fase 4b del piano 0.34, 18/12/2026). Un discard con il
+  cestino sposta i file nel cestino *prima* di `git restore`, che poi scrive `.git/index.lock`: i test che aspettavano
+  solo i file spariti finivano con il job ancora in corso (20 giri su 20, `index.lock` già presente in 11), e sulla CI
+  macOS il lock restava nell'area mentre la si cancellava. Corretti i tre di `e2e_tests/changes.rs` che lo facevano
+  (aspettano `jobs_and_their_refresh_done`). Resta da passare gli altri test che chiudono su una condizione del disco
+  dopo un'azione che lancia git, o da far aspettare al `Driver`, quando la prova finisce, che nessun job giri più (con un
+  limite, e non durante un panic).
+- [ ] **Commento fuori posto in `git/inproc.rs`** (fase 3b, trovato nella fase 4b): il commento `///` di
+  `the_pool_still_serves_after_a_panic_poisoned_its_lock` è finito sopra il test nuovo
+  `the_user_configuration_is_the_global_file_git_reads`, che non ne ha uno suo. Da rimettere a posto.
 - [ ] **`exercise_window` alla finestra minima** (review 2026-11-18, fase 11): `Driver::window`
   conta come "dentro" un dialogo anche i controlli della finestra principale che copre; per
   provare tutti i dialoghi a 800×500 servono i controlli presi dall'albero di AccessKit (review

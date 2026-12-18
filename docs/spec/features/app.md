@@ -368,6 +368,7 @@ bar said.
 - **Tested by**: `exec.rs::a_password_in_a_url_is_not_shown_in_the_console`,
   `exec.rs::a_token_given_as_the_user_of_a_url_is_not_shown_in_the_console`,
   `exec.rs::only_warnings_of_commands_that_worked_need_attention`, `exec.rs::a_stop_on_conflicts_is_not_an_error`,
+  `exec.rs::app_git_console__entries_are_kept_in_the_order_of_their_ids`,
   `console.rs::messages_are_kept_once_when_repeated_and_the_oldest_go_first`,
   `e2e_tests/tools.rs::e2e_console_resize_handle_stays_reachable_at_minimum_height`.
 
