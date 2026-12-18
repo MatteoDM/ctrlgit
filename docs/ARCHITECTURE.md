@@ -992,7 +992,10 @@ per `LatestReader`, a fixed number of Compare readers, one Git action per reposi
   appended (`app/refresh.rs`, whose cursor is taken out of it while the page is read), and a cached state given back
   with its tab (`app/repo_tabs.rs`).
 - **The settings** change through Settings and the actions that remember something (a recent repository, a hidden
-  ref); each change saves the whole `AppConfig` (`config::save_config`), and `on_exit` saves it once more.
+  ref); each change saves (`config::save_config`, through `CtrlGitApp::save_settings`, which says a failure), and
+  `on_exit` saves once more. A save rereads `config.json` under the lock of `config.json.lock` and writes a three-way
+  merge of the settings as this process last read or wrote them (`AppConfig::file_base`), the file now and its own
+  (`config_merge.rs`, D28); a file that could not be read is never written (`AppConfig::file_unread`, D29).
 - **Inside `ctrlgit-core`, per process**: the Git Console's log (`exec`), the in-process reader's pooled handles
   and cache (`inproc`, `inproc_cache`), the status reader's timings (`status_choice`), the secrets (`secrets`), the
   session's credentials (`credential_cache`), the git executable chosen, the forge hosts known.

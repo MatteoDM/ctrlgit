@@ -930,9 +930,9 @@ impl CloneRepoModal {
 }
 
 /// Saves the configuration when the window changed it (an account's token or sign-in).
-fn save_if(changed: bool, config: &CtrlGitConfig) {
+fn save_if(changed: bool, config: &mut CtrlGitConfig) {
     if changed {
-        let _ = ctrlgit_core::config::save_config(config);
+        crate::settings::save_settings(config);
     }
 }
 

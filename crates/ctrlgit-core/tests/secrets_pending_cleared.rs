@@ -96,7 +96,7 @@ fn a_token_cleared_before_the_keychain_answered_stays_cleared() {
 
     // The user clears the GitHub token in Settings before the keychain answered.
     config.integrations.github.token.clear();
-    save_config(&config).expect("saved");
+    save_config(&mut config).expect("saved");
 
     keychain.gate.open();
     let deadline = Instant::now() + Duration::from_secs(10);

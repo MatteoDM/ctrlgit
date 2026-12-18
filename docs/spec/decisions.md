@@ -460,6 +460,52 @@ Cost: a stop is a rebase for git and in the reflog (*rebase (pick)*), so `git ch
 
 *Matteo, 13/12/2026 (0.32, phase 6; was Q12).*
 
+
+## D28 — Instances merge their settings when they save
+
+Several CtrlGit processes share `config.json`. Each save reads the file again under a lock between processes
+(`config.json.lock`, held only while the file is read, merged and written) and makes a three-way merge: the settings as
+this instance last read or wrote them, the file as it is now, and this instance's settings. A setting changed on one
+side keeps that side's value (a list in its order); changed on both, the instance saving wins, unless it removed what
+the other changed, which stays. Lists and per-repository maps changed on both sides merge item by item (recent, trusted, hidden refs, groups, first-parent,
+AI instructions, worktree lists, links, self-hosted servers); a custom theme is one whole. The keys of the window
+(open tabs, last repository, panel widths and visibility, the sidebar's open sections, the merge tool's split) are
+always the saver's. The saving instance does not take the other's changes into memory: it sees them at its next
+start. `commit-messages.json` gets a per-repository union in phase 3b of the 0.34 plan.
+
+Why: two windows change the same lists all the time (a repository opened or trusted in each), and with the last save
+winning one of them was forgotten without a word (`settings.save`).
+
+Rejected: one window that hands a second launch to the first (a product change, to be decided apart); a lock without
+a merge (the second save would still write its stale copy).
+
+Cost: each save reads the file once more; keys are written in alphabetical order.
+
+*Matteo, 18/12/2026 (0.34 plan, phase 3; was Q4).*
+
+## D29 — A settings file that cannot be read is never written over
+
+A `config.json` that is there but cannot be read is read again five times, 100 ms apart. If it still cannot be read,
+CtrlGit starts on the default settings and never writes the file, on exit neither; a banner above the graph says so,
+with the path, the error, **Retry** and **Show in Folder** (also *Preferences: Retry Reading the Settings File*). A
+successful Retry takes the file's settings with what was changed since laid over them (its tabs and layout too), and
+saving starts again. A
+file that opens but is not JSON is copied to a dated backup first, then written as before; without its backup, it is
+treated as unreadable. Backups are dated (`config.<date>-<time>.json.bak`), the ten latest kept. Values that a newer
+version wrote and this one cannot read are written back as they were, and a newer version's servers keep their
+keychain tokens (was Q5b of the 0.34 plan).
+
+Why: on Windows a file read while another instance renames its save into place fails for a moment, and the next save
+wrote the defaults over every preference, recent repository and trusted folder of the user (`settings.read`).
+
+Rejected: a backup of the defaults and a save anyway (the user's file would still be replaced); one `config.json.bak`
+(a second repair overwrote the first one's copy).
+
+Cost: up to 0.4 s more at a start that meets a file being renamed; changes made while the file cannot be read last
+until CtrlGit closes unless Retry reads it.
+
+*Matteo, 18/12/2026 (0.34 plan, phase 3; was Q5 and Q5b).*
+
 ## Open questions
 
 - **Q1** — Why is every HTTP request a `curl` process rather than a Rust HTTP client in the process? Each request pays
@@ -472,12 +518,6 @@ Cost: a stop is a rebase for git and in the reflog (*rebase (pick)*), so `git ch
   antivirus? On the Windows node it is 1.04 to 1.16 times since the walk for untracked files runs on several
   threads (phase 1 of the 0.32 plan, `docs/reviews/MISURA_FASE1_0.32.md`); the *Performance Report* of the work
   computer is awaited (roadmap, *Alta priorità*; D3; area `repo.`).
-- **Q4** — Several CtrlGit processes share `config.json` and `commit-messages.json` with no lock between processes,
-  and each saves its whole copy: the last to save wins. Is the answer the "one window" roadmap item, a merge on save,
-  or a lock ([data.md](data.md#how-it-is-written); areas `settings.` and `repo.`)?
-- **Q5** — A `config.json` that exists but cannot be read (permissions, or read on Windows while another process
-  renames it into place) gives the defaults with no backup, and the next save writes them over the file. Should the
-  loader keep the file aside, or refuse to save, in that case ([data.md](data.md#versions); area `settings.`)?
 - **Q6** — `commit-messages.json` has no version, and a file that cannot be parsed is read as empty and replaced at the
   next commit. Is that loss accepted for a history of messages ([data.md](data.md#what-is-stored); area `commit.`)?
 - **Q7** — The avatars' cache on disk has no bound and no eviction, against Rule 6 of the `performance` skill. Should it

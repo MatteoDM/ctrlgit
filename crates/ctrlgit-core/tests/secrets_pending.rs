@@ -92,7 +92,7 @@ fn the_first_load_does_not_wait_for_the_keychain_and_a_save_meanwhile_keeps_its_
 
     // A setting changed before the keychain answered: its empty token deletes nothing.
     config.ui_zoom_factor = 1.25;
-    save_config(&config).expect("saved");
+    save_config(&mut config).expect("saved");
     assert!(
         !fill_pending_secrets(&mut config),
         "nothing to fill while the keychain is read"
@@ -108,7 +108,7 @@ fn the_first_load_does_not_wait_for_the_keychain_and_a_save_meanwhile_keeps_its_
     assert_eq!(config.integrations.github.token, "ghp_saved");
     assert!(!fill_pending_secrets(&mut config), "only once");
 
-    save_config(&config).expect("saved");
+    save_config(&mut config).expect("saved");
     ctrlgit_core::secrets::flush(Duration::from_secs(10));
     assert_eq!(
         keychain

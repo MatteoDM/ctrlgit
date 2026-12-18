@@ -458,7 +458,7 @@ impl CtrlGitApp {
             SidebarAction::RemoveRepo(path) => self.remove_repository_from_list(path),
             SidebarAction::MoveRepoToCategory { path, category } => {
                 self.config.move_repo_to_group(&path, &category);
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
                 self.set_status_named(format!("Moved {} to {category}", repo_display_name(&path)));
             }
             SidebarAction::AddRemotePrompt => self.open_add_remote(),
@@ -1163,6 +1163,7 @@ impl CtrlGitApp {
             bisecting: repo.is_some_and(|r| r.bisect.is_some()),
             redo_available: self.redo_available,
             repo_tabs: self.open_repo_tabs.len(),
+            settings_unread: self.config.file_unread.is_some(),
             has_recent_repos: self
                 .config
                 .recent_repos
@@ -1836,7 +1837,7 @@ impl CtrlGitApp {
             PaletteCommand::ToggleMermaidDiagrams => self.toggle_mermaid_diagrams(),
             PaletteCommand::ToggleAi => {
                 self.config.ai.enabled = !self.config.ai.enabled;
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
                 self.set_status(if self.config.ai.enabled {
                     "AI features turned on"
                 } else {
@@ -1845,13 +1846,14 @@ impl CtrlGitApp {
             }
             PaletteCommand::ToggleAiAskBeforeSending => {
                 self.config.ai.ask_before_sending = !self.config.ai.ask_before_sending;
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
                 self.set_status(if self.config.ai.ask_before_sending {
                     "CtrlGit asks before sending anything to the AI"
                 } else {
                     "CtrlGit sends to the AI without asking, unless a secret may be in it"
                 });
             }
+            PaletteCommand::RetryReadingSettings => self.retry_reading_settings(),
             PaletteCommand::PlayStartupAnimation => {
                 // Off only at startup: asked for by name, it plays at the cinematic pace.
                 let pace = match crate::splash::Pace::from_setting(&self.config.startup_animation) {
@@ -1862,7 +1864,7 @@ impl CtrlGitApp {
             }
             PaletteCommand::ToggleMaterialFileIcons => {
                 self.config.material_file_icons = !self.config.material_file_icons;
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
                 self.set_status(if self.config.material_file_icons {
                     "Files and folders show icons by type"
                 } else {
@@ -2200,7 +2202,7 @@ impl CtrlGitApp {
             PaletteCommand::TogglePullRequests => {
                 let on = !self.config.pull_requests_enabled;
                 let closed = self.set_pull_requests_enabled(on);
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
                 self.set_status(match (on, closed) {
                     (true, _) => "Pull requests turned on".to_string(),
                     (false, Some(closed)) => {
@@ -2213,7 +2215,7 @@ impl CtrlGitApp {
             }
             PaletteCommand::TogglePullRequestsAutoLoad => {
                 self.config.pull_requests_auto_load = !self.config.pull_requests_auto_load;
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
                 if self.config.pull_requests_auto_load {
                     self.auto_load_pull_requests();
                     self.set_status("Pull requests are read when a repository opens or refreshes");

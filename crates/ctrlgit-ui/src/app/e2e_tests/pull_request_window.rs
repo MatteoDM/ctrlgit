@@ -143,7 +143,7 @@ fn repo_on_service(
             kind: Some(kind),
             ..Default::default()
         });
-    ctrlgit_core::config::save_config(&d.app.config).expect("save the account");
+    ctrlgit_core::config::save_config(&mut d.app.config).expect("save the account");
     d.app.refresh_state();
     d.settle_until_still();
     (origin, me, d)
@@ -1014,7 +1014,7 @@ fn e2e_create_pull_request_window_closes_when_pull_requests_are_turned_off() {
                     kind: Some(ctrlgit_core::hosting::HostingKind::GitHubEnterprise),
                     ..Default::default()
                 });
-            ctrlgit_core::config::save_config(&d.app.config).expect("save the account");
+            ctrlgit_core::config::save_config(&mut d.app.config).expect("save the account");
             d.app.refresh_state();
             d.run_until("feature checked out", current_branch_is("feature"));
             // The refresh says "Repository refreshed" when it ends: on a slow git (Windows) it

@@ -156,6 +156,8 @@ pub struct PaletteContext {
     pub redo_available: bool,
     pub repo_tabs: usize,
     pub has_recent_repos: bool,
+    /// `config.json` is there but could not be read: the settings are not saved until it is.
+    pub settings_unread: bool,
     /// A recent repository has no tab yet.
     pub recent_not_in_tabs: bool,
     /// The Repositories view is shown in the sidebar.
@@ -457,6 +459,8 @@ pub enum PaletteCommand {
     CheckForUpdates,
     /// Measures CtrlGit on the repository open and copies the numbers (`app/perf_report.rs`).
     PerformanceReport,
+    /// Reads `config.json` again after it could not be read (`settings.read`, decision Q5).
+    RetryReadingSettings,
 }
 
 /// Why nothing of the pull requests runs.
@@ -621,6 +625,7 @@ impl PaletteCommand {
         PaletteCommand::PrevRepoTab,
         PaletteCommand::SwitchRepoTab,
         PaletteCommand::OpenSettings,
+        PaletteCommand::RetryReadingSettings,
         PaletteCommand::OpenIdentitySettings,
         PaletteCommand::OpenAccountsSettings,
         PaletteCommand::OpenSshSettings,
@@ -879,6 +884,7 @@ impl PaletteCommand {
             PaletteCommand::OpenInEditor => "Repository: Open in External Editor",
             // It closes Settings too, as the other toggles say.
             PaletteCommand::OpenSettings => "Preferences: Toggle Settings",
+            PaletteCommand::RetryReadingSettings => "Preferences: Retry Reading the Settings File",
             PaletteCommand::OpenIdentitySettings => {
                 "Preferences: Git Identity, Commit Signing and Template"
             }
@@ -1086,6 +1092,7 @@ impl PaletteCommand {
                 | CloneRepo
                 | InitRepo
                 | CheckForUpdates
+                | RetryReadingSettings
                 | NewTab
                 | CloseRepoTab
                 | NextRepoTab
@@ -1406,6 +1413,9 @@ impl PaletteCommand {
                 Some("Only one tab is open")
             }
             OpenRecent | OpenRecentHere if !c.has_recent_repos => Some("No recent repositories"),
+            RetryReadingSettings if !c.settings_unread => {
+                Some("The settings file was read: the settings are saved")
+            }
             OpenRecentInBackground if !c.recent_not_in_tabs => {
                 Some("Every recent repository is open in a tab")
             }
@@ -1576,6 +1586,7 @@ impl PaletteCommand {
             RangeDiffPrevious | RangeDiffUpstream => Codicon::GitCompare,
             CheckForUpdates => Codicon::ArrowUp,
             PerformanceReport => Codicon::Info,
+            RetryReadingSettings => Codicon::Refresh,
         }
     }
 }
@@ -2551,6 +2562,7 @@ mod tests {
             redo_available: true,
             repo_tabs: 2,
             has_recent_repos: true,
+            settings_unread: true,
             recent_not_in_tabs: true,
             repositories_view: true,
             other_categories: true,

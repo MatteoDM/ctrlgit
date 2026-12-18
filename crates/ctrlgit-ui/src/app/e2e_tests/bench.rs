@@ -1769,3 +1769,100 @@ fn bench_conflict_sides() {
     );
     eprintln!("git processes per restart: {processes:?}");
 }
+
+/// What dragging a slider of Settings costs the window (`settings.save`, RS4): *Scroll Speed*
+/// dragged over 60 frames, with a `config.json` of 15 recent repositories read at the start.
+/// Prints how many times the settings were saved, the longest and the median frame of the drag
+/// and of the frame that lets it go, and the whole drag:
+/// `cargo test --release -p ctrlgit-ui --lib bench_settings_slider_drag -- --ignored --nocapture`.
+#[test]
+#[ignore = "benchmark"]
+fn bench_settings_slider_drag() {
+    isolate_bench_config();
+    let config_dir =
+        std::env::temp_dir().join(format!("ctrlgit_bench_slider_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&config_dir);
+    fs::create_dir_all(&config_dir).unwrap();
+    // SAFETY: before the app and its threads start; the benchmarks run one at a time.
+    unsafe { std::env::set_var(ctrlgit_core::config::CONFIG_DIR_ENV, &config_dir) };
+    let saved = CtrlGitConfig {
+        recent_repos: (0..15)
+            .map(|i| format!("/work/repository-{i:02}"))
+            .collect(),
+        trusted_repositories: (0..15)
+            .map(|i| format!("/work/repository-{i:02}"))
+            .collect(),
+        ..bench_config()
+    };
+    fs::write(
+        config_dir.join("config.json"),
+        ctrlgit_core::config::export_config_to_string(&saved).unwrap(),
+    )
+    .unwrap();
+    let config = ctrlgit_core::config::load_config();
+    let ctx = egui::Context::default();
+    ctx.enable_accesskit();
+    let app = CtrlGitApp::started(&ctx, None, config);
+    let mut d = Driver::around(ctx, app);
+    d.app.active_tab = AppTab::Settings;
+    d.app.settings_state.search_query = "trackpad".into();
+    d.settle();
+    d.settle();
+    let slider = d
+        .widgets
+        .iter()
+        .find(|w| w.label == "Scroll Speed" && w.role == Role::Slider)
+        .map(|w| w.rect)
+        .expect("the Scroll Speed slider");
+    let from = pos2(slider.left() + 2.0, slider.center().y);
+    let to = pos2(slider.right() - 2.0, slider.center().y);
+    let saves = ctrlgit_core::config::saves_so_far();
+    d.step(vec![Event::PointerMoved(from)]);
+    let mut times = Vec::new();
+    let started = std::time::Instant::now();
+    let mut timed = |d: &mut Driver, events: Vec<Event>| {
+        let frame = std::time::Instant::now();
+        d.step(events);
+        times.push(frame.elapsed());
+    };
+    timed(
+        &mut d,
+        vec![Event::PointerButton {
+            pos: from,
+            button: PointerButton::Primary,
+            pressed: true,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    for i in 1..=60 {
+        timed(
+            &mut d,
+            vec![Event::PointerMoved(from + (to - from) * (i as f32 / 60.0))],
+        );
+    }
+    timed(
+        &mut d,
+        vec![Event::PointerButton {
+            pos: to,
+            button: PointerButton::Primary,
+            pressed: false,
+            modifiers: Modifiers::NONE,
+        }],
+    );
+    let whole = started.elapsed();
+    let release = *times.last().unwrap();
+    let mut drag: Vec<Duration> = times[..times.len() - 1].to_vec();
+    drag.sort();
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    eprintln!(
+        "slider dragged over 60 frames: {} saves; drag frames median {:.2} ms, max {:.2} ms; \
+         the release frame {:.2} ms; the whole drag {:.1} ms (scroll speed {})",
+        ctrlgit_core::config::saves_so_far() - saves,
+        ms(drag[drag.len() / 2]),
+        ms(*drag.last().unwrap()),
+        ms(release),
+        ms(whole),
+        d.app.config.scroll_speed,
+    );
+    let _ = fs::remove_dir_all(&config_dir);
+}

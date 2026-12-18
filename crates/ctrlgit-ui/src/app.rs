@@ -3265,7 +3265,7 @@ impl CtrlGitApp {
                         let text = format!("{}  {}", if selected { "◉" } else { "○" }, option.menu_label());
                         if ui.add(egui::Button::selectable(selected, text)).clicked() {
                             self.config.toolbar_fetch_action = option.config_value().to_string();
-                            let _ = ctrlgit_core::config::save_config(&self.config);
+                            self.save_settings();
                             self.set_status(format!(
                                 "The toolbar button now runs: {}",
                                 option.menu_label()
@@ -4180,7 +4180,7 @@ impl CtrlGitApp {
             self.files_inspector_override = Some(!visible);
         } else {
             self.config.show_inspector = !self.config.show_inspector;
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
         }
     }
 
@@ -4193,7 +4193,7 @@ impl CtrlGitApp {
             self.code_sidebar_override = Some(!visible);
         } else {
             self.config.show_sidebar = !self.config.show_sidebar;
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
         }
     }
 
@@ -5614,7 +5614,7 @@ impl eframe::App for CtrlGitApp {
             // Chosen in the dialog: the setting follows, for every key, as in Settings → SSH.
             if let Some(remember) = shown.remember {
                 self.config.ssh_passphrase_storage = remember.setting().to_string();
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
             }
         }
         // A copy made in a menu last frame says so; the menus that copy a full path read the root.
@@ -5661,6 +5661,7 @@ impl eframe::App for CtrlGitApp {
         }
         self.stop_ai_turned_off();
         self.fill_pending_secrets();
+        self.say_failed_saves(&ctx);
         self.say_keychain_given_up();
         crate::external_editor::publish_tools(
             &ctx,
@@ -5972,11 +5973,11 @@ impl eframe::App for CtrlGitApp {
             }
             // Saved once, when the drag ends: `dragged()` is already false on the release frame.
             if sb_sep_resp.drag_stopped() {
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
             }
             if sb_sep_resp.double_clicked() {
                 self.config.sidebar_width = 240.0;
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
             }
         }
 
@@ -6405,7 +6406,7 @@ impl eframe::App for CtrlGitApp {
         // A column drag changes the config on every frame; save once the button is up.
         if self.graph_columns_unsaved && !ui.input(|i| i.pointer.any_down()) {
             self.graph_columns_unsaved = false;
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
         }
 
         // Last, over everything else the frame drew.
@@ -6430,7 +6431,7 @@ impl eframe::App for CtrlGitApp {
     /// Saves the configuration once more on the way out, for anything changed since the last
     /// save (a width still being dragged, say).
     fn on_exit(&mut self) {
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
         // A passphrase just typed is checked and handed to the secrets first (when it goes to
         // the keychain); then a token typed just before closing is still to be written there.
         ctrlgit_core::ssh::passphrase::settle(Duration::from_secs(2));
@@ -6603,6 +6604,12 @@ fn render_too_large_diff(ui: &mut egui::Ui, size: u64) -> bool {
 pub(crate) const KEYCHAIN_GIVEN_UP: &str = "The system keychain did not answer in 5 s: CtrlGit goes on without the tokens and passwords saved there until it closes";
 
 fn config_problem_message(problem: &ConfigProblem) -> String {
+    if let Some(why) = &problem.not_read {
+        return format!(
+            "Could not read config.json ({why}): CtrlGit started with the default settings and \
+             will not write over the file until it is read (Retry, above the graph)."
+        );
+    }
     let what = if problem.unreadable {
         "Could not read config.json: the settings are back to their defaults.".to_string()
     } else if !problem.lost.is_empty() {
@@ -6965,6 +6972,7 @@ mod action_tests {
             lost: lost.iter().map(|s| s.to_string()).collect(),
             not_utf8,
             backup: Some(std::path::PathBuf::from("config.json.bak")),
+            not_read: None,
         };
         for (problem, says) in [
             (problem(true, &[], false), "back to their defaults"),
@@ -7873,6 +7881,7 @@ mod click_reads;
 mod coauthors;
 mod commit_links;
 mod compare_view;
+mod config_file;
 mod conflict_preview;
 mod conflicts;
 use conflicts::KeptVersion;

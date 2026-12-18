@@ -1520,7 +1520,7 @@ pub fn render_sidebar(
                 {
                     let name = state.new_group_buffer.trim().to_string();
                     config.add_group(&name);
-                    let _ = ctrlgit_core::config::save_config(config);
+                    crate::settings::save_settings(config);
                     state.show_new_group_row = false;
                     // From *Move to Category → New Category…*: the repository goes into it.
                     if let Some(path) = state.new_group_for_repo.take() {
@@ -2009,11 +2009,11 @@ pub fn render_sidebar(
             }
             if let Some((old, new)) = group_rename {
                 config.rename_group(&old, &new);
-                let _ = ctrlgit_core::config::save_config(config);
+                crate::settings::save_settings(config);
             }
             if let Some(del) = group_to_delete {
                 config.remove_group(&del);
-                let _ = ctrlgit_core::config::save_config(config);
+                crate::settings::save_settings(config);
             }
         });
 
@@ -4442,7 +4442,7 @@ Right-click for options",
     });
 
     if state.sections() != sections_before && remember_sections(state, config) {
-        let _ = ctrlgit_core::config::save_config(config);
+        crate::settings::save_settings(config);
     }
 
     state.keys.end();

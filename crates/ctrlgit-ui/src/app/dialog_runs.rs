@@ -136,7 +136,7 @@ impl CtrlGitApp {
             Some(DialogRun::TrustRepository { path, key }) => {
                 if !ctrlgit_core::trust::is_trusted(&self.config.trusted_repositories, &key) {
                     self.config.trusted_repositories.push(key);
-                    let _ = ctrlgit_core::config::save_config(&self.config);
+                    self.save_settings();
                 }
                 self.open_repository_now(path);
             }

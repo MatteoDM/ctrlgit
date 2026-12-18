@@ -159,10 +159,10 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   RS9 tolto, RS2 resta solo per `settings.import` e passa a M2.
 - [ ] **M2 — Impostazioni che non si perdono mai**
   ([M2](spec/roadmap.md#m2--settings-that-are-never-lost)): 3 schede, i rischi RS2 (`settings.import`, da M1), RS3
-  e RS13. Il
-  `config.json` illeggibile sovrascritto con i valori di partenza, più istanze senza lock, i test che
-  leggono la configurazione git dello sviluppatore. Serve prima la risposta di Matteo a Q4–Q6 di
-  [`decisions.md`](spec/decisions.md#open-questions). **M.**
+  e RS13. Fase 3 del piano 0.34 (18/12/2026): `settings.read` e `settings.save` *Documented*, `config.json` illeggibile
+  mai scritto (D29, *Retry*), più istanze con lock e merge a tre (D28), backup datati, il cursore salvato al rilascio;
+  i due criteri d'uscita su `config.json` hanno i loro test. Resta la fase 3b: `settings.import`,
+  `commit-messages.json` (Q6, RS3), i test che leggono la configurazione git dello sviluppatore (RS13). **M.**
 - [ ] **M3 — La finestra non aspetta mai** ([M3](spec/roadmap.md#m3--the-window-never-waits)): 14
   schede, i rischi RS4, RS5 e RS14 (i budget). git e il disco ancora sul thread della finestra
   (`commit.gpgSign` all'apertura, `rev-list --count`, la vista di un file letta per intero, il
@@ -862,6 +862,16 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   CtrlGit già aperto apre una seconda finestra, che riprende le schede dalle stesse impostazioni;
   Client B e Client A aprono la cartella in una scheda della finestra aperta (serve un canale tra i
   processi: named pipe o socket).
+- [ ] **`config.json`, ciò che la fase 3 della 0.34 lascia fuori** (18/12/2026):
+  - i campi di testo di Settings salvano a ogni tasto (il cursore ora salva al rilascio); con il merge un salvataggio
+    costa una lettura e una scrittura (su un `config.json` di 144 KB, 1,6 ms contro 0,5 ms prima su Linux, 3,7 ms
+    contro 2,0 ms sul nodo Windows);
+  - `Ctrl` + rotella salva a ogni fotogramma in cui lo zoom cambia (`app/messages.rs`);
+  - nessun `fsync` prima del rename: un'interruzione di corrente subito dopo un salvataggio può lasciare il file
+    vuoto su alcuni file system (il backup datato c'è solo per un file rovinato letto all'avvio);
+  - la barra *Settings are not being saved* sta sopra il grafo e la prima schermata, non sopra *Compare* e *Reflog*
+    (come quella di *Git was not found*);
+  - una finestra di CtrlGit 0.33 o precedente aperta insieme scrive ancora il file intero.
 - [ ] **Windows: *Discard* con il Cestino, ciò che resta** (era nella sezione 2: è codice;
   [verifica 2026-12-02](reviews/VERIFICA_WINDOWS_2026-12-02.md), sezioni 5 e 9): corretti il
   02/12/2026 il rifiuto quando il Cestino non terrebbe i file, la stima

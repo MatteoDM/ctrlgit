@@ -163,7 +163,7 @@ impl CtrlGitApp {
         }
         self.config.remove_repo(&path);
         self.remember_open_tabs();
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
         let removed = format!(
             "Removed {} from CtrlGit (the folder stays on disk)",
             repo_display_name(&path)
@@ -223,7 +223,7 @@ impl CtrlGitApp {
         }
         // Saved now, whatever opens next: a tab closed is not reopened at the next start.
         self.remember_open_tabs();
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
     }
 
     /// *File → New Tab* (Ctrl+T, the tab bar's +): a tab with the first screen, from which a
@@ -328,7 +328,7 @@ impl CtrlGitApp {
         }
         self.open_repo_tabs.push(target);
         self.remember_open_tabs();
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
         self.set_status_named(format!("Opened {name} in a background tab"));
     }
 
@@ -601,7 +601,7 @@ impl CtrlGitApp {
             if self.config.last_opened_repo.as_deref() == Some(path) {
                 self.config.last_opened_repo = None;
             }
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
         }
         self.set_status_named(format!("Not opened: {} ({path})", repo_display_name(path)));
     }
@@ -741,7 +741,7 @@ impl CtrlGitApp {
         // opens as an empty `.git` folder does ([`has_dot_git`]).
         if !blank && !has_dot_git(&path) {
             self.config.remove_repo(&path);
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
             let message = format!("{path} is no longer a Git repository; removed from the list");
             // The new tab shown is as valid as a repository: it stays, with the first screen.
             let current_is_valid = has_dot_git(&self.repo_root)
@@ -1016,7 +1016,7 @@ impl CtrlGitApp {
             self.pending_full_refresh = false;
             self._watcher_handle = None;
             self.remember_open_tabs();
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
             return;
         }
         self.is_refreshing = true;
@@ -1091,7 +1091,7 @@ impl CtrlGitApp {
         if self.config.recent_repos.len() > 15 {
             self.config.recent_repos.truncate(15);
         }
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
 
         if self.config.auto_open_in_editor
             && ctrlgit_core::is_editor_available(&self.config.editor_command)

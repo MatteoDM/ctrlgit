@@ -1016,7 +1016,7 @@ impl CtrlGitApp {
         }
         if !self.config.show_inspector {
             self.config.show_inspector = true;
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
         }
         if self.merge_tool_open() {
             self.conflict_inspector_override = Some(true);
@@ -1052,7 +1052,7 @@ impl CtrlGitApp {
         self.active_tab = AppTab::Graph;
         if !self.config.show_inspector {
             self.config.show_inspector = true;
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
         }
         self.selected_hashes.clear();
         self.selected_hashes.insert("WORKTREE".to_string());

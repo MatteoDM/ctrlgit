@@ -437,8 +437,8 @@ earns it, and run the script again after adding or renaming a card; the statuses
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
-| [`settings.read`](settings.md#settingsread--read-the-settings) | Read the settings | Read | M2 | Differs |
-| [`settings.save`](settings.md#settingssave--save-the-settings) | Save the settings | Operation | M2 | Differs |
+| [`settings.read`](settings.md#settingsread--read-the-settings) | Read the settings | Read | M2 | Documented |
+| [`settings.save`](settings.md#settingssave--save-the-settings) | Save the settings | Operation | M2 | Documented |
 | [`settings.open`](settings.md#settingsopen--the-settings-page) | The Settings page | View | M3 | Differs |
 | [`settings.shortcuts`](settings.md#settingsshortcuts--keyboard-shortcuts-cheat-sheet) | Keyboard shortcuts cheat sheet | View | — | Documented |
 | [`settings.export`](settings.md#settingsexport--export-the-settings-to-a-file) | Export the settings to a file | Operation | M5 | Differs |

@@ -38,7 +38,7 @@ impl CtrlGitApp {
                 .graph_hidden_refs
                 .insert(self.repo_root.clone(), hidden);
         }
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
     }
 
     /// Hides in the graph what the open repository hid when it was last shown.

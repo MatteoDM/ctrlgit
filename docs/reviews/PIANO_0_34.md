@@ -60,7 +60,7 @@ falso (`diff.hex-diff`, fase 8).
 | 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | fatta: 17/12/2026, le cinque schede *Documented*, ognuna con i suoi test che falliscono prima, e `tag.delete-remote` col suo; *Git: Edit Remote URL…* nella palette e la sezione dell'archivio nella guida (D-C); RS9 tolto, RS2 tiene solo `settings.import` e passa a M2; M1 chiusa; una voce nuova in roadmap (*Edit Remote URL e un `pushInsteadOf`*) |
 | 2b | Bersagli sbagliati senza scheda: lo stato che sopravvive al cambio di repository (cursore della sidebar, bisect, il *Save* in coda e tre messaggi), *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M–L | fatta: 18/12/2026, le cinque voci di roadmap chiuse (minori 14 e 21, i 9 nomi ambigui, tutta la voce di `--update-refs`, il `.gitmodules` del commit spinto) e i sei casi del cambio di repository, ognuno con un test che fallisce prima (i sei con un e2e A → cambio → B, in `e2e_tests/switched.rs`); nel registro di `repo_windows.rs` la frase generica è tolta, ogni gruppo di campi dice il suo perché e il cursore della sidebar è fra ciò che il cambio azzera; una voce nuova in roadmap (i nomi oscurati da altri `refs/<x>` in *Compare*, più una nota sulle pieghe di *Compare*); i quattro stati che parlano del repository sbagliato, trovati dalla verifica del registro, sono la fase 2c |
 | 2c | Lo stato che resta dal repository precedente, i casi trovati dalla verifica del registro nella 2b: il fetch in background di A che fa B occupato (`auto_fetch_running`), lo spinner del blame che non finisce in B (`diff_blame_source`), l'ultima frase di A nella barra di B (`status_message`), i job di A che tengono aperto il merge tool di B (`local_jobs_pending`), i commit di un cherry-pick di A selezionati in ritardo (`picked_commits`) | S–M | fatta: 18/12/2026, i cinque casi corretti, ognuno con un e2e A → cambio → B in `e2e_tests/switched.rs` che fallisce prima: il fetch porta la sua radice, la fonte del blame si azzera, la frase della barra di A è ridetta nominando A (una frase che nomina già il suo repository non è nominata di nuovo), i job contati per radice, i commit di un cherry-pick selezionati solo sopra la selezione da cui è partito (anche al ritorno, mai dopo); nel registro di `repo_windows.rs` il gruppo a parte non c'è più; dalla contro-revisione anche `half_done_due` non più azzerato dalla fine di un lavoro di un altro repository, il Performance Report che non parte durante un fetch di qualsiasi repository, un cherry-pick ricordato per repository; una voce nuova in roadmap (il fallimento del fetch di un repository non mostrato) |
-| 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | da fare |
+| 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | fatta: 18/12/2026, `settings.read` e `settings.save` *Documented* (D28, D29); ogni salvataggio rilegge il file sotto un lock fra processi e fa un merge a tre (liste voce per voce, chiavi della finestra di chi salva); un file che c'è ma non si legge è riletto 5 volte e poi mai scritto, uscita compresa, con la barra *Settings are not being saved*, **Retry**, **Show in Folder** e il comando della palette; backup datati, i 10 più recenti; i valori di una versione più nuova riscritti com'erano; niente più scrittura sul posto quando il rename fallisce; gli errori dei salvataggi detti nella barra di stato; il cursore salva al rilascio (prima 26 salvataggi in un trascinamento, dopo 1: Linux, e Windows dove il trascinamento intero passa da 74,2 a 43,9 ms); i due criteri d'uscita di M2 su `config.json` con i loro test, che falliscono senza la correzione; RS3 tiene solo `commit-messages.json`, il cursore esce da RS4, T12 mitigato; tre contro-revisioni, 16 punti corretti (7, 6 e 3), quelli di comportamento con un test; una voce nuova in roadmap (ciò che la fase lascia fuori su `config.json`) |
 | 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | da fare |
 | 4 | Ciò che rompe l'app: crash log senza backtrace, worktree con `-z`, thread senza `run_caught`, immagini, reword a metà operazione | M | da fare |
 | 5 | M6: la guida dice il vero (5 schede: per ognuna si sceglie se cambia il codice o la guida) | S–M | da fare |
@@ -771,3 +771,62 @@ repository lo sostituisce: non seleziona niente (serve la lista dei commit fatti
   pulsante *Retry*; i salvataggi riprendono dopo una lettura riuscita. I backup diventano datati e con un numero
   massimo, invece del solo `config.json.bak`.
 - **Q5b**: le chiavi che questa versione non conosce si tengono e si riscrivono come sono.
+
+### 18/12/2026, fase 3 (le proposte della sessione, tutte e sei sì)
+
+- **Backup**: datati, `config.<AAAAMMGG-HHMMSS>.json.bak` accanto a `config.json`, i 10 più recenti; i
+  `config.v<N>.json.bak` delle migrazioni restano uno per versione; il vecchio `config.json.bak` non si tocca.
+- **Riprove**: 5 letture a 100 ms l'una dall'altra, solo quando la lettura fallisce (al più 0,4 s all'avvio), e le
+  stesse quando il salvataggio rilegge il file per il merge. Un file che non si apre: valori di partenza e
+  `config.json` mai scritto, uscita compresa. Un file che si apre ma non è JSON: backup datato, poi si salva come
+  oggi; se il backup non si scrive, come un file che non si apre.
+- **Il messaggio**: una barra nello stesso posto e stile di *Git was not found* (sopra il grafo e la prima
+  schermata), titolo *Settings are not being saved*, con il percorso e l'errore, pulsanti **Retry** e **Show in
+  Folder**; nella palette *Settings: Retry Reading the Settings File*, solo in quel caso. *Retry* riuscito: le
+  impostazioni lette prendono il posto di quelle di partenza, con sopra (lo stesso merge) ciò che si è cambiato nel
+  frattempo; la barra sparisce e i salvataggi riprendono.
+- **Chiavi della finestra**, di chi salva: `openRepoTabs`, `lastOpenedRepo`, `sidebarWidth`, `inspectorWidth`,
+  `inspector.commitMessageHeight`, le larghezze delle colonne del grafo (`graph.graphWidth`, `refsWidth`,
+  `authorWidth`, `dateWidth`, `shaWidth`), `showSidebar`, `showInspector`, `sidebar.openSections`,
+  `conflicts.panesShare`.
+- **Lo stesso elemento cambiato in modi diversi**: vince l'istanza che salva; tolto da una e cambiato dall'altra,
+  resta con la modifica. Un repository in due gruppi resta in quello di chi salva; un tema personalizzato è
+  un'unità intera.
+- **Cosa si unisce**: voce per voce `recentRepos`, `repoGroups` (i gruppi e i loro repository),
+  `security.trustedRepositories`, `repo.speedupNoteDismissed`, `graph.hiddenRefs` (per repository, e dentro rami, tag
+  e stash), `graph.firstParent`, `ai.repositoryInstructions` (per repository), `worktrees.linkFolders`,
+  `worktrees.copyFiles`, `forge.autolinks`, i server di `integrations.custom_hosts`; le altre impostazioni una per
+  una (una chiave cambiata solo dall'altra finestra resta). L'istanza che salva non carica in memoria le modifiche
+  dell'altra: le scrive nel file, e le vede al prossimo avvio o con *Retry*. Con il merge anche il valore di una
+  chiave nota che una versione più nuova ha cambiato di tipo si riscrive com'era, se non lo si cambia qui (Q5b).
+
+### 18/12/2026, fase 3 (decisioni della sessione e della contro-revisione)
+
+- **Il comando della palette** si chiama *Preferences: Retry Reading the Settings File*, non *Settings: …*: la regola
+  dei prefissi della palette (`TITLE_PREFIXES`) non ha *Settings:*, e le impostazioni stanno sotto *Preferences:*. È
+  elencato in grigio, con il perché, quando il file è stato letto (la convenzione della palette, C5 della 0.33), non
+  nascosto.
+- **Retry unisce anche le chiavi della finestra**: con *Retry* le schede aperte, le larghezze e i pannelli sono quelli
+  del file, salvo quelli cambiati nel frattempo (al salvataggio normale restano di chi salva). Dalla contro-revisione:
+  prima *Retry* scriveva le schede e le larghezze di partenza sopra quelle del file.
+- **Una lista cambiata da una parte sola** si prende com'è, con il suo ordine (il repository riaperto dall'altra
+  finestra resta in cima); voce per voce solo quando l'hanno cambiata tutte e due. **Una voce che manca** in
+  `graph.hiddenRefs` è vuota (CtrlGit non scrive le voci vuote): un ramo rimostrato qui e un altro nascosto là lasciano
+  nascosto solo il secondo. **I gruppi** si riconoscono per nome senza spazi ai lati e senza maiuscole, come li
+  confronta l'app. **I server di una versione più nuova** (un `ctrlgit.integrations` che questa versione non legge)
+  tengono i loro token nel keychain, ma uno che le impostazioni nominano perde il token tolto qui (un'uscita resta
+  un'uscita). Tutti dalla contro-revisione, ognuno con un test.
+- **Dalla seconda contro-revisione** (sulle correzioni): *nascondi tutti i tag* (e *tutti gli stash*) con la sua
+  lista di eccezioni si uniscono come una cosa sola, dalla parte che ha cambiato l'interruttore (prima un `tags` di
+  eccezioni poteva diventare un `tags` di nascosti); una lista che una versione più nuova ha cambiato di forma è un
+  valore solo (mai una lista mista); i token scritti mentre il file non si leggeva restano dopo *Retry*; una voce
+  vuota di `graph.hiddenRefs` non si scrive; l'errore di un salvataggio si dice senza il prefisso *Error:*.
+- **Dalla terza contro-revisione**: anche un token o la chiave dell'AI **tolti** mentre il file non si leggeva restano
+  tolti dopo *Retry* (prima il keychain li rimetteva); due server sullo stesso host prendono il token del primo, come
+  al salvataggio; i server di `integrations.custom_hosts` cambiati da una parte sola si prendono interi.
+- **Il costo del salvataggio**: con il merge ogni salvataggio rilegge il file; quando il file è ancora il testo che
+  questa istanza ha scritto, il merge usa le impostazioni già in memoria invece di rileggerle e controllarle. Su un
+  `config.json` di 144 KB (500 repository recenti e 500 fidati, 20 gruppi, 200 repository con rami nascosti) un
+  salvataggio costa (mediana di 50, release) 1,6 ms su Linux contro 0,5 ms prima, 3,7 ms sul nodo Windows con
+  l'antivirus contro 2,0 ms (`bench_settings_save_large_config`); senza la scorciatoia era 3,5 ms su Linux. I campi
+  di testo che salvano a ogni tasto restano in roadmap.

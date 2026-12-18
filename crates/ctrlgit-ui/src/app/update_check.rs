@@ -145,7 +145,7 @@ impl CtrlGitApp {
                 }
             }
         }
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
     }
 
     /// The release the status bar links to: a newer one, while the setting is on.

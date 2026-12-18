@@ -171,7 +171,7 @@ impl CtrlGitApp {
                         );
                         self.config.commit_message_height = self.inspector_state.message_height;
                         if std::mem::take(&mut self.inspector_state.message_height_changed) {
-                            let _ = ctrlgit_core::config::save_config(&self.config);
+                            self.save_settings();
                         }
                         if let Some(action) = action {
                             match action {
@@ -360,7 +360,7 @@ impl CtrlGitApp {
                                 } => self.commit_staged(message, amend, signoff, gpg_sign, push),
                                 InspectorAction::PushAfterCommitToggled(push) => {
                                     self.config.commit_push_after = push;
-                                    let _ = ctrlgit_core::config::save_config(&self.config);
+                                    self.save_settings();
                                 }
                                 InspectorAction::OpenIdentitySettings => {
                                     self.open_settings_page(crate::settings::SettingsCategory::GitIdentity);
@@ -456,11 +456,11 @@ impl CtrlGitApp {
                 }
             }
             if insp_sep_resp.drag_stopped() {
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
             }
             if insp_sep_resp.double_clicked() {
                 self.config.inspector_width = 340.0;
-                let _ = ctrlgit_core::config::save_config(&self.config);
+                self.save_settings();
             }
         }
     }
@@ -485,6 +485,7 @@ impl CtrlGitApp {
             }
             self.render_git_action_toolbar(ui);
             self.render_git_check_banner(ui);
+            self.render_config_file_banner(ui);
             self.render_speedup_note(ui);
             self.render_git_view_note(ui);
             self.render_operation_banner(ui);
@@ -536,7 +537,7 @@ impl CtrlGitApp {
                 let conflict_action = render_conflict_merge(ui, editor).or(queued_save);
                 self.config.conflicts_panes_share = editor.panes_share;
                 if std::mem::take(&mut editor.panes_share_dropped) {
-                    let _ = ctrlgit_core::config::save_config(&self.config);
+                    self.save_settings();
                 }
 
                 match conflict_action {

@@ -882,7 +882,7 @@ impl CtrlGitApp {
         let style = diff_style_of(mode);
         if self.config.diff_style != style {
             self.config.diff_style = style.to_string();
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
         }
     }
 
@@ -895,7 +895,7 @@ impl CtrlGitApp {
         self.inspector_state.tree_mode = tree;
         if self.config.files_tree_view != tree {
             self.config.files_tree_view = tree;
-            let _ = ctrlgit_core::config::save_config(&self.config);
+            self.save_settings();
         }
     }
 
@@ -1030,7 +1030,7 @@ impl CtrlGitApp {
     /// the open diff and the Compare diffs again.
     pub(super) fn toggle_trim_whitespace(&mut self) {
         self.config.diff_ignore_trim_whitespace = !self.config.diff_ignore_trim_whitespace;
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
         self.clear_compare_diffs();
         self.reload_open_diff();
     }
@@ -1039,14 +1039,14 @@ impl CtrlGitApp {
     /// and remembers it ("Collapse unchanged regions"); the open diff is read again.
     pub(super) fn toggle_collapse_unchanged(&mut self) {
         self.config.flow_diff_collapse_unchanged = !self.config.flow_diff_collapse_unchanged;
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
         self.apply_diff_context_setting();
     }
 
     /// Turns word wrap in the diff and file views on or off, and remembers it.
     pub(super) fn toggle_word_wrap(&mut self) {
         self.config.diff_word_wrap = !self.config.diff_word_wrap;
-        let _ = ctrlgit_core::config::save_config(&self.config);
+        self.save_settings();
     }
 
     /// Follows the blame settings: turning blame off closes the blames on screen; changing

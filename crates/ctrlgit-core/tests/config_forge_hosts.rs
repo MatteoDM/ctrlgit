@@ -60,7 +60,7 @@ fn a_settings_file_that_cannot_be_read_keeps_the_servers_of_the_accounts() {
         kind: Some(HostingKind::GitLabSelfManaged),
         ..Default::default()
     });
-    save_config(&config).expect("save the settings");
+    save_config(&mut config).expect("save the settings");
     assert_eq!(
         service(),
         Some(ForgeProvider::GitLab),
@@ -74,7 +74,7 @@ fn a_settings_file_that_cannot_be_read_keeps_the_servers_of_the_accounts() {
         kind: Some(HostingKind::AzureDevOpsServer),
         ..Default::default()
     });
-    save_config(&config).expect("save the settings");
+    save_config(&mut config).expect("save the settings");
     for remote in [
         "http://tfs.corp.invalid:8081/tfs/Coll/Proj/_git/Repo",
         "ssh://tfs.corp.invalid:22/tfs/Coll/Proj/_git/Repo",
@@ -85,7 +85,7 @@ fn a_settings_file_that_cannot_be_read_keeps_the_servers_of_the_accounts() {
         assert!(path.ends_with("Coll/Proj/_git/Repo"), "{remote}: {path}");
     }
     config.integrations.custom_hosts.pop();
-    save_config(&config).expect("save the settings");
+    save_config(&mut config).expect("save the settings");
 
     // The file can't be read: the defaults come back, the servers known stay.
     let path = ctrlgit_core::config::get_config_path();
@@ -97,7 +97,7 @@ fn a_settings_file_that_cannot_be_read_keeps_the_servers_of_the_accounts() {
 
     // A file read is what is known.
     fs::remove_dir(&path).unwrap();
-    save_config(&AppConfig::default()).unwrap();
+    save_config(&mut AppConfig::default()).unwrap();
     load_config();
     assert_eq!(service(), None, "the account was removed");
 }

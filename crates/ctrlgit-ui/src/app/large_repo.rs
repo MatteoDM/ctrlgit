@@ -211,7 +211,7 @@ impl CtrlGitApp {
                         self.config
                             .speedup_note_dismissed
                             .push(self.repo_root.clone());
-                        let _ = ctrlgit_core::config::save_config(&self.config);
+                        self.save_settings();
                     }
                 });
             });
