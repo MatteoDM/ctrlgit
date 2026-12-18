@@ -978,6 +978,23 @@ pattern, unless the UI says *regex*. Two commits compared go from the older to t
 `git diff old new`. Tests: `searching_commits_matches_the_text_not_a_pattern`,
 `two_compared_commits_go_from_the_older_to_the_newer`.
 
+**A commit's text.** The text of a commit (author, committer, message) is what `git log
+--encoding=UTF-8` gives, whatever `i18n.logOutputEncoding` says: every read of commit text with git
+passes `--encoding=UTF-8` (not one that writes it back to git, compares it with text read the same
+way, or reads an internal ASCII subject). In process (`git::commit_text::CommitText`): the
+`encoding` header is looked for among all the headers, as git's `get_header` does (gix sees it only
+right after `committer`); ISO-8859-1 and its names (`ISO-8859-1`, `ISO8859-1`, `ISO_8859-1`,
+`LATIN1`, `LATIN-1`, any case) are decoded a byte per character, as iconv does (0x80–0x9F are the
+C1 controls; never `encoding_rs`, which reads windows-1252), on the fields gix already split; any
+other encoding, an empty name, or a NUL in a Latin-1 commit is converted by git, those commits
+alone (`texts_from_git`: `git log --no-walk --stdin -z --encoding=UTF-8`), and the history walk
+goes on in process, never a full re-read (Matteo, 18/12/2026). Tests:
+`graph_show__a_latin1_commit_reads_in_process_as_git_log_reencodes_it`,
+`graph_show__a_commit_in_an_encoding_not_decoded_here_is_left_to_git` (`tests/inproc_vs_cli.rs`),
+`graph_load_more__a_commit_in_another_encoding_is_read_by_git_alone_and_the_walk_goes_on`,
+`graph_show__rows_are_utf8_whatever_i18n_log_output_encoding_says` (`tests/history_pages.rs`),
+`sync_push_refused__a_rewritten_latin1_commit_is_named_as_git_names_it`; GIT_SEMANTICS_AUDIT.md, 61.
+
 **Prompts.** git and ssh ask what a terminal would ask them (HTTPS credentials, key
 passphrases, unknown host keys) in CtrlGit's dialog, never on a terminal: commands the user
 started go through `git_exec` (or call `askpass::let_git_ask` on their own `Command`, as the

@@ -329,7 +329,7 @@ Saved Credentials** forgets every one.
   `apps/ctrlgit/tests/askpass.rs::a_credential_the_remote_accepted_is_not_asked_again_until_it_is_refused`,
   `remotes.rs::e2e_saving_credentials_in_the_keychain_can_be_turned_off`.
 - **Differs**: the `feature-completeness` skill wants a palette command for an action users run by name; **Forget
-  Saved Credentials** has none (only the Settings button, `crates/ctrlgit-ui/src/settings/git.rs:475`).
+  Saved Credentials** has none (only the Settings button, `crates/ctrlgit-ui/src/settings/git.rs:593`).
 
 Acceptance:
 

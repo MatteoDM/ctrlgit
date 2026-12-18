@@ -294,6 +294,90 @@ fn join_log(
     queue.push_back(entry);
 }
 
+/// What the window's thread asked of git and of the disk since it was marked
+/// ([`mark_window_thread`]): the budgets of M3 (QA15–QA19) are proved by counting it, never by
+/// timing (`docs/spec/quality.md`). Each git process [`git_command`] makes there, and each read
+/// of the disk wrapped in [`disk_read`]: those that ask the system for a file per call, or many
+/// (the configuration check and repository open of every in-process read,
+/// [`crate::git::inproc`]; the lookup of an AI's CLI on PATH and in its install folders,
+/// [`crate::ai`]).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WindowThreadWork {
+    /// The git commands, as the console shows them.
+    pub git: Vec<String>,
+    /// What each counted read of the disk was for.
+    pub disk_reads: Vec<&'static str>,
+}
+
+impl WindowThreadWork {
+    /// Nothing asked of git or of the disk.
+    pub fn is_empty(&self) -> bool {
+        self.git.is_empty() && self.disk_reads.is_empty()
+    }
+}
+
+/// The most entries [`WindowThreadWork`] keeps of each kind: a window running for days asks git
+/// now and then on its thread (a write the user clicked), which nobody takes.
+const WINDOW_WORK_KEPT: usize = 256;
+
+thread_local! {
+    /// Set on the window's thread by [`mark_window_thread`]: what it asked since.
+    static WINDOW_THREAD_WORK: std::cell::RefCell<Option<WindowThreadWork>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Marks this thread as the window's: from now on the git processes it starts and the reads of
+/// the disk [`disk_read`] wraps are counted ([`take_window_thread_work`]). The app marks the
+/// thread its window runs on (and the end-to-end tests the thread that drives the app).
+pub fn mark_window_thread() {
+    WINDOW_THREAD_WORK.with(|work| {
+        work.borrow_mut()
+            .get_or_insert_with(WindowThreadWork::default);
+    });
+}
+
+/// What this thread, the window's, asked of git and of the disk since it was marked or last
+/// asked, which starts again from nothing. Nothing on a thread not marked.
+pub fn take_window_thread_work() -> WindowThreadWork {
+    WINDOW_THREAD_WORK.with(|work| {
+        work.borrow_mut()
+            .as_mut()
+            .map(std::mem::take)
+            .unwrap_or_default()
+    })
+}
+
+/// Counts `what` among the window's work when this is its thread.
+fn count_on_window_thread(record: impl FnOnce(&mut WindowThreadWork)) {
+    WINDOW_THREAD_WORK.with(|work| {
+        if let Some(work) = work.borrow_mut().as_mut() {
+            record(work);
+            work.git.truncate(WINDOW_WORK_KEPT);
+            work.disk_reads.truncate(WINDOW_WORK_KEPT);
+        }
+    });
+}
+
+/// Counts a git process started outside [`git_command`] (a clone, `git --version`, Git
+/// Credential Manager's `git credential`, the configuration files' origins) among the window's
+/// work when this is its thread: `args`, its arguments.
+pub(crate) fn started_git<S: AsRef<str>>(args: &[S]) {
+    count_on_window_thread(|work| {
+        let shown: Vec<_> = args
+            .iter()
+            .map(|arg| without_url_password(arg.as_ref()).into_owned())
+            .collect();
+        work.git.push(format!("git {}", shown.join(" ")));
+    });
+}
+
+/// Runs `read`, a read of the disk that asks the system for one file or many, counted as `what`
+/// when it runs on the window's thread ([`WindowThreadWork`] says which reads are wrapped).
+pub fn disk_read<T>(what: &'static str, read: impl FnOnce() -> T) -> T {
+    count_on_window_thread(|work| work.disk_reads.push(what));
+    read()
+}
+
 #[cfg(test)]
 thread_local! {
     /// The commands this thread runs while [`record_commands`] records them.
@@ -1110,6 +1194,7 @@ fn git_command(
             .collect::<Vec<_>>()
             .join(" ")
     );
+    started_git(str_args);
 
     let mut cmd = Command::new(git_bin);
     hide_console_window(&mut cmd);

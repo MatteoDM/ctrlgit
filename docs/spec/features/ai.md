@@ -206,12 +206,12 @@ waits 120 seconds by default (*Wait for an Answer*, 30 to 300 seconds; `default_
   (key in a header, through curl's standard input) or the CLI with the prompt on its standard input. At most
   `commit_max_diff_kb` of diff (32 KB, 4 to 100) is sent, cut with *[Diff truncated to fit context limit...]*; the
   request waits `commit_timeout_seconds` (120, 30 to 300) and cannot be cancelled.
-- **Thread**: background (a `std::thread`) for the diff and the request. Finding the recipient runs on the window
-  thread at the click.
+- **Thread**: background (a `std::thread`): finding the recipient (a look for the CLI over the PATH folders and the
+  install folders), the diff and the request; nothing is read on the window's thread at the click.
 - **Danger**: None for the repository; the changes leave the computer, which `ai.confirm-send` asks first.
 - **Undo**: the commit box is edited by hand; nothing is committed.
-- **After**: *Reading the changes to show what would go to {who}...* or *Sending the changes to {who}{tools} for a
-  commit message...*; the answer replaces the commit box's summary and description, and the status says *AI generated
+- **After**: *Preparing a commit message with AI...* while the recipient is looked for, then *Reading the changes to
+  show what would go to {who}...* or *Sending the changes to {who}{tools} for a commit message...*; the answer replaces the commit box's summary and description, and the status says *AI generated
   commit message: "{summary}"*. What leaves the computer: the stat and the diff (and the names of up to 25 untracked
   files), with the prompt, to the one recipient named, and nobody after a failure.
 - **Refuses**: the palette: "Open a repository first", "The working tree is clean", "AI is off: turn it on in Settings
@@ -227,17 +227,16 @@ waits 120 seconds by default (*Wait for an Answer*, 30 to 300 seconds; `default_
   `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_a_commit_message_names_who_gets_the_diff`,
   `crates/ctrlgit-core/tests/ai_recipient.rs::a_diff_reaches_one_recipient_on_its_standard_input_and_nobody_after_a_failure`,
   `crates/ctrlgit-core/src/ai.rs::a_diff_stays_within_what_can_reach_its_recipient`,
-  `ai.rs::test_build_commit_prompt`, `ai.rs::test_split_commit_message`.
-- **Differs**: `ai_recipient` looks for the CLI (`which` over every PATH folder, then `is_file` probes of the install
-  folders, `find_cli_binary`) on the window thread at each click (`crates/ctrlgit-ui/src/app.rs:1904`,
-  `crates/ctrlgit-core/src/ai.rs:1525`), for Antigravity, Copilot and a provider without a key: the `performance`
-  skill's "Never block the UI thread on git or disk".
+  `ai.rs::test_build_commit_prompt`, `ai.rs::test_split_commit_message`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::ai_commit_message__e2e_the_cli_is_looked_up_off_the_window_thread`.
 
 Acceptance:
 
 - [ ] With staged changes, **AI Generate** reads `git diff --cached -U2` and, once confirmed, sends it to the recipient
       named, and fills the summary and description with the answer.
 - [ ] With nothing staged it sends the working tree's diff and the untracked file names.
+- [ ] The click reads nothing on the window's thread: a provider without a key whose CLI is not installed says *AI
+      generation not started: …* once the look on the thread ends.
 - [ ] A clean working tree: the palette lists the command dimmed with "The working tree is clean".
 - [ ] A diff larger than 32 KB is cut and ends with *[Diff truncated to fit context limit...]*.
 - [ ] A recipient that fails sends nothing to another one.

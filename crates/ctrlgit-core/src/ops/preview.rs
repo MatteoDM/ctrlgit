@@ -128,6 +128,7 @@ pub fn preview_rebase(root: &str, onto: &str, branch: &str) -> AppResult<RebaseP
             "--cherry-pick",
             "--right-only",
             "--no-merges",
+            "--encoding=UTF-8",
             "--format=%H%x00%s",
             &format!("{onto}...{branch}"),
         ],

@@ -3,21 +3,6 @@ use serde::{Deserialize, Serialize};
 /// Pseudo-hash of the row that stands for uncommitted changes.
 pub const WORKTREE: &str = "WORKTREE";
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GraphLine {
-    pub from: i32,
-    pub to: i32,
-    pub color: i32,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GraphRow {
-    pub col: i32,
-    pub color: i32,
-    pub top: Vec<GraphLine>,
-    pub bottom: Vec<GraphLine>,
-}
-
 /// Status of a cryptographic commit or tag signature (GPG / SSH).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum SignatureStatus {
@@ -90,16 +75,18 @@ pub struct Commit {
     pub description: String,
 }
 
+/// A commit of the graph. Its lanes are laid out by the window (`graph::lanes`), not kept here.
+/// The author's name and email are shared by every row of the same author (a history keeps each
+/// once, `repo::Names`): the Linux kernel's 1.5 million rows have about 30 000 authors.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Row {
     pub hash: String,
     pub parents: Vec<String>,
-    pub author: String,
-    pub email: String,
+    pub author: std::sync::Arc<str>,
+    pub email: std::sync::Arc<str>,
     pub date: i64,
     pub subject: String,
     pub description: String,
-    pub graph: GraphRow,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

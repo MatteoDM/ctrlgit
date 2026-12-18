@@ -167,10 +167,19 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   Q6); la lista del portachiavi riletta prima di scriverla; i test di `ctrlgit-core` senza la configurazione git di
   chi li lancia; `CTRLGIT_CONFIG_DIR` con un servizio del portachiavi suo. RS2, RS3 e RS13 tolti.
 - [ ] **M3 — La finestra non aspetta mai** ([M3](spec/roadmap.md#m3--the-window-never-waits)): 14
-  schede, i rischi RS4, RS5 e RS14 (i budget). git e il disco ancora sul thread della finestra
-  (`commit.gpgSign` all'apertura, `rev-list --count`, la vista di un file letta per intero, il
-  `git add` di *Save*/*Mark resolved* e dello strumento esterno, rerere, tre schede di Settings, la
-  ricerca della CLI dell'AI), il blame disegnato per intero. Ogni carta con i numeri prima/dopo. **L.**
+  schede, i rischi RS4, RS5 e RS14 (i budget). Fatta la fase 6a del piano 0.34 (18/12/2026): il conteggio per
+  thread (`git::exec::take_window_thread_work`), `commit.gpgSign` all'apertura, `rev-list --count`, le tre schede
+  di Settings, la ricerca della CLI dell'AI fuori dal thread della finestra; la storia del kernel fino in fondo.
+  Restano (fasi 6b e 6c): la vista di un file letta per intero, il `git add` di *Save*/*Mark resolved* e dello
+  strumento esterno, rerere, il blame disegnato per intero. Ogni carta con i numeri prima/dopo. **L.**
+  - Lasciati fuori dalla 6a, senza scheda (trovati facendola, 18/12/2026): la prima ricerca di ogni CLI dell'AI
+    (`AiCli::installed`, una per programma e per processo) avviene ancora sul thread della finestra quando la pagina
+    *AI Assistant* di Settings disegna la riga del destinatario (`AiConfig::recipient_note`) o quando *Auto-resolve
+    with AI* prepara i conflitti (`ai::prepare_conflicts`, `app/conflicts.rs`); la prima ricerca del `git` di sistema
+    di *Settings → General* (`find_system_git`, una per processo). Una volta per processo, ma ognuna un giro di
+    `is_file` su ogni cartella del PATH: sotto un antivirus decine di ms. Da portare su un thread con la 6c, o con
+    una scheda nuova. Il test della 6a sulle pagine di Settings conta i processi git, non le letture del disco, per
+    questo.
 - [ ] **M4 — Ogni azione nella palette** ([M4](spec/roadmap.md#m4--every-action-in-the-palette)): 20
   schede, il rischio RS6. I comandi che mancano (reword, commit senza hook, rinomina e rimozione dei
   remoti, tag, stash, patch, worktree, sottomoduli, *Cancel*, solo, cronologia dei file, modi del diff,

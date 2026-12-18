@@ -616,10 +616,7 @@ and asks before publishing commits nobody else can check out.
   `submodules.rs::e2e_a_refused_submodule_push_is_never_taken_for_this_repositorys`,
   `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_branch_not_checked_out_that_records_a_submodule_is_checked`,
   `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder`.
-- **Differs**: the *Submodules on Push* card reads `push.recurseSubmodules` with two `git config` processes on the
-  window's thread when the page shows for a repository, and writes it with `git config` on the window's thread on a
-  click (`crates/ctrlgit-ui/src/settings/git.rs:224-227`, `settings/git.rs:264`): the `performance` skill wants git off
-  the window's thread. A submodule a pushed commit adds and a later pushed commit removes is in neither
+- **Differs**: a submodule a pushed commit adds and a later pushed commit removes is in neither
   `.gitmodules` read, so it is not checked, where git checks every gitlink the pushed commits change (decision of
   17/12/2026: the limit is said in the user guide).
 

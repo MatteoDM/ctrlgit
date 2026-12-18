@@ -138,3 +138,75 @@ pub fn in_process_reads() -> InProcessReads {
             .unwrap_or_else(std::sync::PoisonError::into_inner),
     }
 }
+
+/// A commit written byte for byte in the repository at `dir` (`git hash-object -t commit -w
+/// --stdin`, with `--literally` for one git's checks refuse, a NUL in the message): how the tests
+/// make a commit in another encoding, since on Windows the environment cannot carry the bytes of
+/// a Latin-1 name to `git commit`. Its full id.
+pub fn commit_object(dir: &std::path::Path, bytes: &[u8], literally: bool) -> String {
+    use std::io::Write;
+    let mut command = git();
+    command
+        .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+        .current_dir(dir)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    if literally {
+        command.arg("--literally");
+    }
+    let mut child = command.spawn().expect("run git hash-object");
+    child
+        .stdin
+        .take()
+        .expect("stdin")
+        .write_all(bytes)
+        .expect("write the commit");
+    let out = child.wait_with_output().expect("wait for git hash-object");
+    assert!(
+        out.status.success(),
+        "git hash-object: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// A child of `parent` (a full id) with its tree, written by [`commit_object`]: the author and
+/// committer lines, dated `date` (seconds since the epoch), the extra `headers` (`b"encoding
+/// ISO-8859-1\n"`, each line ended) and the `message`, all as bytes.
+pub fn encoded_commit(
+    dir: &std::path::Path,
+    parent: &str,
+    date: i64,
+    author: &[u8],
+    headers: &[u8],
+    message: &[u8],
+) -> String {
+    let out = git()
+        .args(["rev-parse", &format!("{parent}^{{tree}}")])
+        .current_dir(dir)
+        .output()
+        .expect("run git rev-parse");
+    assert!(out.status.success(), "git rev-parse {parent}^{{tree}}");
+    let tree = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let mut bytes = format!("tree {tree}\nparent {parent}\n").into_bytes();
+    for role in ["author", "committer"] {
+        bytes.extend_from_slice(role.as_bytes());
+        bytes.push(b' ');
+        bytes.extend_from_slice(author);
+        bytes.extend_from_slice(format!(" {date} +0100\n").as_bytes());
+    }
+    bytes.extend_from_slice(headers);
+    bytes.push(b'\n');
+    bytes.extend_from_slice(message);
+    commit_object(dir, &bytes, message.contains(&0))
+}
+
+/// The bytes of a Latin-1 commit's message the tests use: accented letters, the bytes 0x80–0x9F
+/// (C1 controls in ISO-8859-1, the euro sign and quotes in windows-1252) and a no-break space
+/// (0xA0) at the end of the subject, which git keeps and a Unicode trim would take.
+pub const LATIN1_MESSAGE: &[u8] =
+    b"Caf\xe8 cr\xe8me \x80\x92\x9f fin\xa0\n\nCorps \xe9t\xe9 \x93cit\xe9\x94\n\nSigned-off-by: Jos\xe9 <jose@example.invalid>\n";
+
+/// A Latin-1 author: name and email.
+pub const LATIN1_AUTHOR: &[u8] = b"Jos\xe9 M\xfcller <jos\xe9@example.invalid>";

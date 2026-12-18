@@ -189,6 +189,7 @@ pub fn repository_authors(root: &str, limit: usize) -> AppResult<Vec<Author>> {
             "--remotes",
             &count,
             "--no-show-signature",
+            "--encoding=UTF-8",
             "--format=%aN%x09%aE",
         ],
     )?;

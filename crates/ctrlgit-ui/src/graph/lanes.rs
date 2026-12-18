@@ -443,12 +443,6 @@ mod tests {
                 date: 0,
                 subject: "".into(),
                 description: String::new(),
-                graph: ctrlgit_core::types::GraphRow {
-                    col: 0,
-                    color: 0,
-                    top: Vec::new(),
-                    bottom: Vec::new(),
-                },
             },
             Row {
                 hash: "c1".into(),
@@ -458,12 +452,6 @@ mod tests {
                 date: 0,
                 subject: "".into(),
                 description: String::new(),
-                graph: ctrlgit_core::types::GraphRow {
-                    col: 0,
-                    color: 0,
-                    top: Vec::new(),
-                    bottom: Vec::new(),
-                },
             },
         ];
         let layouts = compute_graph_lanes(&rows, Some("c2"), true, &HashSet::new());
@@ -490,12 +478,6 @@ mod tests {
             date: 0,
             subject: "".into(),
             description: String::new(),
-            graph: ctrlgit_core::types::GraphRow {
-                col: 0,
-                color: 0,
-                top: Vec::new(),
-                bottom: Vec::new(),
-            },
         }
     }
 

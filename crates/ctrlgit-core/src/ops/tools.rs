@@ -42,6 +42,7 @@ pub fn check_git_installation() -> GitInstallation {
         }
     };
     let mut command = std::process::Command::new(&git);
+    crate::git::exec::started_git(&["--version"]);
     command
         .arg("--version")
         .stdin(std::process::Stdio::null())

@@ -360,8 +360,9 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
 - What a new pull request is proposed from (`forge::propose_pull_request`, one configuration
   check): the commits of `base..head` (`inproc_state::range_commits`, `git log -z
   --encoding=UTF-8 --format=%H%x1f%P%x1f%s%x1f%b`, at most 1 001 of them, ordered afterwards from
-  their parents alone so the order is the same whichever read gave them; shallow clones, grafts,
-  replace refs and commits in another encoding are left to git), the folders where templates live
+  their parents alone so the order is the same whichever read gave them; a commit in ISO-8859-1
+  is decoded as git decodes it, a byte per character (`git::commit_text`); shallow clones,
+  grafts, replace refs and commits in any other encoding are left to git), the folders where templates live
   (`inproc_state::tree_entries`, `git ls-tree -z --full-tree`, one command for the root and one
   for the other folders; a submodule asked as a folder lists itself, as git does) and the
   templates' text (`blob_texts`, `git cat-file --batch`).
@@ -417,7 +418,7 @@ heuristic (`diff.indentHeuristic`), git's hunk headers and function names (cut a
 the first invalid UTF-8 byte, like git), `diff.suppressBlankEmpty`, binary detection and `-diff`
 attributes. Whatever is not reproduced faithfully (`patience`, which gitoxide would quietly
 replace with histogram, a named diff driver such as `diff=cpp`, external diff drivers, textconv,
-`diff.interHunkContext`, non-UTF-8 commit encodings, type changes, mode-only changes, staged
+`diff.interHunkContext`, commit encodings other than UTF-8 and ISO-8859-1 (the graph's walk has git convert those commits alone, `git log --no-walk --stdin --encoding=UTF-8`, and goes on in process; a commit's details and a range go to git whole), type changes, mode-only changes, staged
 renames, a renamed file's diff (`git diff -M -- <old> <new>`, never cached), conflicts' combined diffs, a sparse index (except for the status, which expands its folders in memory into `skip-worktree` files, as git's `ensure_full_index` does), and for the status a `skip-worktree` file of a sparse checkout found on disk (git clears its bit and compares it; the other `skip-worktree` entries are read in process, skipped as git skips them: tested in `tests/large_repos.rs` and `tests/inproc_vs_cli.rs`; gitoxide's walk takes a folder whose entries, two or more, are all `skip-worktree` for one a sparse checkout leaves out and lists none of its untracked files, which git lists, so one of its entries is marked `UPTODATE` in a copy of the index in memory, and such a folder that is a file on disk now goes to git: `entries_to_walk_skip_worktree_folders`, tested in `tests/discard_invariants.rs`; when untracked files are listed, each `assume-unchanged` entry is marked `skip-worktree` in its place in that copy (`index_to_walk`), because gix-dir 0.32 takes the kind of an `ASSUME_VALID` entry from the index without looking at the disk, where git's walk looks: a file marked so that is a folder now was not walked and its untracked files had no row, and with `core.ignoreCase` a link put where the folder of such a file was was walked through, to a folder anywhere, where git lists the link; gitoxide compares neither flag with the disk, and its walk looks at the disk for a `skip-worktree` entry, so the list is git's with no probe per file. The folders passed over count those entries too, and with `core.ignoreCase` no folder entry is marked `UPTODATE`, since gitoxide's walk then looks at the disk for every folder; an `assume-unchanged` `.gitignore` that is not a file on disk sends the read to git (`assumed_ignore_files_on_disk`: gitoxide reads a `skip-worktree` one from the index, git does not read an `assume-unchanged` one), and an untracked row whose path is an `assume-unchanged` entry is dropped, as git lists none (`without_assumed_paths`)), shallow clones, replace refs, CRLF already
 in the index under `autocrlf`) returns an error and the caller runs `git` as before. `CTRLGIT_NO_INPROC=1` or
 turning off the `ctrlgit.git.inProcessReads` setting forces `git` everywhere: callers check

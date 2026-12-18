@@ -215,6 +215,7 @@ pub fn clone_repository_with_options(
     let start = Instant::now();
     let git_bin = crate::git::exec::find_git()?;
     let mut cmd = Command::new(&git_bin);
+    crate::git::exec::started_git(&str_args);
     crate::git::exec::hide_console_window(&mut cmd);
     // Its checkout, and the submodules' with `--recurse-submodules`, as every other git does.
     crate::git::exec::ignore_fsmonitor(&mut cmd);

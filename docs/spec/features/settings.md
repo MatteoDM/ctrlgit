@@ -317,7 +317,11 @@ the commands that open a given category. The window that the code still had for 
 - **Leaving**: `Esc` (a dialog open over Settings closes first), `Ctrl+,`, the gear, **Exit Settings (Esc)**, *File →
   Exit Settings*, the mouse's back button or `Alt+←`; leaving closes the question of **Reset Defaults**.
 - **Thread**: *window*, drawing from the configuration in memory; the external tools are looked up off the window's
-  thread and the Git LFS state on a thread of its own.
+  thread and the Git LFS state on a thread of its own. The git settings the pages show (`core.autocrlf`,
+  `rebase.updateRefs`, `push.recurseSubmodules`, here and globally) and the git version are read together on a thread
+  for the repository shown (`GitConfigShown::read`), once, when a card first needs them; their cards say *Reading git's
+  configuration…* until then. A change is written by a job of the repository's queue (`GitConfigWrite`), shown at once,
+  and the values are read again when it ends.
 - **Uses**: `settings.read`, `settings.save`, `settings.shortcuts`, `settings.export`, `settings.import`,
   `settings.reset`, `settings.clear-recent`, `settings.theme`, `settings.identity`, `settings.autocrlf`,
   `large-repo.settings`, `account.connect`, `ssh.connection-mode`.
@@ -335,17 +339,15 @@ the commands that open a given category. The window that the code still had for 
   `settings.rs::settings_open__the_search_finds_the_rows_of_every_page`,
   `settings.rs::settings_open__every_page_name_is_whole_in_the_column`,
   `settings.rs::settings_open__there_is_one_page_of_preferences`,
-  `settings.rs::settings_open__no_description_promises_what_the_code_does_not_do`.
-- **Differs**: drawing Settings runs git on the window's thread. The first time the Git & Identity, Submodules &
-  Worktrees and Editor & Line Endings pages are drawn for a repository, or at the first search, which draws them
-  invisibly (`settings/mod.rs:1316`), each card reads its git setting at both levels with `git config --get`:
-  `rebase.updateRefs`, `push.recurseSubmodules` and `core.autocrlf`, six git processes in one frame
-  (`settings/git.rs:130-132`, `225-227`, `704-706`).
+  `settings.rs::settings_open__no_description_promises_what_the_code_does_not_do`,
+  `app/e2e_tests/window_thread.rs::settings_open__e2e_every_page_and_the_search_run_no_git_on_the_window_thread`.
 
 Acceptance:
 
 - [ ] `Ctrl+,` shows Settings with one **Exit Settings (Esc)** button; `Esc` goes back to the graph; `Ctrl+,` again
       shows Settings.
+- [ ] Drawing every page, and the first search, start no git on the window's thread; the git settings come from one
+      read on a thread.
 - [ ] The gear stays where it was clicked when Settings opens, and clicking it again leaves Settings.
 - [ ] *Preferences: Git Identity, Commit Signing and Template* opens Git & Identity with the search empty, with or
       without a repository open.
@@ -708,11 +710,13 @@ Sets git's `core.autocrlf` for the repository open or for every repository.
   `render_editor_section`).
 - **Entry points**: the rows *This repository:* (with a repository open) and *All repositories (--global):*, each with
   *Not set*, *true*, *input* and *false*.
-- **Reads**: `git config --local --get core.autocrlf` and `git config --global --get core.autocrlf`, when the card is
-  first drawn for a repository and after each change.
+- **Reads**: `git config --local --get core.autocrlf` and `git config --global --get core.autocrlf`, with the page's
+  other git settings on a thread (`settings.open`), when the card is first drawn for a repository and after each
+  change; *Reading git's configuration…* until they come.
 - **Plan**: `git config --local core.autocrlf <value>` or `git config --global core.autocrlf <value>`; *Not set*:
   `git config --local --unset core.autocrlf` (or `--global`), only when it is set.
-- **Thread**: *window*.
+- **Thread**: *background*: the reads on a thread, the write a job of the repository's queue (`GitConfigWrite`,
+  `JobFollowUp::GitConfigSettings`); the choice shows at once.
 - **Danger**: None: files already checked out are not rewritten; checkouts and commits from then on are converted.
 - **Undo**: choose the value before (shown until the change).
 - **After**: in the Settings header *core.autocrlf in this repository set to <value>*, *core.autocrlf globally set to
@@ -721,15 +725,13 @@ Sets git's `core.autocrlf` for the repository open or for every repository.
   core.autocrlf value: <value>* (not reachable from the page).
 - **Uses**: `diff.edit-file`, `conflict.save`.
 - **Tested by**: `crates/ctrlgit-core/src/ops/tests.rs::autocrlf_is_set_and_removed_in_the_repository_config`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_settings_editor_sets_autocrlf_for_the_repository`.
-- **Differs**: the reads and the write run git on the window's thread, in the frame that draws the card or that the
-  radio button is clicked in (`settings/git.rs:704-706`, `748`), where the `feature-completeness` and `performance`
-  skills want a write through `queue_local_job` and a read through `read_then`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_settings_editor_sets_autocrlf_for_the_repository`,
+  `app/e2e_tests/window_thread.rs::settings_autocrlf__e2e_a_choice_is_written_off_the_window_thread`.
 
 Acceptance:
 
 - [ ] Choosing *input* under *This repository:* writes `core.autocrlf=input` in the repository's config and says
-      *core.autocrlf in this repository set to input*.
+      *core.autocrlf in this repository set to input*; the click starts no git on the window's thread.
 - [ ] Choosing *Not set* then removes it, and choosing *Not set* again runs no `--unset`.
 - [ ] With no repository open, only *All repositories (--global):* is shown.
 - [ ] `set_autocrlf(root, false, Some("yes"))` fails with *Invalid core.autocrlf value: yes*.

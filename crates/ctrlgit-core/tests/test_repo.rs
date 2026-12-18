@@ -144,7 +144,7 @@ fn test_search_filter_branch_and_message() {
     // Search by author
     let author = &state.rows[0].author;
     let filter_author = ctrlgit_core::types::Filter::Message {
-        query: author.clone(),
+        query: author.to_string(),
     };
     let state_author = assemble_repo_state(root_str, 10, Some(&filter_author), None, &config)
         .expect("should assemble state with author search");

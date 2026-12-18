@@ -2,6 +2,153 @@
 
 use super::*;
 
+/// What the page shows of git's configuration: `rebase.updateRefs`, `push.recurseSubmodules`
+/// and `core.autocrlf` of the repository and of every repository, and the version of the git
+/// that runs. Each is a git process (100 ms to a second under an antivirus), so all of them are
+/// read together on a thread (`CtrlGitApp::read_git_config_shown`), never in a frame.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct GitConfigShown {
+    /// The repository read, empty for none.
+    pub root: String,
+    /// `(this repository, every repository)`.
+    pub update_refs: (Option<bool>, Option<bool>),
+    pub push_recurse_submodules: (Option<String>, Option<String>),
+    pub autocrlf: (Option<String>, Option<String>),
+    pub git_version: Option<(u32, u32, u32)>,
+}
+
+impl GitConfigShown {
+    /// Reads them all in `root` (empty: no repository, the global values only).
+    pub fn read(root: &str) -> Self {
+        use ctrlgit_core::ops;
+        let here = !root.is_empty();
+        Self {
+            root: root.to_string(),
+            update_refs: (
+                here.then(|| ops::get_rebase_update_refs(root, false))
+                    .flatten(),
+                ops::get_rebase_update_refs(root, true),
+            ),
+            push_recurse_submodules: (
+                here.then(|| ops::get_push_recurse_submodules(root, false))
+                    .flatten(),
+                ops::get_push_recurse_submodules(root, true),
+            ),
+            autocrlf: (
+                here.then(|| ops::get_autocrlf(root, false)).flatten(),
+                ops::get_autocrlf(root, true),
+            ),
+            git_version: ops::git_version(if here { root } else { "." }),
+        }
+    }
+}
+
+/// A value of [`GitConfigShown`] changed on the page: written by a job in the repository's
+/// queue, whose end says what git answered and reads them all again.
+#[derive(Clone, Debug, PartialEq)]
+pub enum GitConfigWrite {
+    UpdateRefs { global: bool, value: Option<bool> },
+    PushRecurseSubmodules { global: bool, value: Option<String> },
+    Autocrlf { global: bool, value: Option<String> },
+}
+
+impl GitConfigWrite {
+    fn key_and_scope(&self) -> (&'static str, bool) {
+        match self {
+            Self::UpdateRefs { global, .. } => ("rebase.updateRefs", *global),
+            Self::PushRecurseSubmodules { global, .. } => ("push.recurseSubmodules", *global),
+            Self::Autocrlf { global, .. } => ("core.autocrlf", *global),
+        }
+    }
+
+    /// The job's name in the queue and the console.
+    pub fn label(&self) -> String {
+        let (key, global) = self.key_and_scope();
+        format!(
+            "Changing {key} {}",
+            if global {
+                "globally"
+            } else {
+                "in this repository"
+            }
+        )
+    }
+
+    /// Writes it with `git config` in `root` (empty: no repository, the global file).
+    pub fn run(&self, root: &str) -> Result<String, String> {
+        use ctrlgit_core::ops;
+        let dir = if root.is_empty() { "." } else { root };
+        let (key, global) = self.key_and_scope();
+        let (written, value) = match self {
+            Self::UpdateRefs { global, value } => (
+                ops::set_rebase_update_refs(dir, *global, *value),
+                value.map(|v| v.to_string()),
+            ),
+            Self::PushRecurseSubmodules { global, value } => (
+                ops::set_push_recurse_submodules(dir, *global, value.as_deref()),
+                value.clone(),
+            ),
+            Self::Autocrlf { global, value } => (
+                ops::set_autocrlf(dir, *global, value.as_deref()),
+                value.clone(),
+            ),
+        };
+        written.map_err(|e| format!("Could not change {key}: {e}"))?;
+        Ok(format!(
+            "{key} {} {}",
+            if global {
+                "globally"
+            } else {
+                "in this repository"
+            },
+            value.map_or("removed".to_string(), |v| format!("set to {v}"))
+        ))
+    }
+
+    /// Shows the value chosen until the read after the write says what git has.
+    fn show_in(&self, shown: &mut GitConfigShown) {
+        fn set<T: Clone>(pair: &mut (T, T), global: bool, value: &T) {
+            *(if global { &mut pair.1 } else { &mut pair.0 }) = value.clone();
+        }
+        match self {
+            Self::UpdateRefs { global, value } => set(&mut shown.update_refs, *global, value),
+            Self::PushRecurseSubmodules { global, value } => {
+                set(&mut shown.push_recurse_submodules, *global, value)
+            }
+            Self::Autocrlf { global, value } => set(&mut shown.autocrlf, *global, value),
+        }
+    }
+}
+
+/// The values read for `repo_root`, or `None` and a read asked for: the card says it is
+/// reading until they come.
+fn git_config_shown(state: &mut SettingsState, repo_root: &str) -> Option<GitConfigShown> {
+    match &state.git_config {
+        Some(shown) if shown.root == repo_root => Some(shown.clone()),
+        _ => {
+            state.request_git_config_read = true;
+            None
+        }
+    }
+}
+
+/// A value changed on a card: shown at once, written by the app's job.
+fn write_git_config(state: &mut SettingsState, write: GitConfigWrite) {
+    if let Some(shown) = state.git_config.as_mut() {
+        write.show_in(shown);
+    }
+    state.request_git_config_write = Some(write);
+}
+
+/// What a card shows while its values are read.
+fn reading_git_config(ui: &mut Ui) {
+    ui.label(
+        egui::RichText::new("Reading git's configuration…")
+            .font(font_small())
+            .color(text_muted()),
+    );
+}
+
 /// *Commit Signing*: how git signs commits (`gpg.format`, `user.signingKey`,
 /// `commit.gpgSign`), written with *Apply* to the repository or for every repository.
 fn render_commit_signing_card(
@@ -127,23 +274,17 @@ fn render_commit_signing_card(
 /// *Stacked Branches on Rebase*: `rebase.updateRefs` of the repository and of every
 /// repository, written as git writes it. Not set, CtrlGit moves them (`--update-refs`).
 fn render_update_refs_card(ui: &mut Ui, state: &mut SettingsState, repo_root: &str) {
-    if state
-        .update_refs
-        .as_ref()
-        .is_none_or(|(root, ..)| root != repo_root)
-    {
-        let local = (!repo_root.is_empty())
-            .then(|| ctrlgit_core::ops::get_rebase_update_refs(repo_root, false))
-            .flatten();
-        let global = ctrlgit_core::ops::get_rebase_update_refs(repo_root, true);
-        state.update_refs = Some((repo_root.to_string(), local, global));
-    }
-    let (_, local, global) = state.update_refs.clone().unwrap_or_default();
+    let shown = git_config_shown(state, repo_root);
     card_frame(
         ui,
         "Stacked Branches on Rebase (rebase.updateRefs)",
         "A rebase moves the branches stacked on the commits it replays (git rebase --update-refs, Git 2.38 or newer)",
         |ui| {
+            let Some(shown) = shown else {
+                reading_git_config(ui);
+                return;
+            };
+            let (local, global) = shown.update_refs;
             let mut apply = |ui: &mut Ui, global_scope: bool, current: Option<bool>| {
                 let mut selected = current;
                 ui.horizontal_wrapped(|ui| {
@@ -165,30 +306,17 @@ fn render_update_refs_card(ui: &mut Ui, state: &mut SettingsState, repo_root: &s
                     }
                 });
                 if selected != current {
-                    let root = if repo_root.is_empty() { "." } else { repo_root };
-                    let message = match ctrlgit_core::ops::set_rebase_update_refs(
-                        root,
-                        global_scope,
-                        selected,
-                    ) {
-                        Ok(()) => format!(
-                            "rebase.updateRefs {} {}",
-                            if global_scope {
-                                "globally"
-                            } else {
-                                "in this repository"
-                            },
-                            selected.map_or("removed".to_string(), |v| format!("set to {v}"))
-                        ),
-                        Err(e) => format!("Could not change rebase.updateRefs: {e}"),
-                    };
-                    state.feedback_message = Some((message, Instant::now()));
-                    state.update_refs = None;
+                    write_git_config(
+                        state,
+                        GitConfigWrite::UpdateRefs {
+                            global: global_scope,
+                            value: selected,
+                        },
+                    );
                 }
             };
-            // Said before a rebase leaves the branches behind (one `git --version` per git).
-            let root = if repo_root.is_empty() { "." } else { repo_root };
-            if let Some((major, minor, _)) = ctrlgit_core::ops::git_version(root)
+            // Said before a rebase leaves the branches behind.
+            if let Some((major, minor, _)) = shown.git_version
                 && (major, minor) < ctrlgit_core::ops::UPDATE_REFS_GIT
             {
                 setting_status(
@@ -222,23 +350,17 @@ fn render_update_refs_card(ui: &mut Ui, state: &mut SettingsState, repo_root: &s
 /// written as git writes it. Not set (and no `submodule.recurse`), CtrlGit asks before a push
 /// sends submodule commits no remote of the submodule has.
 fn render_push_submodules_card(ui: &mut Ui, state: &mut SettingsState, repo_root: &str) {
-    if state
-        .push_recurse_submodules
-        .as_ref()
-        .is_none_or(|(root, ..)| root != repo_root)
-    {
-        let local = (!repo_root.is_empty())
-            .then(|| ctrlgit_core::ops::get_push_recurse_submodules(repo_root, false))
-            .flatten();
-        let global = ctrlgit_core::ops::get_push_recurse_submodules(repo_root, true);
-        state.push_recurse_submodules = Some((repo_root.to_string(), local, global));
-    }
-    let (_, local, global) = state.push_recurse_submodules.clone().unwrap_or_default();
+    let shown = git_config_shown(state, repo_root);
     card_frame(
         ui,
         "Submodules on Push (push.recurseSubmodules)",
         "What a push does when its commits record submodule commits that no remote of the submodule has",
         |ui| {
+            let Some(shown) = shown else {
+                reading_git_config(ui);
+                return;
+            };
+            let (local, global) = shown.push_recurse_submodules;
             let mut apply = |ui: &mut Ui, global_scope: bool, current: Option<String>| {
                 let mut selected = current.clone();
                 ui.horizontal_wrapped(|ui| {
@@ -266,25 +388,13 @@ fn render_push_submodules_card(ui: &mut Ui, state: &mut SettingsState, repo_root
                     }
                 });
                 if selected != current {
-                    let root = if repo_root.is_empty() { "." } else { repo_root };
-                    let message = match ctrlgit_core::ops::set_push_recurse_submodules(
-                        root,
-                        global_scope,
-                        selected.as_deref(),
-                    ) {
-                        Ok(()) => format!(
-                            "push.recurseSubmodules {} {}",
-                            if global_scope {
-                                "globally"
-                            } else {
-                                "in this repository"
-                            },
-                            selected.map_or("removed".to_string(), |v| format!("set to {v}"))
-                        ),
-                        Err(e) => format!("Could not change push.recurseSubmodules: {e}"),
-                    };
-                    state.feedback_message = Some((message, Instant::now()));
-                    state.push_recurse_submodules = None;
+                    write_git_config(
+                        state,
+                        GitConfigWrite::PushRecurseSubmodules {
+                            global: global_scope,
+                            value: selected,
+                        },
+                    );
                 }
             };
             if !repo_root.is_empty() {
@@ -708,23 +818,17 @@ pub(super) fn render_editor_section(
             "windows",
         ],
     ) {
-        if state
-            .autocrlf
-            .as_ref()
-            .is_none_or(|(root, ..)| root != repo_root)
-        {
-            let local = (!repo_root.is_empty())
-                .then(|| ctrlgit_core::ops::get_autocrlf(repo_root, false))
-                .flatten();
-            let global = ctrlgit_core::ops::get_autocrlf(repo_root, true);
-            state.autocrlf = Some((repo_root.to_string(), local, global));
-        }
-        let (_, local, global) = state.autocrlf.clone().unwrap_or_default();
+        let shown = git_config_shown(state, repo_root);
         card_frame(
             ui,
             "Git Line Ending Conversion (core.autocrlf)",
             "How Git converts line endings between the repository and your files",
             |ui| {
+                let Some(shown) = shown else {
+                    reading_git_config(ui);
+                    return;
+                };
+                let (local, global) = shown.autocrlf;
                 ui.label(
                     egui::RichText::new(
                         "true: CRLF in your files, LF in the repository (usual on Windows).  \
@@ -757,27 +861,13 @@ pub(super) fn render_editor_section(
                         }
                     });
                     if selected != *current {
-                        let root = if repo_root.is_empty() { "." } else { repo_root };
-                        let message = match ctrlgit_core::ops::set_autocrlf(
-                            root,
-                            global_scope,
-                            selected.as_deref(),
-                        ) {
-                            Ok(()) => format!(
-                                "core.autocrlf {} {}",
-                                if global_scope {
-                                    "globally"
-                                } else {
-                                    "in this repository"
-                                },
-                                selected
-                                    .as_deref()
-                                    .map_or("removed".to_string(), |v| format!("set to {v}"))
-                            ),
-                            Err(e) => format!("Could not change core.autocrlf: {e}"),
-                        };
-                        state.feedback_message = Some((message, Instant::now()));
-                        state.autocrlf = None;
+                        write_git_config(
+                            state,
+                            GitConfigWrite::Autocrlf {
+                                global: global_scope,
+                                value: selected,
+                            },
+                        );
                     }
                 };
                 if !repo_root.is_empty() {

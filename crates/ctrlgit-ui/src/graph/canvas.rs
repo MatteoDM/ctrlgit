@@ -4683,24 +4683,18 @@ mod tests {
         );
         assert_eq!(super::compact_date_patterns("yyyy-mm-dd", "none"), None);
     }
-    use ctrlgit_core::types::{Branch, GraphRow, RepoState, Row};
+    use ctrlgit_core::types::{Branch, RepoState, Row};
 
     #[test]
     fn two_compared_commits_go_from_the_older_to_the_newer() {
         let row = |hash: &str| Row {
             hash: hash.to_string(),
             parents: vec![],
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: vec![],
-                bottom: vec![],
-            },
         };
         // Newest first, as in the graph.
         let rows = [row("new"), row("mid"), row("old")];
@@ -4727,17 +4721,11 @@ mod tests {
         let row = |hash: &str, parents: &[&str]| Row {
             hash: hash.to_string(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: vec![],
-                bottom: vec![],
-            },
         };
         // main: base - m1 - m2, feature: base - f1 - f2, drawn interleaved.
         let rows = [
@@ -5066,17 +5054,11 @@ mod tests {
         let row = Row {
             hash: "abcd1234ef567890".to_string(),
             parents: vec![],
-            author: "Author".to_string(),
-            email: "author@test.com".to_string(),
+            author: "Author".into(),
+            email: "author@test.com".into(),
             date: 1729000000,
             subject: "Initial commit".to_string(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: vec![],
-                bottom: vec![],
-            },
         };
 
         let mut repo = RepoState {
@@ -5134,17 +5116,11 @@ mod tests {
         let row = |hash: &str, parents: &[&str]| Row {
             hash: hash.to_string(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: vec![],
-                bottom: vec![],
-            },
         };
         let hashes = ["a", "b", "c", "d", "x", "y"];
         // Every pair gives what the rows tell.

@@ -1,3 +1,5 @@
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::config::AppConfig;
@@ -407,7 +409,6 @@ fn pull_from_brings_the_branch_the_user_picks() {
 }
 
 #[test]
-#[allow(non_snake_case)]
 fn sync_pull_from__takes_the_branch_not_a_tag_of_its_name() {
     // `git pull origin b` with a branch and a tag `b` on the remote fetches the tag ("* tag b ->
     // FETCH_HEAD") and says "Already up to date": Pull From said it pulled the branch.
@@ -2130,7 +2131,6 @@ fn sec_a_push_url_with_a_leading_space_runs_a_command_when_a_refused_push_is_exp
 /// updated: a refused ref, one up to date and git's other lines are not among them (the targeted
 /// review of 0.33, I1).
 #[test]
-#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 fn sync_push_refused__the_report_of_a_push_names_only_the_refs_git_updated() {
     let report = "To /tmp/origin.git\n \
                   ! [rejected]        main -> main (fetch first)\n \
@@ -2181,7 +2181,6 @@ fn sync_push_refused__the_report_of_a_push_names_only_the_refs_git_updated() {
 /// tag of the branch: the error holds git's line for it and the remote tag list records it, so
 /// the window does not say that nothing was pushed (the targeted review of 0.33, I1).
 #[test]
-#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 fn sync_push_refused__a_stale_replacement_that_sent_a_tag_records_it() {
     let team = team("refusal_follow_tags");
     let me = team.me.to_str().unwrap();
@@ -2223,7 +2222,6 @@ fn sync_push_refused__a_stale_replacement_that_sent_a_tag_records_it() {
 /// repository with many tags under an antivirus (the targeted review of 0.33, I1, its
 /// counter-review).
 #[test]
-#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 fn sync_push__the_tags_a_push_sends_are_recorded_with_one_git_process() {
     let team = team("follow_tags_batch");
     let me = team.me.to_str().unwrap();
@@ -2269,4 +2267,52 @@ fn sync_push__the_tags_a_push_sends_are_recorded_with_one_git_process() {
             seen.on_remotes
         );
     }
+}
+
+#[test]
+fn sync_push_refused__a_rewritten_latin1_commit_is_named_as_git_names_it() {
+    // The toolbar's *Force Push ↑N* names the commits only the remote has as the refused push
+    // names them: one in ISO-8859-1 converted here, one in ISO-8859-2 given by git, never with
+    // U+FFFD where git shows the text.
+    let team = team("rewritten_latin1");
+    let base = git(&team.me, &["rev-parse", "HEAD"]);
+    let author = b"Jos\xe9 M\xfcller <team@example.invalid>";
+    let latin1 = common::encoded_commit(
+        &team.me,
+        base.trim(),
+        2_000_000_000,
+        author,
+        b"encoding ISO-8859-1\n",
+        common::LATIN1_MESSAGE,
+    );
+    let latin2 = common::encoded_commit(
+        &team.me,
+        &latin1,
+        2_000_000_060,
+        author,
+        b"encoding ISO-8859-2\n",
+        b"Caf\xe8 in ISO-8859-2\n",
+    );
+    git(&team.me, &["reset", "-q", "--hard", &latin2]);
+    git(&team.me, &["push", "-q"]);
+    git(&team.me, &["reset", "-q", "--soft", "HEAD~2"]);
+    git(
+        &team.me,
+        &["commit", "-q", "--allow-empty", "-m", "squashed"],
+    );
+
+    let found = rewritten_here(&team).expect("rewritten here");
+    assert_eq!(found, refusal(&team), "what explain_push_refusal says");
+    let named: Vec<(&str, &str)> = found
+        .remote_only
+        .iter()
+        .map(|c| (c.summary.as_str(), c.author.as_str()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("Cafč in ISO-8859-2", "José Müller"),
+            ("Cafè crème \u{80}\u{92}\u{9f} fin\u{a0}", "José Müller"),
+        ]
+    );
 }

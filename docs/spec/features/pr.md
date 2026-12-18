@@ -218,17 +218,21 @@ template.
     default, in its order; Bitbucket Cloud reads the source branch's template; Data Center has none.
   - A template replaces a template, and a description the user wrote is kept.
   - The branch must be published when it has no upstream or is ahead.
+  - The subjects and bodies are git's text (`--encoding=UTF-8`): a commit in ISO-8859-1 read in process is decoded as
+    `git log` decodes it, one in another encoding sends the range to git.
 - **Uses**: `pr.create`.
 - **Tested by**: `crates/ctrlgit-core/tests/pull_request_proposal.rs::one_commit_proposes_its_subject_and_body`,
   `pull_request_proposal.rs::several_commits_propose_the_branch_name_and_their_subjects_oldest_first`,
   `pull_request_proposal.rs::gitlab_fills_in_its_variables_in_the_default_template`,
   `pull_request_proposal.rs::azure_devops_takes_the_target_branchs_template_then_the_default_in_its_order`,
   `pull_request_proposal.rs::bitbucket_cloud_reads_the_source_branchs_template_and_data_center_none`,
-  `pull_request_proposal.rs::a_branch_must_be_published_when_it_has_no_upstream_or_is_ahead`.
+  `pull_request_proposal.rs::a_branch_must_be_published_when_it_has_no_upstream_or_is_ahead`,
+  `crates/ctrlgit-core/tests/inproc_vs_cli.rs::pr_proposal__a_latin1_commit_gives_the_title_and_body_git_gives`.
 
 Acceptance:
 
 - [ ] A branch with one commit `Fix login` proposes the title `Fix login` and that commit's body.
+- [ ] A commit with `encoding ISO-8859-1` gives the title and body `git log` gives (*Cafè crème …*).
 - [ ] A branch `feature/x` with three commits proposes `feature/x` and the three subjects oldest first.
 - [ ] A GitHub `.github/pull_request_template.md` fills the description.
 

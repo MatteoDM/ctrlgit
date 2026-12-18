@@ -2421,3 +2421,37 @@ un'altra codifica (o un ISO-8859-1 con un NUL, che git taglia) e per `i18n.commi
 rebase interattivo come via (lì converte git). Test: `tests/reword_encodings.rs` (tre commit Latin-1, uno senza
 intestazione: uguali byte per byte, committer a parte, a ciò che scrive `git rebase -i`),
 `commit_reword__a_commit_is_written_again_in_utf8_as_git_writes_it`.
+
+### 61. La storia del kernel che si fermava a un commit ISO-8859-1, e il testo dei commit letto da git in un'altra codifica (piano della 0.34, fase 6a, 18/12/2026)
+
+**Un commit non UTF-8 fermava la storia.** La camminata in-process (`LogWalk::next`), `range_commits` e
+`commit_detail` rifiutavano ogni commit con un'intestazione `encoding`: sul kernel Linux il primo dei 191 commit
+`ISO-8859-1` del 2011 (riga 1 244 905) faceva fallire la pagina, la rilettura completa che segue falliva allo stesso
+commit, e da lì ogni pagina era `git log --skip=N`, che rilegge 1,2 milioni di commit: dopo 600 s la storia era ferma a
+1 464 729 righe di 1 510 633. `rewritten_here` (il *Force Push ↑N* della toolbar) non guardava la codifica e mostrava
+U+FFFD dove git mostra il testo. gix riconosce `encoding` solo subito dopo `committer`; git (`get_header` in
+`repo_logmsg_reencode`) lo cerca fra tutte le intestazioni. Provato con Git 2.56 contro `pretty.c` e `utf8.c`: git
+converte autore, committer e messaggio verso l'uscita (`--encoding=UTF-8`); ISO-8859-1 con iconv è un byte per
+carattere (0x80–0x9F sono i controlli C1, non i caratteri di windows-1252 che `encoding_rs` darebbe); un byte non
+valido nella codifica dichiarata fa uscire grezzo l'intero commit; un NUL tronca il messaggio.
+
+**Il testo letto da git seguiva `i18n.logOutputEncoding`.** Il grafo con un filtro, la ricerca, i dettagli con git,
+la storia di un file, i piani del rebase, bisect, i commit persi, gli autori della casella del commit e la spiegazione
+del push rifiutato non passavano `--encoding=UTF-8`: con `i18n.logOutputEncoding=ISO-8859-1` git scrive in Latin-1 e
+ogni lettera accentata diventava U+FFFD, mentre le letture in-process davano UTF-8.
+
+**Regola decisa da Matteo (18/12/2026).** Il testo di un commit è quello che dà `git log --encoding=UTF-8`.
+ISO-8859-1 e i suoi nomi (`ISO-8859-1`, `ISO8859-1`, `ISO_8859-1`, `LATIN1`, `LATIN-1`, maiuscole indifferenti) si
+decodificano in-process, byte per carattere, sui campi che gix ha già separato (`git::commit_text::CommitText`). Ogni
+altra codifica, un nome vuoto o un NUL in un commit Latin-1 li converte git, solo quei commit della pagina (`git log
+--no-walk --stdin -z --encoding=UTF-8` con il formato della storia, `texts_from_git`), e la camminata va avanti
+in-process: mai una rilettura completa per la codifica. `range_commits` e `commit_detail` lasciano a git il loro
+intero lavoro in quel caso. Ogni lettura del testo dei commit con git passa `--encoding=UTF-8`; non lo passano le
+letture che lo riscrivono a git (il file del messaggio del rebase), quelle che confrontano testo con testo letto allo
+stesso modo, e quelle di un soggetto ASCII interno (stash, `index on`, la firma). Test:
+`tests/inproc_vs_cli.rs` (le fixture Latin-1, scritte con `git hash-object -t commit`: su Windows l'ambiente non porta
+byte Latin-1), `tests/history_pages.rs`
+(`graph_load_more__a_commit_in_another_encoding_is_read_by_git_alone_and_the_walk_goes_on`,
+`graph_show__rows_are_utf8_whatever_i18n_log_output_encoding_says`), `tests/test_push_ops.rs`
+(`sync_push_refused__a_rewritten_latin1_commit_is_named_as_git_names_it`), `git/commit_text.rs` (i byte 0x80–0x9F,
+l'intestazione dopo un'altra).

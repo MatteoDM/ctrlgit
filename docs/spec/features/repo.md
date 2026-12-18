@@ -37,6 +37,8 @@ trusting the new one need.
 - **Plan**: none to open; the trust check (`repo.trust`) and the first read (`repo.refresh`) follow.
 - **Thread**: the folder dialog on a thread of its own; the repository's state read on a background thread
   (`ctrlgit-bg-refresh`). A repository shown before (up to 16 kept) is shown at once from what was read and read again.
+  Nothing of git is read on the window's thread at an opening or a switch: the commit box's *Sign* follows
+  `commit.gpgSign` as the refresh read it (`identity.sign_commits`), until ticked by hand.
 - **Danger**: None.
 - **Undo**: open the other repository again; nothing changes on disk.
 - **After**: the repository gets a tab at the end (or the one it already has: a repository is never in two tabs), is
@@ -56,11 +58,8 @@ trusting the new one need.
   `e2e_tests/repos.rs::e2e_a_repository_that_no_longer_exists_is_forgotten`,
   `e2e_tests/repos.rs::e2e_a_dropped_or_picked_folder_follows_one_rule_and_runs_no_failing_git`,
   `e2e_tests/repos.rs::e2e_a_folder_with_no_git_of_its_own_never_opens_unasked`,
-  `e2e_tests/layout.rs::e2e_file_opens_a_repository_once_and_help_checks_for_updates`.
-- **Differs**: every opening and switch reads `commit.gpgSign` on the window's thread
-  (`app/repo_tabs.rs:818`, also `app.rs:1851` at startup): in-process by default, but with *Read backend: Git only* it
-  starts `git config --type=bool --get commit.gpgSign` there (`ops/mod.rs:144`), where work that runs git belongs on a
-  background thread.
+  `e2e_tests/layout.rs::e2e_file_opens_a_repository_once_and_help_checks_for_updates`,
+  `e2e_tests/window_thread.rs::repo_open__e2e_switching_tabs_reads_no_git_setting_on_the_window_thread`.
 
 Acceptance:
 
@@ -74,6 +73,8 @@ Acceptance:
 - [ ] A recent repository deleted since is removed from the list with "<path> is no longer a Git repository; removed
       from the list".
 - [ ] After opening, `ctrlgit.recentRepos` starts with it and holds at most 15 entries.
+- [ ] With *Read backend: Git only*, switching to a tab starts no git on the window's thread; *Sign* is ticked once
+      the read of a repository with `commit.gpgSign=true` lands.
 
 ### `repo.open-recent` — Open a recent repository
 

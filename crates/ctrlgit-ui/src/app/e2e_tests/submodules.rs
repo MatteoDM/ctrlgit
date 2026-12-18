@@ -1277,6 +1277,9 @@ fn e2e_push_recurse_submodules_set_in_settings_lets_git_push_the_submodule() {
             d.app
                 .execute_palette_command(PaletteCommand::OpenIdentitySettings);
             d.app.settings_state.search_query = "recurseSubmodules".into();
+            d.run_until("push.recurseSubmodules read for the card", |app| {
+                app.settings_state.git_config.is_some()
+            });
             d.settle();
             assert!(
                 d.has("Submodules on Push (push.recurseSubmodules)"),
@@ -1291,11 +1294,14 @@ fn e2e_push_recurse_submodules_set_in_settings_lets_git_push_the_submodule() {
                 .expect("the repository's on-demand")
                 .center;
             d.click(this_repository);
-            d.settle();
-            assert_eq!(
-                git_stdout(&f.parent, &["config", "--local", "push.recurseSubmodules"]).trim(),
-                "on-demand"
-            );
+            d.run_until("push.recurseSubmodules written by its job", |_| {
+                git_stdout(
+                    &f.parent,
+                    &["config", "--local", "--default=", "push.recurseSubmodules"],
+                )
+                .trim()
+                    == "on-demand"
+            });
 
             // git decides now: no question, and it pushes the submodule itself.
             d.app.execute_palette_command(PaletteCommand::Push);

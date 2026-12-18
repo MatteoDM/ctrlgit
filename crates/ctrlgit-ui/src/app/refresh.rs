@@ -897,23 +897,17 @@ pub(super) fn replacements(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ctrlgit_core::types::{GraphRow, Row};
+    use ctrlgit_core::types::Row;
 
     fn row(hash: &str, parents: &[&str]) -> Row {
         Row {
             hash: hash.to_string(),
             parents: parents.iter().map(|p| p.to_string()).collect(),
-            author: String::new(),
-            email: String::new(),
+            author: "".into(),
+            email: "".into(),
             date: 0,
             subject: String::new(),
             description: String::new(),
-            graph: GraphRow {
-                col: 0,
-                color: 0,
-                top: vec![],
-                bottom: vec![],
-            },
         }
     }
 

@@ -1,3 +1,4 @@
+pub(crate) mod commit_text;
 pub mod discover;
 pub mod exec;
 pub mod extensions;

@@ -299,8 +299,9 @@ branches pointing at the commits it replays, as `git rebase --update-refs` does.
   then they stay where they are*.
 - **Plan**: `git config --local|--global --type=bool rebase.updateRefs true|false`; **Not set**: `git config
   --local|--global --unset rebase.updateRefs` (only when it is set).
-- **Thread**: *window*: the two reads run when the section is first drawn for a repository and after each change,
-  the write on the click.
+- **Thread**: *background*: the card's reads run with the other git settings of the page and the git version, together
+  on a thread, when the card is first drawn for a repository and after each change (*Reading git's configuration…*
+  until then); the write is a job of the repository's queue, the choice shown at once.
 - **Danger**: None.
 - **Undo**: by choosing the previous value again.
 - **After**: *rebase.updateRefs in this repository set to true* / *rebase.updateRefs globally removed*; the rows show
@@ -312,10 +313,8 @@ branches pointing at the commits it replays, as `git rebase --update-refs` does.
 - **Uses**: `rebase.onto`, `rebase.interactive`, `rebase.drop-commits`.
 - **Tested by**: `tests/stacked_branches.rs::an_old_git_or_the_setting_keeps_them`,
   `tests/stacked_branches.rs::an_interactive_rebase_moves_them_after_their_fixups`,
-  `app/e2e_tests/rewrite.rs::e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no`.
-- **Differs**: the reads and the write run `git config` on the window's thread
-  (`crates/ctrlgit-ui/src/settings/git.rs:130`, `:132`, `:163`), where the promise is that work that runs git runs on
-  a background thread.
+  `app/e2e_tests/rewrite.rs::e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no`,
+  `app/e2e_tests/window_thread.rs::settings_open__e2e_every_page_and_the_search_run_no_git_on_the_window_thread`.
 
 Acceptance:
 
