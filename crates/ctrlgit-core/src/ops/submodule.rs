@@ -3269,16 +3269,14 @@ fn checked_out_in_another_worktree(root: &str, name: &str) -> bool {
     if dirs.git_dir == dirs.common_dir && !linked {
         return false;
     }
-    let Ok(listing) = crate::repo::worktree_listing(|| {
-        git_exec(root, &["worktree", "list", "--porcelain", "-z"])
-    }) else {
+    let Ok(listing) = crate::repo::worktree_listing(|| crate::repo::worktree_list_with_git(root))
+    else {
         return true;
     };
     let here = std::fs::canonicalize(root).ok();
-    listing
-        .split('\0')
-        .filter_map(|line| line.strip_prefix("worktree "))
-        .map(PathBuf::from)
+    crate::git::parse::parse_worktrees(&listing, root)
+        .into_iter()
+        .map(|worktree| PathBuf::from(worktree.path))
         .filter(|worktree| std::fs::canonicalize(worktree).ok() != here)
         .any(|worktree| {
             // One whose `.gitmodules` can't be read (in conflict there) counts as checked out.

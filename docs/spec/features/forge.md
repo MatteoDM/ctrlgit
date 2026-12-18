@@ -140,6 +140,7 @@ initials.
   `avatars.rs::offline_nothing_is_remembered_and_the_last_picture_is_kept`,
   `avatars.rs::curl_downloads_pictures_and_tells_a_missing_one`,
   `crates/ctrlgit-ui/src/avatars.rs::pictures_arrive_as_textures_and_offline_authors_keep_their_initials`,
+  `avatars.rs::forge_avatars__a_picture_in_a_format_of_the_image_diff_only_is_not_decoded`,
   `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_commits_show_their_author_avatar_and_settings_turn_it_off`.
 
 Acceptance:
@@ -148,6 +149,8 @@ Acceptance:
 - [ ] Any other email is fetched from Gravatar by the SHA-256 of the address, never the address itself.
 - [ ] A picture downloaded once is read from the cache for 7 days.
 - [ ] With **Download profile pictures** off, no request is sent and initials are shown.
+- [ ] A downloaded picture is decoded only as PNG, JPEG, GIF or WebP: a BMP or a TIFF, which the image diff reads,
+      shows initials.
 
 ### `forge.service-of-remote` — The service of a repository
 

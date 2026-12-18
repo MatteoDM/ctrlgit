@@ -20,7 +20,7 @@ fn main_forgets_the_repository_of_the_environment_before_anything_starts() {
         assert!(at(before) < forget, "`{before}` runs before the removal");
     }
     for after in [
-        "std::panic::set_hook",
+        "crash_log::install()",
         "env_logger::init()",
         "eframe::run_native",
     ] {

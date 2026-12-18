@@ -569,11 +569,16 @@ impl ImageDiffState {
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-image-diff".into())
             .spawn(move || {
-                let (old, new) = read();
-                let decoded = (
-                    decode_side(old.as_deref(), is_svg),
-                    decode_side(new.as_deref(), is_svg),
-                );
+                // A panic of a decoder (a file of the repository, in any format the viewer
+                // takes) or of the read is said on both sides, never a spinner that stays.
+                let decoded = crate::app::run_caught(|| {
+                    let (old, new) = read();
+                    (
+                        decode_side(old.as_deref(), is_svg),
+                        decode_side(new.as_deref(), is_svg),
+                    )
+                })
+                .unwrap_or_else(|error| (Some(Err(error.clone())), Some(Err(error))));
                 let _ = tx.send(decoded);
                 ctx.request_repaint();
             });
@@ -1339,6 +1344,7 @@ pub fn fit_aspect_ratio(bounds: Rect, img_w: f32, img_h: f32, fit_to_view: bool)
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod tests {
     /// Review 2026-11-18, A11: an SVG of a repository names a file outside it in an
     /// `<image href>`. The file is never read: the SVG draws without it (usvg's default reads
@@ -1644,6 +1650,33 @@ mod tests {
             side.as_ref().unwrap().as_ref().unwrap().width
         };
         assert_eq!((width(&state.old_image), width(&state.new_image)), (30, 40));
+    }
+
+    /// A panic while the images are read or decoded ends the loading with the error on both
+    /// sides (QA43): the viewer's spinner stayed.
+    #[test]
+    fn diff_image_diff__a_panic_decoding_ends_the_loading_and_says_so() {
+        let ctx = egui::Context::default();
+        let mut state = ImageDiffState::default();
+        state.load(&ctx, "broken".into(), false, || {
+            panic!("a bug in a decoder")
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while state.is_loading() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            state.poll(&ctx);
+        }
+        assert!(!state.is_loading(), "the loading ended");
+        for side in [&state.old_image, &state.new_image] {
+            let error = side
+                .as_ref()
+                .unwrap()
+                .as_ref()
+                .err()
+                .cloned()
+                .unwrap_or_default();
+            assert!(error.contains("a bug in a decoder"), "{error}");
+        }
     }
 
     #[test]
@@ -2688,5 +2721,88 @@ mod tests {
         state.reset_cache();
         assert!(state.current_key.is_none());
         assert!(state.old_image.is_none());
+    }
+
+    /// A 2×1 image, red then blue, as a 24-bit BMP written by hand.
+    fn bmp() -> Vec<u8> {
+        let row = [0, 0, 255, 255, 0, 0, 0, 0]; // BGR red, BGR blue, padded to 4 bytes
+        let mut out = Vec::new();
+        out.extend_from_slice(b"BM");
+        out.extend_from_slice(&(54 + row.len() as u32).to_le_bytes());
+        out.extend_from_slice(&[0, 0, 0, 0]);
+        out.extend_from_slice(&54u32.to_le_bytes());
+        out.extend_from_slice(&40u32.to_le_bytes());
+        out.extend_from_slice(&2i32.to_le_bytes());
+        out.extend_from_slice(&1i32.to_le_bytes());
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&24u16.to_le_bytes());
+        out.extend_from_slice(&[0; 24]); // no compression, sizes and palette left to the reader
+        out.extend_from_slice(&row);
+        out
+    }
+
+    /// The same image as an ICO holding a PNG, as icons are written today.
+    fn ico() -> Vec<u8> {
+        let mut png = Vec::new();
+        image::RgbaImage::from_raw(2, 1, vec![255, 0, 0, 255, 0, 0, 255, 255])
+            .unwrap()
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let mut out = vec![0, 0, 1, 0, 1, 0]; // an icon file of one image
+        out.extend_from_slice(&[2, 1, 0, 0]); // 2×1, no palette
+        out.extend_from_slice(&1u16.to_le_bytes());
+        out.extend_from_slice(&32u16.to_le_bytes());
+        out.extend_from_slice(&(png.len() as u32).to_le_bytes());
+        out.extend_from_slice(&22u32.to_le_bytes());
+        out.extend_from_slice(&png);
+        out
+    }
+
+    /// The same image as an uncompressed RGB TIFF, little-endian, written by hand.
+    fn tiff() -> Vec<u8> {
+        let pixels = [255u8, 0, 0, 0, 0, 255];
+        // (tag, type, count, value): SHORT is 3, LONG is 4.
+        let entries: [(u16, u16, u32, u32); 9] = [
+            (256, 4, 1, 2),                      // ImageWidth
+            (257, 4, 1, 1),                      // ImageLength
+            (258, 3, 3, 8 + 2 + 9 * 12 + 4),     // BitsPerSample, at the offset after the IFD
+            (259, 3, 1, 1),                      // Compression: none
+            (262, 3, 1, 2),                      // PhotometricInterpretation: RGB
+            (273, 4, 1, 8 + 2 + 9 * 12 + 4 + 6), // StripOffsets
+            (277, 3, 1, 3),                      // SamplesPerPixel
+            (278, 4, 1, 1),                      // RowsPerStrip
+            (279, 4, 1, pixels.len() as u32),    // StripByteCounts
+        ];
+        let mut out = b"II*\0".to_vec();
+        out.extend_from_slice(&8u32.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for (tag, kind, count, value) in entries {
+            out.extend_from_slice(&tag.to_le_bytes());
+            out.extend_from_slice(&kind.to_le_bytes());
+            out.extend_from_slice(&count.to_le_bytes());
+            out.extend_from_slice(&value.to_le_bytes());
+        }
+        out.extend_from_slice(&0u32.to_le_bytes());
+        for _ in 0..3 {
+            out.extend_from_slice(&8u16.to_le_bytes());
+        }
+        out.extend_from_slice(&pixels);
+        out
+    }
+
+    /// BMP, ICO and TIFF, which the viewer is opened for, are decoded on every system: the
+    /// viewer said *Image decode error* on Linux for all three (on Windows only BMP was read, on
+    /// macOS only TIFF, as other crates turned those formats on there).
+    #[test]
+    fn diff_image_diff__a_bmp_an_ico_and_a_tiff_are_decoded() {
+        for (path, bytes) in [("a.bmp", bmp()), ("a.ico", ico()), ("a.tiff", tiff())] {
+            assert!(is_raster_image_path(path), "{path}");
+            let image = decode_image(&bytes, false).unwrap_or_else(|e| panic!("{path}: {e}"));
+            assert_eq!(image.size, [2, 1], "{path}");
+            assert_eq!(image.pixels[0], Color32::from_rgb(255, 0, 0), "{path}");
+            assert_eq!(image.pixels[1], Color32::from_rgb(0, 0, 255), "{path}");
+            let preview = decode_preview(&bytes, false).unwrap_or_else(|e| panic!("{path}: {e}"));
+            assert_eq!((preview.width, preview.height), (2, 1), "{path}");
+        }
     }
 }

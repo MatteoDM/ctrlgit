@@ -209,7 +209,6 @@ parent aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\n\
 parent bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\n\
 author Ada <ada@example.invalid> 1000000000 +0100\n\
 committer Ada <ada@example.invalid> 1000000000 +0100\n\
-encoding ISO-8859-1\n\
 mergetag object cccccccccccccccccccccccccccccccccccccccc\n type commit\n tag v1\n\
 gpgsig -----BEGIN PGP SIGNATURE-----\n \n abc\n -----END PGP SIGNATURE-----\n\
 \n\
@@ -222,7 +221,7 @@ message\n";
         kept,
         format!(
             "tree {}\nparent {}\nparent {}\nauthor Ada <ada@example.invalid> 1000000000 +0100\n\
-committer Me <me@example.invalid> 2 +0000\nencoding ISO-8859-1\n\
+committer Me <me@example.invalid> 2 +0000\n\
 mergetag object {}\n type commit\n tag v1\n\nmessage\n",
             "1".repeat(40),
             "d".repeat(40),
@@ -230,7 +229,6 @@ mergetag object {}\n type commit\n tag v1\n\nmessage\n",
             "c".repeat(40)
         )
     );
-    // A new message is UTF-8: the old encoding header goes with the old message.
     let reworded = rewrite_commit_object(
         object,
         &new_ids,
@@ -238,10 +236,69 @@ mergetag object {}\n type commit\n tag v1\n\nmessage\n",
         Some(b"new\n"),
     );
     let reworded = String::from_utf8(reworded).unwrap();
-    assert!(
-        !reworded.contains("encoding") && reworded.ends_with("\n\nnew\n"),
-        "{reworded}"
+    assert!(reworded.ends_with("\n\nnew\n"), "{reworded}");
+}
+
+/// What a commit becomes in UTF-8 before it is written again, as git's rebase writes it
+/// (checked with git 2.56): an ISO-8859-1 one converted whole and its header gone, wherever the
+/// header is; a header naming UTF-8 gone; bytes git does not take as UTF-8 read as ISO-8859-1;
+/// any other encoding, and an ISO-8859-1 commit with a NUL, left to git.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_reword__a_commit_is_written_again_in_utf8_as_git_writes_it() {
+    let latin1 = b"tree 1111111111111111111111111111111111111111\n\
+author Jos\xe9 <j@example.invalid> 1 +0000\n\
+committer Jos\xe9 <j@example.invalid> 1 +0000\n\
+x-extra yes\n\
+encoding iso8859-1\n\
+\n\
+caf\xe9\n";
+    let utf8 = in_utf8(latin1).expect("converted");
+    assert_eq!(
+        String::from_utf8(utf8.to_vec()).expect("UTF-8"),
+        "tree 1111111111111111111111111111111111111111\n\
+author Jos\u{e9} <j@example.invalid> 1 +0000\n\
+committer Jos\u{e9} <j@example.invalid> 1 +0000\n\
+x-extra yes\n\
+\n\
+caf\u{e9}\n"
     );
+    let declared = b"tree 1\nencoding UTF-8\nauthor A <a@b> 1 +0000\n\nm\xc3\xa9\n";
+    assert_eq!(
+        &*in_utf8(declared).unwrap(),
+        b"tree 1\nauthor A <a@b> 1 +0000\n\nm\xc3\xa9\n"
+    );
+    let plain = b"tree 1\n\nm\n";
+    assert!(matches!(in_utf8(plain), Ok(std::borrow::Cow::Borrowed(_))));
+    for (object, named) in [
+        (&b"tree 1\nencoding ISO-8859-2\n\nm\xb1\n"[..], "ISO-8859-2"),
+        (&b"tree 1\nencoding Shift_JIS\n\nm\n"[..], "Shift_JIS"),
+        (&b"tree 1\nencoding \n\nm\n"[..], "an encoding with no name"),
+        (
+            &b"tree 1\nencoding latin1\n\nm\0x\xe9\n"[..],
+            "ISO-8859-1 with a NUL byte",
+        ),
+    ] {
+        assert_eq!(in_utf8(object).unwrap_err(), named);
+    }
+
+    // git's `verify_utf8`: invalid bytes, overlong forms, surrogates and non-characters are
+    // read as ISO-8859-1; valid text stays.
+    assert_eq!(
+        fix_invalid_utf8(b"caf\xc3\xa9 \xe2\x82\xac".to_vec()),
+        b"caf\xc3\xa9 \xe2\x82\xac"
+    );
+    assert_eq!(fix_invalid_utf8(b"Jos\xe9".to_vec()), b"Jos\xc3\xa9");
+    assert_eq!(fix_invalid_utf8(b"\xc0\x80".to_vec()), b"\xc3\x80\xc2\x80");
+    assert_eq!(
+        fix_invalid_utf8(b"\xed\xa0\x80".to_vec()),
+        b"\xc3\xad\xc2\xa0\xc2\x80"
+    );
+    assert_eq!(
+        fix_invalid_utf8(b"\xef\xbf\xbe".to_vec()),
+        b"\xc3\xaf\xc2\xbf\xc2\xbe"
+    );
+    assert_eq!(fix_invalid_utf8(b"a\xc3".to_vec()), b"a\xc3\x83");
 }
 
 #[cfg(unix)]

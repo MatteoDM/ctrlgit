@@ -4278,6 +4278,7 @@ Commits on your local branches will not be affected."
                         let short_hash = &hash[..7.min(hash.len())];
                         let heading = match impact {
                             RewordScope::Head => format!("Edit the message of the last commit ({short_hash})"),
+                            RewordScope::HeadAtEditStop => format!("Edit the message of the commit the rebase stopped at ({short_hash})"),
                             _ => format!("Edit the message of commit {short_hash}"),
                         };
                         ui.label(egui::RichText::new(heading).color(text_secondary()));
@@ -4291,6 +4292,16 @@ Commits on your local branches will not be affected."
                                         .color(text_muted()),
                                 );
                             });
+                        }
+                        if *impact == RewordScope::HeadAtEditStop {
+                            ui.add_space(4.0);
+                            ui.label(
+                                egui::RichText::new(
+                                    "The rebase stopped at this commit to edit it: the new message is part of the rebase, and Abort drops it with the rest.",
+                                )
+                                .font(font_small())
+                                .color(warning()),
+                            );
                         }
                         if let RewordScope::Older(Some(impact)) = impact {
                             ui.add_space(4.0);
@@ -4327,7 +4338,8 @@ Commits on your local branches will not be affected."
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 // Not before the dialog can say whether the commits are pushed.
                                 let valid = !message.trim().is_empty() && *impact != RewordScope::Reading;
-                                let label = if *impact == RewordScope::Head { "Save Message" } else { "Rewrite Commit" };
+                                let head = matches!(impact, RewordScope::Head | RewordScope::HeadAtEditStop);
+                                let label = if head { "Save Message" } else { "Rewrite Commit" };
                                 if ui.add_enabled(valid, solid_button(label, Tone::Accent)).clicked() {
                                     let done = match impact {
                                                 RewordScope::Older(Some(impact)) if impact.published => format!(
@@ -4341,7 +4353,7 @@ Commits on your local branches will not be affected."
                                         _ => "Reworded commit message".to_string(),
                                     };
                                     let (hash, message) = (hash.clone(), message.trim().to_string());
-                                    if *impact == RewordScope::Head {
+                                    if head {
                                         // `git commit --amend`: the repository's commit hooks
                                         // run, and one that refuses it is said with *Retry
                                         // without hooks*, the message kept.

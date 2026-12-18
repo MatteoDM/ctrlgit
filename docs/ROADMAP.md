@@ -236,6 +236,19 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   **Fatto quando** ognuno è corretto con il suo test (il crash log, `AiConfig`, le worktree e i due thread con un test
   che fallisce prima), o è passato alla riga **Differs** della sua scheda con una milestone. **M**.
 
+  **Stato (18/12/2026)**: `AiConfig` corretto dalla fase 3b del piano 0.34; il crash log, le worktree, i due thread (e
+  il thread del visore delle immagini), le immagini (D-A) e il reword a un'operazione ferma (D-B) corretti dalla fase 4,
+  ognuno con il suo test. Restano: i testi dell'interfaccia, i colori di pericolo e i colori scritti a mano (fase 8 del
+  piano 0.34); `⌘H` su un Mac, con la voce C6 (macOS non prima della 1.0, D19). Lasciati dalla contro-revisione della
+  fase 4, scritti qui per non perderli:
+  - il reword di un commit più vecchio converte (Latin-1, `verify_utf8`) anche l'intestazione `mergetag` che tiene, e
+    un tag firmato con byte non UTF-8 non verifica più: git fa lo stesso quando scrive un commit (`verify_utf8` su
+    tutto l'oggetto), ma `git rebase` la toglie. Da decidere se tenerla intatta (S);
+  - ogni panic preso (`run_caught`) ora risolve un backtrace intero e riscrive `ctrlgit_crash.log`: su un thread di
+    lavoro, solo a un panic; da misurare su Windows con i PDB se un panic ripetuto si sente (S);
+  - a uno stop `edit` con modifiche in stage il reword lascia fuori lo stage (`--amend --only`, come git) e
+    *Continue* si ferma poi su *You have uncommitted changes*: il dialogo potrebbe dirlo (S).
+
 - [ ] **Correzioni della revisione mirata della 0.33** (16/12/2026,
   [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md); ogni punto ha lì il file e la riga, la
   riproduzione con il suo test esplorativo e la correzione proposta). La fase 10b (16/12/2026, decisioni D1–D5 di

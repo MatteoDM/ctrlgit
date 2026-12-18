@@ -76,8 +76,11 @@ hmac = "0.13"
 sha1 = "0.11"
 # Decoding authorized_keys and known_hosts fields (ssh/)
 base64ct = { version = "1", features = ["alloc"] }
-# Decoding the authors' pictures (ctrlgit-ui avatars.rs); eframe already builds it with PNG
-image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }
+# Decoding the authors' pictures (ctrlgit-ui avatars.rs) and the images of the image diff
+# (inspector/image_diff.rs, every extension `is_image_path` takes); eframe already builds it with
+# PNG. BMP, ICO and TIFF add about 0.7 MB to the binary (0.34 plan, decision D-A); the decoders
+# run on a worker, with the crate's allocation limit and the panic caught.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
 # Discarded files go to the system's bin, in process and in one operation (trash.rs): Windows'
 # IFileOperation (on the `windows` 0.62 already built for wgpu), macOS' NSFileManager, the
 # freedesktop.org trash on Linux. Without `chrono`, only needed to list the bin.

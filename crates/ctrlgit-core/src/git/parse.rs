@@ -396,27 +396,33 @@ pub fn parse_remotes_v(output: &str) -> Vec<RemoteDetail> {
         .collect()
 }
 
-/// Parses `git worktree list --porcelain`.
+/// Parses `git worktree list --porcelain`, with `-z` (each line ends with a NUL, a record with
+/// one more) or without it (git before 2.36: lines and records end with line breaks). A value
+/// is read as git writes it, never trimmed: a folder named with spaces at its ends keeps them.
 pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
     let mut worktrees = Vec::new();
-    let blocks: Vec<&str> = output.split("\n\n").collect();
+    let nul = output.contains('\0');
+    // A line break of the old format may come as CRLF through a pipe on Windows.
+    let output: std::borrow::Cow<str> = if !nul && output.contains("\r\n") {
+        output.replace("\r\n", "\n").into()
+    } else {
+        output.into()
+    };
+    let (record_end, line_end) = if nul { ("\0\0", '\0') } else { ("\n\n", '\n') };
+    let blocks = output
+        .split(record_end)
+        .filter(|block| block.split(line_end).any(|line| !line.is_empty()));
 
-    for (index, block) in blocks.into_iter().enumerate() {
-        if block.trim().is_empty() {
-            continue;
-        }
-
+    for (index, block) in blocks.enumerate() {
         let mut fields = HashMap::new();
-        for line in block.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
+        for line in block.split(line_end) {
+            if line.is_empty() {
                 continue;
             }
-            if let Some(pos) = trimmed.find(' ') {
-                fields.insert(&trimmed[..pos], trimmed[pos + 1..].trim());
-            } else {
-                fields.insert(trimmed, "");
-            }
+            match line.split_once(' ') {
+                Some((label, value)) => fields.insert(label, value),
+                None => fields.insert(line, ""),
+            };
         }
 
         let path = match fields.get("worktree") {
@@ -434,12 +440,7 @@ pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
             .map(|b| b.trim_start_matches("refs/heads/").to_string());
         let prunable = fields.contains_key("prunable");
         let locked = if fields.contains_key("locked") {
-            let reason = fields
-                .get("locked")
-                .copied()
-                .unwrap_or("")
-                .trim()
-                .to_string();
+            let reason = fields.get("locked").copied().unwrap_or("").to_string();
             Some(reason)
         } else {
             None

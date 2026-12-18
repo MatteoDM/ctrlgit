@@ -448,16 +448,16 @@ another system configuration gets its own results.
 ### 3.3 Parsers (`git/parse.rs`)
 The parsers read git's machine formats (records separated by NUL, fields by `\x1f`, porcelain output) into owned
 domain types (`String` fields, nothing borrowed from git's output), so names with spaces or newlines in commits, refs,
-stashes and status are read right. Worktree paths are the exception: they come from `git worktree list --porcelain`
-without `-z`, split on newlines and trimmed, so a worktree path with a newline, or with spaces at either end, is
-misread.
+stashes and status are read right. Worktree paths come from `git worktree list --porcelain -z` from Git 2.36
+(`repo::worktree_list_with_git`); an older git has no `-z`, and a path with a line break is misread there (spaces at
+its ends are kept, the value never trimmed).
 - **`parse_log`**: reads `git log -z --format=LOG_FORMAT` (records by NUL, fields by `%x1f`) into `Commit` values, the
   description cut to a preview.
 - **`parse_diff_stat`**: Parses `--name-status -z` outputs into `FileChange` structs.
 - **`parse_status`**: Parses `git status --porcelain=v1 -z` into a `WorkingState`: staged, unstaged (untracked files
   among them, status `?`) and conflicts.
 - **`parse_stashes`**: Extracts stash reference (`stash@{N}`), commit hash, parent hash, subject message, and timestamp.
-- **`parse_worktrees`**: Parses `git worktree list --porcelain` into `Worktree` records with branch, path, and lock indicators.
+- **`parse_worktrees`**: Parses `git worktree list --porcelain`, with `-z` or without, into `Worktree` records with branch, path, and lock indicators.
 
 ### 3.4 Partial Diff Patch Generation (`ops/patch.rs`)
 When a user selects specific lines in the diff viewer to stage, unstage or discard:

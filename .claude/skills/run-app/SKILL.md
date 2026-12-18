@@ -53,7 +53,7 @@ Stop a stray instance by PID after checking its path (`target/debug`), never by 
 - **Logs**: `RUST_LOG=debug` enables `env_logger` output on stderr (`RUST_LOG=ctrlgit_ui=debug`
   to narrow it).
 - **Panics**: the panic hook writes message + backtrace to stderr and to `ctrlgit_crash.log` in the OS temp dir (`/tmp` on Linux, `%TEMP%` on Windows)
-  (`std::env::temp_dir()`, see `apps/ctrlgit/src/main.rs`). Release builds on Windows have no console, so this file is the only place a panic shows up. Use `RUST_BACKTRACE=1` for a full trace.
+  (`std::env::temp_dir()`, see `apps/ctrlgit/src/main.rs`). Release builds on Windows have no console, so this file is the only place a panic shows up; it has the backtrace whatever `RUST_BACKTRACE` says.
 - **Screenshots**: on the Linux node, the virtual screen below; on Windows, `win.sh shot` (below). The window
   title is `CtrlGit`.
 

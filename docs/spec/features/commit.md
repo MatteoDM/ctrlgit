@@ -349,15 +349,24 @@ after it are written again with the same files, author and date.
   (`rebase.interactive`).
 - **Offered when**: the commit is on the branch checked out (the entry is disabled while that is being checked).
 - **Asks**: *Reword Commit* with the full message: *Edit the message of the last commit (abc1234)* or *Edit the message
-  of commit abc1234*; for an older commit *"This rewrites the commit and the N commits after it with new ids; their
+  of commit abc1234*, at a rebase's `edit` stop of the last commit *Edit the message of the commit the rebase stopped
+  at (abc1234)* with *"The rebase stopped at this commit to edit it: the new message is part of the rebase, and Abort
+  drops it with the rest."*; for an older commit *"This rewrites the commit and the N commits after it with new ids; their
   files do not change, and neither do your uncommitted changes."* and, when pushed, *"Already pushed: the branch will
   need a force push afterwards."* The button (*Save Message* / *Rewrite Commit*) waits for that read.
-- **Reads**: `git log -1 --format=%B <hash>`; for an older commit, on a thread, `git rev-list --count <hash>..HEAD` and
+- **Reads**: `git log -1 --format=%B <hash>`, and with an operation in progress whether the commit is the last one
+  and the rebase stopped at its `edit` (`ops::last_commit_reword`: `rebase-merge/amend` against `git rev-parse HEAD`,
+  and when they differ, after an amend at the stop, `git show -s --format='p %P' HEAD <amend>`: the same parents), on
+  the thread of the click; for an older commit, on a thread, `git rev-list --count <hash>..HEAD` and
   `git branch -r --contains <hash>`.
 - **Plan**: last commit: `git commit --amend --only --cleanup=whitespace -F -` (the message on standard input; what
   is staged stays staged). Older: `git rev-list --topo-order --reverse --ancestry-path <hash>..HEAD`, `git cat-file
   --batch`, `git hash-object -w -t commit --no-filters --stdin-paths`, `git update-ref -m "reword: <subject>"
-  refs/heads/<branch> <new> <old>`; signatures of the rewritten commits are dropped.
+  refs/heads/<branch> <new> <old>`; signatures of the rewritten commits are dropped. `git config --get
+  i18n.commitEncoding` first. Every commit written again is in UTF-8, as `git rebase` writes it
+  (`repo_logmsg_reencode`, `verify_utf8`): an `encoding ISO-8859-1` commit (or `ISO8859-1`, `ISO_8859-1`, `LATIN1`,
+  `LATIN-1`) converted byte by byte, its header dropped; an `encoding UTF-8` header dropped; bytes git does not take as
+  UTF-8 read as ISO-8859-1 (`ops::in_utf8`, `ops::fix_invalid_utf8`).
 - **Thread**: *background*: the last commit's as a retryable job, an older one's on the job queue.
 - **Danger**: Confirm, because the commits get new ids and a pushed branch then needs a force push; said in the
   dialog.
@@ -368,7 +377,14 @@ after it are written again with the same files, author and date.
   update the remote* when pushed).
 - **Refuses**: *"The commit message cannot be empty."*; *"Check out a branch to reword one of its older commits."*;
   *"Commit abc1234 is not part of '<branch>', so it cannot be reworded from here."*; *"A merge is in progress: finish
-  or abort it before rewording a commit."*; the last commit moved since the dialog opened: *Reword failed: the last
+  or abort it before rewording a commit."*; the last commit during an operation, anywhere but at a rebase's `edit` stop
+  of it, in the status bar before any dialog (decision D-B of the 0.34 plan): *"A rebase is in progress and is not
+  stopped at an 'edit' of the last commit: …"*, *"A merge is in progress: git cannot amend the last commit during a
+  merge. …"*, the same for a cherry-pick, a revert (*"amending the last commit would end the revert"*), a bisect and
+  `git am`, each ending *"; nothing was reworded."*; an older commit when a commit to write again is in an encoding
+  other than UTF-8 and ISO-8859-1 (*"Commit abc1234 is written in ISO-8859-2, which CtrlGit's reword does not convert:
+  reword it from the interactive rebase editor, where git converts it; nothing was reworded."*), or with
+  `i18n.commitEncoding` not UTF-8; the last commit moved since the dialog opened: *Reword failed: the last
   commit changed since the dialog opened (a commit or a checkout elsewhere), and nothing was reworded: open it again.*
   A hook that refuses the last commit's reword is said with *Retry without any hooks* (`hooks.retry-without-hooks`).
 - **Uses**: `rebase.interactive`, `sync.force-push`, `hooks.retry-without-hooks`, `undo.undo`.
@@ -377,7 +393,13 @@ after it are written again with the same files, author and date.
   `tests/ops_workflows_e2e.rs::reword_rewrites_an_older_commit_keeping_content_author_and_merges`,
   `tests/reword_long_history.rs::rewording_a_commit_with_thousands_after_it_finishes`,
   `app/e2e_tests/rewrite.rs::e2e_graph_rewords_an_older_commit_through_a_rebase`,
-  `app/e2e_tests/hooks.rs::e2e_the_last_commits_reword_refused_by_a_hook_is_retried_without_hooks`.
+  `app/e2e_tests/hooks.rs::e2e_the_last_commits_reword_refused_by_a_hook_is_retried_without_hooks`,
+  `tests/reword_during_operation.rs::commit_reword__the_last_commit_at_a_rebase_s_edit_stop_is_reworded_and_kept_by_continue`,
+  `tests/reword_during_operation.rs::commit_reword__the_last_commit_is_refused_at_every_other_stop_and_nothing_moves`,
+  `app/e2e_tests/rewrite.rs::commit_reword__e2e_the_last_commit_is_named_at_an_edit_stop_and_refused_during_a_merge`,
+  `tests/reword_encodings.rs::commit_reword__latin1_commits_are_written_again_in_utf8_as_git_rebase_writes_them`,
+  `tests/reword_encodings.rs::commit_reword__a_commit_in_another_encoding_or_another_commit_encoding_is_refused`,
+  `src/ops/tests.rs::commit_reword__a_commit_is_written_again_in_utf8_as_git_writes_it`.
 - **Differs**: no palette command edits the last commit's message, though it has a target without the mouse
   (`HEAD`): the feature-completeness skill (section 1) wants one; the entries are only the graph's menu
   (`graph/canvas.rs:3563`) and the inspector's commit (`inspector/mod.rs:1066`). *Git: Amend Last Commit…* also commits
@@ -393,6 +415,11 @@ Acceptance:
 - [ ] An empty message keeps *Save Message* / *Rewrite Commit* disabled.
 - [ ] During a merge, rewording an older commit is refused with *A merge is in progress: finish or abort it before
       rewording a commit.*
+- [ ] At a rebase's `edit` stop the last commit's dialog names the stop and saves the message there, again after the
+      commit was amended at the stop; after a `reset HEAD^` there, and at a rebase stopped on a conflict, resolved and
+      staged, the status bar refuses it and HEAD does not move.
+- [ ] Rewording the oldest of three ISO-8859-1 commits writes the three as `git rebase -i` does, byte for byte but the
+      committer: UTF-8, no `encoding` header.
 
 ### `commit.operation-message` — Message of a commit an operation stopped at
 

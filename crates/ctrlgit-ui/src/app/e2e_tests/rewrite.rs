@@ -2761,3 +2761,88 @@ fn e2e_undo_reflog_and_settings_keys_wait_for_a_dialog() {
         }
     );
 }
+
+/// The last commit's reword with a stopped operation (0.34 plan, D-B): at a rebase's `edit`
+/// stop the dialog names the commit the rebase stopped at and saves the message there; during a
+/// merge the refusal is said in the status bar and no dialog opens.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_reword__e2e_the_last_commit_is_named_at_an_edit_stop_and_refused_during_a_merge() {
+    run_isolated!(
+        "commit_reword__e2e_the_last_commit_is_named_at_an_edit_stop_and_refused_during_a_merge",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "--", "dir/b.txt"]);
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let outcome = ctrlgit_core::interactive_rebase::run_interactive_rebase(
+                repo.to_str().unwrap(),
+                &ctrlgit_core::interactive_rebase::RebaseTarget::Branch { base: Some(base) },
+                &[ctrlgit_core::interactive_rebase::PlanStep {
+                    hash: head,
+                    action: ctrlgit_core::interactive_rebase::RebaseAction::Edit,
+                    message: None,
+                    exec: None,
+                }],
+            )
+            .expect("stops to edit");
+            assert!(
+                matches!(
+                    outcome,
+                    ctrlgit_core::interactive_rebase::RebaseOutcome::StoppedToEdit(_)
+                ),
+                "{outcome:?}"
+            );
+            let stopped = git_stdout(&repo, &["rev-parse", "HEAD"]).trim().to_string();
+            // A change for `Driver::open` to wait for; the reword leaves it.
+            fs::write(repo.join("untracked.txt"), "new\n").expect("write untracked.txt");
+            let mut d = Driver::open(&repo);
+            d.settle();
+            d.app.open_reword_prompt(stopped);
+            d.run_until("the reword dialog", |app| {
+                matches!(
+                    &app.prompt_modal,
+                    Some(PromptModal::RewordCommit {
+                        impact: RewordScope::HeadAtEditStop,
+                        ..
+                    })
+                )
+            });
+            d.settle();
+            assert!(
+                d.has("The rebase stopped at this commit to edit it: the new message is part of the rebase, and Abort drops it with the rest."),
+                "{:?}",
+                d.visible_labels()
+            );
+            if let Some(PromptModal::RewordCommit { message, .. }) = &mut d.app.prompt_modal {
+                *message = "second, reworded at the stop".to_string();
+            }
+            d.click_label("Save Message");
+            d.run_until("the reword", |app| {
+                !app.git_action_running() && app.local_jobs_pending == 0 && !app.is_refreshing
+            });
+            assert_eq!(
+                git_stdout(&repo, &["log", "-1", "--format=%s"]).trim(),
+                "second, reworded at the stop"
+            );
+            assert!(repo.join(".git/rebase-merge").is_dir(), "still stopped");
+            drop(d);
+
+            let merge = merge_conflict_repo(area);
+            let mut d = Driver::open(&merge);
+            d.settle();
+            let head = git_stdout(&merge, &["rev-parse", "HEAD"])
+                .trim()
+                .to_string();
+            d.app.open_reword_prompt(head.clone());
+            d.run_until("the refusal", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(d.app.prompt_modal.is_none(), "no dialog");
+            let status = status_text(&d.app);
+            assert!(status.contains("A merge is in progress"), "{status}");
+            assert_eq!(git_stdout(&merge, &["rev-parse", "HEAD"]).trim(), head);
+        }
+    );
+}

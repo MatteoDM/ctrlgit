@@ -372,9 +372,19 @@ Tests: `force_with_lease_refuses_after_a_background_fetch`,
 **Rewriting messages.** Changing a message never changes a tree: rewrite with `commit-tree`
 reusing each commit's tree, not with `rebase` (which re-merges); the last commit with
 `commit --amend --only`, which leaves what is staged out. Several commits replayed at once go
-in the graph's order (`in_graph_order`), never by date alone. Tests:
-`reword_keeps_every_tree_across_an_ours_merge`, `reword_of_the_last_commit_changes_only_its_message`,
-`commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selection`.
+in the graph's order (`in_graph_order`), never by date alone. With an operation in progress the last
+commit is reworded only at a rebase's `edit` stop of it (`rebase-merge/amend` is `HEAD`, git's "You
+can amend the commit now", or a commit with its parents: an amend at the stop leaves that file as it
+was, and git amends again; a split's `reset HEAD^` is refused), the dialog saying an abort drops it; anywhere else it is refused before
+the dialog (`ops::last_commit_reword`; 0.34 plan, D-B): at a rebase stopped on a conflict git would
+reword the commit before the step (one of the branch rebased onto, at the first), during a revert it
+would end the revert. The commits an older commit's reword writes again are in UTF-8, as `git rebase`
+writes them (`ops::in_utf8`, `ops::fix_invalid_utf8`: an `encoding ISO-8859-1` commit converted
+whole and its header dropped, bytes git does not take as UTF-8 read as ISO-8859-1 as `verify_utf8`
+does); another encoding, or `i18n.commitEncoding` not UTF-8, is refused before anything is written.
+Tests: `reword_keeps_every_tree_across_an_ours_merge`, `reword_of_the_last_commit_changes_only_its_message`,
+`commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selection`,
+`tests/reword_during_operation.rs`, `tests/reword_encodings.rs` (byte for byte as `git rebase -i`); GIT_SEMANTICS_AUDIT.md, 60.
 
 **Hooks.** Repository hooks run as they would with git. When CtrlGit points `core.hooksPath`
 somewhere, the directory is private to the user (`git::exec::no_hooks_dir`), never a shared

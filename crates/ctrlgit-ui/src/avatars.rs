@@ -298,10 +298,27 @@ fn default_fetcher() -> Arc<Fetch> {
     Arc::new(|jobs: &[(String, PathBuf)], _: &str| vec![Download::Failed; jobs.len()])
 }
 
+/// The formats of a downloaded picture: Gravatar and GitHub send PNG or JPEG; GIF and WebP are
+/// what a picture service may also send.
+const PICTURE_FORMATS: [image::ImageFormat; 4] = [
+    image::ImageFormat::Png,
+    image::ImageFormat::Jpeg,
+    image::ImageFormat::Gif,
+    image::ImageFormat::WebP,
+];
+
 /// The picture as a square of `PICTURE_SIZE` pixels (the middle of a non-square one), cut to a
 /// disc with a smooth edge.
 fn decode(bytes: &[u8]) -> Option<ColorImage> {
-    let image = image::load_from_memory(bytes).ok()?.to_rgba8();
+    // Pictures come from the network: only the formats the services send are decoded, not the
+    // BMP, ICO and TIFF the image diff reads from the user's own files.
+    let format = image::guess_format(bytes).ok()?;
+    if !PICTURE_FORMATS.contains(&format) {
+        return None;
+    }
+    let image = image::load_from_memory_with_format(bytes, format)
+        .ok()?
+        .to_rgba8();
     let (width, height) = image.dimensions();
     let side = width.min(height);
     if side == 0 {
@@ -366,6 +383,27 @@ mod tests {
         assert_eq!(at(0, 0).a(), 0, "the corners are cut away");
         assert!(at(size / 2, 0).a() > 0, "the edge's middle stays");
         assert!(decode(b"not a picture").is_none());
+    }
+
+    #[test]
+    #[allow(non_snake_case)]
+    fn forge_avatars__a_picture_in_a_format_of_the_image_diff_only_is_not_decoded() {
+        let encode = |format| {
+            let image = image::RgbImage::from_pixel(8, 8, image::Rgb([10, 200, 10]));
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut bytes, format).expect("encode");
+            bytes.into_inner()
+        };
+        for format in [image::ImageFormat::Bmp, image::ImageFormat::Tiff] {
+            let bytes = encode(format);
+            assert!(
+                image::load_from_memory(&bytes).is_ok(),
+                "{format:?} decodes in the diff"
+            );
+            assert!(decode(&bytes).is_none(), "{format:?} is not an avatar");
+        }
+        assert!(decode(&encode(image::ImageFormat::Png)).is_some());
+        assert!(decode(&encode(image::ImageFormat::Jpeg)).is_some());
     }
 
     #[test]

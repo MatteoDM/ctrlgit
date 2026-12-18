@@ -22,8 +22,9 @@ one, the one open, locked, in the middle of an operation or gone.
   whose folder is gone), **Open This Worktree**, **Open Worktree in New Tab**, **Open in Background Tab**, **Remove This
   Worktree…**, **Remove Worktree and Delete '<branch>'…**, **Remove Worktree and Delete '<branch>' (Local & Remote)…**,
   **Lock This Worktree…** / **Unlock This Worktree**, **Select Commit in Graph**, and the folder's actions.
-- **Reads**: `git worktree list --porcelain` once per refresh (tried twice before it is said unreadable); the
-  uncommitted changes of other worktrees are never read.
+- **Reads**: `git worktree list --porcelain -z` once per refresh, without `-z` before Git 2.36 (tried twice before
+  it is said unreadable; with no linked worktree, read in process); a folder named with spaces at its ends, or a line
+  break with `-z`, is read as it is. The uncommitted changes of other worktrees are never read.
 - **Thread**: background (the refresh).
 - **After**: a house marks the main worktree and a tree a linked one, green for the one open; the branch (or *detached
   at* its commit) and, dimmed, the folder; badges for an operation in progress there, `missing` (folder gone),
@@ -32,7 +33,9 @@ one, the one open, locked, in the middle of an operation or gone.
   hovering it gives git's error; with no linked worktree, *(No worktrees)*.
 - **Uses**: `graph.select-commit`, `repo.refresh`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_a_worktree_list_git_cannot_read_says_so_in_the_sidebar`,
-  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::rebase_abort_continue_and_worktree_lifecycle_are_end_to_end`.
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::rebase_abort_continue_and_worktree_lifecycle_are_end_to_end`,
+  `crates/ctrlgit-core/tests/worktree_list.rs::worktree_list__a_folder_with_spaces_at_its_ends_is_read_as_it_is_with_each_git`,
+  `…/worktree_list.rs::worktree_list__the_format_of_a_git_before_2_36_keeps_the_spaces_of_a_path`.
 
 Acceptance:
 
@@ -43,6 +46,8 @@ Acceptance:
 - [ ] With an unreadable `.git/worktrees/<name>/locked`, the section says *Can't read the worktree list* and its
       tooltip starts with *`git worktree list` failed:*.
 - [ ] The main worktree and the one open have no **Remove** entry in their menu.
+- [ ] A linked worktree in a folder named ` both ends ` is listed with that folder, the spaces kept, with Git 2.56 and
+      with Git 2.35.
 
 ### `worktree.add` — Add a worktree
 
