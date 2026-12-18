@@ -1,6 +1,6 @@
 # Piano della 0.34: meno difetti
 
-Stato: approvato da Matteo il 16/12/2026 (Q4, Q5, Q5b e Q6 ancora da rispondere, prima delle fasi 3 e 3b). Parte da `main` a `35161536` (la v0.33.0 e la fase dei documenti
+Stato: approvato da Matteo il 16/12/2026 (Q4, Q5 e Q5b risposte il 18/12/2026; Q6 ancora da rispondere, prima della fase 3b). Parte da `main` a `35161536` (la v0.33.0 e la fase dei documenti
 allineati).
 
 **Perché.** La 0.33 doveva essere la candidata alla 1.0 ([`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md)), con
@@ -250,7 +250,7 @@ Matteo ha deciso di lasciarlo; il registro non ha più il gruppo a parte.
 
 ### Fase 3: M2, `config.json` senza perdite
 
-Serve prima la risposta di Matteo a Q4, Q5 e Q5b (sotto, con le proposte).
+Q4, Q5 e Q5b hanno la risposta di Matteo (18/12/2026, nelle *Decisioni prese*): le tre proposte, come sono scritte.
 - [`settings.read`](../spec/features/settings.md): un file che c'è ma non si legge dà i valori di partenza e il
   salvataggio dopo li scrive sopra; un solo `config.json.bak`, sovrascritto da una riparazione dopo; un file di una
   versione più nuova, con le chiavi che non conosce rimesse ai valori di partenza e riscritte.
@@ -758,3 +758,16 @@ Deciso nel codice:
 Resta fuori, scritto in `docs/ROADMAP.md`: *Il fetch in background di un repository non mostrato che fallisce non è
 mai detto*. Un cherry-pick fermato su un conflitto lascia il suo ricordo finché il prossimo cherry-pick dello stesso
 repository lo sostituisce: non seleziona niente (serve la lista dei commit fatti), quindi resta così.
+
+### 18/12/2026, Q4, Q5 e Q5b (prima della fase 3)
+
+- **Q4**: il merge al salvataggio, come la proposta. Al salvataggio si rilegge `config.json` e si fa un merge a tre (la
+  base che questa istanza aveva letto, il file di adesso, la copia di questa istanza), elemento per elemento per le
+  liste e le mappe per repository; le chiavi della finestra (`openRepoTabs`, `lastOpenedRepo`) restano di chi salva;
+  un lock solo per la durata della scrittura. Per `commit-messages.json` l'unione per repository (fase 3b). La
+  finestra sola non entra: un cambiamento di prodotto, da decidere a parte.
+- **Q5**: un `config.json` che c'è ma non si legge si riprova a leggere qualche volta; se ancora non si legge l'app
+  parte con i valori di partenza e **non scrive più `config.json`**, uscita compresa, e lo dice con il percorso e un
+  pulsante *Retry*; i salvataggi riprendono dopo una lettura riuscita. I backup diventano datati e con un numero
+  massimo, invece del solo `config.json.bak`.
+- **Q5b**: le chiavi che questa versione non conosce si tengono e si riscrivono come sono.
