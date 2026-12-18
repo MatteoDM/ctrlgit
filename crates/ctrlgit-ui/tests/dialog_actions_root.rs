@@ -61,6 +61,11 @@ const STOPS: &[(&str, &str)] = &[
         "reads the repository shown again, to draw it: the dialog's, while its answer runs",
     ),
     (
+        "after_read",
+        "notes a message to say again once the repository shown is read, with that repository: \
+         the dialog's, while its answer runs; said naming it if another one is shown first",
+    ),
+    (
         "load_editor_file",
         "shows a file of the repository shown in the editor, once written",
     ),

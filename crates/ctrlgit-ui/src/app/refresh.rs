@@ -561,6 +561,14 @@ impl CtrlGitApp {
         None
     }
 
+    /// `message`, said again once the repository shown is read (`status_after_refresh`).
+    pub(super) fn after_read(&self, message: impl Into<String>) -> AfterRead {
+        AfterRead {
+            message: message.into(),
+            root: self.repo_root.clone(),
+        }
+    }
+
     pub(super) fn refresh_after_git_action(&mut self) {
         // A pull, a stash, a checkout may bring back what a Stage or Discard took away: the
         // check of those would be a false alarm.
@@ -570,7 +578,8 @@ impl CtrlGitApp {
             self.status_after_refresh = self
                 .status_message
                 .as_ref()
-                .map(|(message, _)| message.clone());
+                .map(|(message, _)| message.clone())
+                .map(|message| self.after_read(message));
         }
         self.drop_refresh_in_flight();
         self.refresh_state();

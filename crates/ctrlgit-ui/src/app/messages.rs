@@ -299,12 +299,16 @@ impl CtrlGitApp {
                     // Any other action a hook stopped is said on the return too.
                     self.keep_hook_stop_unread(&root, &label, message, conflicts.as_deref());
                 }
+                // The Settings page shows the repository shown: what an action of the other one
+                // says there names it (phase 2b of the 0.34 plan).
+                let named = |said: &String| format!("{said} (in {})", repo_display_name(&root));
+                let named_result = result.as_ref().map(named).map_err(named);
                 match &follow_up {
                     Some(JobFollowUp::LfsSettings(action)) => {
-                        self.settings_state.lfs_action_done(action, &result)
+                        self.settings_state.lfs_action_done(action, &named_result)
                     }
                     Some(JobFollowUp::IdentitySettings) => {
-                        self.settings_state.identity_applied(&result)
+                        self.settings_state.identity_applied(&named_result)
                     }
                     // Every conflict restarted there: the message kept for its banner was the
                     // resolution's, which the restart drops as it does in the repository shown.
@@ -523,7 +527,11 @@ impl CtrlGitApp {
             // One refresh once the queue drains, not one per queued click; a refresh that
             // started while the jobs ran read the repository before they finished.
             if self.repo_work.pending_in(&root) == 0 {
-                self.status_after_refresh = self.status_message.as_ref().map(|(m, _)| m.clone());
+                self.status_after_refresh = self
+                    .status_message
+                    .as_ref()
+                    .map(|(m, _)| m.clone())
+                    .map(|message| self.after_read(message));
                 self.drop_refresh_in_flight();
                 // The refresh that starts now reads what every job of the queue left.
                 self.expectations_due = !self.expectations.is_empty();
@@ -540,7 +548,7 @@ impl CtrlGitApp {
             let still_selected =
                 self.selected_hashes.len() == 1 && self.selected_hashes.contains(&hash);
             if root != self.repo_root || !still_selected {
-                self.open_first_file_on_detail = false;
+                self.open_first_file_on_detail = None;
                 continue;
             }
             match result {
@@ -555,12 +563,16 @@ impl CtrlGitApp {
                     self.commit_detail = detail;
                     self.multi_commit_detail = None;
                     self.prefetch_around_commit();
-                    if std::mem::take(&mut self.open_first_file_on_detail) {
+                    if self
+                        .open_first_file_on_detail
+                        .take_if(|asked| *asked == id)
+                        .is_some()
+                    {
                         self.open_first_commit_file();
                     }
                 }
                 Err(error) => {
-                    self.open_first_file_on_detail = false;
+                    self.open_first_file_on_detail = None;
                     self.set_status(format!(
                         "Could not load commit {}: {}",
                         &hash[..7.min(hash.len())],
@@ -883,7 +895,9 @@ impl CtrlGitApp {
                         self.settle_expectations();
                         self.settle_half_done();
                         self.settle_put_back();
-                        if let Some(status) = self.status_after_refresh.take() {
+                        if let Some(status) =
+                            self.status_after_refresh.take().map(|said| said.message)
+                        {
                             self.set_status(status);
                         } else if let Some(error) = selected_diff_error {
                             self.set_status(error);
@@ -909,7 +923,8 @@ impl CtrlGitApp {
                     self.settle_expectations();
                     self.settle_half_done();
                     self.settle_put_back();
-                    if let Some(status) = self.status_after_refresh.take() {
+                    if let Some(status) = self.status_after_refresh.take().map(|said| said.message)
+                    {
                         self.set_status(status);
                     }
                     continue;
@@ -934,8 +949,9 @@ impl CtrlGitApp {
                         let name = crate::branch_menu::solo_ref_name(&solo).to_string();
                         let replaced = self.repo_state.replace(natural_order(new_state));
                         crate::worker::free_on_thread(replaced);
-                        self.status_after_refresh =
-                            Some(format!("'{name}' no longer exists; showing every branch"));
+                        self.status_after_refresh = Some(self.after_read(format!(
+                            "'{name}' no longer exists; showing every branch"
+                        )));
                         self.set_solo(None);
                         ctx.request_repaint();
                         continue;
@@ -985,7 +1001,7 @@ impl CtrlGitApp {
                 self.settle_expectations();
                 self.settle_half_done();
                 self.settle_put_back();
-                if let Some(status) = self.status_after_refresh.take() {
+                if let Some(status) = self.status_after_refresh.take().map(|said| said.message) {
                     self.set_status(match url_note {
                         Some(note) => format!("{}. {note}", status.trim_end_matches('.')),
                         None => status,
@@ -1009,7 +1025,7 @@ impl CtrlGitApp {
                 self.expectations_due = false;
                 self.half_done = None;
                 self.half_done_due = false;
-                if let Some(status) = self.status_after_refresh.take() {
+                if let Some(status) = self.status_after_refresh.take().map(|said| said.message) {
                     self.set_status(format!("{} (repository refresh failed)", status));
                 } else {
                     self.set_status("Failed to refresh repository");
@@ -1219,7 +1235,7 @@ impl CtrlGitApp {
                     Some(stopped.unwrap_or_else(|| format!("{} failed: {}", said_as(&label), error)))
                 }
             };
-            self.status_after_refresh = status;
+            self.status_after_refresh = status.map(|message| self.after_read(message));
             self.refresh_after_git_action();
             ctx.request_repaint();
         }

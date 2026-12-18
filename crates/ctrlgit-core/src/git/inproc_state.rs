@@ -723,6 +723,38 @@ pub fn gitmodules_output(root: &str) -> InprocResult<String> {
     let path = std::path::Path::new(root).join(".gitmodules");
     let file =
         gix::config::File::from_path_no_includes(path, gix::config::Source::Local).map_err(err)?;
+    gitmodules_listing_of(&file)
+}
+
+/// [`gitmodules_output`] of the `.gitmodules` the commit `reference` (a full name, such as
+/// `refs/heads/main`) points to has, as `git config -z --blob <reference>:.gitmodules
+/// --get-regexp ^submodule\.` lists it; `None` when that commit has no `.gitmodules` file.
+pub fn gitmodules_at(root: &str, reference: &str) -> InprocResult<Option<String>> {
+    require_enabled()?;
+    let repo = open(root)?;
+    let Some(mut found) = repo.try_find_reference(reference).map_err(err)? else {
+        return Err(format!("no reference '{reference}'"));
+    };
+    let id = found.peel_to_id().map_err(err)?.detach();
+    let tree = repo.find_commit(id).map_err(err)?.tree().map_err(err)?;
+    let Some(entry) = tree.lookup_entry_by_path(".gitmodules").map_err(err)? else {
+        return Ok(None);
+    };
+    if !entry.mode().is_blob() {
+        return Ok(None);
+    }
+    let blob = repo.find_object(entry.object_id()).map_err(err)?;
+    let file = gix::config::File::from_bytes_no_includes(
+        &blob.data,
+        gix::config::file::Metadata::from(gix::config::Source::Local),
+        Default::default(),
+    )
+    .map_err(err)?;
+    gitmodules_listing_of(&file).map(Some)
+}
+
+/// The `submodule.*` entries of a `.gitmodules` file, as [`gitmodules_output`] lists them.
+fn gitmodules_listing_of(file: &gix::config::File) -> InprocResult<String> {
     let mut out = String::new();
     for section in file.sections() {
         let header = section.header();

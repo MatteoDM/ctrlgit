@@ -407,6 +407,43 @@ fn pull_from_brings_the_branch_the_user_picks() {
 }
 
 #[test]
+#[allow(non_snake_case)]
+fn sync_pull_from__takes_the_branch_not_a_tag_of_its_name() {
+    // `git pull origin b` with a branch and a tag `b` on the remote fetches the tag ("* tag b ->
+    // FETCH_HEAD") and says "Already up to date": Pull From said it pulled the branch.
+    let team = team("pull_from_tag");
+    let me = team.me.to_str().unwrap();
+    git(&team.other, &["tag", "b"]);
+    git(&team.other, &["checkout", "-q", "-b", "b"]);
+    std::fs::write(team.other.join("b.txt"), "b\n").expect("write");
+    git(&team.other, &["add", "."]);
+    git(&team.other, &["commit", "-qm", "branch b work"]);
+    git(
+        &team.other,
+        &["push", "-q", "origin", "refs/heads/b", "refs/tags/b"],
+    );
+
+    ctrlgit_core::ops::pull_from(
+        me,
+        ctrlgit_core::ops::PullMode::Merge,
+        Default::default(),
+        "origin",
+        "b",
+    )
+    .expect("pull branch b");
+    assert_eq!(
+        git(&team.me, &["log", "--format=%s", "-1"]),
+        "branch b work",
+        "the branch's commit is pulled, not the tag's"
+    );
+    assert_eq!(
+        git(&team.me, &["rev-parse", "refs/remotes/origin/b"]),
+        git(&team.origin, &["rev-parse", "refs/heads/b"]),
+        "the remote-tracking branch follows, as for a plain `git pull origin b`"
+    );
+}
+
+#[test]
 fn a_branch_dragged_onto_a_remote_branch_is_force_pushed_only_over_what_it_contained() {
     // `push_branch_to` (a branch dropped on `origin/main`) used a bare `--force-with-lease`,
     // which the background fetch makes pass: the colleague's commit was deleted.

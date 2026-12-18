@@ -6171,13 +6171,16 @@ Commits on your local branches will not be affected."
 }
 
 /// Where *Create Branch Here…* and *Create Tag Here…* start, as their dialog says it: a commit by
-/// its short hash, a branch whole (a remote branch named in full where a local branch has its
-/// name, by its name).
+/// its short hash, a branch or tag whole (one named in full where another of its name is beside
+/// it, by its name).
 fn start_point_shown(at: &str) -> &str {
     if at.len() >= 7 && at.bytes().all(|b| b.is_ascii_hexdigit()) {
         &at[..7]
     } else {
-        at.strip_prefix("refs/remotes/").unwrap_or(at)
+        ["refs/remotes/", "refs/tags/", "refs/heads/"]
+            .into_iter()
+            .find_map(|prefix| at.strip_prefix(prefix))
+            .unwrap_or(at)
     }
 }
 

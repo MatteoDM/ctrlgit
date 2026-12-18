@@ -315,31 +315,49 @@ pub fn detect_operation(root: &Path) -> Option<String> {
     operation_in(&resolve_git_dirs(root)?.git_dir)
 }
 
-/// [`detect_operation`] of the worktree at `root`, and the local branch a rebase or a bisect in
-/// progress there holds ([`held_branch_in`]): the Git directory is found once. What the refresh
-/// reads for each worktree but the current one.
-pub fn detect_worktree_operation(
-    root: &Path,
-) -> (Option<String>, Option<crate::types::HeldBranch>) {
+/// [`detect_operation`] of the worktree at `root`, and the local branches a rebase or a bisect in
+/// progress there holds ([`held_branches_in`]): the Git directory is found once. What the
+/// refresh reads for each worktree but the current one.
+pub fn detect_worktree_operation(root: &Path) -> (Option<String>, Vec<crate::types::HeldBranch>) {
     let Some(git_dir) = resolve_git_dirs(root).map(|dirs| dirs.git_dir) else {
-        return (None, None);
+        return (None, Vec::new());
     };
-    let operation = operation_in(&git_dir);
-    let held = held_branch_in(&git_dir, operation.as_deref());
+    worktree_operation_in(&git_dir)
+}
+
+/// [`detect_worktree_operation`] of the worktree whose Git directory is `git_dir`: also for a
+/// worktree whose folder is gone (`prunable`), which git still counts until it is pruned.
+pub fn worktree_operation_in(git_dir: &Path) -> (Option<String>, Vec<crate::types::HeldBranch>) {
+    let operation = operation_in(git_dir);
+    let held = held_branches_in(git_dir, operation.as_deref());
     (operation, held)
 }
 
-/// The local branch a rebase or a bisect in progress in the worktree whose Git directory is
-/// `git_dir` holds, read as git reads it (`wt_status_check_rebase`, `wt_status_check_bisect`):
+/// The local branches a rebase or a bisect in progress in the worktree whose Git directory is
+/// `git_dir` holds, read as git reads them (`prepare_checked_out_branches`,
+/// `wt_status_check_rebase`, `wt_status_check_bisect`, `sequencer_get_update_refs_state`):
 /// `head-name` of `rebase-merge/` or `rebase-apply/` while `operation` ([`operation_in`]) is a
-/// rebase (`git am` holds nothing), else `BISECT_START` while `BISECT_LOG` is there. A rebase or
-/// a bisect started on a detached HEAD holds nothing. One probe more than [`operation_in`] when
-/// nothing is in progress, never a git process.
-pub fn held_branch_in(git_dir: &Path, operation: Option<&str>) -> Option<crate::types::HeldBranch> {
+/// rebase (`git am` holds nothing), the branches of that rebase's `rebase-merge/update-refs`
+/// (`--update-refs`: git moves them at its end, and refuses to move or delete them meanwhile, not
+/// to check them out), and `BISECT_START` while `BISECT_LOG` is there; all of them, as git
+/// counts them (a rebase of `a` started during a bisect started on `b` holds both). A rebase or
+/// a bisect started on a detached HEAD holds no branch of its own. One probe more than
+/// [`operation_in`] when nothing is in progress, two more during a rebase, never a git process.
+pub fn held_branches_in(git_dir: &Path, operation: Option<&str>) -> Vec<crate::types::HeldBranch> {
     use crate::types::{HeldBranch, HeldBy};
+    let text_of = |path: PathBuf| probe(|| read_small_text(&path));
     let first_line = |path: PathBuf| {
-        let text = probe(|| read_small_text(&path))?;
+        let text = text_of(path)?;
         Some(text.lines().next().unwrap_or("").trim().to_string())
+    };
+    let mut held: Vec<HeldBranch> = Vec::new();
+    let mut hold = |name: &str, by: HeldBy| {
+        if !name.is_empty() && !held.iter().any(|h| h.name == name) {
+            held.push(HeldBranch {
+                name: name.to_string(),
+                by,
+            });
+        }
     };
     if operation == Some("rebase") {
         let name = ["rebase-merge/head-name", "rebase-apply/head-name"]
@@ -350,29 +368,36 @@ pub fn held_branch_in(git_dir: &Path, operation: Option<&str>) -> Option<crate::
         if let Some(name) = name
             .as_deref()
             .and_then(|name| name.strip_prefix("refs/heads/"))
-            .filter(|name| !name.is_empty())
         {
-            return Some(HeldBranch {
-                name: name.to_string(),
-                by: HeldBy::Rebase,
-            });
+            hold(name, HeldBy::Rebase);
         }
     }
-    if !probe(|| git_dir.join("BISECT_LOG").is_file()) {
-        return None;
+    let bisect = probe(|| git_dir.join("BISECT_LOG").is_file())
+        .then(|| first_line(git_dir.join("BISECT_START")))
+        .flatten();
+    if let Some(start) = bisect {
+        let name = start.strip_prefix("refs/heads/").unwrap_or(&start);
+        // A bisect started on a detached HEAD wrote its commit.
+        let commit = matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit());
+        if !commit {
+            hold(name, HeldBy::Bisect);
+        }
     }
-    let start = first_line(git_dir.join("BISECT_START"))?;
-    let name = start.strip_prefix("refs/heads/").unwrap_or(&start);
-    // A bisect started on a detached HEAD wrote its commit.
-    let commit = matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit());
-    (!name.is_empty() && !commit).then(|| HeldBranch {
-        name: name.to_string(),
-        by: HeldBy::Bisect,
-    })
+    if operation == Some("rebase")
+        && let Some(text) = text_of(git_dir.join("rebase-merge/update-refs"))
+    {
+        // Three lines a branch: its full name, where it was, where it goes (zeros until then).
+        for reference in text.lines().step_by(3) {
+            if let Some(name) = reference.trim().strip_prefix("refs/heads/") {
+                hold(name, HeldBy::UpdateRefs);
+            }
+        }
+    }
+    held
 }
 
 /// The local branches a rebase or a bisect in progress holds in the worktrees of the repository
-/// whose worktree is at `root` ([`held_branch_in`] of the main Git directory and of each one in
+/// whose worktree is at `root` ([`held_branches_in`] of the main Git directory and of each one in
 /// its `worktrees/`), with that worktree's folder and whether it is the one at `root`. Read from
 /// the Git directories, never from `git worktree list`, which dies on a `locked` file it can't
 /// read: a few probes per worktree, never per branch.
@@ -402,7 +427,10 @@ pub fn held_branches(root: &Path) -> Vec<(crate::types::HeldBranch, PathBuf, boo
     git_dirs
         .into_iter()
         .filter_map(|(git_dir, folder)| {
-            let held = held_branch_in(&git_dir, operation_in(&git_dir).as_deref())?;
+            let held = held_branches_in(&git_dir, operation_in(&git_dir).as_deref());
+            if held.is_empty() {
+                return None;
+            }
             // `gitdir` names the worktree's `.git` file, relative to `git_dir` with
             // `worktree.useRelativePaths`.
             let folder = folder.or_else(|| {
@@ -414,14 +442,21 @@ pub fn held_branches(root: &Path) -> Vec<(crate::types::HeldBranch, PathBuf, boo
                 } else {
                     dot_git
                 };
-                let dot_git = probe(|| dot_git.canonicalize()).unwrap_or(dot_git);
+                // A folder gone can't be made canonical: its `..` taken away by hand, as the
+                // absolute path `git worktree list` prints.
+                let dot_git =
+                    probe(|| dot_git.canonicalize()).unwrap_or_else(|_| without_dot_dot(&dot_git));
                 dot_git.parent().map(Path::to_path_buf)
             });
             // Still held where its `gitdir` can't be read: named by its Git directory.
             let folder = folder.unwrap_or_else(|| git_dir.clone());
             let this = probe(|| git_dir.canonicalize()).is_ok_and(|dir| dir == here);
-            Some((held, folder, this))
+            Some(
+                held.into_iter()
+                    .map(move |held| (held, folder.clone(), this)),
+            )
         })
+        .flatten()
         .collect()
 }
 
@@ -459,6 +494,23 @@ fn operation_in(git_dir: &Path) -> Option<String> {
         return Some("cherry-pick".to_string());
     }
     None
+}
+
+/// `path` with its `.` and `..` parts taken away by its text alone (the folder may be gone).
+fn without_dot_dot(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for part in path.components() {
+        match part {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                if !out.pop() {
+                    out.push(part);
+                }
+            }
+            _ => out.push(part),
+        }
+    }
+    out
 }
 
 #[cfg(test)]

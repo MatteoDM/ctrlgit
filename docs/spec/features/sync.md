@@ -186,7 +186,8 @@ Pulls a branch of a remote that is not the upstream, leaving the upstream as it 
 - **Commands**: `PaletteCommand::PullFrom` (*Git: Pull From…*).
 - **Asks**: **Pull From**: *<mode> from a branch of a remote; the upstream stays as it is.*, the remote and the branch,
   **Pull from <remote>/<branch>** or *Cancel*.
-- **Plan**: `git pull <flags of sync.pull> <remote> <branch>`; then the tag list of `<remote>`, as `sync.pull`.
+- **Plan**: `git pull <flags of sync.pull> <remote> refs/heads/<branch>` (the branch, never a tag of its name; a
+  name given in full, `refs/…`, as it is); then the tag list of `<remote>`, as `sync.pull`.
 - **Thread**: background; cancellable.
 - **Danger**: None.
 - **Undo**: not undone, as `sync.pull`.
@@ -195,13 +196,15 @@ Pulls a branch of a remote that is not the upstream, leaving the upstream as it 
   a branch to pull from.*, *'<remote> <branch>' is not a remote branch.* (a name starting with `-`).
 - **Settings**: `ctrlgit.pull.mode`, `ctrlgit.pull.autostash`, `ctrlgit.fetch.autoPrune`.
 - **Uses**: `sync.pull`.
-- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::pull_from_brings_the_branch_the_user_picks`.
+- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::pull_from_brings_the_branch_the_user_picks`,
+  `crates/ctrlgit-core/tests/test_push_ops.rs::sync_pull_from__takes_the_branch_not_a_tag_of_its_name`.
 
 Acceptance:
 
 - [ ] Pulling `origin` `feature` into `main` brings `feature`'s commits and `main` keeps tracking `origin/main`.
 - [ ] An empty branch field keeps the button off; a `-x` branch is refused with *'origin -x' is not a remote branch.*
 - [ ] The status says *Pulled origin/feature*.
+- [ ] With a tag `feature` beside the branch on the remote, pulling `feature` brings the branch's commits.
 
 ### `sync.push` — Push
 

@@ -11,6 +11,8 @@ pub fn create_tag(
 ) -> AppResult<()> {
     not_an_option(name, "tag name")?;
     not_an_option(at, "revision")?;
+    // `git tag t b` takes a tag `b` before the branch `b` the menu meant.
+    let at = &named_revision(root, at);
     let mut args = vec!["tag"];
     if sign {
         args.push("-s");

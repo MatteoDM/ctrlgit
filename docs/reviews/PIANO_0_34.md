@@ -58,7 +58,8 @@ falso (`diff.hex-diff`, fase 8).
 | 1c | Niente si perde, terza parte: il generatore di invarianti (classi 4 e 5, "and N more", molti casi), i minori dell'autostash, il resolve-undo, l'Hard Reset su Windows | M–L | fatta: 16/12/2026, classi 4 e 5 e "and N more" corrette (test fissi, fuori da `KNOWN`), minori 7 e 8 della 0.31 e 5 della 0.30.1 chiusi con un test, l'Hard Reset e i discard su Windows rifiutano un file tenuto aperto (QA8 con test); `KNOWN` tiene la classe 3 e l'elenco dell'app; 24 000 casi su Linux sul codice finale (solo la classe 3 nota, 8 volte, e la classe nuova, 1 volta); i 24 000 su Windows rimandati da Matteo (voce in roadmap); una voce nuova in roadmap (la classe *Discarded the other changes*) |
 | 1d | La CI di GitHub verde: i 16 test che falliscono sui runner (macOS, Windows, Linux), divisi in 5 gruppi | S–M | fatta: 16/12/2026, cause verificate: 1) la manutenzione automatica di git dopo i commit della preparazione (trace2 di ogni processo: CtrlGit non lancia git nell'annidato), spenta negli helper dei test e nei bare che ricevono push; 2) B non canonico nel test (l'app apre B, l'ipotesi della fiducia era sbagliata); 3) tasti scritti a mano nei test, ora da `keys.rs`; 4) il filtro LFS sta nella configurazione **di sistema** dei runner (`git lfs install --system`), quindi il figlio dei test e2e legge solo il `.gitconfig` dell'area (`GIT_CONFIG_GLOBAL`) e niente di sistema (`GIT_CONFIG_NOSYSTEM`); il resto di RS13 (i comandi di CtrlGit nei test di `ctrlgit-core`) resta nella 3b; 5) causa nell'app, decisa con Matteo: su macOS `realpath` rifiuta oltre 1024 caratteri e la domanda di fiducia tagliava dove lavora git, ora `trust.rs` segue il percorso una parte alla volta come git (una cache per nome e al più 4096 nomi cercati), con un test; due voci nuove in roadmap (*Next Match (Enter)* su macOS; un `core.worktree` relativo risolto a testo su Windows, dalla contro-revisione); la CI sul ramo la conferma la regia |
 | 2 | M1: messaggi falsi e bersagli sbagliati delle schede (stash in conflitto, commit persi, cherry-pick, `pushurl`, archivio, il test di `tag.delete-remote`) | M | fatta: 17/12/2026, le cinque schede *Documented*, ognuna con i suoi test che falliscono prima, e `tag.delete-remote` col suo; *Git: Edit Remote URL…* nella palette e la sezione dell'archivio nella guida (D-C); RS9 tolto, RS2 tiene solo `settings.import` e passa a M2; M1 chiusa; una voce nuova in roadmap (*Edit Remote URL e un `pushInsteadOf`*) |
-| 2b | Bersagli sbagliati senza scheda: lo stato che sopravvive al cambio di repository (cursore della sidebar, bisect, il *Save* in coda e tre messaggi), *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M–L | da fare |
+| 2b | Bersagli sbagliati senza scheda: lo stato che sopravvive al cambio di repository (cursore della sidebar, bisect, il *Save* in coda e tre messaggi), *Cancel* che non ferma un lato in coda, i nomi ambigui ramo/tag, il drop di un ramo tenuto da un altro worktree, `.gitmodules` letto dalla working tree prima del push | M–L | fatta: 18/12/2026, le cinque voci di roadmap chiuse (minori 14 e 21, i 9 nomi ambigui, tutta la voce di `--update-refs`, il `.gitmodules` del commit spinto) e i sei casi del cambio di repository, ognuno con un test che fallisce prima (i sei con un e2e A → cambio → B, in `e2e_tests/switched.rs`); nel registro di `repo_windows.rs` la frase generica è tolta, ogni gruppo di campi dice il suo perché e il cursore della sidebar è fra ciò che il cambio azzera; una voce nuova in roadmap (i nomi oscurati da altri `refs/<x>` in *Compare*, più una nota sulle pieghe di *Compare*); i quattro stati che parlano del repository sbagliato, trovati dalla verifica del registro, sono la fase 2c |
+| 2c | Lo stato che resta dal repository precedente, i casi trovati dalla verifica del registro nella 2b: il fetch in background di A che fa B occupato (`auto_fetch_running`), lo spinner del blame che non finisce in B (`diff_blame_source`), l'ultima frase di A nella barra di B (`status_message`), i job di A che tengono aperto il merge tool di B (`local_jobs_pending`), i commit di un cherry-pick di A selezionati in ritardo (`picked_commits`) | S–M | da fare |
 | 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | da fare |
 | 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | da fare |
 | 4 | Ciò che rompe l'app: crash log senza backtrace, worktree con `-z`, thread senza `run_caught`, immagini, reword a metà operazione | M | da fare |
@@ -209,6 +210,43 @@ fra ciò che il cambio azzera.
 **Fatto quando:** ognuna è corretta con un test che fallisce prima, o Matteo ha deciso di lasciarla; le voci sono
 chiuse; i sei casi dello stato che sopravvive al cambio hanno ognuno un e2e (A → cambio → B) e il registro non ha più
 la frase generica.
+
+### Fase 2c: lo stato che resta dal repository precedente
+
+Trovati dalla verifica in sola lettura del registro di `app/repo_windows.rs` nella fase 2b (17/12/2026): campi che
+restano al cambio di repository e parlano o agiscono come se fossero del repository mostrato. Il registro li nomina in
+un gruppo a parte (*Not yet tied to their repository*). Decisione di Matteo (18/12/2026): una fase subito dopo la 2b,
+prima della 3. In ordine:
+1. **`auto_fetch_running`** è un `bool` senza radice (`app.rs:4184` e `:4200`, `repo_busy` / `running_in`): con il fetch
+   in background di A in corso, passati a B, la barra di B dice *Background fetch… Cancel*, e *Cancel* ferma il lavoro
+   di B, non il fetch di A, che continua; in B la palette segna git occupato, *Run without hooks* e il Performance
+   Report rifiutano, l'offerta del lock vecchio e il ritorno dei file messi da parte aspettano. Al contrario A non
+   risulta più occupato (`writes_ended(A)` toglie i `before_writes` di A mentre il fetch tiene il lock). Correzione:
+   la radice nel campo (`Option<String>`). **S.** Test: un e2e A (fetch lento) → cambio → B, B non occupato e A sì.
+2. **`diff_blame_source`** non è azzerato dal cambio (lo è `diff_blame_result`): con il blame acceso sul diff di
+   `README.md` in A, il `README.md` di B si apre in modo blame, `keep_diff_blame_on` vede la stessa fonte e non
+   chiede niente, lo spinner resta per sempre (anche per un file di un commit con lo stesso hash, worktree o fork).
+   Correzione: azzerarlo con `diff_blame_result`. **S.** Test: un e2e A (blame acceso) → cambio → B, il blame di B
+   arriva.
+3. **`status_message`** resta: l'ultima frase di A (*Push failed: …*, *Staged 3 files*) resta nella barra di B senza
+   nominare A per 5–15 s, e oltre tornando a un repository in cache (`refresh_incremental` con `announce = false` non
+   dice *Repository refreshed*). Correzione: toglierla al cambio, o nominare A come per i messaggi in attesa
+   (*… (in alpha)*). **S.** Test: un e2e A (un'azione che lascia la frase) → cambio → B, la barra di B non la dice
+   come sua.
+4. **`local_jobs_pending`** conta i job di tutti i repository, ma `refresh_selected_working_diff` (`refresh.rs:453`)
+   lo usa come del repository mostrato: un job di A in coda o in corso tiene aperto il merge tool di B su un file non
+   più in conflitto, fino a un refresh di B che la fine del job di A non chiede. Correzione: contare per radice. **S.**
+   Test: un e2e A (un job lento) → cambio → B, il merge tool di B si chiude quando il file non è più in conflitto.
+5. **`picked_commits`** (spostato dalle note della roadmap): un cherry-pick di A che finisce mentre è mostrato B lascia
+   `(A, …)` perché `select_picked_commits` gira solo per il repository mostrato (`messages.rs:411`); tornati in A, il
+   primo job di A che finisce seleziona quei commit vecchi al posto della selezione dell'utente. Nel repository giusto,
+   ma in ritardo. Correzione: selezionarli al ritorno su A solo se la selezione non è cambiata, o lasciarli. **S.**
+   Test: un e2e A (cherry-pick lento) → cambio → B → ritorno ad A, la selezione resta quella dell'utente.
+
+E nel registro: il gruppo *Not yet tied to their repository* sparisce, ogni campo va nel gruppo del suo perché.
+
+**Fatto quando:** ognuno è corretto con un e2e A → cambio → B in `e2e_tests/switched.rs` che fallisce prima, o
+Matteo ha deciso di lasciarlo; il registro non ha più il gruppo a parte.
 
 ### Fase 3: M2, `config.json` senza perdite
 
@@ -644,3 +682,40 @@ Resta fuori, scritto in `docs/ROADMAP.md` (*Bassa priorità*): *Edit Remote URL 
 gli indirizzi da `git remote -v`, già riscritti, e salvando scrive quello di push come `pushurl`; com'era prima). E
 *I casi rari lasciati dalla fase 2* (un `~` nella destinazione dell'archivio; un `pushurl` in un file incluso o in
 `config.worktree`, che il dialogo non toglie): la guida li dice.
+
+### 17/12/2026, fase 2b
+
+Risposte di Matteo (tutte le opzioni raccomandate):
+- **Nomi ambigui**: tutti i 9 casi, e la voce *Nomi ambigui rimasti fuori* si chiude. Dove un ramo e un tag hanno lo
+  stesso nome si nomina `refs/heads/…` o `refs/tags/…`; *Pull From…* scarica `refs/heads/<b>`.
+- **`--update-refs`**: tutta la voce. `rebase-merge/update-refs` letto per ogni worktree; il drop non sposta quei rami,
+  *Clean Up* non li offre, il trascinamento non offre il fast-forward; i rami tenuti sono un insieme per worktree; la
+  riga del worktree nella sidebar nomina il ramo tenuto invece di "detached"; un worktree *prunable* è letto dal
+  refresh.
+- **`.gitmodules` prima del push**: dal commit in cima al ramo spinto più quello della working tree; la cartella per
+  nome come git (il nome dal `.gitmodules` del commit, la cartella dal `.gitmodules` della working tree con quel nome,
+  altrimenti il percorso). Il limite va nella guida: un sottomodulo aggiunto e tolto dentro i commit spinti resta
+  fuori.
+- **Messaggi in attesa del repository lasciato** (`status_after_refresh`, la riga di Settings): detti subito, nominando
+  il repository: *Push completed (in alpha)*.
+
+Deciso nel codice, seguendo git:
+- **Il nome nel core** (`ops::named_revision`): nell'ordine di git un nome nudo è prima `refs/<n>`, poi un tag, poi
+  un ramo; il core nomina `refs/heads/<n>` quando un ramo ha il nome e un tag o `refs/<n>` lo oscurano (anche lo
+  stash: `refs/stash`). Passano come sono un nome pieno, un id, una revisione con `^ ~ : @{` (dalla contro-revisione:
+  risolvere il prefisso di `@{` rompeva `b@{u}` e faceva di `stash@{0}` la cima di un ramo `stash`). Un tag accanto a un ramo o allo stash del suo nome lo nomina la UI (`refs/tags/<t>`), perché
+  `git checkout t` prende il ramo. *Add Worktree* senza ramo nuovo lascia nudo un ramo locale esistente: `git worktree
+  add p b` prende il ramo, e con `refs/heads/b` staccherebbe HEAD.
+- **Un ramo che un rebase sposta alla fine** (*being moved by a rebase*): git rifiuta `branch -f`, `branch -D` e un
+  fetch dentro, non checkout, `worktree add`, `branch -m` né rebase (Git 2.56). Quindi dal menu del trascinamento va
+  via solo il fast-forward, *Add Worktree* e il rebase interattivo non lo rifiutano, il todo interattivo non gli
+  scrive `update-ref`.
+- **Il cursore della sidebar, la vista del bisect e il *Save* in coda** si azzerano al cambio; il doppio clic su un
+  commit apre il primo file solo dei dettagli che ha chiesto (l'id della richiesta).
+- ***Cancel* su un job in coda**: un lato o un *Restart* ancora in coda quando arriva *Cancel* fallisce con
+  `GIT_CANCELLED` senza fare niente; una volta partito, *Cancel* non lo ferma a metà (come prima).
+
+Resta fuori, scritto in `docs/ROADMAP.md`: *Nomi oscurati da altri `refs/<x>` nelle letture di Compare*, e la nota
+sulle pieghe di *Compare* ridate senza effetto. I quattro stati che parlano del repository sbagliato dopo un cambio
+(`auto_fetch_running`, `diff_blame_source`, `status_message`, `local_jobs_pending`), trovati dalla verifica del
+registro, e la nota su `picked_commits` sono la fase 2c (decisione di Matteo, 18/12/2026).

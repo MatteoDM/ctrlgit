@@ -656,3 +656,154 @@ fn deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name() {
     assert!(there.contains(&"refs/tags/w".to_string()), "{there:?}");
     assert!(!there.contains(&"refs/heads/w".to_string()), "{there:?}");
 }
+
+/// An area where branch `b` is a commit ahead of `main` and a tag `b` stands on `main`: git
+/// takes the tag for `b` everywhere but `git checkout b` and `git worktree add <path> b`. Returns
+/// the branch's commit and the tag's.
+fn branch_beside_a_tag_of_its_name(area: &Area) -> (String, String) {
+    let me = area.me();
+    git(&me, &["tag", "b"]);
+    git(&me, &["switch", "-q", "-c", "b"]);
+    let on_b = area.commit("b.txt", "on b");
+    git(&me, &["switch", "-q", "main"]);
+    let tagged = git(&me, &["rev-parse", "main"]).trim().to_string();
+    (on_b, tagged)
+}
+
+fn commit_of(dir: &Path, rev: &str) -> String {
+    git(dir, &["rev-parse", &format!("{rev}^{{commit}}")])
+        .trim()
+        .to_string()
+}
+
+#[test]
+fn branch_create__a_branch_beside_a_tag_or_the_stash_of_its_name_starts_at_the_branch() {
+    let area = Area::new("create_at_named_like_tag");
+    let (me, root) = (area.me(), area.root());
+    let (on_b, tagged) = branch_beside_a_tag_of_its_name(&area);
+
+    ctrlgit_core::ops::create_branch(&root, "from-b", "b", false).expect("create from b");
+    assert_eq!(commit_of(&me, "refs/heads/from-b"), on_b);
+    // The tag's menu names the tag in full beside the branch.
+    ctrlgit_core::ops::create_branch(&root, "from-tag", "refs/tags/b", false)
+        .expect("create from the tag");
+    assert_eq!(commit_of(&me, "refs/heads/from-tag"), tagged);
+
+    // `refs/stash` comes before every branch and tag named `stash`.
+    git(&me, &["branch", "stash", "refs/heads/b"]);
+    fs::write(me.join("a.txt"), "changed\n").unwrap();
+    git(&me, &["stash", "-q"]);
+    ctrlgit_core::ops::create_branch(&root, "from-stash", "stash", true)
+        .expect("create from the branch stash and check it out");
+    assert_eq!(commit_of(&me, "HEAD"), on_b);
+}
+
+#[test]
+fn tag_create__a_branch_beside_a_tag_of_its_name_tags_the_branch() {
+    let area = Area::new("tag_at_named_like_tag");
+    let (me, root) = (area.me(), area.root());
+    let (on_b, _) = branch_beside_a_tag_of_its_name(&area);
+    ctrlgit_core::ops::create_tag(&root, "v-b", "b", None, false).expect("tag b");
+    assert_eq!(commit_of(&me, "refs/tags/v-b"), on_b);
+}
+
+#[test]
+fn patch_export_archive__a_branch_beside_a_tag_of_its_name_archives_the_branch() {
+    let area = Area::new("archive_named_like_tag");
+    let root = area.root();
+    branch_beside_a_tag_of_its_name(&area);
+    let written =
+        ctrlgit_core::ops::export_archive(&root, "b", Path::new("b.tar"), None).expect("archive b");
+    let archived = fs::read(&written).unwrap();
+    assert!(
+        archived.windows(5).any(|w| w == b"b.txt"),
+        "the branch's file is in the archive"
+    );
+}
+
+#[test]
+fn changes_restore_file__take_file_from_a_branch_beside_a_tag_of_its_name_takes_the_branchs() {
+    let area = Area::new("take_file_named_like_tag");
+    let (me, root) = (area.me(), area.root());
+    branch_beside_a_tag_of_its_name(&area);
+    ctrlgit_core::ops::restore_file_from(&root, "b", "b.txt", false)
+        .expect("the branch has the file the tag lacks");
+    assert_eq!(fs::read_to_string(me.join("b.txt")).unwrap(), "on b\n");
+}
+
+#[test]
+fn compare_range_diff__a_branch_beside_a_tag_of_its_name_is_the_branch() {
+    let area = Area::new("range_diff_named_like_tag");
+    let (me, root) = (area.me(), area.root());
+    branch_beside_a_tag_of_its_name(&area);
+    git(&me, &["switch", "-q", "b"]);
+    git(&me, &["commit", "-q", "--amend", "-m", "on b, reworded"]);
+    git(&me, &["switch", "-q", "main"]);
+    let pairs = ctrlgit_core::ops::range_diff(&root, Some("main"), "b@{1}", "b")
+        .expect("range-diff of b with its previous version");
+    assert_eq!(pairs.len(), 1, "{pairs:?}");
+    assert_eq!(pairs[0].kind, ctrlgit_core::ops::RangeDiffKind::Changed);
+}
+
+#[test]
+fn tag_checkout__a_tag_beside_a_branch_or_the_stash_of_its_name_detaches_at_the_tag() {
+    let area = Area::new("checkout_tag_named_like_branch");
+    let (me, root) = (area.me(), area.root());
+    let (_, tagged) = branch_beside_a_tag_of_its_name(&area);
+    checkout(&root, "refs/tags/b").expect("check out the tag");
+    assert_eq!(commit_of(&me, "HEAD"), tagged);
+    assert!(
+        git_ok(&me, &["symbolic-ref", "-q", "HEAD"]).is_none(),
+        "detached"
+    );
+
+    git(&me, &["switch", "-q", "main"]);
+    git(&me, &["tag", "stash", "refs/heads/b"]);
+    fs::write(me.join("a.txt"), "changed\n").unwrap();
+    git(&me, &["stash", "-q"]);
+    checkout(&root, "stash").expect("check out the tag stash");
+    assert_eq!(commit_of(&me, "HEAD"), commit_of(&me, "refs/tags/stash"));
+}
+
+#[test]
+fn worktree_add__a_tag_or_a_new_branch_beside_a_name_of_the_other_kind_starts_where_meant() {
+    let area = Area::new("worktree_named_like_tag");
+    let (me, root) = (area.me(), area.root());
+    let (on_b, tagged) = branch_beside_a_tag_of_its_name(&area);
+    let folder = |name: &str| area.0.join(name).to_str().unwrap().to_string();
+
+    ctrlgit_core::ops::worktree_add(&root, &folder("tag"), "refs/tags/b", None)
+        .expect("the tag, detached");
+    assert_eq!(commit_of(Path::new(&folder("tag")), "HEAD"), tagged);
+    ctrlgit_core::ops::worktree_add(&root, &folder("new"), "b", Some("from-b"))
+        .expect("a new branch from b, which git refuses as ambiguous");
+    assert_eq!(commit_of(&me, "refs/heads/from-b"), on_b);
+    ctrlgit_core::ops::worktree_add(&root, &folder("branch"), "b", None)
+        .expect("the branch itself");
+    assert_eq!(
+        git(Path::new(&folder("branch")), &["symbolic-ref", "HEAD"]).trim(),
+        "refs/heads/b"
+    );
+}
+
+/// A revision with `@{…}` is passed as it is: `b@{u}` is the upstream of the branch, `stash@{0}`
+/// the stash, whatever a tag or branch of the name (git reads `b@{1}` through the ref with a
+/// reflog). Naming the part before `@{` in full broke them: `refs/heads/stash@{0}` is the tip of a
+/// branch `stash` (counter-review of phase 2b).
+#[test]
+#[allow(non_snake_case)]
+fn branch_create__a_revision_with_a_reflog_or_upstream_suffix_is_passed_as_it_is() {
+    let area = Area::new("at_suffix");
+    let (me, root) = (area.me(), area.root());
+    branch_beside_a_tag_of_its_name(&area);
+    for rev in ["b@{u}", "b@{1}", "stash@{0}", "b@{push}"] {
+        assert_eq!(ctrlgit_core::ops::named_revision(&root, rev), rev);
+    }
+    git(&me, &["branch", "stash"]);
+    std::fs::write(me.join("b.txt"), "stashed\n").unwrap();
+    git(&me, &["stash", "push", "-q", "--include-untracked"]);
+    let stashed = commit_of(&me, "refs/stash");
+    ctrlgit_core::ops::create_branch(&root, "from-stash", "stash@{0}", false)
+        .expect("create from the stash");
+    assert_eq!(commit_of(&me, "refs/heads/from-stash"), stashed);
+}

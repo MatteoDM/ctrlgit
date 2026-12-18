@@ -2351,3 +2351,43 @@ la elenca `git ls-files --directory`; file per file quando git lì non elenca ni
 cartella stessa), e la domanda nomina solo quelli. Come in git, applicando quello stash mentre il file è al suo
 posto git rimette le modifiche ai file tracciati, poi si ferma sui file della cartella (`cannot create directory at
 'x'`) e tiene lo stash. Test: `stash_save__stash_anyway_bins_only_the_ignored_files_of_a_folder_where_the_commit_has_a_file`.
+
+### 59. Nomi ambigui, rami tenuti da `--update-refs`, `.gitmodules` del commit spinto (piano della 0.34, fase 2b, 17/12/2026)
+
+**Ramo e tag con lo stesso nome.** git risolve un nome nudo nell'ordine `refs/<n>`, `refs/tags/<n>`,
+`refs/heads/<n>`, `refs/remotes/<n>` (Git 2.56): il tag viene prima del ramo, e `refs/stash` prima di un ramo o tag
+`stash` (`git branch nuovo stash` con un ramo `stash` e uno stash: ambiguo). Prendevano il tag: *Pull From…*
+(`git pull origin b`, che con ramo e tag `b` sul remoto porta il tag e la barra diceva *Pulled origin/b*), *Create
+Branch Here* e *Create Tag* su un ramo, *Export Archive*, *Take File from Branch…*, *Range-Diff*, *Add Worktree* da
+un ramo con un ramo nuovo (`git worktree add -b nuovo p b` con ramo e tag `b`: "ambiguous object name"). Ora il core
+nomina il ramo al momento dell'azione (`ops::named_revision`: `refs/heads/<n>` quando un tag o `refs/<n>` hanno il
+nome; un nome pieno, un id o una revisione con `^ ~ : @{` passano come sono: dalla contro-revisione, `refs/heads/b@{u}`
+fallisce e `refs/heads/stash@{0}` è la cima di un ramo `stash`, mentre git legge `b@{1}` dal ref che ha il reflog), e *Pull
+From…* manda `refs/heads/<b>` (il commit di merge dice sempre *Merge branch 'b'*). Al contrario un tag accanto a un
+ramo (o allo stash) del suo nome è nominato `refs/tags/<t>` dalla UI (*Check Out Tag*, *Export Archive*, *Compare*,
+*Take File from…*, *Add Worktree*): `git checkout b` prende il ramo. Test in `tests/branch_ops.rs`
+(`*__a_branch_beside_a_tag_*`), `sync_pull_from__takes_the_branch_not_a_tag_of_its_name`,
+`tag_checkout__a_tag_beside_a_branch_of_its_name_detaches_at_the_tag`,
+`compare_range_diff__the_branch_and_its_base_are_the_ones_meant_beside_names_of_the_other_kind`. Resta fuori
+(roadmap): i nomi oscurati da altri `refs/<x>` (note, prefetch) nelle letture di *Compare*, che la UI non vede.
+
+**Rami spostati da un rebase con `--update-refs` in un altro worktree.** Il rebase scrive in
+`rebase-merge/update-refs` (righe a terne: ref, oid vecchio, oid nuovo) i rami impilati che sposterà alla fine.
+Provato con Git 2.56: git rifiuta `branch -f` ("cannot force update the branch 'low' used by worktree at …"),
+`branch -D` e un fetch dentro; permette checkout, `worktree add`, `branch -m` e rebase; `update-ref` non rifiuta. Il
+drop qui spostava quei rami (poi il rebase là li avrebbe spostati di nuovo), *Clean Up* li offriva e il menu del
+trascinamento offriva il fast-forward. Ora `gitdir::held_branches_in` legge anche quel file (`HeldBy::UpdateRefs`,
+*being moved by a rebase*), i rami tenuti sono un insieme per worktree (`Worktree::held_branches`), anche per un
+worktree la cui cartella non c'è più (prunable), e la riga del worktree nella sidebar nomina il ramo del suo rebase
+o bisect invece di *detached*. Solo il fast-forward è tolto dal menu; il rebase dell'onto non è rifiutato. Test:
+`worktree_branch_held__a_rebase_with_update_refs_and_a_prunable_worktree_hold_their_branches`,
+`rebase_drop_commits__a_stacked_branch_a_rebase_moves_in_another_worktree_stays`.
+
+**`.gitmodules` letto dalla working tree prima del push.** git legge i sottomoduli del commit spinto
+(`submodule_from_path`). CtrlGit leggeva la working tree: *Push To…* di un ramo non estratto che aggiunge un
+sottomodulo, o un sottomodulo spostato con `git mv` non ancora committato, sfuggivano al controllo. Regola decisa da
+Matteo (17/12/2026): i sottomoduli del `.gitmodules` del commit in cima al ramo spinto più quelli della working tree;
+la cartella per nome come git (il nome dal `.gitmodules` del commit, la cartella dal `.gitmodules` della working tree
+con quel nome, altrimenti il percorso). Limite detto nella guida: un sottomodulo aggiunto e tolto dentro i commit
+spinti resta fuori. Test: `submodule_push_first__a_branch_not_checked_out_that_records_a_submodule_is_checked`,
+`submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder`.

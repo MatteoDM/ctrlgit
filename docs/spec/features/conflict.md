@@ -196,7 +196,8 @@ Writes the Output over the working file and stages it, which marks the conflict 
 - **Thread**: window: the write and `git add` run on the window's thread, holding the repository's write lock.
 - **Danger**: None: it writes what the user built; the conflict markers can be put back (`conflict.restart`).
 - **Undo**: not by `undo.undo`; `conflict.restart` puts the conflict back.
-- **After**: *Resolved '<path>'*; the next conflicted file opens.
+- **After**: *Resolved '<path>'*; the next conflicted file opens. A save confirmed (**Answers Not Reviewed**) while a
+  side runs waits for it, in its repository only: showing another repository drops it with the merge tool.
 - **Refuses**: "No text conflict markers were detected; use the external editor and mark the file resolved"; "Review
   each conflict section before saving this file"; "Save: wait until '<job>' finishes" while a side or a restart runs;
   from the core: "Conflict markers remain in the working file; resolve them before staging."
@@ -205,7 +206,8 @@ Writes the Output over the working file and stages it, which marks the conflict 
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_opening_and_saving_a_conflict_runs_only_git_add`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel`,
   `ctrlgit-core/tests/test_conflict_ops.rs::edited_conflict_resolution_is_written_and_staged`,
-  `ctrlgit-core/tests/test_conflict_ops.rs::refuses_to_mark_file_resolved_while_markers_remain`.
+  `ctrlgit-core/tests/test_conflict_ops.rs::refuses_to_mark_file_resolved_while_markers_remain`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_save__a_save_waiting_in_a_repository_never_saves_in_another`.
 - **Differs**: `git add` runs on the window's thread (`save_conflict_resolution_with`,
   `crates/ctrlgit-ui/src/app/graph_tab.rs`), where the `performance` and `feature-completeness` skills want a write in
   `queue_local_job`; the sides and the restart already run in the queue (`conflict.use-side`). On Windows with an
@@ -220,6 +222,7 @@ Acceptance:
       the Output, with the line endings of `ctrlgit.editor.lineEnding`.
 - [ ] A typed `<<<<<<< ` line elsewhere keeps **Save and mark resolved** disabled.
 - [ ] After a save, the status bar says *Resolved '<path>'* and the next conflicted file opens.
+- [ ] A save waiting for a side in A, then B shown with a conflict of the same path, saves nothing in B.
 
 ### `conflict.mark-resolved` — Mark files resolved as they are on disk
 
@@ -318,7 +321,8 @@ deletes the file stages the deletion.
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_use_side__e2e_a_file_added_on_one_side_is_kept_as_the_file`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/output.rs::conflict_use_side__a_file_added_on_one_side_says_so_with_keep_the_file`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/output.rs::conflict_use_side__a_binary_file_one_side_deleted_says_who_and_offers_delete_the_file`,
-  `ctrlgit-core/src/ops/tests.rs::conflict_use_side__a_deleted_file_kept_or_deleted_runs_few_processes`.
+  `ctrlgit-core/src/ops/tests.rs::conflict_use_side__a_deleted_file_kept_or_deleted_runs_few_processes`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_use_side__cancel_stops_a_side_and_a_restart_waiting_in_the_queue`.
 
 Acceptance:
 
@@ -343,6 +347,7 @@ Acceptance:
 - [ ] A binary file deleted by one side shows which side deleted it and **Delete the file**, and why it is not shown.
 - [ ] On a file as git left it, with the bin on and off, **Delete the file** runs one git process and **Keep modified
       version** at most two.
+- [ ] **Cancel** while the side waits in the queue says *Cancelled* and the file stays as it was.
 
 ### `conflict.keep-base` — Keep the base version
 
@@ -427,7 +432,8 @@ Brings the conflicts of this commit back as git left them, replacing what was pi
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_restart_after_an_apply_from_a_stash_leaves_a_merge_already_committed_alone`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_a_side_git_refuses_is_said_and_restart_runs_once`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_restart__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
-  `ctrlgit-ui/src/modals/command_palette.rs::restart_conflicts_is_offered_only_with_something_to_put_back`.
+  `ctrlgit-ui/src/modals/command_palette.rs::restart_conflicts_is_offered_only_with_something_to_put_back`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_use_side__cancel_stops_a_side_and_a_restart_waiting_in_the_queue`.
 
 Acceptance:
 
@@ -440,6 +446,7 @@ Acceptance:
 - [ ] Just after git stopped, with nothing resolved, *Git: Restart Conflict Resolution…* is dimmed with "Nothing
       resolved yet: no conflict to restart".
 - [ ] After *Apply This File from Stash* left a conflict, a merge committed before it is not put back in conflict.
+- [ ] **Cancel** while the restart waits in the queue says *Cancelled* and the resolution stays.
 
 ### `conflict.open-in-merge-tool` — Open a conflict in the external merge tool
 

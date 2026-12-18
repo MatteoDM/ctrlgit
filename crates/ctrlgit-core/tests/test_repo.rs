@@ -1719,24 +1719,24 @@ fn a_branch_being_rebased_or_bisected_in_another_worktree_is_held_there() {
             .find(|w| std::fs::canonicalize(&w.path).ok().as_ref() == Some(&side))
             .expect("the worktree is listed");
         assert_eq!(worktree.branch, None, "listed detached");
-        worktree.held_branch.clone()
+        worktree.held_branches.clone()
     };
     use ctrlgit_core::types::{HeldBranch, HeldBy};
     assert_eq!(
         held(side_a),
-        Some(HeldBranch {
+        [HeldBranch {
             name: "a".into(),
             by: HeldBy::Rebase
-        })
+        }]
     );
     assert_eq!(
         held(side_b),
-        Some(HeldBranch {
+        [HeldBranch {
             name: "b".into(),
             by: HeldBy::Bisect
-        })
+        }]
     );
-    assert_eq!(held(side_c), None, "a bisect of a detached HEAD");
+    assert_eq!(held(side_c), [], "a bisect of a detached HEAD");
 
     let refused = ctrlgit_core::interactive_rebase::onto_rebase_plan(repo.root(), "a", "main")
         .expect_err("git would refuse to check 'a' out");
@@ -1760,7 +1760,7 @@ fn a_branch_being_rebased_or_bisected_in_another_worktree_is_held_there() {
     run_git(side_b, &["bisect", "reset"]);
     let state = assemble_repo_state(repo.root(), 50, None, None, &AppConfig::default())
         .expect("assemble repository state");
-    assert!(state.worktrees.iter().all(|w| w.held_branch.is_none()));
+    assert!(state.worktrees.iter().all(|w| w.held_branches.is_empty()));
 }
 
 /// A rebase of the detached HEAD a bisect left still holds the bisected branch (git refuses to
@@ -1831,7 +1831,7 @@ fn a_bisect_under_a_detached_rebase_and_a_relative_worktree_still_hold_their_bra
     let mut held: Vec<_> = state
         .worktrees
         .iter()
-        .filter_map(|w| w.held_branch.clone())
+        .flat_map(|w| w.held_branches.clone())
         .map(|held| (held.name, held.by))
         .collect();
     held.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1854,5 +1854,191 @@ fn a_bisect_under_a_detached_rebase_and_a_relative_worktree_still_hold_their_bra
             folder.display()
         )),
         "{refused}"
+    );
+}
+
+/// A rebase with `--update-refs` in another worktree holds the branches it moves at its end: git
+/// refuses to move or delete them meanwhile ("used by worktree at …"), not to check them out or
+/// rebase them. The refresh lists them with the rebased branch (two holds in one worktree), *Clean
+/// Up Branches…* leaves them out and says why, and a rebase of one here is not refused. A worktree
+/// whose folder is gone (prunable) still holds its branch until it is pruned, and is read too.
+#[test]
+#[allow(non_snake_case)]
+fn worktree_branch_held__a_rebase_with_update_refs_and_a_prunable_worktree_hold_their_branches() {
+    use ctrlgit_core::types::{HeldBranch, HeldBy};
+    let repo = Scratch::new("held_update_refs");
+    repo.commit("f.txt", "1\n", "main 1");
+    repo.commit("f.txt", "2\n", "main 2");
+    run_git(&repo.0, &["switch", "-q", "-c", "low"]);
+    repo.commit("low.txt", "low\n", "low 1");
+    run_git(&repo.0, &["switch", "-q", "-c", "top"]);
+    repo.commit("top.txt", "top\n", "top 1");
+    run_git(&repo.0, &["switch", "-q", "main"]);
+    repo.commit("f.txt", "3\n", "main 3");
+    // `low` tracks a branch its remote no longer has: the clean-up lists it as gone.
+    run_git(
+        &repo.0,
+        &[
+            "config",
+            "remote.origin.url",
+            "https://example.invalid/r.git",
+        ],
+    );
+    run_git(
+        &repo.0,
+        &[
+            "config",
+            "remote.origin.fetch",
+            "+refs/heads/*:refs/remotes/origin/*",
+        ],
+    );
+    run_git(&repo.0, &["config", "branch.low.remote", "origin"]);
+    run_git(&repo.0, &["config", "branch.low.merge", "refs/heads/low"]);
+    struct RemovedOnDrop(Vec<std::path::PathBuf>);
+    impl Drop for RemovedOnDrop {
+        fn drop(&mut self) {
+            for dir in &self.0 {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+    let beside = |name: &str| {
+        repo.0.with_file_name(format!(
+            "{}-{name}",
+            repo.0.file_name().unwrap().to_str().unwrap()
+        ))
+    };
+    let sides = RemovedOnDrop(vec![beside("top"), beside("gone")]);
+    let [side_top, side_gone] = &sides.0[..] else {
+        unreachable!()
+    };
+    run_git(
+        &repo.0,
+        &["worktree", "add", "-q", side_top.to_str().unwrap(), "top"],
+    );
+    let rebase = common::git()
+        .args(["rebase", "-i", "--update-refs", "main"])
+        // perl: `sed -i` takes an argument on macOS.
+        .env("GIT_SEQUENCE_EDITOR", "perl -pi -e s/^pick/edit/")
+        .current_dir(side_top)
+        .output()
+        .unwrap();
+    assert!(rebase.status.success(), "{rebase:?}");
+    run_git(
+        &repo.0,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "bisected",
+            side_gone.to_str().unwrap(),
+            "main",
+        ],
+    );
+    run_git(side_gone, &["bisect", "start", "main", "main~2"]);
+    std::fs::remove_dir_all(side_gone).unwrap();
+
+    let state = assemble_repo_state(repo.root(), 50, None, None, &AppConfig::default())
+        .expect("assemble repository state");
+    let held_in = |side: &std::path::Path| {
+        let name = side.file_name().unwrap();
+        state
+            .worktrees
+            .iter()
+            .find(|w| std::path::Path::new(&w.path).file_name() == Some(name))
+            .expect("the worktree is listed")
+            .held_branches
+            .clone()
+    };
+    assert_eq!(
+        held_in(side_top),
+        [
+            HeldBranch {
+                name: "top".into(),
+                by: HeldBy::Rebase
+            },
+            HeldBranch {
+                name: "low".into(),
+                by: HeldBy::UpdateRefs
+            }
+        ]
+    );
+    assert_eq!(
+        held_in(side_gone),
+        [HeldBranch {
+            name: "bisected".into(),
+            by: HeldBy::Bisect
+        }],
+        "the prunable worktree still holds its branch"
+    );
+
+    let cleanup = ctrlgit_core::ops::branch_cleanup(repo.root()).expect("clean-up");
+    assert!(
+        !cleanup.branches.iter().any(|branch| branch.name == "low"),
+        "{cleanup:?}"
+    );
+    assert!(
+        cleanup
+            .in_other_worktrees
+            .contains(&"low (being moved by a rebase)".to_string()),
+        "{cleanup:?}"
+    );
+    ctrlgit_core::interactive_rebase::onto_rebase_plan(repo.root(), "low", "main")
+        .expect("git checks 'low' out and rebases it here");
+}
+
+/// A worktree made with `worktree.useRelativePaths` whose folder is gone still holds its branch:
+/// its `gitdir` names the folder relative to the Git directory, which can't be made canonical any
+/// more, and is matched by its text without the `..` (counter-review of phase 2b).
+#[test]
+#[allow(non_snake_case)]
+fn worktree_branch_held__a_prunable_worktree_with_relative_paths_holds_its_branch() {
+    let repo = Scratch::new("held_relative_gone");
+    repo.commit("f.txt", "1\n", "main 1");
+    repo.commit("f.txt", "2\n", "main 2");
+    let gone = repo.0.with_file_name(format!(
+        "{}-gone",
+        repo.0.file_name().unwrap().to_str().unwrap()
+    ));
+    struct RemovedOnDrop(std::path::PathBuf);
+    impl Drop for RemovedOnDrop {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let _gone_dir = RemovedOnDrop(gone.clone());
+    run_git(
+        &repo.0,
+        &[
+            "-c",
+            "worktree.useRelativePaths=true",
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "bisected",
+            gone.to_str().unwrap(),
+            "main",
+        ],
+    );
+    run_git(&gone, &["bisect", "start", "main", "main~1"]);
+    std::fs::remove_dir_all(&gone).unwrap();
+
+    let state = assemble_repo_state(repo.root(), 50, None, None, &AppConfig::default())
+        .expect("assemble repository state");
+    let worktree = state
+        .worktrees
+        .iter()
+        .find(|w| w.prunable)
+        .expect("the gone worktree is listed as prunable");
+    assert_eq!(
+        worktree.held_branches,
+        [ctrlgit_core::types::HeldBranch {
+            name: "bisected".into(),
+            by: ctrlgit_core::types::HeldBy::Bisect
+        }],
+        "{:?}",
+        state.worktrees
     );
 }

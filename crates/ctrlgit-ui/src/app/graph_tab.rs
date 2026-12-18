@@ -502,7 +502,7 @@ impl CtrlGitApp {
                 let queued_save = self
                     .merge_save_queued
                     .take_if(|_| !editor.version_running)
-                    .filter(|path| *path == editor.path)
+                    .filter(|(root, path)| *root == self.repo_root && *path == editor.path)
                     .map(|_| ConflictMergeAction::Save);
                 editor.ai_off = self
                     .config
@@ -575,12 +575,12 @@ impl CtrlGitApp {
                                 match resolution_result {
                                     Ok(()) => {
                                         let said = format!("Resolved '{}'", file.path);
-                                        self.status_after_refresh = Some(said.clone());
+                                        self.status_after_refresh = Some(self.after_read(said.clone()));
                                         self.refresh_state();
                                         self.set_status(said.clone());
                                         if let Err(error) = self.open_next_conflict(std::slice::from_ref(&file.path)) {
                                             let said = format!("{said}, but could not load the remaining conflicts: {error}");
-                                            self.status_after_refresh = Some(said.clone());
+                                            self.status_after_refresh = Some(self.after_read(said.clone()));
                                             self.set_status(said);
                                         }
                                     }
@@ -1418,7 +1418,7 @@ impl CtrlGitApp {
                         GraphAction::OpenCommitDiff(hash) => {
                             self.select_commit_in_graph(hash);
                             // The details arrive in the background; open the first file then.
-                            self.open_first_file_on_detail = true;
+                            self.open_first_file_on_detail = Some(self.commit_detail_request_id);
                         }
                         GraphAction::ToggleSelectCommit(hash) => {
                             if self.selected_hashes.contains(&hash) {
@@ -1449,7 +1449,8 @@ impl CtrlGitApp {
                             self.checkout_branch(&ref_name);
                         }
                         GraphAction::CheckoutTag(tag_name) => {
-                            self.checkout_branch(&tag_name);
+                            let tag = self.tag_revision(&tag_name);
+                            self.checkout_branch(&tag);
                         }
                         GraphAction::FastForward(target) => {
                             let root = self.repo_root.clone();
@@ -1579,6 +1580,8 @@ impl CtrlGitApp {
                         }
                         GraphAction::ViewTagDetails(name) => self.open_tag_detail(name),
                         GraphAction::ExportArchive(tree_ish) => {
+                            // A tag's, or a commit's by its id.
+                            let tree_ish = self.tag_revision(&tree_ish);
                             self.open_export_archive_prompt(&tree_ish);
                         }
                         GraphAction::ApplyPatch => {

@@ -34,7 +34,8 @@ Creates a lightweight tag, an annotated one when a message is typed, or a signed
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_graph_creates_a_tag_at_a_commit`,
   `branches.rs::e2e_annotated_and_signed_tag_creation_and_details`,
   `crates/ctrlgit-core/tests/test_repo.rs::test_tag_annotated_and_signed_crud`,
-  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::tag_create__a_branch_beside_a_tag_of_its_name_tags_the_branch`.
 
 Acceptance:
 
@@ -45,6 +46,7 @@ Acceptance:
 - [ ] Ticking *Sign tag with GPG / SSH key (-s)* turns the button into **Create Signed Tag** and runs `git tag -s`.
 - [ ] Typing the name of an existing tag shows *A tag named 'v1' already exists* and the button stays off.
 - [ ] Without any commit *Git: Create New Tag…* is dimmed with "The repository has no commit yet".
+- [ ] *Create Tag* on branch `b` beside a tag `b` tags the branch's commit.
 
 ### `tag.delete` — Delete a tag here
 
@@ -187,7 +189,8 @@ Checks out the commit a tag points to, on a detached HEAD.
   `CtrlGitApp::checkout_branch`.
 - **Entry points**: **Check Out Tag (Detached HEAD)** in a tag's sidebar menu and in its graph menu; **Check Out Tag
   '<t>' (Detached HEAD)** in a commit's menu.
-- **Plan**: `git checkout <tag>`, which detaches HEAD; with autostash as `branch.checkout-with-changes`.
+- **Plan**: `git checkout <tag>`, which detaches HEAD (`refs/tags/<tag>` when a branch or the stash has its name: git
+  takes the branch first); with autostash as `branch.checkout-with-changes`.
 - **Thread**: background, queued; cancellable.
 - **Danger**: None.
 - **Undo**: `undo.undo` checks the branch out again.
@@ -195,13 +198,17 @@ Checks out the commit a tag points to, on a detached HEAD.
 - **Refuses**: *Checkout failed: <git's message>*.
 - **Settings**: `ctrlgit.checkout.autostash`.
 - **Uses**: `branch.checkout-with-changes`, `branch.create`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_sidebar_checks_out_a_tag`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_sidebar_checks_out_a_tag`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::tag_checkout__a_tag_beside_a_branch_or_the_stash_of_its_name_detaches_at_the_tag`,
+  `crates/ctrlgit-ui/src/branch_menu.rs::tag_checkout__a_tag_beside_a_branch_or_the_stash_of_its_name_is_named_in_full`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::tag_checkout__a_tag_beside_a_branch_of_its_name_detaches_at_the_tag`.
 
 Acceptance:
 
 - [ ] *Check Out Tag (Detached HEAD)* on `v1` runs `git checkout v1` and `git symbolic-ref -q HEAD` then fails.
 - [ ] Undo afterwards puts the branch checked out before back.
 - [ ] After it *Git: Push to Remote* is dimmed with "HEAD is not on a branch".
+- [ ] *Check Out Tag* `b` beside a branch `b` detaches HEAD at the tag's commit.
 
 ### `tag.remote-tags` — Remote tags
 

@@ -257,7 +257,8 @@ impl CtrlGitApp {
             SidebarAction::CheckoutTag(tag_name) => {
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
-                self.checkout_branch(&tag_name);
+                let tag = self.tag_revision(&tag_name);
+                self.checkout_branch(&tag);
             }
             SidebarAction::Branch(action) => {
                 self.handle_branch_action(ctx, action);

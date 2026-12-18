@@ -1302,7 +1302,8 @@ pub fn export_archive(
             args.push(format!("--prefix={normalized}"));
         }
     }
-    args.push(tree_ish.to_string());
+    // A branch is the branch, not a tag of its name, which `git archive b` takes first.
+    args.push(super::named_revision(root, tree_ish));
 
     git_exec(root, &args)?;
     Ok(output_path)

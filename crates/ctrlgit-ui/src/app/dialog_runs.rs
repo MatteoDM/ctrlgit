@@ -171,7 +171,7 @@ impl CtrlGitApp {
                     .filter(|editor| editor.path == path)
                 {
                     editor.accept_all_ai();
-                    self.merge_save_queued = Some(path);
+                    self.merge_save_queued = Some((root.to_string(), path));
                     ctx.request_repaint();
                 }
             }

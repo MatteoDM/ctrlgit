@@ -29,16 +29,43 @@ pub(crate) fn branch_ref(root: &str, name: &str) -> Option<String> {
 /// How to name branch `name` ([`branch_ref`]) to git so that it means the branch: `name` as it
 /// is when nothing git takes first has that name too (the hooks and the reflog then read what
 /// they read from `git` itself), its full name when a tag or a `refs/<name>` does. A name no
-/// branch has is passed as it is.
+/// branch has is a tag's when there is one, named `refs/tags/<name>` when a `refs/<name>` (the
+/// stash's `refs/stash`) has its name too; anything else is passed as it is.
 pub(crate) fn branch_revision(root: &str, name: &str) -> String {
+    let tag = || format!("refs/tags/{name}");
     match branch_ref(root, name) {
         Some(full)
-            if reference_exists(root, &format!("refs/tags/{name}"))
+            if reference_exists(root, &tag())
                 || reference_exists(root, &format!("refs/{name}")) =>
         {
             full
         }
+        None if reference_exists(root, &tag())
+            && reference_exists(root, &format!("refs/{name}")) =>
+        {
+            tag()
+        }
         _ => name.to_string(),
+    }
+}
+
+/// How an action names to git the revision `rev` the user picked: a branch, else a tag, as
+/// [`branch_revision`] names it; git's `b` means a tag `b` before a branch `b`, and `refs/stash`
+/// before either. A full name, an id or a revision with `^`, `~`, `:` or `@{` is passed as it
+/// is, with no lookup: git reads `b@{1}` through the ref that has a reflog, and `refs/heads/b@{u}`
+/// or `refs/heads/stash@{0}` would mean something else (no upstream, the branch `stash`). The menus name in
+/// full what they mean otherwise: a tag beside a branch of its name (`refs/tags/b`), a remote
+/// branch beside a local branch of its name (`refs/remotes/origin/b`).
+pub fn named_revision(root: &str, rev: &str) -> String {
+    let plain = !rev.is_empty()
+        && !rev.starts_with("refs/")
+        && !rev.contains(['^', '~', ':'])
+        && !rev.contains("@{")
+        && !(matches!(rev.len(), 40 | 64) && rev.bytes().all(|b| b.is_ascii_hexdigit()));
+    if plain {
+        branch_revision(root, rev)
+    } else {
+        rev.to_string()
     }
 }
 
@@ -84,6 +111,16 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         || (!is_local_branch && reference_exists(root, &format!("refs/remotes/{ref_name}")));
     // What the lines say: `origin/feat`, however it was named.
     let ref_name = named_remote.unwrap_or(ref_name);
+    // Neither a branch nor a remote branch: a tag, named `refs/tags/<t>` where `refs/<t>` (the
+    // stash's `refs/stash`) has its name, which git takes first; a tag beside a local branch of
+    // its name comes named in full from the menus, as `git checkout b` takes the branch.
+    let named;
+    let ref_name = if is_local_branch || is_remote_ref {
+        ref_name
+    } else {
+        named = named_revision(root, ref_name);
+        named.as_str()
+    };
     fn switched_to(name: &str) -> impl FnOnce() -> String + '_ {
         move || format!("Switched to '{name}'")
     }
@@ -404,6 +441,8 @@ pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> 
 pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> AppResult<()> {
     not_an_option(name, "branch name")?;
     not_an_option(at, "revision")?;
+    // `git branch new b` takes a tag `b` before the branch `b` the menu meant.
+    let at = &named_revision(root, at);
     if checkout_after {
         checkout_step(
             root,

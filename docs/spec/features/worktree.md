@@ -66,7 +66,8 @@ branch, with the files git leaves out brought over and the submodules cloned.
   `ctrlgit.worktrees.folder`, following the branch) with **Browse…**, **Initialize and update submodules (recursive)**
   (ticked when the repository has submodules), what is brought *From the main worktree, also …*; **Cancel (Esc)** /
   **Create Worktree**.
-- **Reads**: the branches and worktrees the refresh already read (which branch is checked out or held where).
+- **Reads**: the branches and worktrees the refresh already read (which branch is checked out or held where; a branch
+  only a rebase's `update-refs` holds is not refused: git checks it out).
 - **Plan**: `git worktree add [-b <new branch>] <folder> <reference>`; the paths of `ctrlgit.worktrees.copyFiles`
   copied and those of `ctrlgit.worktrees.linkFolders` linked from the main worktree; then, when ticked, `git submodule
   update --init --recursive` in the new worktree.
@@ -88,7 +89,9 @@ branch, with the files git leaves out brought over and the submodules cloned.
   `test_worktree_ops.rs::a_new_worktree_gets_the_files_and_folders_named_in_settings`,
   `crates/ctrlgit-core/tests/worktree_submodules.rs::the_submodules_of_a_new_worktree_are_cloned`,
   `crates/ctrlgit-ui/src/modals/add_worktree.rs::a_branch_checked_out_elsewhere_or_a_taken_name_is_said_before_git_refuses`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_a_worktree_is_added_next_to_the_repository_from_a_branch`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_a_worktree_is_added_next_to_the_repository_from_a_branch`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::worktree_add__a_tag_or_a_new_branch_beside_a_name_of_the_other_kind_starts_where_meant`,
+  `crates/ctrlgit-ui/src/modals/add_worktree.rs::worktree_add__a_tag_beside_a_local_branch_of_its_name_is_named_in_full`.
 
 Acceptance:
 
@@ -101,6 +104,8 @@ Acceptance:
 - [ ] Picking remote branch `origin/topic` fills **New branch** with `topic`, and the new branch tracks `origin/topic`.
 - [ ] With `.env` in `ctrlgit.worktrees.copyFiles`, the new worktree has a copy of `.env`.
 - [ ] A folder name with `:` or `?` gets `-` in their place.
+- [ ] A tag `b` beside a branch `b` checks out the tag (detached); a new branch from branch `b` beside a tag `b`
+      starts at the branch.
 
 ### `worktree.open` — Open a worktree
 
@@ -284,13 +289,22 @@ Which branch actions are left out, or refused before git runs, for a branch anot
 rebasing or bisecting.
 
 - **Kind**: Derivation
-- **Function**: `crate::branch_menu::checked_out_elsewhere(repo, branch)` (`crates/ctrlgit-ui/src/branch_menu.rs:840`),
-  from the worktree list and `HeldBranch` (`crates/ctrlgit-core/src/types.rs:218`).
+- **Function**: `crate::branch_menu::checked_out_elsewhere(repo, branch)` (`crates/ctrlgit-ui/src/branch_menu.rs:1190`),
+  from the worktree list and each worktree's `held_branches` (`HeldBranch`, `crates/ctrlgit-core/src/types.rs:237`),
+  read by `ctrlgit_core::git::gitdir::held_branches_in` (`crates/ctrlgit-core/src/git/gitdir.rs:346`).
 - **Implemented in**: `crates/ctrlgit-ui/src/branch_menu.rs`, `crates/ctrlgit-ui/src/modals/add_worktree.rs`, the
   branch cleanup.
 - **Rules**:
   - a branch is held when a worktree other than the one open has it checked out, or has a rebase or a bisect in
-    progress on it (git's `worktree list` does not say the latter: it is read from each worktree's git folder);
+    progress on it, or a rebase there moves it at its end (`rebase-merge/update-refs`, written by `--update-refs`);
+    git's `worktree list` says none of the last three: they are read from each worktree's git folder, a set per
+    worktree, also for a worktree whose folder is gone (prunable);
+  - a branch a rebase moves at its end (*being moved by a rebase*) is refused by git to `branch -f`, a fetch into it and
+    `branch -D`, not to a checkout, a rename or a rebase: only the fast-forward is left out of the drop menu (*… :
+    finish the rebase there to fast-forward it.*); the cleanup keeps it; a drop of commits here and its Undo leave it
+    where it is (`update-ref`, which git does not refuse); the interactive todo writes no `update-ref` for it;
+  - the worktree's row in the sidebar names the branch its rebase or bisect holds (*topic (being rebased)*) instead of
+    *detached at*, and its tooltip the branches its rebase moves;
   - the drop menu of a branch dragged onto another leaves out the actions that would move a held branch (merge into
     it, rebase it, fast-forward it) and says why in a plain row: *'<branch>' is checked out in the worktree at
     '<folder>': <said> there.*, for instance *… : merge into it or rebase it there.*; the interactive rebase refuses
@@ -301,7 +315,11 @@ rebasing or bisecting.
 - **Tested by**: `crates/ctrlgit-ui/src/branch_menu.rs::a_branch_checked_out_in_another_worktree_is_not_offered_to_rebase_and_the_menu_says_why`,
   `branch_menu.rs::a_branch_being_rebased_or_bisected_in_another_worktree_is_left_out_as_checked_out_there`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_the_drop_menu_says_a_branch_is_in_another_worktree_in_plain_rows`,
-  `crates/ctrlgit-ui/src/modals/add_worktree.rs::a_branch_checked_out_elsewhere_or_a_taken_name_is_said_before_git_refuses`.
+  `crates/ctrlgit-ui/src/modals/add_worktree.rs::a_branch_checked_out_elsewhere_or_a_taken_name_is_said_before_git_refuses`,
+  `crates/ctrlgit-ui/src/branch_menu.rs::worktree_branch_held__a_branch_a_rebase_moves_elsewhere_is_only_not_fast_forwarded`,
+  `crates/ctrlgit-ui/src/sidebar/mod.rs::worktree_branch_held__the_worktree_row_names_the_branch_it_holds`,
+  `crates/ctrlgit-core/tests/test_repo.rs::worktree_branch_held__a_rebase_with_update_refs_and_a_prunable_worktree_hold_their_branches`,
+  `crates/ctrlgit-core/tests/test_repo.rs::worktree_branch_held__a_prunable_worktree_with_relative_paths_holds_its_branch`.
 
 Acceptance:
 
@@ -310,3 +328,7 @@ Acceptance:
 - [ ] A branch being rebased in another worktree is left out as checked out there.
 - [ ] *Add Worktree* with that branch as the reference and no new branch keeps **Create Worktree** off.
 - [ ] The branch cleanup keeps a held branch and says *Kept, checked out in another worktree:*.
+- [ ] With `git rebase -i --update-refs` stopped in another worktree on `top`, stacked `low` is listed as held *being
+      moved by a rebase*: no *Fast-Forward* of it in the drop menu, kept by the cleanup, and still offered to rebase.
+- [ ] That worktree's row reads *top (being rebased)*; a worktree whose folder is gone, bisecting `b`, still holds
+      `b`.

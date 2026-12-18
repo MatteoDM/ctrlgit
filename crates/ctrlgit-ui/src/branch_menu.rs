@@ -1055,13 +1055,31 @@ pub fn remote_branch_menu(
 /// for a remote branch (`origin/feat`: git takes the local branch `origin/feat`, with only a
 /// warning, "refname 'origin/feat' is ambiguous"), a tag for either — and `name` otherwise, so
 /// that hooks, the reflog and merge messages read what they read from git itself. From the loaded
-/// state, no git. A local branch's full name is only for reads (Compare): `git checkout
-/// refs/heads/b` detaches HEAD, and `ops::checkout`, `ops::merge` and the rest already take the
-/// branch `b` over a tag `b`.
+/// state, no git; the stash's `refs/stash`, which git takes before a branch or tag `stash`, is
+/// one of them while there is a stash. A local branch's full name is only for reads (Compare):
+/// `git checkout refs/heads/b` detaches HEAD, and the actions (`ops::checkout`, `ops::merge`,
+/// `ops::named_revision`) take the branch `b` over a tag `b`, and over any `refs/b`, as they run.
 pub fn branch_revision(repo: &RepoState, name: &str, remote: bool) -> String {
     let local = || repo.branches.iter().any(|branch| branch.name == name);
-    let tag = || repo.tags.iter().any(|tag| tag.name == name);
+    let tag = || repo.tags.iter().any(|tag| tag.name == name) || is_the_stash(repo, name);
     revision_of(name, remote, local, tag)
+}
+
+/// How an action names tag `name` to git so that it means the tag: `refs/tags/<name>` when a
+/// local branch has its name (`git checkout b` and `git worktree add <path> b` take the branch,
+/// and so does `ops::named_revision` for every other action) or the stash does (`refs/stash`
+/// comes first for git); `name` otherwise. From the loaded state, no git.
+pub fn tag_revision(repo: &RepoState, name: &str) -> String {
+    if repo.branches.iter().any(|branch| branch.name == name) || is_the_stash(repo, name) {
+        format!("refs/tags/{name}")
+    } else {
+        name.to_string()
+    }
+}
+
+/// Whether `name` is `stash` while the repository has one: `refs/stash` is what git reads.
+fn is_the_stash(repo: &RepoState, name: &str) -> bool {
+    name == "stash" && !repo.stashes.is_empty()
 }
 
 /// [`branch_revision`] of many branches, as a list draws them every frame (Compare's picker):
@@ -1069,6 +1087,7 @@ pub fn branch_revision(repo: &RepoState, name: &str, remote: bool) -> String {
 pub struct BranchRevisions<'a> {
     locals: HashSet<&'a str>,
     tags: HashSet<&'a str>,
+    stash: bool,
 }
 
 impl<'a> BranchRevisions<'a> {
@@ -1076,6 +1095,7 @@ impl<'a> BranchRevisions<'a> {
         Self {
             locals: repo.branches.iter().map(|b| b.name.as_str()).collect(),
             tags: repo.tags.iter().map(|t| t.name.as_str()).collect(),
+            stash: !repo.stashes.is_empty(),
         }
     }
 
@@ -1084,7 +1104,7 @@ impl<'a> BranchRevisions<'a> {
             name,
             remote,
             || self.locals.contains(name),
-            || self.tags.contains(name),
+            || self.tags.contains(name) || (self.stash && name == "stash"),
         )
     }
 }
@@ -1156,28 +1176,46 @@ pub fn behind_their_upstream(repo: &RepoState) -> impl Iterator<Item = (&Branch,
                 && upstream.ahead == 0
                 && (here || checked_out_elsewhere(repo, &branch.name).is_none())
                 && !(repo.operation.is_some() && (here || rebased == Some(branch.name.as_str())))
+                && !moved_by_the_rebase_here(repo, &branch.name)
         })
 }
 
 /// The folder of the other worktree where local branch `branch` is checked out, if it is, with
 /// what holds it there when that worktree's HEAD is detached: a rebase or a bisect of it, which
-/// git counts as checked out there too (`None` for a branch simply checked out). git refuses to
-/// check it out here, and so to rebase or merge into it, and to move it with a fetch (the
-/// fast-forward of a branch not checked out). From the loaded state, no git.
+/// git counts as checked out there too, or a rebase that moves it at its end (`--update-refs`);
+/// `None` for a branch simply checked out. git refuses to move it with a fetch (the
+/// fast-forward of a branch not checked out), and but for the last to check it out here, and so
+/// to rebase or merge into it ([`HeldBy::refuses_checkout`]). What refuses most is said first.
+/// From the loaded state, no git.
 pub fn checked_out_elsewhere<'a>(
     repo: &'a RepoState,
     branch: &str,
 ) -> Option<(&'a str, Option<HeldBy>)> {
+    let others = || repo.worktrees.iter().filter(|worktree| !worktree.current);
+    let holding = |checkout: bool| {
+        others().find_map(|worktree| {
+            worktree
+                .held_branches
+                .iter()
+                .find(|held| held.name == branch && held.by.refuses_checkout() == checkout)
+                .map(|held| (worktree.path.as_str(), Some(held.by)))
+        })
+    };
+    others()
+        .find(|worktree| worktree.branch.as_deref() == Some(branch))
+        .map(|worktree| (worktree.path.as_str(), None))
+        .or_else(|| holding(true))
+        .or_else(|| holding(false))
+}
+
+/// Whether a rebase in progress in the worktree shown moves local branch `branch` at its end
+/// (`--update-refs`): git refuses to fetch into it meanwhile.
+fn moved_by_the_rebase_here(repo: &RepoState, branch: &str) -> bool {
     repo.worktrees
         .iter()
-        .filter(|worktree| !worktree.current)
-        .find_map(|worktree| {
-            if worktree.branch.as_deref() == Some(branch) {
-                return Some((worktree.path.as_str(), None));
-            }
-            let held = worktree.held_branch.as_ref()?;
-            (held.name == branch).then_some((worktree.path.as_str(), Some(held.by)))
-        })
+        .filter(|worktree| worktree.current)
+        .flat_map(|worktree| &worktree.held_branches)
+        .any(|held| held.name == branch && held.by == HeldBy::UpdateRefs)
 }
 
 /// Adds `note` to what the drop menu says, after what it already says.
@@ -1252,6 +1290,11 @@ fn leave_out_branches_checked_out_elsewhere(menu: &mut BranchDropMenu, repo: &Re
         let Some((folder, held)) = checked_out_elsewhere(repo, branch) else {
             return true;
         };
+        // A branch a rebase there moves at its end is checked out, merged into and rebased
+        // here as git does it; only the fetch into it is refused.
+        if held.is_some_and(|by| !by.refuses_checkout()) && verb != "fast-forward it" {
+            return true;
+        }
         match left_out.iter_mut().find(|(name, ..)| *name == branch) {
             Some((.., verbs)) if !verbs.contains(&verb) => verbs.push(verb),
             Some(_) => {}
@@ -1321,7 +1364,9 @@ fn leave_out_during_an_operation(menu: &mut BranchDropMenu, repo: &RepoState) {
         | DropAction::InteractiveRebase { .. }
         | DropAction::CheckoutRemote { .. } => false,
         DropAction::FastForward { branch, .. } => {
-            repo.branch.as_deref() != Some(branch.as_str()) && rebased != Some(branch.as_str())
+            repo.branch.as_deref() != Some(branch.as_str())
+                && rebased != Some(branch.as_str())
+                && !moved_by_the_rebase_here(repo, branch)
         }
         _ => true,
     });
@@ -2892,7 +2937,7 @@ mod tests {
             changes: None,
             locked: None,
             operation: None,
-            held_branch: None,
+            held_branches: Vec::new(),
         }];
         let menu = drop_menu_for(
             &repo,
@@ -2983,7 +3028,7 @@ mod tests {
             changes: None,
             locked: None,
             operation: None,
-            held_branch: None,
+            held_branches: Vec::new(),
         }];
         // old is behind feature: its fast-forward is left out, the interactive rebase of
         // feature onto old stays.
@@ -3100,10 +3145,10 @@ mod tests {
             changes: None,
             locked: None,
             operation: Some("rebase".into()),
-            held_branch: Some(ctrlgit_core::types::HeldBranch {
+            held_branches: vec![ctrlgit_core::types::HeldBranch {
                 name: "other".into(),
                 by: HeldBy::Rebase,
-            }),
+            }],
         }];
         let menu = drop_menu_for(
             &repo,
@@ -3134,10 +3179,10 @@ mod tests {
 
         // A bisect of `old` there: fast-forwarding it is left out.
         repo.worktrees[0].operation = None;
-        repo.worktrees[0].held_branch = Some(ctrlgit_core::types::HeldBranch {
+        repo.worktrees[0].held_branches = vec![ctrlgit_core::types::HeldBranch {
             name: "old".into(),
             by: HeldBy::Bisect,
-        });
+        }];
         let menu = drop_menu_for(
             &repo,
             &|a, d| is_ancestor(&repo, a, d),
@@ -3161,6 +3206,146 @@ mod tests {
         // The worktree open here holds nothing elsewhere.
         repo.worktrees[0].current = true;
         assert_eq!(checked_out_elsewhere(&repo, "old"), None);
+    }
+
+    /// A branch a rebase with `--update-refs` moves at its end, in another worktree: git refuses
+    /// to fetch into it, not to rebase it or merge into it, so only the fast-forward is left out,
+    /// and said. Held twice in a worktree (a rebase of one branch during a bisect of another),
+    /// both count; what refuses most is said. In the worktree shown, its rebase moving the
+    /// branch leaves out the fast-forward too.
+    #[test]
+    #[allow(non_snake_case)]
+    fn worktree_branch_held__a_branch_a_rebase_moves_elsewhere_is_only_not_fast_forwarded() {
+        use ctrlgit_core::types::HeldBranch;
+        let mut repo = repo();
+        repo.worktrees = vec![ctrlgit_core::types::Worktree {
+            path: "/work/other-worktree".into(),
+            hash: "a".into(),
+            branch: None,
+            current: false,
+            main: false,
+            prunable: false,
+            changes: None,
+            locked: None,
+            operation: Some("rebase".into()),
+            held_branches: vec![
+                HeldBranch {
+                    name: "feature".into(),
+                    by: HeldBy::Rebase,
+                },
+                HeldBranch {
+                    name: "old".into(),
+                    by: HeldBy::UpdateRefs,
+                },
+                HeldBranch {
+                    name: "other".into(),
+                    by: HeldBy::UpdateRefs,
+                },
+            ],
+        }];
+        let drop = |repo: &RepoState, source: &str, target: &str| {
+            drop_menu_for(
+                repo,
+                &|a, d| is_ancestor(repo, a, d),
+                &local(source),
+                &local(target),
+                Pos2::ZERO,
+            )
+        };
+        let menu = drop(&repo, "main", "old");
+        assert!(
+            !menu
+                .actions
+                .iter()
+                .any(|action| matches!(action, DropAction::FastForward { .. })),
+            "{:?}",
+            menu.actions
+        );
+        assert_eq!(
+            menu.note.as_deref(),
+            Some(
+                "'old' is being moved by a rebase in the worktree at '/work/other-worktree': finish the rebase there to fast-forward it."
+            )
+        );
+        let menu = drop(&repo, "other", "main");
+        assert!(
+            menu.actions.iter().any(
+                |action| matches!(action, DropAction::Rebase { branch, .. } if branch == "other")
+            ),
+            "rebased here as git does: {:?}",
+            menu.actions
+        );
+        assert_eq!(menu.note, None);
+
+        // A bisect of `old` too: it refuses the checkout, and is the one said.
+        repo.worktrees[0].held_branches.push(HeldBranch {
+            name: "old".into(),
+            by: HeldBy::Bisect,
+        });
+        assert_eq!(
+            checked_out_elsewhere(&repo, "old"),
+            Some(("/work/other-worktree", Some(HeldBy::Bisect)))
+        );
+
+        // The rebase is in the worktree shown: `old` is not fast-forwarded here either.
+        repo.worktrees[0]
+            .held_branches
+            .retain(|held| held.by != HeldBy::Bisect);
+        repo.worktrees[0].current = true;
+        repo.operation = Some("rebase".into());
+        assert!(moved_by_the_rebase_here(&repo, "old"));
+        let menu = drop(&repo, "main", "old");
+        assert!(
+            !menu
+                .actions
+                .iter()
+                .any(|action| matches!(action, DropAction::FastForward { .. })),
+            "{:?}",
+            menu.actions
+        );
+    }
+
+    /// A tag beside a local branch of its name, or named `stash` while there is a stash, is named
+    /// in full for every action (`git checkout b` takes the branch, `git checkout stash` the
+    /// stash); so is a branch named `stash` for Compare. Alone, each keeps its name.
+    #[test]
+    #[allow(non_snake_case)]
+    fn tag_checkout__a_tag_beside_a_branch_or_the_stash_of_its_name_is_named_in_full() {
+        let mut repo = repo();
+        repo.branches.push(branch("b", "c", false));
+        repo.branches.push(branch("stash", "c", false));
+        let tag = |name: &str| ctrlgit_core::types::NamedRef {
+            name: name.into(),
+            hash: "a".into(),
+        };
+        repo.tags = vec![tag("b"), tag("v1"), tag("stash")];
+        assert_eq!(tag_revision(&repo, "b"), "refs/tags/b");
+        assert_eq!(tag_revision(&repo, "v1"), "v1");
+        assert_eq!(branch_revision(&repo, "stash", false), "refs/heads/stash");
+        repo.branches.retain(|b| b.name != "stash");
+        repo.tags.retain(|t| t.name != "stash" && t.name != "b");
+        repo.branches.push(branch("stash", "c", false));
+        assert_eq!(
+            branch_revision(&repo, "stash", false),
+            "stash",
+            "no stash yet"
+        );
+        repo.stashes.push(ctrlgit_core::types::Stash {
+            r#ref: "stash@{0}".into(),
+            hash: "e".into(),
+            parent_hash: None,
+            snapshot_parents: Vec::new(),
+            message: "WIP".into(),
+            date: 0,
+        });
+        assert_eq!(branch_revision(&repo, "stash", false), "refs/heads/stash");
+        assert_eq!(
+            BranchRevisions::new(&repo).revision("stash", false),
+            "refs/heads/stash"
+        );
+        repo.tags.push(tag("stash"));
+        repo.branches.retain(|b| b.name != "stash");
+        assert_eq!(tag_revision(&repo, "stash"), "refs/tags/stash");
     }
 
     /// A local branch `origin/feature` beside the remote branch `origin/feature`: git takes the
@@ -3879,7 +4064,7 @@ mod tests {
             changes: None,
             locked: None,
             operation: None,
-            held_branch: None,
+            held_branches: Vec::new(),
         }];
         let names = |repo: &RepoState| -> Vec<String> {
             behind_their_upstream(repo)

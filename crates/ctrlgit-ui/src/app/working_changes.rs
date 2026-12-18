@@ -322,7 +322,7 @@ impl CtrlGitApp {
             .filter_map(|expectation| expectation.unmet(&repo.working, &submodules))
             .collect();
         if !unmet.is_empty() {
-            self.status_after_refresh = Some(unmet.join(". "));
+            self.status_after_refresh = Some(self.after_read(unmet.join(". ")));
         }
     }
 
@@ -399,7 +399,7 @@ impl CtrlGitApp {
             return;
         }
         if let Some(message) = half_done.left(repo) {
-            self.status_after_refresh = Some(message);
+            self.status_after_refresh = Some(self.after_read(message));
         }
         // A checkout: put back what git wrote, or finish it, from a dialog.
         let written: Vec<String> = half_done

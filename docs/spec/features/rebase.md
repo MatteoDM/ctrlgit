@@ -223,7 +223,8 @@ a question that says what happens.
   `tests/drop_commits.rs::a_merge_in_the_range_or_selected_is_refused_never_flattened`,
   `tests/drop_commits.rs::a_drop_answered_after_the_branch_changed_is_refused`,
   `app/e2e_tests/rewrite.rs::e2e_commits_dropped_from_the_commit_menu_ask_first_and_undo_puts_them_back`,
-  `app/e2e_tests/rewrite.rs::e2e_delete_drops_commits_only_when_the_graph_has_the_keys`.
+  `app/e2e_tests/rewrite.rs::e2e_delete_drops_commits_only_when_the_graph_has_the_keys`,
+  `tests/drop_commits.rs::rebase_drop_commits__a_stacked_branch_a_rebase_moves_in_another_worktree_stays`.
 
 Acceptance:
 
@@ -236,6 +237,8 @@ Acceptance:
 - [ ] `Ctrl+Z` after the drop puts the commits back and says *Undid the drop: the branch is back at <short hash>*;
       `Ctrl+Y` drops them again.
 - [ ] The palette command is dimmed with *Resolve or undo the conflicts first* while a stash apply left conflicts.
+- [ ] A branch stacked on the commits dropped that a rebase with `--update-refs` in another worktree moves at its end
+      stays where it is.
 
 ### `rebase.squash-commits` — Squash a commit into another by dragging it
 

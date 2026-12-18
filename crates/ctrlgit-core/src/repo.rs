@@ -1885,10 +1885,26 @@ pub fn read_worktrees(root: &str) -> AppResult<Vec<Worktree>> {
     })?;
     let mut worktrees = parse_worktrees(&listing, root);
     mark_current_worktree_by_real_path(&mut worktrees, root);
+    // A worktree whose folder is gone still holds its branches to git until it is pruned: read
+    // from its Git directory, found from the repository (only when there is such a worktree).
+    if worktrees.iter().any(|w| w.prunable) {
+        let held = crate::git::gitdir::held_branches(Path::new(root));
+        let same = |folder: &Path, path: &str| {
+            let plain = |p: &str| p.replace('\\', "/").trim_end_matches('/').to_string();
+            plain(&folder.to_string_lossy()) == plain(path)
+        };
+        for worktree in worktrees.iter_mut().filter(|w| w.prunable) {
+            worktree.held_branches = held
+                .iter()
+                .filter(|(_, folder, _)| same(folder, &worktree.path))
+                .map(|(branch, _, _)| branch.clone())
+                .collect();
+        }
+    }
     for worktree in worktrees.iter_mut().filter(|w| !w.prunable) {
         let (operation, held) =
             crate::git::gitdir::detect_worktree_operation(Path::new(&worktree.path));
-        worktree.held_branch = held;
+        worktree.held_branches = held;
         // The current one's is `RepoState::operation`.
         if !worktree.current {
             worktree.operation = operation;
@@ -1900,20 +1916,24 @@ pub fn read_worktrees(root: &str) -> AppResult<Vec<Worktree>> {
 /// The local branches a rebase or a bisect holds in a worktree of the repository at `root`
 /// (`gitdir::held_branches`), by full name (`refs/heads/a`): that worktree's folder, what holds
 /// the branch, and whether it is the worktree at `root`. `%(worktreepath)` of `git for-each-ref`
-/// leaves them out (HEAD is detached there), but git refuses to check them out, move them or
-/// delete them.
+/// leaves them out (HEAD is detached there), but git refuses to move them or delete them, and to
+/// check them out but for the branches of a rebase's `update-refs` ([`HeldBy::refuses_checkout`]).
+/// A branch held twice is named with what refuses most.
 pub(crate) fn held_branches(
     root: &str,
 ) -> std::collections::HashMap<String, (String, crate::types::HeldBy, bool)> {
-    crate::git::gitdir::held_branches(Path::new(root))
-        .into_iter()
-        .map(|(held, folder, here)| {
-            (
-                format!("refs/heads/{}", held.name),
-                (folder.to_string_lossy().into_owned(), held.by, here),
-            )
-        })
-        .collect()
+    let mut held = std::collections::HashMap::new();
+    for (branch, folder, here) in crate::git::gitdir::held_branches(Path::new(root)) {
+        let entry = (folder.to_string_lossy().into_owned(), branch.by, here);
+        held.entry(format!("refs/heads/{}", branch.name))
+            .and_modify(|old: &mut (String, crate::types::HeldBy, bool)| {
+                if !old.1.refuses_checkout() {
+                    *old = entry.clone();
+                }
+            })
+            .or_insert(entry);
+    }
+    held
 }
 
 /// What git said, without the "Git error: " a git failure is shown with elsewhere.

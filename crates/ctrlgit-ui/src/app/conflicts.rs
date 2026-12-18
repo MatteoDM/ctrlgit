@@ -545,7 +545,7 @@ impl CtrlGitApp {
                 )
             };
             // Kept once the refresh lands, instead of "Repository refreshed".
-            self.status_after_refresh = Some(said.clone());
+            self.status_after_refresh = Some(self.after_read(said.clone()));
             self.set_status(said);
         } else {
             self.set_status(format!(
@@ -621,8 +621,10 @@ impl CtrlGitApp {
             first,
         };
         let queued = self.queue_local_job_in(root, &label, Some(follow_up), move |root| {
-            // As on the window's thread before: *Cancel* does not stop it halfway.
-            ctrlgit_core::git::exec::past_cancelling();
+            // Cancelled while it waited: nothing done. Once started, as on the window's thread
+            // before: *Cancel* does not stop it halfway.
+            ctrlgit_core::git::exec::past_cancelling_unless_cancelled()
+                .map_err(|error| error.to_string())?;
             let restarted = ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || {
                 restart_conflict_resolution(root, paths.as_deref())
             })
@@ -714,8 +716,10 @@ impl CtrlGitApp {
         // The bin as it was at the click, even if the setting is turned off before the job runs.
         let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
         let queued = self.queue_local_job_in(&root, &label, Some(follow_up), move |root| {
-            // As on the window's thread before: *Cancel* does not stop it halfway.
-            ctrlgit_core::git::exec::past_cancelling();
+            // Cancelled while it waited: nothing done. Once started, as on the window's thread
+            // before: *Cancel* does not stop it halfway.
+            ctrlgit_core::git::exec::past_cancelling_unless_cancelled()
+                .map_err(|error| error.to_string())?;
             let kept_it =
                 ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || match kept {
                     KeptVersion::Current => resolve_conflict_with_side(root, &path, true),
@@ -956,7 +960,7 @@ impl CtrlGitApp {
                 Ok(()) => {
                     // Shown once the refresh lands, instead of "Repository refreshed".
                     self.status_after_refresh =
-                        Some(format!("Resolved '{path}' in {}", outcome.tool));
+                        Some(self.after_read(format!("Resolved '{path}' in {}", outcome.tool)));
                     self.refresh_state();
                     if editing_this
                         && self

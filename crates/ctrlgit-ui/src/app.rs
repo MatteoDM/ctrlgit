@@ -565,6 +565,19 @@ const REPO_CACHE_SIZE: usize = 16;
 
 /// A repository's last state and refresh cursor, kept when switching to another repository
 /// (e.g. into a submodule and back) so it can be shown at once and then revalidated.
+/// A sentence the status bar says again once the repository is read, instead of "Repository
+/// refreshed" (which would replace it in the same second), with the repository it is about.
+/// Another repository shown before that read says it at once, naming its repository
+/// (`close_what_is_about_the_repository_left`): the read that comes is not of that repository
+/// (phase 2b of the 0.34 plan).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AfterRead {
+    pub message: String,
+    /// The repository it is about: the one shown when it was said, the one being opened for a
+    /// sentence about that opening, or empty for one about no repository.
+    pub root: String,
+}
+
 pub struct CachedRepo {
     pub root: String,
     pub state: RepoState,
@@ -1005,8 +1018,10 @@ pub struct CtrlGitApp {
     diff_reader: latest::LatestReader,
     /// The commit whose details are being loaded; the inspector shows a spinner meanwhile.
     pub commit_detail_loading: Option<String>,
-    /// Open the first changed file once the loading commit details arrive (double click).
-    pub open_first_file_on_detail: bool,
+    /// The request of the details of the commit double-clicked (`commit_detail_request_id`):
+    /// its first changed file opens when they arrive. The details of any other request (a commit
+    /// clicked since, or another repository's) open nothing (phase 2b of the 0.34 plan).
+    pub open_first_file_on_detail: Option<u64>,
     /// Wakes the window when a background read finishes, instead of waiting for the next poll.
     pub repaint: egui::Context,
     /// The *Create Pull Request* window, while open (`app/create_pull_request.rs`).
@@ -1168,7 +1183,7 @@ pub struct CtrlGitApp {
     top_bar_right_w: f32,
     /// The repository tabs' names and widths, measured when they change (`repo_tab_bar`).
     tab_bar: repo_tab_bar::TabBarMeasures,
-    pub status_after_refresh: Option<String>,
+    pub status_after_refresh: Option<AfterRead>,
     /// Stage, Unstage and Discard jobs git reported done, compared with the state the refresh
     /// after them reads (`action_check`).
     expectations: Vec<action_check::Expectation>,
@@ -1245,8 +1260,10 @@ pub struct CtrlGitApp {
     pub ai_conflicts_rx: crossbeam_channel::Receiver<AiConflictsAnswer>,
     /// The last request about conflicts, so that a late answer is not taken for the next one's.
     ai_conflicts_request: u64,
-    /// The file to save as soon as the merge tool draws, the user having agreed.
-    merge_save_queued: Option<String>,
+    /// The repository and the file to save as soon as the merge tool draws it, the user having
+    /// agreed (*Save anyway*) while a conflict's version was being kept there. Only there: the
+    /// switch to another repository drops it (`close_what_is_about_the_repository_left`).
+    merge_save_queued: Option<(String, String)>,
     /// Signatures of the graph's rows on screen, checked on a thread (`ops::signature_statuses`):
     /// the repository, the hashes asked and what git answered.
     signature_tx: crossbeam_channel::Sender<SignatureAnswer>,
@@ -1716,7 +1733,7 @@ impl CtrlGitApp {
             detail_reader: latest::LatestReader::new("ctrlgit-commit-detail"),
             diff_reader: latest::LatestReader::new("ctrlgit-diff"),
             commit_detail_loading: None,
-            open_first_file_on_detail: false,
+            open_first_file_on_detail: None,
             repaint: ctx.clone(),
             create_pr: None,
             create_pr_kept: None,
@@ -1838,7 +1855,10 @@ impl CtrlGitApp {
         app.inspector_state.push_after_commit = app.config.commit_push_after;
         if let Some(message) = not_reopened {
             // Shown once the repository has loaded, instead of "Repository refreshed".
-            app.status_after_refresh = Some(message.clone());
+            app.status_after_refresh = Some(AfterRead {
+                message: message.clone(),
+                root: app.repo_root.clone(),
+            });
             app.set_status(message);
         }
 
@@ -2023,7 +2043,11 @@ impl CtrlGitApp {
         if self.is_refreshing && self.status_after_refresh.is_none() {
             // Said when the refresh lands, instead of "Repository refreshed", which would
             // replace it in the same second.
-            self.status_after_refresh = Some(KEYCHAIN_GIVEN_UP.to_string());
+            // About no repository: said by whichever repository's read comes.
+            self.status_after_refresh = Some(AfterRead {
+                message: KEYCHAIN_GIVEN_UP.to_string(),
+                root: String::new(),
+            });
         } else {
             self.set_status(KEYCHAIN_GIVEN_UP);
         }
@@ -2151,7 +2175,12 @@ impl CtrlGitApp {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("repo");
-        let safe_tree = tree_ish.replace('/', "-");
+        // Named as the menus show it: a tag named in full beside a branch of its name is `b`.
+        let shown = ["refs/tags/", "refs/heads/", "refs/remotes/"]
+            .into_iter()
+            .find_map(|prefix| tree_ish.strip_prefix(prefix))
+            .unwrap_or(tree_ish);
+        let safe_tree = shown.replace('/', "-");
         let default_file = format!("{repo_name}-{safe_tree}.zip");
         let output_path = PathBuf::from(&self.repo_root)
             .join(default_file)
@@ -4570,10 +4599,14 @@ impl CtrlGitApp {
             JobFollowUp::OpenRepository { path }
                 if self.something_on_top(&self.repaint.clone()) =>
             {
-                self.status_after_refresh = Some(format!(
-                    "{} opens once the dialog is closed",
-                    repo_display_name(&path)
-                ));
+                // About the repository that opens: said once it is read, as before.
+                self.status_after_refresh = Some(AfterRead {
+                    message: format!(
+                        "{} opens once the dialog is closed",
+                        repo_display_name(&path)
+                    ),
+                    root: path.clone(),
+                });
                 self.picked_folder_waiting = Some(PathBuf::from(path));
             }
             JobFollowUp::OpenRepository { path } => self.open_repository(path),
@@ -4908,6 +4941,18 @@ impl CtrlGitApp {
         self.request_destructive(DestructiveAction::DeleteBranch { name });
     }
 
+    /// Tag `name` as an action names it to git ([`crate::branch_menu::tag_revision`]): in full
+    /// beside a branch of its name or the stash. Anything that is no tag here (a commit's id) is
+    /// passed as it is.
+    pub(crate) fn tag_revision(&self, name: &str) -> String {
+        match self.repo_state.as_ref() {
+            Some(repo) if repo.tags.iter().any(|tag| tag.name == name) => {
+                crate::branch_menu::tag_revision(repo, name)
+            }
+            _ => name.to_string(),
+        }
+    }
+
     pub fn checkout_branch(&mut self, branch_or_ref: &str) {
         let root = self.repo_root.clone();
         self.checkout_branch_in(&root, branch_or_ref);
@@ -5019,10 +5064,16 @@ impl CtrlGitApp {
                 .iter()
                 .filter_map(|w| Some((w.branch.clone()?, w.path.clone())))
                 .collect(),
+            // Not a branch a rebase's `update-refs` holds there: git checks it out here.
             held: repo
                 .worktrees
                 .iter()
-                .filter_map(|w| Some((w.held_branch.clone()?, w.path.clone())))
+                .flat_map(|w| {
+                    w.held_branches
+                        .iter()
+                        .filter(|held| held.by.refuses_checkout())
+                        .map(|held| (held.clone(), w.path.clone()))
+                })
                 .collect(),
             init_submodules: (!repo.submodules.is_empty()).then_some(true),
             main_root,
@@ -6059,7 +6110,10 @@ impl eframe::App for CtrlGitApp {
                 self.open_repository(path.clone());
                 // Shown once the new repository has loaded, instead of "Repository refreshed":
                 // a push that failed must stay in sight.
-                self.status_after_refresh = Some(status.clone());
+                self.status_after_refresh = Some(AfterRead {
+                    message: status.clone(),
+                    root: path.clone(),
+                });
                 self.set_status(status);
             }
             Some(RepoManagementAction::Clone { .. }) | None => {}

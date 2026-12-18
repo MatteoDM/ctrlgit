@@ -4986,7 +4986,7 @@ mod tests {
             changes: None,
             locked: None,
             operation: None,
-            held_branch: None,
+            held_branches: Vec::new(),
         };
         state.worktrees_by_hash.insert(
             hash.into(),

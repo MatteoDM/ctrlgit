@@ -339,7 +339,11 @@ Shows the next, previous or a chosen open repository.
   folders, *Compare*'s; a repository not shown before starts from their defaults (Files closed, the rest open). The
   sidebar's sections (LOCAL, REMOTE, TAGS…) are one choice for every repository (`ctrlgit.sidebar.openSections`).
   While the refs filter is on, every branch folder with a match shows open, and a click on one closes or opens it
-  for that filter only: cleared, the folders are as they were before it.
+  for that filter only: cleared, the folders are as they were before it. Nothing chosen in the repository left acts in
+  the one shown (`close_what_is_about_the_repository_left`): the sidebar's keyboard cursor is reset, the bisect panel
+  waits for this repository's read, a *Save* waiting for a conflict's side is dropped, a double-click opens the first
+  file of its own commit only; an action's word waiting for the repository left's read, and a Settings line of an
+  action that ended there, are said at once naming it: *Push completed (in alpha)*.
 - **Refuses**: "Only one tab is open".
 - **Uses**: `repo.open`, `repo.tab-bar`.
 - **Tested by**: `e2e_tests/repos.rs::e2e_multi_repo_tabs_switching_and_management`,
@@ -349,7 +353,12 @@ Shows the next, previous or a chosen open repository.
   `e2e_tests/open_state.rs::repo_switch_tab__each_repository_keeps_its_open_folders_and_sections`,
   `e2e_tests/open_state.rs::repo_switch_tab__the_files_tree_is_back_after_a_round_trip_with_the_sidebar_hidden`,
   `e2e_tests/open_state.rs::repo_switch_tab__the_files_tree_is_back_after_a_repository_whose_merge_tool_fills_the_window`,
-  `e2e_tests/open_state.rs::repo_switch_tab__a_branch_folder_clicked_while_filtering_closes_for_the_filter_only`.
+  `e2e_tests/open_state.rs::repo_switch_tab__a_branch_folder_clicked_while_filtering_closes_for_the_filter_only`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::repo_switch_tab__the_sidebar_cursor_of_the_repository_left_acts_on_nothing`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::repo_switch_tab__the_bisect_view_of_the_repository_left_is_not_shown`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::repo_switch_tab__a_message_waiting_for_the_repository_left_names_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::repo_switch_tab__a_double_click_opens_the_first_file_of_its_own_commit_only`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::repo_switch_tab__the_settings_page_names_the_repository_its_action_ended_in`.
 
 Acceptance:
 
@@ -364,6 +373,10 @@ Acceptance:
       found*.
 - [ ] With the refs filter `fix`, a click on the folder `fix` closes it; the filter cleared, `fix` is open as before;
       the filter typed again, it is open.
+- [ ] A click on `feature` in A, `Ctrl+Tab` to B and `Enter` checks out nothing in B.
+- [ ] With A and B both in a bisect, B's panel never shows A's candidates, and *Good* there marks only B's commits.
+- [ ] *Push completed* of A, with B shown before A's read, is said at once as *Push completed (in A)*, never by B's
+      read.
 
 ### `repo.close-tab` — Close a repository tab
 

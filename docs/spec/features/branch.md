@@ -338,7 +338,9 @@ Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
   `branches.rs::e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along`,
   `crates/ctrlgit-core/tests/ref_names.rs::a_branch_beside_a_folder_of_the_same_name_is_refused_as_git_refuses_it`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
-  `crates/ctrlgit-core/tests/checkout_over_a_gitlink.rs::branch_create__refuses_to_check_out_a_new_branch_where_a_repository_is_in_the_way`.
+  `crates/ctrlgit-core/tests/checkout_over_a_gitlink.rs::branch_create__refuses_to_check_out_a_new_branch_where_a_repository_is_in_the_way`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::branch_create__a_branch_beside_a_tag_or_the_stash_of_its_name_starts_at_the_branch`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::branch_create__a_revision_with_a_reflog_or_upstream_suffix_is_passed_as_it_is`.
 
 Acceptance:
 
@@ -348,6 +350,7 @@ Acceptance:
 - [ ] Typing `my branch` shows *A name can't contain spaces: use "-" or "_"* and the button stays off.
 - [ ] With a branch `feature`, typing `feature/x` shows the folder sentence and nothing runs.
 - [ ] Without any commit, *Git: Create New Branch…* is dimmed with "The repository has no commit yet".
+- [ ] *Create Branch Here* on branch `b`, beside a tag `b` or with a branch named `stash`, starts at the branch.
 
 ### `branch.rename` — Rename a branch
 
@@ -631,7 +634,8 @@ Lists the local branches merged into the one checked out, or whose remote branch
 - **Tested by**: `crates/ctrlgit-core/tests/branch_ops.rs::the_clean_up_lists_merged_and_gone_branches_and_keeps_the_rest`,
   `branch_ops.rs::the_main_line_is_the_one_the_remote_head_names`,
   `branch_ops.rs::a_branch_ahead_of_its_remote_branch_is_not_offered_as_merged`,
-  `e2e_tests/branches.rs::e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation`.
+  `e2e_tests/branches.rs::e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation`,
+  `crates/ctrlgit-core/tests/test_repo.rs::worktree_branch_held__a_rebase_with_update_refs_and_a_prunable_worktree_hold_their_branches`.
 
 Acceptance:
 
@@ -640,6 +644,8 @@ Acceptance:
 - [ ] The branch checked out is never listed; one checked out in another worktree is named apart.
 - [ ] With nothing to clean up, the status says *No branch to clean up: none is merged into 'main' or lost its remote
       branch* and no dialog opens.
+- [ ] A gone branch that a rebase in another worktree moves at its end is not listed, and is named *<b> (being moved
+      by a rebase)* among those in other worktrees.
 
 ### `branch.tracking-status` — Ahead and behind of each branch
 
