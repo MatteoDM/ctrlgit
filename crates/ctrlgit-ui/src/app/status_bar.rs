@@ -17,6 +17,14 @@ fn zoom_pct_w(ui: &egui::Ui) -> f32 {
         .max(38.0)
 }
 
+/// Whether the status bar still shows `message`, said at `said`: a failure stays longer than
+/// other news, and as long as the pointer is on it. So does a warning: something done, and a
+/// hook after it failed.
+pub(super) fn still_shown((message, said): &(String, Instant)) -> bool {
+    let long = is_failure_status(message) || is_warning_status(message);
+    said.elapsed() < Duration::from_secs(if long { 15 } else { 5 })
+}
+
 impl CtrlGitApp {
     /// The status bar at the bottom: repository on the left, notification in the middle, tools and
     /// the zoom on the right.
@@ -63,12 +71,7 @@ impl CtrlGitApp {
                         .and_then(|repo| repo.operation.as_deref())
                         .filter(|operation| matches!(*operation, "merge" | "rebase" | "am"))
                         .map(str::to_string);
-                    // A failure stays longer than other news, and as long as the pointer is on it.
-                    // So does a warning: something done, and a hook after it failed.
-                    let has_status_msg = self.status_message.as_ref().is_some_and(|(msg, time)| {
-                        let long = is_failure_status(msg) || is_warning_status(msg);
-                        time.elapsed() < Duration::from_secs(if long { 15 } else { 5 })
-                    });
+                    let has_status_msg = self.status_message.as_ref().is_some_and(still_shown);
 
                     // 1. Calculate space for Right Tools (Console, Terminal). The external
                     // editor is in the Repository menu and the toolbar.

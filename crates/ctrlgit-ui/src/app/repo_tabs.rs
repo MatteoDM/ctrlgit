@@ -168,7 +168,7 @@ impl CtrlGitApp {
             "Removed {} from CtrlGit (the folder stays on disk)",
             repo_display_name(&path)
         );
-        self.set_status(match closed {
+        self.set_status_named(match closed {
             Some(closed) => format!("{removed}. {closed}"),
             None => removed,
         });
@@ -213,7 +213,7 @@ impl CtrlGitApp {
             if self.repo_root == removed {
                 // Said now: no read follows until the next repository is trusted.
                 if let Some(closed) = self.close_what_is_about_the_repository_left("") {
-                    self.set_status(closed);
+                    self.set_status_named(closed);
                 }
                 // Its search for lost commits too: nobody sees its list any more.
                 self.reflog_state.stop_lost_search();
@@ -323,13 +323,13 @@ impl CtrlGitApp {
             .unwrap_or(path);
         let name = repo_display_name(&target);
         if self.open_repo_tabs.contains(&target) {
-            self.set_status(format!("{name} is already open in a tab"));
+            self.set_status_named(format!("{name} is already open in a tab"));
             return;
         }
         self.open_repo_tabs.push(target);
         self.remember_open_tabs();
         let _ = ctrlgit_core::config::save_config(&self.config);
-        self.set_status(format!("Opened {name} in a background tab"));
+        self.set_status_named(format!("Opened {name} in a background tab"));
     }
 
     fn open_repository_as(&mut self, path: String, here: bool) {
@@ -603,7 +603,7 @@ impl CtrlGitApp {
             }
             let _ = ctrlgit_core::config::save_config(&self.config);
         }
-        self.set_status(format!("Not opened: {} ({path})", repo_display_name(path)));
+        self.set_status_named(format!("Not opened: {} ({path})", repo_display_name(path)));
     }
 
     /// Folders dropped on the window open as repositories: the
@@ -659,7 +659,7 @@ impl CtrlGitApp {
             .reduce(|said, more| format!("{said} {more}"));
         let Some((first, others)) = repositories.split_first() else {
             if let Some(message) = refused {
-                self.set_status(message);
+                self.set_status_named(message);
             }
             return;
         };
@@ -674,8 +674,9 @@ impl CtrlGitApp {
             self.status_after_refresh = Some(AfterRead {
                 message: message.clone(),
                 root: first.clone(),
+                named: true,
             });
-            self.set_status(message);
+            self.set_status_named(message);
         }
     }
 
@@ -765,10 +766,11 @@ impl CtrlGitApp {
                     self.status_after_refresh = Some(AfterRead {
                         message: message.clone(),
                         root: fallback,
+                        named: true,
                     });
                 }
             }
-            self.set_status(message);
+            self.set_status_named(message);
             return;
         }
         let path = if blank {
@@ -901,10 +903,12 @@ impl CtrlGitApp {
                 self.status_after_refresh.get_or_insert_with(|| AfterRead {
                     message: closed.clone(),
                     root: path.clone(),
+                    named: true,
                 });
-                self.set_status(closed);
+                self.set_status_named(closed);
             }
             (commit_limit, selection) = self.swap_repo_view(&path, top);
+            selection = self.picked_on_return(&path, selection);
             // The rows picked together in the sidebar (Ctrl+click, Shift+click) are the
             // repository left's: kept, those of the same names here (`main`, `stash@{0}`) stayed
             // picked, and Delete offered to delete them (Matteo, 2026-12-05).
@@ -977,7 +981,10 @@ impl CtrlGitApp {
         // A file of a commit still being read is the repository left's (review 2026-11-18, M12).
         self.editor_revision_read = None;
         self.editor_blame_result = None;
+        // With what it is about: a file of the same path here (or of a commit with the same id)
+        // was taken for the one blamed, and its blame never asked (0.34 plan, phase 2c).
         self.diff_blame_result = None;
+        self.diff_blame_source = None;
         self.sidebar_state.cached_tree = None;
         // The files listed are this repository's, loaded again when the Files tab is next drawn:
         // left "loaded", an empty list said "No files found" when the sidebar was not drawn with

@@ -65,7 +65,10 @@ current; it never asks anything.
   --tags <remote>` for each remote (`tag.remote-tags`), also when the fetch failed for one of them, as `sync.fetch`
   does (the remote that failed is not asked again).
 - **Thread**: background, on a thread of its own, after the writes queued in the repository and never beside one;
-  **Cancel** stops it (*Background fetch* in the status bar).
+  **Cancel** stops it (*Background fetch* in the status bar). It keeps its repository busy, and only it: once another
+  repository is shown, that one's bar has no *Background fetch*, its Cancel does not touch the fetch, and what waits for
+  nothing to run there (the palette's git commands, *Run without hooks*) does not wait for it. The Performance Report
+  does not start while it runs, in any repository: its processes would be in the times measured.
 - **Danger**: None.
 - **Undo**: nothing to undo.
 - **After**: the remote branches and counts are read again; nothing is said when it works. A remote that needs an
@@ -81,7 +84,8 @@ current; it never asks anything.
   `crates/ctrlgit-core/tests/test_push_ops.rs::force_with_lease_refuses_after_a_background_fetch`,
   `e2e_tests/perf_report.rs::e2e_the_performance_report_holds_the_background_fetch_until_it_ends`,
   `refresh_ops.rs::tag_remote_tags__a_background_fetch_failing_for_one_remote_still_lists_the_others`,
-  `e2e_tests/remote_tags.rs::tag_delete__a_tag_deleted_from_the_graph_stays_as_the_remotes_after_a_failed_background_fetch`.
+  `e2e_tests/remote_tags.rs::tag_delete__a_tag_deleted_from_the_graph_stays_as_the_remotes_after_a_failed_background_fetch`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::sync_background_fetch__a_fetch_of_the_repository_left_keeps_it_busy_and_not_the_one_shown`.
 
 Acceptance:
 
@@ -90,6 +94,8 @@ Acceptance:
 - [ ] A remote whose key needs a passphrase is skipped with the *needs an answer* message, never a dialog.
 - [ ] With `ctrlgit.fetch.autoIntervalMinutes` at 0 no background fetch runs.
 - [ ] A force push with lease after a background fetch still refuses the commits the branch never had.
+- [ ] With A's background fetch running and B shown, B is not busy and its bar has no *Background fetch*; A is busy
+      until the fetch ends.
 
 ### `sync.fetch-button` — The Fetch button and its arrow
 

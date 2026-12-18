@@ -228,7 +228,7 @@ fn e2e_incremental_refresh_picks_up_external_edits_and_commits() {
                     .is_some_and(|r| r.rows.len() == rows_before + 1 && r.changes == 0)
             });
             assert!(
-                !d.app.auto_fetch_running,
+                d.app.auto_fetch_running.is_none(),
                 "a repository without remotes is never fetched"
             );
         },

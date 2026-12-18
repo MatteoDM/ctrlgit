@@ -343,6 +343,11 @@ impl CtrlGitApp {
         if self.git_action_running() || self.repo_busy(&self.repo_root) {
             return Some("A Git operation is running: wait for it to end");
         }
+        // Of another repository too: its processes would be in the times measured, as the
+        // fetch the report holds back while it runs (`maybe_start_auto_fetch`).
+        if self.auto_fetch_running.is_some() {
+            return Some("A background fetch is running: wait for it to end");
+        }
         if self.rebase_editor.is_some() {
             return Some("Close the interactive rebase first");
         }

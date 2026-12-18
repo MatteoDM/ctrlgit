@@ -66,6 +66,16 @@ const STOPS: &[(&str, &str)] = &[
          the dialog's, while its answer runs; said naming it if another one is shown first",
     ),
     (
+        "screen_after_read",
+        "notes the sentence on screen to say again once the repository shown is read, as \
+         `after_read` does: the dialog's, while its answer runs",
+    ),
+    (
+        "set_status",
+        "says a sentence in the status bar, about the repository shown: the dialog's, while its \
+         answer runs; said again naming it if another one is shown while it is on screen",
+    ),
+    (
         "load_editor_file",
         "shows a file of the repository shown in the editor, once written",
     ),

@@ -501,7 +501,7 @@ fn e2e_the_performance_report_holds_the_background_fetch_until_it_ends() {
                 d.step(Vec::new());
                 if d.app.perf_report.is_some() {
                     assert!(
-                        !d.app.auto_fetch_running,
+                        d.app.auto_fetch_running.is_none(),
                         "a fetch while the report measures"
                     );
                 }
@@ -520,7 +520,7 @@ fn e2e_the_performance_report_holds_the_background_fetch_until_it_ends() {
 
             // Then it runs.
             d.run_until("the fetch held for the report", |app| {
-                !app.auto_fetch_running && app.next_auto_fetch > std::time::Instant::now()
+                app.auto_fetch_running.is_none() && app.next_auto_fetch > std::time::Instant::now()
             });
             d.settle();
             assert_ne!(remote(), before, "fetched after the report");

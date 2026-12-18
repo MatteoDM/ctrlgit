@@ -49,7 +49,7 @@ pub(super) fn idle(app: &CtrlGitApp) -> bool {
     !app.git_action_running()
         && !app.is_refreshing
         && app.local_jobs_pending == 0
-        && !app.auto_fetch_running
+        && app.auto_fetch_running.is_none()
 }
 
 /// Opens `repo` trusted, with its first background fetch put off an hour. The fetch starts

@@ -117,7 +117,21 @@ and stops if the section is missing.
   - a double-click on a commit opened the first file of whichever commit's details came next;
   - an action's last word (*Push completed*, *Resolved …*) waited for the repository's read and was said by the next
     repository's, as if about it; it is now said at once, naming the repository: *Push completed (in alpha)*; so is
-    the line a Settings action left on the page of another repository.
+    the line a Settings action left on the page of another repository;
+  - the status bar's last sentence (*Staged 3 files*, *Push failed: …*) stayed under the next repository for up to 15
+    seconds, as if about it; it is said again naming the repository it was about;
+  - the background fetch of the repository left made the one shown busy: its bar said *Background fetch…*, its
+    **Cancel** stopped its own work and not the fetch, and the palette's git commands and *Run without hooks* waited
+    for a fetch of another repository; the fetch now keeps only its own repository busy (the Performance Report still
+    does not start while it runs, wherever it runs, so its processes stay out of the times measured);
+  - with the blame on in a diff, the file of the same path in the next repository opened with *Loading Git Blame
+    annotations…* for ever; it gets its own blame;
+  - a job still queued or running in the repository left kept the next one's merge tool open on a file resolved in a
+    terminal; only the repository's own jobs hold it now;
+  - a cherry-pick that ended while another repository was shown selected its commits later, when the next job of its
+    repository ended, over the commit clicked since; they are now selected on the return, and only if the selection is
+    still the one the cherry-pick started from, as when it ends in the repository shown (a commit clicked while it ran
+    stays selected).
 - ***Cancel* stops a conflict's side or *Restart Conflict Resolution* waiting in the queue**: the bar said
   *Cancelled* and the job ran all the same once its turn came; one cancelled while it waits now does nothing.
 - **A branch, never a tag or the stash of its name**: where a branch and a tag (or the stash) share a name, git takes

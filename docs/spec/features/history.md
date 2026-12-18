@@ -134,7 +134,8 @@ commit shows it in the graph.
   file: as `HEAD` has it). A commit: `git blame --line-porcelain [-w -M] <commit> -- <path>`. With in-process reads on,
   a blame is kept until `HEAD` or the file changes (a commit's, for each set of options).
 - **Thread**: *background* (`ctrlgit-blame`), one per request; an answer for another file or repository is dropped; it
-  cannot be cancelled.
+  cannot be cancelled. The blame stays on when another repository is shown, and the file opened there gets its own,
+  even with the same path.
 - **After**: each line: number, short hash, age (*Not committed*, *3d ago*, *2mo ago*), author, an age colour
   (`history.blame-age`); its tooltip has the commit, author, date and message. Turning blame on turns the file history
   and the file mode off.
@@ -148,7 +149,8 @@ commit shows it in the graph.
   `e2e_tests/diffs.rs::e2e_blame_from_a_commit_is_of_the_file_that_commit_has`,
   `e2e_tests/diffs.rs::e2e_blame_of_a_deleted_file_is_of_the_version_that_went`,
   `crates/ctrlgit-core/tests/inproc_vs_cli.rs::blame_is_cached_until_head_or_the_file_changes`,
-  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::blame_of_a_commit_keeps_a_line_that_looks_like_git_output`.
+  `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::blame_of_a_commit_keeps_a_line_that_looks_like_git_output`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::history_blame__the_file_of_the_same_path_in_the_repository_shown_gets_its_own_blame`.
 - **Differs**: the view is not virtualized: every frame it lays out every line of the file and measures the longest
   (`inspector/blame_view.rs:973`, `997`), against "lists and diffs virtualized" (`performance` skill). No palette
   command toggles blame (`feature-completeness` skill). In the file view of a commit's file, changing
@@ -164,6 +166,7 @@ Acceptance:
 - [ ] The blame from a commit's diff is of the file as that commit has it; a deleted file's, of the version that went.
 - [ ] A line not committed yet reads *Not committed*.
 - [ ] With in-process reads on, a second blame of an unchanged file runs no git.
+- [ ] With the blame on in the diff of `dir/b.txt` in A, the diff of `dir/b.txt` in B shows B's blame.
 
 ### `history.blame-age` — Blame age colours
 

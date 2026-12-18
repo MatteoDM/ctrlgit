@@ -761,7 +761,7 @@ fn e2e_a_running_background_fetch_keeps_to_its_own_place_on_the_toolbar() {
             held_rx.recv().unwrap();
             d.app.next_auto_fetch = std::time::Instant::now();
             d.run_until("the background fetch to start", |app| {
-                app.auto_fetch_running
+                app.auto_fetch_running.is_some()
             });
 
             // Every width puts the end of the button row somewhere else, down to the narrowest
@@ -796,7 +796,7 @@ fn e2e_a_running_background_fetch_keeps_to_its_own_place_on_the_toolbar() {
             release_tx.send(()).unwrap();
             holder.join().unwrap();
             d.run_until("the background fetch to finish", |app| {
-                !app.auto_fetch_running
+                app.auto_fetch_running.is_none()
             });
             assert!(
                 problems.is_empty(),

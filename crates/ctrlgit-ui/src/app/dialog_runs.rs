@@ -27,7 +27,7 @@ impl CtrlGitApp {
         // The dialog acts on the repository it is about, never on another one shown since
         // (review 2026-11-26, A3): a switch closes it, and this is the last line of defence.
         if root != self.repo_root {
-            self.set_status(format!(
+            self.say_from_elsewhere(format!(
                 "Nothing was done: the dialog was about {}, which is no longer shown",
                 repo_display_name(&root)
             ));
@@ -78,7 +78,7 @@ impl CtrlGitApp {
                 if asked_in.as_ref().is_none_or(|asked_in| asked_in == root) {
                     self.start_push_on(root, request, first, on_branch);
                 } else {
-                    self.set_status(format!(
+                    self.set_status_named(format!(
                         "Nothing was pushed: the question was about {}, which is no longer shown; push again there",
                         repo_display_name(asked_in.as_deref().unwrap_or_default())
                     ));

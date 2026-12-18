@@ -129,7 +129,8 @@ resolution by picking lines and conflicts or by typing, then save it.
   `crates/ctrlgit-ui/src/app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_b_names_the_stash_applied_in_conflict`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_drag_from_the_line_numbers_selects_nothing`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_line_parts_the_output_numbers_from_the_text_scrolled_sideways`,
-  `ctrlgit-ui/src/inspector/conflict_merge/tests/scroll.rs::conflict_resolve__scrolling_down_past_the_end_never_draws_the_text_back`.
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/scroll.rs::conflict_resolve__scrolling_down_past_the_end_never_draws_the_text_back`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_resolve__the_merge_tool_closes_on_a_resolved_file_while_another_repository_has_a_job`.
 - **Differs**: `Ctrl+S` does not save the Output, though the Keyboard Shortcuts page
   (`crates/ctrlgit-ui/src/settings/shortcuts.rs:236`, "Save the file being edited, or the merge tool's Output") and
   the acceptance line below promise it: only the file editor takes the key
@@ -173,6 +174,8 @@ Acceptance:
       shows again on the first file.
 - [ ] The merge tool left open on `b.txt`, `b.txt` resolved in a terminal while another tab is shown: back, the merge
       tool is open on `a.txt`, still in conflict.
+- [ ] The merge tool open on `b.txt` in B while a job of A waits: `b.txt` resolved in a terminal, B's next read closes
+      it (only B's own jobs and actions hold it open, between two stops).
 - [ ] At 1000x700, the panels shown or not, the Output's header leaves no empty band above the text.
 - [ ] A drag that starts on a pane's line numbers selects no text; a click there still ticks the line.
 - [ ] Scrolled sideways, the Output shows a line between its line numbers and the text.

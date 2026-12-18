@@ -511,7 +511,7 @@ impl CtrlGitApp {
                 let running = self
                     .running_in(root)
                     .unwrap_or_else(|| "A Git command".into());
-                self.set_status(format!(
+                self.set_status_named(format!(
                     "{what}: wait until '{running}' finishes in {}",
                     repo_display_name(root)
                 ));
@@ -933,7 +933,7 @@ impl CtrlGitApp {
                 Err(error) => format!("{error} (in {name})"),
             };
             self.repo_cache.retain(|cached| cached.root != root);
-            self.set_status(message);
+            self.say_from_elsewhere(message);
             return;
         }
         let editing_this = self

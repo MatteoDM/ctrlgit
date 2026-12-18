@@ -98,7 +98,7 @@ impl CtrlGitApp {
             });
         if let Err(error) = spawned {
             if asked {
-                self.set_status(format!("Could not check for a new version: {error}"));
+                self.set_status_named(format!("Could not check for a new version: {error}"));
             }
             return;
         }
@@ -139,7 +139,7 @@ impl CtrlGitApp {
             }
             Err(error) => {
                 if asked {
-                    self.set_status(format!("Could not check for a new version: {error}"));
+                    self.set_status_named(format!("Could not check for a new version: {error}"));
                 } else {
                     log::info!("The latest release of CtrlGit could not be read: {error}");
                 }

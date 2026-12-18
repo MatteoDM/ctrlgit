@@ -445,17 +445,23 @@ Console.
   `Error:`, `Cannot `, `Unable `, or containing ` failed:`, ending ` failed`, starting `Push stopped`, …) in red and a
   warning (a `post-checkout` hook that failed after a checkout) in yellow show 15 seconds, and as long as the pointer is
   on them. Its tooltip is the whole message, plus *Click to open the Git Console* for a failure or warning. Every
-  message is also kept in the Git Console's *Messages* tab.
+  message is also kept in the Git Console's *Messages* tab. Still on screen when another repository is shown, a message
+  about the repository left is said again naming it (*Staged 3 files (in alpha)*), never as the next one's; one that
+  names its repository already, one about no repository (the settings, the update check) and *Repository refreshed*
+  are not named. A message named so is still a failure or a warning as it was.
 - **Uses**: `app.git-console`.
 - **Tested by**: `e2e_tests/tools.rs::e2e_a_failure_in_the_status_bar_opens_the_git_console`,
   `e2e_tests/layout.rs::e2e_the_status_bar_shows_whole_what_the_bin_took`,
-  `console.rs::messages_are_kept_once_when_repeated_and_the_oldest_go_first`.
+  `console.rs::messages_are_kept_once_when_repeated_and_the_oldest_go_first`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::app_status_message__the_last_sentence_of_the_repository_left_names_it`.
 
 Acceptance:
 
 - [ ] "Repository refreshed" disappears after 5 seconds; "Could not open a terminal: …" stays 15 seconds, in red.
 - [ ] Hovering a failure keeps it; a click on it opens the Git Console and closes the terminal drawer.
 - [ ] A message of several lines is shown on one line, joined with ` · `.
+- [ ] *Staged 3 files* in A, then B shown from the cache: B's bar says *Staged 3 files (in alpha)*; C shown next, it
+      still says *(in alpha)*, never *(in beta)*.
 
 ### `app.startup-animation` — Startup animation
 

@@ -187,7 +187,7 @@ impl CtrlGitApp {
                     if pick.root == self.repo_root {
                         self.save_file_version_to(pick.rev, pick.path, destination);
                     } else {
-                        self.set_status(format!(
+                        self.set_status_named(format!(
                             "'{}' was not saved: it was asked in {}, which is no longer shown",
                             pick.path,
                             repo_display_name(&pick.root)

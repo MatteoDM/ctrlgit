@@ -56,8 +56,14 @@ impl CtrlGitApp {
             let name = std::path::Path::new(&root)
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
-                .unwrap_or(root);
-            self.set_status(format!("Diff tool failed in '{name}': {error}"));
+                .unwrap_or_else(|| root.clone());
+            // It names its repository: never said again as the repository shown's.
+            let said = format!("Diff tool failed in '{name}': {error}");
+            if root == self.repo_root {
+                self.set_status_named(said);
+            } else {
+                self.say_from_elsewhere(said);
+            }
         }
     }
 

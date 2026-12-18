@@ -111,8 +111,12 @@ impl RepoWindow for SparseCheckoutWindow {
 #[derive(Default)]
 struct Said {
     /// What an action of the repository left said, waiting for its read, which won't come now
-    /// (`status_after_refresh`): said first, naming that repository.
-    waiting: Option<String>,
+    /// (`status_after_refresh`): said first, naming that repository unless it names one.
+    waiting: Option<AfterRead>,
+    /// The status bar's last sentence about the repository left, still on screen: said again,
+    /// naming it, unless a sentence was waiting, which would have replaced it, or the
+    /// Performance Report it was telling about stopped.
+    shown: Option<String>,
     /// A Performance Report was stopped: said in a sentence of its own.
     report_stopped: bool,
     names: Vec<String>,
@@ -132,8 +136,19 @@ impl Said {
     /// nothing was closed that asked something.
     fn sentence(self, left: &str) -> Option<String> {
         let mut said = Vec::new();
-        if let Some(waiting) = self.waiting {
-            said.push(format!("{waiting} (in {})", repo_display_name(left)));
+        let named = |message: &str| format!("{message} (in {})", repo_display_name(left));
+        if let Some(waiting) = &self.waiting {
+            said.push(if waiting.named {
+                waiting.message.clone()
+            } else {
+                named(&waiting.message)
+            });
+        }
+        if let Some(shown) = self
+            .shown
+            .filter(|_| self.waiting.is_none() && !self.report_stopped)
+        {
+            said.push(named(&shown));
         }
         if self.report_stopped {
             said.push(PERF_REPORT_STOPPED.to_string());
@@ -215,6 +230,11 @@ impl CtrlGitApp {
             merge_save_queued,
             // What the repository left said, waiting for its read: said now, naming it.
             status_after_refresh,
+            // The status bar's sentence about the repository left, still on screen: said again
+            // naming it, never as this one's (its last words stayed under the next repository
+            // for 5 to 15 seconds, as if about it).
+            status_message,
+            status_about,
             // The dialogs, closed above by `close_dialogs_left`; one set aside while an answer
             // is applied is dropped by `apply_answer` if the answer switched.
             prompt_modal: _,
@@ -316,6 +336,7 @@ impl CtrlGitApp {
             editor_edit_mode: _,
             editor_revision_read: _,
             diff_blame_result: _,
+            diff_blame_source: _,
             diff_file_mode: _,
             diff_file_snapshot: _,
             diff_history_active: _,
@@ -421,6 +442,7 @@ impl CtrlGitApp {
             // By repository: a map keyed by root (or by folder, Git directory, `(root, name)`), or a
             // value naming its root, compared where it is used.
             reads_in_flight: _,
+            auto_fetch_running: _,
             nested_panel: _,
             large_diffs_shown: _,
             repo_cache: _,
@@ -525,14 +547,8 @@ impl CtrlGitApp {
             reads_pending: _,
             update_check: _,
             splash: _,
-            // Not yet tied to their repository (the read-only check of 17/12/2026; phase 2c of the 0.34 plan):
-            // A's background fetch counts as busy in B (`auto_fetch_running`, no root), a blame of
-            // the same path in B never asked (`diff_blame_source`), A's last sentence left in B's status
-            // bar unnamed (`status_message`), and A's jobs keep B's merge tool open
-            // (`local_jobs_pending`).
-            auto_fetch_running: _,
-            diff_blame_source: _,
-            status_message: _,
+            // Every repository's local jobs, for quitting and the repaint: one repository's are
+            // counted by `repo_work`.
             local_jobs_pending: _,
             // By repository: the job's answer clears its entry, in whichever repository.
             conflict_jobs: _,
@@ -542,9 +558,14 @@ impl CtrlGitApp {
         sidebar_state.keys = Default::default();
         *bisect_view = None;
         *merge_save_queued = None;
-        said.waiting = status_after_refresh
-            .take_if(|waiting| !left.is_empty() && waiting.root == left)
-            .map(|waiting| waiting.message);
+        said.waiting =
+            status_after_refresh.take_if(|waiting| !left.is_empty() && waiting.root == left);
+        said.shown = status_message
+            .as_ref()
+            .filter(|shown| {
+                !left.is_empty() && *status_about == left && super::status_bar::still_shown(shown)
+            })
+            .map(|(message, _)| message.clone());
         take_left(branch_drop_menu, next, &mut said);
         if command_palette.is_open {
             // Its lists (the files, a pick's branches) are the repository left's.
