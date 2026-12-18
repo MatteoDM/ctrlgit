@@ -1101,3 +1101,49 @@ fn dropping_commits_that_move_a_submodule_stops_on_it_and_goes_on_once_a_side_is
         "M sub"
     );
 }
+
+/// A branch a rebase with `--update-refs` moves at its end, in another worktree, stays where it
+/// is when a drop here would take it along: git refuses to move it meanwhile ("used by worktree
+/// at …"), but `update-ref` does not refuse, and the rebase would then move it on its own.
+#[test]
+#[allow(non_snake_case)]
+fn rebase_drop_commits__a_stacked_branch_a_rebase_moves_in_another_worktree_stays() {
+    let repo = TestRepo::new(&["one", "two", "three"]);
+    let one = repo.hash("one");
+    let two = repo.hash("two");
+    repo.git(&["branch", "feat", &two]);
+    let side = SideWorktree(PathBuf::from(format!("{}_side", repo.root())));
+    let path = side.0.to_str().unwrap();
+    repo.git(&["worktree", "add", "-q", "-b", "side-top", path, "main"]);
+    let rebase = common::git()
+        .args(["rebase", "-i", "--update-refs", &one])
+        // perl: `sed -i` takes an argument on macOS.
+        .env("GIT_SEQUENCE_EDITOR", "perl -pi -e s/^pick/edit/")
+        .current_dir(&side.0)
+        .output()
+        .unwrap();
+    assert!(rebase.status.success(), "{rebase:?}");
+    let update_refs = common::git()
+        .args(["rev-parse", "--git-path", "rebase-merge/update-refs"])
+        .current_dir(&side.0)
+        .output()
+        .unwrap();
+    let update_refs = side
+        .0
+        .join(String::from_utf8_lossy(&update_refs.stdout).trim());
+    assert!(
+        fs::read_to_string(&update_refs)
+            .unwrap()
+            .contains("refs/heads/feat"),
+        "the rebase there moves feat at its end"
+    );
+
+    let outcome = drop_commits(repo.root(), &[two.clone(), repo.hash("three")]).expect("drop");
+    assert_eq!(outcome, RebaseOutcome::Finished { moved: Vec::new() });
+    assert_eq!(repo.git(&["rev-parse", "main"]), one);
+    assert_eq!(
+        repo.git(&["rev-parse", "feat"]),
+        two,
+        "left for the rebase there"
+    );
+}

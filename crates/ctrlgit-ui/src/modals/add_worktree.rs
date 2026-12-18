@@ -58,8 +58,11 @@ impl AddWorktreeForm {
             .filter(|b| !b.is_empty())
             .unwrap_or_else(|| {
                 let reference = self.reference.trim();
-                // A remote branch named in full is named as the list shows it.
-                reference.strip_prefix("refs/remotes/").unwrap_or(reference)
+                // A remote branch or a tag named in full is named as the list shows it.
+                ["refs/remotes/", "refs/tags/"]
+                    .into_iter()
+                    .find_map(|prefix| reference.strip_prefix(prefix))
+                    .unwrap_or(reference)
             })
     }
 
@@ -116,6 +119,16 @@ impl AddWorktreeForm {
     /// branch or a tag has its name, which git would take first; `name` otherwise.
     pub fn remote_revision(&self, name: &str) -> String {
         remote_revision_among(&self.shadowing(), name)
+    }
+
+    /// How tag `name` is checked out: in full, `refs/tags/<name>`, when a local branch has its
+    /// name, which `git worktree add <path> b` checks out before the tag; `name` otherwise.
+    pub fn tag_revision(&self, name: &str) -> String {
+        if self.local_branches.iter().any(|branch| branch == name) {
+            format!("refs/tags/{name}")
+        } else {
+            name.to_string()
+        }
     }
 
     /// The names git takes before a remote branch's: the local branches and the tags.
@@ -231,10 +244,10 @@ pub fn render_add_worktree(
                     ui.set_min_width(260.0);
                     // Gathered once: the list is drawn every frame while it is open.
                     let shadowing = form.shadowing();
-                    for (heading, names, remote) in [
-                        ("Local branches", &form.local_branches, false),
-                        ("Remote branches", &form.remote_branches, true),
-                        ("Tags", &form.tags, false),
+                    for (heading, names, kind) in [
+                        ("Local branches", &form.local_branches, Listed::Branch),
+                        ("Remote branches", &form.remote_branches, Listed::Remote),
+                        ("Tags", &form.tags, Listed::Tag),
                     ] {
                         if names.is_empty() {
                             continue;
@@ -245,10 +258,10 @@ pub fn render_add_worktree(
                                 .color(text_dim()),
                         );
                         for name in names {
-                            let value = if remote {
-                                remote_revision_among(&shadowing, name)
-                            } else {
-                                name.clone()
+                            let value = match kind {
+                                Listed::Branch => name.clone(),
+                                Listed::Remote => remote_revision_among(&shadowing, name),
+                                Listed::Tag => form.tag_revision(name),
                             };
                             if ui.selectable_label(form.reference == value, name).clicked() {
                                 chosen = Some(value);
@@ -374,6 +387,14 @@ pub fn render_add_worktree(
     outcome
 }
 
+/// Which list of the dialog's reference picker a name is in.
+#[derive(Clone, Copy)]
+enum Listed {
+    Branch,
+    Remote,
+    Tag,
+}
+
 /// [`AddWorktreeForm::remote_revision`] with the shadowing names gathered.
 fn remote_revision_among(shadowing: &HashSet<&str>, name: &str) -> String {
     if shadowing.contains(name) {
@@ -463,6 +484,25 @@ mod tests {
             Some(
                 "'topic' is being rebased in '/src/app.worktrees/topic': name a new branch to create from it"
             )
+        );
+    }
+
+    /// A tag beside a local branch of its name: picked from the Tags, it is named in full, which
+    /// git would otherwise take for the branch, and the folder is named after it.
+    #[test]
+    #[allow(non_snake_case)]
+    fn worktree_add__a_tag_beside_a_local_branch_of_its_name_is_named_in_full() {
+        let mut form = form();
+        form.local_branches.push("v1".into());
+        form.tags = vec!["v1".into(), "v2".into()];
+        assert_eq!(form.tag_revision("v1"), "refs/tags/v1");
+        assert_eq!(form.tag_revision("v2"), "v2");
+        form.choose_reference("refs/tags/v1");
+        assert_eq!(form.request().reference, "refs/tags/v1");
+        assert!(
+            form.default_path().ends_with("v1"),
+            "{:?}",
+            form.default_path()
         );
     }
 

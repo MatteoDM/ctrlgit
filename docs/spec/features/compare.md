@@ -242,7 +242,9 @@ amend or a force push changed.
   `crates/ctrlgit-core/src/ops/range_diff.rs::tests::rows_and_interdiffs_are_read`,
   `crates/ctrlgit-ui/src/modals/range_diff.rs::tests::the_first_changed_pair_is_shown_and_the_summary_counts_each_kind`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_range_diff_compares_a_rewritten_branch_with_its_previous_version`,
-  `crates/ctrlgit-ui/src/modals/command_palette.rs::app_command_palette__groups_follow_the_menus_and_reasons_name_what_is_listed`.
+  `crates/ctrlgit-ui/src/modals/command_palette.rs::app_command_palette__groups_follow_the_menus_and_reasons_name_what_is_listed`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::compare_range_diff__a_branch_beside_a_tag_of_its_name_is_the_branch`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::compare_range_diff__the_branch_and_its_base_are_the_ones_meant_beside_names_of_the_other_kind`.
 
 Acceptance:
 
@@ -255,3 +257,5 @@ Acceptance:
 - [ ] With `HEAD` detached, both commands say *HEAD is not on a branch*; without an upstream, the second says *The
       current branch has no upstream*.
 - [ ] A revision `nowhere` or `--output=x` gives an error and no pairs.
+- [ ] With a tag of the branch's name and a local branch `origin/main`, the range-diff compares the branch and
+      `refs/remotes/origin/main`.

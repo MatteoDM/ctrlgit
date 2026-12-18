@@ -226,10 +226,12 @@ impl CtrlGitApp {
     pub(super) fn take_file_pick_items(&self) -> Vec<PickItem> {
         let mut items = self.branch_pick_items(true, true);
         if let Some(repo) = self.repo_state.as_ref() {
+            // A tag beside a branch of its name is named in full: the branch is what the bare
+            // name gets (`ops::named_revision`).
             items.extend(repo.tags.iter().map(|tag| PickItem {
                 label: tag.name.clone(),
                 detail: "tag".to_string(),
-                value: tag.name.clone(),
+                value: crate::branch_menu::tag_revision(repo, &tag.name),
             }));
         }
         items

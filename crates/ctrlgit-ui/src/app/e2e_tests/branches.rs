@@ -1092,6 +1092,65 @@ fn e2e_sidebar_checks_out_a_tag() {
     });
 }
 
+/// A tag beside a branch of its name: *Check Out Tag* detaches HEAD at the tag. It passed the
+/// bare name, which `git checkout` takes for the branch.
+#[test]
+#[allow(non_snake_case)]
+fn tag_checkout__a_tag_beside_a_branch_of_its_name_detaches_at_the_tag() {
+    run_isolated!(
+        "tag_checkout__a_tag_beside_a_branch_of_its_name_detaches_at_the_tag",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["tag", "rel", "HEAD~1"]);
+            git(&repo, &["branch", "rel", "HEAD"]);
+            let tagged = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+            d.run_until("the tag", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.tags.iter().any(|t| t.name == "rel"))
+            });
+            d.click_label("TAGS section");
+            d.settle();
+            // The sidebar's rows are the leftmost; the tag's comes after the branch's.
+            let left = d
+                .texts
+                .iter()
+                .filter(|hit| hit.text == "rel" && hit.clip.contains(hit.center))
+                .map(|hit| hit.center.x)
+                .fold(f32::INFINITY, f32::min);
+            let pos = d
+                .texts
+                .iter()
+                .filter(|hit| hit.text == "rel" && hit.clip.contains(hit.center))
+                .map(|hit| hit.center)
+                .filter(|center| center.x < left + 40.0)
+                .max_by(|a, b| a.y.total_cmp(&b.y))
+                .unwrap_or_else(|| panic!("no tag in the sidebar: {:?}", d.visible_labels()));
+            d.click_with(pos, PointerButton::Secondary);
+            d.click_label("\u{E182} Check Out Tag (Detached HEAD)");
+            d.run_until("the tag checkout", |app| {
+                app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.head.as_deref() != Some(""))
+                    && git_stdout(&repo, &["rev-parse", "HEAD"]).trim()
+                        != git_stdout(&repo, &["rev-parse", "main"]).trim()
+            });
+            assert_eq!(head_hash(&repo), tagged);
+            assert!(
+                git_stdout(&repo, &["branch", "--show-current"])
+                    .trim()
+                    .is_empty(),
+                "detached at the tag, not on the branch"
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_the_sidebar_steps_aside_while_two_commits_are_compared() {
     run_isolated!(
@@ -2954,6 +3013,66 @@ fn e2e_range_diff_compares_a_rewritten_branch_with_its_previous_version() {
                         && r.window.base.is_empty()
                         && matches!(&r.window.pairs, Some(Ok(pairs))
                             if pairs.len() == 1 && pairs[0].kind == ctrlgit_core::ops::RangeDiffKind::Added)
+                })
+            });
+        }
+    );
+}
+
+/// *Range-Diff* of a branch beside a tag of its name, since a main line whose remote branch has
+/// a local branch of its name beside it (`origin/main`): git takes the tag for the branch and
+/// the local branch for the base, and compared other commits.
+#[test]
+#[allow(non_snake_case)]
+fn compare_range_diff__the_branch_and_its_base_are_the_ones_meant_beside_names_of_the_other_kind() {
+    run_isolated!(
+        "compare_range_diff__the_branch_and_its_base_are_the_ones_meant_beside_names_of_the_other_kind",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "-b", "topic"]);
+            fs::write(repo.join("t.txt"), "topic\n").expect("write t.txt");
+            git(&repo, &["add", "t.txt"]);
+            git(&repo, &["commit", "-qm", "topic work"]);
+            git(
+                &repo,
+                &["commit", "-q", "--amend", "-m", "topic work, reworded"],
+            );
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["tag", "topic", "main~1"]);
+            // main is behind origin/main (a commit with main's tree), and a local branch
+            // `origin/main` stands a commit before main.
+            let ahead = git_stdout(
+                &repo,
+                &[
+                    "commit-tree",
+                    "HEAD^{tree}",
+                    "-p",
+                    "HEAD",
+                    "-m",
+                    "on the remote",
+                ],
+            );
+            git(
+                &repo,
+                &["remote", "add", "origin", "https://example.invalid/r.git"],
+            );
+            git(
+                &repo,
+                &["update-ref", "refs/remotes/origin/main", ahead.trim()],
+            );
+            git(&repo, &["config", "branch.main.remote", "origin"]);
+            git(&repo, &["config", "branch.main.merge", "refs/heads/main"]);
+            git(&repo, &["branch", "origin/main", "main~1"]);
+            let mut d = Driver::open(&repo);
+            assert_eq!(d.app.range_diff_base("topic"), "refs/remotes/origin/main");
+
+            d.context_click_label("Local branch topic");
+            d.click_label("\u{E0A0} Range-Diff with Previous Version…");
+            d.run_until("the two versions of topic compared", |app| {
+                app.range_diff.as_ref().is_some_and(|r| {
+                    matches!(&r.window.pairs, Some(Ok(pairs))
+                        if pairs.len() == 1 && pairs[0].kind == ctrlgit_core::ops::RangeDiffKind::Changed
+                            && pairs[0].subject.starts_with("topic work"))
                 })
             });
         }

@@ -1338,6 +1338,18 @@ pub fn past_cancelling() {
     CANCEL.with(|current| *current.borrow_mut() = None);
 }
 
+/// [`past_cancelling`] for a run that has done nothing yet: when *Cancel* came while it waited
+/// in the queue, it fails with [`GIT_CANCELLED`] and does nothing, as the bar already says it was
+/// cancelled; otherwise *Cancel* no longer stops it from here (the release review of 2026-12-07,
+/// minor 14: a conflict's side or *Restart* waiting in the queue ran after *Cancel*).
+pub fn past_cancelling_unless_cancelled() -> AppResult<()> {
+    if current_cancel().is_some_and(|cancel| cancel.load(Ordering::Relaxed)) {
+        return Err(AppError::GitError(GIT_CANCELLED.to_string()));
+    }
+    past_cancelling();
+    Ok(())
+}
+
 pub(crate) fn current_cancel() -> Option<std::sync::Arc<AtomicBool>> {
     CANCEL.with(|current| current.borrow().clone())
 }

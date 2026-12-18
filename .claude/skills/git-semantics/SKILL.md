@@ -625,7 +625,17 @@ is), since `git rebase b` takes a tag `b` first with only a warning, and so does
 preview (`ops::preview_rebase`). *Merge* (`ops::merge`, `ops::preview_merge`) and
 *Fast-forward* (`ops::fast_forward`, `ops::fast_forward_branch`) name the branch the same way:
 `git merge b` and `git merge --ff-only b` take the tag too; the merge commit then reads *Merge
-branch 'refs/heads/b'*, as git writes it for that name. Checking out remote branch `origin/b`
+branch 'refs/heads/b'*, as git writes it for that name. Every other action that takes a revision
+a user picked as a branch names it at execution with `ops::named_revision` (`refs/heads/<n>` when
+a tag, the stash or another `refs/<n>` has its name; a full name, an id or a revision with
+`^ ~ : @{` as it is: `refs/heads/b@{u}` fails, `refs/heads/stash@{0}` is a branch's tip): *Create Branch Here*, *Create Tag*, *Export Archive*,
+*Take File from…*, *Range-Diff*, *Add Worktree*, a checkout that is not of a branch; *Pull From…*
+fetches `refs/heads/<b>` (git's merge message still reads *Merge branch 'b'*). A tag beside a
+branch or the stash of its name is named `refs/tags/<t>` by the UI (`branch_menu::tag_revision`),
+since `git checkout t` takes the branch. Tests: `*__a_branch_beside_a_tag_*` in
+`tests/branch_ops.rs`, `branch_create__a_revision_with_a_reflog_or_upstream_suffix_is_passed_as_it_is`,
+`sync_pull_from__takes_the_branch_not_a_tag_of_its_name`,
+`tag_checkout__a_tag_beside_a_branch_of_its_name_detaches_at_the_tag`. Checking out remote branch `origin/b`
 (`ops::checkout`) counts and fast-forwards `refs/heads/b` against the remote branch named the
 same way, not against a tag `b`. The drop menu leaves out every action on a
 branch checked out in another worktree (rebase it, merge into it: git refuses the checkout;
@@ -666,14 +676,21 @@ never a checkout, where `refs/heads/b` detaches HEAD). Tests:
 **A branch held by a rebase or a bisect in another worktree.** `git worktree list` and
 `%(worktreepath)` say that worktree is detached, but git refuses to check the branch out
 elsewhere, move it (`branch -f`, a fetch into it), rename it or delete it. The refresh reads which
-branch each worktree holds (`Worktree::held_branch`: `head-name` of `rebase-merge/` or
+branches each worktree holds, a set (`Worktree::held_branches`: `head-name` of `rebase-merge/` or
 `rebase-apply/`, not for `git am`; `BISECT_START` while `BISECT_LOG` is there; a detached start
-holds nothing), a probe per worktree; the core reads it from the Git directories at the action
+holds nothing; the branches of `rebase-merge/update-refs`; a worktree whose folder is gone too),
+a probe per worktree; the core reads it from the Git directories at the action
 (`gitdir::held_branches`, never `git worktree list`). Everything that treats a branch checked out
 elsewhere does the same with it, saying *being rebased* / *being bisected*: the drop menu, *Add
 Worktree*, the interactive rebase's plan, *Clean Up Branches…*, the stacked branches a drop or its
-Undo moves (`update-ref`, which git does not refuse). Not yet the branches of a rebase's
-`update-refs` (`docs/ROADMAP.md`). Tests: `a_branch_being_rebased_or_bisected_in_another_worktree_is_held_there`,
+Undo moves (`update-ref`, which git does not refuse). The worktree's row names the branch held
+instead of *detached*. A branch a rebase there moves at its end (`--update-refs`, *being moved by a
+rebase*, `HeldBy::UpdateRefs`) git refuses only to move or delete (`branch -f`, `-D`, a fetch into
+it), not to check out, rename or rebase (Git 2.56): only the fast-forward is left out of the drop
+menu, the clean-up keeps it, a drop or its Undo leave it, the interactive todo writes no
+`update-ref` for it (`HeldBy::refuses_checkout`). Tests: `a_branch_being_rebased_or_bisected_in_another_worktree_is_held_there`,
+`worktree_branch_held__a_rebase_with_update_refs_and_a_prunable_worktree_hold_their_branches`,
+`rebase_drop_commits__a_stacked_branch_a_rebase_moves_in_another_worktree_stays`,
 `a_drop_leaves_a_stacked_branch_being_bisected_in_another_worktree_where_it_is`,
 `a_branch_being_rebased_or_bisected_in_another_worktree_is_left_out_as_checked_out_there`.
 
@@ -738,7 +755,13 @@ branches passes), but commit by commit where git passes a whole submodule, and a
 branch holding the commits, else the only one; none, nothing is pushed; an upstream on another
 remote is kept; a refusal there is the submodule's, `is_submodule_push_failure`, never the parent's
 *Push Rejected*), *Push Anyway*, *Cancel*; an answer for a repository no longer shown pushes nothing.
-`push.recurseSubmodules` or `submodule.recurse` set, to any value, leaves it to git. Tests in
+`push.recurseSubmodules` or `submodule.recurse` set, to any value, leaves it to git. The submodules
+are read as git reads them for a push: from the `.gitmodules` of the pushed branch's tip (a *Push
+To…* of a branch not checked out), each in the folder the working tree's `.gitmodules` gives its
+name, else its path, plus the working tree's (`submodule_folders`); one added and removed within
+the pushed commits stays out (said in the guide). Tests:
+`submodule_push_first__a_branch_not_checked_out_that_records_a_submodule_is_checked`,
+`submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder`. Tests in
 `tests/submodule_push.rs`, `e2e_a_push_whose_submodule_commit_is_on_no_remote_asks_first` and its
 neighbours.
 

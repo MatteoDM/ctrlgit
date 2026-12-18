@@ -121,7 +121,7 @@ fn bench_worktrees() {
     let per_worktree = time(|| {
         held = paths
             .iter()
-            .filter(|path| detect_worktree_operation(path).1.is_some())
+            .filter(|path| !detect_worktree_operation(path).1.is_empty())
             .count();
     });
     let config = CtrlGitConfig::default();

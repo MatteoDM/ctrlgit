@@ -425,6 +425,88 @@ fn a_merge_counts_a_gitlink_only_where_it_differs_from_every_parent() {
     assert_eq!(found[0].commits.len(), 3);
 }
 
+/// What `git push --dry-run --recurse-submodules=check origin <refspec>` says: whether it refuses.
+fn git_check_refuses_push_of(parent: &Path, refspec: &str) -> bool {
+    let output = run(
+        parent,
+        &[
+            "push",
+            "--dry-run",
+            "--recurse-submodules=check",
+            "origin",
+            refspec,
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let refused = stderr.contains("not be found on any remote");
+    assert!(refused || output.status.success(), "{stderr}");
+    refused
+}
+
+/// The branch pushed, not the one checked out, says which submodules a push records (git reads
+/// `.gitmodules` from the pushed commit): `main` adds the submodule and records a commit of it no
+/// remote has, while the branch checked out has no `.gitmodules` at all.
+#[test]
+#[allow(non_snake_case)]
+fn submodule_push_first__a_branch_not_checked_out_that_records_a_submodule_is_checked() {
+    let f = Fixture::new("not_checked_out");
+    let commit = f.record_new_lib_commit("v2");
+    let first = git(&f.parent, &["rev-list", "--max-parents=0", "HEAD"]);
+    git(&f.parent, &["switch", "-q", "-c", "plain", &first]);
+    assert!(!f.parent.join(".gitmodules").exists());
+    assert!(
+        f.sub().join(".git").exists(),
+        "git leaves the submodule's folder"
+    );
+    assert!(git_check_refuses_push_of(&f.parent, "main"));
+
+    let found = unpushed_submodules(root(&f.parent), Some("main"), Some("origin"))
+        .expect("check the submodules of main");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].path, "deps/lib");
+    assert_eq!(found[0].commits, vec![commit]);
+}
+
+/// A submodule moved in the working tree since the pushed commit (`git mv`, not committed) is
+/// found where the pushed commits record it and checked in the folder it has now, by its name:
+/// the working tree's `.gitmodules` alone gives a path no pushed commit has.
+#[test]
+#[allow(non_snake_case)]
+fn submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder() {
+    let f = Fixture::new("moved");
+    let commit = f.record_new_lib_commit("v2");
+    std::fs::create_dir_all(f.parent.join("vendor")).unwrap();
+    git(&f.parent, &["mv", "deps/lib", "vendor/lib"]);
+    assert!(f.parent.join("vendor/lib/.git").exists());
+    assert!(git_check_refuses_push_of(&f.parent, "main"));
+    // The pushed commit's `.gitmodules`, read in process as `git config --blob` lists it.
+    assert_eq!(
+        ctrlgit_core::git::inproc_state::gitmodules_at(root(&f.parent), "refs/heads/main")
+            .expect("gix read")
+            .expect("main has a .gitmodules"),
+        git(
+            &f.parent,
+            &[
+                "config",
+                "-z",
+                "--blob",
+                "refs/heads/main:.gitmodules",
+                "--get-regexp",
+                "^submodule\\.",
+            ],
+        )
+    );
+
+    let found = unpushed_submodules(root(&f.parent), None, None).expect("check the submodules");
+    assert_eq!(found.len(), 1, "{found:?}");
+    assert_eq!(found[0].path, "vendor/lib", "where it is checked out now");
+    assert_eq!(found[0].commits, vec![commit.clone()]);
+    assert_eq!(found[0].branch.as_deref(), Some("main"));
+
+    push_submodules(root(&f.parent), &found).expect("push the submodule from its folder");
+    assert!(f.on_lib_remote(&commit));
+}
+
 #[test]
 fn without_a_gitmodules_nothing_is_read() {
     let area = TestArea::new("plain");

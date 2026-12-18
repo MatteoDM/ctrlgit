@@ -582,13 +582,15 @@ and asks before publishing commits nobody else can check out.
   (`crates/ctrlgit-ui/src/app/submodule_push.rs`); `PromptModal::SubmodulesNotPushed`.
 - **Entry points**: every push of this repository (`sync.push`, *Push To…*, *Force Push…*, a branch dropped on a
   remote one, *Commit and Push*, the head of a new pull request).
-- **Offered when**: the repository has a `.gitmodules`, HEAD is on a branch, and neither `push.recurseSubmodules` nor
+- **Offered when**: the repository or the branch pushed has a `.gitmodules`, HEAD is on a branch, and neither `push.recurseSubmodules` nor
   `submodule.recurse` is set (then git decides).
 - **Asks**: **Submodule Commits Not Pushed**: each submodule with its commit (*<path>: commit <short> and <n> more*),
   the branch that holds it and where it pushes, those below it first; **Cancel (Esc)**, **Push Anyway**, **Push
   Submodules First** (off when a submodule has no single branch with its commit or no remote); a link to *Settings →
   Submodules & Worktrees → Submodules on Push*.
-- **Reads**: the gitlinks changed by the commits the remote lacks, each checked against the submodule's
+- **Reads**: the submodules the pushed commit's `.gitmodules` declares (as git, `submodule_from_path`), each checked
+  in the folder the working tree's `.gitmodules` gives its name, else at its path, and those of the working tree's
+  `.gitmodules` with a gitlink in the index; the gitlinks changed by the commits the remote lacks, each checked against the submodule's
   remote-tracking branches, in process with a git fallback; down every level whose own configuration leaves it to
   CtrlGit.
 - **Plan**: per submodule, deepest first: the branch checked out pushed as *Push* does, or `git push` of another
@@ -611,11 +613,15 @@ and asks before publishing commits nobody else can check out.
   `submodule_push.rs::a_commit_on_no_branch_is_named_and_nothing_is_pushed`,
   `submodule_push.rs::push_submodules_first_pushes_the_level_below_even_when_not_listed`,
   `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_push_whose_submodule_commit_is_on_no_remote_asks_first`,
-  `submodules.rs::e2e_a_refused_submodule_push_is_never_taken_for_this_repositorys`.
+  `submodules.rs::e2e_a_refused_submodule_push_is_never_taken_for_this_repositorys`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_branch_not_checked_out_that_records_a_submodule_is_checked`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder`.
 - **Differs**: the *Submodules on Push* card reads `push.recurseSubmodules` with two `git config` processes on the
   window's thread when the page shows for a repository, and writes it with `git config` on the window's thread on a
   click (`crates/ctrlgit-ui/src/settings/git.rs:224-227`, `settings/git.rs:264`): the `performance` skill wants git off
-  the window's thread.
+  the window's thread. A submodule a pushed commit adds and a later pushed commit removes is in neither
+  `.gitmodules` read, so it is not checked, where git checks every gitlink the pushed commits change (decision of
+  17/12/2026: the limit is said in the user guide).
 
 Acceptance:
 
@@ -625,6 +631,9 @@ Acceptance:
 - [ ] **Push Anyway** pushes only this repository.
 - [ ] With `push.recurseSubmodules=check` set, no question is asked and git decides.
 - [ ] A commit on no branch of the submodule leaves **Push Submodules First** off.
+- [ ] *Push To…* of `main`, which records a submodule commit no remote has, from a branch with no `.gitmodules` asks
+      the question.
+- [ ] A submodule moved with `git mv` and not committed yet is named at its new folder and pushed from there.
 
 ### `submodule.recurse-on-clone` — Clone the submodules with the repository
 

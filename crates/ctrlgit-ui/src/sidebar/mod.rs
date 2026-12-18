@@ -3860,13 +3860,13 @@ Right-click for options",
                             && ui.button(format!("\u{E0A0} Compare with '{current}'")).clicked()
                         {
                             requested_action = Some(SidebarAction::Branch(BranchAction::Compare {
-                                base: tag_name.clone(),
-                                head: current.to_string(),
+                                base: crate::branch_menu::tag_revision(repo, &tag_name),
+                                head: crate::branch_menu::branch_revision(repo, current, false),
                             }));
                             crate::popup::close(ui);
                         }
                         if ui.button("\u{E00C} Export Tag as Archive…").clicked() {
-                            requested_action = Some(SidebarAction::ExportArchive(tag_name.clone()));
+                            requested_action = Some(SidebarAction::ExportArchive(crate::branch_menu::tag_revision(repo, &tag_name)));
                             crate::popup::close(ui);
                         }
                         if ui.button("\u{E1CA} Copy Tag Name").clicked() {
@@ -4065,11 +4065,7 @@ Right-click for options",
                         .and_then(|n| n.to_str())
                         .unwrap_or(&wt.path)
                         .to_string();
-                    let display_name = match &wt.branch {
-                        Some(branch) => branch.clone(),
-                        None if wt.hash.is_empty() => folder.clone(),
-                        None => format!("detached at {}", short(&wt.hash)),
-                    };
+                    let display_name = worktree_row_name(wt, &folder);
 
                     if !filter_lower.is_empty()
                         && !display_name.to_lowercase().contains(&filter_lower)
@@ -4813,6 +4809,22 @@ fn submodule_menu(
     chosen.into_inner()
 }
 
+/// What a worktree's row says: its branch, or the branch a rebase or a bisect there holds while
+/// its HEAD is detached (`topic (being rebased)`: git counts it as checked out there), else the
+/// commit it is detached at, else its folder.
+fn worktree_row_name(wt: &ctrlgit_core::types::Worktree, folder: &str) -> String {
+    let own = wt
+        .held_branches
+        .iter()
+        .find(|held| held.by.refuses_checkout());
+    match (&wt.branch, own) {
+        (Some(branch), _) => branch.clone(),
+        (None, Some(held)) => format!("{} ({})", held.name, held.by.being()),
+        (None, None) if wt.hash.is_empty() => folder.to_string(),
+        (None, None) => format!("detached at {}", short(&wt.hash)),
+    }
+}
+
 /// What a worktree's row tells on hover.
 fn worktree_tooltip(wt: &ctrlgit_core::types::Worktree) -> String {
     let mut lines = vec![wt.path.clone()];
@@ -4836,6 +4848,20 @@ fn worktree_tooltip(wt: &ctrlgit_core::types::Worktree) -> String {
     }
     if wt.prunable {
         lines.push("Its folder is gone: Prune Worktrees forgets it".into());
+    }
+    // The branches its rebase moves at its end (`--update-refs`): git refuses to move or delete
+    // them elsewhere until then.
+    let moved: Vec<&str> = wt
+        .held_branches
+        .iter()
+        .filter(|held| !held.by.refuses_checkout())
+        .map(|held| held.name.as_str())
+        .collect();
+    if !moved.is_empty() {
+        lines.push(format!(
+            "Its rebase moves {} at its end: they can't be moved or deleted elsewhere until then",
+            moved.join(", ")
+        ));
     }
     lines.join("\n")
 }
@@ -5159,6 +5185,44 @@ pub(crate) fn paint_row_label_and_badges_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A worktree whose rebase or bisect holds a branch, HEAD detached there, is named after that
+    /// branch, not "detached"; the branches its rebase moves at its end (`--update-refs`) are in
+    /// its tooltip.
+    #[test]
+    #[allow(non_snake_case)]
+    fn worktree_branch_held__the_worktree_row_names_the_branch_it_holds() {
+        use ctrlgit_core::types::{HeldBranch, HeldBy, Worktree};
+        let mut wt = Worktree {
+            path: "/work/side".into(),
+            hash: "0123456789abcdef0123456789abcdef01234567".into(),
+            branch: None,
+            current: false,
+            main: false,
+            prunable: false,
+            changes: None,
+            locked: None,
+            operation: Some("rebase".into()),
+            held_branches: Vec::new(),
+        };
+        assert_eq!(worktree_row_name(&wt, "side"), "detached at 0123456");
+        wt.held_branches = vec![
+            HeldBranch {
+                name: "low".into(),
+                by: HeldBy::UpdateRefs,
+            },
+            HeldBranch {
+                name: "top".into(),
+                by: HeldBy::Rebase,
+            },
+        ];
+        assert_eq!(worktree_row_name(&wt, "side"), "top (being rebased)");
+        assert!(
+            worktree_tooltip(&wt).contains("Its rebase moves low at its end"),
+            "{}",
+            worktree_tooltip(&wt)
+        );
+    }
 
     #[test]
     fn test_pull_request_sidebar_state_and_filter_matching() {

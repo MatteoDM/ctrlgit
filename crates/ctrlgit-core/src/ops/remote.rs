@@ -822,8 +822,9 @@ pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<()> {
     pulled.map(drop)
 }
 
-/// `git pull <remote> <branch>`: what `mode` says, with `remote`'s `branch` instead of the
-/// upstream. The upstream is left as it is.
+/// `git pull <remote> refs/heads/<branch>`: what `mode` says, with `remote`'s `branch` instead
+/// of the upstream, named in full so a tag of its name is never taken. The upstream is left as
+/// it is.
 pub fn pull_from(
     root: &str,
     mode: PullMode,
@@ -844,7 +845,14 @@ pub fn pull_from(
     }
     let mut args = pull_args(root, mode, options);
     args.push(remote.to_string());
-    args.push(branch.to_string());
+    // The remote's branch in full: `git pull origin b` fetches a tag `b` when the remote has
+    // both, and says "Already up to date". git writes the same merge message for
+    // `refs/heads/b` ("Merge branch 'b' of …") and still updates `origin/b`.
+    args.push(if branch.starts_with("refs/") {
+        branch.to_string()
+    } else {
+        format!("refs/heads/{branch}")
+    });
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let before = fetch_head_written(root);
     let pulled = git_exec(root, &args);

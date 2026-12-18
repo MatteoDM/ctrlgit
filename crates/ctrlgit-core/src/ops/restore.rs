@@ -174,21 +174,26 @@ pub fn restore_file_reporting(
             "'{path}' is in conflict: resolve it, or abort the operation in progress, before restoring it."
         )));
     }
+    // *Take File from Branch…* names a branch: the branch, not a tag of its name, which git takes
+    // first. What the messages say is what the user picked.
+    let (shown, rev) = (rev, &super::named_revision(root, rev));
     let restored = match entry_at(root, rev, path)? {
         Some((_, kind)) if kind == "blob" => RestoredFile::Written,
         Some((_, kind)) if kind == "tree" => {
             return Err(AppError::General(format!(
-                "'{path}' is a folder in '{rev}', not a file."
+                "'{path}' is a folder in '{shown}', not a file."
             )));
         }
         Some(_) => {
             return Err(AppError::General(format!(
-                "'{path}' is a submodule in '{rev}': update the submodule instead."
+                "'{path}' is a submodule in '{shown}': update the submodule instead."
             )));
         }
         None if remove_if_absent => RestoredFile::Removed,
         None => {
-            return Err(AppError::General(format!("'{rev}' has no file '{path}'.")));
+            return Err(AppError::General(format!(
+                "'{shown}' has no file '{path}'."
+            )));
         }
     };
     let mut guard = super::working_tree_guard::Guard::new(root);

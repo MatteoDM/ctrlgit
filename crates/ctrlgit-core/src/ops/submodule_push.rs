@@ -6,9 +6,10 @@
 //! git configuration already says what a push does with submodules
 //! (`push.recurseSubmodules`, `submodule.recurse`): then git decides.
 //!
-//! Only read when a push is asked, never per frame. Without a `.gitmodules` it costs one file
-//! probe; otherwise the reads run in process ([`crate::git::inproc_push`]) and fall back to the
-//! `git` commands below, which give the same answer.
+//! Only read when a push is asked, never per frame. The reads run in process
+//! ([`crate::git::inproc_push`]; without a `.gitmodules` here or in the pushed commit, one file
+//! probe and one look at that commit's tree, or one `git config --blob` when reads in process are
+//! off) and fall back to the `git` commands below, which give the same answer.
 
 use super::*;
 use crate::git::inproc_push::{PushedGitlinks, SubmoduleCommits};
@@ -21,10 +22,11 @@ use crate::git::inproc_push::{PushedGitlinks, SubmoduleCommits};
 /// submodule doesn't have, or that only its reflog reaches, and a submodule with no
 /// remote-tracking branch at all, pass, as in git; but commit by commit, where git passes a whole
 /// submodule when one of its commits is missing or only in its reflog: the others are still
-/// named. Only the submodules `.gitmodules` declares, at their paths now (git also checks a
-/// repository added as a gitlink without one). Empty when the user configured
-/// `push.recurseSubmodules` or `submodule.recurse` (git decides), without a `.gitmodules`, on a
-/// detached HEAD, or when git couldn't choose a remote (the push then says why).
+/// named. Only the submodules a `.gitmodules` declares, the pushed commit's or the working tree's,
+/// each checked in the folder it has now ([`submodule_folders`]; git also checks a repository added
+/// as a gitlink without one). Empty when the user configured `push.recurseSubmodules` or
+/// `submodule.recurse` (git decides), without a `.gitmodules`, on a detached HEAD, or when git
+/// couldn't choose a remote (the push then says why).
 ///
 /// A submodule that can't be read (its `.git` leads to a clone that is gone) is passed, as git's
 /// check passes it, and listed with why ([`UnpushedSubmodule::unchecked`], no commits): it never
@@ -46,13 +48,7 @@ pub fn unpushed_submodules(
     branch: Option<&str>,
     remote: Option<&str>,
 ) -> AppResult<Vec<UnpushedSubmodule>> {
-    if !Path::new(root).join(".gitmodules").is_file() {
-        return Ok(Vec::new());
-    }
     crate::git::inproc::config_checked_once(|| {
-        if push_recursion_configured(root) {
-            return Ok(Vec::new());
-        }
         let branch = match branch {
             Some(branch) => branch.to_string(),
             None => match current_branch_name(root) {
@@ -60,6 +56,15 @@ pub fn unpushed_submodules(
                 None => return Ok(Vec::new()),
             },
         };
+        // Without a `.gitmodules` here or in the pushed commit, nothing more is read.
+        let at_tip =
+            crate::git::parse::declared_names_and_paths_at(root, &format!("refs/heads/{branch}"));
+        if at_tip.is_empty() && !Path::new(root).join(".gitmodules").is_file() {
+            return Ok(Vec::new());
+        }
+        if push_recursion_configured(root) {
+            return Ok(Vec::new());
+        }
         let remote = match remote {
             Some(remote) => remote.to_string(),
             None => match remote_of(root, &branch) {
@@ -68,7 +73,7 @@ pub fn unpushed_submodules(
             },
         };
         let mut out = Vec::new();
-        unpushed_here_and_below(root, "", &branch, &remote, 0, &mut out)?;
+        unpushed_here_and_below(root, "", &branch, &remote, 0, Some(at_tip), &mut out)?;
         Ok(out)
     })
 }
@@ -91,9 +96,10 @@ fn unpushed_here_and_below(
     branch: &str,
     remote: &str,
     depth: usize,
+    at_tip: Option<Vec<(String, String)>>,
     out: &mut Vec<UnpushedSubmodule>,
 ) -> AppResult<()> {
-    for found in unpushed_at(repo, branch, remote)? {
+    for found in unpushed_at(repo, branch, remote, at_tip)? {
         let sub = Path::new(repo).join(&found.path);
         if let (Some(branch), Some(remote)) = (&found.branch, &found.remote)
             && depth < DEEPEST_LEVEL
@@ -107,6 +113,7 @@ fn unpushed_here_and_below(
                 branch,
                 remote,
                 depth + 1,
+                None,
                 &mut found_below,
             ) {
                 Ok(()) => out.append(&mut found_below),
@@ -123,28 +130,38 @@ fn unpushed_here_and_below(
     Ok(())
 }
 
-/// Whether CtrlGit checks the submodules of the submodule at `sub` before pushing it: it has a
-/// `.gitmodules`, and its configuration sets neither `push.recurseSubmodules` nor
-/// `submodule.recurse` (with one set, the `git push` run there decides, as under git's own
+/// Whether CtrlGit checks the submodules of the submodule at `sub` before pushing it: its
+/// configuration sets neither `push.recurseSubmodules` nor `submodule.recurse` (with one set, the `git push` run there decides, as under git's own
 /// `on-demand`: `on-demand` and `only` push them first, `check` refuses, `no` pushes without
 /// looking; `only` is read as `on-demand`, [`crate::git::exec::only_as_on_demand`]).
 fn looks_below(sub: &str) -> bool {
-    Path::new(sub).join(".gitmodules").is_file() && !push_recursion_configured(sub)
+    !push_recursion_configured(sub)
 }
 
 /// The submodules of `repo` (one level) whose commits a push of its `branch` to `remote` would
 /// record but no remote of theirs has; paths relative to `repo`.
-fn unpushed_at(root: &str, branch: &str, remote: &str) -> AppResult<Vec<UnpushedSubmodule>> {
-    let Some(declared) = crate::git::parse::declared_submodules(root, false) else {
-        return Ok(Vec::new());
-    };
-    let paths: Vec<&str> = declared.iter().map(|(path, _)| path.as_str()).collect();
-    if paths.is_empty() {
+/// `at_tip`: the `.gitmodules` of `branch`'s commit, when the caller has read it already.
+fn unpushed_at(
+    root: &str,
+    branch: &str,
+    remote: &str,
+    at_tip: Option<Vec<(String, String)>>,
+) -> AppResult<Vec<UnpushedSubmodule>> {
+    let tip = format!("refs/heads/{branch}");
+    let at_tip =
+        at_tip.unwrap_or_else(|| crate::git::parse::declared_names_and_paths_at(root, &tip));
+    let folders = submodule_folders(root, at_tip);
+    if folders.is_empty() {
         return Ok(Vec::new());
     }
-    let pushed = pushed_gitlinks(root, &format!("refs/heads/{branch}"), remote, &paths)?;
+    let paths: Vec<&str> = folders.keys().map(String::as_str).collect();
+    let pushed = pushed_gitlinks(root, &tip, remote, &paths)?;
     let mut out = Vec::new();
-    for (path, commits) in pushed.changed {
+    for (gitlink, commits) in pushed.changed {
+        let path = folders
+            .get(&gitlink)
+            .cloned()
+            .unwrap_or_else(|| gitlink.clone());
         let folder = Path::new(root).join(&path);
         if !folder.join(".git").exists() {
             // Not checked out: nothing to push from here, as git's check.
@@ -174,7 +191,7 @@ fn unpushed_at(root: &str, branch: &str, remote: &str) -> AppResult<Vec<Unpushed
             continue;
         }
         let mut commits: Vec<String> = found.unpushed.iter().cloned().collect();
-        if let Some(at_tip) = pushed.at_tip.get(&path)
+        if let Some(at_tip) = pushed.at_tip.get(&gitlink)
             && let Some(at) = commits.iter().position(|commit| commit == at_tip)
         {
             let tip = commits.remove(at);
@@ -191,6 +208,39 @@ fn unpushed_at(root: &str, branch: &str, remote: &str) -> AppResult<Vec<Unpushed
         });
     }
     Ok(out)
+}
+
+/// The submodules a push records, as the paths of their gitlinks in the pushed commits, each
+/// with the folder of `root` it is checked out in. As git's check finds them
+/// (`submodule_from_path` at the pushed commit): the ones `at_tip`, the `.gitmodules` of the
+/// pushed commit, declares, each in the folder the working tree's `.gitmodules` gives its name (moved since, or
+/// on the branch checked out), else at its path; and the ones the working tree's `.gitmodules`
+/// declares with a gitlink in the index (added and not committed yet, or on another branch than
+/// the one pushed). A submodule added and removed within the pushed commits, in neither, stays
+/// out.
+fn submodule_folders(
+    root: &str,
+    at_tip: Vec<(String, String)>,
+) -> std::collections::BTreeMap<String, String> {
+    let mut folders = std::collections::BTreeMap::new();
+    let here = Path::new(root).join(".gitmodules").is_file();
+    let by_name: std::collections::HashMap<String, String> = if here {
+        crate::git::parse::declared_names_and_paths(root)
+            .into_iter()
+            .collect()
+    } else {
+        std::collections::HashMap::new()
+    };
+    for (name, path) in at_tip {
+        let folder = by_name.get(&name).cloned().unwrap_or_else(|| path.clone());
+        folders.insert(path, folder);
+    }
+    if here {
+        for (path, _) in crate::git::parse::declared_submodules(root, false).unwrap_or_default() {
+            folders.entry(path.clone()).or_insert(path);
+        }
+    }
+    folders
 }
 
 /// Whether the submodule's `.git` at `folder` leads to a Git directory (`HEAD`, `objects`,
@@ -302,7 +352,7 @@ fn push_each(
                 let prefix = format!("{}/", submodule.path);
                 // One below that can't be read is passed, as at the first level ([`push_each`]
                 // leaves it out); a check that fails otherwise stops the push.
-                unpushed_here_and_below(&sub, &prefix, branch, &remote, depth + 1, &mut below)
+                unpushed_here_and_below(&sub, &prefix, branch, &remote, depth + 1, None, &mut below)
             })
             .map_err(|error| {
                 AppError::Refused(format!(

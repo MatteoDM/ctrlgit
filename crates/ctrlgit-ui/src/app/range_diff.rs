@@ -30,9 +30,12 @@ impl CtrlGitApp {
                 // A local main line behind its remote one (not pulled for a while) would count
                 // the commits a rebase onto `origin/main` went over as new: the remote one is
                 // the newer line.
+                // A remote branch in full beside a local branch of its name (`origin/main`),
+                // which git takes first; a local one is named by `ops::range_diff` as it runs.
                 return match &local.upstream {
                     Some(upstream) if upstream.behind > 0 && !upstream.gone => {
-                        format!("{}/{}", upstream.remote, upstream.branch)
+                        let remote = format!("{}/{}", upstream.remote, upstream.branch);
+                        crate::branch_menu::branch_revision(repo, &remote, true)
                     }
                     _ => name.to_string(),
                 };
@@ -47,7 +50,7 @@ impl CtrlGitApp {
                 .iter()
                 .find(|b| b.name.split_once('/').is_some_and(|(_, n)| n == name))
             {
-                return remote.name.clone();
+                return crate::branch_menu::branch_revision(repo, &remote.name, true);
             }
         }
         String::new()

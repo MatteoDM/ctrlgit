@@ -498,7 +498,8 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   `app/e2e_tests/restore.rs::e2e_restoring_a_file_with_uncommitted_changes_asks_first`,
   `app/e2e_tests/restore.rs::e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first`,
   `tests/bin_read.rs::changes_restore_file__the_bin_read_says_its_refusal_before_the_restore`,
-  `app/e2e_tests/bin_refusals.rs::changes_restore_file__e2e_a_bin_that_would_not_keep_the_file_is_said_before_the_click`.
+  `app/e2e_tests/bin_refusals.rs::changes_restore_file__e2e_a_bin_that_would_not_keep_the_file_is_said_before_the_click`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::changes_restore_file__take_file_from_a_branch_beside_a_tag_of_its_name_takes_the_branchs`.
 
 Acceptance:
 
@@ -512,6 +513,7 @@ Acceptance:
 - [ ] A file in conflict is refused with *'a.txt' is in conflict: resolve it, or abort the operation in progress,
       before restoring it.*
 - [ ] With nothing shown, *File: Take File Shown from Branch…* is dimmed with *Open a file first*.
+- [ ] *Take File from Branch…* `b`, beside a tag `b`, writes the branch's version.
 
 ### `changes.mark-locally-ignored` — Mark a file assume-unchanged or skip-worktree
 

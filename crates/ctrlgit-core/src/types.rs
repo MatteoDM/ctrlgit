@@ -221,10 +221,11 @@ pub struct Worktree {
     /// whose operation is `RepoState::operation`).
     #[serde(default)]
     pub operation: Option<String>,
-    /// The local branch a rebase or a bisect in progress there holds while its HEAD is detached
-    /// (the current one's too): git counts it as checked out there.
+    /// The local branches a rebase or a bisect in progress there holds while its HEAD is
+    /// detached (the current one's too; a prunable one's, whose folder is gone, as well): git
+    /// counts them as checked out there ([`HeldBy`] says for what).
     #[serde(default)]
-    pub held_branch: Option<HeldBranch>,
+    pub held_branches: Vec<HeldBranch>,
 }
 
 /// A local branch a rebase or a bisect in progress in a worktree holds. `git worktree list`
@@ -244,23 +245,35 @@ pub struct HeldBranch {
 pub enum HeldBy {
     Rebase,
     Bisect,
+    /// A branch a rebase with `--update-refs` moves at its end (`rebase-merge/update-refs`): git
+    /// refuses to move it (`branch -f`, a fetch into it) or to delete it meanwhile ("used by
+    /// worktree at …"), but checks it out, rebases it or merges into it elsewhere.
+    UpdateRefs,
 }
 
 impl HeldBy {
-    /// What the branch is being, as the notes say it: "being rebased", "being bisected".
+    /// What the branch is being, as the notes say it: "being rebased", "being bisected",
+    /// "being moved by a rebase".
     pub fn being(self) -> &'static str {
         match self {
             HeldBy::Rebase => "being rebased",
             HeldBy::Bisect => "being bisected",
+            HeldBy::UpdateRefs => "being moved by a rebase",
         }
     }
 
     /// The operation, as the notes name it: "rebase", "bisect".
     pub fn operation(self) -> &'static str {
         match self {
-            HeldBy::Rebase => "rebase",
+            HeldBy::Rebase | HeldBy::UpdateRefs => "rebase",
             HeldBy::Bisect => "bisect",
         }
+    }
+
+    /// Whether git refuses to check the branch out in another worktree too, as it refuses a
+    /// branch checked out there: not one [`HeldBy::UpdateRefs`] holds.
+    pub fn refuses_checkout(self) -> bool {
+        !matches!(self, HeldBy::UpdateRefs)
     }
 }
 

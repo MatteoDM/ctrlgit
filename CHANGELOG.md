@@ -106,6 +106,35 @@ and stops if the section is missing.
 - **On macOS the trust question says where a very long `core.worktree` leads**: a value longer than 1024 characters
   (padded with `./`, for instance) was shown as written and cut before the folder, while Git still followed it there;
   CtrlGit now follows it as Git does and names the folder.
+- **Showing another repository no longer acts there on what was chosen in the first one**:
+  - the sidebar's keyboard cursor stayed on a row of the repository left, and `Enter` checked out the branch of that
+    name in the new one; it now starts from nothing;
+  - with both repositories in a bisect, the panel showed the other one's candidates until its own were read, and
+    *Good* or *Bad* then marked one of those commits here;
+  - a *Save* of the merge tool waiting for a version being kept saved the file of the same path in the new
+    repository, with the picks made there; it is dropped with the merge tool, whose picks the switch already said
+    were not saved;
+  - a double-click on a commit opened the first file of whichever commit's details came next;
+  - an action's last word (*Push completed*, *Resolved …*) waited for the repository's read and was said by the next
+    repository's, as if about it; it is now said at once, naming the repository: *Push completed (in alpha)*; so is
+    the line a Settings action left on the page of another repository.
+- ***Cancel* stops a conflict's side or *Restart Conflict Resolution* waiting in the queue**: the bar said
+  *Cancelled* and the job ran all the same once its turn came; one cancelled while it waits now does nothing.
+- **A branch, never a tag or the stash of its name**: where a branch and a tag (or the stash) share a name, git takes
+  the tag first, and these took the tag: *Pull From…* (which merged the tag and said it had pulled the branch),
+  *Create Branch Here* and *Create Tag* on a branch, *Export Archive*, *Take File from Branch…*, *Range-Diff* and
+  *Add Worktree* from a branch. They now take the branch, and *Checkout Tag*, *Export Archive* and *Compare* on a tag
+  take the tag beside a branch of its name.
+- **A branch a rebase in another worktree will move stays where it is**: a rebase started with `--update-refs` in
+  another worktree moves the branches stacked on it when it ends, and git refuses to move or delete them meanwhile.
+  A drop here moved them all the same, *Clean Up Branches…* offered to delete them, and dragging a branch offered to
+  fast-forward them. They are now left out, with *being moved by a rebase* in the worktree named; the worktree's row
+  in the sidebar names the branch its rebase or bisect holds instead of *detached*, and its tooltip the branches its
+  rebase moves. A worktree whose folder is gone still holds its branch until it is pruned, and is read so too.
+- **The check of submodule commits before a push reads the branch pushed**: it read `.gitmodules` from the working
+  tree, so *Push To…* of a branch not checked out, or a branch dragged onto a remote one, that records a submodule
+  commit no remote has went out without the question; and a submodule moved since its last commit was not checked.
+  It now reads the pushed commit's `.gitmodules`, as git does, and finds each submodule in the folder it has now.
 
 ## [0.33.0] - 2026-12-16
 

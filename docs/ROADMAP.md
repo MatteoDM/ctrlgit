@@ -896,7 +896,10 @@ Trovati provando i casi della fase 7 del piano dopo la review (26/11/2026):
 Sottomoduli e repository annidati (contro-revisione del 24/11/2026 sui commit `cd270d5`..`9208f8b`,
 passata Windows; plausibili, non riprodotti; il discard con `submodule.recurse` e *Sync URL* sono
 corretti in `e0bbb40`):
-- [ ] **Il controllo dei sottomoduli prima del push legge `.gitmodules` dalla working tree**
+- [x] **Il controllo dei sottomoduli prima del push legge `.gitmodules` dalla working tree** — fatto il
+  17/12/2026 (fase 2b del piano 0.34: il `.gitmodules` del commit spinto più quello della working tree, la
+  cartella per nome; il limite, un sottomodulo aggiunto e tolto dentro i commit spinti, è nella guida e nella
+  scheda; audit 59)
   (`ops/submodule_push.rs`, `unpushed_at`, a ogni livello): git lo legge dal commit spinto
   (`submodule_from_path`). Un branch spinto che non è quello estratto (*Push To…* di un altro
   branch, un branch trascinato) e che aggiunge o sposta un sottomodulo lo fa sfuggire al
@@ -1221,7 +1224,8 @@ Pull request e CI (dallo stesso piano):
 
 - [ ] **Conflitti in coda, Cestino e commenti: i minori della revisione del 07/12/2026**
   ([`reviews/REVISIONE_RELEASE_2026-12-07.md`](reviews/REVISIONE_RELEASE_2026-12-07.md)), tutti **S**:
-  - minore 14, *Cancel* non ferma un lato o un *Restart* in coda: i due job chiamano
+  - ~~minore 14~~ **fatto il 17/12/2026** (fase 2b del piano 0.34,
+    `conflict_use_side__cancel_stops_a_side_and_a_restart_waiting_in_the_queue`): *Cancel* non ferma un lato o un *Restart* in coda: i due job chiamano
     `past_cancelling()` per prima cosa, quindi partono lo stesso (file riscritto e nel Cestino) mentre
     la barra dice *Cancelled* (`app/conflicts.rs:601` e `:672` alla
     revisione). **Fatto quando** il job fallisce con `GIT_CANCELLED` se il flag è già alzato,
@@ -1231,7 +1235,9 @@ Pull request e CI (dallo stesso piano):
     lavoro, con un e2e;
   - minore 20, il lato che cancella un sottomodulo non dice che lo cancella (*Use incoming version
     (Commit 0f78439 on feature)*). **Fatto quando** il pulsante dice la cancellazione, con un e2e;
-  - minore 21, `merge_save_queued` non porta la radice: un *Save* confermato mentre un lato gira può
+  - ~~minore 21~~ **fatto il 17/12/2026** (fase 2b del piano 0.34, il *Save* in coda porta la radice e il cambio
+    di repository lo toglie, `conflict_save__a_save_waiting_in_a_repository_never_saves_in_another`):
+    `merge_save_queued` non porta la radice: un *Save* confermato mentre un lato gira può
     scattare, dopo un cambio di repository, su un file con lo stesso percorso nell'altro
     (`app/graph_tab.rs:471-475`, `app/dialog_runs.rs:173`). **Fatto quando** porta la radice e scatta
     solo nel suo repository, con un e2e;
@@ -1284,8 +1290,11 @@ Pull request e CI (dallo stesso piano):
   decisione scritta (nel guard, o nel divieto come eccezione con il perché), con un test che lo
   vede fallire.
 
-- [ ] **Rami tenuti da un rebase con `--update-refs` in un altro worktree** (05/12/2026, provato con
-  git 2.56). Oltre al ramo in rebase o in bisect, che CtrlGit ora tratta come checked out là
+- [x] **Rami tenuti da un rebase con `--update-refs` in un altro worktree** — fatto il 17/12/2026 (fase 2b del
+  piano 0.34, tutta la voce come deciso da Matteo: `rebase-merge/update-refs` letto per ogni worktree, i rami
+  tenuti sono un insieme per worktree, il drop non li sposta, *Clean Up* non li offre, il trascinamento non offre il
+  fast-forward, la riga del worktree nomina il ramo tenuto, il worktree *prunable* è letto dal refresh; audit 59)
+  (05/12/2026, provato con git 2.56). Oltre al ramo in rebase o in bisect, che CtrlGit ora tratta come checked out là
   (`gitdir::held_branch_in`), git conta come in uso anche i rami di `rebase-merge/update-refs` del
   rebase in corso: rifiuta `fetch` in quei rami, `branch -f` e `branch -D` ("used by worktree
   at …"), ma non il checkout. CtrlGit non li legge: il menu del trascinamento offre ancora
@@ -1297,7 +1306,9 @@ Pull request e CI (dallo stesso piano):
   (`gitdir::held_branches` legge la Git directory); e `Worktree::held_branch` tiene un solo ramo
   per worktree, dove git ne conta due (il rebase di `a` iniziato durante un bisect partito da `b`).
 
-- [ ] **Nomi ambigui rimasti fuori** (05/12/2026). Corretti i rami remoti accanto a un ramo locale
+- [x] **Nomi ambigui rimasti fuori** — fatto il 17/12/2026 (fase 2b del piano 0.34, i 9 casi:
+  `ops::named_revision` nel core, `refs/tags/…` dalla UI per un tag accanto a un ramo o allo stash, *Pull From…*
+  con `refs/heads/<b>`; audit 59) (05/12/2026). Corretti i rami remoti accanto a un ramo locale
   con lo stesso nome (menu, trascinamento, palette, Compare, *Add Worktree*, *Reset Local to Here*,
   *Set Upstream…*) e i tag nel confronto. Restano:
   - *Take File from Branch…* di un ramo locale `b` con un tag `b` prende il file del tag: la lista
@@ -1313,6 +1324,17 @@ Pull request e CI (dallo stesso piano):
     (`ops/remote.rs:182-185`); `branch_menu::revision_of` guarda solo i tag, non `refs/<nome>`.
     **Fatto quando** ognuna nomina `refs/heads/…` o `refs/tags/…` (`branch_revision`), con un test
     per ognuna come `deleting_a_remote_branch_or_tag_never_deletes_the_other_of_its_name`.
+
+- [ ] **Nomi oscurati da altri `refs/<x>` nelle letture di *Compare*** (17/12/2026, fase 2b del piano 0.34). Le
+  azioni nominano il ramo nel core (`ops::named_revision` vede `refs/<nome>`), ma la UI sa solo di rami, tag e
+  stash: un ramo `notes` o `prefetch` accanto a `refs/notes` o `refs/prefetch` è passato nudo a *Compare* e alle
+  sue letture (`branch_menu::branch_revision`), dove git prende l'altro. Raro (servono nomi di ramo uguali a una
+  cartella di `refs/`). **Fatto quando** la lettura dei ref dice anche le cartelle di primo livello di `refs/` e
+  `branch_revision` le guarda, con un test. **S.**
+- [ ] **Le pieghe di *Compare* ridate al ritorno non servono** (17/12/2026, verifica del registro nella fase 2b
+  del piano 0.34): `put_repo_view` ridà `compare_collapsed_files` e `compare_closed_folders`, ma il nuovo confronto
+  che il ritorno chiede (`compare_last_key = None`) le azzera. **Fatto quando** sono tenute davvero, o tolte da
+  `RepoView`. **S.**
 
 - [ ] **Il rifiuto dell'Hard Reset a conferma spenta consiglia uno stash che non basta** ([`reviews/REVISIONE_RELEASE_2026-12-06.md`](reviews/REVISIONE_RELEASE_2026-12-06.md),
   minore 5): per un file **ignorato** dice "stash it with the untracked files included", che non lo

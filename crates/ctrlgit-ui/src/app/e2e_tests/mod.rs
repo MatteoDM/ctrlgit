@@ -2336,6 +2336,7 @@ mod ssh;
 mod stash;
 mod stop_view;
 mod submodules;
+mod switched;
 mod tools;
 mod updates;
 mod windows;

@@ -458,7 +458,7 @@ pub fn parse_worktrees(output: &str, current_root: &str) -> Vec<Worktree> {
             changes: None,
             locked,
             operation: None,
-            held_branch: None,
+            held_branches: Vec::new(),
         });
     }
 
@@ -1194,6 +1194,47 @@ pub(crate) fn declared_names_and_paths(root: &str) -> Vec<(String, String)> {
             .into_iter()
             .map(|(name, declared)| (name, declared.path))
             .collect();
+    declared.sort_by(|a, b| a.1.cmp(&b.1));
+    declared
+}
+
+/// The submodules the `.gitmodules` of the commit `reference` (a full name, `refs/heads/<b>`)
+/// declares inside it ([`is_path_inside`]), `(name, path)`, as git reads them for a push
+/// (`submodule_from_path` at that commit); empty when that commit has no `.gitmodules` or it
+/// can't be read. In process when it can, else `git config -z --blob <reference>:.gitmodules`
+/// (which fails, read as none, when that commit has no `.gitmodules`).
+pub(crate) fn declared_names_and_paths_at(root: &str, reference: &str) -> Vec<(String, String)> {
+    let in_process = crate::git::inproc::enabled()
+        .then(|| {
+            crate::git::inproc_state::gitmodules_at(root, reference)
+                .inspect_err(|e| {
+                    log::debug!("in-process .gitmodules of {reference} fell back to git: {e}")
+                })
+                .ok()
+        })
+        .flatten();
+    let listing = match in_process {
+        Some(listing) => listing.unwrap_or_default(),
+        None => {
+            let blob = format!("{reference}:.gitmodules");
+            crate::git::exec::git_exec(
+                root,
+                &[
+                    "config",
+                    "-z",
+                    "--blob",
+                    &blob,
+                    "--get-regexp",
+                    "^submodule\\.",
+                ],
+            )
+            .unwrap_or_default()
+        }
+    };
+    let mut declared: Vec<(String, String)> = parse_gitmodules_output(&listing)
+        .into_iter()
+        .map(|(name, declared)| (name, declared.path))
+        .collect();
     declared.sort_by(|a, b| a.1.cmp(&b.1));
     declared
 }

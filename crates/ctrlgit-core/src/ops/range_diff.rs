@@ -42,6 +42,10 @@ pub fn range_diff(
 ) -> AppResult<Vec<RangeDiffPair>> {
     not_an_option(old, "revision")?;
     not_an_option(new, "revision")?;
+    // A branch is the branch, not a tag of its name, which git takes first.
+    let (old, new) = (&named_revision(root, old), &named_revision(root, new));
+    let base = base.map(|base| named_revision(root, base));
+    let base = base.as_deref();
     let symmetric;
     // Full ids with every git: Git 2.39 abbreviates the rows of `range-diff` to `core.abbrev`
     // whatever `--abbrev` says (2.42 follows `--abbrev`), and `no` is the whole id (64

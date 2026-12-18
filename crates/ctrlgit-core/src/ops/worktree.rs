@@ -26,8 +26,22 @@ pub fn worktree_add(
     let reference = Some(reference.trim())
         .filter(|r| !r.is_empty())
         .unwrap_or("HEAD");
+    let new_branch = new_branch.map(str::trim).filter(|b| !b.is_empty());
+    // Without a new branch, git checks out a local branch `b` before a tag `b`, and
+    // `refs/heads/b` would detach it: a local branch's name stays as it is. A new branch starts
+    // where git reads the name (`-b new b` is refused, "ambiguous object name", with a tag `b`
+    // too), so the branch is named as the menus mean it; so is a tag beside `refs/<name>`.
+    let named;
+    let reference = if new_branch.is_none()
+        && super::branch::reference_exists(root, &format!("refs/heads/{reference}"))
+    {
+        reference
+    } else {
+        named = named_revision(root, reference);
+        named.as_str()
+    };
     let mut args = vec!["worktree", "add"];
-    if let Some(branch) = new_branch.map(str::trim).filter(|b| !b.is_empty()) {
+    if let Some(branch) = new_branch {
         args.extend(["-b", branch]);
     }
     args.extend([path, reference]);

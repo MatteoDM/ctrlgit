@@ -487,9 +487,10 @@ fn checked_out_elsewhere(root: &str, branch: &str) -> AppResult<Option<String>> 
             folder.trim()
         )));
     }
+    // A branch a rebase's `update-refs` holds is checked out and rebased here as git does it.
     Ok(crate::repo::held_branches(root)
         .remove(&wanted)
-        .filter(|(_, _, here)| !here)
+        .filter(|(_, by, here)| !here && by.refuses_checkout())
         .map(|(folder, by, _)| {
             format!(
                 "'{branch}' is {} in the worktree at '{folder}': finish the {} there to rebase it.",

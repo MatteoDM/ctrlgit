@@ -670,7 +670,11 @@ impl CtrlGitApp {
         }
         self.open_repository(first.clone());
         if let Some(message) = refused {
-            self.status_after_refresh = Some(message.clone());
+            // About the folders dropped: said once the repository opened is read.
+            self.status_after_refresh = Some(AfterRead {
+                message: message.clone(),
+                root: first.clone(),
+            });
             self.set_status(message);
         }
     }
@@ -756,9 +760,12 @@ impl CtrlGitApp {
                     .find(|repo| has_dot_git(repo))
                     .cloned();
                 if let Some(fallback) = fallback {
-                    self.open_repository(fallback);
+                    self.open_repository(fallback.clone());
                     // Shown once the fallback has loaded, instead of "Repository refreshed".
-                    self.status_after_refresh = Some(message.clone());
+                    self.status_after_refresh = Some(AfterRead {
+                        message: message.clone(),
+                        root: fallback,
+                    });
                 }
             }
             self.set_status(message);
@@ -891,8 +898,10 @@ impl CtrlGitApp {
         if path != self.repo_root {
             if let Some(closed) = self.close_what_is_about_the_repository_left(&path) {
                 // Said again once the next repository is read, instead of "Repository refreshed".
-                self.status_after_refresh
-                    .get_or_insert_with(|| closed.clone());
+                self.status_after_refresh.get_or_insert_with(|| AfterRead {
+                    message: closed.clone(),
+                    root: path.clone(),
+                });
                 self.set_status(closed);
             }
             (commit_limit, selection) = self.swap_repo_view(&path, top);

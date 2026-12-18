@@ -223,7 +223,8 @@ choice.
 - **Uses**: `graph.select-commit`, `reflog.show`.
 - **Tested by**: `ctrlgit-core/tests/test_repo.rs::test_patch_and_archive_ops`,
   `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`,
-  `ctrlgit-core/tests/patch_files.rs::patch_export_archive__a_relative_destination_is_written_under_the_repository`.
+  `ctrlgit-core/tests/patch_files.rs::patch_export_archive__a_relative_destination_is_written_under_the_repository`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::patch_export_archive__a_branch_beside_a_tag_of_its_name_archives_the_branch`.
 
 Acceptance:
 
@@ -237,3 +238,5 @@ Acceptance:
 - [ ] In a repository with no commit, the command is dimmed with "The repository has no commit yet".
 - [ ] A relative destination `out/x.zip` is written under the repository's top folder, `out` created there; no
       folder appears where CtrlGit was started.
+- [ ] Exporting branch `b` beside a tag `b` archives the branch; tag `b` beside a branch `b` archives the tag, in a
+      file named `b`.
