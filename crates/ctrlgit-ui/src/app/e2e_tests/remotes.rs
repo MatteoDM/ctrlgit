@@ -3165,9 +3165,23 @@ fn e2e_pull_requests_turned_off_mid_read_ignore_the_late_answer() {
             d.run_until("the pull requests read again", |app| {
                 !app.sidebar_state.pull_requests.is_empty()
             });
-            assert_eq!(asked.load(Ordering::SeqCst), 2);
+            // Every read started says what started it: a third one was seen on CI once, holding
+            // the list (0.34 phase 4b, not reproduced).
+            let reads = || crate::test_trace::notes("pull requests");
+            assert_eq!(
+                asked.load(Ordering::SeqCst),
+                2,
+                "the reads and answers:\n{}",
+                reads()
+            );
             d.settle();
-            assert!(d.has("#12: Fix the build"), "{:?}", d.visible_labels());
+            assert!(
+                d.has("#12: Fix the build"),
+                "{} reads reached the server; the reads and answers:\n{}\nshown: {:?}",
+                asked.load(Ordering::SeqCst),
+                reads(),
+                d.visible_labels()
+            );
         }
     );
 }

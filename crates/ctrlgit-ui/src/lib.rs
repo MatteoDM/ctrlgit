@@ -27,6 +27,8 @@ pub mod sidebar;
 pub mod splash;
 pub mod syntax;
 pub mod terminal;
+#[cfg(test)]
+mod test_trace;
 pub mod theme;
 pub mod theme_picker;
 pub mod toggles;

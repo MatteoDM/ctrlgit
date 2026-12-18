@@ -798,6 +798,23 @@ impl CtrlGitApp {
         }
 
         while let Ok((epoch, root, provider, res)) = self.pull_requests_rx.try_recv() {
+            #[cfg(test)]
+            crate::test_trace::note(
+                "pull requests",
+                format!(
+                    "answer of epoch {epoch} {} (epoch now {}): {}",
+                    if epoch != self.pull_requests_epoch || root != self.repo_root {
+                        "dropped"
+                    } else {
+                        "taken"
+                    },
+                    self.pull_requests_epoch,
+                    match &res {
+                        Ok(prs) => format!("{} pull requests", prs.len()),
+                        Err(error) => format!("error {error}"),
+                    },
+                ),
+            );
             // Started before the pull requests were turned off or the repository was left.
             if epoch != self.pull_requests_epoch || root != self.repo_root {
                 continue;
@@ -927,6 +944,16 @@ impl CtrlGitApp {
                 }
             };
             if let Some(new_state) = maybe_state {
+                #[cfg(test)]
+                crate::test_trace::note(
+                    "graph",
+                    format!(
+                        "full read applied: {} rows, more {}, commit limit {}",
+                        new_state.rows.len(),
+                        new_state.has_more,
+                        self.commit_limit
+                    ),
+                );
                 // The file the editor could not open may be there now.
                 self.editor_open_error = None;
                 // What stopped an operation is gone with it: read here, once git says so, not

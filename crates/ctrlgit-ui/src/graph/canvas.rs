@@ -2501,6 +2501,9 @@ pub fn render_graph_canvas(
     // to be replaced by it, and End or Page Down scrolled without selecting (review
     // 2026-11-18, M10); the next frame asks again.
     let mut wants_more = false;
+    // A reason left by a frame that asked nothing is not this one's.
+    #[cfg(test)]
+    crate::test_trace::take_reason();
 
     // Cache layouts & hash lookups (zero per-frame allocations)
     state.update_cache(repo);
@@ -2918,6 +2921,13 @@ pub fn render_graph_canvas(
             state.pending_top = None;
         } else if repo.has_more && repo.rows.len() < state.pending_top_rows {
             wants_more = true;
+            #[cfg(test)]
+            crate::test_trace::set_reason(format!(
+                "the top row kept to show again ({hash}) is not among the {} rows loaded, \
+                 {} wanted",
+                repo.rows.len(),
+                state.pending_top_rows
+            ));
         } else {
             state.pending_top = None;
         }
@@ -3090,6 +3100,11 @@ pub fn render_graph_canvas(
             // Infinite scroll: auto-load more commits when nearing the end
             if repo.has_more && row_range.end >= num_rows.saturating_sub(12) {
                 wants_more = true;
+                #[cfg(test)]
+                crate::test_trace::set_reason(format!(
+                    "rows {row_range:?} drawn, near the end of {num_rows} (viewport {:?})",
+                    ui.clip_rect().size()
+                ));
             }
 
             // The lane layouts of the rows drawn, rebuilt from the compact ones when they change.
@@ -3368,6 +3383,8 @@ pub fn render_graph_canvas(
                     p.text(pos2(rect.center().x - 55.0, rect.center().y), Align2::LEFT_CENTER, "Load more commits...", font_body(), accent());
                     if resp.clicked() {
                         requested_action = Some(GraphAction::LoadMore);
+                        #[cfg(test)]
+                        crate::test_trace::set_reason("a click on Load more commits".into());
                     }
                     continue;
                 }

@@ -2458,6 +2458,14 @@ impl CtrlGitApp {
         self.sidebar_state.pull_requests_error = None;
         self.sidebar_state.pull_requests_account_note = self.pull_requests_account_note();
         let epoch = self.pull_requests_epoch;
+        #[cfg(test)]
+        crate::test_trace::note_with_callers(
+            "pull requests",
+            format!(
+                "read started (epoch {epoch}, refreshing {}, full refresh pending {})",
+                self.is_refreshing, self.pending_full_refresh
+            ),
+        );
         let tx = self.pull_requests_tx.clone();
         let ctx = self.repaint.clone();
         std::thread::Builder::new()

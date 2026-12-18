@@ -240,7 +240,6 @@ pub fn log_git_command(
 ) {
     // A question git answers "no" with exit 1 is not a failure the console should flag.
     let success = success || is_negative_answer(args, exit_code, stderr);
-    let id = NEXT_CMD_ID.fetch_add(1, Ordering::Relaxed);
     let now = chrono::Local::now();
     let timestamp_str = now.format("%H:%M:%S%.3f").to_string();
 
@@ -253,7 +252,8 @@ pub fn log_git_command(
     let shown: Vec<std::borrow::Cow<'_, str>> =
         args.iter().map(|arg| without_url_password(arg)).collect();
     let entry = GitCommandLogEntry {
-        id,
+        // Numbered as it joins the log.
+        id: 0,
         timestamp_str,
         repo_path: repo_path.display().to_string(),
         command: format!("git {}", shown.join(" ")),
@@ -270,9 +270,23 @@ pub fn log_git_command(
             commands.push((entry.repo_path.clone(), entry.command.clone()));
         }
     });
-    let mut lock = COMMAND_LOG
+    join_log(&COMMAND_LOG, &NEXT_CMD_ID, entry);
+}
+
+/// Numbers `entry` and adds it to `log`, dropping the oldest entry past [`MAX_LOG_ENTRIES`].
+fn join_log(
+    log: &RwLock<Option<VecDeque<GitCommandLogEntry>>>,
+    ids: &AtomicU64,
+    mut entry: GitCommandLogEntry,
+) {
+    let mut lock = log
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // Numbered under the log's lock: the entries are kept in the order of their ids, so the
+    // last one has the highest id, which callers take as a mark to count what runs after it.
+    // Numbered before, a command of another thread that finished at the same time could join
+    // the log after one with a higher id (seen in `tests/status_choice.rs` on CI, 0.34 phase 4b).
+    entry.id = ids.fetch_add(1, Ordering::Relaxed);
     let queue = lock.get_or_insert_with(VecDeque::new);
     if queue.len() >= MAX_LOG_ENTRIES {
         queue.pop_front();
@@ -2317,9 +2331,50 @@ fn is_read_only(cmd: &str) -> bool {
     )
 }
 
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Commands that finish at the same time on several threads join the log in the order of
+    /// their ids, so its last entry has the highest: what the tests take as a mark to count the
+    /// commands run after it. Numbered before the log's lock, a command of another thread could
+    /// join after one with a higher id, and `tests/status_choice.rs` counted, on CI, a command
+    /// run before its mark (0.34 phase 4b).
+    #[test]
+    fn app_git_console__entries_are_kept_in_the_order_of_their_ids() {
+        // A log of its own: 1 600 entries in the shared one would push out those of the tests
+        // that run alongside and look for the command they logged.
+        let log = RwLock::new(None);
+        let ids = AtomicU64::new(1);
+        std::thread::scope(|scope| {
+            for thread in 0..8 {
+                let (log, ids) = (&log, &ids);
+                scope.spawn(move || {
+                    for n in 0..200 {
+                        let entry = GitCommandLogEntry {
+                            id: 0,
+                            timestamp_str: String::new(),
+                            repo_path: format!("/console-order-{thread}"),
+                            command: format!("git status {n}"),
+                            duration_ms: 1,
+                            success: true,
+                            exit_code: Some(0),
+                            stdout: String::new(),
+                            stderr: String::new(),
+                        };
+                        join_log(log, ids, entry);
+                        let lock = log
+                            .read()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let in_log: Vec<u64> =
+                            lock.iter().flatten().map(|entry| entry.id).collect();
+                        assert!(in_log.is_sorted_by(|a, b| a < b), "{in_log:?}");
+                    }
+                });
+            }
+        });
+    }
 
     #[test]
     fn the_command_is_found_after_the_options_git_takes_first() {

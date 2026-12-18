@@ -63,6 +63,7 @@ falso (`diff.hex-diff`, fase 8).
 | 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | fatta: 18/12/2026, `settings.read` e `settings.save` *Documented* (D28, D29); ogni salvataggio rilegge il file sotto un lock fra processi e fa un merge a tre (liste voce per voce, chiavi della finestra di chi salva); un file che c'è ma non si legge è riletto 5 volte e poi mai scritto, uscita compresa, con la barra *Settings are not being saved*, **Retry**, **Show in Folder** e il comando della palette; backup datati, i 10 più recenti; i valori di una versione più nuova riscritti com'erano; niente più scrittura sul posto quando il rename fallisce; gli errori dei salvataggi detti nella barra di stato; il cursore salva al rilascio (prima 26 salvataggi in un trascinamento, dopo 1: Linux, e Windows dove il trascinamento intero passa da 74,2 a 43,9 ms); i due criteri d'uscita di M2 su `config.json` con i loro test, che falliscono senza la correzione; RS3 tiene solo `commit-messages.json`, il cursore esce da RS4, T12 mitigato; tre contro-revisioni, 16 punti corretti (7, 6 e 3), quelli di comportamento con un test; una voce nuova in roadmap (ciò che la fase lascia fuori su `config.json`) |
 | 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | fatta: 18/12/2026, `settings.import` *Documented*: chiede in fondo a Settings, copia `config.json` in un backup datato (senza copia non importa), tiene ciò che *Reset Defaults* tiene e aggiunge dal file solo ciò che manca, mai un token; *Preferences: Import Settings…* nella palette; `ctrlgit.ai` letto campo per campo (un `enabled`, `provider` o `endpoint` illeggibile tiene l'AI spenta); `commit-messages.json` alla versione 2 con il test sul file registrato dalla 0.33, copie datate, taglio invece della sostituzione, lock e merge per repository fra istanze, *Clear History* che vale anche per i messaggi dell'altra finestra (D30, era Q6); la lista del portachiavi riletta prima di scriverla; i test di `ctrlgit-core` senza la configurazione git di chi li lancia (`src/test_isolation.rs` prima di `main`) e l'helper unico del flag `inproc`; `CTRLGIT_CONFIG_DIR` con un servizio del portachiavi suo; RS2, RS3 e RS13 tolti, M2 chiusa; `inproc_setting` senza causa provata (40 giri sotto carico passati, resta la regola delle tre suite); una contro-revisione, 9 punti: 3 di comportamento corretti con un test (l'AI con un provider illeggibile, *Clear History* fra finestre, la cartella dei test in `/tmp` condivisa), 5 di documenti corretti, 2 nella voce nuova in roadmap (il lock della lista del portachiavi, la lettura all'avvio; con ciò che la fase 3b lascia fuori) |
 | 4 | Ciò che rompe l'app: crash log senza backtrace, worktree con `-z`, thread senza `run_caught`, immagini, reword a metà operazione | M | fatta: 18/12/2026, i sei punti corretti, ognuno con il suo test che fallisce prima: il crash log con il backtrace anche senza `RUST_BACKTRACE` (QA48 con test, fuori da RS14), le worktree con `-z` da git 2.36 (provato con 2.56 e 2.35.8), i due thread con `run_caught` e in più il thread del visore delle immagini, BMP, ICO e TIFF accesi (D-A, +713 KiB), il reword dell'ultimo commit solo a un `edit` (D-B), il reword di un commit vecchio scritto in UTF-8 come `git rebase` (byte per byte); i testi e i colori della voce restano alla fase 8, `⌘H` con la voce C6. Contro-revisione: un secondo reword a un `edit` dopo un amend era rifiutato (corretto, con test), gli avatar dalla rete decodificavano anche BMP/ICO/TIFF (tornati ai quattro formati, con test), il CRLF del vecchio formato delle worktree (corretto); tre punti minori scritti in roadmap. Verify: suite Linux 3456 passati, 1 fallito (`tests/crash_log.rs` senza `mod common;`), Windows 3347 passati, 2 falliti (lo stesso e `worktree_list` col prefisso `\\?\`): corretti, i tre binari verdi su Linux e su Windows; clippy Linux, Windows e macOS in cross, fmt, `check.sh` puliti |
+| 4b | I quattro test instabili della CI (run `50316049401`): `status_choice`, il discard con il cestino, le pull request spente a metà lettura, il drag and drop su macOS | S | fatta: 18/12/2026, due cause provate e corrette, due test non riprodotti resi diagnostici (decisione di Matteo): se falliscono di nuovo, dicono chi ha avviato la lettura in più; tentativi e ipotesi in roadmap. `status_choice`: un difetto dell'app, le voci della console numerate prima del lock del log, così una voce di un altro thread con un id più basso entrava dopo il segno del test (riprodotto 20 su 20 con ritardi iniettati, 0 su 20 dopo); ora numerate sotto il lock (`join_log`), con il test `app_git_console__entries_are_kept_in_the_order_of_their_ids` su un log suo, che fallisce 5 su 5 senza la correzione. Discard: il test finiva mentre il job (prima il cestino, poi `git restore` che scrive `.git/index.lock`) girava ancora (20 su 20 con il job pendente, 11 con il lock); i tre test di `changes.rs` ora aspettano il job e il suo refresh (20 su 20 puliti). Pull request e drag and drop: non riprodotti (tentativi e ipotesi in roadmap). La 3b non li ha resi più fragili: test e codice sono di prima. Trovato in più un terzo test instabile (`submodules.rs`), in roadmap con la classe dei test che finiscono con un job ancora in corso e un commento fuori posto in `inproc.rs`. Contro-revisione: il test nuovo riempiva il log condiviso da 120 voci (ora su un log suo), l'allow del lint era su un singolo test (spostato sul `mod tests`, R11.1); la suite Linux aveva un fallito, `working_tree_rewrites` che non riconosceva più il modulo di test di `exec.rs` (corretto). Verify: suite Linux 3458 passati, 0 falliti, 46 ignorati; Windows 3350 passati, 0 falliti, 47 ignorati; sotto carico su Windows, due copie in parallelo, `status_choice` 50 giri, `git::exec` 50, i 42 test discard 24, nessun fallimento; clippy Linux, Windows e macOS in cross, fmt, `check.sh` puliti; macOS solo sulla CI dopo il push. Poi, su richiesta di Matteo, i due test non riprodotti resi diagnostici (`ctrlgit-ui/src/test_trace.rs`, solo nei test, con due test suoi): messaggi provati facendo fallire apposta le asserzioni, i due test 60 giri in quattro copie parallele senza fallimenti su Linux, una volta su Windows. Contro-revisione: i simboli letti per ogni nota rallentavano i test (ora solo per il messaggio), l'errore di una risposta, la storia riletta e le pagine scartate senza nota, il motivo che restava a un'altra lettura: corretti. `ctrlgit-ui --lib` sul codice finale: Linux 1559 passati, 0 falliti, 12 ignorati; Windows 1537 passati, 0 falliti, 12 ignorati; un giro Windows precedente (simboli letti subito) aveva un fallito estraneo alle note, `stop_view::operation_panel__a_rebase_stopped_at_an_edit_or_a_break_says_no_conflict`, scritto in roadmap; clippy Linux, Windows e macOS in cross, fmt, `check.sh` puliti |
 | 5 | M6: la guida dice il vero (5 schede: per ognuna si sceglie se cambia il codice o la guida) | S–M | da fare |
 | 6a | M3, prima parte: il conteggio per thread; le letture di `git config` e del disco di Settings, apertura, storia (il kernel fino in fondo: ISO-8859-1, righe più leggere), AI | M–L | da fare |
 | 6b | M3, seconda parte: i `git add` dei conflitti in coda, rerere, pannello dell'operazione, `update-refs`, push dei sottomoduli | M | da fare |
@@ -303,6 +304,16 @@ Dalla voce *Difetti del codice trovati dalla passata sui documenti*:
 
 **Fatto quando:** ognuno è corretto con il suo test; i punti di questa voce che vanno nella fase 8 (testi e colori)
 sono detti lì.
+
+### Fase 4b: i quattro test instabili della CI
+
+Dopo la 3b (`697c1479`) la CI (*CI and Release*, run `50316049401`) è fallita a caso con quattro test diversi in tre
+tentativi, che passano in locale: `status_choice.rs:120` (Linux), il discard di `changes.rs` con `index.lock` rimasto
+nell'area (macOS), le pull request spente a metà lettura (`remotes.rs:3170`, Linux), le 305 righe di
+`branch_drag_and_drop.rs:694` (macOS). Per ognuno: la causa vera (la corsa o il tempo da cui dipende), riprodotta, e
+corretta la causa, non la soglia; un test che non si riproduce va in roadmap con ciò che si è provato, e Matteo decide.
+
+**Fatto quando:** i quattro hanno la causa trovata e corretta con la prova sotto carico, oppure Matteo ha deciso.
 
 ### Fase 5: la guida dice il vero
 
@@ -920,3 +931,29 @@ repository lo sostituisce: non seleziona niente (serve la lista dei commit fatti
 - **La pagina della storia dopo un panic**: detto nella barra di stato dopo la rilettura (*Loading more commits failed:
   CtrlGit hit an internal error …*), e la storia riletta intera con il limite più grande, come per una pagina che non
   si può aggiungere.
+
+### 18/12/2026, fase 4b (decisione di Matteo)
+
+- **Una fase 4b prima della 5**: dopo la 3b la CI è fallita a caso con quattro test (run `50316049401`), che passano in
+  locale. Matteo ha deciso di renderli stabili in una piccola fase sua, prima della fase 5: per ognuno la causa vera,
+  dimostrata e corretta, senza alzare timeout o soglie né aggiungere riprove; un test che non si riproduce va in
+  roadmap con ciò che si è provato, e decide lui prima che lo si tocchi.
+
+### 18/12/2026, fase 4b (decisioni prese durante la fase)
+
+- **Il log dei comandi git numera ogni voce sotto il suo lucchetto** (`git/exec.rs`): prima l'id si prendeva prima del
+  lucchetto, e una voce di un altro thread finita nello stesso istante entrava nel log dopo una con l'id più alto. Chi
+  prende l'ultima voce come segno per contare ciò che viene dopo (`status_choice.rs` e una decina di test del core)
+  contava un comando di prima. È codice dell'app, quindi il commit è un `fix:`; non si vede (la console mostra le voci
+  nell'ordine in cui entrano), quindi niente `CHANGELOG`, solo il test nella scheda `app.git-console`.
+- **I test del discard aspettano il job e il suo refresh**, non solo i file spariti: con il cestino i file vanno nel
+  cestino prima di `git restore`, che poi scrive `.git/index.lock`. Corretti i tre test di `changes.rs` con questa
+  forma; gli altri test che chiudono su una condizione del disco restano in roadmap.
+- **I due test non riprodotti diventano diagnostici** (Matteo, 18/12/2026, alla regia dopo un primo commit della fase:
+  *"sì, aggiungi il messaggio"*, al posto di lasciarli come sono):
+  `e2e_pull_requests_turned_off_mid_read_ignore_the_late_answer` dice, se fallisce, ogni lettura delle pull request
+  partita, chi l'ha avviata e se la sua risposta è stata presa o scartata;
+  `branch_drag_and_drop__branches_diverged_atop_a_history_longer_than_the_page_are_said_diverged` dice ogni lettura
+  completa applicata e ogni richiesta di altre righe, con il motivo dato dal grafico e chi l'ha avviata. Le note sono
+  in `src/test_trace.rs` di `ctrlgit-ui`, compilato solo nei test: l'app non paga niente. Tentativi e ipotesi restano
+  in `docs/ROADMAP.md`, sezione 4.

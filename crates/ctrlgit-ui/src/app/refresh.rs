@@ -296,6 +296,23 @@ impl CtrlGitApp {
         } else {
             repo.history.take()
         };
+        #[cfg(test)]
+        crate::test_trace::note_with_callers(
+            "graph",
+            format!(
+                "{count} more commits asked, {} (rows {}, commit limit {}, refreshing {}, page \
+                 in flight {busy}), why: {}",
+                if cursor.is_some() {
+                    "a page appended"
+                } else {
+                    "the history read again"
+                },
+                repo.rows.len(),
+                self.commit_limit,
+                self.is_refreshing,
+                crate::test_trace::take_reason().unwrap_or_else(|| "not the graph".into()),
+            ),
+        );
         let Some(cursor) = cursor else {
             self.commit_limit += count;
             self.refresh_state();
@@ -332,6 +349,14 @@ impl CtrlGitApp {
                 self.more_commits_epoch = None;
             }
             if root != self.repo_root || epoch != self.graph_rows_epoch {
+                #[cfg(test)]
+                crate::test_trace::note(
+                    "graph",
+                    format!(
+                        "page of rows epoch {epoch} dropped (epoch now {})",
+                        self.graph_rows_epoch
+                    ),
+                );
                 continue; // the rows were read again meanwhile, with a cursor of their own
             }
             let (page, layout, failed) = match read {
@@ -350,6 +375,11 @@ impl CtrlGitApp {
                     let searched = repo.rows.len();
                     repo.rows.extend(rows);
                     let loaded = repo.rows.len();
+                    #[cfg(test)]
+                    crate::test_trace::note(
+                        "graph",
+                        format!("page appended: {searched} rows, now {loaded}, more {has_more}"),
+                    );
                     // Laid out on the thread that read the page: taken when these rows are
                     // drawn, instead of laying them out on this one.
                     self.graph_state.page_ahead = layout;
@@ -367,6 +397,17 @@ impl CtrlGitApp {
                     self.graph_search_rows_appended(appended_to, self.graph_rows_epoch, searched);
                 }
                 HistoryPage::Reload => {
+                    #[cfg(test)]
+                    crate::test_trace::note(
+                        "graph",
+                        format!(
+                            "page not appended, the history read again with {} more (commit \
+                             limit {}): {}",
+                            count,
+                            self.commit_limit + count,
+                            failed.as_deref().unwrap_or("the rows cannot be continued")
+                        ),
+                    );
                     self.commit_limit += count;
                     self.refresh_state();
                     if let Some(error) = failed {

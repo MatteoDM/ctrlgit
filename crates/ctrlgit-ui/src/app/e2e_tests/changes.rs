@@ -4910,10 +4910,14 @@ fn e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not
                 .request_destructive(DestructiveAction::DiscardUnstaged(rows));
             d.settle();
             d.click_label("Discard unstaged changes");
-            // `git clean` deletes the files one by one on the background thread: wait for both, not
-            // for the first only (on Windows `tools/since.txt` was still there between the two).
-            d.run_until("the discard", |_| {
-                !repo.join("tools/loose.txt").exists() && !repo.join("tools/since.txt").exists()
+            // The whole job and its refresh, not the files gone: with the bin on they go to the bin
+            // one by one before `git restore` runs, which then writes `.git/index.lock`. The test
+            // ended with it still running, and on macOS its lock was left in the area as the area
+            // was removed (CI, 0.34 phase 4b).
+            d.run_until("the discard and its refresh", |app| {
+                jobs_and_their_refresh_done(app)
+                    && !repo.join("tools/loose.txt").exists()
+                    && !repo.join("tools/since.txt").exists()
             });
             assert!(repo.join("tools/broken/work.txt").is_file());
             assert_eq!(
@@ -4967,8 +4971,9 @@ fn e2e_a_discard_question_names_an_ignored_file_where_git_puts_back_a_folder() {
                 d.visible_labels()
             );
             d.click_label("Discard changes");
-            d.run_until("the folder to come back", |_| {
-                repo.join("out/x.txt").is_file()
+            // With its job and refresh: `git restore` writes the index after the file (phase 4b).
+            d.run_until("the folder to come back", |app| {
+                jobs_and_their_refresh_done(app) && repo.join("out/x.txt").is_file()
             });
             let binned: Vec<String> = fs::read_dir(ctrlgit_core::trash::stand_in_folder())
                 .expect("the tests' bin")
@@ -5040,9 +5045,11 @@ fn e2e_a_discard_confirmation_names_what_the_list_does_not_show_yet() {
             d.click_label("Discard unstaged changes");
             // The bin takes them one by one (`late.txt` before `scratch.txt`): waited for all,
             // or a loaded machine sees the first gone and the second not yet (Windows
-            // verification of 2026-12-02).
-            d.run_until("the discard", |_| {
-                !repo.join("late.txt").exists()
+            // verification of 2026-12-02); and the job with its refresh, as `git restore` runs
+            // after the bin and writes `.git/index.lock` (phase 4b).
+            d.run_until("the discard and its refresh", |app| {
+                jobs_and_their_refresh_done(app)
+                    && !repo.join("late.txt").exists()
                     && !repo.join("scratch.txt").exists()
                     && !repo.join("drafts").exists()
             });
