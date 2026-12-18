@@ -3102,7 +3102,7 @@ pub fn render_graph_canvas(
                 wants_more = true;
                 #[cfg(test)]
                 crate::test_trace::set_reason(format!(
-                    "rows {row_range:?} drawn, near the end of {num_rows} (viewport {:?})",
+                    "rows {row_range:?} drawn, near the end of {num_rows} (clip size {:?})",
                     ui.clip_rect().size()
                 ));
             }

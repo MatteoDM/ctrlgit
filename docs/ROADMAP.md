@@ -2311,8 +2311,15 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   pagina o con la storia riletta, perché il grafico le ha chieste (le righe disegnate vicino alla fine, la riga in
   cima da ritrovare, un clic) e la catena delle chiamate fino al codice del test; e ogni pagina scartata o non
   aggiunta. Se dice che la prima lettura completa ha già dato tutte le righe con il limite 100, la causa è nel core
-  (`page_len`, la prima pagina tenuta in `repo.rs`), che queste note non seguono. **Prossimo passo**: al prossimo
-  fallimento sulla CI, leggere nel messaggio da dove vengono le righe in più e correggere la causa.
+  (`page_len`, la prima pagina tenuta in `repo.rs`), che queste note non seguono. **Fallito di nuovo** sulla CI
+  macOS della PR #17 (18/12/2026), e il messaggio dice la causa: la prima lettura dà 100 righe, poi il grafo chiede
+  500 commit perché ha disegnato le righe 0..102 *near the end of 102*: l'area del grafo misurava `[8510.9 8915.9]`
+  (larghezza e altezza, `ui.clip_rect().size()`), cioè circa 8 900 pixel di altezza, abbastanza per disegnare tutte
+  le 102 righe in un fotogramma; la pagina aggiunta porta le righe a 305. La richiesta viene da `load_more_commits`
+  (`refresh.rs:300`) chiamato dal disegno del grafo (`graph_tab.rs:1791`). Ora il messaggio dice *clip size*.
+  **Prossimo passo**: capire perché su macOS la finestra di prova è così alta (la dimensione dello schermo che il
+  `Driver` dà a egui, o la scala), e farla uguale sui tre sistemi, o far controllare al test le righe prima del primo
+  disegno del grafo.
 - [ ] **Test instabile `submodules::e2e_a_nested_repository_with_no_commit_has_its_menu_off_before_its_panel_is_read`**
   (trovato nella fase 4b del piano 0.34, 18/12/2026, una volta in tre suite e2e intere sul nodo Linux, senza carico in
   più): *its panel was read already: the test checks nothing* (`submodules.rs:1991`). Il pannello è già letto quando il
@@ -2326,6 +2333,21 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   rilanciato finché passa. **Prossimo passo**: capire se la lettura incrementale può non vedere il passo del rebase
   (granularità degli mtime su Windows, `operation_detail` letto prima che git scriva `done`), con una prova che lo
   riproduca.
+- [ ] **Test instabile `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`** (`inproc_vs_cli.rs:2161`,
+  CI Windows della PR #17, 19/12/2026, una volta): dopo `edit("five!")` la lettura dice ancora `three`. I due valori
+  hanno la stessa lunghezza, quindi `config` ha la stessa dimensione, e il test scrive di proposito senza pause: se
+  l'ora di modifica cade nello stesso istante (la granularità su Windows), il controllo che la configurazione sia
+  cambiata non vede la modifica. È forse un limite vero, non solo del test: una modifica fatta a mano in quell'istante,
+  con la stessa dimensione, resta non vista finché il file non cambia di nuovo. **Prossimo passo**: leggere come
+  `inproc` decide che `config` è cambiato (ora e dimensione, o anche il contenuto quando l'ora è recente, come fa git
+  con l'indice *racy*) e decidere se correggere il codice o il test.
+- [ ] **Test instabile `diffs::e2e_settings_lfs_actions_run_on_the_job_queue`** (CI su `main` a `e7f09d5e`,
+  18/12/2026: fallito su Linux e su macOS al primo tentativo, passato su tutti e due al rilancio; Windows verde). Dopo
+  il clic su *Prune LFS Cache Now* `lfs_actions_pending` è 0 invece di 1 (*queued, not run in the click's frame*,
+  `diffs.rs:734`): il job non risulta in coda nel frame del clic. Il test fa la sua parte vera solo dove `git-lfs` è
+  installato (i runner di GitHub), quindi sul nodo Linux, senza `git-lfs`, passa sempre. **Prossimo passo**:
+  riprodurlo con il `git-lfs` ufficiale nel `PATH` (come per le prove dal vivo di LFS) e sotto carico, e capire se il
+  clic arriva prima che la sezione sia disegnata o se il job finisce nel frame stesso.
 - [ ] **Test e2e che finiscono mentre un job scrive ancora** (fase 4b del piano 0.34, 18/12/2026). Un discard con il
   cestino sposta i file nel cestino *prima* di `git restore`, che poi scrive `.git/index.lock`: i test che aspettavano
   solo i file spariti finivano con il job ancora in corso (20 giri su 20, `index.lock` già presente in 11), e sulla CI
