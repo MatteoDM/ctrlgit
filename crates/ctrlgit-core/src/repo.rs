@@ -144,8 +144,9 @@ fn refresh(
     let history = crate::git::gitdir::history_fingerprint(root_path);
 
     let Some(previous) = cursor.filter(|c| history.is_some() && c.history == history) else {
-        let (state, status, unlisted_submodule_paths) =
+        let (mut state, status, unlisted_submodule_paths) =
             assemble_repo_state_with_status(root, limit, filter, scope, config, history)?;
+        state.working.index_stamp = index_stamp(root_path);
         let submodule_paths: Vec<String> =
             state.submodules.iter().map(|s| s.path.clone()).collect();
         let hidden = hidden_submodules(&state.submodules);
@@ -218,6 +219,7 @@ fn refresh(
             .collect(),
         None => previous.submodule_dirt.clone(),
     };
+    working.index_stamp = index_stamp(root_path);
     let hidden = &previous.hidden_submodules;
     let mut next = RefreshCursor {
         history,
@@ -318,8 +320,16 @@ fn refresh(
     Ok((RefreshOutcome::Working(snapshot), next))
 }
 
+/// The size and modification time of the index (the worktree's own in a linked worktree), read
+/// once per refresh, after the status: [`WorkingState::index_stamp`].
+fn index_stamp(root: &Path) -> Option<crate::git::gitdir::FileStamp> {
+    crate::git::gitdir::resolve_git_dirs(root)
+        .and_then(|dirs| std::fs::metadata(dirs.git_dir.join("index")).ok())
+        .map(|meta| crate::git::gitdir::stamp_of(&meta))
+}
+
 /// Fingerprints `git status` output plus the size and mtime of every changed file and of the
-/// index, so editing an already-modified file or re-staging it still counts as a change, and
+/// index ([`WorkingState::index_stamp`], read before), so editing an already-modified file or re-staging it still counts as a change, and
 /// whether git's view was found out of date. `declared` are the submodules `submodule_digest`
 /// fingerprints with the same cursor: their history is not read twice.
 fn working_digest(
@@ -333,11 +343,7 @@ fn working_digest(
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     status_out.hash(&mut hasher);
     working.git_view_out_of_date.hash(&mut hasher);
-    let index = crate::git::gitdir::resolve_git_dirs(root).map(|dirs| dirs.git_dir.join("index"));
-    index
-        .and_then(|index| std::fs::metadata(index).ok())
-        .map(|meta| (meta.len(), meta.modified().ok()))
-        .hash(&mut hasher);
+    working.index_stamp.hash(&mut hasher);
     let changed: Vec<&FileChange> = working
         .unstaged
         .iter()
@@ -2968,9 +2974,14 @@ mod tests {
         };
         let (_, declared_probes) = probes(&declared);
         let (embedded, embedded_probes) = probes(&[]);
-        // The parent's `.git` for its index; an embedded repository's too.
-        assert_eq!(declared_probes, 2);
-        assert_eq!(embedded_probes, 4);
+        // The parent's `.git` is found once a refresh, for the index's stamp the digest hashes
+        // (history.files-tab reads that stamp too: no probe of its own); an embedded
+        // repository's `.git` by the digest.
+        let before = crate::git::gitdir::probes_on_this_thread();
+        let _ = index_stamp(&dir);
+        assert_eq!(crate::git::gitdir::probes_on_this_thread() - before, 2);
+        assert_eq!(declared_probes, 0);
+        assert_eq!(embedded_probes, 2);
 
         let (declared_digest, _) = probes(&declared);
         let submodules = submodule_digest(&dir, &declared, &[], &working, &[]);

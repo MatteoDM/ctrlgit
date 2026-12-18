@@ -774,7 +774,7 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.editor.autoOpen` | `false` | External Tools | Open the external editor when a repository opens | `repo.open`, `repo.open-in-editor` |
 | `ctrlgit.editor.command` | `code` | External Tools | The external editor | `repo.open-in-editor`, `diff.open-in-editor`, `repo.open` |
 | `ctrlgit.editor.fontSize` | `14` (9–24) | Editor & Line Endings | Size of code in the diff viewer, blame and merge tool | `diff.show`, `diff.file-view`, `diff.edit-file`, `settings.interface-text` |
-| `ctrlgit.editor.lineEnding` | `auto` | Editor & Line Endings | Line endings of the files CtrlGit writes: `auto`, `lf` or `crlf` | `conflict.save`, `diff.edit-file` |
+| `ctrlgit.editor.lineEnding` | `auto` | Editor & Line Endings | Line endings of the merge tool's Output when it is saved: `auto` (the file's), `lf` or `crlf`; the file editor keeps each file's own | `conflict.save` |
 | `ctrlgit.editor.tabSize` | `4` (1–8) | Editor & Line Endings | Columns a tab advances to | `diff.show`, `diff.file-view`, `diff.edit-file` |
 | `ctrlgit.fetch.autoIntervalMinutes` | `5` (0 off, at most 1440; Settings 0–60) | General | Minutes between background fetches | `sync.background-fetch` |
 | `ctrlgit.fetch.autoPrune` | `true` | General | Every fetch and pull passes `--prune`; off, git's `fetch.prune` decides | `sync.fetch`, `sync.background-fetch`, `sync.pull`, `sync.pull-from`, `remote.fetch` |

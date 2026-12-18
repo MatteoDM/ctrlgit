@@ -862,6 +862,103 @@ fn e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar() {
     );
 }
 
+/// `Ctrl+S` is the merge tool's *Save and mark resolved*, from the Output too, and with a
+/// conflict still open it says why and writes nothing, as the button's tooltip does (0.34 plan,
+/// phase 5: the Keyboard Shortcuts page promised it, and nothing took the key).
+#[test]
+fn conflict_resolve__ctrl_s_saves_the_output_and_marks_it_resolved() {
+    run_isolated!(
+        "conflict_resolve__ctrl_s_saves_the_output_and_marks_it_resolved",
+        |area| {
+            let repo = merge_conflict_repo_with(area, "base\n", "mine\n", "theirs\n");
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            let on_disk = fs::read_to_string(repo.join("conflict.txt")).expect("read file");
+
+            // A conflict still open: nothing written, and the status says why.
+            d.key(Key::S, Modifiers::COMMAND);
+            d.settle();
+            let status = d
+                .app
+                .status_message
+                .as_ref()
+                .map(|m| m.0.clone())
+                .unwrap_or_default();
+            assert!(
+                status.starts_with("Resolve every conflict first"),
+                "{status}"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                on_disk
+            );
+            assert!(
+                !git_stdout(&repo, &["ls-files", "-u"]).is_empty(),
+                "still in conflict"
+            );
+
+            // Resolved, but the palette on top, or the rebase editor in the merge tool's place:
+            // the key is not the merge tool's.
+            d.click_label("Take all of B");
+            let unchanged = || {
+                assert_eq!(
+                    fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                    on_disk
+                );
+                assert!(!git_stdout(&repo, &["ls-files", "-u"]).is_empty());
+            };
+            d.key(Key::P, Modifiers::COMMAND | Modifiers::SHIFT);
+            d.settle();
+            assert!(d.app.command_palette.is_open, "the palette is open");
+            d.key(Key::S, Modifiers::COMMAND);
+            d.settle();
+            unchanged();
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            d.app.rebase_editor = Some(crate::rebase_editor::RebaseEditorState::new(
+                crate::rebase_editor::RebaseEditorKind::Onto {
+                    branch: "main".to_string(),
+                    onto: "feature".to_string(),
+                    tip: String::new(),
+                    published: false,
+                    checkout: false,
+                },
+                Vec::new(),
+                &std::collections::HashSet::new(),
+            ));
+            d.settle();
+            d.key(Key::S, Modifiers::COMMAND);
+            d.settle();
+            unchanged();
+            d.app.rebase_editor = None;
+            d.settle();
+
+            // Resolved, from the Output: written and staged.
+            d.click_label("Merge output");
+            assert!(d.ctx.text_edit_focused(), "the click focused the output");
+            d.key(Key::S, Modifiers::COMMAND);
+            d.run_until("the conflict to be resolved", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.is_empty())
+                    && !app.is_refreshing
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
+                "theirs\n"
+            );
+            assert_eq!(git_stdout(&repo, &["ls-files", "-u"]), "");
+            assert_eq!(
+                git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+                "conflict.txt"
+            );
+        },
+    );
+}
+
 #[test]
 fn e2e_aborting_closes_the_open_conflict_editor() {
     run_isolated!("e2e_aborting_closes_the_open_conflict_editor", |area| {

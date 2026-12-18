@@ -541,8 +541,15 @@ pub struct SidebarState {
     pub last_repo_root: String,
     /// `repo_files` holds the files of `last_repo_root`.
     pub files_loaded: bool,
-    /// Background `git ls-files` for the Files tab, started only when that tab is shown.
-    pub files_loading: Option<crossbeam_channel::Receiver<Vec<String>>>,
+    /// Background `git ls-files` for the Files tab, started only when that tab is shown: the
+    /// files and their hash, or `None` when a read again found the list as it was (or failed,
+    /// and the list on screen stays).
+    pub files_loading: Option<crossbeam_channel::Receiver<Option<(Vec<String>, u64)>>>,
+    /// The index ([`ctrlgit_core::WorkingState::index_stamp`]) the files were read for: the
+    /// list is read again when a refresh sees another one.
+    pub files_index: Option<(u64, Option<std::time::SystemTime>)>,
+    /// The hash of `repo_files`, for a read again to tell whether anything changed.
+    pub files_hash: u64,
     pub selected_file: Option<String>,
     /// The folders of the Files tab the user opened: all closed at first, kept for each
     /// repository while CtrlGit runs (`RepoView`), and never changed by the filter.
@@ -618,6 +625,8 @@ impl Default for SidebarState {
             last_repo_root: String::new(),
             files_loaded: false,
             files_loading: None,
+            files_index: None,
+            files_hash: 0,
             selected_file: None,
             expanded_folders: HashSet::new(),
             filter_folders: HashSet::new(),
@@ -707,6 +716,14 @@ fn shown_folders(state: &mut SidebarState, filtering: bool) -> &mut HashSet<Stri
     } else {
         &mut state.expanded_folders
     }
+}
+
+/// A hash of the Files tab's list, to tell a list read again from the one shown.
+fn files_hash(files: &[String]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    files.hash(&mut hasher);
+    hasher.finish()
 }
 
 /// Forgets the open folders no file of `files` is in any more: once per reading of the list,
@@ -2161,31 +2178,60 @@ pub fn render_sidebar(
     if state.tab == SidebarTab::Explorer {
         ui.add_space(4.0);
 
-        if let Some(files) = state
-            .files_loading
-            .as_ref()
-            .and_then(|rx| rx.try_recv().ok())
-        {
-            state.repo_files = files;
-            state.files_loaded = true;
-            state.files_loading = None;
-            state.cached_tree = None;
-            if std::mem::take(&mut state.prune_folders) {
-                retain_existing_folders(&mut state.expanded_folders, &state.repo_files);
+        let received = state.files_loading.as_ref().map(|rx| rx.try_recv());
+        match received {
+            Some(Ok(Some((files, hash)))) => {
+                state.repo_files = files;
+                state.files_hash = hash;
+                state.files_loaded = true;
+                state.files_loading = None;
+                state.cached_tree = None;
+                if std::mem::take(&mut state.prune_folders) {
+                    retain_existing_folders(&mut state.expanded_folders, &state.repo_files);
+                }
             }
+            // Read again and found as it was, or the thread is gone: the list on screen stays.
+            Some(Ok(None) | Err(crossbeam_channel::TryRecvError::Disconnected)) => {
+                state.files_loaded = true;
+                state.files_loading = None;
+                state.prune_folders = false;
+            }
+            Some(Err(crossbeam_channel::TryRecvError::Empty)) | None => {}
         }
-        if !state.files_loaded && state.files_loading.is_none() {
+        // Read again, in the background, when the index changed since the list was read (a
+        // commit, checkout, pull or `git rm` adding or removing files): the tree stays on screen
+        // meanwhile, and is built again only if the list differs. The refresh reads the index's
+        // size and time anyway; nothing is read here.
+        let index = repo.working.index_stamp;
+        let read_again =
+            state.files_loaded && state.files_loading.is_none() && state.files_index != index;
+        if (!state.files_loaded || read_again) && state.files_loading.is_none() {
             let (tx, rx) = crossbeam_channel::bounded(1);
             let root = repo.root.clone();
             let ctx = ui.ctx().clone();
+            let previous = read_again.then_some(state.files_hash);
             let spawned = std::thread::Builder::new()
                 .name("ctrlgit-list-files".into())
                 .spawn(move || {
-                    let _ = tx.send(ctrlgit_core::get_repo_files(&root).unwrap_or_default());
+                    let read = match ctrlgit_core::get_repo_files(&root) {
+                        Ok(files) => {
+                            let hash = files_hash(&files);
+                            (previous != Some(hash)).then_some((files, hash))
+                        }
+                        // A read again that fails keeps the list shown.
+                        Err(_) if previous.is_some() => None,
+                        Err(_) => Some((Vec::new(), files_hash(&[]))),
+                    };
+                    let _ = tx.send(read);
                     ctx.request_repaint();
                 });
             if spawned.is_ok() {
+                state.files_index = index;
                 state.files_loading = Some(rx);
+                if read_again {
+                    // As Reload Files: the open folders gone with the files are forgotten.
+                    state.prune_folders = true;
+                }
             }
         }
 

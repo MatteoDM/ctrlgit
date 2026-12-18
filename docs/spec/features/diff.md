@@ -832,7 +832,10 @@ endings and byte order mark.
   *'<path>' is not UTF-8 text: edit it in another editor.*; *'<path>' is a binary file.*; *Could not save '<path>':
   <error>*; *'<path>' is a symbolic link to a file that is not there: not saved.*; a link leading out of the repository
   *…: not saved.*
-- **Settings**: `ctrlgit.diff.wordWrap`, `ctrlgit.editor.fontSize`, `ctrlgit.editor.tabSize`.
+- **Settings**: `ctrlgit.diff.wordWrap`, `ctrlgit.editor.fontSize`, `ctrlgit.editor.tabSize`. Not
+  `ctrlgit.editor.lineEnding`: a file keeps its own line endings, as other editors keep an existing file's and apply
+  theirs to new files only; that setting is the merge tool's Output's (`conflict.save`), and its Settings text says so
+  (decision of 18/12/2026, 0.34 plan, phase 5).
 - **Uses**: `diff.file-view`, `diff.find`, `diff.syntax-highlighting`, `diff.overview-ruler`, `diff.step-file`,
   `repo.refresh`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_the_file_of_a_diff_is_edited_completed_and_saved`,
@@ -840,11 +843,8 @@ endings and byte order mark.
   `…/changes.rs::e2e_file_menus_name_the_built_in_and_the_external_editor`,
   `ctrlgit-ui/src/inspector/code_editor.rs::a_save_keeps_mixed_line_endings_and_the_byte_order_mark`,
   `…/code_editor.rs::a_file_too_large_to_edit_is_not_read`,
-  `…/code_editor.rs::save_writes_through_the_file_it_opened`.
-- **Differs**: *Settings → Editor & Line Endings → Line Endings of Saved Files* (`ctrlgit.editor.lineEnding`) says it
-  is *Applied when CtrlGit writes a file, such as a resolved conflict* (`settings/git.rs:661`), but the editor's save
-  never reads it: `CodeEditor::contents` (`inspector/code_editor.rs:386`) always keeps the file's own endings, so *LF*
-  or *CRLF* chosen there changes nothing in a file saved with `Ctrl+S`.
+  `…/code_editor.rs::save_writes_through_the_file_it_opened`,
+  `ctrlgit-ui/src/app/e2e_tests/diffs.rs::diff_edit_file__a_save_keeps_the_file_s_line_endings_whatever_the_setting`.
 
 Acceptance:
 
@@ -854,6 +854,7 @@ Acceptance:
 - [ ] Another program writing the file after it was opened makes `Ctrl+S` open *File Changed on Disk*; **Keep
       editing** writes nothing, **Reload from Disk** drops the edits and says *Read '<path>' again from disk*.
 - [ ] *File: Edit File Shown in CtrlGit* with a commit's file shown says *Open a file of the working tree first*.
+- [ ] With *Line Endings of Saved Files* on CRLF, an LF file saved stays LF; on LF, a CRLF file stays CRLF.
 
 ### `diff.save-version-as` — Save the version shown as a file
 

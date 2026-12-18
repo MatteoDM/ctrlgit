@@ -1072,7 +1072,9 @@ impl CtrlGitApp {
         if self.editor_blame_active
             && let Some(path) = self.editor_file_path.clone()
         {
-            self.request_blame(BlameTarget::Editor, path.clone(), (None, path));
+            // The version the file view shows: a commit's file is blamed at that commit.
+            let rev = self.editor_revision.clone();
+            self.request_blame(BlameTarget::Editor, path.clone(), (rev, path));
         }
     }
 
@@ -1107,9 +1109,13 @@ impl CtrlGitApp {
             return;
         }
         let (active, wanted) = match target {
+            // The same version too: the working tree's blame of a path is not its commit's.
             BlameTarget::Editor => (
                 self.editor_blame_active,
-                self.editor_file_path.as_deref() == Some(path.as_str()),
+                self.editor_file_path.as_deref() == Some(path.as_str())
+                    && result
+                        .as_ref()
+                        .map_or(true, |blame| blame.revision == self.editor_revision),
             ),
             BlameTarget::Diff => (
                 self.diff_blame_active,

@@ -2690,14 +2690,26 @@ impl CtrlGitApp {
             self.compare_step_file(forward);
         }
         if close {
-            let spot = self.editors.get(path).and_then(|editor| editor.spot());
-            self.compare_editing = None;
-            if let Some(file) = file {
-                self.compare_jump_to(&file);
-                // Where the editor left the file, when its diff's layout is known.
-                if let Some(spot) = spot {
-                    self.compare_show_spot(path, spot);
-                }
+            self.compare_leave_editor();
+        }
+    }
+
+    /// Leaves the edit mode for the stream, at the line the editor had at its top: the bar's
+    /// *Back to the Comparison (Esc)*, the *Comparison (Esc)* tab and `Esc` alike.
+    pub(crate) fn compare_leave_editor(&mut self) {
+        let Some(path) = self.compare_editing.take() else {
+            return;
+        };
+        let spot = self.editors.get(&path).and_then(|editor| editor.spot());
+        let file = self
+            .compare_index
+            .get(&path)
+            .map(|&idx| self.compare_files[idx].clone());
+        if let Some(file) = file {
+            self.compare_jump_to(&file);
+            // Where the editor left the file, when its diff's layout is known.
+            if let Some(spot) = spot {
+                self.compare_show_spot(&path, spot);
             }
         }
     }

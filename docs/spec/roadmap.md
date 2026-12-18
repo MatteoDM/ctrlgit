@@ -12,9 +12,10 @@ place: a defect on a card is its **Differs** line, and `docs/ROADMAP.md` has no 
 card (a risk's scenario, a limit measured on Windows) is an item of `docs/ROADMAP.md`, and [risks.md](risks.md) points
 to it.
 
-**Next**: [M6](#m6--the-guide-tells-the-truth) (phase 5), then [M3](#m3--the-window-never-waits) (phases 6a–6c), with the 0.34 plan
+**Next**: [M3](#m3--the-window-never-waits) (phases 6a–6c), with the 0.34 plan
 ([`docs/reviews/PIANO_0_34.md`](../reviews/PIANO_0_34.md)); [M0](#m0--the-workshop),
-[M1](#m1--nothing-lost-without-asking) and [M2](#m2--settings-that-are-never-lost) are done, and what comes after is
+[M1](#m1--nothing-lost-without-asking), [M2](#m2--settings-that-are-never-lost) and
+[M6](#m6--the-guide-tells-the-truth) are done, and what comes after is
 decided from [`docs/ROADMAP.md`](../ROADMAP.md). How to take a milestone: read its section, then each card it lists, in order;
 change the code until the card's **Differs** line can be removed (or change the card, when the decision is that the
 code is right), with the tests of its acceptance lines; then set the card *Documented* in the
@@ -233,7 +234,10 @@ toggle, and runs the same code as the button.
 
 **Goal**: the user guide and the code agree; where they did not, the card says which side was changed and why.
 **Depends on**: [M0](#m0--the-workshop).
-**Status**: planned
+**Status**: done (phase 5 of the 0.34 plan, 2026-12-18): the code changed where the guide promised the right thing
+(`Esc` in Compare's edit mode, `Ctrl+S` in the merge tool, a line's history in a commit's file view, the Files tab
+read again when the index changes); for `diff.edit-file` the Settings text changed instead, since the editor already
+kept each file's line endings as the guide says. The three patch cards were done before (D26).
 
 ### Features
 
@@ -257,8 +261,13 @@ toggle, and runs the same code as the button.
 
 ### Exit criteria
 
-- [ ] No card above has a **Differs** line.
-- [ ] RS11 is removed from [risks.md](risks.md).
+- [x] No card above has a **Differs** line.
+- [x] RS11 is removed from [risks.md](risks.md)
+      (`compare_edit_file__esc_goes_back_to_the_line_the_editor_had_at_its_top`,
+      `conflict_resolve__ctrl_s_saves_the_output_and_marks_it_resolved`,
+      `diff_edit_file__a_save_keeps_the_file_s_line_endings_whatever_the_setting`,
+      `history_line_history__lines_selected_in_a_commit_s_file_view_list_their_commits`,
+      `history_files_tab__a_commit_or_checkout_that_adds_or_removes_files_is_listed`).
 
 ## Not planned
 

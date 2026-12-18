@@ -258,6 +258,16 @@ impl CtrlGitApp {
         self.editor_encoding = encoding;
         self.editor_file_content = Some(content.into());
         self.editor_preview = read.preview && is_markdown_path(&read.path);
+        // A file reached with the blame on (a link, Previous / Next File) is blamed at its
+        // commit, as the blame's button asks; another file opened as a Markdown preview has no
+        // blame (the same file read again, in another encoding, keeps it).
+        if self.editor_preview && !same_file {
+            self.editor_blame_active = false;
+        } else if self.editor_blame_active && self.editor_blame_result.is_none() {
+            let path = read.path.clone();
+            let rev = self.editor_revision.clone();
+            self.request_blame(BlameTarget::Editor, path.clone(), (rev, path));
+        }
         if read.anchor.is_some() || !same_file {
             self.markdown.view.go_to_anchor(read.anchor);
         }

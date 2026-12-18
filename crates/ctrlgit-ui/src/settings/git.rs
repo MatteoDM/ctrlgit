@@ -670,7 +670,7 @@ pub(super) fn render_editor_section(
         keyed_card_frame(
             ui,
             "Line Endings of Saved Files",
-            "Applied when CtrlGit writes a file, such as a resolved conflict",
+            "Applied to the merge tool's Output when it is saved; the file editor keeps each file's own",
             Key::App("ctrlgit.editor.lineEnding"),
             |ui| {
                 ui.horizontal(|ui| {

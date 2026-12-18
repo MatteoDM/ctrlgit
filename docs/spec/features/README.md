@@ -175,7 +175,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`compare.pick-revisions`](compare.md#comparepick-revisions--choose-the-two-revisions) | Choose the two revisions | Read | — | Documented |
 | [`compare.read-diffs`](compare.md#compareread-diffs--read-the-diffs-of-the-stream-as-they-scroll) | Read the diffs of the stream as they scroll | Read | — | Documented |
 | [`compare.two-commits`](compare.md#comparetwo-commits--compare-two-commits-from-the-graph) | Compare two commits from the graph | View | — | Documented |
-| [`compare.edit-file`](compare.md#compareedit-file--edit-a-file-from-compare) | Edit a file from Compare | Operation | M6 | Differs |
+| [`compare.edit-file`](compare.md#compareedit-file--edit-a-file-from-compare) | Edit a file from Compare | Operation | M6 | Documented |
 | [`compare.range-diff`](compare.md#comparerange-diff--range-diff-two-versions-of-a-branch) | Range-diff: two versions of a branch | View | — | Documented |
 
 ## Conflicts
@@ -183,7 +183,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
 | [`conflict.list`](conflict.md#conflictlist--the-conflicted-files) | The conflicted files | View | — | Documented |
-| [`conflict.resolve`](conflict.md#conflictresolve--the-3-way-merge-tool) | The 3-way merge tool | View | M6 | Differs |
+| [`conflict.resolve`](conflict.md#conflictresolve--the-3-way-merge-tool) | The 3-way merge tool | View | M6 | Documented |
 | [`conflict.save`](conflict.md#conflictsave--save-the-output-and-mark-the-file-resolved) | Save the Output and mark the file resolved | Operation | M3 | Differs |
 | [`conflict.mark-resolved`](conflict.md#conflictmark-resolved--mark-files-resolved-as-they-are-on-disk) | Mark files resolved as they are on disk | Operation | M3 | Differs |
 | [`conflict.use-side`](conflict.md#conflictuse-side--use-the-current-or-the-incoming-version) | Use the current or the incoming version | Operation | — | Documented |
@@ -220,7 +220,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`diff.hex-diff`](diff.md#diffhex-diff--hex-diff) | Hex diff | View | M5 | Differs |
 | [`diff.hex-compare`](diff.md#diffhex-compare--compare-two-binaries-byte-by-byte) | Compare two binaries byte by byte | Derivation | — | Documented |
 | [`diff.lfs-from-cache`](diff.md#difflfs-from-cache--read-a-git-lfs-file-from-the-local-cache) | Read a Git LFS file from the local cache | Read | — | Documented |
-| [`diff.edit-file`](diff.md#diffedit-file--edit-a-file-in-ctrlgit) | Edit a file in CtrlGit | Operation | M6 | Differs |
+| [`diff.edit-file`](diff.md#diffedit-file--edit-a-file-in-ctrlgit) | Edit a file in CtrlGit | Operation | M6 | Documented |
 | [`diff.save-version-as`](diff.md#diffsave-version-as--save-the-version-shown-as-a-file) | Save the version shown as a file | Operation | — | Documented |
 | [`diff.open-in-diff-tool`](diff.md#diffopen-in-diff-tool--open-a-file-in-the-external-diff-tool) | Open a file in the external diff tool | Operation | — | Documented |
 | [`diff.open-folders-in-diff-tool`](diff.md#diffopen-folders-in-diff-tool--open-a-commit-or-a-comparison-in-the-diff-tool-as-folders) | Open a commit or a comparison in the diff tool as folders | Operation | — | Documented |
@@ -262,11 +262,11 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
 | [`history.file-history`](history.md#historyfile-history--file-history) | File history | View | M4 | Differs |
-| [`history.line-history`](history.md#historyline-history--history-of-selected-lines) | History of selected lines | View | M6 | Differs |
+| [`history.line-history`](history.md#historyline-history--history-of-selected-lines) | History of selected lines | View | M6 | Documented |
 | [`history.blame`](history.md#historyblame--blame) | Blame | View | M3 | Differs |
 | [`history.blame-age`](history.md#historyblame-age--blame-age-colours) | Blame age colours | Derivation | — | Documented |
 | [`history.file-as-committed`](history.md#historyfile-as-committed--the-file-as-a-commit-has-it) | The file as a commit has it | View | M4 | Differs |
-| [`history.files-tab`](history.md#historyfiles-tab--the-files-tab) | The Files tab | View | M6 | Differs |
+| [`history.files-tab`](history.md#historyfiles-tab--the-files-tab) | The Files tab | View | M6 | Documented |
 | [`history.search-code`](history.md#historysearch-code--search-code-at-a-commit) | Search code at a commit | View | — | Documented |
 
 ## Git hooks

@@ -233,7 +233,7 @@ pub(super) const SHORTCUTS: &[ShortcutDef] = &[
         keys: Keys::Of(&[Shortcut::Save]),
         action: "Save the File",
         context: "File / Compare / Merge Tool",
-        description: "Save the file being edited, or the merge tool's Output",
+        description: "Save the file being edited, or the merge tool's Output and mark it resolved",
     },
     ShortcutDef {
         keys: Keys::Of(&[Shortcut::StageAndNext]),

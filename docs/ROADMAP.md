@@ -179,9 +179,12 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   ([M5](spec/roadmap.md#m5--the-palette-says-why-and-runs-the-buttons-code)): 19 schede, i rischi RS7, RS8
   e RS10. Comandi offerti quando non possono girare, interruttori senza On/Off, comandi che non fanno
   ciò che fa il pulsante, `gh`/`glab`/`az` fuori dalla *Git Console*. Dopo M4. **M.**
-- [ ] **M6 — La guida dice il vero** ([M6](spec/roadmap.md#m6--the-guide-tells-the-truth)): 8 schede, il
+- [x] **M6 — La guida dice il vero** ([M6](spec/roadmap.md#m6--the-guide-tells-the-truth)): 8 schede, il
   rischio RS11. Per ognuna si sceglie se cambiare il codice o la guida; ci sono anche i testi che dicono
-  `"Working Copy"` invece di *working tree* (D26). **M.**
+  `"Working Copy"` invece di *working tree* (D26). **M.** Fatta il 18/12/2026 (fase 5 del piano 0.34; le tre schede
+  delle patch già prima, D26): `Esc` in modifica da Compare, `Ctrl+S` nel merge tool, la storia delle righe nella
+  vista del file di un commit, la lista *Files* riletta quando cambia l'indice; per i fine riga cambia il testo di
+  Settings (l'editor tiene quelli del file). RS11 tolto.
 - [ ] **Il confronto di tutte le 330 schede con il codice** (dalla fase 6 della 0.32, decisione di Matteo
   del 13/12/2026: dopo, quando lo decide). La fase 6 ha controllato le 86 schede *Differs*, le regole
   *Target* e i rischi, non le altre 244 schede riga per riga (funzione, punti d'ingresso, comandi git,
@@ -219,8 +222,7 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     il comando passa `-m "CtrlGit quick stash"` (`labels.rs:100-101`); quello di *Put Back* dice `git clean -f` ma il
     codice esegue `clean -fd` (`app/half_done.rs:308-310`); la descrizione dello spazio bianco dice che per lo stage
     delle righe serve acceso (`settings/appearance.rs:567`); i suggerimenti dello strumento di diff esterno non
-    nominano `diff.guitool` e `merge.guitool` (`settings/tools.rs:230`, `249`); la riga `Ctrl+S` di *Keyboard
-    Shortcuts* promette il salvataggio nel merge tool (`settings/shortcuts.rs:236`); un commento vecchio di `CiCache`
+    nominano `diff.guitool` e `merge.guitool` (`settings/tools.rs:230`, `249`); un commento vecchio di `CiCache`
     (`ci_status.rs:1250`).
   - **Colori di pericolo mancanti**: la riga della palette del force push non è nel colore di avviso
     (`modals/command_palette.rs:2356-2363`; i menu sì), e *Deinitialize Submodule…* non è rosso
