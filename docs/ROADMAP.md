@@ -2304,11 +2304,13 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   aggiunta. Se dice che la prima lettura completa ha già dato tutte le righe con il limite 100, la causa è nel core
   (`page_len`, la prima pagina tenuta in `repo.rs`), che queste note non seguono. **Fallito di nuovo** sulla CI
   macOS della PR #17 (18/12/2026), e il messaggio dice la causa: la prima lettura dà 100 righe, poi il grafo chiede
-  500 commit perché ha disegnato le righe 0..102 *near the end of 102* con il viewport a `[8510.9 8915.9]`, cioè
-  scorso in fondo; la pagina aggiunta porta le righe a 305. La richiesta viene da `load_more_commits`
-  (`refresh.rs:300`) chiamato dal disegno del grafo (`graph_tab.rs:1791`). **Prossimo passo**: capire perché su macOS
-  il grafo è scorso in fondo prima del controllo (una selezione o un *scroll to* che porta all'ultima riga, o
-  l'altezza della finestra di prova), e far controllare al test le righe prima che il grafo possa chiedere altro.
+  500 commit perché ha disegnato le righe 0..102 *near the end of 102*: l'area del grafo misurava `[8510.9 8915.9]`
+  (larghezza e altezza, `ui.clip_rect().size()`), cioè circa 8 900 pixel di altezza, abbastanza per disegnare tutte
+  le 102 righe in un fotogramma; la pagina aggiunta porta le righe a 305. La richiesta viene da `load_more_commits`
+  (`refresh.rs:300`) chiamato dal disegno del grafo (`graph_tab.rs:1791`). Ora il messaggio dice *clip size*.
+  **Prossimo passo**: capire perché su macOS la finestra di prova è così alta (la dimensione dello schermo che il
+  `Driver` dà a egui, o la scala), e farla uguale sui tre sistemi, o far controllare al test le righe prima del primo
+  disegno del grafo.
 - [ ] **Test instabile `submodules::e2e_a_nested_repository_with_no_commit_has_its_menu_off_before_its_panel_is_read`**
   (trovato nella fase 4b del piano 0.34, 18/12/2026, una volta in tre suite e2e intere sul nodo Linux, senza carico in
   più): *its panel was read already: the test checks nothing* (`submodules.rs:1991`). Il pannello è già letto quando il

@@ -216,8 +216,9 @@ mod tests {
         );
     }
 
-    /// A backtrace as macOS writes it (from the CI, 18/12/2026): bare names, the file relative
-    /// to the crate. The callers are still found, the capture itself left out.
+    /// A backtrace as macOS writes it: bare names, the file relative to the crate. Frames 0–5
+    /// as the CI gave them (18/12/2026, one std frame left out); 6–8, the way to a test, made
+    /// up in the same form. The callers are found, the capture itself left out.
     #[test]
     fn the_callers_of_a_macos_backtrace_are_named_from_their_files() {
         let trace = "   0: std::backtrace_rs::backtrace::libunwind::trace
