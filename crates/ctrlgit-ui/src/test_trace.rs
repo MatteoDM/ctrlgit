@@ -74,7 +74,11 @@ pub(crate) fn take_reason() -> Option<String> {
 /// The functions of this crate in `trace`, innermost first, up to the first of the test's own
 /// (a helper of the test, or the test): `CtrlGitApp::auto_load_pull_requests (app.rs:2477) <- …`.
 fn callers(trace: &Backtrace) -> String {
-    let trace = trace.to_string();
+    callers_in(&trace.to_string())
+}
+
+/// [`callers`] of a backtrace as `Display` writes it.
+fn callers_in(trace: &str) -> String {
     let mut frames: Vec<String> = Vec::new();
     let mut lines = trace.lines().peekable();
     while let Some(line) = lines.next() {
@@ -84,36 +88,45 @@ fn callers(trace: &Backtrace) -> String {
         if number.parse::<usize>().is_err() {
             continue;
         }
-        let at = lines
+        let raw_place = lines
             .peek()
-            .and_then(|next| next.trim().strip_prefix("at "))
-            .map(|place| {
-                let place = place.rsplit(['/', '\\']).next().unwrap_or(place);
-                // `file.rs:line:column` → `file.rs:line` (Windows gives no column).
-                match place.rsplit_once(':') {
-                    Some((kept, column))
-                        if kept.rsplit_once(':').is_some_and(|(_, line)| {
-                            line.parse::<u32>().is_ok() && column.parse::<u32>().is_ok()
-                        }) =>
-                    {
-                        kept
-                    }
-                    _ => place,
+            .and_then(|next| next.trim().strip_prefix("at "));
+        let at = raw_place.map(|place| {
+            let place = place.rsplit(['/', '\\']).next().unwrap_or(place);
+            // `file.rs:line:column` → `file.rs:line` (Windows gives no column).
+            match place.rsplit_once(':') {
+                Some((kept, column))
+                    if kept.rsplit_once(':').is_some_and(|(_, line)| {
+                        line.parse::<u32>().is_ok() && column.parse::<u32>().is_ok()
+                    }) =>
+                {
+                    kept
                 }
-            });
+                _ => place,
+            }
+        });
         // A method is `<ctrlgit_ui::app::CtrlGitApp>::name`, or `<Type as Trait>::name`.
         let function = match function.split_once(" as ") {
             Some((of, rest)) => format!("{of}{}", rest.split_once('>').map_or("", |(_, m)| m)),
             None => function.replace('>', ""),
         };
         let function = function.trim_start_matches('<');
-        let own = function.starts_with("ctrlgit_ui::test_trace::")
-            && !function.starts_with("ctrlgit_ui::test_trace::tests::");
+        // macOS names a function by itself (`read`, `{closure#0}`) and gives its file as
+        // `./src/app/refresh.rs`: the module is the file's.
+        let (function, driver_file) = match raw_place.and_then(module_of_file) {
+            Some(module) if !function.starts_with("ctrlgit_ui::") => (
+                format!("ctrlgit_ui::{module}::{function}"),
+                module == "app::e2e_tests",
+            ),
+            _ => (function.to_string(), false),
+        };
+        // The capture itself, not a caller.
+        let own = function.ends_with("::note_with_callers");
         if !function.starts_with("ctrlgit_ui::") || own {
             continue;
         }
         // The test's own code ends it; the driver's steps are on the way there.
-        let test = function.contains("e2e_tests") && !function.contains("Driver");
+        let test = function.contains("e2e_tests") && !function.contains("Driver") && !driver_file;
         let short: Vec<&str> = function
             .split("::")
             .filter(|piece| {
@@ -141,6 +154,21 @@ fn callers(trace: &Backtrace) -> String {
     }
 }
 
+/// The module of this crate a backtrace's `at` place is in: `./src/app/refresh.rs:300:9` →
+/// `app::refresh`; `None` for a file of another crate or of the standard library.
+fn module_of_file(place: &str) -> Option<String> {
+    let place = place.replace('\\', "/");
+    let rest = place
+        .strip_prefix("./src/")
+        .or_else(|| place.split_once("/ctrlgit-ui/src/").map(|(_, rest)| rest))?;
+    let file = rest.split_once(".rs").map_or(rest, |(file, _)| file);
+    let module: Vec<&str> = file
+        .split('/')
+        .filter(|piece| *piece != "mod" && *piece != "lib")
+        .collect();
+    Some(module.join("::"))
+}
+
 /// The `h0123456789abcdef` a symbol can end with.
 fn is_symbol_hash(piece: &str) -> bool {
     piece.len() == 17
@@ -166,15 +194,71 @@ mod tests {
     fn the_callers_are_named_with_their_type_and_line() {
         Probe.read();
         let said = notes("probe");
+        // macOS names a function without its type or module: they come from its file there.
+        let (read, test) = if cfg!(target_os = "macos") {
+            (
+                "test_trace::read",
+                "test_trace::the_callers_are_named_with_their_type_and_line",
+            )
+        } else {
+            (
+                "Probe::read",
+                "tests::the_callers_are_named_with_their_type_and_line",
+            )
+        };
         assert!(
-            said.starts_with("  1. read; from: Probe::read (test_trace.rs:"),
+            said.starts_with(&format!("  1. read; from: {read} (test_trace.rs:")),
             "{said}"
         );
         assert!(
-            said.contains(
-                " <- tests::the_callers_are_named_with_their_type_and_line (test_trace.rs:"
-            ),
+            said.contains(&format!(" <- {test} (test_trace.rs:")),
             "{said}"
+        );
+    }
+
+    /// A backtrace as macOS writes it (from the CI, 18/12/2026): bare names, the file relative
+    /// to the crate. The callers are still found, the capture itself left out.
+    #[test]
+    fn the_callers_of_a_macos_backtrace_are_named_from_their_files() {
+        let trace = "   0: std::backtrace_rs::backtrace::libunwind::trace
+             at /rustc/abc/library/std/src/../../backtrace/src/backtrace/libunwind.rs:117:9
+   1: <std::backtrace::Backtrace>::create
+             at /rustc/abc/library/std/src/backtrace.rs:331:13
+   2: note_with_callers
+             at ./src/test_trace.rs:38:21
+   3: load_more_commits
+             at ./src/app/refresh.rs:300:9
+   4: {closure#0}
+             at ./src/app/graph_tab.rs:1791:38
+   5: call_once<ctrlgit_ui::app::graph_tab::{impl#0}::render_graph_center::{closure_env#0}, (&mut egui::ui::Ui)>
+             at /rustc/abc/library/core/src/ops/function.rs:250:5
+   6: click_label
+             at ./src/app/e2e_tests/mod.rs:900:9
+   7: {closure#0}
+             at ./src/app/e2e_tests/branch_drag_and_drop.rs:696:13
+   8: run_isolated
+             at ./src/app/e2e_tests/mod.rs:100:5";
+        assert_eq!(
+            callers_in(trace),
+            "refresh::load_more_commits (refresh.rs:300) <- app::graph_tab (graph_tab.rs:1791) \
+             <- e2e_tests::click_label (mod.rs:900) <- e2e_tests::branch_drag_and_drop \
+             (branch_drag_and_drop.rs:696)"
+        );
+    }
+
+    #[test]
+    fn a_file_of_this_crate_names_its_module() {
+        assert_eq!(
+            module_of_file("./src/app/refresh.rs:300:9").as_deref(),
+            Some("app::refresh")
+        );
+        assert_eq!(
+            module_of_file(r"C:\a\crates\ctrlgit-ui\src\app\e2e_tests\mod.rs:3").as_deref(),
+            Some("app::e2e_tests")
+        );
+        assert_eq!(
+            module_of_file("/rustc/abc/library/core/src/ops/function.rs:250:5"),
+            None
         );
     }
 
