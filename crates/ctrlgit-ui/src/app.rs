@@ -115,14 +115,14 @@ type RefreshMessage = (
     refresh::RefreshAhead,
 );
 
-/// (repository root, `graph_rows_epoch` of the rows continued, commits asked, the page, its
-/// lanes laid out) sent by the thread that loads more commits into the graph.
+/// (repository root, `graph_rows_epoch` of the rows continued, commits asked, the page and its
+/// lanes laid out, or the panic that stopped them) sent by the thread that loads more commits
+/// into the graph.
 type MoreCommitsMessage = (
     String,
     u64,
     usize,
-    HistoryPage,
-    Option<crate::graph::full_layout::PageLayout>,
+    Result<(HistoryPage, Option<crate::graph::full_layout::PageLayout>), String>,
 );
 
 /// The commits loaded each time the graph is scrolled to its end.
@@ -432,6 +432,9 @@ fn delete_branch_job(name: &str) -> Option<QueuedJob> {
 pub enum RewordScope {
     /// The last commit: only its message changes.
     Head,
+    /// The last commit, where a rebase stopped at its `edit`: the message changes inside the
+    /// rebase, and an abort drops it with the rest (0.34 plan, D-B).
+    HeadAtEditStop,
     /// An older commit; what the rewrite involves is being read (`git branch -r --contains` can
     /// take seconds on a large repository: off the UI thread).
     Reading,
@@ -3561,22 +3564,43 @@ impl CtrlGitApp {
 
     /// Opens the reword dialog with the commit's full message and, for an older commit, what
     /// rewriting it involves.
+    ///
+    /// The last commit with an operation in progress is reworded only at a rebase's `edit` stop
+    /// of it, which the dialog says; any other stop is said in the status bar, before any
+    /// dialog (`ops::last_commit_reword`, 0.34 plan, D-B).
     fn open_reword_prompt(&mut self, hash: String) {
         let asked = hash.clone();
         self.read_once_then(
             "commit message",
-            move |root| commit_message(root, &asked),
-            move |app, message| match message {
-                Ok(message) => app.show_reword_prompt(hash, message),
+            move |root| {
+                let message = commit_message(root, &asked)?;
+                // Nothing in progress: no git process; otherwise whether it is the last commit.
+                let last = match ctrlgit_core::ops::last_commit_reword(root) {
+                    Ok(ctrlgit_core::ops::LastCommitReword::Plain) => None,
+                    last => ctrlgit_core::ops::is_head(root, &asked).then_some(last),
+                };
+                Ok::<_, ctrlgit_core::AppError>((message, last))
+            },
+            move |app, read| match read {
+                Ok((_, Some(Err(refusal)))) => app.set_status(refusal.to_string()),
+                Ok((message, last)) => {
+                    let at_edit_stop = matches!(
+                        last,
+                        Some(Ok(ctrlgit_core::ops::LastCommitReword::AtEditStop))
+                    );
+                    app.show_reword_prompt(hash, message, at_edit_stop);
+                }
                 Err(error) => app.set_status(format!("Could not read the commit message: {error}")),
             },
         );
     }
 
-    fn show_reword_prompt(&mut self, hash: String, message: String) {
+    fn show_reword_prompt(&mut self, hash: String, message: String, at_edit_stop: bool) {
         let is_head =
             self.repo_state.as_ref().and_then(|r| r.head.as_deref()) == Some(hash.as_str());
-        let impact = if is_head {
+        let impact = if is_head && at_edit_stop {
+            RewordScope::HeadAtEditStop
+        } else if is_head {
             RewordScope::Head
         } else {
             let (tx, repaint) = (self.reword_impact_tx.clone(), self.repaint.clone());

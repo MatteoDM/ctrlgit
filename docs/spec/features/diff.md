@@ -673,7 +673,9 @@ size. An image past
 - **Reads**: both versions, in process or by `git show <rev>:<path>` (`git show :<path>` for the index), a file in Git
   LFS from its cache (`diff.lfs-from-cache`).
 - **Plan**: only when the in-process reader cannot: `git show <rev>:<path>`.
-- **Thread**: background: read and decoded on a worker; a newer file wins.
+- **Thread**: background: read and decoded on a worker, a panic there caught and said on both sides; a newer file
+  wins. PNG, JPEG, GIF, WebP, BMP, ICO and TIFF are decoded by the `image` crate on every system (decision D-A of the
+  0.34 plan), SVG by resvg.
 - **After**: each side shows its dimensions and byte size; **Fit** or another file puts the images back in the centre.
 - **Uses**: `diff.lfs-from-cache`, `diff.show`, `history.file-history`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_visual_image_diffing_modes_and_interactions`,
@@ -681,7 +683,9 @@ size. An image past
   `…/diffs.rs::e2e_an_image_opened_as_a_file_shows_as_one_and_its_history_as_image_diffs`,
   `ctrlgit-ui/src/inspector/image_diff.rs::images_are_read_and_decoded_on_a_thread_and_a_newer_file_wins`,
   `…/image_diff.rs::overlaid_images_of_different_sizes_move_as_one`,
-  `…/image_diff.rs::the_left_and_middle_buttons_move_an_image_and_the_right_does_not`.
+  `…/image_diff.rs::the_left_and_middle_buttons_move_an_image_and_the_right_does_not`,
+  `…/image_diff.rs::diff_image_diff__a_bmp_an_ico_and_a_tiff_are_decoded`,
+  `…/image_diff.rs::diff_image_diff__a_panic_decoding_ends_the_loading_and_says_so`.
 
 Acceptance:
 
@@ -690,6 +694,8 @@ Acceptance:
 - [ ] At **1:1** an image larger than the view moves with a left or middle drag, not a right one; **Fit** centres it.
 - [ ] In Swipe and Onion Skin, images of different sizes move as one.
 - [ ] Nothing moves while the images load.
+- [ ] A BMP, an ICO and a TIFF of 2×1 pixels show their two pixels, on Linux, Windows and macOS.
+- [ ] A decoder that panics ends the loading with *CtrlGit hit an internal error* on both sides.
 
 ### `diff.hex-diff` — Hex diff
 

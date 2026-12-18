@@ -515,7 +515,7 @@ No secret is written to `config.json` (nor to its backups or to exported setting
 
 The external terminal is detected automatically (on Linux `$TERMINAL`, then `xdg-terminal-exec`, then common emulators such as `foot`, `gnome-terminal`, `ptyxis`, `alacritty`, `kitty`, `konsole`, `wezterm`, `xfce4-terminal` and `xterm`; Windows Terminal or `cmd.exe` on Windows, Terminal.app on macOS).
 
-A panic writes its message (and a backtrace when `RUST_BACKTRACE=1` is set) to stderr and to `ctrlgit_crash.log` in the system temp directory (`/tmp` on Linux, `%TEMP%` on Windows).
+A panic writes its message and a backtrace to stderr and to `ctrlgit_crash.log` in the system temp directory (`/tmp` on Linux, `%TEMP%` on Windows), however CtrlGit was started.
 
 CtrlGit draws with the GPU through wgpu. On Windows it uses DirectX 12, or OpenGL where the GPU has no DirectX 12 driver; the `WGPU_BACKEND` environment variable picks another graphics API (`dx12`, `vulkan` or `gl`). If the window never appears and there is no `ctrlgit_crash.log`, a graphics driver crashed: try another one with `WGPU_BACKEND`.
 

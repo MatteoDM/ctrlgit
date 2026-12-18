@@ -74,14 +74,8 @@ fn main() -> eframe::Result {
     // above: git starts those, and they run nothing of a repository's.
     ctrlgit_core::launch_env::forget_the_repository_of_the_environment();
 
-    std::panic::set_hook(Box::new(|info| {
-        let backtrace = std::backtrace::Backtrace::capture();
-        let msg = format!("PANIC: {}\nBacktrace:\n{:?}", info, backtrace);
-        // Crash log first, and never eprintln!: a failed write inside the hook panics again
-        // and Rust aborts the process (SIGABRT) before anything is recorded.
-        let _ = std::fs::write(std::env::temp_dir().join("ctrlgit_crash.log"), &msg);
-        let _ = writeln!(std::io::stderr(), "{}", msg);
-    }));
+    // A panic writes itself and its backtrace to `ctrlgit_crash.log` (ctrlgit_core::crash_log).
+    ctrlgit_core::crash_log::install();
 
     // `args_os`: a folder whose name is not Unicode (*Open With* on Linux) is a folder, not a
     // panic of `args`.

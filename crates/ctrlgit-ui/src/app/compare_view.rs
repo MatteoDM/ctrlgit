@@ -771,6 +771,11 @@ impl FileList {
     }
 }
 
+/// Set by a test: the thread that reads Compare's list panics.
+#[cfg(test)]
+pub(super) static PANIC_READING_COMPARE_FILES: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 impl CtrlGitApp {
     /// Starts reading the files changed between the Compare tab's two revisions. Both sides are
     /// resolved to commits first, so every diff then reads the same two commits and is cached
@@ -792,19 +797,28 @@ impl CtrlGitApp {
         let spawned = std::thread::Builder::new()
             .name("ctrlgit-compare".into())
             .spawn(move || {
-                // A side that doesn't resolve is left to `git diff`, which says why; the working
-                // tree is no commit.
-                let resolve = |rev: String| {
-                    if rev == ctrlgit_core::ops::WORKING_TREE {
-                        rev
-                    } else {
-                        resolve_commit(&root, &rev).unwrap_or(rev)
+                // A panic is an error of the list, as a failed `git diff` is: the list stops
+                // loading and says why (QA43).
+                let result = super::repo_work::run_caught(|| {
+                    #[cfg(test)]
+                    if PANIC_READING_COMPARE_FILES.load(std::sync::atomic::Ordering::Relaxed) {
+                        panic!("a bug in the list of Compare");
                     }
-                };
-                let (base, target) = (resolve(base), resolve(target));
-                let result = get_compare_files(&root, &base, &target)
-                    .map(|files| (base, target, files))
-                    .map_err(|e| e.to_string());
+                    // A side that doesn't resolve is left to `git diff`, which says why; the
+                    // working tree is no commit.
+                    let resolve = |rev: String| {
+                        if rev == ctrlgit_core::ops::WORKING_TREE {
+                            rev
+                        } else {
+                            resolve_commit(&root, &rev).unwrap_or(rev)
+                        }
+                    };
+                    let (base, target) = (resolve(base), resolve(target));
+                    get_compare_files(&root, &base, &target)
+                        .map(|files| (base, target, files))
+                        .map_err(|e| e.to_string())
+                })
+                .and_then(|read| read);
                 let _ = tx.send(CompareMessage::Files {
                     epoch,
                     root,

@@ -44,6 +44,28 @@ and stops if the section is missing.
   the undone reset again the same way: a mixed reset redone no longer writes over the files.
 
 ### Fixed
+- **The crash log has the backtrace**: `ctrlgit_crash.log` now holds where the panic happened whatever the
+  environment says; started from a menu, a dock or a file manager it said only *disabled backtrace*.
+- **Worktrees whose folder name starts or ends with a space**, or holds a line break, are listed with their real
+  folder: with Git 2.36 or newer the list is read with `git worktree list --porcelain -z`. Before, the spaces at the
+  end were cut, so the worktree could not be opened, removed or locked from the sidebar.
+- **An internal error while Compare reads its files, the graph reads its next page or the image viewer decodes an
+  image is said** (*CtrlGit hit an internal error …*) instead of a spinner that never stopped; the graph then reads
+  its history again whole, as it does when a page cannot be appended.
+- **BMP, ICO and TIFF images open in the image viewer** on every system, in the diff, in Files and in Compare's
+  previews. They said *Image decode error*, but for a BMP on Windows and a TIFF on macOS.
+- **Rewording the last commit while an operation is stopped** is done only where git says *You can amend the commit
+  now*: at an `edit` stop of a rebase (also after the commit was amended there), where the dialog says it is the
+  commit the rebase stopped at and that **Abort** drops the new message with the rest. At any other stop (a conflict, a `break`, a merge, a cherry-pick, a revert, a
+  bisect, `git am`) the status bar says why and no dialog opens. CtrlGit used to amend whatever commit HEAD was: at a
+  rebase stopped on a conflict, the commit before the step, which can be one of the branch rebased onto.
+- **Rewording an older commit in a repository with commits in ISO-8859-1** writes the reworded commit and the ones
+  after it in UTF-8, as `git rebase` does: authors, committers and messages converted, the `encoding` header gone,
+  and bytes that are not UTF-8 in a commit without that header read as ISO-8859-1, as git reads them. The reworded
+  commit used to keep its author's name in Latin-1 bytes, unreadable as UTF-8, and the commits after it said
+  ISO-8859-1 over a committer written in UTF-8. A commit in another encoding (ISO-8859-2, Shift_JIS…), or a
+  repository whose `i18n.commitEncoding` is not UTF-8, is refused with the reason before anything is written: the
+  interactive rebase editor, where git converts them, rewords it.
 - **Settings are no longer lost when CtrlGit runs in several windows, or when `config.json` cannot be read**: each
   save reads the file again and writes only what that window changed, under a lock between the windows, so a
   repository opened, trusted or hidden in one window is kept when another saves (the open tabs and the layout are

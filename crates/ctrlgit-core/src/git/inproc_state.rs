@@ -539,8 +539,8 @@ pub fn stash_output(root: &str) -> InprocResult<String> {
     Ok(out)
 }
 
-/// `git worktree list --porcelain` for a repository without linked worktrees, the common case;
-/// with linked worktrees git lists them.
+/// `git worktree list --porcelain -z` for a repository without linked worktrees, the common
+/// case; with linked worktrees git lists them.
 pub fn worktree_output(root: &str) -> InprocResult<String> {
     let repo = open(root)?;
     let linked = repo.common_dir().join("worktrees");
@@ -562,7 +562,7 @@ pub fn worktree_output(root: &str) -> InprocResult<String> {
         Some(name) => format!("branch {}", name.as_bstr()),
         None => "detached".to_string(),
     };
-    Ok(format!("worktree {path}\nHEAD {id}\n{branch}\n\n"))
+    Ok(format!("worktree {path}\0HEAD {id}\0{branch}\0\0"))
 }
 
 /// `git remote`: the names of the configured remotes, sorted.

@@ -11,6 +11,7 @@ pub mod config;
 mod config_merge;
 pub mod conflict_text;
 pub mod contained;
+pub mod crash_log;
 pub mod credential_cache;
 pub mod difftool;
 pub mod encoding;

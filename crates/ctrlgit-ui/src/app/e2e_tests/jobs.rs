@@ -148,6 +148,77 @@ fn e2e_a_panic_in_a_background_job_is_reported_and_work_goes_on() {
     );
 }
 
+/// A panic while Compare reads its list of files ends the loading and says what happened,
+/// as a failed `git diff` does: the spinner never stays (QA43).
+#[test]
+fn e2e_a_panic_reading_the_list_of_compare_ends_the_loading_and_says_so() {
+    run_isolated!(
+        "e2e_a_panic_reading_the_list_of_compare_ends_the_loading_and_says_so",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            crate::app::compare_view::PANIC_READING_COMPARE_FILES
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            d.app.compare_base = "HEAD~1".into();
+            d.app.compare_target = "HEAD".into();
+            d.click_label("Compare");
+            d.run_until("the list to stop loading", |app| !app.compare_files_loading);
+            let error = d.app.compare_error.clone().unwrap_or_default();
+            assert!(error.contains("internal error"), "{error}");
+            assert!(error.contains("a bug in the list of Compare"), "{error}");
+
+            // The next comparison reads its list.
+            crate::app::compare_view::PANIC_READING_COMPARE_FILES
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            d.app.start_compare();
+            d.run_until("the list", |app| {
+                !app.compare_files_loading && !app.compare_files.is_empty()
+            });
+            assert!(d.app.compare_error.is_none());
+        },
+    );
+}
+
+/// A panic while the graph reads its next page is said, and the rows are read again whole
+/// with the larger limit: never a page asked for and never answered, after which every page
+/// was read again whole (QA43).
+#[test]
+fn e2e_a_panic_reading_a_page_of_the_history_is_said_and_the_rows_are_read_again() {
+    run_isolated!(
+        "e2e_a_panic_reading_a_page_of_the_history_is_said_and_the_rows_are_read_again",
+        |area| {
+            let repo = long_history_repo(area);
+            let config = CtrlGitConfig {
+                initial_load_commits: 50,
+                repository_refresh_interval_seconds: 3600,
+                ..CtrlGitConfig::default()
+            };
+            crate::app::refresh::PANIC_READING_A_HISTORY_PAGE
+                .store(true, std::sync::atomic::Ordering::Relaxed);
+            let mut d = Driver::open_with_config(&repo, config);
+            d.run_until("the first rows", |app| {
+                !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.has_more)
+            });
+            let limit = d.app.commit_limit;
+            d.app.load_more_commits(crate::app::MORE_COMMITS_PAGE);
+            d.run_until("the page's answer", |app| {
+                app.more_commits_epoch.is_none() && !app.is_refreshing
+            });
+            let status = status_text(&d.app);
+            assert!(status.contains("internal error"), "{status}");
+            assert!(status.contains("a bug in the history page"), "{status}");
+            assert!(d.app.commit_limit >= limit + crate::app::MORE_COMMITS_PAGE);
+            d.run_until("the rows read again whole", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.rows.len() >= limit + crate::app::MORE_COMMITS_PAGE)
+            });
+        },
+    );
+}
+
 /// A refresh that started while a local job ran read the repository before it finished: its
 /// answer is dropped, and a new refresh reads the result.
 #[test]

@@ -2391,3 +2391,33 @@ la cartella per nome come git (il nome dal `.gitmodules` del commit, la cartella
 con quel nome, altrimenti il percorso). Limite detto nella guida: un sottomodulo aggiunto e tolto dentro i commit
 spinti resta fuori. Test: `submodule_push_first__a_branch_not_checked_out_that_records_a_submodule_is_checked`,
 `submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder`.
+
+### 60. Il reword dell'ultimo commit a un'operazione ferma, e il reword in un'altra codifica (piano della 0.34, fase 4, 18/12/2026)
+
+**L'ultimo commit con un'operazione ferma (D-B).** CtrlGit faceva `commit --amend --only` sul commit di `HEAD` senza
+guardare l'operazione. Provato con Git 2.56: `commit --amend` funziona a un `edit` ("You can amend the commit now"), a
+un `break` e dopo un `exec` fallito; git lo rifiuta durante un merge e un cherry-pick ("cannot amend"). Due casi
+pericolosi: a un rebase fermo su un conflitto già risolto e in stage git riformula il commit prima del passo, che al
+primo passo è un commit del ramo su cui si fa il rebase (`main2` riscritto dentro `side`); durante un revert lo
+permette e cancella `REVERT_HEAD`, cioè il revert. Regola decisa da Matteo (18/12/2026): permesso solo a un `edit`
+del rebase dell'ultimo commit (`rebase-merge/amend` uguale a `HEAD`, la stessa condizione della fase 1, o un
+commit con gli stessi genitori: dopo un amend allo stop git lascia `amend` com'era e permette un altro amend; trovato
+dalla contro-revisione), con il
+dialogo che lo dice e che *Abort* butta anche il messaggio; rifiutato con il motivo, nella barra di stato e prima del
+dialogo, a ogni altra fermata (conflitto, `break`, `exec`, merge, cherry-pick, revert, bisect, `git am`).
+`ops::last_commit_reword`. Test: `tests/reword_during_operation.rs`,
+`commit_reword__e2e_the_last_commit_is_named_at_an_edit_stop_and_refused_during_a_merge`.
+
+**Il reword di un commit vecchio in un'altra codifica.** `rewrite_commit_object` sul commit riformulato toglieva
+`encoding` ma copiava la riga `author` con i byte Latin-1 grezzi (un nome non UTF-8 in un commit ormai UTF-8), e sui
+discendenti teneva `encoding ISO-8859-1` sopra il committer UTF-8 di `git var`. Provato con Git 2.56: `git rebase -i`
+che riformula un commit scrive lui e i discendenti in UTF-8 senza intestazione (`repo_logmsg_reencode` verso
+`i18n.commitEncoding`), e un commit senza intestazione con byte non UTF-8 lo corregge leggendo quei byte come
+ISO-8859-1 (`verify_utf8`, con l'avviso *commit message did not conform to UTF-8*). Regola decisa da Matteo
+(18/12/2026): lo stesso in-process per UTF-8 e ISO-8859-1 con i suoi nomi (byte per carattere, come iconv), la
+correzione di `verify_utf8` portata così com'è (`find_invalid_utf8`: sequenze troppo lunghe o corte, forme
+sovralunghe, surrogati, oltre U+10FFFF, U+xxFFFE/U+xxFFFF, U+FDD0–U+FDEF); rifiuto prima di scrivere per un commit in
+un'altra codifica (o un ISO-8859-1 con un NUL, che git taglia) e per `i18n.commitEncoding` diverso da UTF-8, con il
+rebase interattivo come via (lì converte git). Test: `tests/reword_encodings.rs` (tre commit Latin-1, uno senza
+intestazione: uguali byte per byte, committer a parte, a ciò che scrive `git rebase -i`),
+`commit_reword__a_commit_is_written_again_in_utf8_as_git_writes_it`.

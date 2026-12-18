@@ -106,9 +106,9 @@ by every test binary through `tests/common`, points `GIT_CONFIG_GLOBAL` and `GIT
 empty files of the process's own before `main`. A new integration test file starts with
 `mod common;` (`tests/source_texts.rs` checks it).
 
-Both run tasks set `RUST_BACKTRACE=1`: if the app panics, the terminal shows where. The same report
-is written to `ctrlgit_crash.log` in the system temporary folder (`/tmp` on Linux, `%TEMP%` on
-Windows). Every git command the app runs is printed in the terminal (`[git] <repo> $ git …`) and
+Both run tasks set `RUST_BACKTRACE=1`: if the app panics, the terminal shows where. The same report,
+backtrace included whatever the environment says (`ctrlgit_core::crash_log`), is written to
+`ctrlgit_crash.log` in the system temporary folder (`/tmp` on Linux, `%TEMP%` on Windows). Every git command the app runs is printed in the terminal (`[git] <repo> $ git …`) and
 listed in the in-app console (`Ctrl+J`).
 
 Closing the window ends the task. To restart after a code change, run the task again: it recompiles

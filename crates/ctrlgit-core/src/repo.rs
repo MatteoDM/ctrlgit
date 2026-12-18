@@ -1852,6 +1852,24 @@ pub fn refs_with_git(root: &str) -> AppResult<String> {
     Ok(fixed)
 }
 
+/// The first git whose `worktree list --porcelain` takes `-z`: before it, a path is written as
+/// it is, and one with a line break in its name reads as two lines.
+pub const WORKTREE_LIST_Z_GIT: (u32, u32) = (2, 36);
+
+/// `git worktree list --porcelain`, with `-z` from git 2.36 ([`WORKTREE_LIST_Z_GIT`]): each
+/// path as it is, whatever it holds (spaces at its ends, a line break). An older git, or one
+/// whose version can't be read, lists without it. [`parse_worktrees`] reads both.
+pub(crate) fn worktree_list_with_git(root: &str) -> AppResult<String> {
+    let nul = crate::ops::git_version(root)
+        .is_some_and(|(major, minor, _)| (major, minor) >= WORKTREE_LIST_Z_GIT);
+    let args: &[&str] = if nul {
+        &["worktree", "list", "--porcelain", "-z"]
+    } else {
+        &["worktree", "list", "--porcelain"]
+    };
+    git_exec(root, args)
+}
+
 /// `git worktree list --porcelain` as `read` gives it, read a second time when the first read
 /// fails. git dies with "failed to read '.git/worktrees/<name>/locked'" when an unlock deletes
 /// that file between git's look for it and its read, and a refresh does not wait for the lock
@@ -1877,10 +1895,11 @@ pub(crate) fn worktree_listing(mut read: impl FnMut() -> AppResult<String>) -> A
 /// there is listed detached, and is still checked out there to git.
 pub fn read_worktrees(root: &str) -> AppResult<Vec<Worktree>> {
     let listing = worktree_listing(|| {
-        read_or_git(
+        read_or(
             root,
             inproc_state::worktree_output,
-            &["worktree", "list", "--porcelain"],
+            "worktree list --porcelain",
+            || worktree_list_with_git(root),
         )
     })?;
     let mut worktrees = parse_worktrees(&listing, root);

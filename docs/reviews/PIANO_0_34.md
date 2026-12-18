@@ -62,7 +62,7 @@ falso (`diff.hex-diff`, fase 8).
 | 2c | Lo stato che resta dal repository precedente, i casi trovati dalla verifica del registro nella 2b: il fetch in background di A che fa B occupato (`auto_fetch_running`), lo spinner del blame che non finisce in B (`diff_blame_source`), l'ultima frase di A nella barra di B (`status_message`), i job di A che tengono aperto il merge tool di B (`local_jobs_pending`), i commit di un cherry-pick di A selezionati in ritardo (`picked_commits`) | S–M | fatta: 18/12/2026, i cinque casi corretti, ognuno con un e2e A → cambio → B in `e2e_tests/switched.rs` che fallisce prima: il fetch porta la sua radice, la fonte del blame si azzera, la frase della barra di A è ridetta nominando A (una frase che nomina già il suo repository non è nominata di nuovo), i job contati per radice, i commit di un cherry-pick selezionati solo sopra la selezione da cui è partito (anche al ritorno, mai dopo); nel registro di `repo_windows.rs` il gruppo a parte non c'è più; dalla contro-revisione anche `half_done_due` non più azzerato dalla fine di un lavoro di un altro repository, il Performance Report che non parte durante un fetch di qualsiasi repository, un cherry-pick ricordato per repository; una voce nuova in roadmap (il fallimento del fetch di un repository non mostrato) |
 | 3 | M2, prima parte: `config.json` letto e salvato senza perdite (Q4, Q5, Q5b) | M | fatta: 18/12/2026, `settings.read` e `settings.save` *Documented* (D28, D29); ogni salvataggio rilegge il file sotto un lock fra processi e fa un merge a tre (liste voce per voce, chiavi della finestra di chi salva); un file che c'è ma non si legge è riletto 5 volte e poi mai scritto, uscita compresa, con la barra *Settings are not being saved*, **Retry**, **Show in Folder** e il comando della palette; backup datati, i 10 più recenti; i valori di una versione più nuova riscritti com'erano; niente più scrittura sul posto quando il rename fallisce; gli errori dei salvataggi detti nella barra di stato; il cursore salva al rilascio (prima 26 salvataggi in un trascinamento, dopo 1: Linux, e Windows dove il trascinamento intero passa da 74,2 a 43,9 ms); i due criteri d'uscita di M2 su `config.json` con i loro test, che falliscono senza la correzione; RS3 tiene solo `commit-messages.json`, il cursore esce da RS4, T12 mitigato; tre contro-revisioni, 16 punti corretti (7, 6 e 3), quelli di comportamento con un test; una voce nuova in roadmap (ciò che la fase lascia fuori su `config.json`) |
 | 3b | M2, seconda parte: l'import, `ctrlgit.ai` letto a metà, `commit-messages.json` (Q6), i test isolati (RS13) | M | fatta: 18/12/2026, `settings.import` *Documented*: chiede in fondo a Settings, copia `config.json` in un backup datato (senza copia non importa), tiene ciò che *Reset Defaults* tiene e aggiunge dal file solo ciò che manca, mai un token; *Preferences: Import Settings…* nella palette; `ctrlgit.ai` letto campo per campo (un `enabled`, `provider` o `endpoint` illeggibile tiene l'AI spenta); `commit-messages.json` alla versione 2 con il test sul file registrato dalla 0.33, copie datate, taglio invece della sostituzione, lock e merge per repository fra istanze, *Clear History* che vale anche per i messaggi dell'altra finestra (D30, era Q6); la lista del portachiavi riletta prima di scriverla; i test di `ctrlgit-core` senza la configurazione git di chi li lancia (`src/test_isolation.rs` prima di `main`) e l'helper unico del flag `inproc`; `CTRLGIT_CONFIG_DIR` con un servizio del portachiavi suo; RS2, RS3 e RS13 tolti, M2 chiusa; `inproc_setting` senza causa provata (40 giri sotto carico passati, resta la regola delle tre suite); una contro-revisione, 9 punti: 3 di comportamento corretti con un test (l'AI con un provider illeggibile, *Clear History* fra finestre, la cartella dei test in `/tmp` condivisa), 5 di documenti corretti, 2 nella voce nuova in roadmap (il lock della lista del portachiavi, la lettura all'avvio; con ciò che la fase 3b lascia fuori) |
-| 4 | Ciò che rompe l'app: crash log senza backtrace, worktree con `-z`, thread senza `run_caught`, immagini, reword a metà operazione | M | da fare |
+| 4 | Ciò che rompe l'app: crash log senza backtrace, worktree con `-z`, thread senza `run_caught`, immagini, reword a metà operazione | M | fatta: 18/12/2026, i sei punti corretti, ognuno con il suo test che fallisce prima: il crash log con il backtrace anche senza `RUST_BACKTRACE` (QA48 con test, fuori da RS14), le worktree con `-z` da git 2.36 (provato con 2.56 e 2.35.8), i due thread con `run_caught` e in più il thread del visore delle immagini, BMP, ICO e TIFF accesi (D-A, +713 KiB), il reword dell'ultimo commit solo a un `edit` (D-B), il reword di un commit vecchio scritto in UTF-8 come `git rebase` (byte per byte); i testi e i colori della voce restano alla fase 8, `⌘H` con la voce C6. Contro-revisione: un secondo reword a un `edit` dopo un amend era rifiutato (corretto, con test), gli avatar dalla rete decodificavano anche BMP/ICO/TIFF (tornati ai quattro formati, con test), il CRLF del vecchio formato delle worktree (corretto); tre punti minori scritti in roadmap. Verify: suite Linux 3456 passati, 1 fallito (`tests/crash_log.rs` senza `mod common;`), Windows 3347 passati, 2 falliti (lo stesso e `worktree_list` col prefisso `\\?\`): corretti, i tre binari verdi su Linux e su Windows; clippy Linux, Windows e macOS in cross, fmt, `check.sh` puliti |
 | 5 | M6: la guida dice il vero (5 schede: per ognuna si sceglie se cambia il codice o la guida) | S–M | da fare |
 | 6a | M3, prima parte: il conteggio per thread; le letture di `git config` e del disco di Settings, apertura, storia (il kernel fino in fondo: ISO-8859-1, righe più leggere), AI | M–L | da fare |
 | 6b | M3, seconda parte: i `git add` dei conflitti in coda, rerere, pannello dell'operazione, `update-refs`, push dei sottomoduli | M | da fare |
@@ -882,3 +882,41 @@ repository lo sostituisce: non seleziona niente (serve la lista dei commit fatti
   CtrlGit); nel file di una versione più nuova l'interruttore e il campo restano com'erano.
 - **Clear History** dimentica nel file anche i messaggi che l'altra finestra aveva scritto per quel repository
   (`save_clearing`), dalla contro-revisione: prima tornavano al riavvio.
+
+### 18/12/2026, fase 4 (D-A, D-B e la regola del punto 6: le tre proposte, tutte e tre sì)
+
+- **D-A, le immagini BMP, ICO e TIFF**: accese nel crate `image` su tutti e tre i sistemi. Misurato sul nodo Linux: il
+  binario release senza simboli passa da 77,5 a 78,2 MB (+713 KiB, +0,9 %); nessun crate nuovo nel `Cargo.lock`
+  (macOS compilava già il decoder TIFF per `arboard`, Windows quello BMP). Il decoder TIFF è Rust puro (LZW, Deflate,
+  fax CCITT, JPEG nel TIFF); lo tengono il limite di allocazione di `image` (512 MiB), i 64 Mpixel dell'anteprima e,
+  aggiunto in questa fase, il panic preso nel thread del visore, che non l'aveva (lo spinner restava).
+  Gli avatar, che vengono dalla rete, decodificano solo PNG, JPEG, GIF e WebP come prima (`PICTURE_FORMATS`; trovato
+  dalla contro-revisione).
+- **D-B, riformulare l'ultimo commit con un'operazione ferma**: permesso solo a un `edit` del rebase dell'ultimo commit
+  (`rebase-merge/amend` uguale a `HEAD`, la condizione della fase 1, o un commit con i suoi stessi genitori: un amend
+  allo stop lascia `amend` com'era e git ne permette un altro; un `reset HEAD^` resta rifiutato), con il dialogo che
+  dice *The rebase stopped at
+  this commit to edit it: the new message is part of the rebase, and Abort drops it with the rest.*; rifiutato con il
+  motivo nella barra di stato, prima del dialogo, a ogni altra fermata (conflitto, `break`, `exec`, merge,
+  cherry-pick, revert, bisect, `git am`). Provato con Git 2.56: git permette l'amend anche a `break` ed `exec`, e a un
+  conflitto già risolto riformula il commit prima del passo (al primo passo un commit di `main`); durante un revert lo
+  permette e cancella il revert. Matteo ha scelto la regola più stretta di git.
+- **Il punto 6, il reword in un'altra codifica**: i commit riscritti in UTF-8 come `git rebase` (provato con Git 2.56,
+  uguali byte per byte a parte il committer): ISO-8859-1 e i suoi nomi convertiti byte per carattere come iconv,
+  l'intestazione tolta; i byte non UTF-8 di un commit senza intestazione letti come ISO-8859-1 come fa `verify_utf8`;
+  un'altra codifica, un ISO-8859-1 con un NUL o `i18n.commitEncoding` diverso da UTF-8 rifiutati prima di scrivere,
+  con il rebase interattivo come via.
+
+### 18/12/2026, fase 4 (decisioni prese durante la fase)
+
+- **Il crash log** sta in `ctrlgit_core::crash_log` (`install`, `install_at`, `report`), installato da `main`: il test
+  riparte come figlio di sé stesso senza `RUST_BACKTRACE`, perché l'aggancio dei panic e la lettura della variabile
+  valgono per tutto il processo. Il backtrace è scritto con `{}` invece di `{:?}`: lo stesso formato del terminale.
+- **La versione di git per `-z`** è quella di `ops::git_version` (una volta per eseguibile, o dal controllo di git
+  della finestra), come `--update-refs`; senza una versione letta si usa il formato senza `-z`. La lettura in-process
+  (nessun worktree collegato) scrive lo stesso formato con `-z`, e `parse_worktrees` legge i due. Anche
+  `checked_out_in_another_worktree` (`ops/submodule.rs`), che usava `-z` sempre e su un git prima della 2.36 falliva
+  (il sottomodulo contava come estratto altrove), passa di lì. Nessun processo in più per refresh.
+- **La pagina della storia dopo un panic**: detto nella barra di stato dopo la rilettura (*Loading more commits failed:
+  CtrlGit hit an internal error …*), e la storia riletta intera con il limite più grande, come per una pagina che non
+  si può aggiungere.

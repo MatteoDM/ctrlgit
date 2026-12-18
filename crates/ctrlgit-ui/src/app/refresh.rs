@@ -3,6 +3,11 @@
 
 use super::*;
 
+/// Set by a test: the thread that reads a page of the history panics.
+#[cfg(test)]
+pub(super) static PANIC_READING_A_HISTORY_PAGE: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 impl CtrlGitApp {
     /// What the graph hides now, as the configuration keeps it.
     fn hidden_refs(&self) -> HiddenRefs {
@@ -304,22 +309,35 @@ impl CtrlGitApp {
         std::thread::Builder::new()
             .name("ctrlgit-bg-history".into())
             .spawn(move || {
-                let page = load_more_history(&root, cursor, count);
-                let layout = lay_out_page(&page, start);
-                let _ = tx.send((root, epoch, count, page, layout));
+                // A panic is said, and the rows are read again whole, as for a page that
+                // cannot be appended (QA43): never a page asked for and never answered.
+                let read = repo_work::run_caught(|| {
+                    #[cfg(test)]
+                    if PANIC_READING_A_HISTORY_PAGE.load(std::sync::atomic::Ordering::Relaxed) {
+                        panic!("a bug in the history page");
+                    }
+                    let page = load_more_history(&root, cursor, count);
+                    let layout = lay_out_page(&page, start);
+                    (page, layout)
+                });
+                let _ = tx.send((root, epoch, count, read));
             })
             .ok();
     }
 
     /// Appends a page of commits loaded by [`Self::load_more_commits`] to the rows it continues.
     pub(super) fn apply_more_commits(&mut self, ctx: &egui::Context) {
-        while let Ok((root, epoch, count, page, layout)) = self.more_commits_rx.try_recv() {
+        while let Ok((root, epoch, count, read)) = self.more_commits_rx.try_recv() {
             if self.more_commits_epoch == Some(epoch) {
                 self.more_commits_epoch = None;
             }
             if root != self.repo_root || epoch != self.graph_rows_epoch {
                 continue; // the rows were read again meanwhile, with a cursor of their own
             }
+            let (page, layout, failed) = match read {
+                Ok((page, layout)) => (page, layout, None),
+                Err(error) => (HistoryPage::Reload, None, Some(error)),
+            };
             let Some(repo) = self.repo_state.as_mut() else {
                 continue;
             };
@@ -351,6 +369,14 @@ impl CtrlGitApp {
                 HistoryPage::Reload => {
                     self.commit_limit += count;
                     self.refresh_state();
+                    if let Some(error) = failed {
+                        // Said once the rows are read again, instead of *Repository refreshed*.
+                        self.status_after_refresh = Some(AfterRead {
+                            message: format!("Loading more commits failed: {error}"),
+                            root: self.repo_root.clone(),
+                            named: false,
+                        });
+                    }
                 }
             }
             ctx.request_repaint();
