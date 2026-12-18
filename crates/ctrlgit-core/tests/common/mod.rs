@@ -5,10 +5,13 @@
 //! and the benchmarks already did): `core.fsmonitor=true` in the user's file started a file
 //! system monitor daemon in every test repository, which kept the folder open on Windows (it
 //! could not be removed) and kept git's untracked cache right (a stale one could not be made);
-//! Git for Windows' system file turns `core.autocrlf` on. The commands of CtrlGit the tests call
-//! still read both, as they do for the user.
+//! Git for Windows' system file turns `core.autocrlf` on. Since phase 3b of the 0.34 plan the
+//! commands of CtrlGit the tests call read neither (RS13): [`isolation`], before `main`.
 
 #![allow(dead_code)]
+
+#[path = "../../src/test_isolation.rs"]
+mod isolation;
 
 use std::path::PathBuf;
 use std::process::Command;
@@ -27,17 +30,10 @@ pub fn isolated(command: &mut Command) -> &mut Command {
         .env("GIT_CONFIG_GLOBAL", empty_config())
 }
 
-/// An empty file to stand for the user's global configuration.
+/// An empty file to stand for the user's global configuration: the process's own, in a folder
+/// only its user can write ([`isolation::fixture_config`]).
 fn empty_config() -> PathBuf {
-    let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
-    if !empty.exists() {
-        // Created, never truncated: another test may be reading it.
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&empty);
-    }
-    empty
+    isolation::fixture_config()
 }
 
 /// Writes `script` to `path` as an executable that a test then starts directly.
@@ -109,5 +105,36 @@ pub fn make_ssh_key(path: &std::path::Path) -> bool {
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(20)),
         }
+    }
+}
+
+/// The in-process reads switched on or off for the whole process ([`in_process_reads`]): only one
+/// test of a binary at a time, and on again after it, a failure too.
+pub struct InProcessReads {
+    _turn: std::sync::MutexGuard<'static, ()>,
+}
+
+impl InProcessReads {
+    /// Reads in process (`true`) or with git (`false`) until the next call, or the end.
+    pub fn set(&self, in_process: bool) {
+        ctrlgit_core::git::inproc::set_enabled(in_process);
+    }
+}
+
+impl Drop for InProcessReads {
+    fn drop(&mut self) {
+        ctrlgit_core::git::inproc::set_enabled(true);
+    }
+}
+
+/// The switch of the in-process reads (`inproc::set_enabled`), which every thread of the
+/// process reads: a test that compares both ways holds it, so two such tests never turn it
+/// off under each other, and it is on again when the test ends however it ends.
+pub fn in_process_reads() -> InProcessReads {
+    static SWITCH: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    InProcessReads {
+        _turn: SWITCH
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
     }
 }

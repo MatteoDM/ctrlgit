@@ -1,6 +1,8 @@
 //! The forge tokens CtrlGit takes from the environment go only to the server they are for. A
 //! file of its own: it sets environment variables, which every test of a binary shares.
 
+mod common;
+
 use ctrlgit_core::forge::{ForgeProvider, get_saved_forge_token};
 
 #[test]

@@ -9,6 +9,8 @@
 //! administrator). Without it the tests say they are skipped.
 #![cfg(windows)]
 
+mod common;
+
 use ctrlgit_core::contained::{Refusal, read_regular_file_within};
 use std::os::windows::fs::{symlink_dir, symlink_file};
 use std::path::{Path, PathBuf};

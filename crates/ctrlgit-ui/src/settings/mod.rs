@@ -347,6 +347,11 @@ pub struct SettingsState {
     pub feedback_message: Option<(String, Instant)>,
     /// *Reset Defaults* was pressed and waits for its confirmation.
     pub confirm_reset: bool,
+    /// A settings file chosen for **Import…**, read and found valid, waiting for its
+    /// confirmation in the footer (`settings.import`).
+    pub confirm_import: Option<std::path::PathBuf>,
+    /// **Import settings** was pressed: the app imports the file of `confirm_import`.
+    pub import_now: bool,
     /// Height of the sidebar's footer (version, folder, export, import, reset) in the last
     /// frame: the categories scroll above it, and it stays in view in a short window.
     sidebar_footer_height: f32,
@@ -507,6 +512,8 @@ impl Default for SettingsState {
             save_when_released: false,
             feedback_message: None,
             confirm_reset: false,
+            confirm_import: None,
+            import_now: false,
             sidebar_footer_height: 90.0,
             body_shown_for: None,
             confirm_clear_repositories: false,
@@ -616,6 +623,8 @@ impl SettingsState {
             save_error: _,
             feedback_message: _,
             confirm_reset: _,
+            confirm_import: _,
+            import_now: _,
             sidebar_footer_height: _,
             body_shown_for: _,
             confirm_clear_repositories: _,
@@ -753,34 +762,25 @@ impl SettingsState {
         }
     }
 
-    pub fn import_settings_from_path(
+    /// The file chosen for **Import…**: read and checked, then asked about in the footer
+    /// ([`SettingsState::confirm_import`]). A file that is not a settings file is said at once,
+    /// with nothing asked.
+    pub fn ask_to_import(
         &mut self,
-        ctx: &egui::Context,
-        config: &mut CtrlGitConfig,
+        config: &CtrlGitConfig,
         path: &std::path::Path,
     ) -> Result<(), String> {
+        // Nothing imported is saved while config.json could not be read (`settings.read`).
+        if config.file_unread.is_some() {
+            let msg = "Failed to import settings: the settings file could not be read: retry reading it first"
+                .to_string();
+            self.feedback_message = Some((msg.clone(), Instant::now()));
+            return Err(msg);
+        }
         match import_config_from_path(path, Some(config)) {
-            Ok(report) => {
-                *config = report.config;
-                self.sync_inputs_from_config(config);
-                crate::theme::apply_zoom(ctx, config.ui_zoom_factor);
-                apply_theme(ctx, &resolve_config_theme(config));
-                set_editor_settings(config.editor_font_size, config.editor_tab_size);
-                crate::theme::set_ui_font_size(ctx, config.ui_font_size);
-                self.saved(save_config(config));
-                let msg = if report.had_warnings {
-                    format!(
-                        "Imported settings (schema v{}, invalid values repaired)",
-                        report.source_schema_version
-                    )
-                } else {
-                    format!(
-                        "Imported settings from {} (schema v{})",
-                        path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
-                        report.source_schema_version
-                    )
-                };
-                self.feedback_message = Some((msg, Instant::now()));
+            Ok(_) => {
+                self.confirm_reset = false;
+                self.confirm_import = Some(path.to_path_buf());
                 Ok(())
             }
             Err(err) => {
@@ -789,6 +789,64 @@ impl SettingsState {
                 Err(msg)
             }
         }
+    }
+
+    /// Imports the file the footer's question was answered for (`settings.import`): a dated
+    /// copy of `config.json` first, then the preferences of the file, what belongs to this
+    /// machine kept ([`ctrlgit_core::config::import_config_from_str`]). What the status bar says;
+    /// `None` when nothing was asked.
+    pub fn import_confirmed(
+        &mut self,
+        ctx: &egui::Context,
+        config: &mut CtrlGitConfig,
+    ) -> Option<Result<String, String>> {
+        if !std::mem::take(&mut self.import_now) {
+            return None;
+        }
+        let path = self.confirm_import.take()?;
+        let failed = |state: &mut Self, err: String| {
+            let msg = format!("Failed to import settings: {err}");
+            state.feedback_message = Some((msg.clone(), Instant::now()));
+            Err(msg)
+        };
+        // Read again: the settings may have changed while the question was shown.
+        let report = match import_config_from_path(&path, Some(config)) {
+            Ok(report) => report,
+            Err(err) => return Some(failed(self, err.to_string())),
+        };
+        let backup = match ctrlgit_core::config::back_up_config_file() {
+            Ok(backup) => backup,
+            Err(err) => return Some(failed(self, err.to_string())),
+        };
+        *config = report.config;
+        self.sync_inputs_from_config(config);
+        crate::theme::apply_zoom(ctx, config.ui_zoom_factor);
+        apply_theme(ctx, &resolve_config_theme(config));
+        set_editor_settings(config.editor_font_size, config.editor_tab_size);
+        crate::theme::set_ui_font_size(ctx, config.ui_font_size);
+        self.saved(save_config(config));
+        let msg = if report.had_warnings {
+            format!(
+                "Imported settings (schema v{}, invalid values repaired)",
+                report.source_schema_version
+            )
+        } else {
+            format!(
+                "Imported settings from {} (schema v{})",
+                path.file_name().and_then(|n| n.to_str()).unwrap_or("file"),
+                report.source_schema_version
+            )
+        };
+        self.feedback_message = Some((msg, Instant::now()));
+        let status = match backup {
+            Some(backup) => format!(
+                "Imported settings from {}. The settings as they were are in {}.",
+                path.display(),
+                backup.display()
+            ),
+            None => format!("Imported settings from {}", path.display()),
+        };
+        Some(Ok(status))
     }
 }
 
@@ -839,10 +897,14 @@ pub fn render_settings_sidebar(ui: &mut Ui, state: &mut SettingsState, config: &
         // them when they all fit above it, or else follows them in the scrolling list.
         let row_pitch = CATEGORY_ROW_H + ui.spacing().item_spacing.y;
         let categories_height = SettingsCategory::all().len() as f32 * row_pitch + 8.0;
-        let pinned = ui.available_height() - state.sidebar_footer_height >= categories_height;
+        // The footer starts one item's spacing below the list: counted, or a tall footer (the
+        // question of Import…) ran past the bottom of the panel.
+        let list_room =
+            ui.available_height() - state.sidebar_footer_height - ui.spacing().item_spacing.y;
+        let pinned = list_room >= categories_height;
         let mut scroll = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if pinned {
-            scroll = scroll.max_height(ui.available_height() - state.sidebar_footer_height);
+            scroll = scroll.max_height(list_room);
         }
         scroll.show(ui, |ui| {
             render_settings_categories(ui, state);
@@ -1040,8 +1102,39 @@ fn render_settings_footer(ui: &mut Ui, state: &mut SettingsState, config: &mut C
                 .clicked()
         {
             state.confirm_reset = true;
+            state.confirm_import = None;
         }
     });
+    // Asked in place, as Reset: the file's preferences replace these (`settings.import`).
+    if let Some(path) = state.confirm_import.clone() {
+        let name = path.file_name().map_or_else(
+            || path.display().to_string(),
+            |name| name.to_string_lossy().into_owned(),
+        );
+        ui.horizontal_wrapped(|ui| {
+            ui.add_space(6.0);
+            ui.label(
+                egui::RichText::new(format!(
+                    "Import the settings of {name}? Your preferences, themes included, are replaced; repositories, categories, trusted repositories, what each repository hides and forge accounts are kept."
+                ))
+                .color(warning()),
+            );
+        });
+        let buttons = ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            if ui.button("Cancel").clicked() {
+                state.confirm_import = None;
+            }
+            if ui.button("Import settings").clicked() {
+                state.import_now = true;
+            }
+        });
+        // Kept in view while it waits: under the categories of a short window it is past the
+        // bottom of the list.
+        if !ui.clip_rect().contains_rect(buttons.response.rect) {
+            buttons.response.scroll_to_me(Some(egui::Align::BOTTOM));
+        }
+    }
     // Asked in place: the preferences cannot be brought back.
     let mut reset_now = false;
     if state.confirm_reset {

@@ -1,5 +1,7 @@
 //! A forge token never follows a redirect to another server.
 
+mod common;
+
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::mpsc;

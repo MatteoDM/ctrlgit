@@ -1,3 +1,4 @@
+mod common;
 use ctrlgit_core::config::AppConfig;
 use ctrlgit_core::ops::*;
 use ctrlgit_core::repo::{assemble_repo_state, get_commit_detail};

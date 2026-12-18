@@ -6,6 +6,11 @@ use crate::git::exec::{git_exec, git_exec_without_prompts};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
+mod history;
+pub use history::{
+    HISTORY_FILE_NAME, HISTORY_MAX_BYTES, HISTORY_REPO_MAX_BYTES, HistoryProblem, MessageHistory,
+};
+
 /// The largest template read: a message template is a few lines, and a file of megabytes named
 /// by mistake must not end up in the commit box.
 pub const TEMPLATE_MAX_BYTES: u64 = 64 * 1024;
@@ -147,111 +152,6 @@ pub fn set_commit_template(root: &str, global: bool, path: &str) -> AppResult<()
     args.extend_from_slice(scope);
     args.extend(["--", "commit.template", path]);
     git_exec(root, &args).map(|_| ())
-}
-
-/// The file beside `config.json` that keeps the messages written in the commit box: data, not a
-/// setting (not exported with the settings), written on each commit.
-pub const HISTORY_FILE_NAME: &str = "commit-messages.json";
-/// The most a repository's messages take: the oldest go first.
-pub const HISTORY_REPO_MAX_BYTES: usize = 64 * 1024;
-/// The most the whole file takes: the repositories committed to longest ago go first.
-pub const HISTORY_MAX_BYTES: usize = 1024 * 1024;
-
-/// The messages of the commits asked for in the commit box, for each repository, so ↑ / ↓ and
-/// the box's history menu can bring one back: what was committed, and also what git refused (a
-/// hook) or what was cancelled, since a message is kept when the commit is asked for.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MessageHistory {
-    /// The repositories, the one committed to last first.
-    #[serde(default)]
-    repositories: Vec<RepoMessages>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct RepoMessages {
-    root: String,
-    /// The newest first.
-    messages: Vec<String>,
-}
-
-impl MessageHistory {
-    /// Where the history is kept: beside `config.json`.
-    pub fn default_path() -> PathBuf {
-        crate::config::get_config_path().with_file_name(HISTORY_FILE_NAME)
-    }
-
-    /// The history saved at `path`; empty when there is none, or it can't be read (a file of
-    /// another version, or far larger than it may be).
-    pub fn load(path: &Path) -> Self {
-        let Ok(meta) = std::fs::metadata(path) else {
-            return Self::default();
-        };
-        if meta.len() > 4 * HISTORY_MAX_BYTES as u64 {
-            return Self::default();
-        }
-        let mut history: Self = std::fs::read(path)
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default();
-        history.trim_to_limits();
-        history
-    }
-
-    /// Writes the history at `path`, replacing the file in one step.
-    pub fn save(&self, path: &Path) -> AppResult<()> {
-        let json = serde_json::to_string(self)?;
-        crate::config::write_atomic_json(path, &json)
-    }
-
-    /// The messages kept for the repository at `root`, the newest first.
-    pub fn messages(&self, root: &str) -> &[String] {
-        self.repositories
-            .iter()
-            .find(|repo| repo.root == root)
-            .map_or(&[], |repo| repo.messages.as_slice())
-    }
-
-    /// Keeps `message` as the newest of `root`'s (a message already kept moves up), and the
-    /// repository as the one committed to last. `false` for an empty message, which is not kept.
-    pub fn record(&mut self, root: &str, message: &str) -> bool {
-        let message = message.trim();
-        if message.is_empty() || root.is_empty() {
-            return false;
-        }
-        let index = self.repositories.iter().position(|repo| repo.root == root);
-        let mut repo = match index {
-            Some(index) => self.repositories.remove(index),
-            None => RepoMessages {
-                root: root.to_string(),
-                messages: Vec::new(),
-            },
-        };
-        repo.messages.retain(|kept| kept != message);
-        repo.messages.insert(0, message.to_string());
-        self.repositories.insert(0, repo);
-        self.trim_to_limits();
-        true
-    }
-
-    /// Forgets the messages of the repository at `root`.
-    pub fn clear(&mut self, root: &str) {
-        self.repositories.retain(|repo| repo.root != root);
-    }
-
-    /// Drops the oldest messages of each repository past [`HISTORY_REPO_MAX_BYTES`], then the
-    /// repositories committed to longest ago past [`HISTORY_MAX_BYTES`].
-    fn trim_to_limits(&mut self) {
-        let mut total = 0;
-        self.repositories.retain_mut(|repo| {
-            let mut bytes = 0;
-            repo.messages.retain(|message| {
-                bytes += message.len();
-                bytes <= HISTORY_REPO_MAX_BYTES
-            });
-            total += bytes.min(HISTORY_REPO_MAX_BYTES) + repo.root.len();
-            !repo.messages.is_empty() && total <= HISTORY_MAX_BYTES
-        });
-    }
 }
 
 /// How many commits are read for the authors offered as co-authors: the recent ones, so a
@@ -441,75 +341,6 @@ mod tests {
         // Only git knows its install folder and other users' homes.
         assert!(template_path(root, "%(prefix)/share/t.txt").is_none());
         assert!(template_path(root, "~someone/t.txt").is_none());
-    }
-    #[test]
-    fn messages_are_kept_per_repository_newest_first_within_their_limits() {
-        let mut history = MessageHistory::default();
-        assert!(!history.record("/a", "  "), "an empty message is not kept");
-        assert!(history.record("/a", "First\n\nBody"));
-        assert!(history.record("/b", "Other repository"));
-        assert!(history.record("/a", "Second"));
-        assert_eq!(history.messages("/a"), ["Second", "First\n\nBody"]);
-        assert_eq!(history.messages("/b"), ["Other repository"]);
-        assert!(history.messages("/c").is_empty());
-        // Written again: it moves up instead of showing twice.
-        history.record("/a", "First\n\nBody\n");
-        assert_eq!(history.messages("/a"), ["First\n\nBody", "Second"]);
-
-        // A repository keeps its newest messages up to its limit.
-        let long = "x".repeat(HISTORY_REPO_MAX_BYTES / 4);
-        for n in 0..6 {
-            history.record("/a", &format!("{n}{long}"));
-        }
-        let kept: usize = history.messages("/a").iter().map(String::len).sum();
-        assert!(kept <= HISTORY_REPO_MAX_BYTES, "{kept}");
-        assert!(history.messages("/a")[0].starts_with('5'));
-
-        // The whole file keeps the repositories committed to last.
-        let mut many = MessageHistory::default();
-        let big = "y".repeat(HISTORY_REPO_MAX_BYTES - 64);
-        for n in 0..(HISTORY_MAX_BYTES / HISTORY_REPO_MAX_BYTES + 4) {
-            many.record(&format!("/repo{n}"), &big);
-        }
-        assert!(serde_json::to_string(&many).expect("json").len() <= HISTORY_MAX_BYTES + 4096);
-        assert!(
-            many.messages("/repo0").is_empty(),
-            "the oldest repository went"
-        );
-        assert!(
-            !many
-                .messages(&format!(
-                    "/repo{}",
-                    HISTORY_MAX_BYTES / HISTORY_REPO_MAX_BYTES + 3
-                ))
-                .is_empty()
-        );
-
-        history.clear("/a");
-        assert!(history.messages("/a").is_empty());
-        assert_eq!(history.messages("/b"), ["Other repository"]);
-    }
-
-    #[test]
-    fn the_history_is_saved_and_read_back() {
-        let dir = std::env::temp_dir().join(format!(
-            "ctrlgit_history_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .expect("clock")
-                .as_nanos()
-        ));
-        let path = dir.join(HISTORY_FILE_NAME);
-        assert_eq!(MessageHistory::load(&path), MessageHistory::default());
-        let mut history = MessageHistory::default();
-        history.record("C:/work/repo", "feat: keep the messages");
-        history.save(&path).expect("save");
-        assert_eq!(MessageHistory::load(&path), history);
-        // A file that can't be read is an empty history, not an error.
-        std::fs::write(&path, "not json").expect("write");
-        assert_eq!(MessageHistory::load(&path), MessageHistory::default());
-        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn authors_are_counted_once_by_email_most_commits_first() {

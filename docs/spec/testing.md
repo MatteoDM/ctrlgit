@@ -54,7 +54,8 @@ cleanup.
 **Stand-ins for the system.** The system's bin and keychain are turned on only by `main`
 (`trash::use_system_trash`, `secrets::use_keychain`): a test gets a folder for the bin and no keychain at all, the
 memory only; a test of the real keychain uses a service of its own (`use_keychain_service_for_tests`) and is
-`#[ignore]`d. The REST clients of the hosting services talk to a server on `127.0.0.1` that answers from a list
+`#[ignore]`d. A CtrlGit started by hand on scratch settings (`CTRLGIT_CONFIG_DIR`) uses the keychain service
+`CtrlGit (<that folder>)`, never the user's. The REST clients of the hosting services talk to a server on `127.0.0.1` that answers from a list
 (`crates/ctrlgit-core/src/test_http.rs`). The external opener records what it would open (`external::take_opened`),
 and the system's file pickers are counted, never opened. The editor of the settings a test starts with is one no
 machine has (`NO_EDITOR`), so the toolbar is the same everywhere.
@@ -68,10 +69,20 @@ machine has (`NO_EDITOR`), so the toolbar is the same everywhere.
   on Windows that passes on Linux is a finding, not noise.
 - *Line endings.* The Windows checkout is CRLF (`core.autocrlf=true`), the fixtures set `core.autocrlf false`, and no
   test compares text containing `\r\n`. Files are never edited in the Windows checkout: `win.sh sync` replaces it.
-- *The user's git configuration.* e2e tests and the benchmarks read neither the user's nor the system's (the
-  child's `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM`; `isolate_bench_config` for the benchmarks); most core integration tests inherit the developer's global git configuration, and only a few
-  (`submodule_push.rs`, `bench_history_walk.rs`, …) set `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM`. A global
-  setting that changes git's output can therefore change a core test's result.
+- *The user's git configuration.* The e2e tests and the tests of `ctrlgit-core` read neither the user's nor the
+  system's. e2e tests through the child's `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_NOSYSTEM`; the tests of `ctrlgit-core`,
+  its library's and every integration test (each includes `tests/common`, `tests/source_texts.rs` checks it), through `src/test_isolation.rs`, which
+  before `main` points `GIT_CONFIG_GLOBAL` and `GIT_CONFIG_SYSTEM` at empty files of the process's own under the
+  temporary folder, so the fixtures' git, CtrlGit's own commands and the in-process reads all see only what a test
+  sets (`core_tests__ctrlgit_s_git_reads_no_configuration_of_whoever_runs_them`). Not `GIT_CONFIG_NOSYSTEM`: with it
+  gitoxide reads no system file at all, not even the one a `git` chosen in Settings names. A test that needs a file
+  of its own still sets the variable (`speedups.rs`, `inproc_setting.rs`); a benchmark run with
+  `CTRLGIT_BENCH_USER_CONFIG=1` reads the user's, on purpose.
+- *The in-process switch.* `inproc::set_enabled` is read by every thread of the process: a core test that compares
+  the in-process read with git's takes a lock of its binary before switching it, and turns it on again after.
+  `common::in_process_reads()` does both, a failure included; the older files that have a lock of their own
+  (`nested_repositories.rs`, `history_pages.rs`, …) keep it. The unit tests of `ctrlgit-ui` outside the e2e child
+  and the tests of `apps/ctrlgit` that start a bare `git` still read the user's configuration.
 - *Load.* Timing-sensitive tests fail while a Docker build runs; `win.sh test` refuses to start while a container or a
   `docker build` runs on the Windows node, and on the Linux node the suite is not run during one.
 - *git versions.* The guard copies rules of git, so its tests run with the oldest tested git and the newest

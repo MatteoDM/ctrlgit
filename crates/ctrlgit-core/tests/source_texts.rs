@@ -3,6 +3,8 @@
 //! middle of a sentence (a log line, a confirmation, two tooltips of the clone; found on
 //! 2026-11-21 by phase 6 of the git view's review).
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 /// Every `.rs` file under `dir`.
@@ -72,4 +74,25 @@ fn a_lost_continuation_is_told_from_spaces_that_line_up() {
     assert!(lost_continuation(&lost).is_some());
     assert!(lost_continuation("\" ! [rejected]        main -> main\"").is_none());
     assert!(lost_continuation("let x = 1;").is_none());
+}
+
+/// RS13: every integration test of ctrlgit-core includes `common`, whose `isolation` makes it
+/// read no git configuration of whoever runs it, the commands of CtrlGit included.
+#[test]
+#[allow(non_snake_case)] // R11.1: the area, then `__`.
+fn core_tests__every_test_file_starts_without_the_git_configuration_of_whoever_runs_it() {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests");
+    let mut missing = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("read tests/") {
+        let path = entry.expect("entry").path();
+        if path.extension().is_some_and(|ext| ext == "rs") {
+            let text = std::fs::read_to_string(&path).expect("read the test");
+            if !text.lines().any(|line| line.trim() == "mod common;") {
+                missing.push(path.display().to_string());
+            }
+        }
+    }
+    assert!(missing.is_empty(), "without `mod common;`: {missing:?}");
+    let common = std::fs::read_to_string(dir.join("common/mod.rs")).expect("read common");
+    assert!(common.contains("#[path = \"../../src/test_isolation.rs\"]"));
 }

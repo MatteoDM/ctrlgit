@@ -530,7 +530,8 @@ fn a_chosen_git_with_another_system_configuration_is_read_in_process_with_it() {
         parent: Some(git(&repo, &["rev-parse", "HEAD~1"])),
     };
 
-    // Another installation: its system configuration prints blank context lines bare.
+    // Another installation: its system configuration prints blank context lines bare (the
+    // wrapper's `GIT_CONFIG_SYSTEM` in place of the tests' empty one, `common`).
     let system_config = dir.join("gitconfig");
     fs::write(&system_config, "[diff]\n\tsuppressBlankEmpty = true\n").unwrap();
     let system_git = find_system_git().expect("git on PATH");

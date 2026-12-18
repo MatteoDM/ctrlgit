@@ -27,13 +27,8 @@ fn isolate_git() {
     // SAFETY: every test calls this before it starts any process, and `call_once` holds the
     // others until the variables are set; nothing reads the environment meanwhile.
     ONCE.call_once(|| unsafe {
-        let empty = std::env::temp_dir().join("ctrlgit_tests_empty_gitconfig");
-        let _ = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&empty);
-        std::env::set_var("GIT_CONFIG_GLOBAL", &empty);
-        std::env::set_var("GIT_CONFIG_NOSYSTEM", "1");
+        // The user's global and system files are already empty ones of this process's
+        // (`common`, `src/test_isolation.rs`).
         std::env::set_var("GIT_CONFIG_COUNT", "1");
         std::env::set_var("GIT_CONFIG_KEY_0", "protocol.file.allow");
         std::env::set_var("GIT_CONFIG_VALUE_0", "always");

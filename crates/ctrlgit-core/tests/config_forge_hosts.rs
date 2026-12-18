@@ -5,6 +5,8 @@
 //! The test runs in a child process with a settings folder of its own (`CTRLGIT_CONFIG_DIR`), so
 //! it never reads or writes the developer's settings.
 
+mod common;
+
 use ctrlgit_core::config::{
     AppConfig, CONFIG_DIR_ENV, ForgeAccountConfig, load_config, save_config,
 };

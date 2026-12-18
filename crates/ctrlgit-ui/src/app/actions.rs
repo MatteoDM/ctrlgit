@@ -1854,6 +1854,11 @@ impl CtrlGitApp {
                 });
             }
             PaletteCommand::RetryReadingSettings => self.retry_reading_settings(),
+            // As **Import…** of the Settings footer, where its question shows.
+            PaletteCommand::ImportSettings => {
+                self.active_tab = AppTab::Settings;
+                self.settings_state.request_import_settings_picker = true;
+            }
             PaletteCommand::PlayStartupAnimation => {
                 // Off only at startup: asked for by name, it plays at the cinematic pace.
                 let pace = match crate::splash::Pace::from_setting(&self.config.startup_animation) {

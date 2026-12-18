@@ -1385,19 +1385,22 @@ impl CtrlGitApp {
         }
 
         while let Ok(path) = self.import_settings_pick_rx.try_recv() {
-            match self
-                .settings_state
-                .import_settings_from_path(ctx, &mut self.config, &path)
-            {
-                Ok(()) => {
+            // Asked in the Settings footer first (`settings.import`).
+            match self.settings_state.ask_to_import(&self.config, &path) {
+                Ok(()) => self.active_tab = AppTab::Settings,
+                Err(err) => self.set_status_named(err),
+            }
+            ctx.request_repaint();
+        }
+        if let Some(imported) = self.settings_state.import_confirmed(ctx, &mut self.config) {
+            match imported {
+                Ok(said) => {
                     self.applied_theme = Some(resolve_config_theme(&self.config));
                     self.applied_zoom = normalize_zoom_factor(self.config.ui_zoom_factor);
                     self.sidebar_state = SidebarState::with_saved_sections(&self.config);
-                    self.set_status_named(format!("Imported settings from {}", path.display()));
+                    self.set_status_named(said);
                 }
-                Err(err) => {
-                    self.set_status_named(err);
-                }
+                Err(err) => self.set_status_named(err),
             }
             ctx.request_repaint();
         }

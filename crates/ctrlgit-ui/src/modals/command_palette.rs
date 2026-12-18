@@ -461,6 +461,8 @@ pub enum PaletteCommand {
     PerformanceReport,
     /// Reads `config.json` again after it could not be read (`settings.read`, decision Q5).
     RetryReadingSettings,
+    /// **Import…** of the Settings footer: the file, then its question (`settings.import`).
+    ImportSettings,
 }
 
 /// Why nothing of the pull requests runs.
@@ -626,6 +628,7 @@ impl PaletteCommand {
         PaletteCommand::SwitchRepoTab,
         PaletteCommand::OpenSettings,
         PaletteCommand::RetryReadingSettings,
+        PaletteCommand::ImportSettings,
         PaletteCommand::OpenIdentitySettings,
         PaletteCommand::OpenAccountsSettings,
         PaletteCommand::OpenSshSettings,
@@ -885,6 +888,7 @@ impl PaletteCommand {
             // It closes Settings too, as the other toggles say.
             PaletteCommand::OpenSettings => "Preferences: Toggle Settings",
             PaletteCommand::RetryReadingSettings => "Preferences: Retry Reading the Settings File",
+            PaletteCommand::ImportSettings => "Preferences: Import Settings…",
             PaletteCommand::OpenIdentitySettings => {
                 "Preferences: Git Identity, Commit Signing and Template"
             }
@@ -1093,6 +1097,7 @@ impl PaletteCommand {
                 | InitRepo
                 | CheckForUpdates
                 | RetryReadingSettings
+                | ImportSettings
                 | NewTab
                 | CloseRepoTab
                 | NextRepoTab
@@ -1416,6 +1421,9 @@ impl PaletteCommand {
             RetryReadingSettings if !c.settings_unread => {
                 Some("The settings file was read: the settings are saved")
             }
+            ImportSettings if c.settings_unread => {
+                Some("The settings file could not be read: retry reading it first")
+            }
             OpenRecentInBackground if !c.recent_not_in_tabs => {
                 Some("Every recent repository is open in a tab")
             }
@@ -1587,6 +1595,7 @@ impl PaletteCommand {
             CheckForUpdates => Codicon::ArrowUp,
             PerformanceReport => Codicon::Info,
             RetryReadingSettings => Codicon::Refresh,
+            ImportSettings => Codicon::Settings,
         }
     }
 }
@@ -2990,8 +2999,13 @@ mod tests {
         stash_conflict.has_conflicts = true;
         stash_conflict.stash_apply_undoable = true;
         for command in PaletteCommand::ALL {
+            // `everything()` has a settings file not read (for *Retry*): the settings read too.
             let runs_somewhere = [
                 everything(),
+                PaletteContext {
+                    settings_unread: false,
+                    ..everything()
+                },
                 bisecting.clone(),
                 conflicted.clone(),
                 idle.clone(),

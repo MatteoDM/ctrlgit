@@ -442,7 +442,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`settings.open`](settings.md#settingsopen--the-settings-page) | The Settings page | View | M3 | Differs |
 | [`settings.shortcuts`](settings.md#settingsshortcuts--keyboard-shortcuts-cheat-sheet) | Keyboard shortcuts cheat sheet | View | — | Documented |
 | [`settings.export`](settings.md#settingsexport--export-the-settings-to-a-file) | Export the settings to a file | Operation | M5 | Differs |
-| [`settings.import`](settings.md#settingsimport--import-the-settings-from-a-file) | Import the settings from a file | Operation | M2 | Differs |
+| [`settings.import`](settings.md#settingsimport--import-the-settings-from-a-file) | Import the settings from a file | Operation | M2 | Documented |
 | [`settings.reset`](settings.md#settingsreset--reset-preferences) | Reset preferences | Operation | M5 | Differs |
 | [`settings.clear-recent`](settings.md#settingsclear-recent--clear-the-recent-repositories) | Clear the recent repositories | Operation | M5 | Differs |
 | [`settings.theme`](settings.md#settingstheme--color-theme) | Color theme | Operation | M1 | Documented |

@@ -4,6 +4,8 @@
 //! checkout reported as done when only its `post-checkout` hook failed. Hooks are `sh` scripts,
 //! which Git for Windows runs too.
 
+mod common;
+
 use ctrlgit_core::hooks::{HookManager, HookedOperation, active_hooks, hook_stop, hooks_run_by};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -352,8 +354,9 @@ fn a_drop_stopped_by_a_hook_quotes_that_hook_and_has_no_resolutions() {
         ["the prepare-commit-msg hook says no"],
         "{error}"
     );
+    let reads = common::in_process_reads();
     for in_process in [true, false] {
-        ctrlgit_core::git::inproc::set_enabled(in_process);
+        reads.set(in_process);
         assert!(!ctrlgit_core::ops::has_resolutions(root(&repo)));
     }
     fs::remove_file(repo.join(".git/hooks/post-checkout")).unwrap();
@@ -365,16 +368,16 @@ fn a_drop_stopped_by_a_hook_quotes_that_hook_and_has_no_resolutions() {
     let side_one = git(&repo, &["rev-parse", "side~1"]);
     ctrlgit_core::ops::cherry_pick(root(&repo), &side_one).expect_err("conflict in g.txt");
     for in_process in [true, false] {
-        ctrlgit_core::git::inproc::set_enabled(in_process);
+        reads.set(in_process);
         assert!(!ctrlgit_core::ops::has_resolutions(root(&repo)), "not yet");
     }
     fs::write(repo.join("g.txt"), "both\n").unwrap();
     git(&repo, &["add", "g.txt"]);
     for in_process in [true, false] {
-        ctrlgit_core::git::inproc::set_enabled(in_process);
+        reads.set(in_process);
         assert!(ctrlgit_core::ops::has_resolutions(root(&repo)));
     }
-    ctrlgit_core::git::inproc::set_enabled(true);
+    reads.set(true);
     git(&repo, &["cherry-pick", "--abort"]);
 }
 

@@ -711,6 +711,8 @@ fn e2e_settings_three_theme_slots_and_export_import_portability() {
                 .import_settings_pick_tx
                 .send(export_path.clone())
                 .unwrap();
+            d.settle_until_still();
+            d.click_label("Import settings");
             d.settle();
             assert_eq!(d.app.config.ui_theme, crate::theme::CUSTOM_THEME_2_ID);
             assert_eq!(d.app.config.custom_theme_2["name"], "Aurora Nord");
@@ -721,6 +723,147 @@ fn e2e_settings_three_theme_slots_and_export_import_portability() {
                 egui::Color32::from_rgb(0x12, 0xab, 0x34)
             );
         },
+    );
+}
+
+/// *Preferences: Import Settings…* opens the picker of **Import…**; the file chosen is asked about
+/// in the Settings footer, a copy of `config.json` is kept first, and only the preferences of the
+/// file are taken: trust, the repositories and the servers with their tokens stay (decision of
+/// 18/12/2026, phase 3b). A file that is not a settings file is said with nothing asked.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn settings_import__e2e_asks_first_keeps_a_copy_and_what_belongs_here() {
+    run_isolated!(
+        "settings_import__e2e_asks_first_keeps_a_copy_and_what_belongs_here",
+        |area| {
+            let keychain = FakeKeychain::default();
+            ctrlgit_core::secrets::use_keychain(Box::new(keychain.clone()));
+            let repo = fixture_repo(area);
+            let root = repo.to_string_lossy().into_owned();
+            let mut config = CtrlGitConfig {
+                trusted_repositories: vec!["here-key".into()],
+                recent_repos: vec![root.clone()],
+                ..Default::default()
+            };
+            config
+                .integrations
+                .custom_hosts
+                .push(ctrlgit_core::config::ForgeAccountConfig {
+                    host: "git.here.example".into(),
+                    token: "here-token".into(),
+                    ..ctrlgit_core::config::ForgeAccountConfig::default()
+                });
+            let mut d = Driver::open_with_config(&repo, config);
+            ctrlgit_core::config::save_config(&mut d.app.config).expect("save");
+            ctrlgit_core::secrets::flush(std::time::Duration::from_secs(10));
+            assert_eq!(
+                keychain.get("forge:git.here.example").as_deref(),
+                Some("here-token")
+            );
+            let theme = d.app.config.ui_theme.clone();
+
+            // Not a settings file: said, nothing asked.
+            let bad = area.join("not-settings.json");
+            fs::write(&bad, "[1, 2, 3]").expect("write");
+            d.app.import_settings_pick_tx.send(bad).unwrap();
+            d.settle();
+            assert!(d.app.settings_state.confirm_import.is_none());
+            assert!(
+                d.app
+                    .status_message
+                    .as_ref()
+                    .is_some_and(|(text, _)| text.starts_with("Failed to import settings")),
+                "{:?}",
+                d.app.status_message
+            );
+
+            let shared = area.join("shared-settings.json");
+            fs::write(
+                &shared,
+                serde_json::json!({
+                    "ctrlgit.configVersion": ctrlgit_core::config::CONFIG_SCHEMA_VERSION,
+                    "ctrlgit.ui.theme": "light-plus",
+                    "ctrlgit.security.trustedRepositories": ["there-key"],
+                    "ctrlgit.recentRepos": [],
+                    "ctrlgit.integrations": {"custom_hosts": []}
+                })
+                .to_string(),
+            )
+            .expect("write");
+
+            // The palette opens the picker of Import…, in Settings.
+            let dialogs_before = crate::dialog::DIALOGS_REQUESTED.with(|c| c.get());
+            d.app
+                .execute_palette_command(PaletteCommand::ImportSettings);
+            d.settle();
+            assert_eq!(d.app.active_tab, AppTab::Settings);
+            assert_eq!(
+                crate::dialog::DIALOGS_REQUESTED.with(|c| c.get()),
+                dialogs_before + 1
+            );
+
+            // Asked first; Cancel changes nothing.
+            let question = "Import the settings of shared-settings.json? Your preferences, \
+                            themes included, are replaced; repositories, categories, trusted \
+                            repositories, what each repository hides and forge accounts are kept.";
+            d.app.import_settings_pick_tx.send(shared.clone()).unwrap();
+            // The footer scrolls to the question (the categories above it fill a short window).
+            d.settle_until_still();
+            assert!(d.has(question), "{:?}", d.visible_labels());
+            d.click_label("Cancel");
+            d.settle();
+            assert!(!d.has(question));
+            assert_eq!(d.app.config.ui_theme, theme);
+
+            d.app.import_settings_pick_tx.send(shared.clone()).unwrap();
+            d.settle_until_still();
+            d.click_label("Import settings");
+            d.settle();
+            assert_eq!(
+                d.app.config.ui_theme, "light-plus",
+                "the file's preferences"
+            );
+            assert_eq!(d.app.config.trusted_repositories, ["here-key"]);
+            assert_eq!(d.app.config.recent_repos, std::slice::from_ref(&root));
+            assert_eq!(d.app.config.integrations.custom_hosts.len(), 1);
+            ctrlgit_core::secrets::flush(std::time::Duration::from_secs(10));
+            assert_eq!(
+                keychain.get("forge:git.here.example").as_deref(),
+                Some("here-token"),
+                "no token removed"
+            );
+
+            // The settings as they were are kept in a dated copy, and said.
+            let folder = ctrlgit_core::config::get_config_path()
+                .parent()
+                .expect("config folder")
+                .to_path_buf();
+            let copies: Vec<_> = fs::read_dir(&folder)
+                .expect("config folder")
+                .flatten()
+                .map(|entry| entry.path())
+                .filter(|path| {
+                    path.file_name()
+                        .and_then(|name| name.to_str())
+                        .is_some_and(|name| {
+                            name.starts_with("config.") && name.ends_with(".json.bak")
+                        })
+                })
+                .collect();
+            assert_eq!(copies.len(), 1, "{copies:?}");
+            let kept = fs::read_to_string(&copies[0]).expect("read the copy");
+            assert!(kept.contains("here-key") && kept.contains(&format!("\"{theme}\"")));
+            assert_eq!(
+                d.app.status_message.as_ref().map(|(text, _)| text.clone()),
+                Some(format!(
+                    "Imported settings from {}. The settings as they were are in {}.",
+                    shared.display(),
+                    copies[0].display()
+                ))
+            );
+            let saved = config_file();
+            assert!(saved.contains("light-plus") && saved.contains("here-key"));
+        }
     );
 }
 

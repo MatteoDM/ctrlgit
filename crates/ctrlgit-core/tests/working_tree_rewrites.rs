@@ -15,6 +15,8 @@
 //! allowed one still fails. Test code (`#[cfg(test)]` modules, `tests.rs`, `*_tests.rs`) is not
 //! read: it builds its repositories with git directly.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
 /// The module where these commands belong.

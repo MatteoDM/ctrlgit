@@ -5,6 +5,8 @@
 //!
 //! `CTRLGIT_BENCH_REPO=<dir> cargo test --release -p ctrlgit-core --test bench_status_parts -- --ignored --nocapture`
 
+mod common;
+
 use ctrlgit_core::git::inproc;
 use std::time::{Duration, Instant};
 

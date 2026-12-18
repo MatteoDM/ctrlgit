@@ -6,6 +6,8 @@
 //! the test (`GIT_CONFIG_GLOBAL`): `git maintenance register` and `--global` write there, never
 //! to the developer's.
 
+mod common;
+
 use ctrlgit_core::ops::{
     ConfigScope, RepoHealth, Speedup, SpeedupAction, repo_health, repo_health_with_git,
     set_large_repository_thresholds,

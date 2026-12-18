@@ -6,7 +6,9 @@ configuration folder (`~/.config/ctrlgit/` on Linux, `~/Library/Application Supp
 `%APPDATA%\ctrlgit\` on Windows), or in the folder named by `CTRLGIT_CONFIG_DIR` when it is set and not empty. Every
 key is optional and starts with `ctrlgit.`; the declaration is the `AppConfig` struct of
 `crates/ctrlgit-core/src/config.rs`. Secrets (forge tokens, the AI key, SSH passphrases) are never in it: they are in
-the system's keychain. Some state is kept per repository inside the same file (hidden refs, first-parent view, trust,
+the system's keychain, under the service `CtrlGit`, or `CtrlGit (<absolute folder>)` with `CTRLGIT_CONFIG_DIR`
+(`credential_cache::keychain_service_for`), so settings in another folder never read or write the user's secrets. Some
+state is kept per repository inside the same file (hidden refs, first-parent view, trust,
 AI instructions). See [product.md](../product.md#settings) for the naming and [stored data](../data.md) for the files,
 their versions and what may be lost. The guide describes the page in
 [§11 Preferences & Settings](../../USER_GUIDE.md#11-preferences--settings).
@@ -49,7 +51,10 @@ there but cannot be read is never written over ([D29](../decisions.md#d29--a-set
   7. the whole object read at once; when that fails, key by key, and each key that cannot be read takes its default
      and is named; in a file of a newer version (`ctrlgit.configVersion` above 4) such a key is not named: its value
      is written back as it was (D29), and when it is `ctrlgit.integrations` the keychain's tokens of its servers are
-     kept too (`AppConfig::newer_servers_kept`);
+     kept too (`AppConfig::newer_servers_kept`); `ctrlgit.ai` that cannot be read whole is read field by field, each
+     field that cannot be read named `ctrlgit.ai.<field>` and taking its default, and an unreadable `enabled`,
+     `provider` or `endpoint` keeps the AI off (nothing goes to a provider the user never chose; in a newer version's
+     file the switch and the field are written back as they were);
   8. `sanitize`: numbers clamped to their bounds (the table below), an unknown value of a choice set to its default,
      Windows `\\?\` repository paths written plainly, recent repositories without a category put in *Repositories*,
      `ctrlgit.configVersion` raised to 4 (a newer number kept);
@@ -85,6 +90,8 @@ there but cannot be read is never written over ([D29](../decisions.md#d29--a-set
   `config.rs::settings_read__a_keyless_openai_model_of_0_32_is_forgotten_without_a_keychain`,
   `config.rs::settings_read__a_keychain_that_did_not_answer_or_is_locked_keeps_the_0_32_model_for_later`,
   `config.rs::a_file_cut_short_is_kept_and_said_to_be_unreadable`, `config.rs::a_setting_of_the_wrong_type_is_named`,
+  `config.rs::settings_read__a_partial_ai_section_keeps_what_it_has_and_never_turns_the_ai_on`,
+  `credential_cache.rs::settings_read__a_config_folder_of_its_own_has_a_keychain_service_of_its_own`,
   `config.rs::a_file_not_utf8_costs_only_its_wrong_character_and_is_kept_byte_for_byte`,
   `config.rs::version_2_files_on_the_old_sizes_take_the_new_defaults`,
   `config.rs::version_hardening_clamps_bounds_migrates_legacy_keys_and_preserves_future_keys`,
@@ -113,7 +120,10 @@ Acceptance:
       `ctrlgit.futureVersion.experimentalFlag` is written back by the next save.
 - [ ] With no `config.json`, the file is written at once with the defaults, `ctrlgit.graph.timeFormat` `24h`; a file
       without that key reads `none`.
-- [ ] With `CTRLGIT_CONFIG_DIR=/tmp/x`, the file read is `/tmp/x/config.json`.
+- [ ] With `CTRLGIT_CONFIG_DIR=/tmp/x`, the file read is `/tmp/x/config.json`, and the secrets are those of the
+      keychain service `CtrlGit (/tmp/x)`.
+- [ ] A `ctrlgit.ai` whose `model` is a number keeps its provider and its other fields and names `ctrlgit.ai.model`; one
+      whose `enabled` is `"yes"`, or whose `provider` is one this version does not know, reads the AI off.
 - [ ] A `config.json` that cannot be read gives the defaults and the banner *Settings are not being saved*; every save,
       the one on exit too, leaves the file byte for byte as it was; **Retry**, once it can be read, gives its recent
       repositories, tabs and panel widths with the change made meanwhile, and saves again.
@@ -141,7 +151,10 @@ instances wrote meanwhile ([D28](../decisions.md#d28--instances-merge-their-sett
   `settings::save_settings`, whose failure `CtrlGitApp::say_failed_saves` says; `CtrlGitApp::on_exit`.
 - **Entry points**: none of its own: any change of a setting.
 - **Plan**: no git. Refused, the file and the keychain untouched, while `config.json` could not be read
-  (`AppConfig::file_unread`, `settings.read`). Otherwise: the secrets to the keychain; this instance's settings as they
+  (`AppConfig::file_unread`, `settings.read`). Otherwise: the secrets to the keychain, whose list of entries
+  (`settings:saved`) is read again first, so an entry another instance added meanwhile is kept (no lock between the
+  processes: two saves at the very same moment can still drop one from the list); this
+  instance's settings as they
   are written (`mine`: sanitized, `ctrlgit.configVersion` at least 4, `ctrlgit.appVersion` the running version, the
   unknown keys kept, the empty `ctrlgit.graph.hiddenRefs`, `ctrlgit.graph.firstParent` and
   `ctrlgit.ai.repositoryInstructions` left out, no token or API key); then, under the `CONFIG_FILE` mutex and the
@@ -205,6 +218,7 @@ instances wrote meanwhile ([D28](../decisions.md#d28--instances-merge-their-sett
   `config_merge.rs::settings_save__a_hidden_tags_switch_keeps_its_list`,
   `config_merge.rs::settings_save__a_newer_versions_list_of_another_shape_is_one_value`,
   `crates/ctrlgit-core/src/secrets.rs::settings_save__a_newer_versions_servers_keep_their_tokens`,
+  `secrets.rs::settings_save__a_token_another_instance_saved_meanwhile_is_kept`,
   `crates/ctrlgit-core/tests/config_instances.rs::settings_save__instances_saving_at_once_keep_every_change`,
   `crates/ctrlgit-ui/src/app/e2e_tests/config_file.rs::settings_save__a_slider_dragged_writes_the_file_once_when_released`,
   `config_file.rs::settings_save__a_save_that_fails_outside_settings_is_said`,
@@ -225,6 +239,7 @@ Acceptance:
       branch, keep both repositories, both trusts and the hidden branch; the open tabs are those of the last to save,
       and a theme only the first changed stays.
 - [ ] Two processes saving 15 times each at the same moment keep all 30 repositories they trusted.
+- [ ] A token another instance saved in the keychain after this one read it is still there after this one saves.
 - [ ] A branch shown again in one instance while another hides a second one leaves only the second hidden; a
       repository moved to the top of the recent list by the other instance stays there when this one saves.
 - [ ] A rename that keeps failing leaves the file as it was and the save fails; on Windows, a file held open without
@@ -424,52 +439,70 @@ Acceptance:
 
 ### `settings.import` — Import the settings from a file
 
-Replaces the settings with those of a JSON file exported before or shared by someone.
+Takes the preferences of a JSON file exported before or shared by someone, after asking, and keeps what belongs to this
+machine, as *Reset Defaults* does.
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::config::import_config_from_path(path, current: Option<&AppConfig>) ->
-  AppResult<ConfigImportReport>` and `import_config_from_str` (`crates/ctrlgit-core/src/config.rs`).
-- **Implemented in**: `SettingsState::import_settings_from_path` (`settings/mod.rs`), which applies the zoom, theme,
-  fonts and tab size and saves; the picker in `crates/ctrlgit-ui/src/app.rs` and its answer in `app/messages.rs`,
-  which rebuilds the sidebar's open sections.
-- **Entry points**: **Import…** under the categories (*Import settings and custom themes from a JSON file*), the one
-  place for it (the card *Settings Backup & Portability* of General is gone, interface review 0.33).
-- **Asks**: the system's open dialog, *Import CtrlGit Settings*, starting in the configuration folder.
-- **Reads**: the file; it goes through the same migrations, key-by-key reading and bounds as `settings.read`. When the
-  file has no recent repositories, categories, last repository or open tabs, the current ones are kept.
-- **Plan**: no git; `settings.save`.
+  AppResult<ConfigImportReport>` and `import_config_from_str`, which lays the file over the current settings
+  (`imported_over`); `back_up_config_file()` for the copy (`crates/ctrlgit-core/src/config.rs`).
+- **Implemented in**: `SettingsState::ask_to_import` and `SettingsState::import_confirmed` (`settings/mod.rs`), which
+  apply the zoom, theme, fonts and tab size and save; the question in the Settings footer; the picker in
+  `crates/ctrlgit-ui/src/app.rs` and its answer in `app/messages.rs`, which rebuilds the sidebar's open sections.
+- **Entry points**: **Import…** under the categories (*Import settings and custom themes from a JSON file*); the
+  command palette.
+- **Commands**: `PaletteCommand::ImportSettings` (*Preferences: Import Settings…*), which opens Settings and the
+  picker; dimmed while the settings file could not be read, with *The settings file could not be read: retry reading
+  it first*.
+- **Asks**: the system's open dialog, *Import CtrlGit Settings*, starting in the configuration folder; then, in the
+  Settings footer, *Import the settings of <file>? Your preferences, themes included, are replaced; repositories,
+  categories, trusted repositories, what each repository hides and forge accounts are kept.* with **Cancel** and
+  **Import settings**. Leaving Settings or *Reset Defaults* cancels the question.
+- **Reads**: the file, secrets left out (a token or key in it is never taken); it goes through the same migrations,
+  key-by-key reading and bounds as `settings.read`; read again when the question is answered.
+- **Plan**: no git. Kept from this machine: the recent repositories and their categories, the last repository, the
+  open tabs, the update check, the trusted repositories (`ctrlgit.security.trustedRepositories`), the speedup notes,
+  what each repository hides, its first-parent view, its AI instructions, and the forge accounts and servers
+  (`ctrlgit.integrations`), with their tokens in the keychain. Added from the file only where this machine has
+  nothing: its recent repositories, its categories whose name is new (without repositories already in a category
+  here), the per-repository entries of repositories with none here, and its self-hosted servers (without a token).
+  The rest is the file's, its unknown keys too: those a newer version wrote here and the file lacks are dropped (the
+  copy keeps them). Then `config.json` is copied to `config.<YYYYMMDD-HHMMSS>.json.bak` (secrets left out), and
+  `settings.save`.
 - **Thread**: *window*; the dialog in another process.
-- **Danger**: Destructive, because every setting is replaced at once without a question, the per-repository state of
-  the file included.
-- **Undo**: none; an export made before is the only way back.
+- **Danger**: Destructive: the preferences are replaced; asked first, and the copy is made before.
+- **Undo**: the dated copy named in the status message: import it, or put it back as `config.json` with CtrlGit
+  closed.
 - **After**: in the Settings header *Imported settings from <file> (schema v<N>)*, or *Imported settings (schema v<N>,
-  invalid values repaired)*; in the status message *Imported settings from <path>*.
+  invalid values repaired)*; in the status message *Imported settings from <path>. The settings as they were are in
+  <copy>.* (without the second sentence when there was no `config.json`).
 - **Refuses**: a file that is not a JSON object: *Failed to import settings: Error: The selected file is not a valid
-  CtrlGit JSON settings object*; a file that cannot be read: *Failed to import settings: I/O error: …*.
+  CtrlGit JSON settings object*; a file that cannot be read: *Failed to import settings: I/O error: …*; a
+  `config.json` that cannot be copied: *Failed to import settings: Could not keep a copy of …*, nothing changed;
+  while `config.json` could not be read (`settings.read`): *Failed to import settings: the settings file could not be
+  read: retry reading it first*.
 - **Settings**: every key.
 - **Uses**: `settings.read`, `settings.save`, `settings.theme`.
 - **Tested by**: `crates/ctrlgit-core/src/config.rs::export_and_import_preserve_local_repos_when_profile_omits_them`,
   `config.rs::disk_export_and_import_round_trip_with_file_paths`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_settings_three_theme_slots_and_export_import_portability`.
-- **Differs**:
-  - The import asks nothing and replaces what *Reset Defaults* takes care to keep: the trusted repositories
-    (`ctrlgit.security.trustedRepositories`), what each repository hides, its first-parent view and its AI
-    instructions (the user's text), and the forge accounts and self-hosted servers
-    (`settings/mod.rs:732`, compare `config::preferences_reset`).
-  - A self-hosted server that the file does not have loses its token from the keychain at the save that follows:
-    `secrets::save` rebuilds the `forge:` entries from the accounts of the configuration only
-    (`crates/ctrlgit-core/src/secrets.rs:252-263`).
-  - No palette command imports the settings (`feature-completeness` skill).
+  `config.rs::settings_import__keeps_what_belongs_here_and_adds_only_what_is_missing`,
+  `crates/ctrlgit-core/src/secrets.rs::settings_save__a_token_another_instance_saved_meanwhile_is_kept`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/settings.rs::e2e_settings_three_theme_slots_and_export_import_portability`,
+  `app/e2e_tests/settings.rs::settings_import__e2e_asks_first_keeps_a_copy_and_what_belongs_here`.
 
 Acceptance:
 
 - [ ] Importing `{"ctrlgit.configVersion": 2, "ctrlgit.ui.theme": "custom-2", "ctrlgit.ui.customTheme2": {"name":
-      "Cyberpunk", "accent": "#ff007f"}}` selects *Cyberpunk* and keeps the recent repositories and the last
-      repository.
-- [ ] Importing `not json` or `[1, 2, 3]` changes nothing and says *Failed to import settings: …*.
+      "Cyberpunk", "accent": "#ff007f"}}` asks first, then selects *Cyberpunk* and keeps the recent repositories and
+      the last repository.
+- [ ] **Cancel** changes nothing; **Import settings** leaves a dated copy of `config.json` and names it.
+- [ ] Importing `not json` or `[1, 2, 3]` changes nothing, asks nothing and says *Failed to import settings: …*.
 - [ ] After *Reset preferences*, importing a file exported before brings back the theme `custom-2`, its name and its
       accent.
 - [ ] A file with `"ctrlgit.editor.tabSize": 99` imports with `8` and says *(schema v…, invalid values repaired)*.
+- [ ] A file without this machine's trusted repositories, forge accounts or hidden refs leaves them as they were, and
+      a self-hosted server's token stays in the keychain.
+- [ ] *Preferences: Import Settings…* opens Settings and the picker.
 
 ### `settings.reset` — Reset preferences
 

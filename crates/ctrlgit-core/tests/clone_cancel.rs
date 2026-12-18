@@ -1,6 +1,8 @@
 //! A cancelled clone stops what git started too, not git alone. A file of its own: it sets
 //! `GIT_SSH_COMMAND` for the whole process.
 
+mod common;
+
 use ctrlgit_core::ops::{CLONE_CANCELLED, clone_repository_with_progress};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};

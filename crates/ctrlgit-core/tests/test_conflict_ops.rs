@@ -882,23 +882,23 @@ fn operation_detail_tracks_commit_step_counter_across_rebase_and_cherry_pick() {
         .output()
         .unwrap();
     assert!(!pick.status.success());
+    let reads = common::in_process_reads();
     for enabled in [true, false] {
-        ctrlgit_core::git::inproc::set_enabled(enabled);
+        reads.set(enabled);
         let d =
             ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick step 1");
         assert_eq!((d.current_step, d.total_steps), (Some(1), Some(2)));
     }
-    ctrlgit_core::git::inproc::set_enabled(true);
+    reads.set(true);
     save_conflict_resolution(root, "f.txt", "picked 1\n").unwrap();
     let cont_pick = ctrlgit_core::ops::continue_operation(root, "cherry-pick", None);
     assert!(cont_pick.is_err(), "stops at second cherry-picked commit");
     for enabled in [true, false] {
-        ctrlgit_core::git::inproc::set_enabled(enabled);
+        reads.set(enabled);
         let d =
             ctrlgit_core::ops::operation_detail(root, "cherry-pick").expect("cherry-pick step 2");
         assert_eq!((d.current_step, d.total_steps), (Some(2), Some(2)));
     }
-    ctrlgit_core::git::inproc::set_enabled(true);
 }
 
 /// A conflicted `README.md` on `main`: both sides changed its first line, and `extra` (a

@@ -18,8 +18,18 @@ and stops if the section is missing.
   reporting, never a public issue) and that the latest release gets the fixes; the README links it.
 - ***Git: Edit Remote URL…* in the command palette**: it asks which remote, then opens the same **Edit Remote URL**
   dialog as the remote's menu in the sidebar.
+- ***Preferences: Import Settings…* in the command palette**: it opens Settings and the file picker, as **Import…**
+  does.
 
 ### Changed
+- **Importing settings asks first and keeps what belongs to this machine**: after the file is chosen, Settings asks
+  before anything changes; the import then takes the file's preferences and themes, keeps your repositories,
+  categories, trusted repositories, what each repository hides and your forge accounts with their tokens (adding the
+  repositories, categories and self-hosted servers only the file has), and copies `config.json` to a dated
+  `config.<date>-<time>.json.bak` first, named in the status bar. It used to replace everything without a question.
+- **With `CTRLGIT_CONFIG_DIR`, tokens and passwords are kept apart in the keychain**, under *CtrlGit (<the folder>)*,
+  so a CtrlGit started on scratch settings never reads or changes the tokens of your real ones. If you used the
+  variable before, type your tokens, AI keys and saved passphrases again once.
 - **The README and the user guide say what CtrlGit does, and nothing more**: every sentence of the README, the user
   guide, the architecture and development guides and the release notes was checked against the code, and about 200
   that were wrong, out of date or unmeasured were corrected or removed. Among them: a branch or tag label checks out
@@ -46,6 +56,16 @@ and stops if the section is missing.
   as it is; a file that cannot be replaced (held open on Windows) is no longer written in place; and a save that fails
   outside Settings says so in the status bar instead of the change being gone at the next start.
 - **A slider of Settings writes `config.json` once, when you let it go**, not in every frame it moves.
+- **Previous commit messages are no longer lost**: several windows that commit keep each other's messages, where the
+  last to commit replaced the file (*Clear History* still forgets the repository's messages, the other window's too); a `commit-messages.json` CtrlGit cannot read is copied to a dated
+  `commit-messages.<date>-<time>.json.bak` instead of being replaced at the next commit, and one over 4 MB or over its
+  limits is copied before its oldest messages are left out; the status bar says where the copy is. The file now has a
+  version; one of 0.33 is read as it is.
+- **A token saved in one window is no longer deleted from the keychain by another**: a save rewrote the keychain's
+  list of CtrlGit's entries from its own memory, dropping one another window had just added.
+- **An AI section of `config.json` with one unreadable field keeps the others**: the provider, model and endpoint
+  were all reset together; now only that field is, it is named, and an unreadable *Enabled*, provider or endpoint
+  (one of a newer version) keeps the AI off, so no diff goes to a provider you never chose.
 - **Unticking *Use separate Push URL* takes the old push URL away**: *Edit Remote URL* left the remote's
   `pushurl` in place when the box was unticked or the fetch URL typed there, so pushes kept going to the old address.
   Now every push URL of the remote goes and `git push` uses the fetch URL, as git does for a remote with none; a push

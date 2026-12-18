@@ -36,6 +36,8 @@ pub mod ssh;
 pub mod templates;
 #[cfg(test)]
 mod test_http;
+#[cfg(test)]
+mod test_isolation;
 pub mod text_diff;
 pub mod trash;
 pub mod trust;

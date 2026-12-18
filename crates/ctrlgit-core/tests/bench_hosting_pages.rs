@@ -8,6 +8,8 @@
 //! CTRLGIT_BENCH_LATENCY_MS=200 cargo test --release -p ctrlgit-core --test bench_hosting_pages -- --ignored --nocapture
 //! ```
 
+mod common;
+
 use ctrlgit_core::hosting::{
     Credential, HostingApi, HostingKind, Namespace, NamespaceKind, list_repositories,
 };

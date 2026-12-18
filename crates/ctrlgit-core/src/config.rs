@@ -1938,6 +1938,10 @@ fn parse_config_plain(
         candidate[key.as_str()] = value.clone();
         if serde_json::from_value::<AppConfig>(candidate.clone()).is_ok() {
             merged = candidate;
+        } else if key == AI_KEY
+            && let serde_json::Value::Object(fields) = value
+        {
+            read_ai_fields(&mut merged, fields, &mut lost);
         } else {
             log::warn!("ignoring unreadable setting `{key}` in config.json");
             lost.push(key.clone());
@@ -1949,6 +1953,37 @@ fn parse_config_plain(
         ..Parsed::default()
     };
     (config, parsed, Some(file))
+}
+
+/// The key of the AI assistant's settings, read field by field ([`read_ai_fields`]).
+const AI_KEY: &str = "ctrlgit.ai";
+
+/// Lays the fields of a `ctrlgit.ai` section that cannot be read whole over `merged`, one at a
+/// time: a field that cannot be read goes back to its default alone and is named in `lost` as
+/// `ctrlgit.ai.<field>`. An unreadable `enabled` turns the AI off: nothing is sent on a switch
+/// this version could not read (decision of 18/12/2026, phase 3b).
+fn read_ai_fields(
+    merged: &mut serde_json::Value,
+    fields: &serde_json::Map<String, serde_json::Value>,
+    lost: &mut Vec<String>,
+) {
+    let mut off = false;
+    for (field, value) in fields {
+        let mut candidate = merged.clone();
+        candidate[AI_KEY][field.as_str()] = value.clone();
+        if serde_json::from_value::<AppConfig>(candidate.clone()).is_ok() {
+            *merged = candidate;
+        } else {
+            log::warn!("ignoring unreadable setting `{AI_KEY}.{field}` in config.json");
+            lost.push(format!("{AI_KEY}.{field}"));
+            // The switch, or where the diffs go: unread, the AI stays off rather than send them
+            // to a provider the user never chose (a newer version's provider, its endpoint).
+            off |= matches!(field.as_str(), "enabled" | "provider" | "endpoint");
+        }
+    }
+    if off {
+        merged[AI_KEY]["enabled"] = serde_json::Value::Bool(false);
+    }
 }
 
 /// The schema version a config file's object says it was written with (`1` without one).
@@ -1971,7 +2006,16 @@ fn normalized_file(content: &str) -> Option<serde_json::Map<String, serde_json::
     let mut normalized = exported_object(&config);
     if schema_of(&file) > u64::from(CONFIG_SCHEMA_VERSION) {
         for key in parsed.lost {
-            if let Some(value) = file.get(&key) {
+            if let Some(field) = key.strip_prefix(&format!("{AI_KEY}."))
+                && let Some(value) = file.get(AI_KEY).and_then(|ai| ai.get(field))
+                && let Some(serde_json::Value::Object(ai)) = normalized.get_mut(AI_KEY)
+            {
+                ai.insert(field.to_string(), value.clone());
+                // Its switch too, which `read_ai_fields` turned off here only.
+                if let Some(enabled) = file.get(AI_KEY).and_then(|ai| ai.get("enabled")) {
+                    ai.insert("enabled".to_string(), enabled.clone());
+                }
+            } else if let Some(value) = file.get(&key) {
                 normalized.insert(key, value.clone());
             }
         }
@@ -2221,7 +2265,7 @@ pub fn load_config_at(path: &Path) -> (AppConfig, Option<ConfigProblem>) {
 /// What `read` gives, read again up to [`READ_TRIES`] times, `wait` apart, while it fails or
 /// gives what is not a JSON object (a file being written); a file that is not there is not
 /// waited for. The last answer when none is better.
-fn read_with_retries(
+pub(crate) fn read_with_retries(
     mut read: impl FnMut() -> std::io::Result<Vec<u8>>,
     wait: std::time::Duration,
 ) -> std::io::Result<Vec<u8>> {
@@ -2304,20 +2348,44 @@ fn read_config_file(path: &Path, bytes: Vec<u8>) -> (AppConfig, Option<ConfigPro
 }
 
 /// Copies `bytes`, a config file's text, next to the file at `path` as
-/// `config.<date>-<time>.json.bak`, unless the latest such backup holds them already; keeps
-/// the [`DATED_BACKUPS_KEPT`] latest. Where the copy is.
-fn write_dated_backup(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+/// `config.<date>-<time>.json.bak` (`<stem>` of `<stem>.json`), unless the latest such backup
+/// holds them already; keeps the [`DATED_BACKUPS_KEPT`] latest. Where the copy is.
+pub(crate) fn write_dated_backup(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
+    let (dir, stem) = backup_place(path);
+    if let Some(latest) = dated_backups(dir, stem).last()
+        && fs::read(latest).is_ok_and(|held| held == bytes)
+    {
+        return Ok(latest.clone());
+    }
+    let at = next_dated_backup(dir, stem);
+    fs::write(&at, bytes)?;
+    remove_old_dated_backups(dir, stem);
+    Ok(at)
+}
+
+/// Moves the file at `path` to its next dated backup ([`write_dated_backup`]) instead of
+/// copying it: a file too large to read. Where it is now.
+pub(crate) fn move_to_dated_backup(path: &Path) -> std::io::Result<PathBuf> {
+    let (dir, stem) = backup_place(path);
+    let at = next_dated_backup(dir, stem);
+    fs::rename(path, &at)?;
+    remove_old_dated_backups(dir, stem);
+    Ok(at)
+}
+
+/// The folder and the stem of the dated backups of the file at `path`.
+fn backup_place(path: &Path) -> (&Path, &str) {
     let dir = path.parent().unwrap_or(Path::new("."));
     let stem = path
         .file_stem()
         .and_then(|stem| stem.to_str())
         .unwrap_or("config");
-    let mut dated = dated_backups(dir, stem);
-    if let Some(latest) = dated.last()
-        && fs::read(latest).is_ok_and(|held| held == bytes)
-    {
-        return Ok(latest.clone());
-    }
+    (dir, stem)
+}
+
+/// A dated backup's name not taken yet: `<stem>.<date>-<time>.json.bak`, `-2`… after it within
+/// the same second.
+fn next_dated_backup(dir: &Path, stem: &str) -> PathBuf {
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S").to_string();
     let mut at = dir.join(format!("{stem}.{stamp}.json.bak"));
     let mut n = 2;
@@ -2325,14 +2393,20 @@ fn write_dated_backup(path: &Path, bytes: &[u8]) -> std::io::Result<PathBuf> {
         at = dir.join(format!("{stem}.{stamp}-{n}.json.bak"));
         n += 1;
     }
-    fs::write(&at, bytes)?;
-    dated.push(at.clone());
-    for old in dated.iter().rev().skip(DATED_BACKUPS_KEPT) {
+    at
+}
+
+/// Removes the dated backups of `<stem>.json` older than the [`DATED_BACKUPS_KEPT`] latest.
+fn remove_old_dated_backups(dir: &Path, stem: &str) {
+    for old in dated_backups(dir, stem)
+        .iter()
+        .rev()
+        .skip(DATED_BACKUPS_KEPT)
+    {
         if let Err(error) = fs::remove_file(old) {
             log::warn!("could not remove the old backup {}: {error}", old.display());
         }
     }
-    Ok(at)
 }
 
 /// The dated backups of the config file `<stem>.json` in `dir`, oldest first.
@@ -2406,7 +2480,7 @@ fn write_atomic_json_with(
 /// The lock on `<config>.json.lock` held while `config.json` is read, merged and written: two
 /// instances do not save at once. The system's lock, released when the file closes, a crash
 /// too. Waited for at most 2 seconds; a file system without locks saves without.
-fn lock_config_file(path: &Path) -> AppResult<Option<fs::File>> {
+pub(crate) fn lock_config_file(path: &Path) -> AppResult<Option<fs::File>> {
     if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
         fs::create_dir_all(parent)?;
     }
@@ -2614,9 +2688,10 @@ pub fn export_config_to_path(config: &AppConfig, path: &Path) -> AppResult<()> {
 /// - Rejects non-object payloads with an error instead of silently resetting settings.
 /// - Migrates older schema versions (`v1` -> `v2`), preserves unknown future keys, and clamps
 ///   out-of-range values.
-/// - When `current` is provided and the imported JSON omits or leaves repository lists empty,
-///   preserves `current`'s open/recent repositories so importing a shared theme/settings profile
-///   does not wipe local workspace history.
+/// - Never takes a secret from the file (the tokens and keys versions before 2026-11-02 wrote
+///   in it): those of the keychain are used.
+/// - When `current` is provided, takes only the preferences of the file and keeps what belongs
+///   to this machine ([`imported_over`]).
 pub fn import_config_from_str(
     content: &str,
     current: Option<&AppConfig>,
@@ -2627,26 +2702,11 @@ pub fn import_config_from_str(
         ));
     };
 
-    let (mut config, had_warnings) = parse_config(content);
+    let stripped = without_secrets(content);
+    let (mut config, had_warnings) = parse_config(stripped.as_deref().unwrap_or(content));
 
-    if let Some(curr) = current {
-        if config.recent_repos.is_empty() && !curr.recent_repos.is_empty() {
-            config.recent_repos = curr.recent_repos.clone();
-        }
-        if config.repo_groups.is_empty() && !curr.repo_groups.is_empty() {
-            config.repo_groups = curr.repo_groups.clone();
-        }
-        if config.last_opened_repo.is_none() && curr.last_opened_repo.is_some() {
-            config.last_opened_repo = curr.last_opened_repo.clone();
-        }
-        if config.open_repo_tabs.is_empty() && !curr.open_repo_tabs.is_empty() {
-            config.open_repo_tabs = curr.open_repo_tabs.clone();
-        }
-        // Still the same `config.json`: the import is merged with it as any change, and one
-        // that could not be read is still not written.
-        config.file_base = curr.file_base.clone();
-        config.file_unread = curr.file_unread.clone();
-        config.newer_servers_kept = curr.newer_servers_kept;
+    if let Some(here) = current {
+        config = imported_over(config, here);
         config.sanitize();
     }
 
@@ -2655,6 +2715,137 @@ pub fn import_config_from_str(
         had_warnings,
         source_schema_version,
         source_app_version,
+    })
+}
+
+/// The settings an import gives (decision of 18/12/2026, phase 3b): the preferences of the file
+/// (`file`), and what *Reset Defaults* keeps of `here` ([`preferences_reset`]), with only what
+/// `here` lacks added from the file. The recent repositories and categories of here, then those
+/// of the file that are missing (a repository already in a category here stays there); the state
+/// of a repository here wins, one with none here takes the file's; trust is never taken from a
+/// file; the accounts and servers of here with their tokens, then the servers of the file that are
+/// missing (with the token the keychain holds for them, never one of the file); the window's
+/// tabs, the last repository and the update check of here. Nothing of the keychain is removed:
+/// every server here is still named.
+fn imported_over(file: AppConfig, here: &AppConfig) -> AppConfig {
+    let mut imported = AppConfig {
+        recent_repos: here.recent_repos.clone(),
+        repo_groups: here.repo_groups.clone(),
+        last_opened_repo: here.last_opened_repo.clone(),
+        open_repo_tabs: here.open_repo_tabs.clone(),
+        update_last_check: here.update_last_check,
+        update_latest: here.update_latest.clone(),
+        trusted_repositories: here.trusted_repositories.clone(),
+        speedup_note_dismissed: here.speedup_note_dismissed.clone(),
+        graph_hidden_refs: here.graph_hidden_refs.clone(),
+        graph_first_parent: here.graph_first_parent.clone(),
+        ai_repository_instructions: here.ai_repository_instructions.clone(),
+        integrations: here.integrations.clone(),
+        secrets_pending: here.secrets_pending,
+        secrets_held_when_loaded: here.secrets_held_when_loaded.clone(),
+        // Still the same `config.json`: the import is merged with it as any change, and one
+        // that could not be read is still not written.
+        file_base: here.file_base.clone(),
+        file_unread: here.file_unread.clone(),
+        newer_servers_kept: here.newer_servers_kept,
+        ..file.clone()
+    };
+    for repo in &file.recent_repos {
+        if !imported.recent_repos.contains(repo) {
+            imported.recent_repos.push(repo.clone());
+        }
+    }
+    let group_key = |name: &str| name.trim().to_lowercase();
+    for group in &file.repo_groups {
+        if imported
+            .repo_groups
+            .iter()
+            .any(|kept| group_key(&kept.name) == group_key(&group.name))
+        {
+            continue;
+        }
+        let repos: Vec<String> = group
+            .repos
+            .iter()
+            .filter(|repo| {
+                !imported
+                    .repo_groups
+                    .iter()
+                    .any(|kept| kept.repos.contains(repo))
+            })
+            .cloned()
+            .collect();
+        if !repos.is_empty() {
+            imported.repo_groups.push(RepoGroup {
+                name: group.name.trim().to_string(),
+                repos,
+            });
+        }
+    }
+    for repo in &file.speedup_note_dismissed {
+        if !imported.speedup_note_dismissed.contains(repo) {
+            imported.speedup_note_dismissed.push(repo.clone());
+        }
+    }
+    for (repo, hidden) in &file.graph_hidden_refs {
+        imported
+            .graph_hidden_refs
+            .entry(repo.clone())
+            .or_insert_with(|| hidden.clone());
+    }
+    imported
+        .graph_first_parent
+        .extend(file.graph_first_parent.iter().cloned());
+    for (repo, instructions) in &file.ai_repository_instructions {
+        imported
+            .ai_repository_instructions
+            .entry(repo.clone())
+            .or_insert_with(|| instructions.clone());
+    }
+    let server = |account: &ForgeAccountConfig| forge_host_name(&account.host);
+    let known: std::collections::BTreeSet<String> =
+        ["github.com", "gitlab.com", "dev.azure.com", "bitbucket.org"]
+            .into_iter()
+            .map(str::to_string)
+            .chain(imported.integrations.custom_hosts.iter().map(server))
+            .collect();
+    for custom in &file.integrations.custom_hosts {
+        let name = server(custom);
+        if !name.is_empty() && !known.contains(&name) {
+            // Its token is the keychain's, if it holds one: the file's were removed.
+            imported.integrations.custom_hosts.push(custom.clone());
+        }
+    }
+    imported
+}
+
+/// Copies `config.json` as it is now to a dated backup beside it ([`write_dated_backup`]), before
+/// an import replaces the settings: the way back from one. Where the copy is; `None` when there
+/// is no file yet.
+pub fn back_up_config_file() -> AppResult<Option<PathBuf>> {
+    back_up_config_file_at(&get_config_path())
+}
+
+/// [`back_up_config_file`] of the config file at `path`.
+pub fn back_up_config_file_at(path: &Path) -> AppResult<Option<PathBuf>> {
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => {
+            return Err(AppError::General(format!(
+                "Could not read {} to keep a copy of it: {error}",
+                path.display()
+            )));
+        }
+    };
+    // Backups never copy a secret.
+    let text = String::from_utf8_lossy(&bytes);
+    let bytes = without_secrets(&text).map_or(bytes, String::into_bytes);
+    write_dated_backup(path, &bytes).map(Some).map_err(|error| {
+        AppError::General(format!(
+            "Could not keep a copy of {}: {error}",
+            path.display()
+        ))
     })
 }
 
@@ -3808,6 +3999,125 @@ mod tests {
     }
 
     #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn settings_import__keeps_what_belongs_here_and_adds_only_what_is_missing() {
+        let mut here = AppConfig {
+            ui_theme: "light".into(),
+            recent_repos: vec!["/here/one".into(), "/both".into()],
+            repo_groups: vec![RepoGroup {
+                name: "Work".into(),
+                repos: vec!["/here/one".into()],
+            }],
+            last_opened_repo: Some("/here/one".into()),
+            open_repo_tabs: vec!["/here/one".into()],
+            trusted_repositories: vec!["here-key".into()],
+            speedup_note_dismissed: vec!["/both".into()],
+            update_last_check: 42,
+            ..AppConfig::default()
+        };
+        here.graph_hidden_refs.insert(
+            "/both".into(),
+            HiddenRefs {
+                branches: vec!["mine".into()],
+                ..HiddenRefs::default()
+            },
+        );
+        here.graph_first_parent.insert("/here/one".into());
+        here.ai_repository_instructions
+            .insert("/both".into(), "Mine".into());
+        here.integrations.github.username = "me".into();
+        here.integrations.github.token = "gh-token".into();
+        here.integrations.custom_hosts.push(ForgeAccountConfig {
+            host: "git.here.example".into(),
+            username: "me".into(),
+            token: "here-token".into(),
+            ..ForgeAccountConfig::default()
+        });
+
+        let file = serde_json::json!({
+            "ctrlgit.configVersion": CONFIG_SCHEMA_VERSION,
+            "ctrlgit.ui.theme": "custom-2",
+            "ctrlgit.diff.style": "unified",
+            "ctrlgit.recentRepos": ["/there/two", "/both"],
+            "ctrlgit.repoGroups": [
+                {"name": " work ", "repos": ["/there/two"]},
+                {"name": "Play", "repos": ["/there/two", "/here/one"]}
+            ],
+            "ctrlgit.lastOpenedRepo": "/there/two",
+            "ctrlgit.openRepoTabs": ["/there/two"],
+            "ctrlgit.security.trustedRepositories": ["there-key"],
+            "ctrlgit.repo.speedupNoteDismissed": ["/there/two"],
+            "ctrlgit.graph.hiddenRefs": {
+                "/both": {"branches": ["theirs"]},
+                "/there/two": {"tags": ["v1"]}
+            },
+            "ctrlgit.graph.firstParent": ["/there/two"],
+            "ctrlgit.ai.repositoryInstructions": {"/both": "Theirs", "/there/two": "Two"},
+            "ctrlgit.integrations": {
+                "github": {"username": "someone-else"},
+                "custom_hosts": [
+                    {"host": "git.here.example", "username": "other"},
+                    {"host": "git.there.example", "username": "them", "token": "from-the-file"}
+                ]
+            },
+            "ctrlgit.updates.lastCheck": 7
+        });
+        let report = import_config_from_str(&file.to_string(), Some(&here)).unwrap();
+        let imported = report.config;
+
+        // The preferences come from the file.
+        assert_eq!(imported.ui_theme, "custom-2");
+        assert_eq!(imported.diff_style, "unified");
+        // The repositories and categories of here, then those of the file that are missing; a
+        // repository already in a category here stays only there.
+        assert_eq!(imported.recent_repos, ["/here/one", "/both", "/there/two"]);
+        assert_eq!(
+            imported.repo_groups,
+            [
+                RepoGroup {
+                    name: "Work".into(),
+                    repos: vec!["/here/one".into()],
+                },
+                RepoGroup {
+                    name: "Play".into(),
+                    repos: vec!["/there/two".into()],
+                },
+            ]
+        );
+        // The window and the update check are this one's.
+        assert_eq!(imported.last_opened_repo.as_deref(), Some("/here/one"));
+        assert_eq!(imported.open_repo_tabs, ["/here/one"]);
+        assert_eq!(imported.update_last_check, 42);
+        // Trust is never taken from a file.
+        assert_eq!(imported.trusted_repositories, ["here-key"]);
+        // A repository's state here wins; one of a repository with none here is added.
+        assert_eq!(imported.speedup_note_dismissed, ["/both", "/there/two"]);
+        assert_eq!(imported.graph_hidden_refs["/both"].branches, ["mine"]);
+        assert_eq!(imported.graph_hidden_refs["/there/two"].tags, ["v1"]);
+        assert!(imported.graph_first_parent.contains("/here/one"));
+        assert!(imported.graph_first_parent.contains("/there/two"));
+        assert_eq!(imported.ai_repository_instructions["/both"], "Mine");
+        assert_eq!(imported.ai_repository_instructions["/there/two"], "Two");
+        // The accounts and servers of here, with their tokens; a server of the file that is
+        // missing is added, without the file's token (an old version wrote them there).
+        assert_eq!(imported.integrations.github.username, "me");
+        assert_eq!(imported.integrations.github.token, "gh-token");
+        let hosts: Vec<(&str, &str, &str)> = imported
+            .integrations
+            .custom_hosts
+            .iter()
+            .map(|h| (h.host.as_str(), h.username.as_str(), h.token.as_str()))
+            .collect();
+        assert_eq!(
+            hosts,
+            [
+                ("git.here.example", "me", "here-token"),
+                ("git.there.example", "them", "")
+            ]
+        );
+    }
+
+    #[test]
     fn up_to_fifty_thousand_commits_can_be_loaded_at_first() {
         let mut config = CtrlGitConfig {
             initial_load_commits: 50_000,
@@ -3979,6 +4289,95 @@ mod tests {
         // A file read in full says nothing.
         let text = with_a_recent_repository();
         assert_eq!(read_config_file(&path, text.into_bytes()).1, None);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_read__a_partial_ai_section_keeps_what_it_has_and_never_turns_the_ai_on() {
+        // Fields missing: the others are kept, the missing take their defaults.
+        let (config, parsed) = parse_config_checked(
+            r#"{"ctrlgit.configVersion": 4, "ctrlgit.ai": {"enabled": false, "provider": "Ollama", "max_tokens": 500}}"#,
+        );
+        assert!(parsed.lost.is_empty(), "{:?}", parsed.lost);
+        assert!(!config.ai.enabled, "the AI stays off");
+        assert_eq!(config.ai.max_tokens, 500);
+        assert_eq!(config.ai.provider, crate::ai::AiProvider::Ollama);
+
+        // A field that cannot be read goes back to its default alone.
+        let (config, parsed) = parse_config_checked(
+            r#"{"ctrlgit.configVersion": 4, "ctrlgit.ai": {"enabled": false, "provider": "Ollama", "model": "llama3", "max_tokens": "lots"}}"#,
+        );
+        assert_eq!(parsed.lost, ["ctrlgit.ai.max_tokens"]);
+        assert!(!config.ai.enabled);
+        assert_eq!(config.ai.model, "llama3");
+        assert_eq!(
+            config.ai.max_tokens,
+            crate::ai::AiConfig::default().max_tokens
+        );
+
+        // `enabled` itself unreadable: off, nothing is sent.
+        let (config, parsed) = parse_config_checked(
+            r#"{"ctrlgit.configVersion": 4, "ctrlgit.ai": {"enabled": "no", "provider": "Ollama", "model": "llama3"}}"#,
+        );
+        assert_eq!(parsed.lost, ["ctrlgit.ai.enabled"]);
+        assert!(
+            !config.ai.enabled,
+            "an unreadable switch never turns the AI on"
+        );
+        assert_eq!(config.ai.model, "llama3");
+
+        // A recipient this version cannot read (a newer version's provider, an endpoint of
+        // another shape): off, so nothing goes to a provider the user never chose.
+        for ai in [
+            r#"{"enabled": true, "provider": "Mistral", "model": "m", "ask_before_sending": false}"#,
+            r#"{"enabled": true, "provider": "Custom", "endpoint": {"url": "x"}, "ask_before_sending": false}"#,
+        ] {
+            let (config, parsed) = parse_config_checked(&format!(
+                r#"{{"ctrlgit.configVersion": 4, "ctrlgit.ai": {ai}}}"#
+            ));
+            assert_eq!(parsed.lost.len(), 1, "{:?}", parsed.lost);
+            assert!(!config.ai.enabled, "{ai}: the AI stays off");
+        }
+
+        // A newer version's field this one cannot read is written back as it was (Q5b).
+        let dir = config_folder("partial_ai_newer");
+        let path = dir.join("config.json");
+        fs::write(
+            &path,
+            r#"{"ctrlgit.configVersion": 99, "ctrlgit.ai": {"enabled": false, "provider": "Ollama", "max_tokens": {"commit": 400}}}"#,
+        )
+        .unwrap();
+        let (mut config, problem) = load_config_at(&path);
+        assert_eq!(problem, None, "nothing is lost");
+        assert!(!config.ai.enabled);
+        config.ui_theme = "light".to_string();
+        save_config_at(&path, &mut config).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(
+            saved["ctrlgit.ai"]["max_tokens"],
+            serde_json::json!({"commit": 400})
+        );
+        assert_eq!(saved["ctrlgit.ai"]["enabled"], false);
+
+        // A newer version's provider: off here, and the file keeps it on with that provider.
+        fs::write(
+            &path,
+            r#"{"ctrlgit.configVersion": 99, "ctrlgit.ai": {"enabled": true, "provider": "Mistral", "model": "m"}}"#,
+        )
+        .unwrap();
+        let (mut config, problem) = load_config_at(&path);
+        assert_eq!(problem, None);
+        assert!(!config.ai.enabled, "nothing goes to an unknown provider");
+        config.ui_theme = "dark".to_string();
+        save_config_at(&path, &mut config).unwrap();
+        let saved: serde_json::Value =
+            serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+        assert_eq!(saved["ctrlgit.ai"]["provider"], "Mistral");
+        assert_eq!(
+            saved["ctrlgit.ai"]["enabled"], true,
+            "on for the newer version"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 

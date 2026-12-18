@@ -61,7 +61,8 @@ fn git(root: &Path, args: &[&str]) -> String {
 
 /// The template read with the repository, in process (`inproc`) or with `git config`.
 fn template(root: &str, inproc: bool) -> Option<CommitTemplate> {
-    ctrlgit_core::git::inproc::set_enabled(inproc);
+    let reads = common::in_process_reads();
+    reads.set(inproc);
     let state = assemble_repo_state(root, 10, None, None, &AppConfig::default())
         .expect("read the repository");
     state.identity.commit_template

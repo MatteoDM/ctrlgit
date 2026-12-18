@@ -9,6 +9,8 @@
 //! config_hooks_git_versions -- --ignored`. Each test sets CtrlGit's git to it for this process
 //! (its own binary), one test at a time, and builds its repositories with it.
 
+mod common;
+
 use ctrlgit_core::git::exec::without_hooks;
 use ctrlgit_core::ops::{
     cherry_pick, commit_changes_without_hooks, continue_operation_without_hooks, merge, rebase,

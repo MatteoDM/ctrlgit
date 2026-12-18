@@ -169,7 +169,11 @@ impl AiPromptStyle {
     }
 }
 
+/// A field missing from the file takes its value of [`AiConfig::default`]: a section written by
+/// hand or by an older version keeps what it has (a missing field used to send the whole section
+/// back to its defaults, the AI turned on among them).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
 pub struct AiConfig {
     pub provider: AiProvider,
     pub model: String,

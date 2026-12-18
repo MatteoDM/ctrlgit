@@ -6,6 +6,8 @@
 //!
 //! Like the other benchmarks it reads with no user or system git configuration.
 
+mod common;
+
 use ctrlgit_core::git::inproc_state::{LogTip, LogWalk};
 use std::time::Instant;
 
