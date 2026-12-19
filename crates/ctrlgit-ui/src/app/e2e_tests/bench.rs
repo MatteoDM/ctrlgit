@@ -2586,3 +2586,43 @@ fn bench_budgets() {
     let _ = fs::remove_dir_all(&many);
     assert!(over.is_empty(), "over budget:\n{}", over.join("\n"));
 }
+
+/// QA66: a repository with hundreds of submodules (`scripts/bench_repos.py submodules <dir>`):
+/// from the start of the app, through the look at what the repository and its submodules run, to
+/// the graph on screen, with the git processes started. It fails over the 3 s of QA66:
+/// `CTRLGIT_BENCH_REPO=<dir> cargo test --release -p ctrlgit-ui --lib bench_open_submodules -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_open_submodules() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = canonical_path(Path::new(&repo)).expect("the repository");
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let before = last_git_command_id();
+        let ctx = egui::Context::default();
+        let started = std::time::Instant::now();
+        let app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
+        let mut d = Driver::around(ctx, app);
+        d.viewport = vec2(1600.0, 1000.0);
+        d.tessellate = true;
+        d.run_until("the graph", |app| {
+            app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty())
+        });
+        let took = started.elapsed();
+        let submodules = d.app.repo_state.as_ref().map_or(0, |r| r.submodules.len());
+        eprintln!(
+            "opening until the graph is drawn, {submodules} submodules: {took:.2?}, {} git processes",
+            last_git_command_id() - before
+        );
+        times.push(took);
+    }
+    times.sort();
+    assert!(
+        times[1] <= Duration::from_secs(3),
+        "QA66: {:.2?}, over 3 s",
+        times[1]
+    );
+}

@@ -2256,8 +2256,8 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     };
     use gix::index::entry::Flags;
     // One pass over the entries for both: an intent-to-add entry sends the read to git, and the
-    // gitlinks are kept for `undeclared_gitlinks_moved` (none in most repositories: nothing
-    // more is read then).
+    // gitlinks are kept for `gitlinks_moved` (none in most repositories: nothing more is read
+    // then).
     let mut gitlinks: Vec<(gix::bstr::BString, gix::ObjectId)> = Vec::new();
     let (mut any_skipped, mut any_assumed) = (false, false);
     for entry in index.entries() {
@@ -2345,10 +2345,10 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
             index.clone(),
         ))
         .untracked_files(gix::status::UntrackedFiles::None)
-        .index_worktree_submodules(gix::status::Submodule::Given {
-            ignore: gix::submodule::config::Ignore::Dirty,
-            check_dirty: false,
-        })
+        // Compared by `gitlinks_moved`: for each one gitoxide reads `.gitmodules` again and
+        // looks it up there, and opens its repository by a path not resolved, too long for
+        // Windows in a deep folder (0.34 plan, phase 7).
+        .index_worktree_submodules(None)
         .index_worktree_rewrites(None)
         .tree_index_track_renames(gix::status::tree_index::TrackRenames::Disabled)
         .into_iter(None)
@@ -2455,13 +2455,8 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
                             Change::Removed => b'D',
                             Change::Type { .. } => b'T',
                             Change::Modification { .. } => b'M',
-                            Change::SubmoduleModification(sub) => {
-                                // `--ignore-submodules=dirty`: only a checked-out commit other
-                                // than the recorded one counts.
-                                match (sub.checked_out_head_id, sub.index_id) {
-                                    (Some(head), Some(recorded)) if head != recorded => b'M',
-                                    _ => continue,
-                                }
+                            Change::SubmoduleModification(_) => {
+                                return Err("the status looked at the submodules".into());
                             }
                         };
                         tracked.entry(path).or_insert(*b"  ")[1] = code;
@@ -2485,7 +2480,7 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
         return Err(format!("{stale} index entries have stale stat data"));
     }
     if !gitlinks.is_empty() {
-        for path in undeclared_gitlinks_moved(&repo, gitlinks, &tracked)? {
+        for path in gitlinks_moved(&repo, &gitlinks, &tracked)? {
             tracked.entry(path).or_insert(*b"  ")[1] = b'M';
         }
     }
@@ -2572,68 +2567,187 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     String::from_utf8(out).map_err(|_| "non-UTF-8 path".into())
 }
 
-/// The gitlinks of the index (`gitlinks`: stage 0, with the commit each records) that no
-/// `.gitmodules` declares, embedded repositories as `git add <folder>` records them, whose
+/// The gitlinks of the index (`gitlinks`: stage 0, with the commit each records) whose
 /// repository is checked out at another commit: ` M <path>` in `git status`, which compares every
-/// gitlink with the HEAD of its folder's repository (`ce_compare_gitlink`), while gitoxide looks
-/// only at the submodules `.gitmodules` declares and says nothing of the others. As in git, a
-/// folder with no `.git` (no repository there) or on a branch with no commit is unchanged, and
-/// work inside does not count (`--ignore-submodules=dirty`); one gitoxide already listed in the
-/// working-tree column (deleted, a file now) stays as it is. Nothing is read without such a
-/// gitlink; with one, a probe of its `.git`, then its configuration and HEAD (git reads only its
-/// refs). One gitoxide cannot open counts as unchanged, as git counts one it cannot read, unless
-/// it is in a format git reads and gitoxide does not: then the status goes to git.
-fn undeclared_gitlinks_moved(
+/// gitlink with the HEAD of its folder's repository (`ce_compare_gitlink`), one that
+/// `.gitmodules` declares and an embedded repository (`git add <folder>` records it so) alike. As
+/// in git, a folder with no `.git` (no repository there) or on a branch with no commit is
+/// unchanged, and work inside does not count (`--ignore-submodules=dirty`); one gitoxide already
+/// listed in the working-tree column (deleted, a file now) stays as it is. Nothing is read
+/// without a gitlink; with some, a few files of each Git folder, a few gitlinks at a time.
+fn gitlinks_moved(
     repo: &gix::Repository,
-    gitlinks: Vec<(gix::bstr::BString, gix::ObjectId)>,
+    gitlinks: &[(gix::bstr::BString, gix::ObjectId)],
     tracked: &std::collections::BTreeMap<Vec<u8>, [u8; 2]>,
 ) -> InprocResult<Vec<Vec<u8>>> {
-    let declared: std::collections::HashSet<gix::bstr::BString> =
-        match repo.submodules().map_err(err)? {
-            Some(submodules) => submodules
-                .filter_map(|submodule| submodule.path().ok())
-                .collect(),
-            None => Default::default(),
-        };
     let workdir = repo.workdir().ok_or("no working tree")?;
-    let mut moved = Vec::new();
-    for (path, recorded) in gitlinks {
+    let moved = crate::worker_pool::map(gitlinks, |(path, recorded)| {
         let listed = tracked
             .get(path.as_slice())
             .is_some_and(|[_, worktree]| *worktree != b' ');
-        if declared.contains(&path) || listed {
-            continue;
+        if listed {
+            return Ok(false);
         }
         let folder = workdir.join(gix::path::from_bstr(path.as_bstr()).map_err(err)?);
-        // git's `is_nonbare_repository_dir`: a `.git` folder or file in it.
-        if std::fs::symlink_metadata(folder.join(".git")).is_err() {
-            continue;
-        }
-        // What gitoxide cannot read is unchanged for git too (`resolve_gitlink_ref` failing:
-        // a `.git` file leading nowhere, an empty `.git`, a HEAD that is not one), except a
-        // repository git reads and gitoxide does not: then git says.
-        let checked_out = gix::open_opts(&folder, gix::open::Options::isolated())
-            .ok()
-            .and_then(|inner| {
-                let head = inner.head().ok()?;
-                Some(if head.is_unborn() {
-                    Ok(None)
-                } else {
-                    head.id().map(|id| Some(id.detach())).ok_or(())
-                })
-            });
-        match checked_out {
-            Some(Ok(Some(id))) if id != recorded => moved.push(path.into()),
-            Some(Ok(Some(_))) => {}
-            // A reftable repository's HEAD is a placeholder, which a reader that does not know
-            // the format may take for a branch with no commit.
-            Some(Ok(None)) | Some(Err(())) | None if git_reads_what_gix_does_not(&folder) => {
-                return Err("an embedded repository gitoxide cannot read".into());
-            }
-            Some(Ok(None)) | Some(Err(())) | None => {}
+        InprocResult::Ok(commit_checked_out(&folder)?.is_some_and(|head| head != *recorded))
+    });
+    let mut paths = Vec::new();
+    for ((path, _), moved) in gitlinks.iter().zip(moved) {
+        if moved? {
+            paths.push(path.to_vec());
         }
     }
-    Ok(moved)
+    Ok(paths)
+}
+
+/// The commit the HEAD of the repository in `folder` names, as git's `resolve_gitlink_ref` finds
+/// it; `None` where git finds none: no `.git`, one git does not take, a branch with no commit.
+/// From the files when HEAD names a commit or a branch kept as a loose ref, written as git writes
+/// them; opened by gitoxide otherwise. An error for what git reads and gitoxide does not, or may
+/// read in another way (a branch that is a symbolic ref, a name git refuses, a file not written by
+/// git): then git says.
+pub(super) fn commit_checked_out(folder: &std::path::Path) -> InprocResult<Option<gix::ObjectId>> {
+    use crate::git::gitdir::read_small_text;
+    // git's `is_nonbare_repository_dir`: a `.git` folder or file in it.
+    if std::fs::symlink_metadata(folder.join(".git")).is_err() {
+        return Ok(None);
+    }
+    // Resolved: gitoxide, given the submodule's folder, opens the `../../.git/modules/…` of its
+    // `.git` file as it is.
+    let dirs = crate::git::gitdir::resolve_git_dirs(folder)
+        .filter(|dirs| crate::git::exec::git_directory(&dirs.git_dir) == Some(true));
+    let Some(dirs) = dirs else {
+        return if git_reads_what_gix_does_not(folder) {
+            Err("a submodule whose Git folder is not one gitoxide reads".into())
+        } else {
+            Ok(None)
+        };
+    };
+    check_format(&dirs.common_dir)?;
+    // What follows on the line git drops at its end (`strbuf_rtrim`), nothing else.
+    let line = |text: String| text.trim_end_matches([' ', '\t', '\n', '\r']).to_string();
+    // A commit's id alone; not the null one, which names nothing.
+    let id = |text: &str| {
+        gix::ObjectId::from_hex(text.as_bytes())
+            .ok()
+            .filter(|id| !id.is_null())
+    };
+    let head = read_small_text(&dirs.git_dir.join("HEAD"))
+        .map(line)
+        .ok_or("a submodule's HEAD not read here")?;
+    if let Some(commit) = id(&head) {
+        return Ok(Some(commit));
+    }
+    // Not a name git refuses, which would lead to a file elsewhere.
+    let branch = head
+        .strip_prefix("ref: ")
+        .filter(|name| gix::validate::reference::name((*name).into()).is_ok())
+        .ok_or("a submodule's HEAD not written as git writes it")?;
+    if branch.starts_with("refs/heads/") {
+        let file = dirs.common_dir.join(branch);
+        match read_small_text(&file).map(line) {
+            Some(text) => {
+                return match id(&text) {
+                    Some(commit) => Ok(Some(commit)),
+                    None => Err("a submodule's branch that holds no commit's id".into()),
+                };
+            }
+            // Packed or with no commit yet; a link there names another branch, as git once wrote
+            // symbolic refs, and a folder is none.
+            None if std::fs::symlink_metadata(&file).is_ok_and(|meta| !meta.is_dir()) => {
+                return Err("a submodule's branch not read here".into());
+            }
+            None => {}
+        }
+    }
+    let inner = gix::open_opts(
+        &dirs.git_dir,
+        gix::open::Options::isolated().open_path_as_is(true),
+    )
+    .map_err(err)?;
+    let head = inner.head().map_err(err)?;
+    if head.is_unborn() {
+        return Ok(None);
+    }
+    match head.id().map(|id| id.detach()).filter(|id| !id.is_null()) {
+        Some(id) => Ok(Some(id)),
+        None => Err("a submodule's HEAD gitoxide does not follow to a commit".into()),
+    }
+}
+
+/// An error when the configuration of the repository whose common Git folder is `common_dir` is
+/// one git may refuse, or that says its files are in a format gitoxide does not read: not a small
+/// regular file, not one that parses, a format version other than 0 and 1, an extension not
+/// known, a value of one that git refuses. Its includes are not followed, as git does not follow them for the format.
+pub(super) fn check_format(common_dir: &std::path::Path) -> InprocResult<()> {
+    use crate::contained::{Refusal, read_small_file};
+    let bytes = match read_small_file(
+        &common_dir.join("config"),
+        crate::git::gitdir::SMALL_FILE_LIMIT,
+    ) {
+        Ok(bytes) => bytes,
+        Err(Refusal::Missing) => return Ok(()),
+        Err(_) => return Err("a configuration not read here".into()),
+    };
+    let config = gix::config::File::from_bytes_no_includes(
+        &bytes,
+        gix::config::file::Metadata::from(gix::config::Source::Local),
+        Default::default(),
+    )
+    .map_err(err)?;
+    let is = |key: &str, known: &[&str]| {
+        config.string(key).is_none_or(|value| {
+            known
+                .iter()
+                .any(|known| value.eq_ignore_ascii_case(known.as_bytes()))
+        })
+    };
+    let boolean = |key: &str| config.boolean(key).is_ok();
+    let without_value = |section: &str, name: &str| {
+        config
+            .sections_by_name(section)
+            .into_iter()
+            .flatten()
+            .any(|section| section.value_implicit(name) == Some(None))
+    };
+    let unknown = config
+        .sections_by_name("extensions")
+        .into_iter()
+        .flatten()
+        .any(|section| {
+            section.value_names().any(|name| {
+                let name = name.to_string().to_ascii_lowercase();
+                !crate::git::extensions::KNOWN_EXTENSIONS.contains(&name.as_str())
+            })
+        });
+    let refused = [
+        "core.bare",
+        "extensions.preciousObjects",
+        "extensions.worktreeConfig",
+        "extensions.relativeWorktrees",
+        "extensions.submodulePathConfig",
+    ]
+    .iter()
+    .any(|key| !boolean(key))
+        || [
+            ("core", "repositoryFormatVersion"),
+            ("core", "worktree"),
+            ("extensions", "partialClone"),
+            ("extensions", "objectFormat"),
+            ("extensions", "refStorage"),
+        ]
+        .iter()
+        .any(|(section, name)| without_value(section, name));
+    if unknown
+        || refused
+        || config.string("extensions.compatObjectFormat").is_some()
+        || !is("core.repositoryFormatVersion", &["0", "1"])
+        || !is("extensions.refStorage", &["files"])
+        || !is("extensions.objectFormat", &["sha1"])
+    {
+        return Err("a repository format gitoxide does not read".into());
+    }
+    Ok(())
 }
 
 /// Whether `folder` is a repository whose HEAD names a commit, as git's `resolve_gitlink_ref`

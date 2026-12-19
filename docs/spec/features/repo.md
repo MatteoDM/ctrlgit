@@ -59,7 +59,9 @@ trusting the new one need.
   `e2e_tests/repos.rs::e2e_a_dropped_or_picked_folder_follows_one_rule_and_runs_no_failing_git`,
   `e2e_tests/repos.rs::e2e_a_folder_with_no_git_of_its_own_never_opens_unasked`,
   `e2e_tests/layout.rs::e2e_file_opens_a_repository_once_and_help_checks_for_updates`,
-  `e2e_tests/window_thread.rs::repo_open__e2e_switching_tabs_reads_no_git_setting_on_the_window_thread`.
+  `e2e_tests/window_thread.rs::repo_open__e2e_switching_tabs_reads_no_git_setting_on_the_window_thread`,
+  `e2e_tests/budgets.rs::repo_open__e2e_the_git_processes_do_not_grow_with_the_submodules`,
+  `crates/ctrlgit-core/tests/many_submodules.rs::repo_open__the_git_processes_of_the_first_read_do_not_grow_with_the_submodules`.
 
 Acceptance:
 
@@ -73,6 +75,7 @@ Acceptance:
 - [ ] A recent repository deleted since is removed from the list with "<path> is no longer a Git repository; removed
       from the list".
 - [ ] After opening, `ctrlgit.recentRepos` starts with it and holds at most 15 entries.
+- [ ] A repository with 600 submodules opens with as many git processes as one with two, the trust check included.
 - [ ] With *Read backend: Git only*, switching to a tab starts no git on the window's thread; *Sign* is ticked once
       the read of a repository with `commit.gpgSign=true` lands.
 
@@ -656,7 +659,9 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   file where a repository now stands (a clone made where a file was, ignored or not) reads as git's ` T` when that
   repository's `HEAD` resolves, else ` D`, and its folder is never listed untracked while the index has its name
   (git's `index_name_is_other`); each file deleted from the working tree is looked at once for it, a folder already
-  missing once for all the files it held.
+  missing once for all the files it held. Each gitlink is compared with the HEAD of its repository from a few of its
+  files, and a submodule that moved counted ahead and behind in process, on at most 8 threads; the list of changes is
+  gone over a fixed number of times whatever the submodules.
 - **After**: "Repository refreshed" (unless something else waits to be said).
 - **Refuses**: "Open a repository first".
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
@@ -668,6 +673,8 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   `git/untracked_walk.rs::repo_refresh__an_unreadable_folder_is_named_by_the_walk`,
   `git/untracked_walk.rs::repo_refresh__the_walk_says_the_failure_it_stopped_for`,
   `refresh_ops.rs::idle_refresh_runs_no_git_and_stashes_need_no_rev_list`,
+  `many_submodules.rs::repo_refresh__the_changes_are_gone_over_a_few_times_whatever_the_submodules`,
+  `many_submodules.rs::repo_refresh__a_tick_with_submodules_in_deep_folders_runs_no_git`,
   `e2e_tests/diffs.rs::e2e_diffs_and_refreshes_start_no_git_process`,
   `e2e_tests/jobs.rs::e2e_a_refresh_started_before_a_local_job_finished_is_not_shown`.
 
@@ -680,6 +687,8 @@ Acceptance:
       inside, the built-in reader lists what `git status --porcelain --untracked-files=all` lists, read after read.
 - [ ] A repository cloned where a committed file `f` was lists ` T f` and no `f/`, as `git status --porcelain` does.
       After `git rm --cached f` it lists `D  f` and `?? f/`, as git does.
+- [ ] A refresh with submodules in folders so deep that their `.git` file's relative path is over 260 characters starts
+      no git on Windows.
 - [ ] On 100 000 files (`bench_repos.py files`), the *Performance Report* gives the status read again within
       1.2 × `git status`, on Linux and on Windows.
 
@@ -911,9 +920,13 @@ them and asks.
   is there: *(a path or an unknown scheme can make git run a program)*, or *(read as an option, it makes git run a
   program)* for one that starts with `-`; `url_runs_why`, interface review 0.33, E3), the folder, and "Open it only if
   you know where it comes from: …"; **Don't Open** (focused, also `Esc`) and **Trust and Open**.
-- **Plan**: `git --git-dir=<git dir> config --list --show-scope --includes -z` per repository and submodule,
+- **Plan**: `git --git-dir=<git dir> config --list --show-scope --includes -z` for the repository,
   `git --git-dir=<git dir> ls-files --stage -z` for the gitlinks, `git config --file .gitmodules -z --get-regexp
-  ^submodule\..*\.path$`, and a look at the hooks folders; a read that fails counts as running something.
+  ^submodule\..*\.path$`; then, for all the submodules of a level together, one `git --git-dir=<git dir> config --file -
+  --list --includes --show-origin -z` that includes the settings and `.gitmodules` of each (`trust_batch.rs`); and a
+  look at the hooks folders. A submodule whose files include others or whose `.git` is a link, or whose settings git may read in another way on its
+  own (a format or an extension that changes the read, settings per worktree, a file git cannot parse), is asked with a
+  git of its own, and nothing is taken from a git that failed. A read that fails counts as running something.
 - **Thread**: background (`ctrlgit-trust-check`); the repository shown stays meanwhile; the question waits for any
   dialog on screen.
 - **Danger**: Confirm, because the repository's programs then run at every read.
@@ -930,7 +943,15 @@ them and asks.
   `repo_trust.rs::settings_hooks_and_included_files_that_run_commands_are_listed`,
   `repo_trust.rs::worktrees_share_the_trust_of_their_repository`,
   `crates/ctrlgit-ui/src/app/prompt_modal.rs::repo_trust__a_remote_address_on_the_list_says_why_it_is_there`,
-  `crates/ctrlgit-core/src/trust.rs::repo_trust__a_core_worktree_longer_than_the_systems_limit_is_followed_as_git_does`.
+  `crates/ctrlgit-core/src/trust.rs::repo_trust__a_core_worktree_longer_than_the_systems_limit_is_followed_as_git_does`,
+  `many_submodules.rs::repo_trust__the_git_processes_do_not_grow_with_the_submodules`,
+  `many_submodules.rs::repo_trust__the_git_processes_do_not_grow_with_the_submodules_of_submodules`,
+  `many_submodules.rs::repo_trust__submodules_asked_together_give_what_each_gives_alone`,
+  `many_submodules.rs::repo_trust__the_users_settings_count_for_submodules_asked_together`,
+  `many_submodules.rs::repo_trust__a_submodule_folder_a_checkout_deleted_leaves_its_settings_readable`,
+  `many_submodules.rs::repo_trust__a_submodule_cannot_take_back_what_git_lists_of_it`,
+  `many_submodules.rs::repo_trust__a_git_folder_behind_a_link_is_read_where_git_reads_it`,
+  `many_submodules.rs::repo_trust__a_git_folder_left_whose_working_tree_is_elsewhere_is_said_not_read`.
 
 Acceptance:
 
@@ -941,5 +962,9 @@ Acceptance:
       asks nothing.
 - [ ] An ordinary repository, and one with only the hooks `git lfs install` writes, opens with no question.
 - [ ] A linked worktree of a trusted repository opens with no question.
+- [ ] The check starts as many git processes for 600 ordinary submodules as for two, and lists what asking each alone
+      lists.
+- [ ] A branch without a submodule checked out, its folder gone and its Git folder still in `.git/modules`, brings no
+      question by itself; one whose `core.worktree` leads to a missing folder outside the repository is said not read.
 - [ ] `remote.origin.url = ../remote.git` is listed with *(a path or an unknown scheme can make git run a program)*;
       `remote.origin.pushurl = --receive-pack=evil` with *(read as an option, it makes git run a program)*.

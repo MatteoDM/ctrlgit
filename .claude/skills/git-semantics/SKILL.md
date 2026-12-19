@@ -245,8 +245,8 @@ untracked folder (some open it as a repository of their own from a scan of the s
 offers to add it as a submodule. Tests: `staging_leaves_the_repositories_out_or_embeds_them_without_failing_on_one_with_no_commit`,
 `e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_submodule`. Once
 embedded (a gitlink with no `.gitmodules` entry) and at another commit, git lists it (` M emb`):
-the in-process status compares every undeclared gitlink with its repository's HEAD
-(`inproc::undeclared_gitlinks_moved`; gitoxide alone looks only at declared submodules), Stage
+the in-process status compares every gitlink, declared or not, with its repository's HEAD
+(`inproc::gitlinks_moved`; gitoxide alone looks only at declared submodules), Stage
 and *Stage all* record its commit as `git add` does, and every discard says it stays, with the
 commit to check out in it (`nested::embedded_left`): `git restore` leaves it and exits 0, and `git
 submodule update` refuses it. Tests: `an_embedded_repository_at_another_commit_is_listed_as_git_status_lists_it`,
@@ -1106,7 +1106,13 @@ not asked there, where it could only fail (`discover::repository_to_open`,
 
 **Settings that run commands.** Whether a repository opens without *Trust This Repository?* is
 the table `trust_keys.rs`: every key of git, Git LFS and Git Credential Manager with its class.
-A key whose documentation does not say clearly whether it runs something counts as running;
+The submodules' settings are read many with one git (`trust_batch.rs`): what is read together must be what each gives
+alone (`repo_trust__submodules_asked_together_give_what_each_gives_alone`), so a setting that changes how git reads
+the file it is in sends its submodule to a git of its own (`depends_on_the_repository`), a file that may include others
+(`may_include`) never goes in the common read, and nothing is taken from a git that failed: `[include] path =
+/dev/stdout` took back what that git had written and hid a command
+(`repo_trust__a_submodule_cannot_take_back_what_git_lists_of_it`);
+GIT_SEMANTICS_AUDIT.md, 64. A key whose documentation does not say clearly whether it runs something counts as running;
 `tests/trust_keys_cover_git.rs` fails on a key the installed git prints and the table lacks.
 
 ## 3. Tests

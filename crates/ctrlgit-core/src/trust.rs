@@ -23,8 +23,10 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use crate::git::gitdir::GitDirs;
+use crate::trust_batch::{Answer, Asked, READ_TIMEOUT, UsersSettings};
 
 /// A command a repository would have git run: where it is set, and what it runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,8 +107,9 @@ pub fn is_trusted(trusted: &[String], key: &str) -> bool {
 }
 
 /// The commands the repository at `root` would have git run, from its own settings and hooks.
-/// Empty for an ordinary repository. Runs nothing: one `git config --list` per repository, and a
-/// look at its hooks folder and its index.
+/// Empty for an ordinary repository. Runs nothing: one `git config --list` for the repository
+/// opened, one more for the submodules of each level together ([`crate::trust_batch`]; one that
+/// must be asked alone has its own), and a look at each one's hooks folder and index.
 ///
 /// Its submodules count too, at any depth: git runs in them while CtrlGit only reads the
 /// repository (the state of a submodule moved off its recorded commit is read with a `git
@@ -120,69 +123,195 @@ pub fn is_trusted(trusted: &[String], key: &str) -> bool {
 /// A repository counts only through the `.git` git takes (C1): a `.git` git skips (an empty
 /// folder, a `HEAD` git does not take) is said not read, which asks.
 pub fn commands_run_by(root: &str) -> Vec<RepoCommand> {
+    check(root, true)
+}
+
+/// [`commands_run_by`] with a git for each repository, whatever their number: what the answers of
+/// the batch are compared with in the tests.
+#[doc(hidden)]
+pub fn commands_run_by_asked_one_by_one(root: &str) -> Vec<RepoCommand> {
+    check(root, false)
+}
+
+/// What was found in a repository, and its submodules (indexes of the list of all).
+#[derive(Default)]
+struct Read {
+    found: Vec<RepoCommand>,
+    submodules: Vec<usize>,
+}
+
+/// [`commands_run_by`], a level of submodules at a time: those of a level are asked `together`.
+fn check(root: &str, together: bool) -> Vec<RepoCommand> {
     let top = Path::new(root);
     let common_dir =
         crate::git::gitdir::resolve_git_dirs(top).map(|dirs| dunce_canonical(&dirs.common_dir));
     let opened = Opened {
         top,
         common_dir: common_dir.as_deref(),
-        read: Mutex::new(ReadSoFar::default()),
         folders_looked_at: AtomicUsize::new(0),
     };
+    let canonical_top = dunce_canonical(top);
+    let mut so_far = ReadSoFar::default();
+    // How the batches are asked: the Git folder opened, as git's argument, and the user's
+    // settings. None before the repository opened is read, or when each must be asked alone.
+    let mut batch: Option<(String, UsersSettings)> = None;
+    let mut all = vec![Read::default()];
+    let mut level = vec![(0, Repository::WorkingTree(top.to_path_buf()))];
+    for depth in 0.. {
+        let looked_at = crate::worker_pool::map(&level, |(_, repository)| {
+            or_not_read(repository, || git_folder_of(&opened, repository), Err)
+        });
+        let mut to_read: Vec<(usize, ToRead)> = Vec::new();
+        for ((at, _), looked_at) in level.iter().zip(looked_at) {
+            match looked_at {
+                Ok(repository) => {
+                    if read_first_time(&mut so_far, &repository, &mut all[*at].found) {
+                        to_read.push((*at, repository));
+                    }
+                }
+                Err(found) => all[*at].found.extend(found),
+            }
+        }
+        let answers = match &batch {
+            Some((git_dir, users)) => {
+                let asked: Vec<Asked<'_>> = to_read
+                    .iter()
+                    .map(|(_, repository)| Asked {
+                        git_dir: &repository.dirs.git_dir,
+                        alone: repository.dirs.git_dir != repository.dirs.common_dir
+                            || !repository.reached_without_links(top, &canonical_top),
+                        working_tree: repository.working_tree.as_deref(),
+                    })
+                    .collect();
+                crate::trust_batch::read_together(top, git_dir, users, &asked)
+            }
+            None => vec![Answer::default(); to_read.len()],
+        };
+        let asked: Vec<(ToRead, Answer)> = to_read
+            .iter()
+            .map(|(_, repository)| repository.clone())
+            .zip(answers)
+            .collect();
+        let read = crate::worker_pool::map(&asked, |(repository, answer)| {
+            or_not_read(
+                &repository.place(),
+                || read_repository(&opened, repository, answer),
+                |found| ReadRepository {
+                    found,
+                    ..Default::default()
+                },
+            )
+        });
+        let mut next = Vec::new();
+        for ((at, repository), read) in to_read.iter().zip(read) {
+            all[*at].found.extend(read.found);
+            if read.submodules.is_empty() {
+                continue;
+            }
+            if depth >= MAX_SUBMODULE_DEPTH {
+                all[*at].found.push(RepoCommand {
+                    source: repository.named("submodules"),
+                    command: format!(
+                        "(could not be read: submodules nested more than {MAX_SUBMODULE_DEPTH} deep)"
+                    ),
+                    kind: CommandKind::Runs,
+                });
+                continue;
+            }
+            if depth == 0
+                && together
+                && let Some(settings) = &read.settings
+            {
+                let git_dir = git_dir_argument(&repository.dirs);
+                batch = crate::trust_batch::users_settings(top, &git_dir, settings)
+                    .map(|users| (git_dir, users));
+            }
+            for submodule in read.submodules {
+                let place = all.len();
+                all.push(Read::default());
+                all[*at].submodules.push(place);
+                next.push((place, submodule));
+            }
+        }
+        if next.is_empty() {
+            break;
+        }
+        level = next;
+    }
+    // Each repository's commands, then those of its submodules.
     let mut found = Vec::new();
-    collect_commands(&opened, top, 0, &mut found);
+    let mut to_list = vec![0];
+    while let Some(at) = to_list.pop() {
+        let read = std::mem::take(&mut all[at]);
+        found.extend(read.found);
+        to_list.extend(read.submodules.into_iter().rev());
+    }
     found
 }
 
-/// The repository opened, which the sources of the commands found are shown from, and what the
-/// check has read of it so far.
+/// `read`, or, when it panics, `repository` said not read: not read is not safe, the user is
+/// asked.
+fn or_not_read<R>(
+    repository: &Repository,
+    read: impl FnOnce() -> R,
+    not_read: impl FnOnce(Vec<RepoCommand>) -> R,
+) -> R {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(read)).unwrap_or_else(|_| {
+        let place = match repository {
+            Repository::WorkingTree(path) | Repository::GitFolder(path) => path,
+        };
+        not_read(vec![RepoCommand {
+            source: "submodule".to_string(),
+            command: format!("{} (its settings could not be read)", place.display()),
+            kind: CommandKind::Runs,
+        }])
+    })
+}
+
+/// The repository opened, which the sources of the commands found are shown from, and how many
+/// folders the check looked at.
 struct Opened<'a> {
     /// Its working tree.
     top: &'a Path,
     /// Its common Git folder, canonical: the Git folders of `modules/` are shown from it.
     common_dir: Option<&'a Path>,
-    /// What was read: each repository once, whatever leads to it twice (two submodules sharing
-    /// a Git folder, a link under `modules/` back to a folder above).
-    read: Mutex<ReadSoFar>,
     /// The folders under `modules/` looked at, of every repository read.
     folders_looked_at: AtomicUsize,
 }
 
-/// The repositories [`commands_run_by`] read so far, canonical.
+/// The repositories [`commands_run_by`] read so far, canonical: each is read once, whatever
+/// leads to it twice (two submodules sharing a Git folder, a link under `modules/` back to a
+/// folder above).
 #[derive(Default)]
 struct ReadSoFar {
     /// The working trees read.
     working_trees: HashSet<PathBuf>,
     /// The Git folders read, with a working tree or alone.
     git_folders: HashSet<PathBuf>,
-    /// How many reads: each a git process.
+    /// How many reads.
     reads: usize,
 }
 
-/// Whether the repository is read now: a working tree `working_tree` (with its Git folder
-/// `git_dir`) not read yet, or, without one, a Git folder `git_dir` read in no way yet; and fewer
-/// than [`MAX_REPOSITORIES_READ`] read. A Git folder read alone first is read again with its
-/// working tree, which has what it lacks (its submodules, a hooks folder of the working tree).
-/// When there are too many, it is said not read (`found`).
+/// Whether the repository is read now: a working tree (with its Git folder) not read yet, or,
+/// without one, a Git folder read in no way yet; and fewer than [`MAX_REPOSITORIES_READ`] read.
+/// A Git folder read alone first is read again with its working tree, which has what it lacks
+/// (its submodules, a hooks folder of the working tree). When there are too many, it is said not
+/// read (`found`).
 fn read_first_time(
-    opened: &Opened<'_>,
-    working_tree: Option<&Path>,
-    git_dir: &Path,
-    named: &dyn Fn(&str) -> String,
+    so_far: &mut ReadSoFar,
+    repository: &ToRead,
     found: &mut Vec<RepoCommand>,
 ) -> bool {
-    let mut read = opened.read.lock().unwrap_or_else(|e| e.into_inner());
-    let git_dir = dunce_canonical(git_dir);
-    let first = match working_tree {
-        Some(working_tree) => !read.working_trees.contains(&dunce_canonical(working_tree)),
-        None => !read.git_folders.contains(&git_dir),
+    let first = match &repository.canonical_tree {
+        Some(working_tree) => !so_far.working_trees.contains(working_tree),
+        None => !so_far.git_folders.contains(&repository.canonical_git_dir),
     };
     if !first {
         return false;
     }
-    if read.reads >= MAX_REPOSITORIES_READ {
+    if so_far.reads >= MAX_REPOSITORIES_READ {
         found.push(RepoCommand {
-            source: named("settings"),
+            source: repository.named("settings"),
             command: format!(
                 "(could not be read: more than {MAX_REPOSITORIES_READ} repositories and submodule Git folders)"
             ),
@@ -190,43 +319,85 @@ fn read_first_time(
         });
         return false;
     }
-    read.reads += 1;
-    if let Some(working_tree) = working_tree {
-        read.working_trees.insert(dunce_canonical(working_tree));
+    so_far.reads += 1;
+    if let Some(working_tree) = &repository.canonical_tree {
+        so_far.working_trees.insert(working_tree.clone());
     }
-    read.git_folders.insert(git_dir);
+    so_far
+        .git_folders
+        .insert(repository.canonical_git_dir.clone());
     true
 }
 
 /// How many repositories (the one opened and its submodules' Git folders) the check reads at
-/// most: each is a git process.
+/// most: each is a few files opened, and may be a git process.
 const MAX_REPOSITORIES_READ: usize = 1000;
-
-/// How long a git the check starts may take before it is stopped and its repository said not
-/// read: git waits for good on a FIFO the settings include.
-const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How deep submodules of submodules are looked into; deeper ones are said not read.
 const MAX_SUBMODULE_DEPTH: usize = 16;
 
-/// A repository [`collect_commands`] reads: a working tree, or a Git folder of `modules/` that
-/// may have none.
+/// A repository the check reads: a working tree, or a Git folder of `modules/` that may have
+/// none.
 enum Repository {
     WorkingTree(PathBuf),
     GitFolder(PathBuf),
 }
 
-/// The commands of the repository at `dir` into `found`, then those of its submodules.
-fn collect_commands(opened: &Opened<'_>, dir: &Path, depth: usize, found: &mut Vec<RepoCommand>) {
-    let shown = dir
+/// A repository whose Git folder git takes.
+#[derive(Clone)]
+struct ToRead {
+    /// What its sources start with: empty for the repository opened.
+    prefix: String,
+    dirs: GitDirs,
+    working_tree: Option<PathBuf>,
+    canonical_git_dir: PathBuf,
+    canonical_tree: Option<PathBuf>,
+}
+
+impl ToRead {
+    fn named(&self, source: &str) -> String {
+        format!("{}{source}", self.prefix)
+    }
+
+    /// Whether no link is on the way to its folders, from the working tree opened (`top`) for
+    /// those in it: any git reads the same files there, whatever folder it starts in.
+    fn reached_without_links(&self, top: &Path, canonical_top: &Path) -> bool {
+        let no_link = |path: &Path, canonical: &Path| match path.strip_prefix(top) {
+            Ok(inside) => canonical_top.join(inside) == canonical,
+            Err(_) => without_verbatim_prefix(path) == without_verbatim_prefix(canonical),
+        };
+        no_link(&self.dirs.git_dir, &self.canonical_git_dir)
+            && match (&self.working_tree, &self.canonical_tree) {
+                (Some(tree), Some(canonical)) => no_link(tree, canonical),
+                _ => true,
+            }
+    }
+
+    fn place(&self) -> Repository {
+        match &self.working_tree {
+            Some(tree) => Repository::WorkingTree(tree.clone()),
+            None => Repository::GitFolder(self.dirs.git_dir.clone()),
+        }
+    }
+}
+
+/// The Git folder of `repository`, or why it is not read.
+fn git_folder_of(opened: &Opened<'_>, repository: &Repository) -> Result<ToRead, Vec<RepoCommand>> {
+    match repository {
+        Repository::WorkingTree(dir) => git_folder_of_working_tree(opened, dir),
+        Repository::GitFolder(folder) => git_folder_alone(opened, folder),
+    }
+}
+
+/// [`git_folder_of`] the working tree at `dir`.
+fn git_folder_of_working_tree(opened: &Opened<'_>, dir: &Path) -> Result<ToRead, Vec<RepoCommand>> {
+    let prefix = dir
         .strip_prefix(opened.top)
         .ok()
         .filter(|rest| !rest.as_os_str().is_empty())
-        .map(|rest| format!("submodule {}: ", rest.to_string_lossy().replace('\\', "/")));
-    let named = |source: &str| match &shown {
-        Some(prefix) => format!("{prefix}{source}"),
-        None => source.to_string(),
-    };
+        .map(|rest| format!("submodule {}: ", rest.to_string_lossy().replace('\\', "/")))
+        .unwrap_or_default();
+    let named = |source: &str| format!("{prefix}{source}");
     // The Git folder named, never found by looking up from `dir`: git would go on to a
     // repository holding it (the one opened) when it refuses this one (its folders not
     // readable, as an archive can leave them), and would skip it when its owner is another user
@@ -239,19 +410,27 @@ fn collect_commands(opened: &Opened<'_>, dir: &Path, depth: usize, found: &mut V
     if dirs.as_ref().is_some_and(|d| {
         d.common_dir == d.git_dir && crate::git::gitdir::common_dir_unread(&d.git_dir)
     }) {
-        push_unread_commondir(&named, found);
-        return;
+        return Err(not_read_settings_and_hooks(
+            &named,
+            "(could not be read: its commondir file is not one CtrlGit reads)",
+        ));
     }
     // The `.git` git takes, or none (code review 2026-12-01, C1): git skips a `.git` folder that
     // is no Git directory and takes the folder itself for a bare repository, or goes on to the
     // repository above; `git --git-dir=<that .git> config --list` lists nothing of its own and
     // exits 0. Not read is not safe.
-    let dirs = match dirs {
+    match dirs {
         Some(dirs)
             if crate::git::exec::dot_git_of(dir) == crate::git::exec::DotGit::Taken
                 && crate::git::exec::git_directory(&dirs.git_dir) == Some(true) =>
         {
-            dirs
+            Ok(ToRead {
+                prefix,
+                canonical_git_dir: dunce_canonical(&dirs.git_dir),
+                canonical_tree: Some(dunce_canonical(dir)),
+                dirs,
+                working_tree: Some(dir.to_path_buf()),
+            })
         }
         _ => {
             // A permission is said as such: an archive or a copy can leave the `.git` closed to
@@ -262,45 +441,118 @@ fn collect_commands(opened: &Opened<'_>, dir: &Path, depth: usize, found: &mut V
             } else {
                 "(could not be read: its .git is not a Git folder Git uses)"
             };
-            found.push(RepoCommand {
+            Err(vec![RepoCommand {
                 source: named("settings"),
                 command: why.to_string(),
                 kind: CommandKind::Runs,
-            });
-            return;
+            }])
         }
-    };
-    if !read_first_time(opened, Some(dir), &dirs.git_dir, &named, found) {
-        return;
     }
-    let entries = read_git_folder(opened, &named, &dirs, Some(dir), found);
+}
 
-    let sha1 = !entries.iter().any(|e| {
+/// What a repository read gave.
+#[derive(Default)]
+struct ReadRepository {
+    found: Vec<RepoCommand>,
+    /// The settings git lists for it, in every scope; `None` when it did not.
+    settings: Option<Vec<Entry>>,
+    submodules: Vec<Repository>,
+}
+
+/// The commands of `repository` and its submodules, with what the batch knows of it (`answer`).
+fn read_repository(opened: &Opened<'_>, repository: &ToRead, answer: &Answer) -> ReadRepository {
+    let mut found = Vec::new();
+    let named = |source: &str| repository.named(source);
+    let (dirs, working_tree) = (&repository.dirs, repository.working_tree.as_deref());
+    let settings = match &answer.settings {
+        Some(settings) => Some(settings.clone()),
+        // The Git folder named, see `git_folder_of_working_tree`.
+        None => crate::trust_batch::read_alone(
+            working_tree.unwrap_or(opened.top),
+            &git_dir_argument(dirs),
+            working_tree.is_none().then_some(opened.top),
+        ),
+    };
+    read_git_folder(
+        opened,
+        &named,
+        dirs,
+        working_tree,
+        settings.as_deref(),
+        &mut found,
+    );
+    let Some(dir) = working_tree else {
+        if settings
+            .as_deref()
+            .is_some_and(|entries| working_tree_gone_elsewhere(opened, repository, entries))
+        {
+            found.push(RepoCommand {
+                source: named("settings"),
+                command: "(could not be read)".to_string(),
+                kind: CommandKind::Runs,
+            });
+        }
+        let submodules =
+            module_git_folders(opened, &[dirs.git_dir.join("modules")], &named, &mut found)
+                .into_iter()
+                .map(Repository::GitFolder)
+                .collect();
+        return ReadRepository {
+            found,
+            settings,
+            submodules,
+        };
+    };
+    let sha1 = !settings.iter().flatten().any(|e| {
         e.scope == "local"
             && e.key.eq_ignore_ascii_case("extensions.objectformat")
             && !e.value.eq_ignore_ascii_case("sha1")
     });
-    let subs = checked_out_submodules(dir, &dirs, sha1, &named, found);
+    let listed = match &answer.submodules {
+        Some(paths) => paths.clone(),
+        None => submodule_paths(dir).unwrap_or_else(|| {
+            found.push(RepoCommand {
+                source: named(".gitmodules"),
+                command: "(could not be read)".to_string(),
+                kind: CommandKind::Runs,
+            });
+            Vec::new()
+        }),
+    };
+    let subs = checked_out_submodules(dir, dirs, listed, sha1, &named, &mut found);
     // Each Git folder of `modules/` once: one a submodule checked out uses is read with it.
-    let read_with_their_working_tree: HashSet<PathBuf> = subs
-        .iter()
-        .filter_map(|sub| crate::git::gitdir::resolve_git_dirs(sub))
-        .map(|sub_dirs| dunce_canonical(&sub_dirs.git_dir))
-        .collect();
-    let mut repositories: Vec<Repository> = subs.into_iter().map(Repository::WorkingTree).collect();
+    let read_with_their_working_tree: HashSet<PathBuf> = crate::worker_pool::map(&subs, |sub| {
+        crate::git::gitdir::resolve_git_dirs(sub).map(|dirs| dunce_canonical(&dirs.git_dir))
+    })
+    .into_iter()
+    .flatten()
+    .collect();
+    let mut submodules: Vec<Repository> = subs.into_iter().map(Repository::WorkingTree).collect();
     // `modules/` is a folder of each worktree's own Git folder: a linked worktree's submodules
     // are under `<common>/worktrees/<id>/modules` (counter-review of phase 1).
     let mut modules = vec![dirs.git_dir.join("modules")];
     if dirs.common_dir != dirs.git_dir {
         modules.push(dirs.common_dir.join("modules"));
     }
-    repositories.extend(
-        module_git_folders(opened, &modules, &named, found)
+    submodules.extend(
+        module_git_folders(opened, &modules, &named, &mut found)
             .into_iter()
             .filter(|folder| !read_with_their_working_tree.contains(&dunce_canonical(folder)))
             .map(Repository::GitFolder),
     );
-    collect_nested(opened, &repositories, depth, &named, found);
+    ReadRepository {
+        found,
+        settings,
+        submodules,
+    }
+}
+
+/// `--git-dir=<the Git folder of dirs>`, without Windows' `\\?\` prefix, which git may not take.
+fn git_dir_argument(dirs: &GitDirs) -> String {
+    format!(
+        "--git-dir={}",
+        crate::git::discover::simplify_verbatim_path(dirs.git_dir.clone()).display()
+    )
 }
 
 /// Whether the user may not read `dot_git` (a `.git` folder or file) or the `HEAD` of a `.git`
@@ -323,91 +575,9 @@ fn access_denied(dot_git: &Path) -> bool {
     }
 }
 
-/// [`collect_in_groups`] for the submodules of a repository read at `depth`; deeper than
-/// [`MAX_SUBMODULE_DEPTH`], they are said not read (`found`).
-fn collect_nested(
-    opened: &Opened<'_>,
-    repositories: &[Repository],
-    depth: usize,
-    named: &dyn Fn(&str) -> String,
-    found: &mut Vec<RepoCommand>,
-) {
-    if repositories.is_empty() {
-        return;
-    }
-    if depth >= MAX_SUBMODULE_DEPTH {
-        found.push(RepoCommand {
-            source: named("submodules"),
-            command: format!(
-                "(could not be read: submodules nested more than {MAX_SUBMODULE_DEPTH} deep)"
-            ),
-            kind: CommandKind::Runs,
-        });
-        return;
-    }
-    collect_in_groups(opened, repositories, depth + 1, found);
-}
-
-/// The commands of `repositories` into `found`, a few at a time: each costs a git process, slow
-/// to start where an antivirus looks at it.
-fn collect_in_groups(
-    opened: &Opened<'_>,
-    repositories: &[Repository],
-    depth: usize,
-    found: &mut Vec<RepoCommand>,
-) {
-    for group in repositories.chunks(SUBMODULES_AT_ONCE) {
-        let results: Vec<Vec<RepoCommand>> = std::thread::scope(|scope| {
-            let handles: Vec<_> = group
-                .iter()
-                .map(|repository| {
-                    scope.spawn(move || {
-                        let mut of_sub = Vec::new();
-                        match repository {
-                            Repository::WorkingTree(sub) => {
-                                collect_commands(opened, sub, depth, &mut of_sub)
-                            }
-                            Repository::GitFolder(folder) => {
-                                collect_git_folder(opened, folder, depth, &mut of_sub)
-                            }
-                        }
-                        of_sub
-                    })
-                })
-                .collect();
-            handles
-                .into_iter()
-                .zip(group)
-                .map(|(handle, repository)| {
-                    // Not read is not safe: the user is asked.
-                    handle.join().unwrap_or_else(|_| {
-                        let place = match repository {
-                            Repository::WorkingTree(path) | Repository::GitFolder(path) => path,
-                        };
-                        vec![RepoCommand {
-                            source: "submodule".to_string(),
-                            command: format!(
-                                "{} (its settings could not be read)",
-                                place.display()
-                            ),
-                            kind: CommandKind::Runs,
-                        }]
-                    })
-                })
-                .collect()
-        });
-        found.extend(results.into_iter().flatten());
-    }
-}
-
-/// The commands of the Git folder `folder` of `modules/` (a submodule's, checked out or not:
-/// a fetch goes into it), then those of the Git folders of its own `modules/`.
-fn collect_git_folder(
-    opened: &Opened<'_>,
-    folder: &Path,
-    depth: usize,
-    found: &mut Vec<RepoCommand>,
-) {
+/// [`git_folder_of`] the Git folder `folder` of `modules/` (a submodule's, checked out or not:
+/// a fetch goes into it).
+fn git_folder_alone(opened: &Opened<'_>, folder: &Path) -> Result<ToRead, Vec<RepoCommand>> {
     let canonical = dunce_canonical(folder);
     let place = opened
         .common_dir
@@ -416,84 +586,59 @@ fn collect_git_folder(
         .to_string_lossy()
         .replace('\\', "/");
     let prefix = format!("submodule Git folder {place}: ");
-    let named = |source: &str| format!("{prefix}{source}");
     // A folder of `modules/` git writes has no `commondir`; one that names another folder is not
     // one CtrlGit reads.
     if crate::git::exec::git_directory(folder) != Some(true)
         || std::fs::symlink_metadata(folder.join("commondir")).is_ok()
     {
-        for source in ["settings", "hooks"] {
-            found.push(RepoCommand {
-                source: named(source),
-                command: "(could not be read: a Git folder there names another one in its commondir file)".to_string(),
-                kind: CommandKind::Runs,
-            });
-        }
-        return;
+        return Err(not_read_settings_and_hooks(
+            &|source: &str| format!("{prefix}{source}"),
+            "(could not be read: a Git folder there names another one in its commondir file)",
+        ));
     }
-    if !read_first_time(opened, None, folder, &named, found) {
-        return;
-    }
-    let dirs = crate::git::gitdir::GitDirs {
-        git_dir: folder.to_path_buf(),
-        common_dir: folder.to_path_buf(),
-    };
-    read_git_folder(opened, &named, &dirs, None, found);
-    let nested: Vec<Repository> =
-        module_git_folders(opened, &[folder.join("modules")], &named, found)
-            .into_iter()
-            .map(Repository::GitFolder)
-            .collect();
-    collect_nested(opened, &nested, depth, &named, found);
+    Ok(ToRead {
+        prefix,
+        dirs: GitDirs {
+            git_dir: folder.to_path_buf(),
+            common_dir: folder.to_path_buf(),
+        },
+        working_tree: None,
+        canonical_git_dir: canonical,
+        canonical_tree: None,
+    })
 }
 
-/// "Could not be read" for the settings and the hooks of a repository whose Git folder is not
-/// known.
-fn push_unread_commondir(named: &dyn Fn(&str) -> String, found: &mut Vec<RepoCommand>) {
-    let unread = "(could not be read: its commondir file is not one CtrlGit reads)";
-    for source in ["settings", "hooks"] {
-        found.push(RepoCommand {
+/// "Could not be read" (`why`) for the settings and the hooks of a repository whose Git folder is
+/// not known.
+fn not_read_settings_and_hooks(named: &dyn Fn(&str) -> String, why: &str) -> Vec<RepoCommand> {
+    ["settings", "hooks"]
+        .into_iter()
+        .map(|source| RepoCommand {
             source: named(source),
-            command: unread.to_string(),
+            command: why.to_string(),
             kind: CommandKind::Runs,
-        });
-    }
+        })
+        .collect()
 }
 
 /// The commands of the repository whose Git folders are `dirs` (its working tree
-/// `working_tree`, if it has one): its own settings, hooks set off by them, remote files and
-/// hooks. Returns the settings git lists for it, in every scope.
+/// `working_tree`, if it has one): its own settings (`settings`, what git lists for it in every
+/// scope, `None` when it did not), hooks set off by them, remote files and hooks.
 fn read_git_folder(
     opened: &Opened<'_>,
     named: &dyn Fn(&str) -> String,
-    dirs: &crate::git::gitdir::GitDirs,
+    dirs: &GitDirs,
     working_tree: Option<&Path>,
+    settings: Option<&[Entry]>,
     found: &mut Vec<RepoCommand>,
-) -> Vec<Entry> {
-    // Without Windows' `\\?\` prefix, which git may not take.
-    let git_dir = format!(
-        "--git-dir={}",
-        crate::git::discover::simplify_verbatim_path(dirs.git_dir.clone()).display()
-    );
-    let listing = crate::git::exec::git_exec_bytes_within(
-        working_tree.unwrap_or(opened.top),
-        &[
-            git_dir.as_str(),
-            "config",
-            "--list",
-            "--show-scope",
-            "--includes",
-            "-z",
-        ],
-        READ_TIMEOUT,
-    );
-    let listed = listing.is_ok();
-    let entries = parse_scoped_listing(&listing.unwrap_or_default());
+) {
+    let listed = settings.is_some();
+    let entries = settings.unwrap_or_default();
     // Not read is not safe (code review 2026-11-25, C1): git may skip a Git directory it cannot
     // use (`core.repositoryformatversion=1` with an unknown `extensions.*`), listing none of its
     // settings and still exiting 0, while the in-process reads open it and its filters run.
     let own_listed = entries.iter().any(|e| e.scope == "local");
-    let remotes = remotes_defined(&entries);
+    let remotes = remotes_defined(entries);
     if !listed || (!own_listed && has_settings(&dirs.common_dir.join("config"))) {
         found.push(RepoCommand {
             source: named("settings"),
@@ -505,7 +650,7 @@ fn read_git_folder(
     // With the user's own `help.autoCorrect` running git's guess (code review 2026-12-01, A1),
     // git runs the repository's alias closest to a command it does not know (`git remote-foo`
     // for a URL `foo::…`), any alias.
-    let aliases_run = autocorrect_runs(&entries);
+    let aliases_run = autocorrect_runs(entries);
     let rules_working_tree = working_tree.unwrap_or(opened.top);
     found.extend(
         entries
@@ -528,7 +673,7 @@ fn read_git_folder(
             }),
     );
     if let Some(dir) = working_tree
-        && let Some(elsewhere) = working_tree_elsewhere(dir, &entries)
+        && let Some(elsewhere) = working_tree_elsewhere(dir, entries)
     {
         found.push(RepoCommand {
             source: named(&elsewhere.source),
@@ -536,7 +681,7 @@ fn read_git_folder(
         });
     }
     found.extend(
-        hooks_set_off_here(&entries)
+        hooks_set_off_here(entries)
             .into_iter()
             .map(|hook| RepoCommand {
                 source: named(&hook.source),
@@ -558,7 +703,7 @@ fn read_git_folder(
     );
 
     // Hooks: those of the folder git runs them from.
-    if let Some(hooks) = hooks_folder(&entries, dirs, working_tree) {
+    if let Some(hooks) = hooks_folder(entries, dirs, working_tree) {
         // The user's template only: one the repository names in its own settings would hide
         // the hooks it copied there (phase 1 of the restructuring plan); that setting is listed
         // itself.
@@ -580,7 +725,6 @@ fn read_git_folder(
                 }),
         );
     }
-    entries
 }
 
 /// The folder git runs this repository's hooks from, when the check lists them: the Git
@@ -590,11 +734,7 @@ fn read_git_folder(
 /// run, the top of the working tree; the Git folder without one), so the hooks there are the
 /// repository's, the ones it tracks included (code review 2026-12-01, M2). Set by the user to
 /// an absolute path (`~/` and `%(prefix)/` included), the hooks are the user's own.
-fn hooks_folder(
-    entries: &[Entry],
-    dirs: &crate::git::gitdir::GitDirs,
-    working_tree: Option<&Path>,
-) -> Option<PathBuf> {
+fn hooks_folder(entries: &[Entry], dirs: &GitDirs, working_tree: Option<&Path>) -> Option<PathBuf> {
     let Some(set) = entries
         .iter()
         .rev()
@@ -639,16 +779,16 @@ fn is_alias(entry: &Entry) -> bool {
 }
 
 /// The submodules of the working tree at `dir` (Git folders `dirs`) checked out: the folders
-/// `.gitmodules` lists and the gitlinks of the index, inside the working tree, with a `.git`.
+/// `.gitmodules` lists (`paths`) and the gitlinks of the index, inside the working tree, with a `.git`.
 /// An index that is not a file CtrlGit reads without waiting is said not read (`found`).
 fn checked_out_submodules(
     dir: &Path,
-    dirs: &crate::git::gitdir::GitDirs,
+    dirs: &GitDirs,
+    mut paths: Vec<String>,
     sha1: bool,
     named: &dyn Fn(&str) -> String,
     found: &mut Vec<RepoCommand>,
 ) -> Vec<PathBuf> {
-    let mut paths = submodule_paths(dir);
     match index_gitlinks(dir, dirs, sha1) {
         Some(gitlinks) => paths.extend(gitlinks),
         None => found.push(RepoCommand {
@@ -685,11 +825,7 @@ fn checked_out_submodules(
 /// `None` when an index or a shared index (`sharedindex.*`, of a split index) is there but is not
 /// a regular file: opened, a FIFO would be waited on for good. Nothing for a repository without
 /// an index. One listing of the Git folder and a read of the index.
-fn index_gitlinks(
-    dir: &Path,
-    dirs: &crate::git::gitdir::GitDirs,
-    sha1: bool,
-) -> Option<Vec<String>> {
+fn index_gitlinks(dir: &Path, dirs: &GitDirs, sha1: bool) -> Option<Vec<String>> {
     let index = dirs.git_dir.join("index");
     let regular = |path: &Path| std::fs::metadata(path).is_ok_and(|meta| meta.is_file());
     match std::fs::symlink_metadata(&index) {
@@ -727,13 +863,9 @@ fn index_gitlinks(
                 .collect(),
         );
     }
-    let git_dir = format!(
-        "--git-dir={}",
-        crate::git::discover::simplify_verbatim_path(dirs.git_dir.clone()).display()
-    );
     let listing = crate::git::exec::git_exec_bytes_within(
         dir,
-        &[git_dir.as_str(), "ls-files", "--stage", "-z"],
+        &[git_dir_argument(dirs).as_str(), "ls-files", "--stage", "-z"],
         READ_TIMEOUT,
     )
     .ok()?;
@@ -863,6 +995,68 @@ fn working_tree_elsewhere(dir: &Path, entries: &[Entry]) -> Option<RepoCommand> 
         })
 }
 
+/// Whether the Git folder `repository`, read without its working tree, has a `core.worktree` that
+/// is not the folder of a submodule a checkout deleted: a folder git cannot enter, or one that
+/// leads nowhere and not inside the repository opened (nor the main working tree, when that is a
+/// linked worktree, whose `modules/` are read too), in a Git folder, or through a link. git alone refuses such a folder ("cannot chdir to"), so it is said not read.
+fn working_tree_gone_elsewhere(
+    opened: &Opened<'_>,
+    repository: &ToRead,
+    entries: &[Entry],
+) -> bool {
+    let main_tree = opened
+        .common_dir
+        .filter(|common| common.file_name().is_some_and(|name| name == ".git"))
+        .and_then(Path::parent);
+    let git_folders = opened.common_dir.and_then(reached);
+    let inside = [Some(opened.top), main_tree]
+        .into_iter()
+        .flatten()
+        .filter_map(reached)
+        .collect::<Vec<_>>();
+    entries
+        .iter()
+        .filter(|e| e.scope == "local" || e.scope == "worktree")
+        .filter(|e| e.key.eq_ignore_ascii_case("core.worktree"))
+        .any(|e| {
+            if e.value.is_empty() {
+                return true;
+            }
+            // Joined, an absolute value stands for itself.
+            let set = repository.canonical_git_dir.join(&e.value);
+            if let Some(path) = reached(&set).filter(|path| path.is_dir()) {
+                // Found only by one who may enter it.
+                return std::fs::metadata(path.join(".")).is_err();
+            }
+            // The part of it that is there, its links followed, then the names that are not: a
+            // `..` after those leads anywhere.
+            let mut missing = Vec::new();
+            let mut at = set.as_path();
+            let there = loop {
+                if let Some(there) = reached(at) {
+                    break there;
+                }
+                let (Some(name), Some(parent)) = (at.file_name(), at.parent()) else {
+                    return true;
+                };
+                // A link that leads nowhere is no missing name: what it names may be anywhere.
+                if std::fs::symlink_metadata(at).is_ok() {
+                    return true;
+                }
+                missing.push(name);
+                at = parent;
+            };
+            let leads_to = missing
+                .iter()
+                .rev()
+                .fold(there, |path, name| path.join(name));
+            !inside.iter().any(|tree| leads_to.starts_with(tree))
+                || git_folders
+                    .as_ref()
+                    .is_some_and(|folder| leads_to.starts_with(folder))
+        })
+}
+
 /// The remotes the settings define, in every scope: a push destination that names none of
 /// them is a URL to git. As git decides: a name is a remote only when its `url` is set (the last
 /// value not emptied; git's `valid_remote`) or its `vcs` (git then runs `git remote-<vcs>`, never
@@ -952,7 +1146,7 @@ fn legacy_remote_files(common_dir: &Path) -> Vec<RepoCommand> {
 /// section header alone. Read as a small regular file (`contained::read_small_file`): a file
 /// there that is not one (a FIFO, a link to a device, over 1 MiB) or cannot be read counts as
 /// setting something, never waited on nor read without end (code review 2026-12-01, M3).
-fn has_settings(path: &Path) -> bool {
+pub(crate) fn has_settings(path: &Path) -> bool {
     let bytes = match crate::contained::read_small_file(path, crate::git::gitdir::SMALL_FILE_LIMIT)
     {
         Ok(bytes) => bytes,
@@ -971,16 +1165,14 @@ fn has_settings(path: &Path) -> bool {
     })
 }
 
-/// How many submodules [`collect_commands`] reads at the same time.
-const SUBMODULES_AT_ONCE: usize = 8;
-
-/// The paths of the submodules `.gitmodules` lists in the working tree at `dir`. Runs nothing
-/// of the repository's: `git config --file` reads one file.
-fn submodule_paths(dir: &Path) -> Vec<String> {
+/// The paths of the submodules `.gitmodules` lists in the working tree at `dir`, asked alone; none
+/// when git cannot parse it, `None` when git does not answer (a link to git's own output, which it
+/// waits on for good). Runs nothing of the repository's: `git config --file` reads one file.
+fn submodule_paths(dir: &Path) -> Option<Vec<String>> {
     if !dir.join(".gitmodules").is_file() {
-        return Vec::new();
+        return Some(Vec::new());
     }
-    let listing = crate::git::exec::git_exec_bytes(
+    let (_, listing) = crate::git::exec::git_exec_stdin_within(
         dir,
         &[
             "config",
@@ -990,27 +1182,44 @@ fn submodule_paths(dir: &Path) -> Vec<String> {
             "--get-regexp",
             r"^submodule\..*\.path$",
         ],
+        Vec::new(),
+        crate::trust_batch::READ_TIMEOUT,
     )
-    .unwrap_or_default();
-    String::from_utf8_lossy(&listing)
-        .split('\0')
-        .filter_map(|item| item.split_once('\n').map(|(_, path)| path.to_string()))
-        .filter(|path| !path.is_empty())
-        .collect()
+    .ok()?;
+    Some(
+        String::from_utf8_lossy(&listing)
+            .split('\0')
+            .filter_map(|item| item.split_once('\n').map(|(_, path)| path.to_string()))
+            .filter(|path| !path.is_empty())
+            .collect(),
+    )
 }
 
+/// A setting git lists.
 #[derive(Clone)]
-struct Entry {
-    scope: String,
-    key: String,
+pub(crate) struct Entry {
+    pub(crate) scope: String,
+    pub(crate) key: String,
     value: String,
     /// Written without `=` (`[hook "x"] enabled`): true for git, unlike an empty value.
     bare: bool,
 }
 
+impl Entry {
+    /// A setting of the repository's own (scope `local`).
+    pub(crate) fn own(key: &str, value: &str, bare: bool) -> Self {
+        Entry {
+            scope: "local".to_string(),
+            key: key.to_string(),
+            value: value.to_string(),
+            bare,
+        }
+    }
+}
+
 /// `git config --list --show-scope -z`: `scope NUL key LF value NUL`, or `scope NUL key NUL`
 /// for a key without a value.
-fn parse_scoped_listing(bytes: &[u8]) -> Vec<Entry> {
+pub(crate) fn parse_scoped_listing(bytes: &[u8]) -> Vec<Entry> {
     let text = String::from_utf8_lossy(bytes);
     let mut parts = text.split('\0');
     let mut entries = Vec::new();
@@ -1427,6 +1636,19 @@ fn dunce_canonical(path: &Path) -> PathBuf {
     }
 }
 
+/// `path` without Windows' `\\?\` prefix, whatever its length and on a network share too: to
+/// compare two canonical paths, not to open one.
+fn without_verbatim_prefix(path: &Path) -> std::borrow::Cow<'_, str> {
+    let text = path.to_string_lossy();
+    if let Some(share) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{share}").into();
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(rest) => rest.to_string().into(),
+        None => text,
+    }
+}
+
 fn same_path(a: &str, b: &str) -> bool {
     if cfg!(any(windows, target_os = "macos")) {
         a.eq_ignore_ascii_case(b)
@@ -1438,6 +1660,44 @@ fn same_path(a: &str, b: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `repo.trust`: a submodule on a network share, or whose Git folder has a path longer than
+    /// 260 characters, is not taken for one behind a link, which a git of its own reads
+    /// (counter-review of phase 7).
+    #[test]
+    #[allow(non_snake_case)] // rule R11.1: named after the card
+    fn repo_trust__a_canonical_path_is_no_link_whatever_its_windows_prefix() {
+        let long = format!(r"C:\r\.git\modules\{}", "x".repeat(300));
+        let repository = |git_dir: String, canonical: String| ToRead {
+            dirs: crate::git::gitdir::GitDirs {
+                git_dir: git_dir.clone().into(),
+                common_dir: git_dir.into(),
+            },
+            prefix: Default::default(),
+            working_tree: None,
+            canonical_git_dir: canonical.into(),
+            canonical_tree: None,
+        };
+        let share = r"\\?\UNC\server\share\r\.git\modules\x".to_string();
+        for (git_dir, canonical, no_link) in [
+            (share.clone(), share.clone(), true),
+            (
+                share.clone(),
+                r"\\server\share\r\.git\modules\x".to_string(),
+                true,
+            ),
+            (share, r"\\server\share\elsewhere".to_string(), false),
+            (format!(r"\\?\{long}"), long.clone(), true),
+            (r"\\?\C:\r\.git\modules\x".into(), r"C:\r\g".into(), false),
+        ] {
+            let top = Path::new(r"C:\opened");
+            assert_eq!(
+                repository(git_dir.clone(), canonical.clone()).reached_without_links(top, top),
+                no_link,
+                "{git_dir} {canonical}"
+            );
+        }
+    }
 
     /// `repo.trust`: a `core.worktree` padded past the length the system's `realpath` takes
     /// (1024 characters on macOS) is still followed to where git works, as git follows it, one

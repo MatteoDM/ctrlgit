@@ -130,6 +130,65 @@ fn repo_open__e2e_the_git_processes_do_not_grow_with_the_repository() {
     );
 }
 
+/// A repository with `count` submodules, each a commit after the one recorded.
+fn repo_with_submodules(area: &Path, count: usize) -> PathBuf {
+    fs::create_dir_all(area).unwrap();
+    let repo = canonical_path(&fixture_repo(area)).unwrap();
+    let mut gitmodules = String::new();
+    for i in 0..count {
+        let path = format!("subs/s{i:02}");
+        let sub = repo.join(&path);
+        fs::create_dir_all(&sub).unwrap();
+        git(&sub, &["init", "-q", "-b", "main"]);
+        git(&sub, &["config", "user.name", "Test"]);
+        git(&sub, &["config", "user.email", "test@example.invalid"]);
+        git(&sub, &["commit", "-q", "--allow-empty", "-m", "recorded"]);
+        let link = format!("160000,{},{path}", head_hash(&sub));
+        git(&repo, &["update-index", "--add", "--cacheinfo", &link]);
+        git(&sub, &["commit", "-q", "--allow-empty", "-m", "after"]);
+        gitmodules.push_str(&format!(
+            "[submodule \"{path}\"]\n\tpath = {path}\n\turl = ../{path}\n"
+        ));
+    }
+    fs::write(repo.join(".gitmodules"), gitmodules).unwrap();
+    git(&repo, &["add", ".gitmodules"]);
+    git(&repo, &["commit", "-qm", "submodules"]);
+    repo
+}
+
+/// QA66: opening, the check before *Trust This Repository?* included, runs as many git processes
+/// with many submodules as with two: with 600 there were 1 804 (0.34 plan, phase 7).
+#[test]
+fn repo_open__e2e_the_git_processes_do_not_grow_with_the_submodules() {
+    run_isolated!(
+        "repo_open__e2e_the_git_processes_do_not_grow_with_the_submodules",
+        |area| {
+            let opened = |count: usize| {
+                let repo = repo_with_submodules(&area.join(format!("with{count}")), count);
+                let before = last_git_command_id();
+                let ctx = egui::Context::default();
+                let app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
+                let mut d = Driver::around(ctx, app);
+                d.run_until("the graph", |app| {
+                    app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty())
+                });
+                let submodules = &d.app.repo_state.as_ref().unwrap().submodules;
+                assert_eq!(submodules.len(), count);
+                assert!(submodules.iter().all(|s| s.ahead == Some(1)));
+                ctrlgit_core::get_git_command_log()
+                    .into_iter()
+                    .filter(|entry| {
+                        entry.id > before && Path::new(&entry.repo_path).starts_with(&repo)
+                    })
+                    .map(|entry| entry.command)
+                    .collect::<Vec<_>>()
+            };
+            let (few, many) = (opened(2), opened(12));
+            assert_eq!(few.len(), many.len(), "{few:#?}\n{many:#?}");
+        }
+    );
+}
+
 /// QA19: a click on a file's diff, on stage and on a file's discard asks nothing on the window's
 /// thread; its git processes are the action's, however many files are changed.
 #[test]

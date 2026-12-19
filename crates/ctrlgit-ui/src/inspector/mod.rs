@@ -3530,7 +3530,9 @@ impl<'a> SubmoduleRows<'a> {
 
     /// Whether `path` is listed only for the work inside its submodule.
     pub fn inside_only(&self, path: &str) -> bool {
-        self.work_inside.iter().any(|p| p == path)
+        self.work_inside
+            .binary_search_by(|p| p.as_str().cmp(path))
+            .is_ok()
     }
 }
 

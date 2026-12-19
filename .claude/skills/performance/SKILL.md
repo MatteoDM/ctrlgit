@@ -321,6 +321,15 @@ python scripts/bench_repos.py sparse <scratch>/big-sparse
 CTRLGIT_BENCH_REPO=<scratch>/big-sparse cargo test --release -p ctrlgit-core --test bench_status -- --ignored --nocapture
 ```
 
+Opening and refreshing a repository with hundreds of submodules, git processes counted (`submodules <dir> [count]
+[hidden] [changed]`: `hidden` 1 sets `ignore = all`, `changed` adds untracked files; the second one fails over 3 s):
+
+```bash
+python scripts/bench_repos.py submodules <scratch>/subs600 600
+CTRLGIT_BENCH_REPO=<scratch>/subs600 cargo test --release -p ctrlgit-core --test bench_submodules bench_opening -- --ignored --nocapture
+CTRLGIT_BENCH_REPO=<scratch>/subs600 cargo test --release -p ctrlgit-ui --lib bench_open_submodules -- --ignored --nocapture
+```
+
 What the refresh's read of the worktrees costs with many of them: the operation in progress in
 each and the branch a rebase or a bisect holds there (it builds its own repository with 300 linked
 worktrees, `CTRLGIT_BENCH_WORKTREES` to change it, a third in a rebase and some in a bisect, or
@@ -452,7 +461,10 @@ machine, after the work that introduced this skill:
 | 100k-line diff: heap at the end of `bench_workflows` (Linux) | 33 MB (was 38.6 MB with both modes' layouts kept and grown vectors) |
 | Ctrl+F in the 100k-line diff, a key of the query (Linux) | 9 ms median (was 19.5 ms: every line's tabs expanded to search it) |
 | open a 200-line conflict until drawn | 11 ms, 0 git processes (was 360 ms, 10) |
-| trust check of a repository with 20 submodules (`bench_trust_check`, Windows) | 441 ms, on a thread at open (`start_trust_check`): the window never waits for it |
+| trust check of a repository with 20 submodules (`bench_submodules`, Windows) | 186–191 ms, 3 git processes, on a thread at open (`start_trust_check`): the window never waits for it (was 443–451 ms, 22: a `git config` per submodule, now one per level, `trust_batch.rs`) |
+| a repository with 600 submodules in long paths, each at another commit (`bench_repos.py submodules`, `bench_open_submodules`, `bench_opening_a_repository_with_submodules`, 0.34 plan phase 7), Windows: until the graph is drawn / trust check / full refresh / tick | 1.8–1.9 s, 4 git processes / 0.73–0.77 s, 3 / 1.0–1.2 s, 1 / 262–263 ms, 0 (was 28.5–28.9 s, 1 804 / 9.5–9.6 s, 602 / 19.1 s, 1 202 / 2.2 s, 1). With the submodules' files looked at (no `ignore = all`): 2.5–2.6 s, 3.2 s the first time (was 29.2–30.1 s) |
+| the same on Linux | 0.27–0.29 s, 3 git processes / 72–75 ms, 3 / 182–188 ms, 0 / 114–122 ms, 0 (was 0.90–0.93 s, 1 802 / 254–266 ms, 602 / 649–673 ms, 1 200 / 196 ms, 0); with the files looked at 0.54–0.61 s (was 1.45–1.72 s) |
+| 300 such submodules beside 200 000 changes (Linux): trust check / full refresh / tick | 39–45 ms, 3 git processes / 0.76–0.79 s, 1.5 s the first time, 0 / 565–572 ms (was 131–138 ms, 302 / 1.2–1.5 s, 600 / 739–749 ms) |
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
 | the same, off the window's thread (`bench_conflict_writes`, 0.34 plan phase 6b, medians of three runs), Windows: the window stops / the next conflict on screen | *Save and mark resolved* 2.7-2.9 / 74-75 ms (was 71-77 / the same); *Mark resolved* 2.0-2.6 / 75-83 ms (was 65-66 / the same); the external tool closed 1.8-2.7 / 295-296 ms (was 68 / 289-294); a conflict opened 1.1-1.6 / 8-10 ms (was 5.7-6.4 / the same); *Mark resolved* beside 2 000 recorded resolutions 2.0-2.6 / 147-150 ms (was 77-78 / 218-219). No git process and no counted read on the window's thread (was 1 and up to 11) |
 | the same on Linux | 1.9 / 7.7-7.8 ms (was 6.1-6.3 / the same); 1.0-1.1 / 6.4-6.5 ms (was 4.5-4.6); 1.1 / 12.2-12.3 ms (was 5.2-5.3 / 12.4-12.5); 0.8 / 4.0-4.1 ms (was 1.3); 1.0-1.1 / 7.1-8.3 ms (was 5.0-5.2 / 11.5-11.6). The cost of the thread: the result shows 2-3 ms later where git is fast |
