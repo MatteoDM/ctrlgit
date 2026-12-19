@@ -691,6 +691,7 @@ fn e2e_a_file_one_side_deleted_keeps_its_base_version() {
             d.run_until("no Git job to be left", |app| {
                 app.local_jobs_pending == 0 && !app.is_refreshing
             });
+            d.settle();
 
             assert_eq!(
                 fs::read_to_string(repo.join("conflict.txt")).expect("read file"),
@@ -1212,6 +1213,7 @@ fn e2e_leaving_a_repository_with_unsaved_merge_tool_picks_asks_first() {
             d.run_until("the second repository", |app| {
                 app.repo_root == second.to_string_lossy() && in_merge_with_conflicts(app)
             });
+            d.settle();
             assert!(
                 d.app
                     .inspector_state
@@ -1687,11 +1689,12 @@ fn e2e_a_merge_stopped_on_a_conflict_opens_the_merge_tool_before_any_refresh() {
                     Some(vec!["conflict.txt".to_string()]),
                 ))
                 .expect("send the outcome");
-            d.step(Vec::new());
-            assert!(
-                d.app.inspector_state.conflict_editor.is_some(),
-                "open on the frame the merge came back, the repository not read yet"
-            );
+            // The repository is read, and not shown, until the file opened.
+            let held = stop_view::hold_refreshes(&mut d);
+            d.run_until("the merge tool, the repository not read yet", |app| {
+                app.inspector_state.conflict_editor.is_some()
+            });
+            d.app.refresh_rx = held;
             d.run_until("the panel around it", in_merge_with_conflicts);
             d.settle();
             assert!(
@@ -1841,7 +1844,9 @@ fn e2e_resolving_a_file_opens_the_next_conflict_even_before_a_refresh() {
             fs::write(repo.join("a.txt"), "current\n").unwrap();
             d.app
                 .mark_conflicts_resolved(vec!["a.txt".to_string()], false);
-            assert_eq!(open(&d.app).as_deref(), Some("b.txt"));
+            d.run_until("the next conflict", |app| {
+                open(app).as_deref() == Some("b.txt")
+            });
             d.run_until("the refresh", |app| {
                 !app.is_refreshing
                     && app
@@ -1855,7 +1860,7 @@ fn e2e_resolving_a_file_opens_the_next_conflict_even_before_a_refresh() {
             fs::write(repo.join("b.txt"), "current\n").unwrap();
             d.app
                 .mark_conflicts_resolved(vec!["b.txt".to_string()], false);
-            assert_eq!(open(&d.app), None, "no conflict is left");
+            d.run_until("no conflict left", |app| open(app).is_none());
             assert!(!has_unmerged_files(&repo));
         },
     );
@@ -2371,7 +2376,7 @@ fn e2e_the_conflict_arrows_keep_their_place_with_and_without_combine() {
 
 /// A merge stopped at `count` conflicts (`cNN.txt`), one of them resolved (staged), and a change
 /// to `other.txt` left unstaged: the conflicts panel's three sections, each with its button.
-fn many_conflicts_repo(area: &Path, count: usize) -> PathBuf {
+pub(super) fn many_conflicts_repo(area: &Path, count: usize) -> PathBuf {
     let repo = area.join("many-conflicts");
     fs::create_dir_all(&repo).expect("create the repository");
     git(&repo, &["init", "-q", "-b", "main"]);

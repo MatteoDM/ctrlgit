@@ -375,10 +375,17 @@ impl CtrlGitApp {
         let mut reasons = Vec::new();
         if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
             if editor.has_unsaved_work() {
-                reasons.push(format!(
-                    "Your picks and edits in the merge tool for '{}' are not saved; the file keeps its conflict.",
-                    editor.path
-                ));
+                reasons.push(if self.conflict_being_saved(&editor.path) {
+                    format!(
+                        "'{}' is still being saved: if that fails, your picks and edits in the merge tool are lost and the file keeps its conflict.",
+                        editor.path
+                    )
+                } else {
+                    format!(
+                        "Your picks and edits in the merge tool for '{}' are not saved; the file keeps its conflict.",
+                        editor.path
+                    )
+                });
             }
             if quitting && editor.external_running {
                 reasons.push(format!(
@@ -961,6 +968,9 @@ impl CtrlGitApp {
         self.inspector_state.cached_staged_tree = None;
         self.inspector_state.diff_content = None;
         self.inspector_state.conflict_editor = None;
+        self.forget_conflict_opening();
+        self.inspector_state.rerere = Default::default();
+        self.rerere_reading = None;
         self.inspector_state.diff_selection.clear();
         self.last_auto_opened_conflict_key = None;
         self.stop_shown_at_once = None;

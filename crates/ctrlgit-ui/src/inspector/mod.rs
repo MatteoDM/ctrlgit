@@ -245,6 +245,8 @@ pub struct InspectorState {
     /// (`operation_panel::operation_message_key`): a skip or a continue that stops on the same
     /// file in conflict again is another step, whose conflict the editor reads anew.
     pub conflict_editor_step: Option<String>,
+    /// The operation panel's line about git's rerere, read on a thread.
+    pub rerere: operation_panel::RerereLine,
     pub diff_selection: DiffSelectionState,
     pub scroll_to_selected: bool,
     pub cached_commit_hash: Option<String>,
@@ -365,6 +367,7 @@ impl Default for InspectorState {
             is_staged: false,
             conflict_editor: None,
             conflict_editor_step: None,
+            rerere: Default::default(),
             nested_reads: HashMap::new(),
             diff_selection: DiffSelectionState::default(),
             scroll_to_selected: false,

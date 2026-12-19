@@ -8,19 +8,20 @@ use super::commit_text::{CommitText, texts_from_git};
 use super::inproc::{InprocResult, err, open};
 use super::inproc_walk::{Walked, rev_list};
 use gix::bstr::ByteSlice;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::hash_map::Entry;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
-/// The gitlinks at `paths` that the commits `tip` has and no `refs/remotes/<remote>/*` has
-/// change, as `git log -c --raw --root <tip> --not --remotes=<remote> -- <paths>` lists them:
-/// for each path, the commits recorded there that differ from every parent (a root commit:
-/// every gitlink it has). A deleted gitlink records nothing. Also the gitlinks `tip` records
-/// at those paths.
+/// The gitlinks that the commits `tip` has and no `refs/remotes/<remote>/*` has change, wherever
+/// they are, as `git log -c --raw --root <tip> --not --remotes=<remote>` lists them: the commits
+/// recorded at a path that differ from every parent's there (a root commit: every gitlink it
+/// has), each with the name of its submodule in the `.gitmodules` of the commit that changes it.
+/// A deleted gitlink records nothing. Also the commits `tip` records at those paths. `None` past
+/// [`MAX_WALKED`] commits, which are not read here.
 pub fn pushed_gitlinks(
     root: &str,
     tip: &str,
     remote: &str,
-    paths: &[&str],
-) -> InprocResult<PushedGitlinks> {
+) -> InprocResult<Option<PushedGitlinks>> {
     if remote.contains(['*', '?', '[', '\\']) {
         return Err("a remote name git reads as a pattern".into());
     }
@@ -31,21 +32,13 @@ pub fn pushed_gitlinks(
         None => return Err(format!("no reference '{tip}'")),
     };
     let hidden = commit_tips(&repo, &format!("refs/remotes/{remote}/"))?;
-    let mut out = PushedGitlinks::default();
-    let tip_tree = repo.find_commit(tip_id).map_err(err)?.tree().map_err(err)?;
-    for &path in paths {
-        if let Some(id) = gitlink_at(&tip_tree, path)? {
-            out.at_tip.insert(path.to_string(), id);
-        }
-    }
     let pushed = match rev_list(&repo, &[tip_id], &hidden, Some(MAX_WALKED))? {
         Walked::Commits(commits) => commits,
-        Walked::MoreThan(_) => {
-            return Err(format!(
-                "more than {MAX_WALKED} commits to push: git's path-limited log is faster"
-            ));
-        }
+        Walked::MoreThan(_) => return Ok(None),
     };
+    let mut out = PushedGitlinks::default();
+    // The `.gitmodules` of the commits that change a gitlink, by blob: mostly one or two.
+    let mut declared: HashMap<gix::ObjectId, Vec<(String, String)>> = HashMap::new();
     for id in pushed {
         let commit = repo.find_commit(id).map_err(err)?;
         let tree = commit.tree().map_err(err)?;
@@ -53,38 +46,137 @@ pub fn pushed_gitlinks(
             .parent_ids()
             .map(|id| repo.find_commit(id).map_err(err)?.tree().map_err(err))
             .collect::<InprocResult<Vec<_>>>()?;
-        for &path in paths {
-            let Some(id) = gitlink_at(&tree, path)? else {
-                continue;
+        let mut changed = Vec::new();
+        gitlinks_changed(&repo, &tree, &parents, "", &mut changed)?;
+        for (path, id) in changed {
+            let gitmodules = tree
+                .lookup_entry_by_path(".gitmodules")
+                .map_err(err)?
+                .filter(|entry| entry.mode().is_blob())
+                .map(|entry| entry.object_id());
+            let names: &[(String, String)] = match gitmodules {
+                None => &[],
+                Some(blob) => match declared.entry(blob) {
+                    Entry::Occupied(known) => known.into_mut(),
+                    Entry::Vacant(new) => {
+                        let listing = super::inproc_state::gitmodules_of_blob(&repo, blob)?;
+                        new.insert(super::parse::names_and_paths(&listing))
+                    }
+                },
             };
-            let mut differs = true;
-            for parent in &parents {
-                if gitlink_at(parent, path)?.as_deref() == Some(id.as_str()) {
-                    differs = false;
-                    break;
-                }
-            }
-            if differs {
-                out.changed.entry(path.to_string()).or_default().insert(id);
+            out.add(path, id, names);
+        }
+    }
+    let tip_tree = repo.find_commit(tip_id).map_err(err)?.tree().map_err(err)?;
+    for gitlink in out.changed.keys() {
+        if let Some(id) = gitlink_at(&tip_tree, &gitlink.path)? {
+            out.at_tip.insert(gitlink.path.clone(), id);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The gitlinks under `tree` (at `prefix`, `""` or a folder and its `/`) that none of `before`,
+/// the same folder of each parent, has as they are, `(path, commit)`. Only the folders that
+/// differ from every parent's are read: one that is a parent's holds nothing a merge changed.
+fn gitlinks_changed(
+    repo: &gix::Repository,
+    tree: &gix::Tree<'_>,
+    before: &[gix::Tree<'_>],
+    prefix: &str,
+    out: &mut Vec<(String, String)>,
+) -> InprocResult<()> {
+    if before.iter().any(|parent| parent.id == tree.id) {
+        return Ok(());
+    }
+    // The folders and gitlinks of the parents, by name.
+    let mut old: HashMap<&[u8], Vec<(bool, gix::ObjectId)>> = HashMap::new();
+    for parent in before {
+        for entry in parent.iter() {
+            let entry = entry.map_err(err)?;
+            if entry.mode().is_tree() || entry.mode().is_commit() {
+                old.entry(entry.inner.filename.as_bytes())
+                    .or_default()
+                    .push((entry.mode().is_tree(), entry.object_id()));
             }
         }
     }
-    Ok(out)
+    for entry in tree.iter() {
+        let entry = entry.map_err(err)?;
+        let (folder, gitlink) = (entry.mode().is_tree(), entry.mode().is_commit());
+        if !folder && !gitlink {
+            continue;
+        }
+        let was = old
+            .get(entry.inner.filename.as_bytes())
+            .map_or(&[][..], |was| was);
+        if was.contains(&(folder, entry.object_id())) {
+            continue;
+        }
+        let path = format!("{prefix}{}", super::inproc::lossy(entry.filename()));
+        if gitlink {
+            out.push((path, entry.object_id().to_string()));
+            continue;
+        }
+        let find = |id| repo.find_tree(id).map_err(err);
+        let before = was
+            .iter()
+            .filter(|(folder, _)| *folder)
+            .map(|(_, id)| find(*id))
+            .collect::<InprocResult<Vec<_>>>()?;
+        gitlinks_changed(
+            repo,
+            &find(entry.object_id())?,
+            &before,
+            &format!("{path}/"),
+            out,
+        )?;
+    }
+    Ok(())
 }
 
-/// The commits [`pushed_gitlinks`] reads before it leaves the rest to git: about 36 µs each in
-/// process against 10 µs for git's path-limited `log` (measured on the 1.5 million commits of
-/// Linux: 54 s and 15 s), whose process costs up to a second on Windows. A push sends a few
-/// commits; only a first push to an empty remote, or to one never fetched, reaches this.
-const MAX_WALKED: usize = 20_000;
+/// The commits to push that are read whole, folder by folder, here and by the `git` counterpart
+/// (`ops::pushed_gitlinks_cli`, which past them looks only at the paths a `.gitmodules` of those
+/// commits declares). A push sends a few commits; only a first push to an empty remote, or to
+/// one never fetched, reaches this.
+pub const MAX_WALKED: usize = 20_000;
+
+/// A gitlink the pushed commits change.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Gitlink {
+    /// Where the commits record it.
+    pub path: String,
+    /// The submodule's name in the `.gitmodules` of those commits; `None` when it declares none
+    /// at that path (a repository added with `git add`).
+    pub name: Option<String>,
+}
 
 /// What [`pushed_gitlinks`] (or its `git` counterpart) found.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub struct PushedGitlinks {
-    /// Each path's commits recorded by the pushed commits, in id order.
-    pub changed: BTreeMap<String, BTreeSet<String>>,
-    /// The commit the pushed tip records at each path that is a gitlink there.
+    /// Each gitlink's commits recorded by the pushed commits, in id order.
+    pub changed: BTreeMap<Gitlink, BTreeSet<String>>,
+    /// The commit the pushed tip records at each of those paths that is a gitlink there.
     pub at_tip: BTreeMap<String, String>,
+}
+
+impl PushedGitlinks {
+    /// Adds the gitlink at `path` that a commit changes to `id`, with the name that commit's
+    /// `.gitmodules` (`declared`, name and path) gives it. One it doesn't declare, at a path
+    /// that is another submodule's name, is left out, as git's check skips it (with a warning).
+    pub(crate) fn add(&mut self, path: String, id: String, declared: &[(String, String)]) {
+        let name = declared
+            .iter()
+            .find(|(_, at)| *at == path)
+            .map(|(name, _)| name.clone());
+        if name.is_none() && declared.iter().any(|(name, _)| *name == path) {
+            return;
+        }
+        self.changed
+            .entry(Gitlink { path, name })
+            .or_default()
+            .insert(id);
+    }
 }
 
 /// The commit `tree` records at `path` when the entry there is a gitlink.

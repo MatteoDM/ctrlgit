@@ -901,6 +901,53 @@ fn operation_detail_tracks_commit_step_counter_across_rebase_and_cherry_pick() {
     }
 }
 
+/// `git am` says which patch it stopped at, as a rebase its commit: without it two patches that
+/// stop on one file look like one step.
+#[test]
+#[allow(non_snake_case)]
+fn operation_panel__a_stopped_patch_has_its_number() {
+    let repo = TestRepo::new();
+    let path = repo.path();
+    git(path, &["init", "-q", "-b", "main"]);
+    git(path, &["config", "user.name", "CtrlGit Test"]);
+    git(path, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(path, &["config", "core.autocrlf", "false"]);
+    let commit = |content: &str| {
+        std::fs::write(path.join("f.txt"), content).unwrap();
+        git(path, &["add", "f.txt"]);
+        git(path, &["commit", "-qm", content.trim()]);
+    };
+    commit("base\n");
+    git(path, &["checkout", "-qb", "topic"]);
+    commit("first\n");
+    commit("second\n");
+    let patches = git(path, &["format-patch", "--stdout", "main..topic"]);
+    git(path, &["checkout", "-q", "main"]);
+    commit("main\n");
+    let mailbox = path.join(".git/patches.mbox");
+    std::fs::write(&mailbox, patches + "\n").unwrap();
+    let run = |args: &[&str]| {
+        common::git()
+            .args(args)
+            .current_dir(path)
+            .output()
+            .unwrap()
+            .status
+            .success()
+    };
+    assert!(!run(&["am", "-q", "-3", mailbox.to_str().unwrap()]));
+    let root = path.to_str().unwrap();
+    let step = || {
+        let detail = ctrlgit_core::ops::operation_detail(root, "am").expect("the patch");
+        (detail.current_step, detail.total_steps)
+    };
+    assert_eq!(step(), (Some(1), Some(2)));
+    let first = ctrlgit_core::ops::operation_step(root);
+    assert!(!run(&["am", "--skip"]));
+    assert_eq!(step(), (Some(2), Some(2)));
+    assert_ne!(ctrlgit_core::ops::operation_step(root), first);
+}
+
 /// A conflicted `README.md` on `main`: both sides changed its first line, and `extra` (a
 /// heading underlined with seven `=`, for instance) sits below the conflict.
 fn repo_with_markdown_conflict(extra: &str) -> TestRepo {

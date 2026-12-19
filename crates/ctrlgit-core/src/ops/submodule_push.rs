@@ -7,12 +7,13 @@
 //! (`push.recurseSubmodules`, `submodule.recurse`): then git decides.
 //!
 //! Only read when a push is asked, never per frame. The reads run in process
-//! ([`crate::git::inproc_push`]; without a `.gitmodules` here or in the pushed commit, one file
-//! probe and one look at that commit's tree, or one `git config --blob` when reads in process are
-//! off) and fall back to the `git` commands below, which give the same answer.
+//! ([`crate::git::inproc_push`]: the folders the pushed commits change, so nothing more than that
+//! in a repository that never had a submodule) and fall back to the `git` commands below, which
+//! give the same answer.
 
 use super::*;
-use crate::git::inproc_push::{PushedGitlinks, SubmoduleCommits};
+use crate::git::inproc_push::{Gitlink, MAX_WALKED, PushedGitlinks, SubmoduleCommits};
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The submodules whose commits a push of `branch` (`None`: the current branch) to `remote`
 /// (`None`: where `git push` sends it) would record but which are on none of the submodule's
@@ -22,11 +23,11 @@ use crate::git::inproc_push::{PushedGitlinks, SubmoduleCommits};
 /// submodule doesn't have, or that only its reflog reaches, and a submodule with no
 /// remote-tracking branch at all, pass, as in git; but commit by commit, where git passes a whole
 /// submodule when one of its commits is missing or only in its reflog: the others are still
-/// named. Only the submodules a `.gitmodules` declares, the pushed commit's or the working tree's,
-/// each checked in the folder it has now ([`submodule_folders`]; git also checks a repository added
-/// as a gitlink without one). Empty when the user configured `push.recurseSubmodules` or
-/// `submodule.recurse` (git decides), without a `.gitmodules`, on a detached HEAD, or when git
-/// couldn't choose a remote (the push then says why).
+/// named. Every gitlink those commits change counts, whatever the pushed tip still has: a
+/// submodule added and removed again within them, one moved since, a repository added without a
+/// `.gitmodules`; each is checked in the folder it has now ([`folder_of`]). Empty when the user
+/// configured `push.recurseSubmodules` or `submodule.recurse` (git decides), on a detached HEAD or
+/// a branch without commits, or when git couldn't choose a remote (the push then says why).
 ///
 /// A submodule that can't be read (its `.git` leads to a clone that is gone) is passed, as git's
 /// check passes it, and listed with why ([`UnpushedSubmodule::unchecked`], no commits): it never
@@ -56,10 +57,7 @@ pub fn unpushed_submodules(
                 None => return Ok(Vec::new()),
             },
         };
-        // Without a `.gitmodules` here or in the pushed commit, nothing more is read.
-        let at_tip =
-            crate::git::parse::declared_names_and_paths_at(root, &format!("refs/heads/{branch}"));
-        if at_tip.is_empty() && !Path::new(root).join(".gitmodules").is_file() {
+        if !super::branch::reference_exists(root, &format!("refs/heads/{branch}")) {
             return Ok(Vec::new());
         }
         if push_recursion_configured(root) {
@@ -73,7 +71,7 @@ pub fn unpushed_submodules(
             },
         };
         let mut out = Vec::new();
-        unpushed_here_and_below(root, "", &branch, &remote, 0, Some(at_tip), &mut out)?;
+        unpushed_here_and_below(root, "", &branch, &remote, 0, &mut out)?;
         Ok(out)
     })
 }
@@ -96,10 +94,9 @@ fn unpushed_here_and_below(
     branch: &str,
     remote: &str,
     depth: usize,
-    at_tip: Option<Vec<(String, String)>>,
     out: &mut Vec<UnpushedSubmodule>,
 ) -> AppResult<()> {
-    for found in unpushed_at(repo, branch, remote, at_tip)? {
+    for found in unpushed_at(repo, branch, remote)? {
         let sub = Path::new(repo).join(&found.path);
         if let (Some(branch), Some(remote)) = (&found.branch, &found.remote)
             && depth < DEEPEST_LEVEL
@@ -113,7 +110,6 @@ fn unpushed_here_and_below(
                 branch,
                 remote,
                 depth + 1,
-                None,
                 &mut found_below,
             ) {
                 Ok(()) => out.append(&mut found_below),
@@ -140,33 +136,50 @@ fn looks_below(sub: &str) -> bool {
 
 /// The submodules of `repo` (one level) whose commits a push of its `branch` to `remote` would
 /// record but no remote of theirs has; paths relative to `repo`.
-/// `at_tip`: the `.gitmodules` of `branch`'s commit, when the caller has read it already.
-fn unpushed_at(
-    root: &str,
-    branch: &str,
-    remote: &str,
-    at_tip: Option<Vec<(String, String)>>,
-) -> AppResult<Vec<UnpushedSubmodule>> {
+fn unpushed_at(root: &str, branch: &str, remote: &str) -> AppResult<Vec<UnpushedSubmodule>> {
     let tip = format!("refs/heads/{branch}");
-    let at_tip =
-        at_tip.unwrap_or_else(|| crate::git::parse::declared_names_and_paths_at(root, &tip));
-    let folders = submodule_folders(root, at_tip);
-    if folders.is_empty() {
+    let pushed = match pushed_gitlinks(root, &tip, remote) {
+        Ok(pushed) => pushed,
+        // Nothing to check where no submodule ever was: a history that can't be read is the
+        // push's to say.
+        Err(error) if !may_have_submodules(root, &tip) => {
+            log::warn!("the pushed commits could not be read before a push: {error}");
+            return Ok(Vec::new());
+        }
+        Err(error) => return Err(error),
+    };
+    if pushed.changed.is_empty() {
         return Ok(Vec::new());
     }
-    let paths: Vec<&str> = folders.keys().map(String::as_str).collect();
-    let pushed = pushed_gitlinks(root, &tip, remote, &paths)?;
-    let mut out = Vec::new();
-    for (gitlink, commits) in pushed.changed {
-        let path = folders
-            .get(&gitlink)
-            .cloned()
-            .unwrap_or_else(|| gitlink.clone());
-        let folder = Path::new(root).join(&path);
-        if !folder.join(".git").exists() {
-            // Not checked out: nothing to push from here, as git's check.
-            continue;
+    // As git: the name in the commits, the folder in the working tree's `.gitmodules`; where
+    // that file is missing (deleted, or left out of a sparse checkout), the index's, else HEAD's.
+    let here = if Path::new(root).join(".gitmodules").is_file() {
+        crate::git::parse::declared_names_and_paths(root)
+    } else {
+        let staged = crate::git::parse::declared_names_and_paths_at(root, "");
+        if staged.is_empty() {
+            crate::git::parse::declared_names_and_paths_at(root, "HEAD")
+        } else {
+            staged
         }
+    };
+    let here: std::collections::HashMap<String, String> = here.into_iter().collect();
+    // One submodule recorded at two paths (moved within the pushed commits) is one check.
+    let mut folders: BTreeMap<String, (BTreeSet<String>, Option<String>)> = BTreeMap::new();
+    for (gitlink, commits) in pushed.changed {
+        // Not checked out: nothing to push from here, as git's check.
+        let Some(folder) = folder_of(root, &gitlink, &here) else {
+            continue;
+        };
+        let (recorded, at_tip) = folders.entry(folder).or_default();
+        recorded.extend(commits);
+        if let Some(tip) = pushed.at_tip.get(&gitlink.path) {
+            *at_tip = Some(tip.clone());
+        }
+    }
+    let mut out = Vec::new();
+    for (path, (commits, at_tip)) in folders {
+        let folder = Path::new(root).join(&path);
         let sub = folder.to_string_lossy().into_owned();
         let commits: Vec<String> = commits.into_iter().collect();
         let found = match submodule_commits(&sub, &commits) {
@@ -191,8 +204,8 @@ fn unpushed_at(
             continue;
         }
         let mut commits: Vec<String> = found.unpushed.iter().cloned().collect();
-        if let Some(at_tip) = pushed.at_tip.get(&gitlink)
-            && let Some(at) = commits.iter().position(|commit| commit == at_tip)
+        if let Some(at_tip) = at_tip
+            && let Some(at) = commits.iter().position(|commit| *commit == at_tip)
         {
             let tip = commits.remove(at);
             commits.insert(0, tip);
@@ -210,37 +223,38 @@ fn unpushed_at(
     Ok(out)
 }
 
-/// The submodules a push records, as the paths of their gitlinks in the pushed commits, each
-/// with the folder of `root` it is checked out in. As git's check finds them
-/// (`submodule_from_path` at the pushed commit): the ones `at_tip`, the `.gitmodules` of the
-/// pushed commit, declares, each in the folder the working tree's `.gitmodules` gives its name (moved since, or
-/// on the branch checked out), else at its path; and the ones the working tree's `.gitmodules`
-/// declares with a gitlink in the index (added and not committed yet, or on another branch than
-/// the one pushed). A submodule added and removed within the pushed commits, in neither, stays
-/// out.
-fn submodule_folders(
+/// The folder of `root` where the submodule of `gitlink` is checked out now, if it is: the one
+/// `here`, the working tree's `.gitmodules` (path by name), gives its name; else, on a branch not
+/// checked out or for a submodule removed since with its folder left there, the path the
+/// pushed commits record it at; else the folder of its name, where git looks then.
+fn folder_of(
     root: &str,
-    at_tip: Vec<(String, String)>,
-) -> std::collections::BTreeMap<String, String> {
-    let mut folders = std::collections::BTreeMap::new();
-    let here = Path::new(root).join(".gitmodules").is_file();
-    let by_name: std::collections::HashMap<String, String> = if here {
-        crate::git::parse::declared_names_and_paths(root)
-            .into_iter()
-            .collect()
-    } else {
-        std::collections::HashMap::new()
+    gitlink: &Gitlink,
+    here: &std::collections::HashMap<String, String>,
+) -> Option<String> {
+    let name = gitlink.name.as_ref();
+    let declared = name.and_then(|name| here.get(name));
+    let candidates = match declared {
+        Some(folder) => vec![folder],
+        None => std::iter::once(&gitlink.path).chain(name).collect(),
     };
-    for (name, path) in at_tip {
-        let folder = by_name.get(&name).cloned().unwrap_or_else(|| path.clone());
-        folders.insert(path, folder);
-    }
-    if here {
-        for (path, _) in crate::git::parse::declared_submodules(root, false).unwrap_or_default() {
-            folders.entry(path.clone()).or_insert(path);
-        }
-    }
-    folders
+    candidates
+        .into_iter()
+        .find(|folder| {
+            crate::git::parse::is_path_inside(folder)
+                && Path::new(root).join(folder).join(".git").exists()
+        })
+        .cloned()
+}
+
+/// Whether the repository at `root` shows a trace of submodules: a `.gitmodules` in the working
+/// tree or in the commit of `tip`, or clones of some in its Git directory.
+fn may_have_submodules(root: &str, tip: &str) -> bool {
+    Path::new(root).join(".gitmodules").is_file()
+        || crate::git::gitdir::resolve_git_dirs(Path::new(root)).is_some_and(|dirs| {
+            dirs.git_dir.join("modules").is_dir() || dirs.common_dir.join("modules").is_dir()
+        })
+        || !crate::git::parse::declared_names_and_paths_at(root, tip).is_empty()
 }
 
 /// Whether the submodule's `.git` at `folder` leads to a Git directory (`HEAD`, `objects`,
@@ -352,7 +366,7 @@ fn push_each(
                 let prefix = format!("{}/", submodule.path);
                 // One below that can't be read is passed, as at the first level ([`push_each`]
                 // leaves it out); a check that fails otherwise stops the push.
-                unpushed_here_and_below(&sub, &prefix, branch, &remote, depth + 1, None, &mut below)
+                unpushed_here_and_below(&sub, &prefix, branch, &remote, depth + 1, &mut below)
             })
             .map_err(|error| {
                 AppError::Refused(format!(
@@ -460,10 +474,12 @@ fn branch_to_push(sub: &str, found: &SubmoduleCommits) -> Option<String> {
 fn remote_of(root: &str, branch: &str) -> Option<String> {
     if crate::git::inproc::enabled() {
         match crate::git::inproc_push::push_remote(root, branch) {
-            Ok(Some(remote)) if !remote.starts_with('-') && !branch.starts_with('-') => {
-                return Some(remote);
+            // None, or a name git would read as an option: what `push_remote` refuses, saying
+            // why, which nobody reads here.
+            Ok(remote) => {
+                return remote
+                    .filter(|remote| !remote.starts_with('-') && !branch.starts_with('-'));
             }
-            Ok(_) => {}
             Err(e) => log::debug!("in-process push remote fell back to git: {e}"),
         }
     }
@@ -509,80 +525,104 @@ pub fn push_recursion_configured_cli(root: &str) -> bool {
     .is_ok_and(|output| !output.trim().is_empty())
 }
 
-fn pushed_gitlinks(
-    root: &str,
-    tip: &str,
-    remote: &str,
-    paths: &[&str],
-) -> AppResult<PushedGitlinks> {
+fn pushed_gitlinks(root: &str, tip: &str, remote: &str) -> AppResult<PushedGitlinks> {
     if crate::git::inproc::enabled() {
-        match crate::git::inproc_push::pushed_gitlinks(root, tip, remote, paths) {
-            Ok(found) => return Ok(found),
+        match crate::git::inproc_push::pushed_gitlinks(root, tip, remote) {
+            Ok(Some(found)) => return Ok(found),
+            Ok(None) => return gitlinks_of_a_long_push(root, tip, remote),
             Err(e) => log::debug!("in-process pushed gitlinks fell back to git: {e}"),
         }
     }
-    pushed_gitlinks_cli(root, tip, remote, paths)
+    // A partial clone without every tree: git would download them one commit at a time (300
+    // commits, 300 fetches), for hours or for ever without a network. No submodule ever was
+    // here: nothing to check. With one, git's own check reads them too.
+    if is_partial_clone(root) && !may_have_submodules(root, tip) {
+        log::info!("a partial clone with no submodules: not checked before the push");
+        return Ok(PushedGitlinks::default());
+    }
+    pushed_gitlinks_cli(root, tip, remote)
 }
 
-/// `git log -c --raw --root <tip> --not --remotes=<remote> -- <paths>` and `git ls-tree <tip>
-/// -- <paths>`: the gitlinks at `paths` the commits only `tip` has change, each commit's
-/// against all its parents (a merge's change is one from every parent, a root commit's every
-/// gitlink it has), and those `tip` records. Both once per batch of paths that fits on a
-/// command line.
-pub fn pushed_gitlinks_cli(
-    root: &str,
-    tip: &str,
-    remote: &str,
-    paths: &[&str],
-) -> AppResult<PushedGitlinks> {
-    let pathspecs: Vec<String> = paths.iter().map(|p| format!(":(literal){p}")).collect();
-    let remotes = format!("--remotes={remote}");
-    let mut found = PushedGitlinks::default();
-    // A pathspec per submodule, in as few commands as fit on a command line: with hundreds of
-    // submodules one command was past Windows' limit, and the push went on unchecked. Each
-    // path's changes are the same whatever other paths share its command.
-    for batch in crate::git::exec::command_line_runs(&pathspecs) {
-        let mut args = vec![
-            "log",
-            "-z",
-            "--format=%x00%H",
-            "--raw",
-            "-c",
-            "--root",
-            "--no-abbrev",
-            "--no-renames",
-            "--full-history",
-            // `submodule.<name>.ignore = all` and `diff.ignoreSubmodules` would hide the
-            // gitlinks; git's check looks at them whatever those say.
-            "--ignore-submodules=none",
-            tip,
-            "--not",
-            remotes.as_str(),
-            "--",
-        ];
-        args.extend(batch.iter().map(String::as_str));
-        let log = git_exec(root, &args)?;
-        let mut fields = log.split('\0');
-        while let Some(field) = fields.next() {
-            let meta = field.trim_start_matches('\n');
-            if !meta.starts_with(':') {
-                continue;
+/// Whether a remote of `root` is a promisor: git downloads the objects missing here as it reads
+/// them.
+fn is_partial_clone(root: &str) -> bool {
+    if crate::git::inproc::enabled() {
+        match crate::git::inproc::speedup_config(root) {
+            Ok(config) => {
+                return config
+                    .iter()
+                    .any(|(key, value)| key.ends_with(".promisor") && value == "true");
             }
-            let Some(path) = fields.next() else { break };
-            // `:<modes> <ids> <status>`, one colon, mode and id per parent, then the commit's.
-            let parents = meta.chars().take_while(|c| *c == ':').count();
-            let words: Vec<&str> = meta[parents..].split(' ').collect();
-            let (Some(mode), Some(id)) = (words.get(parents), words.get(2 * parents + 1)) else {
-                continue;
-            };
-            if *mode == "160000" && paths.contains(&path) {
-                found
-                    .changed
-                    .entry(path.to_string())
-                    .or_default()
-                    .insert(id.to_string());
-            }
+            Err(e) => log::debug!("in-process promisor remotes fell back to git: {e}"),
         }
+    }
+    git_exec(
+        root,
+        &[
+            "config",
+            "--type=bool",
+            "--get-regexp",
+            r"^remote\..*\.promisor$",
+        ],
+    )
+    .is_ok_and(|found| found.lines().any(|line| line.ends_with(" true")))
+}
+
+/// `git log -c --raw --root <tip> --not --remotes=<remote>`, the gitlinks the commits only `tip`
+/// has change, each commit's against all its parents (a merge's change is one from every parent,
+/// a root commit's every gitlink it has); the `.gitmodules` of those commits
+/// ([`gitmodules_of_commits`]); and `git ls-tree <tip> -- <paths>`, those `tip` records there.
+///
+/// Past [`MAX_WALKED`] commits, [`gitlinks_of_a_long_push`].
+pub fn pushed_gitlinks_cli(root: &str, tip: &str, remote: &str) -> AppResult<PushedGitlinks> {
+    let at_most = format!("--max-count={}", MAX_WALKED + 1);
+    let (read, changes) = gitlink_changes(&pushed_log(root, tip, remote, &at_most, &[])?);
+    if read > MAX_WALKED {
+        return gitlinks_of_a_long_push(root, tip, remote);
+    }
+    named_gitlinks(root, tip, changes)
+}
+
+/// [`pushed_gitlinks_cli`] for more than [`MAX_WALKED`] commits (a first push of a long history),
+/// whose whole log would be read for minutes and held in memory: asked only for the paths the
+/// `.gitmodules` of those commits declare, and for nothing where no submodule ever was.
+fn gitlinks_of_a_long_push(root: &str, tip: &str, remote: &str) -> AppResult<PushedGitlinks> {
+    if !may_have_submodules(root, tip) {
+        return Ok(PushedGitlinks::default());
+    }
+    // In as few commands as fit on a command line: with hundreds of submodules one command was
+    // past Windows' limit, and the push went on unchecked. Each path's changes are the same
+    // whatever other paths share its command.
+    let declared = paths_ever_declared(root, tip, remote)?;
+    let mut changes = Vec::new();
+    for batch in crate::git::exec::command_line_runs(&declared) {
+        changes.extend(gitlink_changes(&pushed_log(root, tip, remote, "--raw", batch)?).1);
+    }
+    named_gitlinks(root, tip, changes)
+}
+
+/// `changes` with the names the `.gitmodules` of their commits give them, and what `tip` records
+/// at their paths.
+fn named_gitlinks(root: &str, tip: &str, changes: Vec<GitlinkChange>) -> AppResult<PushedGitlinks> {
+    let mut found = PushedGitlinks::default();
+    if changes.is_empty() {
+        return Ok(found);
+    }
+    let commits: BTreeSet<&str> = changes
+        .iter()
+        .map(|change| change.commit.as_str())
+        .collect();
+    let declared = gitmodules_of_commits(root, &commits.into_iter().collect::<Vec<_>>())?;
+    for change in changes {
+        let names = declared.get(&change.commit).map_or(&[][..], |names| names);
+        found.add(change.path, change.id, names);
+    }
+    let pathspecs: Vec<String> = found
+        .changed
+        .keys()
+        .map(|gitlink| format!(":(literal){}", gitlink.path))
+        .collect();
+    for batch in crate::git::exec::command_line_runs(&pathspecs) {
         let mut args = vec!["ls-tree", "-z", tip, "--"];
         args.extend(batch.iter().map(String::as_str));
         for entry in git_exec(root, &args)?.split('\0') {
@@ -599,6 +639,226 @@ pub fn pushed_gitlinks_cli(
     }
     Ok(found)
 }
+
+/// `git log -c --raw` of the commits `tip` has and `remote` lacks, with `option` (`--raw`, again,
+/// for none), under `pathspecs` when there are any.
+fn pushed_log(
+    root: &str,
+    tip: &str,
+    remote: &str,
+    option: &str,
+    pathspecs: &[String],
+) -> AppResult<String> {
+    let remotes = format!("--remotes={remote}");
+    let mut args = vec![
+        "log",
+        "-z",
+        "--format=%x00%H",
+        "--raw",
+        "-c",
+        "--root",
+        "--no-abbrev",
+        "--no-renames",
+        "--no-show-signature",
+        "--full-history",
+        // `submodule.<name>.ignore = all` and `diff.ignoreSubmodules` would hide the
+        // gitlinks; git's check looks at them whatever those say.
+        "--ignore-submodules=none",
+        option,
+        tip,
+        "--not",
+        &remotes,
+        "--",
+    ];
+    args.extend(pathspecs.iter().map(String::as_str));
+    git_exec(root, &args)
+}
+
+/// A gitlink a commit changes, at `path` to `id`.
+struct GitlinkChange {
+    commit: String,
+    path: String,
+    id: String,
+}
+
+/// How many commits `log` ([`pushed_log`]) lists, and the gitlinks they change.
+fn gitlink_changes(log: &str) -> (usize, Vec<GitlinkChange>) {
+    let (mut commits, mut changes) = (0, Vec::new());
+    let mut commit = "";
+    let mut fields = log.split('\0');
+    while let Some(field) = fields.next() {
+        let meta = field.trim_start_matches('\n');
+        if !meta.starts_with(':') {
+            if !meta.is_empty() {
+                commit = meta;
+                commits += 1;
+            }
+            continue;
+        }
+        let Some(path) = fields.next() else { break };
+        // `:<modes> <ids> <status>`, one colon, mode and id per parent, then the commit's.
+        let parents = meta.chars().take_while(|c| *c == ':').count();
+        let words: Vec<&str> = meta[parents..].split(' ').collect();
+        if let (Some(&"160000"), Some(id)) = (words.get(parents), words.get(2 * parents + 1)) {
+            changes.push(GitlinkChange {
+                commit: commit.to_string(),
+                path: path.to_string(),
+                id: id.to_string(),
+            });
+        }
+    }
+    (commits, changes)
+}
+
+/// The paths the `.gitmodules` of the commits `tip` has and `remote` lacks ever declare, as
+/// pathspecs: the tip's, and at each commit that changes the file, after it and before.
+fn paths_ever_declared(root: &str, tip: &str, remote: &str) -> AppResult<Vec<String>> {
+    let remotes = format!("--remotes={remote}");
+    let changed = git_exec(
+        root,
+        &[
+            "log",
+            "--format=%H",
+            "--full-history",
+            tip,
+            "--not",
+            &remotes,
+            "--",
+            ".gitmodules",
+        ],
+    )?;
+    let mut commits = vec![tip.to_string()];
+    for commit in changed.lines() {
+        commits.extend([commit.to_string(), format!("{commit}^")]);
+    }
+    let commits: Vec<&str> = commits.iter().map(String::as_str).collect();
+    let paths: BTreeSet<String> = gitmodules_of_commits(root, &commits)?
+        .into_values()
+        .flat_map(|declared| {
+            declared
+                .iter()
+                .map(|(_, path)| path.clone())
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    Ok(paths
+        .into_iter()
+        .map(|path| format!(":(literal){path}"))
+        .collect())
+}
+
+/// The submodules, `(name, path)`, that a `.gitmodules` declares.
+type Declared = std::rc::Rc<Vec<(String, String)>>;
+
+/// What the `.gitmodules` of each of `commits` declares; a commit without one, or whose file git
+/// can't read, is left out. Three processes at most however many the commits: the files' ids
+/// (`git cat-file --batch-check`), their contents, and one `git config` that reads them all, a
+/// marker before each. Where a file can't be read in that company, `git config --blob` reads
+/// each alone.
+fn gitmodules_of_commits(
+    root: &str,
+    commits: &[&str],
+) -> AppResult<std::collections::HashMap<String, Declared>> {
+    let asked: String = commits
+        .iter()
+        .map(|commit| format!("{commit}:.gitmodules\n"))
+        .collect();
+    let ids = git_exec_stdin(root, &["cat-file", "--batch-check"], &asked)?;
+    let of_commit: Vec<Option<&str>> = ids
+        .lines()
+        .map(|line| match line.split(' ').collect::<Vec<_>>()[..] {
+            [id, "blob", _] => Some(id),
+            _ => None,
+        })
+        .collect();
+    let blobs: BTreeSet<&str> = of_commit.iter().flatten().copied().collect();
+    let blobs: Vec<&str> = blobs.into_iter().collect();
+    let together = if blobs.len() > 1 {
+        gitmodules_together(root, &blobs)
+    } else {
+        None
+    };
+    let listings = together.unwrap_or_else(|| {
+        blobs
+            .iter()
+            .map(|blob| {
+                let args = [
+                    "config",
+                    "-z",
+                    "--blob",
+                    blob,
+                    "--get-regexp",
+                    "^submodule\\.",
+                ];
+                git_exec(root, &args).unwrap_or_default()
+            })
+            .collect()
+    });
+    let declared: std::collections::HashMap<&str, Declared> = blobs
+        .into_iter()
+        .zip(listings)
+        .map(|(blob, listing)| {
+            let declared = crate::git::parse::names_and_paths(&listing);
+            (blob, std::rc::Rc::new(declared))
+        })
+        .collect();
+    Ok(commits
+        .iter()
+        .zip(of_commit)
+        .filter_map(|(commit, blob)| Some((commit.to_string(), declared.get(blob?)?.clone())))
+        .collect())
+}
+
+/// The listings of the `.gitmodules` files `blobs`, in their order, read by one `git config`;
+/// `None` when that fails (a file that is no configuration, or not UTF-8).
+fn gitmodules_together(root: &str, blobs: &[&str]) -> Option<Vec<String>> {
+    let asked: String = blobs.iter().map(|blob| format!("{blob}\n")).collect();
+    let contents = git_exec_stdin(root, &["cat-file", "--batch"], &asked).ok()?;
+    let mut rest = contents.as_str();
+    let mut all = String::new();
+    for blob in blobs {
+        let (header, after) = rest.split_once('\n')?;
+        let size: usize = header
+            .strip_prefix(blob)?
+            .strip_prefix(" blob ")?
+            .parse()
+            .ok()?;
+        all.push_str(&format!("[{VERSION_MARKER}]\n\tblob = {blob}\n"));
+        all.push_str(after.get(..size)?);
+        // A last line without its end, or continued, ends here.
+        all.push_str("\n\n");
+        rest = after.get(size..)?.strip_prefix('\n')?;
+    }
+    let listed = git_exec_stdin(
+        root,
+        &[
+            "config",
+            "-z",
+            "--file",
+            "-",
+            "--get-regexp",
+            &format!("^(submodule|{VERSION_MARKER})\\."),
+        ],
+        &all,
+    )
+    .ok()?;
+    let marker = format!("{VERSION_MARKER}.blob\n");
+    let mut listings: Vec<String> = Vec::new();
+    for entry in listed.split('\0').filter(|entry| !entry.is_empty()) {
+        match entry.strip_prefix(&marker) {
+            Some(blob) if blobs.get(listings.len()) == Some(&blob) => listings.push(String::new()),
+            _ => {
+                let listing = listings.last_mut()?;
+                listing.push_str(entry);
+                listing.push('\0');
+            }
+        }
+    }
+    (listings.len() == blobs.len()).then_some(listings)
+}
+
+/// The section [`gitmodules_together`] puts before each file.
+const VERSION_MARKER: &str = "ctrlgitfile";
 
 fn submodule_commits(sub: &str, commits: &[String]) -> AppResult<SubmoduleCommits> {
     if crate::git::inproc::enabled() {

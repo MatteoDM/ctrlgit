@@ -2,8 +2,10 @@
 //! banner and the panel that offer the way out, marking files resolved, restarting them, the
 //! external merge tool, and the AI that proposes resolutions.
 
+use super::conflict_opening::{ConflictWanted, OpeningAs};
 use super::*;
 use crate::inspector::operation_panel::RebaseAs;
+use ctrlgit_core::mergetool::known_merge_tool;
 
 /// The label of the job that continues a cherry-pick of the graph (D27): git continues a
 /// rebase, so its hooks are a rebase's (`hooks::hooked_operation_of`), and the label tells it
@@ -147,6 +149,7 @@ impl CtrlGitApp {
 
     /// An answer of the AI goes in the output of its file, if that file is still open.
     pub(super) fn take_ai_conflicts_answer(&mut self, (root, path, id, answer): AiConflictsAnswer) {
+        let being_written = self.conflict_being_written(&path);
         let Some(editor) = self
             .inspector_state
             .conflict_editor
@@ -156,6 +159,14 @@ impl CtrlGitApp {
             return;
         };
         if !editor.ai_waits_for(id) {
+            return;
+        }
+        // Being saved: the answer would change the Output on its way to the file.
+        if being_written {
+            editor.ai_failed();
+            self.set_status(format!(
+                "'{path}' was being saved or replaced when the AI answered: its answer was left out"
+            ));
             return;
         }
         let asked = editor
@@ -481,98 +492,222 @@ impl CtrlGitApp {
     }
 
     /// [`Self::mark_conflicts_resolved`] in the repository at `root`: the one a dialog is about
-    /// (`app/dialog_runs.rs`), which is shown.
+    /// (`app/dialog_runs.rs`), which is shown. In the repository's queue, in click order after
+    /// what runs, as Stage: several files can be marked in a row. While a Save, a version kept
+    /// or a restart runs there it says to wait: what it would stage is being written.
     pub(super) fn mark_conflicts_resolved_in(
+        &mut self,
+        root: &str,
+        mut paths: Vec<String>,
+        with_markers: bool,
+    ) {
+        if self.conflict_job_waits(root, "Mark resolved") {
+            return;
+        }
+        // Clicked again while its first click waits.
+        if !with_markers {
+            paths.retain(|path| !self.conflict_being_marked(root, path));
+        }
+        if !paths.is_empty() {
+            self.queue_marking(root, paths, with_markers, None);
+        }
+    }
+
+    /// The files of `root` whose *Mark resolved* is queued or running.
+    pub(super) fn conflicts_being_marked(&self, root: &str) -> Vec<String> {
+        self.conflicts_marking
+            .iter()
+            .filter(|(marked_in, _)| marked_in == root)
+            .flat_map(|(_, paths)| paths.iter().cloned())
+            .collect()
+    }
+
+    /// Whether the *Mark resolved* of `path` in `root` is queued or running.
+    fn conflict_being_marked(&self, root: &str, path: &str) -> bool {
+        self.conflicts_marking.iter().any(|(marked_in, paths)| {
+            marked_in == root && paths.iter().any(|marked| marked == path)
+        })
+    }
+
+    /// Queues the `git add` of the resolved `paths` of `root`; `tool` is the external merge
+    /// tool that resolved its one file.
+    fn queue_marking(
         &mut self,
         root: &str,
         paths: Vec<String>,
         with_markers: bool,
+        tool: Option<String>,
     ) {
-        self.while_no_write(root, "Mark resolved", |app| {
-            app.mark_conflicts_resolved_now(root, paths, with_markers)
-        });
-    }
-
-    /// Runs `f`, a short write to the repository at `root` that the window waits for (a
-    /// `git add` of a resolved conflict), holding the repository's write lock; when CtrlGit is
-    /// writing there already (a pull, a queued job), `f` doesn't run and the status bar says to
-    /// wait: the two would otherwise collide on `index.lock`.
-    pub(super) fn while_no_write<T>(
-        &mut self,
-        root: &str,
-        what: &str,
-        f: impl FnOnce(&mut Self) -> T,
-    ) -> Option<T> {
-        let lock = self.repo_work.locks.of(root);
-        let _writing = match lock.try_lock() {
-            Ok(guard) => guard,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => {
-                let running = self
-                    .running_in(root)
-                    .unwrap_or_else(|| "A Git command".into());
-                self.set_status_named(format!(
-                    "{what}: wait until '{running}' finishes in {}",
-                    repo_display_name(root)
-                ));
-                return None;
+        let label = match paths.as_slice() {
+            [path] => format!("Marking '{path}' as resolved"),
+            _ => format!("Marking {} files as resolved", paths.len()),
+        };
+        let outcome = std::sync::Arc::new(std::sync::OnceLock::new());
+        let found = outcome.clone();
+        let follow_up = JobFollowUp::ConflictsMarked {
+            paths: paths.clone(),
+            tool: tool.clone(),
+            outcome,
+        };
+        let marked = paths.clone();
+        // The step the files were seen at, when it is known.
+        let seen = self.step_seen_in(root);
+        let queued = self.queue_local_job_in(root, &label, Some(follow_up), move |root| {
+            // Cancelled while it waited: nothing done. Once started, *Cancel* does not stop it
+            // halfway.
+            ctrlgit_core::git::exec::past_cancelling_unless_cancelled()
+                .map_err(|error| error.to_string())?;
+            // After a skip or a continue that stopped on the same files, they are another
+            // step's conflicts, which nobody has seen.
+            if seen.is_some_and(|seen| seen != ctrlgit_core::ops::operation_step(root)) {
+                return Err(
+                    "Nothing was marked as resolved: the operation is at another step \
+                     than when you asked"
+                        .to_string(),
+                );
             }
-        };
-        Some(f(self))
+            let failed = if with_markers {
+                ctrlgit_core::mark_conflicts_resolved_with_markers(root, &paths)
+            } else {
+                ctrlgit_core::mark_conflicts_resolved(root, &paths)
+            };
+            let (markers_left, other): (Vec<_>, Vec<_>) = failed
+                .into_iter()
+                .partition(|(_, error)| ctrlgit_core::is_conflict_markers_error(error));
+            let failures: Vec<String> = other
+                .iter()
+                .map(|(path, error)| format!("{path}: {error}"))
+                .collect();
+            let resolved = paths.len() - failures.len() - markers_left.len();
+            let marked = MarkedResolved {
+                all: failures.is_empty() && markers_left.is_empty(),
+                markers_left: markers_left.into_iter().map(|(path, _)| path).collect(),
+            };
+            let said = match (&tool, marked.all) {
+                _ if !failures.is_empty() => Err(format!(
+                    "Could not mark as resolved: {}",
+                    failures.join("; ")
+                )),
+                (Some(tool), true) => Ok(format!("Resolved '{}' in {tool}", paths[0])),
+                (None, true) => Ok(format!("Marked {resolved} file(s) as resolved")),
+                (_, false) => Ok(format!(
+                    "Marked {resolved} file(s) as resolved; conflict markers remain in the others"
+                )),
+            };
+            let _ = found.set(marked);
+            said
+        });
+        if queued {
+            self.conflicts_marking.push((root.to_string(), marked));
+        }
     }
 
-    fn mark_conflicts_resolved_now(&mut self, root: &str, paths: Vec<String>, with_markers: bool) {
-        let failed = if with_markers {
-            ctrlgit_core::mark_conflicts_resolved_with_markers(root, &paths)
-        } else {
-            ctrlgit_core::mark_conflicts_resolved(root, &paths)
+    /// Reads what the operation panel's rerere line is missing, on a thread: the folders of
+    /// `rr-cache` listed, `MERGE_RR` and a setting read. The line keeps what it says until then.
+    pub(super) fn read_rerere_line(&mut self) {
+        let Some(wanted) = self.inspector_state.rerere.wanted() else {
+            return;
         };
-        let (with_markers_left, other): (Vec<_>, Vec<_>) = failed
-            .into_iter()
-            .partition(|(_, error)| ctrlgit_core::is_conflict_markers_error(error));
-        let failures: Vec<String> = other
-            .iter()
-            .map(|(path, error)| format!("{path}: {error}"))
-            .collect();
-        let resolved = paths.len() - failures.len() - with_markers_left.len();
-        let all_resolved = failures.is_empty() && with_markers_left.is_empty();
-        if failures.is_empty() {
-            let said = if all_resolved {
-                format!("Marked {resolved} file(s) as resolved")
-            } else {
-                format!(
-                    "Marked {resolved} file(s) as resolved; conflict markers remain in the others"
-                )
-            };
-            // Kept once the refresh lands, instead of "Repository refreshed".
-            self.status_after_refresh = Some(self.after_read(said.clone()));
-            self.set_status(said);
-        } else {
-            self.set_status(format!(
-                "Could not mark as resolved: {}",
-                failures.join("; ")
-            ));
+        // One read at a time: what is asked meanwhile is read once it ends.
+        if self.rerere_reading.is_some() {
+            return;
         }
-        if !with_markers_left.is_empty() {
-            self.open_dialog(
-                root.to_string(),
+        let key = wanted.clone();
+        let pending = self.reads_pending;
+        self.rerere_reading = Some(key.clone());
+        self.read_then(
+            "rerere state",
+            |root| {
+                // A read that stops says nothing in the line, and is not asked again.
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    ctrlgit_core::ops::get_rerere_info(root)
+                }))
+                .unwrap_or_default()
+            },
+            move |app, info| {
+                if app.rerere_reading.as_ref() == Some(&key) {
+                    app.rerere_reading = None;
+                }
+                app.inspector_state.rerere.was_read(key, info);
+            },
+        );
+        if self.reads_pending == pending
+            && let Some(key) = self.rerere_reading.take()
+        {
+            // No thread could start, which the status bar says: not asked again every frame.
+            self.inspector_state
+                .rerere
+                .was_read(key, Default::default());
+        }
+    }
+
+    /// Files marked resolved in the repository shown: those still holding markers are asked
+    /// about, and the next conflict opens when the merge tool showed one of them.
+    pub(super) fn after_conflicts_marked(
+        &mut self,
+        paths: Vec<String>,
+        marked: Option<&MarkedResolved>,
+    ) {
+        // Cancelled before it started.
+        let Some(marked) = marked else {
+            return;
+        };
+        if !marked.markers_left.is_empty() {
+            self.offer_modal(
+                self.repo_root.clone(),
                 PromptModal::MarkResolvedWithMarkers {
-                    paths: with_markers_left
-                        .into_iter()
-                        .map(|(path, _)| path)
-                        .collect(),
+                    paths: marked.markers_left.clone(),
                 },
             );
         }
-        let open_resolved = self
+        if marked.all {
+            self.open_conflict_after(paths);
+        }
+    }
+
+    /// Writes the Output of the merge tool over `path` and stages it: in the repository's
+    /// queue, as the versions kept (`keep_conflict_version`). Nothing can be picked or typed
+    /// meanwhile; then the next conflict opens. Refused by git, the file stays open with its
+    /// picks.
+    pub(super) fn save_conflict_output(&mut self, path: String) {
+        let root = self.repo_root.clone();
+        if self.conflict_locked_says_to_wait(&path, "Save") {
+            return;
+        }
+        let Some(editor) = self
             .inspector_state
             .conflict_editor
             .as_ref()
-            .is_some_and(|editor| paths.contains(&editor.path));
-        if open_resolved && all_resolved && self.open_next_conflict(&paths).is_err() {
-            self.close_conflict_editor();
+            .filter(|editor| editor.path == path)
+        else {
+            return;
+        };
+        let output = editor.proposal.clone();
+        let opened = editor.versions.stages.clone();
+        let line_ending = LineEnding::from_setting(&self.config.editor_line_ending);
+        let label = saving_label(&path);
+        let written = vec![path.clone()];
+        let follow_up = JobFollowUp::ConflictKept { path: path.clone() };
+        let queued = self.queue_local_job_in(&root, &label, Some(follow_up), move |root| {
+            // As the versions kept: cancelled while it waited, nothing is written; once
+            // started, *Cancel* does not stop it between the file and its `git add`.
+            ctrlgit_core::git::exec::past_cancelling_unless_cancelled()
+                .map_err(|error| error.to_string())?;
+            ctrlgit_core::ops::check_same_conflict(root, &path, &opened)
+                .and_then(|()| save_conflict_resolution_with(root, &path, &output, line_ending))
+                .map_err(|error| failed("Could not save conflict resolution", error))?;
+            Ok(format!("Resolved '{path}'"))
+        });
+        if queued {
+            let paths = Some(written);
+            self.conflict_jobs
+                .insert(root, ConflictJob { label, paths });
         }
-        self.refresh_state();
+    }
+
+    /// Whether the merge tool's Save of `path` is queued or running in the repository shown.
+    pub(super) fn conflict_being_saved(&self, path: &str) -> bool {
+        self.conflict_job_running() == Some(saving_label(path).as_str())
     }
 
     /// Whether *Restart Conflicts* has something to put back: conflicts or an operation, and
@@ -620,6 +755,7 @@ impl CtrlGitApp {
             paths: paths.clone().unwrap_or_default(),
             first,
         };
+        let written = paths.clone();
         let queued = self.queue_local_job_in(root, &label, Some(follow_up), move |root| {
             // Cancelled while it waited: nothing done. Once started, as on the window's thread
             // before: *Cancel* does not stop it halfway.
@@ -646,7 +782,9 @@ impl CtrlGitApp {
             ))
         });
         if queued {
-            self.conflict_jobs.insert(root.to_string(), label);
+            let paths = written;
+            self.conflict_jobs
+                .insert(root.to_string(), ConflictJob { label, paths });
         }
     }
 
@@ -675,16 +813,20 @@ impl CtrlGitApp {
         if !all && another_file {
             return;
         }
-        self.close_conflict_editor();
+        if self.keep_the_conflict_asked(&[]) {
+            return;
+        }
         self.last_auto_opened_conflict_key = None;
-        if let Some(path) = first {
-            let tab = self.active_tab;
-            self.open_conflict_file(FileChange {
-                status: "C".to_string(),
-                path,
-                old_path: None,
-            });
-            self.active_tab = tab;
+        match first {
+            Some(path) => self.open_in_merge_tool(
+                ConflictWanted::File(path),
+                OpeningAs {
+                    keep_tab: true,
+                    replaces: true,
+                    ..Default::default()
+                },
+            ),
+            None => self.close_conflict_editor(),
         }
     }
 
@@ -692,7 +834,7 @@ impl CtrlGitApp {
     /// *Use current/incoming version*, *Keep base version* and Save of a resolution that deletes
     /// the file, and the palette's commands for the file open in it. In the repository's queue:
     /// git compares, bins and writes with 2 to 5 processes, and the window goes on meanwhile;
-    /// the follow-up opens the next conflict (`after_conflict_kept`). One at a time: a second
+    /// the follow-up opens the next conflict (`open_conflict_after`). One at a time: a second
     /// click while it runs says to wait.
     pub(crate) fn keep_conflict_version(&mut self, path: String, kept: KeptVersion) {
         let root = self.repo_root.clone();
@@ -702,7 +844,7 @@ impl CtrlGitApp {
             KeptVersion::Added { .. } => "Keep the file",
             _ => "Use this version",
         };
-        if self.conflict_job_waits(&root, what) {
+        if self.conflict_locked_says_to_wait(&path, what) {
             return;
         }
         let label = match kept {
@@ -712,6 +854,14 @@ impl CtrlGitApp {
             KeptVersion::Added { .. } => format!("Keeping '{path}'"),
             _ => format!("Using the {} version of '{path}'", kept.name()),
         };
+        // The conflict on screen, when it is this one.
+        let opened = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .filter(|editor| editor.path == path)
+            .map(|editor| editor.versions.stages.clone());
+        let written = vec![path.clone()];
         let follow_up = JobFollowUp::ConflictKept { path: path.clone() };
         // The bin as it was at the click, even if the setting is turned off before the job runs.
         let asked_the_bin = ctrlgit_core::trash::discards_go_to_trash();
@@ -720,8 +870,11 @@ impl CtrlGitApp {
             // before: *Cancel* does not stop it halfway.
             ctrlgit_core::git::exec::past_cancelling_unless_cancelled()
                 .map_err(|error| error.to_string())?;
-            let kept_it =
-                ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || match kept {
+            let kept_it = ctrlgit_core::trash::with_the_bin_as_asked(asked_the_bin, || {
+                if let Some(opened) = &opened {
+                    ctrlgit_core::ops::check_same_conflict(root, &path, opened)?;
+                }
+                match kept {
                     KeptVersion::Current => resolve_conflict_with_side(root, &path, true),
                     KeptVersion::Incoming => resolve_conflict_with_side(root, &path, false),
                     KeptVersion::Base => resolve_conflict_with_base(root, &path),
@@ -730,7 +883,8 @@ impl CtrlGitApp {
                     | KeptVersion::Added { use_current } => {
                         resolve_conflict_with_side(root, &path, use_current)
                     }
-                });
+                }
+            });
             let binned = kept_it.map_err(|error| match kept {
                 KeptVersion::Deletion { .. } => failed("Could not delete the file", error),
                 KeptVersion::Modified { .. } => {
@@ -750,7 +904,9 @@ impl CtrlGitApp {
             })
         });
         if queued {
-            self.conflict_jobs.insert(root, label);
+            let paths = Some(written);
+            self.conflict_jobs
+                .insert(root, ConflictJob { label, paths });
         }
     }
 
@@ -788,69 +944,129 @@ impl CtrlGitApp {
         );
     }
 
-    /// Whether a conflict's version or a restart is queued or running in `root`: then the
-    /// status bar says to wait for it, and `what` does not run.
+    /// Whether a Save of the merge tool, a conflict's version or a restart is queued or running
+    /// in `root`: then the status bar says to wait for it, and `what` does not run.
     pub(super) fn conflict_job_waits(&mut self, root: &str, what: &str) -> bool {
         let Some(running) = self.conflict_jobs.get(root) else {
             return false;
         };
-        let said = format!("{what}: wait until '{running}' finishes");
+        let said = format!("{what}: wait until '{}' finishes", running.label);
         self.set_status(said);
         true
     }
 
-    /// The label of the conflict's version or restart queued or running in the repository
-    /// shown, if one is.
-    pub(crate) fn conflict_job_running(&self) -> Option<&str> {
-        self.conflict_jobs.get(&self.repo_root).map(String::as_str)
+    /// What the conflict of `path`, in the repository shown, waits for before it is saved or a
+    /// version of it kept: a job about the content of a conflict, its own *Mark resolved*, or
+    /// the next conflict being read in its place.
+    pub(super) fn conflict_locked(&self, path: &str) -> Option<String> {
+        if let Some(running) = self.conflict_job_running() {
+            return Some(running.to_string());
+        }
+        if let Some(marking) = self.conflict_writer(path) {
+            return Some(marking);
+        }
+        self.conflict_being_replaced()
+            .then(|| "Opening the next conflict".to_string())
     }
 
-    /// A conflict's version kept in the repository shown: when the merge tool still shows
-    /// `path`, the next conflict opens, or it closes after the last one. One opened since (the
-    /// user went on), or the merge tool closed, stays as it is.
-    pub(super) fn after_conflict_kept(&mut self, path: &str) {
+    /// The job queued or running that writes or stages `path` in the repository shown.
+    pub(super) fn conflict_writer(&self, path: &str) -> Option<String> {
+        let writes = |job: &&ConflictJob| {
+            job.paths
+                .as_ref()
+                .is_none_or(|paths| paths.iter().any(|written| written == path))
+        };
+        if let Some(job) = self.conflict_jobs.get(&self.repo_root).filter(writes) {
+            return Some(job.label.clone());
+        }
+        self.conflict_being_marked(&self.repo_root, path)
+            .then(|| format!("Marking '{path}' as resolved"))
+    }
+
+    /// Whether the content of `path`'s conflict is being written or replaced: what is picked or
+    /// typed in it now would be lost. A job about other files leaves it free.
+    pub(super) fn conflict_being_written(&self, path: &str) -> bool {
+        self.conflict_being_replaced() || self.conflict_writer(path).is_some()
+    }
+
+    /// [`Self::conflict_locked`], said in the status bar: `what` waits for it and does not run.
+    fn conflict_locked_says_to_wait(&mut self, path: &str, what: &str) -> bool {
+        let Some(running) = self.conflict_locked(path) else {
+            return false;
+        };
+        self.set_status(format!("{what}: wait until '{running}' finishes"));
+        true
+    }
+
+    /// The label of the Save, the conflict's version or the restart queued or running in the
+    /// repository shown, if one is.
+    pub(crate) fn conflict_job_running(&self) -> Option<&str> {
+        self.conflict_jobs
+            .get(&self.repo_root)
+            .map(|job| job.label.as_str())
+    }
+
+    /// The conflicts of `resolved` are resolved in the repository shown: when the merge tool
+    /// still shows one of them, the next conflict opens, or it closes after the last one. One
+    /// opened since (the user went on), or the merge tool closed, stays as it is, and so does
+    /// the tab the user went to while the job ran (the release review of 2026-12-07, minor 16:
+    /// the next conflict brought the Graph back). A file the user asked since, still being
+    /// read, opens; one of `resolved` does not, and the next one takes its place.
+    pub(super) fn open_conflict_after(&mut self, resolved: Vec<String>) {
         let shown = self
             .inspector_state
             .conflict_editor
             .as_ref()
-            .is_some_and(|editor| editor.path == path);
-        if !shown {
+            .is_some_and(|editor| resolved.contains(&editor.path));
+        let asked = self
+            .conflict_being_opened()
+            .is_some_and(|path| resolved.iter().any(|resolved| resolved == path));
+        if !shown && (!asked || self.conflict_asked_was_left()) {
             return;
         }
+        if shown && self.keep_the_conflict_asked(&resolved) {
+            return;
+        }
+        // The next file that can't be opened is said after what was resolved.
         let said = self
             .status_message
             .as_ref()
-            .map(|(message, _)| message.clone())
-            .unwrap_or_default();
-        // The tab shown stays the one the user went to while the job ran (the release review
-        // of 2026-12-07, minor 16: the next conflict brought the Graph back).
-        let tab = self.active_tab;
-        let next = self.open_next_conflict(&[path.to_string()]);
-        self.active_tab = tab;
-        match next {
-            Err(error) => {
-                self.set_status(format!(
-                    "{said}, but could not load the remaining conflicts: {error}"
-                ));
-            }
-            // The next file could not be opened ("Could not open conflict: …"): said after
-            // what was kept, which stays once the refresh lands.
-            Ok(()) => {
-                let now = self
-                    .status_message
-                    .as_ref()
-                    .map(|(message, _)| message.clone());
-                if let Some(now) = now.filter(|now| *now != said) {
-                    self.set_status(format!("{said}; {now}"));
-                }
-            }
-        }
+            .map(|(message, _)| message.clone());
+        self.open_in_merge_tool(
+            ConflictWanted::After(resolved),
+            OpeningAs {
+                keep_tab: true,
+                replaces: shown,
+                quiet: false,
+                said,
+            },
+        );
     }
 
     /// Opens `path`'s conflict in the external merge tool on a worker thread; the result comes
     /// back through `merge_tool_rx` when the tool is closed.
     pub(super) fn launch_merge_tool(&mut self, path: String) {
-        let Some(command) = effective_merge_tool(&self.config.merge_tool_command) else {
+        // What the tool saves over a file being saved or staged would stay out of the index.
+        if let Some(running) = self.conflict_writer(&path) {
+            self.set_status(format!(
+                "Open in the merge tool: wait until '{running}' finishes"
+            ));
+            return;
+        }
+        let configured = self.config.merge_tool_command.clone();
+        match known_merge_tool(&configured) {
+            Some(command) => self.launch_merge_tool_with(command, path),
+            // Not looked up yet (no conflict was opened): a look at every folder of PATH.
+            None => self.read_once_then(
+                "merge tool",
+                move |_| effective_merge_tool(&configured),
+                move |app, command| app.launch_merge_tool_with(command, path),
+            ),
+        }
+    }
+
+    fn launch_merge_tool_with(&mut self, command: Option<String>, path: String) {
+        let Some(command) = command else {
             self.set_status("No merge tool found: choose one in Settings → External Tools");
             self.open_settings_page(crate::settings::SettingsCategory::ExternalTools);
             return;
@@ -907,25 +1123,22 @@ impl CtrlGitApp {
         path: String,
         result: Result<MergeToolOutcome, String>,
     ) {
+        // Staged in the repository where the tool ran, after what runs there.
+        let resolved = match &result {
+            Ok(outcome) if !outcome.markers_remain => Some(outcome.tool.clone()),
+            _ => None,
+        };
         if root != self.repo_root {
             let name = repo_display_name(&root);
+            if let Some(tool) = resolved {
+                // What the status bar and *Redo* say here stays the repository shown's.
+                let redo = self.redo_available;
+                self.queue_marking(&root, vec![path.clone()], false, Some(tool));
+                self.redo_available = redo;
+                self.say_from_elsewhere(format!("Marking '{path}' as resolved in {name}…"));
+                return;
+            }
             let message = match result {
-                Ok(outcome) if !outcome.markers_remain => {
-                    match self
-                        .while_no_write(&root, "Mark resolved", |_| {
-                            mark_conflict_resolved(&root, &path)
-                        })
-                        .unwrap_or_else(|| {
-                            Err(ctrlgit_core::AppError::General(
-                                "the repository was busy".into(),
-                            ))
-                        }) {
-                        Ok(()) => format!("Resolved '{path}' in {name} with {}", outcome.tool),
-                        Err(error) => {
-                            format!("Could not mark '{path}' as resolved in {name}: {error}")
-                        }
-                    }
-                }
                 Ok(outcome) => format!(
                     "{} closed; '{path}' in {name} still has conflict markers",
                     outcome.tool
@@ -949,44 +1162,24 @@ impl CtrlGitApp {
                 return;
             }
         };
-        if !outcome.markers_remain {
-            let root = self.repo_root.clone();
-            let Some(marked) = self.while_no_write(&root, "Mark resolved", |_| {
-                mark_conflict_resolved(&root, &path)
-            }) else {
-                return;
-            };
-            match marked {
-                Ok(()) => {
-                    // Shown once the refresh lands, instead of "Repository refreshed".
-                    self.status_after_refresh =
-                        Some(self.after_read(format!("Resolved '{path}' in {}", outcome.tool)));
-                    self.refresh_state();
-                    if editing_this
-                        && self
-                            .open_next_conflict(std::slice::from_ref(&path))
-                            .is_err()
-                    {
-                        self.close_conflict_editor();
-                    }
-                }
-                Err(error) => {
-                    self.set_status(format!("Could not mark '{path}' as resolved: {error}"))
-                }
-            }
+        if let Some(tool) = resolved {
+            self.queue_marking(&root, vec![path], false, Some(tool));
             return;
         }
         self.set_status(format!(
             "{} closed; '{path}' still has conflict markers",
             outcome.tool
         ));
-        if editing_this
-            && let Ok(mut editor) =
-                new_conflict_editor(&self.repo_root, &path, self.config.conflicts_auto_resolve)
-        {
-            editor.external_tool = Some(outcome.tool);
-            self.inspector_state.conflict_editor = Some(editor);
-            self.inspector_state.conflict_editor_step = self.editor_step_now();
+        if editing_this && !self.keep_the_conflict_asked(&[]) {
+            self.open_in_merge_tool(
+                ConflictWanted::File(path),
+                OpeningAs {
+                    keep_tab: true,
+                    replaces: true,
+                    quiet: true,
+                    said: None,
+                },
+            );
         }
     }
 
@@ -999,6 +1192,9 @@ impl CtrlGitApp {
         self.show_operation_panel();
         if self.merge_tool_open() {
             self.conflict_inspector_override = Some(true);
+        }
+        if let Some(opening) = self.conflict_opening.as_mut() {
+            opening.with_inspector = true;
         }
     }
 
@@ -1025,15 +1221,18 @@ impl CtrlGitApp {
 
     fn show_operation_panel(&mut self) {
         self.show_stopped_operation();
-        let already_open_valid =
-            self.inspector_state
-                .conflict_editor
-                .as_ref()
-                .is_some_and(|editor| {
-                    self.repo_state.as_ref().is_some_and(|repo| {
-                        repo.working.conflicts.iter().any(|f| f.path == editor.path)
-                    })
-                });
+        // Open, or being read to open.
+        let shown = self.conflict_being_opened().or(self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .map(|editor| editor.path.as_str()));
+        let already_open_valid = self.conflict_being_replaced()
+            || shown.is_some_and(|path| {
+                self.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.working.conflicts.iter().any(|f| f.path == path))
+            });
         if !already_open_valid
             && let Some(file) = self
                 .repo_state
@@ -1077,49 +1276,6 @@ impl CtrlGitApp {
     pub(super) fn show_stop_at_once(&mut self) {
         self.show_stopped_operation();
         self.stop_shown_at_once = Some(self.repo_root.clone());
-    }
-
-    /// Once `resolved` are resolved, opens the next file in conflict in the merge tool (the
-    /// first after them, else the first), or closes it when none is left. The list is the last refresh's, with no git on the UI thread;
-    /// the index is read only when that list is older than the files just resolved (they are not
-    /// in it: the refresh after git stopped at them has not landed yet).
-    pub(super) fn open_next_conflict(&mut self, resolved: &[String]) -> Result<(), String> {
-        let known: Vec<String> = self
-            .repo_state
-            .as_ref()
-            .map(|repo| {
-                repo.working
-                    .conflicts
-                    .iter()
-                    .map(|file| file.path.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        let mut remaining: Vec<String> = if resolved.iter().all(|path| known.contains(path)) {
-            known
-                .into_iter()
-                .filter(|path| !resolved.contains(path))
-                .collect()
-        } else {
-            get_unresolved_conflict_paths(&self.repo_root).map_err(|error| error.to_string())?
-        };
-        // In the order git lists them: the first after the file just resolved, then from the
-        // top (the 0.32's phase 5b opened the first one left, before the file the user was on).
-        remaining.sort();
-        let after = resolved.iter().max();
-        let next = remaining
-            .iter()
-            .position(|path| after.is_some_and(|after| path > after))
-            .unwrap_or(0);
-        match remaining.into_iter().nth(next) {
-            Some(path) => self.open_conflict_file(FileChange {
-                status: "C".to_string(),
-                path,
-                old_path: None,
-            }),
-            None => self.close_conflict_editor(),
-        }
-        Ok(())
     }
 
     /// *Restart Conflicts*' question for `paths` (`None`: every conflict of the commit), opened
@@ -1270,40 +1426,25 @@ impl CtrlGitApp {
             self.last_auto_opened_conflict_key = Some(key);
             if let Some(path) = file
                 && self.inspector_state.conflict_editor.is_none()
+                && self.conflict_opening.is_none()
             {
-                let conflicts: Vec<String> = repo
-                    .working
-                    .conflicts
-                    .iter()
-                    .map(|conflict| conflict.path.clone())
-                    .collect();
-                // The tab it was left on stays in front.
-                let tab = self.active_tab;
                 // The state shown first on the return is the one the tab was left with: the file
-                // may have been resolved since (in a terminal), which opening it finds out, as the
+                // may have been resolved since (in a terminal), which reading it finds out, as the
                 // index says. Then, as after a file resolved in the merge tool, the next conflict,
-                // from the index read once more (the cached list is older than that), quietly.
-                let open = |app: &mut Self, path: String| {
-                    app.try_open_conflict_file(FileChange {
-                        status: "C".to_string(),
-                        path,
-                        old_path: None,
-                    })
-                    .is_ok()
+                // quietly. The tab it was left on stays in front.
+                let wanted = if repo.working.conflicts.iter().any(|file| file.path == path) {
+                    ConflictWanted::Left(path)
+                } else {
+                    ConflictWanted::After(vec![path])
                 };
-                if !(conflicts.contains(&path) && open(self, path.clone()))
-                    && let Ok(mut remaining) = get_unresolved_conflict_paths(&self.repo_root)
-                {
-                    remaining.sort();
-                    let next = remaining
-                        .iter()
-                        .position(|conflict| *conflict > path)
-                        .unwrap_or(0);
-                    if let Some(next) = remaining.into_iter().nth(next) {
-                        open(self, next);
-                    }
-                }
-                self.active_tab = tab;
+                self.open_in_merge_tool(
+                    wanted,
+                    OpeningAs {
+                        keep_tab: true,
+                        quiet: true,
+                        ..Default::default()
+                    },
+                );
             }
             return;
         }
@@ -1368,8 +1509,6 @@ impl CtrlGitApp {
         }
     }
 
-    /// The step of the operation in progress as last read (`operation_message_key`): what the
-    /// merge tool's file was read at.
     /// The step of a merge tool opened now: until the repository is read after a stop shown at
     /// once, the state in memory is the one before it, so the step is read with it next
     /// (`refresh_selected_working_diff`), not taken from there; else [`operation_step`].
@@ -1380,46 +1519,18 @@ impl CtrlGitApp {
         self.operation_step()
     }
 
+    /// The step (`None`: no operation) at which the window shows the conflicts of `root`; `None`
+    /// when it is not known: another repository is shown, or the stop shown at once is not read
+    /// yet.
+    fn step_seen_in(&self, root: &str) -> Option<Option<String>> {
+        let known = root == self.repo_root && self.stop_shown_at_once.as_deref() != Some(root);
+        known.then(|| self.operation_step())
+    }
+
+    /// The step of the operation in progress as last read (`operation_message_key`): what the
+    /// merge tool's file was read at.
     pub(super) fn operation_step(&self) -> Option<String> {
         operation_step_of(self.repo_state.as_ref()?)
-    }
-
-    pub(super) fn open_conflict_file(&mut self, file: FileChange) {
-        if let Err(error) = self.try_open_conflict_file(file) {
-            self.set_status(format!("Could not open conflict: {}", error));
-        }
-    }
-
-    /// [`Self::open_conflict_file`], saying nothing when the file can't be opened (no longer in
-    /// conflict in the index, say): the caller decides.
-    fn try_open_conflict_file(&mut self, mut file: FileChange) -> Result<(), String> {
-        match new_conflict_editor(
-            &self.repo_root,
-            &file.path,
-            self.config.conflicts_auto_resolve,
-        ) {
-            Ok(mut editor) => {
-                editor.external_tool = effective_merge_tool(&self.config.merge_tool_command)
-                    .map(|command| merge_tool_name(&command));
-                file.status = "C".to_string();
-                self.inspector_state.selected_file = Some(file.clone());
-                self.inspector_state.is_working_tree = true;
-                self.inspector_state.is_staged = false;
-                self.inspector_state.diff_content = None;
-                self.inspector_state.diff_selection.clear();
-                self.inspector_state.conflict_editor = Some(editor);
-                self.inspector_state.conflict_editor_step = self.editor_step_now();
-                self.inspector_state.clear_file_selection();
-                self.inspector_state.selected_files.insert(file.path);
-                self.selected_hashes.clear();
-                self.selected_hashes.insert("WORKTREE".to_string());
-                self.commit_detail = None;
-                self.multi_commit_detail = None;
-                self.active_tab = AppTab::Graph;
-                Ok(())
-            }
-            Err(error) => Err(error.to_string()),
-        }
     }
 
     /// What to say when a merge, rebase, cherry-pick, revert, pull or stash stopped on conflicts:
@@ -1595,12 +1706,32 @@ pub(super) fn is_edit_stop(message: &str) -> bool {
 /// step, and the editor's picks stay.
 pub(super) fn operation_step_of(repo: &RepoState) -> Option<String> {
     let kind = repo.operation.as_deref()?;
-    let detail = repo.operation_detail.as_ref();
-    Some(format!(
-        "{kind}:{}:{:?}",
-        detail.and_then(|d| d.commit.as_deref()).unwrap_or(""),
-        detail.and_then(|d| d.current_step),
+    Some(ctrlgit_core::ops::step_name(
+        kind,
+        repo.operation_detail.as_ref(),
     ))
+}
+
+/// The label of the job that saves the merge tool's Output over `path`.
+fn saving_label(path: &str) -> String {
+    format!("Saving '{path}'")
+}
+
+/// A job about the content of conflicts, queued or running (`CtrlGitApp::conflict_jobs`).
+#[derive(Debug)]
+pub struct ConflictJob {
+    label: String,
+    /// The files it writes; `None`, every conflict's.
+    paths: Option<Vec<String>>,
+}
+
+/// What a *Mark resolved* of some files left (`CtrlGitApp::queue_marking`).
+#[derive(Debug)]
+pub struct MarkedResolved {
+    /// Every one of them is staged.
+    pub all: bool,
+    /// Not staged: they still hold conflict markers.
+    pub markers_left: Vec<String>,
 }
 
 /// Which version of a file in conflict [`CtrlGitApp::keep_conflict_version`] keeps.

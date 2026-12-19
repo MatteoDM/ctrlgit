@@ -284,6 +284,9 @@ CTRLGIT_BENCH_REPO=<scratch>/big-conflicts-code cargo test --release -p ctrlgit-
 # a conflict's sides and Restart: how long the window stops per click and the processes it starts
 # (the folder is emptied and made into a merge stopped at 8 binary conflicts; the bin is the stand-in):
 CTRLGIT_BENCH_REPO=<scratch>/sides CTRLGIT_TRASH_DIR=<scratch>/sides-bin cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflict_sides -- --ignored --nocapture
+# the conflicts' `git add`s and the opening of one: how long the window stops, when the result shows, and the git
+# processes and counted reads on its thread (the folder is emptied and made into a merge with conflicts):
+CTRLGIT_BENCH_REPO=<scratch>/writes cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflict_writes -- --ignored --nocapture
 ```
 
 The diff of a real source file, with its syntax colours (the benchmarks above use text the
@@ -444,6 +447,9 @@ machine, after the work that introduced this skill:
 | open a 200-line conflict until drawn | 11 ms, 0 git processes (was 360 ms, 10) |
 | trust check of a repository with 20 submodules (`bench_trust_check`, Windows) | 441 ms, on a thread at open (`start_trust_check`): the window never waits for it |
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
+| the same, off the window's thread (`bench_conflict_writes`, 0.34 plan phase 6b, medians of three runs), Windows: the window stops / the next conflict on screen | *Save and mark resolved* 2.7-2.9 / 74-75 ms (was 71-77 / the same); *Mark resolved* 2.0-2.6 / 75-83 ms (was 65-66 / the same); the external tool closed 1.8-2.7 / 295-296 ms (was 68 / 289-294); a conflict opened 1.1-1.6 / 8-10 ms (was 5.7-6.4 / the same); *Mark resolved* beside 2 000 recorded resolutions 2.0-2.6 / 147-150 ms (was 77-78 / 218-219). No git process and no counted read on the window's thread (was 1 and up to 11) |
+| the same on Linux | 1.9 / 7.7-7.8 ms (was 6.1-6.3 / the same); 1.0-1.1 / 6.4-6.5 ms (was 4.5-4.6); 1.1 / 12.2-12.3 ms (was 5.2-5.3 / 12.4-12.5); 0.8 / 4.0-4.1 ms (was 1.3); 1.0-1.1 / 7.1-8.3 ms (was 5.0-5.2 / 11.5-11.6). The cost of the thread: the result shows 2-3 ms later where git is fast |
+| the submodule check before a push, on the push's thread, Linux kernel, commits the remote lacks: 70 / 235 / 1 999 (Linux, 0.34 plan phase 6b) | in process 82 / 102 / 480 ms; with git commands 23 / 44 / 202 ms and 3 processes a push, also without submodules (was 1). 9 166 commits: 1.2 s and 620 MB at the peak in process; past 20 000 it stops counting (~235 ms) and reads only the paths a `.gitmodules` declares |
 | a GitLab group of 5 000 projects (`bench_hosting_pages`, Windows): server at 200 ms a page / instant | 4.2 s / 1.0 s, 11 curl processes (was 12.5 s / 2.3 s, 51: one curl per page, in turn); three pages, instant: 185 ms (was 176 ms: the third page is asked with a fourth, the answers through files) |
 | configuration probes: opening a conflict / a full refresh (Linux) | 7 / 7 (was 63 / 70: a check per read) |
 | the worktrees' operations and the branches a rebase or a bisect holds there, 300 worktrees (`bench_worktrees`, Linux): all / each; a full refresh | 10.0-10.1 ms / 33.4-33.7 µs; 29.0 ms (was 9.0-9.2 ms / 30.1-30.6 µs and 27.7-28.9 ms reading the operations alone: a `BISECT_LOG` probe per worktree, `head-name` or `BISECT_START` only where one is in progress) |

@@ -261,6 +261,16 @@ impl CtrlGitApp {
             ) {
                 self.conflict_jobs.remove(&root);
             }
+            // Its files are no longer being marked resolved (the jobs of a repository answer in
+            // order: the first entry of these files is this one's).
+            if let Some(JobFollowUp::ConflictsMarked { paths, .. }) = &follow_up
+                && let Some(entry) = self
+                    .conflicts_marking
+                    .iter()
+                    .position(|(marked_in, marked)| *marked_in == root && marked == paths)
+            {
+                self.conflicts_marking.remove(entry);
+            }
             let hooks_off = self.ran_without_hooks(&root, &label);
             // A hooked action of the repository that ended replaces the note of an earlier
             // one: a hook that stopped this one puts up its own, with this action to retry.
@@ -350,6 +360,7 @@ impl CtrlGitApp {
                                 JobFollowUp::Expect { .. }
                                     | JobFollowUp::ConflictKept { .. }
                                     | JobFollowUp::ConflictsRestarted { .. }
+                                    | JobFollowUp::ConflictsMarked { .. }
                             )
                         ) && !label.starts_with("Restore file")
                             && let Some(stop) = self.conflict_stop_elsewhere(
@@ -369,6 +380,21 @@ impl CtrlGitApp {
                     Ok(message) if super::conflicts::is_edit_stop(&message) => {
                         Some(format!("{message} (in {})", repo_display_name(&root)))
                     }
+                    // Resolved in an external tool opened there.
+                    Ok(_)
+                        if let Some(JobFollowUp::ConflictsMarked {
+                            paths,
+                            tool: Some(tool),
+                            outcome,
+                        }) = &follow_up
+                            && outcome.get().is_some_and(|marked| marked.all) =>
+                    {
+                        Some(format!(
+                            "Resolved '{}' in {} with {tool}",
+                            paths.first().map_or("", String::as_str),
+                            repo_display_name(&root)
+                        ))
+                    }
                     // A conflict's version kept there says so, and what the bin took: nothing
                     // opens here, in the repository shown.
                     Ok(message)
@@ -377,6 +403,7 @@ impl CtrlGitApp {
                             Some(
                                 JobFollowUp::ConflictKept { .. }
                                     | JobFollowUp::ConflictsRestarted { .. }
+                                    | JobFollowUp::ConflictsMarked { .. }
                             )
                         ) =>
                     {
@@ -436,12 +463,30 @@ impl CtrlGitApp {
                 // (`failed`), never a stop at the conflicts that are still there.
                 (
                     Err(message),
-                    Some(JobFollowUp::ConflictKept { .. } | JobFollowUp::ConflictsRestarted { .. }),
+                    Some(
+                        follow_up @ (JobFollowUp::ConflictKept { .. }
+                        | JobFollowUp::ConflictsRestarted { .. }),
+                    ),
                 ) => {
                     if is_lock_file_error(&message) {
                         self.offer_stale_lock_removal();
                     }
-                    self.set_status(message)
+                    let another_conflict = ctrlgit_core::ops::is_another_conflict(&message);
+                    self.set_status(message);
+                    if let JobFollowUp::ConflictKept { path } = follow_up
+                        && another_conflict
+                    {
+                        self.reopen_conflict(path);
+                    }
+                }
+                // Some files could not be staged: said, and those with markers left are asked
+                // about as when the others were.
+                (Err(message), Some(JobFollowUp::ConflictsMarked { paths, outcome, .. })) => {
+                    if is_lock_file_error(&message) {
+                        self.offer_stale_lock_removal();
+                    }
+                    self.set_status(message);
+                    self.after_conflicts_marked(paths, outcome.get());
                 }
                 // HEAD moved but files were left behind: said as a failure, and the submodules
                 // follow the commit checked out as after any checkout.
@@ -546,6 +591,8 @@ impl CtrlGitApp {
             // One refresh once the queue drains, not one per queued click; a refresh that
             // started while the jobs ran read the repository before they finished.
             if self.repo_work.pending_in(&root) == 0 {
+                // What a refresh does not look at: `rerere.enabled`, the resolutions recorded.
+                self.inspector_state.rerere.repository_read();
                 self.status_after_refresh = self.screen_after_read();
                 self.drop_refresh_in_flight();
                 // The refresh that starts now reads what every job of the queue left.
@@ -919,6 +966,7 @@ impl CtrlGitApp {
                         self.forget_resolved_stash_apply(&repo);
                         self.refresh_cursor = Some(cursor);
                         self.working_read_at = Some(self.refresh_started_at);
+                        self.inspector_state.rerere.repository_read();
                         let selected_diff_error = self.refresh_selected_working_diff(&repo);
                         // The file the editor could not open may be there now.
                         self.editor_open_error = None;
@@ -1007,6 +1055,7 @@ impl CtrlGitApp {
                 } else {
                     None
                 };
+                self.inspector_state.rerere.repository_read();
                 self.follow_vanished_selection(&new_state);
                 self.forget_resolved_stash_apply(&new_state);
                 self.forget_vanished_mutes(&new_state);
@@ -1278,6 +1327,7 @@ impl CtrlGitApp {
                     Some(stopped.unwrap_or_else(|| format!("{} failed: {}", said_as(&label), error)))
                 }
             };
+            self.inspector_state.rerere.repository_read();
             self.status_after_refresh = status.map(|message| self.after_read(message));
             self.refresh_after_git_action();
             ctx.request_repaint();

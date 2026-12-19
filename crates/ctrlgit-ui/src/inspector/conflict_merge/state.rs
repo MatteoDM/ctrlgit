@@ -67,6 +67,7 @@ impl ConflictEditorState {
             external_tool: None,
             external_running: false,
             version_running: false,
+            being_written: false,
             ai_off: false,
             file_position: None,
             pending_pane_y: None,
@@ -158,6 +159,7 @@ impl ConflictEditorState {
     /// text typed since the file was opened.
     pub fn can_reset_output(&self) -> bool {
         self.has_output()
+            && !self.being_written
             && (self.proposal != self.opened_proposal
                 || self.choices != self.opened_picks.0
                 || self.completed != self.opened_picks.1)
@@ -470,7 +472,7 @@ impl ConflictEditorState {
 
     /// Resolves `conflict` with [`Self::combined_lines`].
     pub(super) fn combine(&mut self, conflict: usize) {
-        if conflict >= self.conflict_count() || self.is_locked(conflict) {
+        if self.being_written || conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
         self.choices[conflict] = self.combined_lines(conflict);
@@ -505,7 +507,7 @@ impl ConflictEditorState {
     /// The tick of a whole side of `conflict`: ticking A and then B keeps both, in that order.
     /// Ticked again, the side leaves the output.
     pub(super) fn toggle_block(&mut self, conflict: usize, side: Side) {
-        if conflict >= self.conflict_count() || self.is_locked(conflict) {
+        if self.being_written || conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
         self.set_side(conflict, side, self.taken(conflict, side) != Taken::All);
@@ -515,6 +517,9 @@ impl ConflictEditorState {
     /// The tick in a pane's title: [`Self::toggle_block`] for every conflict of the file, except
     /// those edited by hand. Conflicts that already have the whole side keep their order.
     pub(super) fn toggle_side(&mut self, side: Side) {
+        if self.being_written {
+            return;
+        }
         let locked = self.current_layout().edited.clone();
         let take = self.taken_everywhere(side, &locked) != Taken::All;
         for conflict in unlocked(self.conflict_count(), &locked) {
@@ -545,7 +550,7 @@ impl ConflictEditorState {
     }
 
     pub(super) fn toggle_line(&mut self, conflict: usize, line: LineRef) {
-        if conflict >= self.conflict_count() || self.is_locked(conflict) {
+        if self.being_written || conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
         let choices = &mut self.choices[conflict];
@@ -560,7 +565,7 @@ impl ConflictEditorState {
     }
 
     pub(super) fn clear_conflict(&mut self, conflict: usize) {
-        if conflict >= self.conflict_count() || self.is_locked(conflict) {
+        if self.being_written || conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
         self.choices[conflict].clear();

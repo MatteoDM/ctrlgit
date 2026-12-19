@@ -170,8 +170,10 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   schede, i rischi RS4, RS5 e RS14 (i budget). Fatta la fase 6a del piano 0.34 (18/12/2026): il conteggio per
   thread (`git::exec::take_window_thread_work`), `commit.gpgSign` all'apertura, `rev-list --count`, le tre schede
   di Settings, la ricerca della CLI dell'AI fuori dal thread della finestra; la storia del kernel fino in fondo.
-  Restano (fasi 6b e 6c): la vista di un file letta per intero, il `git add` di *Save*/*Mark resolved* e dello
-  strumento esterno, rerere, il blame disegnato per intero. Ogni carta con i numeri prima/dopo. **L.**
+  Fatta la fase 6b (19/12/2026): *Save*, *Mark resolved* e lo strumento esterno nella coda del repository,
+  l'apertura dei conflitti e lo stato di rerere letti su un thread, rerere nella guida, il push che controlla ogni
+  gitlink cambiato. Restano (fase 6c): la vista di un file letta per intero, il blame disegnato per intero, la prima
+  lettura degli attributi di LFS. Ogni carta con i numeri prima/dopo. **L.**
   - Lasciati fuori dalla 6a, senza scheda (trovati facendola, 18/12/2026): la prima ricerca di ogni CLI dell'AI
     (`AiCli::installed`, una per programma e per processo) avviene ancora sul thread della finestra quando la pagina
     *AI Assistant* di Settings disegna la riga del destinatario (`AiConfig::recipient_note`) o quando *Auto-resolve
@@ -180,6 +182,13 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     `is_file` su ogni cartella del PATH: sotto un antivirus decine di ms. Da portare su un thread con la 6c, o con
     una scheda nuova. Il test della 6a sulle pagine di Settings conta i processi git, non le letture del disco, per
     questo.
+  - Lasciati fuori dalla 6b, nel controllo dei sottomoduli prima di un push (trovati dalla contro-revisione,
+    19/12/2026): la memoria, che sul kernel arriva a 620 MB di picco con 9 166 commit da spingere (1,2 s, sul thread
+    del push; un limite più basso di 20 000, o gli alberi letti un commit alla volta); un clone *Treeless* **con**
+    sottomoduli, spinto a un remote mai scaricato, dove `git log` scarica gli alberi un commit alla volta (300 commit,
+    302 `git fetch`; senza sottomoduli il controllo non parte più); un gitlink a un percorso non UTF-8 o con `:`, che
+    git controlla e CtrlGit salta (detto nella scheda). **Fatto quando** ciascuno è corretto, con il numero prima e
+    dopo per i primi due, o lasciato per scelta qui.
 - [ ] **M4 — Ogni azione nella palette** ([M4](spec/roadmap.md#m4--every-action-in-the-palette)): 20
   schede, il rischio RS6. I comandi che mancano (reword, commit senza hook, rinomina e rimozione dei
   remoti, tag, stash, patch, worktree, sottomoduli, *Cancel*, solo, cronologia dei file, modi del diff,

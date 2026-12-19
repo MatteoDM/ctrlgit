@@ -703,7 +703,7 @@ pub struct OperationDetail {
     /// The commit a rebase, cherry-pick or revert stopped at (short hash).
     #[serde(default)]
     pub commit: Option<String>,
-    /// Current commit step (1-based) in a multi-step operation (rebase, cherry-pick, revert).
+    /// Current commit step (1-based) in a multi-step operation (rebase, cherry-pick, revert), or the patch of a `git am`.
     #[serde(
         default,
         rename = "currentStep",

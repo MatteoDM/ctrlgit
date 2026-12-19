@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// A conflict's index entries, mode and object id by stage.
+pub type ConflictStages = std::collections::BTreeMap<u8, (String, String)>;
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConflictVersions {
     pub base: Option<String>,
@@ -15,6 +18,28 @@ pub struct ConflictVersions {
     /// A conflict of symbolic links, or one whose working file is now a link: resolved by
     /// keeping a side, never in a merge tool.
     pub symbolic_link: bool,
+    /// The index entries read: which conflict of the file this is ([`check_same_conflict`]).
+    pub stages: ConflictStages,
+}
+
+/// Refuses when `path` is no longer the conflict whose index entries were `opened`: what was
+/// resolved is another step's (a commit skipped or continued that stops on the same file
+/// again), and writing it would resolve this one unseen.
+pub fn check_same_conflict(root: &str, path: &str, opened: &ConflictStages) -> AppResult<()> {
+    let now: ConflictStages = conflict_stage_entries(root, path)?.into_iter().collect();
+    if now == *opened {
+        return Ok(());
+    }
+    Err(AppError::Refused(format!("'{path}' {ANOTHER_CONFLICT}")))
+}
+
+/// What [`check_same_conflict`] says after the file's name.
+const ANOTHER_CONFLICT: &str =
+    "is in conflict over another change than when it was opened: nothing was written";
+
+/// Whether `message` is the refusal of [`check_same_conflict`]: the file has to be opened again.
+pub fn is_another_conflict(message: &str) -> bool {
+    message.contains(ANOTHER_CONFLICT)
 }
 
 /// Whether `path`'s conflict is one of symbolic links (ours or theirs is one, as `git
@@ -295,6 +320,7 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
     };
     if parent_missing {
         return Ok(ConflictVersions {
+            stages: stage_entries.clone().into_iter().collect(),
             base: stage_content(1)?,
             current: stage_content(2)?,
             incoming: stage_content(3)?,
@@ -372,6 +398,7 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
         _ => None,
     };
     Ok(ConflictVersions {
+        stages: stage_entries.into_iter().collect(),
         base,
         current,
         incoming,
@@ -755,7 +782,15 @@ pub struct RerereInfo {
     pub active_files: Vec<String>,
 }
 
+/// What the operation panel says of git's rerere in `root`: the folders of `rr-cache` listed,
+/// `MERGE_RR` and `rerere.enabled` read.
 pub fn get_rerere_info(root: &str) -> RerereInfo {
+    crate::git::exec::disk_read("the recorded resolutions (rr-cache, MERGE_RR)", || {
+        read_rerere_info(root)
+    })
+}
+
+fn read_rerere_info(root: &str) -> RerereInfo {
     let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root));
     let git_dir = dirs
         .as_ref()
@@ -776,7 +811,8 @@ pub fn get_rerere_info(root: &str) -> RerereInfo {
             .map(|entries| {
                 entries
                     .filter_map(Result::ok)
-                    .filter(|e| e.path().is_dir())
+                    // As listed: no look at each of them.
+                    .filter(|e| e.file_type().is_ok_and(|kind| kind.is_dir()))
                     .count()
             })
             .unwrap_or(0)

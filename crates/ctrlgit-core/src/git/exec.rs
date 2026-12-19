@@ -300,7 +300,8 @@ fn join_log(
 /// of the disk wrapped in [`disk_read`]: those that ask the system for a file per call, or many
 /// (the configuration check and repository open of every in-process read,
 /// [`crate::git::inproc`]; the lookup of an AI's CLI on PATH and in its install folders,
-/// [`crate::ai`]).
+/// [`crate::ai`]; that of the merge tools' presets, [`crate::mergetool`]; git's recorded
+/// resolutions, `ops::get_rerere_info`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WindowThreadWork {
     /// The git commands, as the console shows them.

@@ -1262,6 +1262,262 @@ fn bench_conflicts() {
     eprintln!("git processes per save: {processes}");
 }
 
+/// What resolving a conflict costs the window (0.34 plan, phase 6b; M3): *Save and mark
+/// resolved*, *Mark resolved* of the file open in the merge tool, the external merge tool closing
+/// on a resolved file, a conflict opened, and the operation panel with a large `rr-cache`. For
+/// each, the longest frame from the click until everything it started is done (how long the
+/// window stops), the time until the next conflict is open, and what the window's thread asked:
+/// git processes and counted reads of the disk (`git::exec::take_window_thread_work`). The
+/// repository is made in the folder `CTRLGIT_BENCH_REPO` names (emptied first):
+/// `CTRLGIT_BENCH_REPO=/scratch/writes cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflict_writes -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_conflict_writes() {
+    use ctrlgit_core::git::exec::take_window_thread_work;
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = std::path::PathBuf::from(repo);
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(&repo).expect("create the repository's folder");
+    let repo = canonical_path(&repo).expect("canonicalize the repository");
+    /// Clicks of each kind, and the resolutions recorded in `rr-cache` for the last one.
+    const CLICKS: usize = 6;
+    const RECORDED: usize = 2_000;
+    let files = CLICKS * 4 + 4;
+    let name = |i: usize| format!("file{i:03}.txt");
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "Bench"]);
+    git(&repo, &["config", "user.email", "bench@example.com"]);
+    let write_all = |what: &str| {
+        for i in 0..files {
+            let lines: String = (0..200)
+                .map(|n| match n {
+                    100 => format!("{what} {i}\n"),
+                    _ => format!("common {n}\n"),
+                })
+                .collect();
+            fs::write(repo.join(name(i)), lines).expect("write a file");
+        }
+    };
+    write_all("base");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    write_all("incoming");
+    git(&repo, &["commit", "-q", "-am", "incoming"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    write_all("current");
+    git(&repo, &["commit", "-q", "-am", "current"]);
+    let merge = Command::new("git")
+        .args(["merge", "incoming"])
+        .current_dir(&repo)
+        .output()
+        .expect("start the merge");
+    assert!(!merge.status.success(), "the merge stops at conflicts");
+
+    let ctx = egui::Context::default();
+    let mut config = bench_config();
+    // A merge tool that closes at once: the file it finds is the resolution.
+    config.merge_tool_command = "git --version".into();
+    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), config);
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        icons: Vec::new(),
+        inputs: Vec::new(),
+        scroll_bars: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+        clock: 0.0,
+        copied: None,
+        close_asked: false,
+        cursor: egui::CursorIcon::Default,
+    };
+    let shown = |app: &CtrlGitApp| {
+        app.inspector_state
+            .conflict_editor
+            .as_ref()
+            .map(|editor| editor.path.clone())
+    };
+    let settled = |app: &CtrlGitApp| {
+        app.local_jobs_pending == 0
+            && app.reads_pending == 0
+            && !app.is_refreshing
+            && app.status_after_refresh.is_none()
+    };
+    d.run_until("the conflicts, the first one open", |app| {
+        app.repo_state
+            .as_ref()
+            .is_some_and(|r| r.working.conflicts.len() == files)
+            && shown(app).is_some()
+            && settled(app)
+    });
+    d.settle();
+
+    #[derive(Default)]
+    struct Cost {
+        stops: Vec<Duration>,
+        opens: Vec<Duration>,
+        git: usize,
+        reads: usize,
+    }
+    // `act` (its frame timed with the others), then frames until `open` and everything is done.
+    let measure = |d: &mut Driver,
+                   cost: &mut Cost,
+                   act: &mut dyn FnMut(&mut Driver),
+                   open: &dyn Fn(&CtrlGitApp) -> bool| {
+        take_window_thread_work();
+        let started = std::time::Instant::now();
+        act(d);
+        d.step(Vec::new());
+        let mut longest = started.elapsed();
+        let mut opened = None;
+        loop {
+            if opened.is_none() && open(&d.app) {
+                opened = Some(started.elapsed());
+            }
+            if opened.is_some() && settled(&d.app) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "not done in 60 s"
+            );
+            let frame = std::time::Instant::now();
+            d.step(Vec::new());
+            longest = longest.max(frame.elapsed());
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        let work = take_window_thread_work();
+        cost.stops.push(longest);
+        cost.opens.push(opened.unwrap_or_default());
+        cost.git = cost.git.max(work.git.len());
+        cost.reads = cost.reads.max(work.disk_reads.len());
+    };
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let report = |what: &str, mut cost: Cost| {
+        cost.stops.sort();
+        cost.opens.sort();
+        let median = |times: &[Duration]| ms(times[times.len() / 2]);
+        eprintln!(
+            "{what}: the window stops {:.1} ms (max {:.1}), done on screen in {:.1} ms (max {:.1}); \
+             on its thread at most {} git processes, {} reads",
+            median(&cost.stops),
+            ms(*cost.stops.last().unwrap()),
+            median(&cost.opens),
+            ms(*cost.opens.last().unwrap()),
+            cost.git,
+            cost.reads
+        );
+    };
+    let resolved = |path: &str| {
+        fs::write(repo.join(path), "resolved by hand\n").expect("resolve a file");
+    };
+
+    let mut cost = Cost::default();
+    for _ in 0..CLICKS {
+        let path = shown(&d.app).expect("a conflict open");
+        let editor = d.app.inspector_state.conflict_editor.as_mut().unwrap();
+        editor.proposal = "resolved in the Output\n".into();
+        d.step(Vec::new());
+        measure(
+            &mut d,
+            &mut cost,
+            &mut |d| {
+                d.step(vec![Event::Key {
+                    key: Key::S,
+                    physical_key: None,
+                    pressed: true,
+                    repeat: false,
+                    modifiers: Modifiers::COMMAND,
+                }]);
+            },
+            &|app| shown(app).is_some_and(|now| now != path),
+        );
+        assert_eq!(
+            fs::read_to_string(repo.join(&path)).unwrap(),
+            "resolved in the Output\n"
+        );
+    }
+    report("Save and mark resolved", cost);
+
+    let mut cost = Cost::default();
+    for _ in 0..CLICKS {
+        let path = shown(&d.app).expect("a conflict open");
+        resolved(&path);
+        measure(
+            &mut d,
+            &mut cost,
+            &mut |d| d.app.mark_conflicts_resolved(vec![path.clone()], false),
+            &|app| shown(app).is_some_and(|now| now != path),
+        );
+    }
+    report("Mark resolved", cost);
+
+    let mut cost = Cost::default();
+    for _ in 0..CLICKS {
+        let path = shown(&d.app).expect("a conflict open");
+        resolved(&path);
+        measure(
+            &mut d,
+            &mut cost,
+            &mut |d| d.app.launch_merge_tool(path.clone()),
+            &|app| shown(app).is_some_and(|now| now != path),
+        );
+    }
+    report("the external merge tool closed", cost);
+
+    let conflicts: Vec<FileChange> = d.app.repo_state.as_ref().unwrap().working.conflicts.clone();
+    let mut cost = Cost::default();
+    for i in 0..CLICKS {
+        let file = conflicts[(i + 1) % conflicts.len()].clone();
+        let path = file.path.clone();
+        measure(
+            &mut d,
+            &mut cost,
+            &mut |d| d.app.open_conflict_file(file.clone()),
+            &|app| shown(app).as_deref() == Some(path.as_str()),
+        );
+    }
+    report("a conflict opened", cost);
+
+    // The panel beside the graph, the merge tool closed: the rerere line is read again after
+    // each file resolved.
+    git(&repo, &["config", "rerere.enabled", "true"]);
+    for i in 0..RECORDED {
+        fs::create_dir_all(repo.join(format!(".git/rr-cache/{i:040x}"))).expect("a resolution");
+    }
+    d.app.close_conflict_editor();
+    d.settle();
+    let mut cost = Cost::default();
+    for file in conflicts.iter().take(CLICKS) {
+        resolved(&file.path);
+        let before = d.app.repo_state.as_ref().unwrap().working.conflicts.len();
+        measure(
+            &mut d,
+            &mut cost,
+            &mut |d| {
+                d.app
+                    .mark_conflicts_resolved(vec![file.path.clone()], false)
+            },
+            &|app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.conflicts.len() < before)
+            },
+        );
+    }
+    report(
+        "Mark resolved beside the panel, 2 000 resolutions recorded",
+        cost,
+    );
+}
+
 /// What the refs sidebar adds to an idle frame of the graph, by its sections and with a filter:
 /// each case is timed with the sidebar shown and hidden, alternating, so the difference is the
 /// sidebar (its layout, its rows and their tessellation).

@@ -61,7 +61,7 @@ fn opened_elsewhere(repo: &Path, away: AppTab) -> Driver {
 
 /// Holds back what the repository's reads find, as on a large repository where reading it
 /// again takes seconds: the stop comes back first. [`the_stop_shows_at_once`] lets them in.
-fn hold_refreshes(d: &mut Driver) -> crossbeam_channel::Receiver<RefreshMessage> {
+pub(super) fn hold_refreshes(d: &mut Driver) -> crossbeam_channel::Receiver<RefreshMessage> {
     std::mem::replace(&mut d.app.refresh_rx, crossbeam_channel::unbounded().1)
 }
 
@@ -495,12 +495,15 @@ fn conflict_resolve__a_file_opened_before_the_read_keeps_its_picks() {
             d.run_until("the merge tool", |app| {
                 app.inspector_state.conflict_editor.is_some()
             });
-            // Opened again, as `open_next_conflict` opens the next file, and edited.
+            // Opened again, as `open_conflict_after` opens the next file, and edited.
             d.app.close_conflict_editor();
             d.app.open_conflict_file(ctrlgit_core::FileChange {
                 status: "C".to_string(),
                 path: "f.txt".to_string(),
                 old_path: None,
+            });
+            d.run_until("the merge tool again", |app| {
+                app.inspector_state.conflict_editor.is_some()
             });
             let editor = d
                 .app

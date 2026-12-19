@@ -127,7 +127,6 @@ impl CtrlGitApp {
             Some(DialogRun::OpenSettings(category)) => self.open_settings_page(category),
             Some(DialogRun::MarkResolvedWithMarkers(paths)) => {
                 self.mark_conflicts_resolved_in(root, paths, true);
-                self.refresh_after_git_action();
             }
             Some(DialogRun::ResolveWithAi(send)) => self.send_conflicts_to_ai(root, send),
             Some(DialogRun::SendCommitToAi(send)) => {

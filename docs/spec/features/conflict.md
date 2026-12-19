@@ -6,8 +6,8 @@ a stash applied, a file applied from a stash, a patch applied with a 3-way merge
 back, an external merge tool, git's recorded resolutions (rerere), and asking the AI to resolve the conflicts of a file.
 Finishing or aborting the operation itself belongs to `operation.continue-operation` and `operation.abort`. The guide
 describes this in [Merge and Stash Conflict Resolution](../../USER_GUIDE.md#merge-and-stash-conflict-resolution) and,
-for the AI, in [AI Assistant & CLI Bridges](../../USER_GUIDE.md#13-ai-assistant--cli-bridges). The guide never mentions
-rerere: its two palette commands and the *rerere: active* line of the operation panel are described here only.
+for the AI, in [AI Assistant & CLI Bridges](../../USER_GUIDE.md#13-ai-assistant--cli-bridges). The guide
+describes rerere in the same section, *Recorded resolutions (rerere)*.
 
 ### `conflict.list` — The conflicted files
 
@@ -85,9 +85,12 @@ resolution by picking lines and conflicts or by typing, then save it.
   file was opened*).
 - **Offered when**: a file is unmerged. A working file that is a submodule, a symbolic link, binary or not UTF-8, or
   too large ("The working file is too large to edit here (N MB)…") shows no text: only the side buttons.
-- **Reads**: the three versions and the working file on a thread when the file opens; the syntax colours in the
-  background. Nothing per frame.
-- **Thread**: background read; the picks and the Output are the window's own state.
+- **Reads**: the three versions, the working file, the sides' names and the external tool on a thread when the file
+  opens; the syntax colours in the background. Nothing per frame. One file is read at a time: asked for another
+  meanwhile, the last one asked opens.
+- **Thread**: background read (`app/conflict_opening.rs`), whoever asks (a click, a key, a stop, the next conflict after
+  one resolved, a tab shown again): what the window shows stays until the file is read, and the merge tool does not
+  open if the user shows another commit, file or view meanwhile (another tab stays in front: it opens behind). The picks and the Output are the window's own state.
 - **Settings**: `ctrlgit.conflicts.fillWindow` (default on: *Merge Tool Fills the Window*, card **Merge Tool** of
   *Settings → Diff, Blame & Merge*, with the next one; the left sidebar and the inspector step aside while the merge
   tool is open; `Ctrl+Shift+B` and `Ctrl+B` show them for this time; read from
@@ -132,10 +135,22 @@ resolution by picking lines and conflicts or by typing, then save it.
   `ctrlgit-ui/src/inspector/conflict_merge/tests/sideways.rs::conflict_resolve__a_line_parts_the_output_numbers_from_the_text_scrolled_sideways`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/scroll.rs::conflict_resolve__scrolling_down_past_the_end_never_draws_the_text_back`,
   `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_resolve__the_merge_tool_closes_on_a_resolved_file_while_another_repository_has_a_job`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__ctrl_s_saves_the_output_and_marks_it_resolved`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__ctrl_s_saves_the_output_and_marks_it_resolved`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_resolve__e2e_a_conflict_is_read_off_the_window_thread_and_the_last_asked_opens`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_resolve__e2e_a_conflict_read_after_the_user_left_does_not_open`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_resolve__e2e_a_conflict_clicked_as_a_job_ends_is_the_one_that_opens`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_resolve__e2e_a_conflict_resolved_while_it_was_read_does_not_stay_open`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_resolve__e2e_the_step_before_does_not_stay_open_after_a_click_that_fails`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_resolve__e2e_a_job_s_end_does_not_bring_back_a_conflict_left`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_resolve__e2e_a_click_on_the_file_just_resolved_keeps_the_next_one_coming`.
 
 Acceptance:
 
+- [ ] Two conflicted files clicked in a row, the first not read yet: the second opens, with no git process and no read
+      of the disk on the window's thread.
+- [ ] A conflicted file clicked as a *Mark resolved* ends: the one clicked opens, not the next one.
+- [ ] A conflict resolved, or its operation aborted, in a terminal while its file is read opens nothing and says nothing.
+- [ ] A conflicted file clicked, then *Compare* shown before it is read: the merge tool does not open over it.
 - [ ] Ticking A then B in a conflict's row puts A's lines first in the Output, and the row says *1st* and *2nd in the
       output*; B then A gives the opposite order.
 - [ ] An unresolved conflict shows in the Output between `<<<<<<< A`, `=======` and `>>>>>>> B`, and **Save and mark
@@ -186,8 +201,8 @@ Writes the Output over the working file and stages it, which marks the conflict 
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::save_conflict_resolution_with(root, path, text, line_ending) -> AppResult<()>`.
-- **Implemented in**: the `InspectorAction` arm of **Save and mark resolved** in `crates/ctrlgit-ui/src/app/graph_tab.rs`
-  (lines 525-560).
+- **Implemented in**: `CtrlGitApp::save_conflict_output` (`crates/ctrlgit-ui/src/app/conflicts.rs`), from the
+  `InspectorAction` arm of **Save and mark resolved** in `crates/ctrlgit-ui/src/app/graph_tab.rs`.
 - **Entry points**: **Save and mark resolved** in the merge tool's header (its tooltip names `Ctrl+S`); `Ctrl+S` in the
   merge tool, also from its Output and find bar (`merge_save_keyed`, `app/shortcuts.rs`), the same action with the
   same question, only when the button is on: else the status bar says the button's reason
@@ -197,14 +212,22 @@ Writes the Output over the working file and stages it, which marks the conflict 
 - **Asks**: only when AI answers of low confidence were not reviewed: **Answers Not Reviewed**.
 - **Plan**: the file written with the line endings of `ctrlgit.editor.lineEnding`, then `git add -- ':(literal)<path>'`.
   A file one side deleted is not saved here: its own buttons resolve it (`conflict.use-side`, `conflict.keep-base`).
-- **Thread**: window: the write and `git add` run on the window's thread, holding the repository's write lock.
+- **Thread**: background, a queued job (*Saving '<path>'*): the write and `git add`, with the repository's write lock.
+  Until it ends the merge tool keeps the file, its picks and its Output read-only, and **Save and mark resolved** and
+  the buttons that keep a version are off with the reason.
 - **Danger**: None: it writes what the user built; the conflict markers can be put back (`conflict.restart`).
 - **Undo**: not by `undo.undo`; `conflict.restart` puts the conflict back.
-- **After**: *Resolved '<path>'*; the next conflicted file opens. A save confirmed (**Answers Not Reviewed**) while a
-  side runs waits for it, in its repository only: showing another repository drops it with the merge tool.
+- **After**: *Saving '<path>'…*, then *Resolved '<path>'* and the next conflicted file opens; the merge tool closed
+  meanwhile stays closed. When the write or git fails, *Could not save conflict resolution: …* and the file stays open
+  with its picks. Leaving the repository while it runs says *'<path>' is still being saved: if that fails, …*. A save
+  confirmed (**Answers Not Reviewed**) while a side runs waits for it, in its repository only: showing another
+  repository drops it with the merge tool.
 - **Refuses**: "No text conflict markers were detected; use the external editor and mark the file resolved"; "Review
-  each conflict section before saving this file"; "Save: wait until '<job>' finishes" while a side or a restart runs;
-  from the core: "Conflict markers remain in the working file; resolve them before staging."
+  each conflict section before saving this file"; "Save: wait until '<job>' finishes" while another save, a side,
+  *Mark resolved* or a restart runs;
+  from the core: "Conflict markers remain in the working file; resolve them before staging.", and "'<path>' is in
+  conflict over another change than when it was opened: nothing was written" when a *Skip* or a *Continue* queued
+  before the save stopped on the same file (its index entries are compared): the file then opens as it is now.
 - **Settings**: `ctrlgit.editor.lineEnding`.
 - **Uses**: `conflict.resolve`, `conflict.restart`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_opening_and_saving_a_conflict_runs_only_git_add`,
@@ -212,12 +235,13 @@ Writes the Output over the working file and stages it, which marks the conflict 
   `ctrlgit-core/tests/test_conflict_ops.rs::edited_conflict_resolution_is_written_and_staged`,
   `ctrlgit-core/tests/test_conflict_ops.rs::refuses_to_mark_file_resolved_while_markers_remain`,
   `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_save__a_save_waiting_in_a_repository_never_saves_in_another`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__ctrl_s_saves_the_output_and_marks_it_resolved`.
-- **Differs**: `git add` runs on the window's thread (`save_conflict_resolution_with`,
-  `crates/ctrlgit-ui/src/app/graph_tab.rs`), where the `performance` and `feature-completeness` skills want a write in
-  `queue_local_job`; the sides and the restart already run in the queue (`conflict.use-side`). On Windows with an
-  antivirus the window stops about 100 ms to 1 s for that process. Done when it goes through the queue with the same
-  follow-up (`ConflictKept`), the next conflict opens after the job, and the e2e tests wait for it.
+  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__ctrl_s_saves_the_output_and_marks_it_resolved`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_save__e2e_the_write_and_the_next_conflict_leave_the_window_thread_alone`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_save__e2e_a_save_git_refuses_keeps_the_picks`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_save__e2e_the_merge_tool_closed_meanwhile_stays_closed`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_save__e2e_a_click_on_the_file_being_saved_keeps_its_picks`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_save__e2e_a_save_behind_a_skip_leaves_the_next_step_in_conflict`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_save__e2e_refused_over_another_conflict_the_file_opens_as_it_is_now`.
 
 Acceptance:
 
@@ -227,6 +251,11 @@ Acceptance:
       the Output, with the line endings of `ctrlgit.editor.lineEnding`.
 - [ ] A typed `<<<<<<< ` line elsewhere keeps **Save and mark resolved** disabled.
 - [ ] After a save, the status bar says *Resolved '<path>'* and the next conflicted file opens.
+- [ ] A save and the opening of the next conflict start no git process and read no file on the window's thread; while
+      the save waits in the queue the status bar says *Saving '<path>'…*, and a pick or a key changes nothing.
+- [ ] With `.git/index.lock` left by another git, the save says why it failed and the merge tool keeps the picks.
+- [ ] A save clicked while *Skip commit* runs, whose next stop is the same file: nothing is written, the file stays in
+      conflict and the merge tool shows the new step's versions.
 - [ ] A save waiting for a side in A, then B shown with a conflict of the same path, saves nothing in B.
 
 ### `conflict.mark-resolved` — Mark files resolved as they are on disk
@@ -237,7 +266,7 @@ still has conflict markers.
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::mark_conflicts_resolved(root, paths) -> Vec<(String, AppError)>`;
   `mark_conflicts_resolved_with_markers(root, paths)` after the question.
-- **Implemented in**: `CtrlGitApp::mark_conflicts_resolved_in` and `mark_conflicts_resolved_now`
+- **Implemented in**: `CtrlGitApp::mark_conflicts_resolved_in` and `after_conflicts_marked`
   (`crates/ctrlgit-ui/src/app/conflicts.rs`), `PromptModal::MarkResolvedWithMarkers`.
 - **Entry points**: *Mark resolved* in a conflicted file's menu (*Stage the file as it is now on disk*); **Mark all
   resolved** in the operation panel.
@@ -245,20 +274,25 @@ still has conflict markers.
   (the markers `git diff --check` finds, of the `conflict-marker-size` the attributes set): **Conflict Markers Remain**,
   listing the files, with **Mark resolved anyway**.
 - **Plan**: `git add -- ':(literal)<path>' …`; a file deleted on disk: `git rm --cached -f -- ':(literal)<path>' …`.
-- **Thread**: window: under the repository's write lock (`while_no_write`), on the window's thread.
+- **Thread**: background, a queued job (*Marking '<path>' as resolved*, *Marking N files as resolved*), in the order of the clicks as *Stage* is:
+  several files may be marked in a row, and one already waiting is not queued again.
 - **Danger**: Confirm, because a file with markers would be committed with them: asked only then.
 - **Undo**: not by `undo.undo`; `conflict.restart` puts the conflicts back.
-- **After**: *Marked N file(s) as resolved*.
-- **Refuses**: "Mark resolved: wait until '<job>' finishes in <repository>" while CtrlGit writes in the
-  repository; "Conflict markers remain in the working file; resolve them before staging."
+- **After**: *Marking '<path>' as resolved…*, then *Marked N file(s) as resolved*; the file open in the merge tool
+  gives way to the next conflict.
+- **Refuses**: "Mark resolved: wait until '<job>' finishes" while a save, a side or a restart of the repository runs;
+  "Conflict markers remain in the working file; resolve them before staging."; "Nothing was marked as resolved: the
+  operation is at another step than when you asked" when a *Skip* or a *Continue* ran before it.
 - **Uses**: `conflict.list`, `conflict.restart`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_files_with_leftover_markers_are_marked_resolved_only_when_confirmed`,
   `ctrlgit-core/tests/test_conflict_ops.rs::leftover_markers_block_mark_resolved_until_confirmed`,
-  `ctrlgit-core/tests/test_conflict_ops.rs::refuses_to_mark_file_resolved_while_markers_remain`.
-- **Differs**: `git add` of every file runs on the window's thread (`while_no_write`, then
-  `mark_conflicts_resolved_now` in `crates/ctrlgit-ui/src/app/conflicts.rs`), so **Mark all resolved** over many files
-  stops the window while git works (`performance` skill). Done as for `conflict.save`: through the queue, with the
-  same follow-up.
+  `ctrlgit-core/tests/test_conflict_ops.rs::refuses_to_mark_file_resolved_while_markers_remain`,
+  `ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_mark_resolved__e2e_files_marked_in_a_row_are_queued_off_the_window_thread`,
+  `ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_mark_resolved__e2e_it_waits_for_a_save`,
+  `ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_mark_resolved__e2e_a_file_with_markers_is_asked_about_after_the_job`,
+  `ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_mark_resolved__e2e_behind_a_skip_nothing_is_marked`,
+  `ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_mark_resolved__e2e_behind_a_skipped_patch_nothing_is_marked`,
+  `ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_mark_resolved__e2e_the_file_takes_no_picks_beside_another_save`.
 
 Acceptance:
 
@@ -266,6 +300,10 @@ Acceptance:
       Files*.
 - [ ] A file still holding `<<<<<<< ours` opens **Conflict Markers Remain**; it stays unmerged until **Mark resolved
       anyway** is clicked.
+- [ ] `a.txt` and then `b.txt` marked while another job runs are staged one after the other, with no git process and no
+      read of the disk on the window's thread.
+- [ ] *Mark resolved* waiting behind a *Skip* that stops on the same file stages nothing.
+- [ ] *Mark resolved* while a save runs does nothing and the status bar says to wait.
 - [ ] A heading underlined with `=======` alone is not a marker: the file is marked without a question.
 
 ### `conflict.use-side` — Use the current or the incoming version
@@ -307,7 +345,8 @@ deletes the file stages the deletion.
   palette's side that deleted it): *Deleted '<path>'*; **Keep the file**: *Kept '<path>'*; with *; '<path>' as it
   was is in the <bin>* when the bin took it; the next conflicted file opens: the first after the one resolved, in
   git's order, then from the top.
-- **Refuses**: palette: "The merge tool offers the current and incoming versions for a binary file, a link, a
+- **Refuses**: "'<path>' is in conflict over another change than when it was opened: nothing was written", as
+  `conflict.save`; palette: "The merge tool offers the current and incoming versions for a binary file, a link, a
   submodule or a file one side deleted: open one first"; "A conflict is being resolved or restarted: wait until it is written". "Could
   not use selected conflict version: …"; a Git repository where the file goes, and, with the bin off, anything else in
   the way; the side that deletes a submodule holding work.
@@ -470,11 +509,11 @@ when no conflict marker is left.
 - **Plan**: `git checkout-index --stage=1 --prefix=<temporary folder>/ -- <path>`, the same with `--stage=2` and
   `--stage=3`; the tool started with `$BASE`, `$LOCAL`, `$REMOTE` and `$MERGED` replaced, and waited for; then, with no
   markers left, `git add -- ':(literal)<path>'`.
-- **Thread**: background: the tool runs and is waited for on a thread of its own; the `git add` after it runs on the
-  window's thread under the write lock.
+- **Thread**: background: the tool runs and is waited for on a thread of its own, where the first preset installed is
+  looked for too when it is not known yet; the `git add` after it is a queued job, as `conflict.mark-resolved`.
 - **Danger**: None: the tool writes the file the user saves in it.
 - **Undo**: not by `undo.undo`; `conflict.restart`.
-- **After**: *Waiting for <tool> to close…*; then *Resolved '<path>' in <tool>* and the next conflict opens, or *<tool>
+- **After**: *Waiting for <tool> to close…*; *Marking '<path>' as resolved…*; then *Resolved '<path>' in <tool>* and the next conflict opens, or *<tool>
   closed; '<path>' still has conflict markers* and the merge tool reloads the file.
 - **Refuses**: palette: "No conflicts to resolve"; "No merge tool found: choose one in Settings → External Tools" (the
   click opens that Settings page). "The merge tool '<name>' is not installed or not in PATH. Choose another one in
@@ -489,14 +528,14 @@ when no conflict marker is left.
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_external_merge_tool_resolves_the_file_when_it_closes`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_settings_choose_a_merge_tool_preset`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_a_merge_tool_closing_frees_only_its_own_file`,
-  `ctrlgit-ui/src/modals/command_palette.rs::switched_off_features_and_missing_tools_say_why`.
-- **Differs**: the `git add` once the tool closed runs on the window's thread
-  (`finish_merge_tool`, `crates/ctrlgit-ui/src/app/conflicts.rs`), as for `conflict.mark-resolved`.
+  `ctrlgit-ui/src/modals/command_palette.rs::switched_off_features_and_missing_tools_say_why`,
+  `ctrlgit-ui/src/app/e2e_tests/window_thread.rs::conflict_open_in_merge_tool__e2e_the_tool_closing_stages_off_the_window_thread`.
 
 Acceptance:
 
 - [ ] With a tool command that writes a resolved file and exits, *Git: Open Conflict in External Merge Tool* stages the
       file and the status bar says *Resolved '<path>' in <tool>*.
+- [ ] The tool closing starts no git process and reads no file on the window's thread.
 - [ ] A tool that exits leaving the markers leaves the file unmerged, with *<tool> closed; '<path>' still has conflict
       markers*.
 - [ ] The tool gets the base, the current and the incoming versions as three files.
@@ -517,17 +556,16 @@ again.
 - **Commands**: `PaletteCommand::RerereRun`
 - **Offered when**: files are in conflict.
 - **Plan**: `git rerere`.
-- **Thread**: background (`run_git_action_async`, cancellable).
-- **Danger**: None: git writes only the resolutions it recorded, and stages nothing.
+- **Thread**: background (`run_git_action_async`, cancellable); the panel's line is read in the background too
+  (`operation.panel`).
+- **Danger**: None: git writes only the resolutions it recorded, and stages them only with `rerere.autoUpdate`.
 - **Undo**: not by `undo.undo`; `conflict.restart` puts the markers back.
 - **After**: *Applying rerere recorded resolutions completed*.
 - **Refuses**: palette: "No conflicts to resolve"; "Rerere failed: …".
 - **Uses**: `conflict.rerere-toggle`, `conflict.restart`.
 - **Tested by**: `ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`,
-  `ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_muted_branches_and_rerere_info`.
-- **Differs**: the operation panel reads the rerere state (`rr-cache` listed, `MERGE_RR` read, the config) on the
-  window's thread each time its key changes (`crates/ctrlgit-ui/src/inspector/operation_panel.rs:253`), a filesystem
-  read outside `read_then` (`performance` skill); and the guide never mentions rerere.
+  `ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_muted_branches_and_rerere_info`,
+  `ctrlgit-ui/src/app/e2e_tests/window_thread.rs::operation_panel__e2e_the_rerere_line_is_read_off_the_window_thread`.
 
 Acceptance:
 
@@ -606,6 +644,7 @@ one after the other (`CONFLICT_BATCH_BYTES`), each with 180 seconds by default (
   → AI Assistant"; "<name> is written by a tool: take one side and let the tool write it again"; "AI resolution not
   started: …", among them "'<path>' looks like <kind>: it stays on this computer. Nothing was sent." and "The conflicts
   of '<path>' hold what looks like <kind>: they stay on this computer. Nothing was sent."; "AI resolution failed: …";
+  "'<path>' was being saved or replaced when the AI answered: its answer was left out";
   "The request to the AI was cancelled"; "Nothing was sent: <off>"; "AI resolution stopped, the rest was not sent:
   <off>".
 - **Settings**: `ctrlgit.ai` (its `conflicts`, `conflict_model`, `conflict_instructions`, `conflict_max_kb`,

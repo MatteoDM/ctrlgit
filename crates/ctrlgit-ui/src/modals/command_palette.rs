@@ -139,8 +139,8 @@ pub struct PaletteContext {
     /// The merge tool on screen shows an Output (`ConflictEditorState::has_output`), and
     /// whether *Reset Output* has something to put back in it (`can_reset_output`).
     pub merge_output: Option<bool>,
-    /// The label of a conflict's version being kept, or of conflicts being restarted, in this
-    /// repository (`CtrlGitApp::conflict_job_running`): the next one waits for it.
+    /// The label of the merge tool's Save, of a conflict's version being kept, or of conflicts
+    /// being restarted, in this repository (`CtrlGitApp::conflict_job_running`): the next one waits for it.
     pub conflict_job: Option<String>,
     /// A stash CtrlGit applied that git left in conflict can be taken back
     /// (`CtrlGitApp::undoable_stash_apply`).

@@ -553,6 +553,14 @@ impl CtrlGitApp {
             local_jobs_pending: _,
             // By repository: the job's answer clears its entry, in whichever repository.
             conflict_jobs: _,
+            conflicts_marking: _,
+            // The conflict being read is the repository left's: forgotten with the merge tool
+            // (`forget_conflict_opening`), once the view to come back to has its file.
+            conflict_opening: _,
+            conflict_read: _,
+            conflict_openings: _,
+            // Set to nothing with the rerere line it is read for (`repo_tabs.rs`).
+            rerere_reading: _,
             // Compared with the epoch of the refresh that lands.
             refresh_quiet_epoch: _,
         } = self;

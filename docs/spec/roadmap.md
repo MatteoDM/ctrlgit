@@ -121,7 +121,9 @@ read no git configuration of the developer (phase 3b, 2026-12-18).
 **Goal**: no git process, no unbounded read and no whole-list layout runs on the window's thread, on the reference
 machine (Windows with an antivirus, a very large repository).
 **Depends on**: [M0](#m0--the-workshop).
-**Status**: planned
+**Status**: in progress: cards 1, 2 and 5 to 14 are *Documented* (phases 6a and 6b of the 0.34 plan, 2026-12-18 and
+2026-12-19), each with a test that counts no git process and no counted read on the window's thread; `diff.file-view`,
+`history.blame`, the first read of the Git LFS attributes and the budgets are left (phase 6c)
 
 ### Features
 
