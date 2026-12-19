@@ -881,36 +881,37 @@ pub fn submodule_worktree_status(root: &str, path: &str, look: SubmoduleLook) ->
         .and_then(|status| with_nested_work(&sub_root, status, look, false, 1))
 }
 
-/// The statuses of several checked-out submodules, side by side, read in process only (the
+/// The statuses of several checked-out submodules, a few at a time, read in process only (the
 /// refresh tick's: never a git process per submodule every few seconds). One that can't be read
 /// in process is left out.
 pub fn submodule_worktree_statuses(
     root: &str,
     looks: &[(String, SubmoduleLook)],
 ) -> HashMap<String, String> {
-    std::thread::scope(|s| {
-        let handles: Vec<_> = looks
-            .iter()
-            .filter(|(_, look)| *look != SubmoduleLook::Nothing)
-            .map(|(path, look)| {
-                s.spawn(move || {
-                    let sub_root = std::path::Path::new(root).join(path);
-                    let status = crate::git::inproc::status_porcelain(&sub_root.to_string_lossy())
-                        .inspect_err(|e| log::debug!("in-process status of submodule {path}: {e}"))
-                        .ok();
-                    // A nested submodule that can't be read in process leaves the whole one out:
-                    // the refresh keeps what it found before.
-                    status
-                        .and_then(|status| with_nested_work(&sub_root, status, *look, true, 1))
-                        .map(|status| (path.clone(), status))
-                })
-            })
-            .collect();
-        handles
-            .into_iter()
-            .filter_map(|handle| handle.join().ok().flatten())
-            .collect()
+    crate::worker_pool::map(looks, |(path, look)| {
+        if *look == SubmoduleLook::Nothing {
+            return None;
+        }
+        let sub_root = std::path::Path::new(root).join(path);
+        // A panic of the reader, in the submodule or one nested in it, leaves out that submodule
+        // alone.
+        std::panic::catch_unwind(|| {
+            let status = crate::git::inproc::status_porcelain(&sub_root.to_string_lossy())
+                .inspect_err(|e| log::debug!("in-process status of submodule {path}: {e}"))
+                .ok()?;
+            // A nested submodule that can't be read in process leaves the whole one out: the
+            // refresh keeps what it found before.
+            with_nested_work(&sub_root, status, *look, true, 1)
+        })
+        .unwrap_or_else(|_| {
+            log::warn!("the reader of submodule {path} panicked");
+            None
+        })
+        .map(|status| (path.clone(), status))
     })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// How deep submodules nested in submodules are looked into for uncommitted work (here, by a
@@ -1481,8 +1482,8 @@ pub(crate) fn read_submodules_and_unlisted(
     // submodule at another commit from the list, as git does.
     let mut most = SubmoduleLook::All;
     let names: Vec<&str> = declared.keys().map(String::as_str).collect();
-    let mut configured_urls = HashMap::new();
-    let mut active = HashMap::new();
+    let mut configured_urls: HashMap<String, String> = HashMap::new();
+    let mut active: HashMap<String, String> = HashMap::new();
     let mut active_specs = Vec::new();
     let mut parent_remotes = crate::git::submodule_url::RemoteSetup::default();
     if let Some(config) = submodule_config(root, &names, false, true) {
@@ -1598,165 +1599,182 @@ pub(crate) fn read_submodules_and_unlisted(
         unlisted.dedup();
     }
 
-    let mut result: Vec<Submodule> = std::thread::scope(|s| {
-        let mut handles = Vec::with_capacity(declared.len());
-
-        for (name, d) in declared {
-            let Declared {
+    let declared: Vec<(String, Declared)> = declared.into_iter().collect();
+    let mut result: Vec<Submodule> = crate::worker_pool::map(&declared, |(name, d)| {
+        let Declared {
+            path,
+            url,
+            branch,
+            ignore,
+            ignore_is_default,
+        } = d;
+        let recorded = recorded_by_path.get(path).cloned();
+        let staged = staged_links
+            .get(path)
+            .filter(|staged| Some(*staged) != recorded.as_ref())
+            .cloned();
+        let conflicted = conflicted_paths.contains(path.as_str());
+        let changed = changed_paths.contains(path.as_str());
+        let look = if look_inside {
+            SubmoduleLook::from_ignore(ignore.as_deref()).min(most)
+        } else {
+            SubmoduleLook::Nothing
+        };
+        // Only an active submodule is synced by git: an inactive one is not compared.
+        let configured_url = configured_urls.get(name).filter(|_| {
+            crate::git::submodule_url::is_active(
+                active.get(name).map(String::as_str),
+                &active_specs,
                 path,
-                url,
-                branch,
-                ignore,
-                ignore_is_default,
-            } = d;
-            let recorded_opt = recorded_by_path.get(&path).cloned();
-            let staged_opt = staged_links
-                .get(&path)
-                .filter(|staged| Some(*staged) != recorded_opt.as_ref())
-                .cloned();
-            let conflicted = conflicted_paths.contains(path.as_str());
-            let changed = changed_paths.contains(path.as_str());
-            let look = if look_inside {
-                SubmoduleLook::from_ignore(ignore.as_deref()).min(most)
-            } else {
-                SubmoduleLook::Nothing
+            ) == Some(true)
+        });
+        let sub_root = Path::new(root).join(path);
+        let initialized = sub_root.join(".git").exists();
+        let checked_out_branch = initialized
+            .then(|| crate::git::gitdir::read_head_branch(&sub_root))
+            .flatten();
+
+        let position = if !initialized {
+            SubmodulePosition::default()
+        } else if !changed && !conflicted {
+            // Checked out at the recorded commit: nothing to read.
+            SubmodulePosition {
+                head: recorded.clone(),
+                ahead_behind: Some((0, 0)),
+                recorded_missing: false,
+            }
+        } else {
+            let base = recorded.as_deref().or(staged.as_deref());
+            submodule_position(root, path, &sub_root, base)
+        };
+
+        let (changes, untracked) = if initialized && look != SubmoduleLook::Nothing {
+            let status = match known.and_then(|known| known.get(path)) {
+                Some(status) => Some(status.clone()),
+                None => submodule_worktree_status(root, path, look),
             };
-            let known_status = known.and_then(|known| known.get(&path).cloned());
-            // Only an active submodule is synced by git: an inactive one is not compared.
-            let configured_url = configured_urls.remove(&name).filter(|_| {
-                crate::git::submodule_url::is_active(
-                    active.get(&name).map(String::as_str),
-                    &active_specs,
-                    &path,
-                ) == Some(true)
-            });
-            handles.push(s.spawn(move || {
-                let sub_root = Path::new(root).join(&path);
-                let initialized = sub_root.join(".git").exists();
-                let checked_out_branch = initialized
-                    .then(|| crate::git::gitdir::read_head_branch(&sub_root))
-                    .flatten();
-                let head_branch = checked_out_branch.clone().or(branch.clone());
+            match submodule_dirt(status.as_deref(), look) {
+                Some((changes, untracked)) => (Some(changes), untracked),
+                None => (None, None),
+            }
+        } else {
+            (None, None)
+        };
 
-                let mut recorded_missing = false;
-                let (head, ahead, behind) = if !initialized {
-                    (None, None, None)
-                } else if !changed && !conflicted {
-                    // Checked out at the recorded commit: nothing to ask git.
-                    (recorded_opt.clone(), Some(0), Some(0))
-                } else {
-                    // A submodule's folder may hold a repository git cannot use, with a bare
-                    // repository's files in it or above it: git refuses those there.
-                    let in_submodule = |args: &[&str]| {
-                        crate::git::exec::refusing_bare_repositories(|| {
-                            crate::git::exec::git_exec(root, args)
-                        })
-                    };
-                    let h =
-                        in_submodule(&["-C", &path, "rev-parse", "--verify", "--quiet", "HEAD"])
-                            .ok()
-                            .map(|s| s.trim().to_string())
-                            .filter(|s| !s.is_empty());
+        // The submodule's own remotes, from its configuration file, in process only: a git
+        // process per submodule on every refresh is too dear. Without them only the parent's
+        // URL is compared.
+        let own_remotes = (initialized && configured_url.is_some())
+            .then(|| {
+                crate::git::inproc_state::submodule_remote_setup(
+                    &sub_root,
+                    checked_out_branch.as_deref(),
+                )
+                .inspect_err(|e| log::debug!("remotes of submodule {path}: {e}"))
+                .ok()
+            })
+            .flatten();
+        let url_drift = crate::git::submodule_url::url_drift(
+            url,
+            path,
+            configured_url.map(String::as_str),
+            parent_remotes,
+            root_dirs,
+            own_remotes.as_ref(),
+        );
 
-                    let base = recorded_opt.clone().or(staged_opt.clone());
-                    let (ah, bh) = match (&base, &h) {
-                        (Some(rec), Some(curr_head)) if rec == curr_head => (Some(0), Some(0)),
-                        (Some(rec), Some(curr_head)) => {
-                            match in_submodule(&[
-                                "-C",
-                                &path,
-                                "rev-list",
-                                "--left-right",
-                                "--count",
-                                &format!("{rec}...{curr_head}"),
-                                "--",
-                            ]) {
-                                Ok(rev_list) => {
-                                    let parts: Vec<&str> = rev_list.split_whitespace().collect();
-                                    if parts.len() >= 2 {
-                                        (parts[1].parse::<i32>().ok(), parts[0].parse::<i32>().ok())
-                                    } else {
-                                        (None, None)
-                                    }
-                                }
-                                Err(_) => {
-                                    // The recorded commit is not there (not fetched yet).
-                                    recorded_missing = true;
-                                    (None, None)
-                                }
-                            }
-                        }
-                        _ => (None, None),
-                    };
-                    (h, ah, bh)
-                };
-
-                let (changes, untracked) = if initialized && look != SubmoduleLook::Nothing {
-                    let status = known_status
-                        .map(Some)
-                        .unwrap_or_else(|| submodule_worktree_status(root, &path, look));
-                    match submodule_dirt(status.as_deref(), look) {
-                        Some((changes, untracked)) => (Some(changes), untracked),
-                        None => (None, None),
-                    }
-                } else {
-                    (None, None)
-                };
-
-                // The submodule's own remotes, from its configuration file, in process only: a
-                // git process per submodule on every refresh is too dear. Without them only the
-                // parent's URL is compared.
-                let own_remotes = (initialized && configured_url.is_some())
-                    .then(|| {
-                        crate::git::inproc_state::submodule_remote_setup(
-                            &sub_root,
-                            checked_out_branch.as_deref(),
-                        )
-                        .inspect_err(|e| log::debug!("remotes of submodule {path}: {e}"))
-                        .ok()
-                    })
-                    .flatten();
-                let url_drift = crate::git::submodule_url::url_drift(
-                    &url,
-                    &path,
-                    configured_url.as_deref(),
-                    parent_remotes,
-                    root_dirs,
-                    own_remotes.as_ref(),
-                );
-
-                Submodule {
-                    path,
-                    parent: String::new(),
-                    name,
-                    url,
-                    branch,
-                    recorded: recorded_opt,
-                    staged: staged_opt,
-                    head,
-                    head_branch,
-                    ahead,
-                    behind,
-                    changes,
-                    untracked,
-                    initialized,
-                    recorded_missing,
-                    ignore,
-                    ignore_is_default,
-                    conflicted,
-                    operation: initialized
-                        .then(|| crate::git::gitdir::detect_operation(&sub_root))
-                        .flatten(),
-                    url_drift,
-                }
-            }));
+        Submodule {
+            path: path.clone(),
+            parent: String::new(),
+            name: name.clone(),
+            url: url.clone(),
+            branch: branch.clone(),
+            recorded,
+            staged,
+            head: position.head,
+            head_branch: checked_out_branch.or_else(|| branch.clone()),
+            ahead: position.ahead_behind.map(|(ahead, _)| ahead),
+            behind: position.ahead_behind.map(|(_, behind)| behind),
+            changes,
+            untracked,
+            initialized,
+            recorded_missing: position.recorded_missing,
+            ignore: ignore.clone(),
+            ignore_is_default: *ignore_is_default,
+            conflicted,
+            operation: initialized
+                .then(|| crate::git::gitdir::detect_operation(&sub_root))
+                .flatten(),
+            url_drift,
         }
-
-        handles.into_iter().map(|h| h.join().unwrap()).collect()
     });
 
     result.sort_by(|a, b| a.path.cmp(&b.path));
     (result, unlisted)
+}
+
+/// Where a submodule is checked out, and how far from the commit its parent records.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct SubmodulePosition {
+    /// Its `HEAD`; `None` before its first commit.
+    pub head: Option<String>,
+    /// How many commits `head` has that the recorded one hasn't, and the other way round;
+    /// `None` when they were not counted.
+    pub ahead_behind: Option<(i32, i32)>,
+    /// The recorded commit is not there (not fetched yet).
+    pub recorded_missing: bool,
+}
+
+/// The [`SubmodulePosition`] of the submodule `path` of `root` (checked out in `sub_root`) from
+/// the commit `recorded`: in process when possible, so that a refresh starts no git however many
+/// submodules moved (0.34 plan, phase 7), with two git commands otherwise.
+fn submodule_position(
+    root: &str,
+    path: &str,
+    sub_root: &std::path::Path,
+    recorded: Option<&str>,
+) -> SubmodulePosition {
+    match crate::git::inproc_state::submodule_position(sub_root, recorded) {
+        Ok(position) => return position,
+        Err(e) => log::debug!("the position of submodule {path} fell back to git: {e}"),
+    }
+    // A submodule's folder may hold a repository git cannot use, with a bare repository's files
+    // in it or above it: git refuses those there.
+    let in_submodule = |args: &[&str]| {
+        crate::git::exec::refusing_bare_repositories(|| crate::git::exec::git_exec(root, args))
+    };
+    let mut position = SubmodulePosition {
+        head: in_submodule(&["-C", path, "rev-parse", "--verify", "--quiet", "HEAD"])
+            .ok()
+            .map(|head| head.trim().to_string())
+            .filter(|head| !head.is_empty()),
+        ..Default::default()
+    };
+    let (Some(recorded), Some(head)) = (recorded, &position.head) else {
+        return position;
+    };
+    if recorded == head {
+        position.ahead_behind = Some((0, 0));
+        return position;
+    }
+    match in_submodule(&[
+        "-C",
+        path,
+        "rev-list",
+        "--left-right",
+        "--count",
+        &format!("{recorded}...{head}"),
+        "--",
+    ]) {
+        Ok(counts) => {
+            let mut counts = counts.split_whitespace().map(str::parse::<i32>);
+            if let (Some(Ok(behind)), Some(Ok(ahead))) = (counts.next(), counts.next()) {
+                position.ahead_behind = Some((ahead, behind));
+            }
+        }
+        Err(_) => position.recorded_missing = true,
+    }
+    position
 }
 
 /// Parses `git ls-files -s -z` output into gitlink path -> staged commit (stage 0 only).

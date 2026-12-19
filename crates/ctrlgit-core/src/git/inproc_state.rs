@@ -855,6 +855,73 @@ pub fn submodule_remote_setup(
     })
 }
 
+/// Where the submodule checked out in `folder` is and how far from the commit `recorded`, as
+/// `git -C <folder> rev-parse --verify HEAD` and `git rev-list --left-right --count
+/// <recorded>...<HEAD>` say it. Its Git folder is opened with its own configuration file only:
+/// nothing of the user's changes the answer.
+///
+/// Left to git: a folder whose `.git` git does not take (it may look above), a format gitoxide
+/// does not read, a history git walks differently (shallow, with grafts or replace refs), and a
+/// commit missing from a partial clone, which git may fetch.
+pub fn submodule_position(
+    folder: &std::path::Path,
+    recorded: Option<&str>,
+) -> InprocResult<crate::git::parse::SubmodulePosition> {
+    use crate::git::exec::{DotGit, dot_git_of, git_directory};
+    require_enabled()?;
+    let dirs = crate::git::gitdir::resolve_git_dirs(folder).ok_or("not a repository")?;
+    if dot_git_of(folder) != DotGit::Taken || git_directory(&dirs.git_dir) != Some(true) {
+        return Err("git does not take its .git".into());
+    }
+    // The Git folder itself, its path resolved: from the submodule's folder gitoxide joins the
+    // `../../.git/modules/…` of its `.git` file, longer than Windows allows in a deep folder.
+    let repo = gix::open_opts(
+        &dirs.git_dir,
+        gix::open::Options::isolated().open_path_as_is(true),
+    )
+    .map_err(err)?;
+    let config = repo.config_snapshot();
+    let mut position = crate::git::parse::SubmodulePosition::default();
+    let Some(head) = super::inproc::commit_checked_out(folder)? else {
+        return Ok(position);
+    };
+    position.head = Some(head.to_string());
+    let Some(recorded) = recorded else {
+        return Ok(position);
+    };
+    let recorded = gix::ObjectId::from_hex(recorded.as_bytes()).map_err(err)?;
+    if recorded == head {
+        position.ahead_behind = Some((0, 0));
+        return Ok(position);
+    }
+    if repo.find_commit(head).is_err() {
+        return Err("the commit checked out is not there".into());
+    }
+    if !repo.has_object(recorded) {
+        // An included file, not read here, may say so too.
+        let partial = config.string("extensions.partialClone").is_some()
+            || ["include", "includeIf"]
+                .iter()
+                .any(|section| config.plumbing().sections_by_name(section).is_some())
+            || config
+                .plumbing()
+                .sections_by_name("remote")
+                .into_iter()
+                .flatten()
+                .any(|remote| remote.contains_value_name("promisor"));
+        if partial {
+            return Err("a commit missing from a partial clone".into());
+        }
+        position.recorded_missing = true;
+        return Ok(position);
+    }
+    walk_supported(&repo)?;
+    let (behind, ahead) = super::inproc_walk::ahead_behind(&repo, recorded, head)?;
+    let count = |commits: usize| i32::try_from(commits).map_err(err);
+    position.ahead_behind = Some((count(ahead)?, count(behind)?));
+    Ok(position)
+}
+
 /// The commits recorded for `paths` in `HEAD` where they are gitlinks (submodules), as
 /// `git ls-tree -z HEAD -- <paths>` lists them; empty on an unborn branch.
 /// The paths among `paths` that are gitlinks (submodules) in the index of the repository at

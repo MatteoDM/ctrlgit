@@ -42,10 +42,12 @@ mod test_isolation;
 pub mod text_diff;
 pub mod trash;
 pub mod trust;
+mod trust_batch;
 pub mod trust_keys;
 pub mod types;
 pub mod update_check;
 pub mod watcher;
+mod worker_pool;
 
 pub use bisect::*;
 pub use config::CtrlGitConfig;

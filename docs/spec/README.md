@@ -29,7 +29,7 @@ in milestones M1 to M6. Milestone [M0](roadmap.md#m0--the-workshop) is done.
 | [decisions.md](decisions.md) | The decisions (D1–D27), reconstructed from the history, and the open questions (Q1–Q10). |
 | [security.md](security.md) | The threat model: boundaries, threats, mitigations, secrets, what is not defended. |
 | [data.md](data.md) | What CtrlGit keeps between runs, where, in which format, and what happens to a damaged or newer file. |
-| [quality.md](quality.md) | The qualities that matter most and their scenarios (QA1–QA65), each with its test or "no test". |
+| [quality.md](quality.md) | The qualities that matter most and their scenarios (QA1–QA66), each with its test or "no test". |
 | [risks.md](risks.md) | What is known to be weak: the cards that differ, the rules not yet true, the data and security risks. |
 | [roadmap.md](roadmap.md) | The milestones that close the gaps, each card in exactly one. |
 

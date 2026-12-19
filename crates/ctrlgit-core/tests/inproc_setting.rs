@@ -3,6 +3,8 @@
 //! ("Collapse unchanged regions") is checked here too. These settings are global to the
 //! process, so the checks live in their own test binary.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::git::parse::detect_submodules;
@@ -1047,5 +1049,59 @@ fn an_embedded_repository_left_by_a_discard_is_named_in_both_modes() {
         assert!(ran(&["diff", "--raw"]), "{:?}", get_git_command_log());
     }
     inproc::set_enabled(true);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Where a submodule is, ahead and behind the commit recorded: two git commands with in-process
+/// reads off, none with them on, the same answer.
+#[test]
+fn submodule_status__the_position_of_a_submodule_follows_the_setting() {
+    let _turn = SETTINGS.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = std::env::temp_dir().join(format!(
+        "ctrlgit_inproc_submodule_position_{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&dir);
+    let sub = dir.join("lib");
+    fs::create_dir_all(&sub).unwrap();
+    for repo in [&dir, &sub] {
+        git(repo, &["init", "-q", "-b", "main"]);
+        git(repo, &["config", "user.name", "CtrlGit Test"]);
+        git(
+            repo,
+            &["config", "user.email", "ctrlgit-test@example.invalid"],
+        );
+    }
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let recorded = git(&sub, &["rev-parse", "HEAD"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "two"]);
+    fs::write(
+        dir.join(".gitmodules"),
+        "[submodule \"lib\"]\n\tpath = lib\n\turl = ../lib.git\n",
+    )
+    .unwrap();
+    git(&dir, &["add", ".gitmodules"]);
+    let link = format!("160000,{},lib", recorded.trim());
+    git(&dir, &["update-index", "--add", "--cacheinfo", &link]);
+    git(&dir, &["commit", "-qm", "a submodule"]);
+    let root = dir.to_str().unwrap();
+
+    let mut read = Vec::new();
+    for in_process in [true, false] {
+        inproc::set_enabled(in_process);
+        clear_git_command_log();
+        let submodules = detect_submodules(root);
+        assert_eq!(submodules.len(), 1);
+        assert_eq!(
+            (submodules[0].ahead, submodules[0].behind),
+            (Some(1), Some(0))
+        );
+        for command in [["rev-parse", "--verify"], ["rev-list", "--left-right"]] {
+            assert_eq!(ran(&command), !in_process, "{:?}", get_git_command_log());
+        }
+        read.push(format!("{submodules:?}"));
+    }
+    inproc::set_enabled(true);
+    assert_eq!(read[0], read[1]);
     let _ = fs::remove_dir_all(&dir);
 }

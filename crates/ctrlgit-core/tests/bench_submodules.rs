@@ -299,3 +299,87 @@ fn bench_a_changing_tick_with_moved_submodules_and_nested_repositories() {
         let _ = std::fs::remove_dir_all(area);
     }
 }
+
+/// What stands between a click on a repository with hundreds of submodules and its graph: the
+/// trust check, then the first full refresh, each with its git processes; then the refresh
+/// tick, idle and after an edit. On `CTRLGIT_BENCH_REPO`
+/// (`scripts/bench_repos.py submodules <dir>`: 600 submodules, each a commit ahead).
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_opening_a_repository_with_submodules() {
+    let root = std::env::var("CTRLGIT_BENCH_REPO").expect("CTRLGIT_BENCH_REPO");
+    let config = AppConfig::default();
+    let timed = |what: &str, run: &mut dyn FnMut()| {
+        let before = last_command();
+        let started = Instant::now();
+        run();
+        let took = started.elapsed();
+        eprintln!(
+            "{what}: {took:.1?}, {} git processes",
+            last_command() - before
+        );
+    };
+    for round in ["cold", "again"] {
+        timed(&format!("trust check, {round}"), &mut || {
+            assert_eq!(ctrlgit_core::trust::commands_run_by(&root), Vec::new());
+        });
+    }
+    let mut cursor = None;
+    for round in ["cold", "again"] {
+        timed(&format!("full refresh, {round}"), &mut || {
+            let (outcome, next) =
+                refresh_repo_state(&root, 1000, None, None, &config, None).expect("refresh");
+            let RefreshOutcome::Full(state) = outcome else {
+                panic!("not a full refresh");
+            };
+            assert!(!state.submodules.is_empty());
+            assert!(
+                state.submodules.iter().all(|s| s.ahead == Some(1)),
+                "{:?}",
+                state.submodules[0]
+            );
+            cursor = Some(next);
+        });
+    }
+    let mut cursor = cursor.expect("a cursor");
+    let readme = Path::new(&root).join("readme.txt");
+    let content = std::fs::read(&readme).expect("read readme.txt");
+    for edited in [false, true] {
+        let before = last_command();
+        let mut times: Vec<Duration> = (0..RUNS)
+            .map(|i| {
+                if edited {
+                    std::fs::write(&readme, "x".repeat(i + 1)).unwrap();
+                }
+                let started = Instant::now();
+                cursor = refresh_repo_state(&root, 1000, None, None, &config, Some(&cursor))
+                    .expect("refresh")
+                    .1;
+                started.elapsed()
+            })
+            .collect();
+        times.sort();
+        eprintln!(
+            "refresh tick, {}: {:.1?} (median of {RUNS}, {:.1?} to {:.1?}), {} git processes",
+            if edited {
+                "a file edited"
+            } else {
+                "nothing changed"
+            },
+            times[RUNS / 2],
+            times[0],
+            times[RUNS - 1],
+            last_command() - before
+        );
+    }
+    std::fs::write(&readme, content).expect("restore readme.txt");
+}
+
+/// The id of the last git command logged: the log itself keeps only the latest ones.
+fn last_command() -> u64 {
+    get_git_command_log()
+        .iter()
+        .map(|entry| entry.id)
+        .max()
+        .unwrap_or(0)
+}

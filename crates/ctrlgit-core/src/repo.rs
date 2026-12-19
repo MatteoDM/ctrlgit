@@ -201,22 +201,24 @@ fn refresh(
     let statuses = (due && !previous.submodule_looks.is_empty() && crate::git::inproc::enabled())
         .then(|| submodule_worktree_statuses(root, &previous.submodule_looks));
     let submodule_dirt = match &statuses {
-        Some(statuses) => previous
-            .submodule_dirt
-            .iter()
-            .map(|(path, before)| {
-                let look = previous
-                    .submodule_looks
-                    .iter()
-                    .find(|(p, _)| p == path)
-                    .map(|(_, look)| *look);
-                let now = match (statuses.get(path), look) {
-                    (Some(status), Some(look)) => submodule_dirt(Some(status), look),
-                    _ => *before,
-                };
-                (path.clone(), now)
-            })
-            .collect(),
+        Some(statuses) => {
+            let looks: HashMap<&str, SubmoduleLook> = previous
+                .submodule_looks
+                .iter()
+                .map(|(path, look)| (path.as_str(), *look))
+                .collect();
+            previous
+                .submodule_dirt
+                .iter()
+                .map(|(path, before)| {
+                    let now = match (statuses.get(path), looks.get(path.as_str()).copied()) {
+                        (Some(status), Some(look)) => submodule_dirt(Some(status), look),
+                        _ => *before,
+                    };
+                    (path.clone(), now)
+                })
+                .collect()
+        }
         None => previous.submodule_dirt.clone(),
     };
     working.index_stamp = index_stamp(root_path);
@@ -344,12 +346,11 @@ fn working_digest(
     status_out.hash(&mut hasher);
     working.git_view_out_of_date.hash(&mut hasher);
     working.index_stamp.hash(&mut hasher);
-    let changed: Vec<&FileChange> = working
-        .unstaged
-        .iter()
-        .chain(&working.conflicts)
+    let hidden = path_set(hidden);
+    let declared = path_set(declared);
+    let changed: Vec<&FileChange> = looking_at(working.unstaged.iter().chain(&working.conflicts))
         .filter(|file| {
-            !working.is_work_inside_submodule(&file.path) && !hidden.contains(&file.path)
+            !working.is_work_inside_submodule(&file.path) && !hidden.contains(file.path.as_str())
         })
         .collect();
     let metadata =
@@ -365,12 +366,36 @@ fn working_digest(
         // cursor, which a refresh compares whole (review 2026-11-26, B11: read twice a tick).
         if file.status != "?"
             && meta.as_ref().is_some_and(std::fs::Metadata::is_dir)
-            && !declared.contains(&file.path)
+            && !declared.contains(file.path.as_str())
         {
             crate::git::gitdir::history_fingerprint(&root.join(&file.path)).hash(&mut hasher);
         }
     }
     hasher.finish()
+}
+
+/// `paths`, for a question per row of the list of changes.
+fn path_set(paths: &[String]) -> HashSet<&str> {
+    paths.iter().map(String::as_str).collect()
+}
+
+thread_local! {
+    static ROWS_LOOKED_AT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many rows of the list of changes the refreshes of this thread went over, each pass
+/// counted: a pass per submodule was 60 million of them with 300 submodules and 200 000 changes
+/// (tests).
+#[doc(hidden)]
+pub fn rows_looked_at_on_this_thread() -> usize {
+    ROWS_LOOKED_AT.with(std::cell::Cell::get)
+}
+
+/// `rows`, counted ([`rows_looked_at_on_this_thread`]) as they are gone over.
+fn looking_at<'a>(
+    rows: impl Iterator<Item = &'a FileChange>,
+) -> impl Iterator<Item = &'a FileChange> {
+    rows.inspect(|_| ROWS_LOOKED_AT.with(|rows| rows.set(rows.get() + 1)))
 }
 
 /// The submodules whose `ignore` is `all` (`submodule.<name>.ignore`, else
@@ -391,7 +416,11 @@ fn hidden_submodules(submodules: &[Submodule]) -> Vec<String> {
 /// one at another commit would show. A new commit staged for one still shows, as in git.
 fn hide_ignored_submodules(working: &mut WorkingState, hidden: &[String]) {
     if !hidden.is_empty() {
-        working.unstaged.retain(|file| !hidden.contains(&file.path));
+        let hidden = path_set(hidden);
+        ROWS_LOOKED_AT.with(|rows| rows.set(rows.get() + working.unstaged.len()));
+        working
+            .unstaged
+            .retain(|file| !hidden.contains(file.path.as_str()));
     }
     working.hidden_submodules = hidden.to_vec();
 }
@@ -407,24 +436,31 @@ fn list_work_inside_submodules<'a>(
     working: &mut WorkingState,
     dirt: impl Iterator<Item = (&'a str, bool)>,
 ) {
-    for (path, dirty) in dirt {
-        // Listed already (at another commit, in conflict), or no longer a submodule here
-        // (`git rm --cached`: a staged deletion and an untracked folder, as git lists it).
-        let listed =
-            |file: &FileChange| file.path == path || file.path.strip_suffix('/') == Some(path);
-        if !dirty
-            || working
-                .unstaged
-                .iter()
-                .chain(&working.conflicts)
-                .any(listed)
-            || working
-                .staged
-                .iter()
-                .any(|file| file.path == path && file.status == "D")
-        {
-            continue;
-        }
+    let mut dirty: Vec<&str> = dirt
+        .filter(|(_, dirty)| *dirty)
+        .map(|(path, _)| path)
+        .collect();
+    if dirty.is_empty() {
+        return;
+    }
+    // One pass over the list for all the submodules. Listed already (at another commit, in
+    // conflict), or no longer a submodule here (`git rm --cached`: a staged deletion and an
+    // untracked folder, as git lists it).
+    let wanted: HashSet<&str> = dirty.iter().copied().collect();
+    let listed: HashSet<&str> = looking_at(working.unstaged.iter().chain(&working.conflicts))
+        .map(|file| file.path.strip_suffix('/').unwrap_or(&file.path))
+        .chain(
+            looking_at(working.staged.iter())
+                .filter(|file| file.status == "D")
+                .map(|file| file.path.as_str()),
+        )
+        .filter(|path| wanted.contains(path))
+        .collect();
+    dirty.retain(|path| !listed.contains(path));
+    // In order: `WorkingState::is_work_inside_submodule` looks it up so.
+    dirty.sort_unstable();
+    dirty.dedup();
+    for path in dirty {
         working.unstaged.push(FileChange {
             status: "M".to_string(),
             path: path.to_string(),
@@ -494,36 +530,44 @@ fn submodule_digest(
         .ok()
         .map(|meta| (meta.len(), meta.modified().ok()))
         .hash(&mut hasher);
-    for path in paths {
+    // The rows of each path, from one pass over the list: staged, unstaged, in conflict.
+    let mut rows: HashMap<&str, Vec<(bool, &str)>> = paths
+        .iter()
+        .chain(unlisted)
+        .map(|path| (path.as_str(), Vec::new()))
+        .collect();
+    if !rows.is_empty() {
+        let staged = looking_at(working.staged.iter()).map(|file| (false, file));
+        let unstaged = looking_at(working.unstaged.iter()).map(|file| (true, file));
+        let conflicts = looking_at(working.conflicts.iter()).map(|file| (false, file));
+        for (unstaged, file) in staged.chain(unstaged).chain(conflicts) {
+            if let Some(rows) = rows.get_mut(file.path.as_str()) {
+                rows.push((unstaged, &file.status));
+            }
+        }
+    }
+    let hidden = path_set(hidden);
+    // A cherry-pick stopping on a conflict leaves HEAD where it was: only its marker shows.
+    let histories = crate::worker_pool::map(paths, |path| {
+        crate::git::gitdir::history_and_operation(&root.join(path))
+    });
+    for (path, history) in paths.iter().zip(histories) {
         path.hash(&mut hasher);
-        crate::git::gitdir::history_fingerprint(&root.join(path)).hash(&mut hasher);
-        // A cherry-pick stopping on a conflict leaves HEAD where it was: only its marker shows.
-        crate::git::gitdir::detect_operation(&root.join(path)).hash(&mut hasher);
+        history.hash(&mut hasher);
         // The unstaged row added for the work inside it is not git's: left out, as a tick
         // hashes the status before adding it.
         // Nor the change `ignore = all` hides, gone from the list a full refresh hashes.
-        let added = working.is_work_inside_submodule(path) || hidden.contains(path);
-        let unstaged = working.unstaged.iter().filter(|_| !added);
-        for file in working
-            .staged
-            .iter()
-            .chain(unstaged)
-            .chain(&working.conflicts)
-            .filter(|file| &file.path == path)
-        {
-            file.status.hash(&mut hasher);
+        let added = working.is_work_inside_submodule(path) || hidden.contains(path.as_str());
+        for (unstaged, status) in &rows[path.as_str()] {
+            if !(*unstaged && added) {
+                status.hash(&mut hasher);
+            }
         }
     }
     for path in unlisted {
         path.hash(&mut hasher);
-        for file in working
-            .staged
-            .iter()
-            .chain(&working.unstaged)
-            .chain(&working.conflicts)
-            .filter(|file| &file.path == path)
-        {
-            file.status.hash(&mut hasher);
+        for (_, status) in &rows[path.as_str()] {
+            status.hash(&mut hasher);
         }
     }
     hasher.finish()

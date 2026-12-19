@@ -2500,3 +2500,55 @@ niente è scritto, lo si dice, e dopo un Save rifiutato il file si riapre com'è
 `conflict_mark_resolved__e2e_behind_a_skip_nothing_is_marked`,
 `conflict_mark_resolved__e2e_behind_a_skipped_patch_nothing_is_marked`,
 `conflict_save__e2e_refused_over_another_conflict_the_file_opens_as_it_is_now`.
+
+### 64. Le impostazioni di centinaia di sottomoduli lette insieme, e i gitlink confrontati con i loro HEAD (piano della 0.34, fase 7, 19/12/2026)
+
+Il controllo di fiducia chiedeva a git le impostazioni di ogni sottomodulo con un processo ciascuno: 602 processi e 9,5 s
+con 600 sottomoduli sul nodo Windows. Ora un solo `git config --file - --list --includes --show-origin -z` per livello
+legge, dallo standard input, un `[include]` del `config` e del `.gitmodules` di ognuno, fra due marcatori propri.
+
+**Che cosa è uguale e che cosa no** (Git 2.56). Il file è letto con la stessa sintassi di `git --git-dir=<cartella>
+config --list`, e l'origine di ogni voce dice da quale file viene: un marcatore vale solo dall'origine `standard
+input:`, che un file del sottomodulo non può avere. Non è uguale, e quindi quel sottomodulo si chiede da solo: un
+`include` o `includeIf` (nel `.gitmodules` git da solo non li segue; `hasconfig:` fa rileggere tutto l'input), un link
+sul percorso, un `core.repositoryFormatVersion` o un'estensione che cambia la lettura, un `core.bare` o un
+`extensions.preciousObjects` che non è un booleano, un `core.worktree` vuoto, il `config.worktree`, un worktree
+collegato. Una differenza resta, e chiede in tutti e due i casi: con un `core.worktree` che porta a una cartella che
+manca, da solo git dice solo che non si legge, insieme si elencano le impostazioni. Un file che git non sa leggere ferma la lista: quel sottomodulo si chiede da solo, gli altri di nuovo insieme.
+
+**Il difetto trovato dalla contro-revisione**, prima del commit: la prima stesura seguiva gli `include` e teneva le
+sezioni complete di un git finito male. Un `.gitmodules` con `[include] path = /dev/stdout` faceva leggere a git la sua
+stessa uscita: si riprendeva ciò che aveva appena scritto, e il `core.fsmonitor` di quel sottomodulo non compariva (89
+volte su 100; chiedendo a uno a uno sempre). Da un git finito male non si prende più niente, e un file che ne nomina altri
+non entra mai in una lettura comune. Nemmeno una cartella Git a cui si arriva da un link: `.git` →
+`/proc/self/cwd/g` è una cartella per il git della lettura comune, che parte dal repository aperto, e un'altra per quelli
+che partono nel sottomodulo. Le impostazioni dell'utente
+sono quelle che git elenca per il repository aperto; se hanno un `includeIf`, i file che nomina si leggono senza la
+condizione, e se uno tocca qualcosa che il controllo guarda (`core.hooksPath`, `init.templateDir`, `help.autoCorrect`,
+`remote.*`, `hook.*`) ogni sottomodulo si chiede da solo.
+
+**Regola**: ciò che si legge insieme deve dare esattamente ciò che ognuno dà da solo; nel dubbio, da solo.
+
+Trovato confrontando i due modi: la cartella Git rimasta in `.git/modules` di un sottomodulo la cui cartella non c'è più
+(un ramo che non lo ha) era detta *(could not be read)*, perché il suo `core.worktree` porta a una cartella che manca e
+git si ferma ("cannot chdir to"), e il repository chiedeva *Trust This Repository?* per quello soltanto. Ora si legge con
+`--work-tree`, che non cambia le impostazioni; se la cartella che manca è fuori dal repository, dentro una cartella Git
+o dietro un link che non porta a niente si dice ancora non letta. Un `.gitmodules` che è un link all'uscita di git
+faceva aspettare il controllo per sempre (già prima di questa fase): ora dopo 10 s si dice non letto.
+
+Lo stato confronta ogni gitlink, dichiarato o no, con l'`HEAD` del suo repository, come `ce_compare_gitlink`
+(`inproc::gitlinks_moved`): gitoxide apriva ogni sottomodulo dal percorso relativo del suo file `.git`, oltre i 260
+caratteri di Windows in una cartella profonda, e ogni refresh finiva a `git status`. Un ramo che è un ref simbolico, un
+nome che git rifiuta, una configurazione che git non legge: lo stato va a git. Avanti e indietro si contano in
+process (`inproc_state::submodule_position`), con git per i cloni shallow, i grafts, i replace, i formati che gitoxide non
+legge e un commit che manca in un clone parziale.
+
+Test: `repo_trust__submodules_asked_together_give_what_each_gives_alone`,
+`repo_trust__the_users_settings_count_for_submodules_asked_together`,
+`repo_trust__a_submodule_folder_a_checkout_deleted_leaves_its_settings_readable`,
+`repo_trust__a_submodule_cannot_take_back_what_git_lists_of_it`,
+`repo_trust__a_git_folder_behind_a_link_is_read_where_git_reads_it`,
+`repo_trust__a_git_folder_left_whose_working_tree_is_elsewhere_is_said_not_read`,
+`repo_refresh__a_tick_with_submodules_in_deep_folders_runs_no_git` (`tests/many_submodules.rs`),
+`submodule_status__each_gitlink_is_listed_as_git_status_lists_it`,
+`submodule_status__the_position_of_a_submodule_matches_git` (`tests/inproc_vs_cli.rs`).

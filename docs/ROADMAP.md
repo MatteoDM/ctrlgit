@@ -130,14 +130,11 @@ Tra parentesi, i client che ce l'hanno.
   una sottocartella (una dozzina di accessi al disco ciascuna, che l'antivirus rallenta; al più
   256, solo per cartelle di 64 file tracciati o più). Ferma la 1.0 (criterio 3).
 
-- [ ] **Un repository con centinaia di sottomoduli si apre lento** (prove Windows della fase 8 della 0.33,
-  15/12/2026, [sezione 8](reviews/PROVE_WINDOWS_0.33.md)): con 600 sottomoduli la finestra resta su *Loading* 25–30 s
-  sul nodo Windows (Defender spento), contro 0,9 s di `git status`: all'apertura partono circa 1 800 processi git, tre
-  per sottomodulo (`config --list --show-scope --includes` del controllo di fiducia, `rev-parse` e `rev-list` per i
-  commit avanti e indietro della sidebar). Va contro la regola dei repository grandi (skill `performance`).
-  **Fatto quando** l'apertura di quel repository (com'è fatto: sezione 4 delle prove, 600 copie di un sottomodulo dai
-  percorsi lunghi, `ignore = all`) mostra il grafo in pochi secondi, con le letture per
-  sottomodulo dopo, a pezzi o in processo, e la misura prima e dopo su Windows.
+- [x] **Un repository con centinaia di sottomoduli si apre lento** — fatto il 19/12/2026 (fase 7 del piano 0.34;
+  trovato dalle prove Windows della fase 8 della 0.33, [sezione 8](reviews/PROVE_WINDOWS_0.33.md)): con 600 sottomoduli
+  il grafo è a schermo in 1,8–1,9 s sul nodo Windows con 4 processi git (erano 28,5–28,9 s e 1 804), compreso il
+  controllo di fiducia, che legge insieme le impostazioni di tutti i sottomoduli; avanti e indietro si contano in
+  process. Senza `ignore = all`, quando si legge anche il lavoro dentro ogni sottomodulo, 2,5–2,6 s (3,2 la prima volta).
 
 ### Le milestone della specifica
 
@@ -852,13 +849,19 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   lettura di CtrlGit può avviare un fetch dal remote promisor (rete, attesa, credenziali) su
   un'azione che dovrebbe solo leggere. Fatto: la variabile nell'ambiente dei processi git di
   lettura (`git/exec.rs`), con i fetch voluti che la tolgono, e un test.
-- [ ] **Scansioni O(modifiche × submoduli) a ogni refresh** (`repo.rs`:
-  `list_work_inside_submodules`, `hide_ignored_submodules`, il filtro di `working_digest`): ogni
-  submodulo con lavoro dentro scorre tutte le voci della lista, e `hidden.contains` è lineare. Con
-  300 submoduli e 200 000 modifiche sono circa 60 milioni di confronti per tick. Da misurare;
-  correzione proposta: un `HashSet<&str>` dei percorsi. Review 2026-11-25 (sezione 4): ancora
-  aperta e non misurata; si aggiunge `submodule_digest`, che scorre tutte le modifiche per ogni
-  submodulo.
+- [ ] **Un `.git` che passa per `/proc/self/cwd` sfugge al controllo di fiducia** (Linux; riprodotto dalla
+  contro-revisione della fase 7 del piano 0.34, 19/12/2026; c'era già prima). Quel percorso è una cartella diversa per
+  ogni programma, secondo da dove parte: CtrlGit ne controlla una, git ne usa un'altra. Con un file `.git` che dice
+  `gitdir: /proc/self/cwd/g` e CtrlGit avviato nel repository il controllo non elenca niente e `git status` esegue il
+  `core.fsmonitor` del sottomodulo (avviato nella cartella che lo contiene, lo esegue un git avviato nel sottomodulo); gli
+  hook non sono elencati né con il file né con un link `.git` (con il link le impostazioni sì). **Fatto
+  quando** un `.git`, file o link, che passa per `/proc` è detto non letto, e quindi chiede, con i test delle due forme
+  per impostazioni e hook che falliscono prima. **S.**
+- [x] **Scansioni O(modifiche × submoduli) a ogni refresh** — fatto il 19/12/2026 (fase 7 del piano 0.34): la lista
+  delle modifiche si scorre poche volte in tutto, con insiemi e mappe al posto delle ricerche lineari
+  (`repo_refresh__the_changes_are_gone_over_a_few_times_whatever_the_submodules` conta le righe guardate). Con 300
+  sottomoduli e 200 000 modifiche, su Linux: un refresh senza cambiamenti 739 → 565 ms, uno completo 1,2–1,5 → 0,76–0,79 s
+  (1,5 la prima volta).
 - [ ] **Finestra stretta e zoom alto** (unione del 05/12/2026 di quattro voci, più B11 della
   review 2026-12-01b, sullo stesso scenario e sullo stesso `layout_problems()`): i dialoghi con nomi
   lunghi, i colori del tema e
@@ -2183,6 +2186,7 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   inizializzato e fa un `stat` di `.gitmodules` per ciascuno, ma solo quando cambia il digest dei
   sottomoduli: una cache per data e dimensione del file. Lasciato dalla fase 5 del piano dopo la
   review (punto opzionale, 26/11/2026): nessun percorso per frame, costo solo a digest cambiato.
+  Con la fase 7 del piano 0.34 (19/12/2026) i sottomoduli si leggono su al più 8 thread e senza processi git.
 - **Una finestra alta 1,6 milioni di px**: dopo un `MoveWindow` con
   quell'altezza (per errore in una prova) la finestra non disegna più, anche ridimensionata, e il
   processo risponde (review 2026-11-18, fase

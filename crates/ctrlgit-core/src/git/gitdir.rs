@@ -117,7 +117,19 @@ pub fn common_dir_unread(git_dir: &Path) -> bool {
 /// `packed-refs`, the stash reflog, the repository config and the cached remote tag list. Loose refs and the other
 /// files contribute their size and modification time, so no file is read except `HEAD`.
 pub fn history_fingerprint(root: &Path) -> Option<u64> {
-    let dirs = resolve_git_dirs(root)?;
+    history_fingerprint_in(&resolve_git_dirs(root)?)
+}
+
+/// [`history_fingerprint`] and [`detect_operation`], the Git folder found once: what the refresh
+/// reads of each submodule every few seconds.
+pub(crate) fn history_and_operation(root: &Path) -> (Option<u64>, Option<String>) {
+    match resolve_git_dirs(root) {
+        Some(dirs) => (history_fingerprint_in(&dirs), operation_in(&dirs.git_dir)),
+        None => (None, None),
+    }
+}
+
+fn history_fingerprint_in(dirs: &GitDirs) -> Option<u64> {
     let mut hasher = DefaultHasher::new();
 
     crate::contained::read_small_file(&dirs.git_dir.join("HEAD"), SMALL_FILE_LIMIT)

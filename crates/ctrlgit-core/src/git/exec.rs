@@ -983,14 +983,46 @@ pub(crate) fn git_exec_bytes_within(
     args: &[&str],
     timeout: Duration,
 ) -> AppResult<Vec<u8>> {
+    let (success, stdout, stderr) = git_run_within(repo_path, args, None, timeout)?;
+    if success {
+        Ok(stdout)
+    } else {
+        Err(AppError::GitError(stderr.trim().to_string()))
+    }
+}
+
+/// [`git_exec_bytes_within`] with `stdin` as git's standard input, and what git wrote also when
+/// it failed: whether it succeeded, and its output. Only for a command that writes little to its
+/// standard error.
+pub(crate) fn git_exec_stdin_within(
+    repo_path: &Path,
+    args: &[&str],
+    stdin: Vec<u8>,
+    timeout: Duration,
+) -> AppResult<(bool, Vec<u8>)> {
+    git_run_within(repo_path, args, Some(stdin), timeout)
+        .map(|(success, stdout, _)| (success, stdout))
+}
+
+/// Whether git succeeded, its output and its standard error; an error when it did not start or
+/// did not end within `timeout`.
+fn git_run_within(
+    repo_path: &Path,
+    args: &[&str],
+    stdin: Option<Vec<u8>>,
+    timeout: Duration,
+) -> AppResult<(bool, Vec<u8>, String)> {
     let started = Instant::now();
     let git_bin = find_git()?;
     // As [`git_exec_bytes`] runs it: what this reads never asks (and with prompts off `setsid`
     // would make the start a `fork`, 0.3 ms more a process here).
     let mut cmd = git_command(&git_bin, repo_path, args, &[], true);
-    cmd.stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+    cmd.stdin(match stdin {
+        Some(_) => Stdio::piped(),
+        None => Stdio::null(),
+    })
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
     let failed = |error: String| {
         let duration_ms = started.elapsed().as_millis() as u64;
         log_git_command(repo_path, args, duration_ms, false, None, "", &error);
@@ -1000,9 +1032,17 @@ pub(crate) fn git_exec_bytes_within(
         Ok(child) => child,
         Err(error) => return failed(format!("Failed to start git process: {error}")),
     };
+    // Written on a thread of its own: git answers while it reads. It ends when git has read it
+    // all or is gone.
+    if let (Some(mut pipe), Some(input)) = (child.stdin.take(), stdin) {
+        std::thread::spawn(move || {
+            use std::io::Write;
+            let _ = pipe.write_all(&input);
+        });
+    }
     // Both pipes read on one thread, which sends them once git closed them: no polling, the
-    // answer is taken at once (the trust check starts a few dozen `git config`, a millisecond
-    // each). Read in turn: what this reads (`git config --list`) writes little to stderr.
+    // answer is taken at once (the trust check starts a few `git config`, a millisecond each).
+    // Read in turn: what this reads (`git config --list`) writes little to stderr.
     let (tx, rx) = std::sync::mpsc::channel();
     let (out, err) = (child.stdout.take(), child.stderr.take());
     std::thread::spawn(move || {
@@ -1041,11 +1081,7 @@ pub(crate) fn git_exec_bytes_within(
         "",
         &stderr,
     );
-    if status.success() {
-        Ok(stdout)
-    } else {
-        Err(AppError::GitError(stderr.trim().to_string()))
-    }
+    Ok((status.success(), stdout, stderr))
 }
 
 /// [`git_exec_bytes`] with extra environment variables: a diff read through another index

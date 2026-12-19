@@ -38,6 +38,13 @@ skill), with `git fast-import`, in a few seconds:
                                    checked out: *Interactive Rebase Current Branch onto* `landed`
                                    lists the `new` commits, `applied` of them already in
                                    `landed` (criterion 3 of the 1.0: the command line on Windows)
+  submodules <dir> [count] [hidden] [changed]
+                                   a parent with `count` submodules (default 600) under one long
+                                   folder, each cloned as `git submodule` clones it (its Git
+                                   folder in `.git/modules`) and one commit ahead of the one the
+                                   parent records; `hidden` 1 (the default) gives them `ignore =
+                                   all`, 0 leaves them listed as changed; and `changed` untracked
+                                   files (default 0): opening it and its refresh (QA16)
 
 Run the benchmarks against them in release mode, one filter at a time (`bench_graph`, `bench_workflows`, …):
 
@@ -47,6 +54,7 @@ Never the filter `bench_` alone: it runs them all at once against the same folde
 build their own repository there, deleting what it holds (`bench_conflict_sides`), or reset it (`bench_conflicts`).
 """
 import os
+import shutil
 import subprocess
 import sys
 
@@ -310,9 +318,70 @@ def conflicts(repo, files=300, hunks=500, commits=30000, lines=20000, code=False
         sys.exit("the merge was expected to stop at conflicts")
 
 
+def submodules(repo, count=600, hidden=1, changed=0):
+    """`count` copies of one submodule, each checked out one commit after the recorded one, in a
+    parent of 50 commits."""
+    importer = init(repo)
+    write = importer.stdin.write
+    for c in range(50):
+        write(f"commit refs/heads/main\ncommitter Bench <bench@example.invalid> "
+              f"{1700000000 + c * 60} +0000\ndata 7\nparent\n\n".encode())
+        blob(write, "readme.txt", f"parent {c}\n".encode())
+    finish(importer, repo)
+
+    library = os.path.join(repo, ".git", "bench-library")
+    importer = init(library)
+    write = importer.stdin.write
+    for c in range(20):
+        write(f"commit refs/heads/main\ncommitter Bench <bench@example.invalid> "
+              f"{1700000000 + c * 60} +0000\ndata 8\nlibrary\n\n".encode())
+        for i in range(10 if c == 0 else 1):
+            blob(write, f"src/file_{i}.txt", f"file {i}, version {c}\n".encode())
+    finish(importer, library)
+    shutil.rmtree(os.path.join(library, ".git", "hooks"), ignore_errors=True)
+    recorded = subprocess.run(["git", "-C", library, "rev-parse", "main~1"], check=True,
+                              capture_output=True, text=True).stdout.strip()
+
+    folder = "modules/this-is-a-deliberately-long-folder-name-to-push-the-command-line-past-its-limit"
+    declared, configured, index = [], [], []
+    for n in range(count):
+        name = f"{folder}/sub-{n:03d}"
+        tree, git_dir = os.path.join(repo, name), os.path.join(repo, ".git", "modules", name)
+        shutil.copytree(os.path.join(library, "src"), os.path.join(tree, "src"))
+        shutil.copytree(os.path.join(library, ".git"), git_dir)
+        with open(os.path.join(tree, ".git"), "w", newline="\n") as f:
+            f.write(f"gitdir: {os.path.relpath(git_dir, tree)}\n".replace(os.sep, "/"))
+        with open(os.path.join(git_dir, "config"), "a", newline="\n") as f:
+            worktree = os.path.relpath(tree, git_dir).replace(os.sep, "/")
+            f.write(f"[core]\n\tworktree = {worktree}\n"
+                    f"[remote \"origin\"]\n\turl = https://example.invalid/library.git\n"
+                    f"\tfetch = +refs/heads/*:refs/remotes/origin/*\n"
+                    f"[branch \"main\"]\n\tremote = origin\n\tmerge = refs/heads/main\n")
+        ignore = "\tignore = all\n" if hidden else ""
+        declared.append(f"[submodule \"{name}\"]\n\tpath = {name}\n"
+                        f"\turl = https://example.invalid/library.git\n{ignore}")
+        configured.append(f"[submodule \"{name}\"]\n\tactive = true\n"
+                          f"\turl = https://example.invalid/library.git\n")
+        index.append(f"160000 {recorded}\t{name}\n")
+    with open(os.path.join(repo, ".gitmodules"), "w", newline="\n") as f:
+        f.write("".join(declared))
+    with open(os.path.join(repo, ".git", "config"), "a", newline="\n") as f:
+        f.write("".join(configured))
+    git = ["git", "-C", repo]
+    subprocess.run([*git, "add", ".gitmodules"], check=True)
+    subprocess.run([*git, "update-index", "--add", "--index-info"], input="".join(index).encode(),
+                   check=True)
+    subprocess.run([*git, "commit", "-qm", f"{count} submodules"], check=True)
+    for n in range(changed):
+        path = os.path.join(repo, "changed", f"{n % 100:02d}")
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, f"f{n:06d}.txt"), "w") as f:
+            f.write("x\n")
+
+
 if __name__ == "__main__":
     kinds = {"compare": compare, "history": history, "conflicts": conflicts, "sparse": sparse,
-             "merges": merges, "files": files, "rebase-onto": rebase_onto,
+             "merges": merges, "files": files, "submodules": submodules, "rebase-onto": rebase_onto,
              "conflicts-code": lambda repo, *counts: conflicts(repo, *counts, code=True)}
     if len(sys.argv) < 3 or sys.argv[1] not in kinds:
         sys.exit(__doc__)

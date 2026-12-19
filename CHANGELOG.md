@@ -50,6 +50,18 @@ and stops if the section is missing.
   the undone reset again the same way: a mixed reset redone no longer writes over the files.
 
 ### Fixed
+- **A repository with hundreds of submodules opens without the wait**: opening started three git processes for each
+  submodule (the check before *Trust This Repository?*, then where it is and how far ahead or behind): about 1,800 with
+  600 submodules, and *Loading* for about 29 seconds on our Windows machine. It now starts the same few whatever the
+  submodules, and the graph is there in about 2 seconds, or about 3 where the files inside the submodules are looked
+  at too (`docs/spec/quality.md`, QA66). A refresh no longer goes over the whole list of changes once for each submodule.
+- **No git at every refresh with submodules in deep folders on Windows**: where the path to a submodule's Git folder
+  passed 260 characters, each refresh ran `git status`.
+- **A submodule's folder that a checkout removed no longer asks for trust**: after switching to a branch without a
+  submodule, its Git folder stays in `.git/modules`, and *Trust This Repository?* listed it as *(could not be read)*;
+  its settings are now read, and the question comes only if they run something or its folder was outside the repository.
+- **The check before *Trust This Repository?* no longer waits for good** on a submodule whose `.gitmodules` is a link to
+  Git's own output: Git is stopped there after 10 seconds, the submodule is said not read, and the question comes.
 - **The blame of a long file scrolls**: every frame laid out every line of the file, so the blame of 100 000 lines drew
   about one frame a second and held 1.6 GB; it now lays out the rows on screen (frames of about 1 ms, 63 MB).
 - **The blame is of the file on screen**: changing *Ignore whitespace and moved lines* over a commit's file showed the

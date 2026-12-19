@@ -518,6 +518,7 @@ pub struct WorkingState {
     /// (changed or untracked files, theirs or a nested submodule's), as `git status` lists them
     /// (` M <path>`, "modified content" / "untracked content"): their commit is the one
     /// recorded here, so there is nothing of theirs to stage or discard in this repository.
+    /// Sorted: the list of changes asks for each of its rows.
     #[serde(rename = "workInsideSubmodules", default)]
     pub work_inside_submodules: Vec<String>,
     /// Submodules whose `ignore` is `all`: their change in the working tree (another commit) is
@@ -556,7 +557,9 @@ impl WorkingState {
     /// Whether `path` is listed only for the uncommitted work inside its submodule
     /// ([`WorkingState::work_inside_submodules`]).
     pub fn is_work_inside_submodule(&self, path: &str) -> bool {
-        self.work_inside_submodules.iter().any(|p| p == path)
+        self.work_inside_submodules
+            .binary_search_by(|p| p.as_str().cmp(path))
+            .is_ok()
     }
 
     /// Whether `path` (as listed, `nested/`) is an untracked folder that is a Git repository of

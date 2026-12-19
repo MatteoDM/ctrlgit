@@ -26,8 +26,11 @@ checked out, or is in the middle of something.
 - **Reads**: the gitlinks of the index (a `.gitmodules` section without a gitlink is no submodule), `.gitmodules`,
   each submodule's HEAD and branch; with *Show submodule status* on, each checked-out submodule's working tree in
   process, following `submodule.<name>.ignore` then `diff.ignoreSubmodules` (`dirty`, `all`: not read; `untracked`:
-  tracked files only), nested submodules at any depth counted as their parent's work.
-- **Thread**: background (the refresh). The working trees are read after every git action and `F5`, when the window
+  tracked files only), nested submodules at any depth counted as their parent's work. The commits ahead and behind are
+  counted in process; with git (`rev-parse --verify HEAD`, `rev-list --left-right --count`) for a submodule that is
+  shallow, partial and lacking a commit, with grafts or replace refs, or in a format gitoxide does not read.
+- **Thread**: background (the refresh), at most 8 submodules at a time. The working trees are read after every git
+  action and `F5`, when the window
   comes back to the front, and otherwise every `ctrlgit.submodules.statusIntervalSeconds` (clamped to 5..3600); the
   tooltip is built only while hovered.
 - **After**: before the name, a green check (at the recorded commit, nothing inside), orange circling arrows
@@ -45,11 +48,15 @@ checked out, or is in the middle of something.
   `crates/ctrlgit-core/tests/submodule_orphan_entry.rs::a_gitmodules_entry_with_no_gitlink_is_no_submodule`,
   `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_submodule_row_shows_its_changes_and_its_commits_ahead_and_behind`,
   `submodules.rs::submodule_status__e2e_copy_relative_path_copies_the_path_and_says_so`,
-  `submodules.rs::submodule_status__e2e_the_menu_starts_with_open_and_ends_with_delete`.
+  `submodules.rs::submodule_status__e2e_the_menu_starts_with_open_and_ends_with_delete`,
+  `inproc_vs_cli.rs::submodule_status__the_position_of_a_submodule_matches_git`,
+  `inproc_vs_cli.rs::submodule_status__each_gitlink_is_listed_as_git_status_lists_it`,
+  `inproc_setting.rs::submodule_status__the_position_of_a_submodule_follows_the_setting`.
 
 Acceptance:
 
 - [ ] A submodule one commit ahead and two behind its recorded commit shows `1↑ 2↓` at the right of its row.
+- [ ] 20 submodules each at another commit than the recorded one start as many git processes as two.
 - [ ] A changed file inside a checked-out submodule turns its icon into the orange circling arrows, with no git process
       started for the read.
 - [ ] With `submodule.<name>.ignore = dirty`, a changed file inside is not read and the tooltip says *Uncommitted

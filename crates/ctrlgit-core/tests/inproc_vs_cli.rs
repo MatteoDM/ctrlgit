@@ -958,6 +958,385 @@ fn submodule_status_matches_git() {
     assert!(status_matches_git(&fx, "a staged submodule bump"));
 }
 
+/// The repository `sub` of `fx` with a history to be measured against: `base`, then `ahead` (two
+/// commits after it), `side` (one after it) and `merged` (both). Their ids, in that order.
+fn a_history_in(fx: &Fixture, sub: &str) -> [String; 4] {
+    let dir = fx.path().join(sub);
+    fs::create_dir_all(&dir).unwrap();
+    git_in(&dir, &["init", "-q", "-b", "main"]);
+    let commit = |message: &str| {
+        git_in(&dir, &["commit", "-q", "--allow-empty", "-m", message]);
+        git_in(&dir, &["rev-parse", "HEAD"])
+    };
+    let base = commit("base");
+    commit("one");
+    let ahead = commit("two");
+    git_in(&dir, &["checkout", "-q", "-b", "side", &base]);
+    let side = commit("side");
+    git_in(&dir, &["merge", "-q", "--no-ff", "-m", "merged", &ahead]);
+    let merged = git_in(&dir, &["rev-parse", "HEAD"]);
+    git_in(&dir, &["checkout", "-q", "main"]);
+    [base, ahead, side, merged]
+}
+
+fn git_in(dir: &Path, args: &[&str]) -> String {
+    let out = common::git()
+        .args([
+            "-c",
+            "user.name=T",
+            "-c",
+            "user.email=t@example.invalid",
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "protocol.file.allow=always",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("run git");
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8_lossy(&out.stdout).trim().to_string()
+}
+
+/// Every gitlink is compared with the HEAD of its repository as git compares it, however HEAD
+/// names its commit; what gitoxide does not read goes to git.
+#[test]
+fn submodule_status__each_gitlink_is_listed_as_git_status_lists_it() {
+    let fx = Fixture::new("status_gitlinks");
+    fx.write("top.txt", "top\n");
+    let mut gitmodules = String::new();
+    let deep = format!("deep/{0}/{0}/{0}/sub", "a-rather-long-folder-name");
+    let names = [
+        "same", "moved", "detached", "packed", "unborn", "gone", "no-git", "broken", "tagged",
+        "linked", &deep,
+    ];
+    for name in names {
+        let [base, ahead, side, _] = a_history_in(&fx, name);
+        let dir = fx.path().join(name);
+        let recorded = match name {
+            "same" => &ahead,
+            _ => &base,
+        };
+        fx.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{recorded},{name}"),
+        ]);
+        // Half are declared, half are repositories added without a `.gitmodules`.
+        if gitmodules.len().is_multiple_of(2) {
+            gitmodules.push_str(&format!(
+                "[submodule \"{name}\"]\n\tpath = {name}\n\turl = x\n"
+            ));
+        }
+        let git_dir = dir.join(".git");
+        match name {
+            "detached" => drop(git_in(&dir, &["checkout", "-q", "--detach", &side])),
+            "packed" => drop(git_in(&dir, &["pack-refs", "--all"])),
+            "unborn" => drop(git_in(&dir, &["checkout", "-q", "--orphan", "none"])),
+            "gone" => fs::remove_dir_all(&dir).unwrap(),
+            "no-git" => fs::remove_dir_all(&git_dir).unwrap(),
+            "broken" => fs::remove_file(git_dir.join("HEAD")).unwrap(),
+            // HEAD may name a ref that is no branch.
+            "tagged" => {
+                git_in(&dir, &["tag", "here", &side]);
+                fs::write(git_dir.join("HEAD"), "ref: refs/tags/here\n").unwrap();
+            }
+            // Its Git folder elsewhere, as a submodule's is, named by a relative path.
+            "linked" => {
+                let modules = fx.path().join(".git/modules");
+                fs::create_dir_all(&modules).unwrap();
+                fs::rename(&git_dir, modules.join("linked")).unwrap();
+                fs::write(&git_dir, "gitdir: ../.git/modules/linked\n").unwrap();
+            }
+            _ => {}
+        }
+    }
+    fx.write(".gitmodules", gitmodules);
+    fx.git(&["add", "top.txt", ".gitmodules"]);
+    assert!(status_matches_git(&fx, "gitlinks before the first commit"));
+    fx.git(&["commit", "-qm", "gitlinks"]);
+    assert!(status_matches_git(&fx, "gitlinks in every state"));
+    let listed = git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).unwrap();
+    for moved in ["moved", "detached", "packed", "tagged", "linked", &deep] {
+        assert!(
+            listed.contains(&format!(" M {moved}\0")),
+            "{moved}: {listed:?}"
+        );
+    }
+    // What git reads in another way than the files say at a first look: the same list, or git's.
+    let moved = fx.path().join("moved/.git");
+    let (head, main) = (moved.join("HEAD"), moved.join("refs/heads/main"));
+    let config = moved.join("config");
+    let side = git_in(&fx.path().join("moved"), &["rev-parse", "side"]);
+    let odd = |name: &str| {
+        let text = if name.contains('/') {
+            format!("ref: refs/heads/{name}\n")
+        } else {
+            format!("ref: refs/heads/{name}")
+        };
+        (head.clone(), text)
+    };
+    for (what, (file, text)) in [
+        (
+            "its branch a symbolic ref",
+            (main.clone(), "ref: refs/heads/side\n".to_string()),
+        ),
+        (
+            "its branch a symbolic ref to nothing",
+            (main.clone(), "ref: refs/heads/none\n".to_string()),
+        ),
+        (
+            "a null HEAD",
+            (head.clone(), format!("{}\n", "0".repeat(40))),
+        ),
+        (
+            "a null branch",
+            (main.clone(), format!("{}\n", "0".repeat(40))),
+        ),
+        (
+            "a branch after a space",
+            (main.clone(), format!(" {side}\n")),
+        ),
+        (
+            "a branch after a line break",
+            (main.clone(), format!("\n{side}\n")),
+        ),
+        (
+            "words after the id",
+            (main.clone(), format!("{side} words\n")),
+        ),
+        ("a name with a space", odd("a b")),
+        ("a name ending in .lock", odd("a.lock")),
+        ("a name with two slashes", odd("/main")),
+        ("a name with a dot", odd("./main")),
+        ("a name with two dots", odd("../heads/side")),
+        (
+            "a form feed after the id",
+            (main.clone(), format!("{side}\u{c}\n")),
+        ),
+        (
+            "a form feed after the branch",
+            (head.clone(), "ref: refs/heads/side\u{c}\n".to_string()),
+        ),
+        (
+            "letters after the id in HEAD",
+            (head.clone(), format!("{side}abc\n")),
+        ),
+        (
+            "a second line in HEAD",
+            (head.clone(), format!("{side}\nmore\n")),
+        ),
+        (
+            "a format version without a value",
+            (
+                config.clone(),
+                "[core]\n\trepositoryformatversion\n".to_string(),
+            ),
+        ),
+        (
+            "a core.bare that is no boolean",
+            (config.clone(), "[core]\n\tbare = perhaps\n".to_string()),
+        ),
+        (
+            "a preciousObjects that is no boolean",
+            (
+                config.clone(),
+                "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpreciousObjects = maybe\n"
+                    .to_string(),
+            ),
+        ),
+        (
+            "a worktreeConfig that is no boolean",
+            (
+                config.clone(),
+                "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tworktreeConfig = maybe\n"
+                    .to_string(),
+            ),
+        ),
+        (
+            "a partialClone without a value",
+            (
+                config.clone(),
+                "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tpartialClone\n".to_string(),
+            ),
+        ),
+        (
+            "a format git does not know",
+            (
+                config.clone(),
+                "[core]\n\trepositoryformatversion = 5\n".to_string(),
+            ),
+        ),
+        (
+            "an extension git does not know",
+            (
+                config.clone(),
+                "[core]\n\trepositoryformatversion = 1\n[extensions]\n\tunheardof = 1\n"
+                    .to_string(),
+            ),
+        ),
+    ] {
+        for name in ["a b", "a.lock"] {
+            fs::write(moved.join("refs/heads").join(name), format!("{side}\n")).unwrap();
+        }
+        let before = fs::read(&file).unwrap();
+        fs::write(&file, text).unwrap();
+        if git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).is_err() {
+            assert!(
+                ctrlgit_core::git::inproc::status_porcelain(fx.root()).is_err(),
+                "{what}: git refuses"
+            );
+        } else {
+            status_matches_git(&fx, what);
+        }
+        fs::write(&file, before).unwrap();
+    }
+    // A symbolic ref as git once wrote them, a link.
+    #[cfg(unix)]
+    {
+        let before = fs::read(&main).unwrap();
+        fs::remove_file(&main).unwrap();
+        std::os::unix::fs::symlink("refs/heads/side", &main).unwrap();
+        status_matches_git(&fx, "its branch a link to another");
+        fs::remove_file(&main).unwrap();
+        fs::write(&main, before).unwrap();
+    }
+    // The same branch, its target packed.
+    let moved_dir = fx.path().join("moved");
+    git_in(
+        &moved_dir,
+        &["symbolic-ref", "refs/heads/main", "refs/heads/side"],
+    );
+    git_in(&moved_dir, &["pack-refs", "--all"]);
+    status_matches_git(&fx, "its branch a symbolic ref to a packed one");
+    let listed = ctrlgit_core::repo::working_status(fx.root()).unwrap();
+    assert!(listed.contains(" M moved\0"), "{listed:?}");
+    // A configuration git cannot parse stops git; nothing is made up for it.
+    let before = fs::read(&config).unwrap();
+    fs::write(&config, "[core\n").unwrap();
+    assert!(
+        ctrlgit_core::git::inproc::status_porcelain(fx.root()).is_err(),
+        "a configuration git cannot parse"
+    );
+    fs::write(&config, before).unwrap();
+    // A repository in a format gitoxide does not read: git answers.
+    let reftable = fx.path().join("reftable");
+    fs::create_dir_all(&reftable).unwrap();
+    git_in(&reftable, &["init", "-q", "--ref-format=reftable"]);
+    git_in(&reftable, &["commit", "-q", "--allow-empty", "-m", "one"]);
+    let recorded = git_in(&reftable, &["rev-parse", "HEAD"]);
+    fx.git(&[
+        "update-index",
+        "--add",
+        "--cacheinfo",
+        &format!("160000,{recorded},reftable"),
+    ]);
+    assert!(!status_matches_git(&fx, "a reftable submodule"));
+}
+
+/// Where a submodule is and how far from the commit recorded, against the two git commands it
+/// stands for; what it leaves to git is refused.
+#[test]
+fn submodule_status__the_position_of_a_submodule_matches_git() {
+    use ctrlgit_core::git::inproc_state::submodule_position;
+    let fx = Fixture::new("submodule_position");
+    let [base, ahead, side, merged] = a_history_in(&fx, "sub");
+    let dir = fx.path().join("sub");
+    let compare = |recorded: &str, what: &str| {
+        let ours =
+            submodule_position(&dir, Some(recorded)).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let head = git_in(&dir, &["rev-parse", "--verify", "HEAD"]);
+        assert_eq!(ours.head.as_deref(), Some(head.as_str()), "{what}");
+        let range = format!("{recorded}...{head}");
+        let counted = git_exec(
+            text_of(&dir),
+            &["rev-list", "--left-right", "--count", &range, "--"],
+        );
+        assert_eq!(ours.recorded_missing, counted.is_err(), "{what}");
+        let counted = counted.ok().map(|counts| {
+            let mut counts = counts.split_whitespace().map(|n| n.parse::<i32>().unwrap());
+            let behind = counts.next().unwrap();
+            (counts.next().unwrap(), behind)
+        });
+        assert_eq!(ours.ahead_behind, counted, "{what}");
+        counted
+    };
+    assert_eq!(compare(&ahead, "where it is recorded"), Some((0, 0)));
+    assert_eq!(compare(&base, "ahead"), Some((2, 0)));
+    assert_eq!(compare(&merged, "behind"), Some((0, 2)));
+    assert_eq!(compare(&side, "apart"), Some((2, 1)));
+    assert_eq!(compare(&"1".repeat(40), "a commit not fetched"), None);
+    git_in(&dir, &["checkout", "-q", "--detach", &side]);
+    assert_eq!(compare(&ahead, "detached"), Some((1, 2)));
+    git_in(&dir, &["checkout", "-q", "main"]);
+    git_in(&dir, &["pack-refs", "--all"]);
+    git_in(&dir, &["gc", "-q"]);
+    assert_eq!(compare(&side, "packed"), Some((2, 1)));
+    assert_eq!(
+        submodule_position(&dir, None).unwrap().head,
+        Some(ahead.clone())
+    );
+    git_in(&dir, &["checkout", "-q", "--orphan", "none"]);
+    assert_eq!(
+        submodule_position(&dir, Some(&base)).unwrap(),
+        Default::default()
+    );
+    git_in(&dir, &["checkout", "-q", "main"]);
+
+    // Left to git.
+    let refused = |what: &str| {
+        assert!(submodule_position(&dir, Some(&side)).is_err(), "{what}");
+    };
+    git_in(&dir, &["replace", "--graft", &ahead]);
+    refused("a replaced commit");
+    git_in(&dir, &["replace", "-d", &ahead]);
+    fs::create_dir_all(dir.join(".git/info")).unwrap();
+    fs::write(dir.join(".git/info/grafts"), format!("{ahead}\n")).unwrap();
+    refused("a graft");
+    fs::remove_file(dir.join(".git/info/grafts")).unwrap();
+    fs::write(dir.join(".git/shallow"), format!("{base}\n")).unwrap();
+    refused("a shallow history");
+    fs::remove_file(dir.join(".git/shallow")).unwrap();
+    git_in(&dir, &["config", "remote.origin.promisor", "true"]);
+    assert_eq!(
+        compare(&side, "a partial clone that has both commits"),
+        Some((2, 1))
+    );
+    let missing = "1".repeat(40);
+    assert!(
+        submodule_position(&dir, Some(&missing)).is_err(),
+        "a commit git may fetch"
+    );
+    git_in(&dir, &["config", "--unset", "remote.origin.promisor"]);
+    fs::write(
+        dir.join(".git/partial"),
+        "[remote \"origin\"]\n\tpromisor = true\n",
+    )
+    .unwrap();
+    git_in(&dir, &["config", "include.path", "partial"]);
+    assert!(
+        submodule_position(&dir, Some(&missing)).is_err(),
+        "a partial clone said by an included file"
+    );
+    git_in(&dir, &["config", "--unset", "include.path"]);
+    fs::rename(dir.join(".git/HEAD"), dir.join(".git/HEAD-")).unwrap();
+    refused("a Git folder git does not take");
+    let reftable = fx.path().join("reftable");
+    fs::create_dir_all(&reftable).unwrap();
+    git_in(&reftable, &["init", "-q", "--ref-format=reftable"]);
+    assert!(submodule_position(&reftable, None).is_err(), "reftable");
+}
+
+fn text_of(path: &Path) -> &str {
+    path.to_str().expect("UTF-8 path")
+}
+
 /// Compares every working-tree diff the UI can ask for (staged, unstaged, against HEAD,
 /// untracked) on every path `git status` lists. Returns how many ran in process.
 fn worktree_diffs_match_git(fx: &Fixture, what: &str) -> usize {
