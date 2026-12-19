@@ -137,7 +137,7 @@ impl HexDiffUiState {
                                 painter.rect_filled(
                                     row_rect,
                                     CornerRadius::ZERO,
-                                    Color32::from_rgba_unmultiplied(255, 255, 255, 3),
+                                    crate::theme::overlay(3),
                                 );
                             }
 
@@ -189,7 +189,7 @@ impl HexDiffUiState {
                                         painter.rect_filled(
                                             row_rect,
                                             CornerRadius::ZERO,
-                                            Color32::from_rgba_unmultiplied(255, 255, 255, 3),
+                                            crate::theme::overlay(3),
                                         );
                                     }
                                     paint_unified_hex_row(
@@ -268,30 +268,15 @@ fn render_hex_stats_bar(ui: &mut Ui, _file_path: &str, stats: &HexDiffResult) {
         // Byte differences badges
         if stats.modified_bytes > 0 {
             let mod_label = format!("~{} Modified B", stats.modified_bytes);
-            render_chip(
-                ui,
-                &mod_label,
-                Color32::from_rgba_unmultiplied(220, 160, 60, 40),
-                warning(),
-            );
+            render_chip(ui, &mod_label, crate::theme::tint(warning(), 40), warning());
         }
         if stats.added_bytes > 0 {
             let add_label = format!("+{} Added B", stats.added_bytes);
-            render_chip(
-                ui,
-                &add_label,
-                Color32::from_rgba_unmultiplied(46, 160, 67, 40),
-                success(),
-            );
+            render_chip(ui, &add_label, crate::theme::tint(success(), 40), success());
         }
         if stats.removed_bytes > 0 {
             let del_label = format!("-{} Removed B", stats.removed_bytes);
-            render_chip(
-                ui,
-                &del_label,
-                Color32::from_rgba_unmultiplied(248, 81, 73, 40),
-                danger(),
-            );
+            render_chip(ui, &del_label, crate::theme::tint(danger(), 40), danger());
         }
         if stats.modified_bytes == 0 && stats.added_bytes == 0 && stats.removed_bytes == 0 {
             render_chip(
@@ -421,25 +406,13 @@ fn paint_hex_row(
             }
             ByteDiffKind::Modified => {
                 if is_old_side {
-                    (
-                        danger(),
-                        Some(Color32::from_rgba_unmultiplied(248, 81, 73, 45)),
-                    )
+                    (danger(), Some(crate::theme::tint(danger(), 45)))
                 } else {
-                    (
-                        success(),
-                        Some(Color32::from_rgba_unmultiplied(46, 160, 67, 45)),
-                    )
+                    (success(), Some(crate::theme::tint(success(), 45)))
                 }
             }
-            ByteDiffKind::Added => (
-                diff_add_text(),
-                Some(Color32::from_rgba_unmultiplied(46, 160, 67, 50)),
-            ),
-            ByteDiffKind::Removed => (
-                diff_del_text(),
-                Some(Color32::from_rgba_unmultiplied(248, 81, 73, 50)),
-            ),
+            ByteDiffKind::Added => (diff_add_text(), Some(crate::theme::tint(success(), 50))),
+            ByteDiffKind::Removed => (diff_del_text(), Some(crate::theme::tint(danger(), 50))),
         };
 
         let byte_str = format_byte_hex(hex_byte.byte);
@@ -493,25 +466,13 @@ fn paint_hex_row(
             }
             ByteDiffKind::Modified => {
                 if is_old_side {
-                    (
-                        danger(),
-                        Some(Color32::from_rgba_unmultiplied(248, 81, 73, 40)),
-                    )
+                    (danger(), Some(crate::theme::tint(danger(), 40)))
                 } else {
-                    (
-                        success(),
-                        Some(Color32::from_rgba_unmultiplied(46, 160, 67, 40)),
-                    )
+                    (success(), Some(crate::theme::tint(success(), 40)))
                 }
             }
-            ByteDiffKind::Added => (
-                diff_add_text(),
-                Some(Color32::from_rgba_unmultiplied(46, 160, 67, 45)),
-            ),
-            ByteDiffKind::Removed => (
-                diff_del_text(),
-                Some(Color32::from_rgba_unmultiplied(248, 81, 73, 45)),
-            ),
+            ByteDiffKind::Added => (diff_add_text(), Some(crate::theme::tint(success(), 45))),
+            ByteDiffKind::Removed => (diff_del_text(), Some(crate::theme::tint(danger(), 45))),
         };
 
         let ch = format_ascii_char(hex_byte.byte);
@@ -616,18 +577,9 @@ fn paint_unified_hex_row(
                     };
                     (color, None)
                 }
-                ByteDiffKind::Modified => (
-                    warning(),
-                    Some(Color32::from_rgba_unmultiplied(220, 160, 60, 40)),
-                ),
-                ByteDiffKind::Added => (
-                    diff_add_text(),
-                    Some(Color32::from_rgba_unmultiplied(46, 160, 67, 50)),
-                ),
-                ByteDiffKind::Removed => (
-                    diff_del_text(),
-                    Some(Color32::from_rgba_unmultiplied(248, 81, 73, 50)),
-                ),
+                ByteDiffKind::Modified => (warning(), Some(crate::theme::tint(warning(), 40))),
+                ByteDiffKind::Added => (diff_add_text(), Some(crate::theme::tint(success(), 50))),
+                ByteDiffKind::Removed => (diff_del_text(), Some(crate::theme::tint(danger(), 50))),
             }
         };
 

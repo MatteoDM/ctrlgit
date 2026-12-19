@@ -450,7 +450,7 @@ Acceptance:
 
 - [ ] *Help: Performance Report (Measure CtrlGit on This Repository)* runs to the end and the repository's index,
       branches, stashes, files and settings are unchanged.
-- [ ] The report is on the clipboard and the status bar says *Performance Report copied to the clipboard*.
+- [ ] The report is on the clipboard and the status bar says *Copied the Performance Report*.
 - [ ] With the merge tool open, the command is dimmed with *Close the merge tool first*.
 - [ ] **Cancel** stops it and says *Performance Report cancelled*.
 - [ ] A background fetch that falls due while it measures waits: the remote branches are unchanged when the report

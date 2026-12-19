@@ -603,6 +603,19 @@ branch checked out nor one checked out in another worktree; the main line (`main
 `the_clean_up_lists_merged_and_gone_branches_and_keeps_the_rest` (`tests/branch_ops.rs`),
 `e2e_merged_and_gone_branches_are_cleaned_up_after_a_confirmation`.
 
+**Force deleting one branch.** `git branch -D` says nothing of what goes, so the question does
+(`ops::commits_of_a_branch`, read on a thread): only the name when another branch, remote branch or
+tag has the commits, else how many nothing else names (`HEAD` counts as a name, the reflog does not)
+and the `git branch <name> <id>` that brings it back. Never *permanently*: git keeps the commits until it
+cleans up. Tests: `branch_delete__the_commits_nothing_else_names_are_counted`,
+`branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names`.
+
+**A stash's commit is not a commit of the history.** It is a merge with the index: its row in the
+graph offers no fast-forward, merge, rebase, reset, cherry-pick or revert, and a selection with one greys
+the last two; `git stash apply` is the way. Test:
+`graph_commit_menu__a_stash_row_offers_nothing_that_takes_its_commit_for_one_of_the_history`;
+GIT_SEMANTICS_AUDIT.md, 65.
+
 **Remotes.** Never hard-code `origin`: use `ops::push_remote` (what `git push` picks for the
 branch) or `ops::tag_remote`, and say so when several remotes leave it ambiguous. Test:
 `tags_go_to_the_remote_the_branch_pushes_to`.
@@ -1097,7 +1110,9 @@ security check never depends on parsing git's options. A bare repository given a
 picked to open is said, never opened (`discover::is_bare_repository`), a folder in a working
 tree's `.git` opens that working tree (`discover::find_repo_root`, also for the folder CtrlGit
 was started in), and a `.git` that leads to no
-Git folder asks to be trusted (`trust::trust_key`). A folder given, picked or started in with no
+Git folder asks to be trusted (`trust::trust_key`), as does one that goes through `/proc` on Linux
+(`gitdir::leads_through_proc`: `/proc/self/cwd` is another folder for git than for CtrlGit;
+`repo_trust__a_dot_git_that_goes_through_proc_is_asked_about`). A folder given, picked or started in with no
 `.git` in it or above it is in no repository: it is said (or the first screen shows) and git is
 not asked there, where it could only fail (`discover::repository_to_open`,
 `may_be_in_a_repository`; `e2e_a_first_start_outside_a_repository_shows_the_first_screen_and_runs_no_git`). Tests: `tests/repository_environment.rs`,

@@ -240,6 +240,8 @@ struct TextHit {
     /// and a row broken early comes out letter-spaced. epaint's rule: justified, a finite wrap
     /// width, and a row that is not the last and does not end with a newline of the text.
     stretched: bool,
+    /// The color of its first words.
+    color: egui::Color32,
 }
 
 fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>, icons: &mut Vec<IconHit>) {
@@ -329,6 +331,11 @@ fn collect_texts(shape: &Shape, clip: Rect, out: &mut Vec<TextHit>, icons: &mut 
                         .rev()
                         .skip(1)
                         .any(|row| !row.ends_with_newline),
+                color: text
+                    .override_text_color
+                    .or(text.galley.job.sections.first().map(|s| s.format.color))
+                    .filter(|color| *color != egui::Color32::PLACEHOLDER)
+                    .unwrap_or(text.fallback_color),
             })
         }
         Shape::Vec(shapes) => {
@@ -495,18 +502,18 @@ impl Driver {
         if config.editor_command == CtrlGitConfig::default().editor_command {
             config.editor_command = NO_EDITOR.into();
         }
-        let mut opened = None;
-        let driver = Self::open_with(repo, |app| {
-            *app = CtrlGitApp::started(&app.repaint, Some(repo.to_path_buf()), config);
-            // The read started, or, when the look at the repository's commands outlasted
-            // `started`'s wait, the next one: the open waits for the look, then reads. The rows
-            // are shown one epoch past the open's (applying the read), which comes with the
-            // read when it is still to come.
-            let later = u64::from(!app.is_refreshing);
-            opened = Some((app.refresh_epoch + later, app.graph_rows_epoch + 1 + later));
-        });
-        let (refresh_epoch, graph_rows_epoch) = opened.expect("the app started");
-        (driver, refresh_epoch, graph_rows_epoch)
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        // One app only: it saves the settings as it opens a repository it was asked for.
+        let app = CtrlGitApp::started(&ctx, Some(repo.to_path_buf()), config);
+        // The read started, or, when the look at the repository's commands outlasted
+        // `started`'s wait, the next one: the open waits for the look, then reads. The rows
+        // are shown one epoch past the open's (applying the read), which comes with the
+        // read when it is still to come.
+        let later = u64::from(!app.is_refreshing);
+        let refresh_epoch = app.refresh_epoch + later;
+        let graph_rows_epoch = app.graph_rows_epoch + 1 + later;
+        (Self::opened(ctx, app), refresh_epoch, graph_rows_epoch)
     }
 
     /// Opens the repository after `setup` has changed the app's initial state, for panels that
@@ -516,6 +523,11 @@ impl Driver {
         ctx.enable_accesskit();
         let mut app = CtrlGitApp::started(&ctx, Some(repo.to_path_buf()), test_config());
         setup(&mut app);
+        Self::opened(ctx, app)
+    }
+
+    /// The driver of `app`, once the repository it was started with is read.
+    fn opened(ctx: egui::Context, app: CtrlGitApp) -> Self {
         let mut driver = Self::around(ctx, app);
         driver.run_until("repository state with a working-tree change", |app| {
             app.repo_state.as_ref().is_some_and(|repo| repo.changes > 0)
@@ -699,15 +711,25 @@ impl Driver {
         // A click's reads run on a thread (`app/click_reads.rs`): their answers are part of
         // what the click does.
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        // So are Git LFS's, which a menu asks for (`inspector/lfs_reads.rs`).
-        let lfs_reads =
-            || crate::inspector::lfs_reads::IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0;
-        while (self.app.reads_pending > 0 || lfs_reads()) && std::time::Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(2));
+        // So are Git LFS's, which a menu asks for (`inspector/lfs_reads.rs`), and a commit's file,
+        // read on a thread of its own before its view opens (`open_file_at`): on the macOS
+        // runner a test looked before it was there.
+        let reading = |app: &CtrlGitApp| {
+            app.reads_pending > 0
+                || app.editor_revision_read.is_some()
+                || crate::inspector::lfs_reads::IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst)
+                    > 0
+        };
+        loop {
+            while reading(&self.app) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(2));
+                self.step(Vec::new());
+            }
+            // The frame that draws what came may ask for more: the blame of the file opened.
             self.step(Vec::new());
-        }
-        if self.app.reads_pending == 0 {
-            self.step(Vec::new());
+            if !reading(&self.app) || std::time::Instant::now() >= deadline {
+                break;
+            }
         }
     }
 

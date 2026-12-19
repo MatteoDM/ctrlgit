@@ -915,27 +915,42 @@ impl InitForm {
             );
         };
         let mut picked = None;
+        let preview = |service: &Service| service.kind().filter(|kind| kind.is_preview());
         ui.horizontal(|ui| {
             row_label(ui, "Account");
+            let chosen = self.service.as_ref().and_then(preview);
+            let mark = chosen.map_or(0.0, |_| {
+                crate::fit::preview_badge_width(ui) + ui.spacing().item_spacing.x
+            });
             egui::ComboBox::from_id_salt("repo-management-init-service")
                 .selected_text(
                     self.service
                         .as_ref()
                         .map_or("Choose…".to_string(), service_label),
                 )
-                .width(ui.available_width().min(ui_px(300.0)))
+                .width((ui.available_width() - mark).min(ui_px(300.0)))
                 .show_ui(ui, |ui| {
                     for service in &services {
                         let selected = self.service.as_ref() == Some(service);
-                        if ui
-                            .selectable_label(selected, service_label(service))
-                            .clicked()
-                            && !selected
-                        {
-                            picked = Some(service.clone());
-                        }
+                        ui.horizontal(|ui| {
+                            if ui
+                                .selectable_label(selected, service_label(service))
+                                .clicked()
+                                && !selected
+                            {
+                                picked = Some(service.clone());
+                            }
+                            // Where a service never tried with a real account is told before a
+                            // repository is created on it.
+                            if let Some(kind) = preview(service) {
+                                crate::fit::preview_badge(ui, kind.preview_note());
+                            }
+                        });
                     }
                 });
+            if let Some(kind) = chosen {
+                crate::fit::preview_badge(ui, kind.preview_note());
+            }
         });
         if let Some(service) = picked {
             self.choose_service(ui.ctx(), service, config);

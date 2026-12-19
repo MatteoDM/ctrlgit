@@ -50,7 +50,8 @@ GitLab.com were tried with real accounts in the 0.33, `docs/reviews/ACCOUNT_VERI
   protocol, **SSH Key…** opens *Settings → SSH*, where the key is made and added to the account
   (`ssh.add-key-to-account`; the one place for it, interface review 0.33, D2). A *Preview* service has the mark
   **Preview** beside its tab and its server kind (`fit::preview_badge`, its meaning on hover) and, on its page and in
-  the clone window's connect form, the note *Preview: CtrlGit has not been tried with a real {label} account yet.
+  the clone window's connect form (the mark also beside its account in the *Init* tab's **Create on a service** and in
+  the SSH page's **Add the Key to Your Accounts**), the note *Preview: CtrlGit has not been tried with a real {label} account yet.
   Cloning, pull requests and CI status may not work as described.* (`HostingKind::preview_note`).
 - **Reads**: the keychain, once, on a thread of its own (*Reading the system keychain…* meanwhile).
 - **Thread**: window for the form; the keychain is written by the secrets' own thread (`secrets::flush` on exit
@@ -60,8 +61,9 @@ GitLab.com were tried with real accounts in the 0.33, `docs/reviews/ACCOUNT_VERI
   B4), then removes the token from the keychain.
 - **Undo**: none in CtrlGit: a cleared token is pasted again; the account is turned off with **Enable Integration**.
 - **After**: the badge says **Configured**, **No token set** or **Disabled**; the line under the token says
-  *Saved in the system keychain (Secret Service, Keychain or Credential Manager), never in config.json*, or *The
-  system keychain can't be used ({why}): kept in memory for this session only*. What leaves the computer: nothing
+  *Saved in the system keychain (Secret Service, Keychain or Credential Manager), never in config.json*, with no token
+  yet *What you type here is saved in the system keychain (…), never in config.json*, or *The system keychain can't be
+  used ({why}): kept in memory for this session only*. What leaves the computer: nothing
   until a card that uses the account sends a request (`account.test-connection`, `account.api-token`).
 - **Settings**: `ctrlgit.integrations` (the accounts, without their tokens).
 - **Uses**: `account.secret-storage`, `account.sign-in-with-browser`, `account.test-connection`,

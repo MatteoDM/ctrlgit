@@ -2358,6 +2358,16 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   *dopo* il clic su *Commit changes to 1 file*, che fa già girare dei fotogrammi; se il commit e la rilettura arrivano
   dentro quei fotogrammi, `before` è già il commit nuovo e `head != before` non diventa mai vero. **Prossimo passo**:
   leggere `before` prima del clic, e controllare che il test fallisca se la rilettura arriva subito (fase 8).
+- [ ] **Test instabile `file_views::diff_file_view__e2e_a_file_too_large_is_read_only_when_asked`** (CI macOS su `main` a
+  `4cd42a1e`, run 50517935097; entrato con la fase 6c). **Causa** (19/12/2026, fase 8 del piano 0.34): il test, non
+  l'app. Un file di un commit si legge su un thread suo (`open_file_at`, `editor_revision_read`), che
+  `Driver::settle` non aspettava: su un runner lento il test guardava prima che la vista si aprisse. Con quella
+  lettura ritardata di 300 ms fallivano in quattro (gli altri:
+  `diff_file_view__e2e_a_large_file_left_while_it_is_read_comes_when_shown_again`,
+  `e2e_next_file_to_a_file_the_commit_deletes_shows_the_version_deleted`,
+  `e2e_the_eye_of_a_staged_deletion_shows_the_version_deleted`). **Corretto** in `settle`, che ora la aspetta, e con
+  lei ciò che chiede il fotogramma che la disegna: con lo stesso ritardo passano tutti. **Fatto quando** la CI macOS
+  è verde su questo test.
 - [ ] **Test instabile `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`** (`inproc_vs_cli.rs:2161`,
   CI Windows della PR #17, 19/12/2026, una volta): dopo `edit("five!")` la lettura dice ancora `three`. I due valori
   hanno la stessa lunghezza, quindi `config` ha la stessa dimensione, e il test scrive di proposito senza pause: se

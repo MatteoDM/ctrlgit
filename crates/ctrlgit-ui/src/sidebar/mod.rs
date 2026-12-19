@@ -4823,7 +4823,7 @@ fn submodule_menu(
     );
     // What takes work or the submodule away, last (interface review 0.33, X10).
     ui.separator();
-    entry(
+    danger_entry(
         ui,
         sub.initialized,
         "Deinitialize Submodule\u{2026}",

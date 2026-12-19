@@ -468,6 +468,43 @@ fn e2e_a_repository_that_no_longer_exists_is_forgotten() {
     );
 }
 
+/// A repository given on the command line, or whose folder CtrlGit is started in, is a
+/// repository opened: it enters *Recent* and a category, as one opened from the window (0.34
+/// plan, phase 8). One only reopened as the last one does not come back once taken off the list.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_open__e2e_a_repository_given_at_start_enters_the_recent_ones() {
+    run_isolated!(
+        "repo_open__e2e_a_repository_given_at_start_enters_the_recent_ones",
+        |area| {
+            let repo = canonical_path(&fixture_repo(area)).unwrap();
+            let name = repo.to_string_lossy().into_owned();
+            let mut config = CtrlGitConfig {
+                recent_repos: (0..15).map(|n| format!("/nowhere/{n}")).collect(),
+                ..Default::default()
+            };
+            // The last one, as a version that did not list it left the file.
+            config.last_opened_repo = Some(name.clone());
+            let ctx = egui::Context::default();
+            let app = CtrlGitApp::started(&ctx, Some(repo.clone()), config);
+            assert_eq!(app.repo_root, name);
+            let saved = ctrlgit_core::config::load_config();
+            assert_eq!(saved.recent_repos.first(), Some(&name));
+            assert_eq!(saved.recent_repos.len(), 15);
+            assert!(saved.repo_groups.iter().any(|g| g.repos.contains(&name)));
+            drop(app);
+
+            // Cleared from the list, then reopened at the next start: not listed again.
+            let mut config = saved;
+            config.recent_repos.clear();
+            config.repo_groups.clear();
+            let app = CtrlGitApp::started(&ctx, None, config);
+            assert_eq!(app.repo_root, name);
+            assert!(app.config.recent_repos.is_empty());
+        }
+    );
+}
+
 #[test]
 fn e2e_startup_reopens_the_last_opened_repository() {
     run_isolated!("e2e_startup_reopens_the_last_opened_repository", |area| {
@@ -1797,7 +1834,7 @@ fn e2e_a_category_menu_opens_with_a_left_click() {
         d.click(options);
         d.settle();
         assert!(
-            d.has("\u{E3B4} Rename Category") && d.has("\u{E4A6} Delete Category"),
+            d.has("\u{E3B4} Rename Category") && d.has("\u{E4A6} Delete Category…"),
             "a left click opens the menu: {:?}",
             d.visible_labels()
         );
@@ -1822,7 +1859,7 @@ fn e2e_a_category_menu_opens_with_a_left_click() {
         d.click_with(row, PointerButton::Secondary);
         d.settle();
         assert!(
-            d.has("\u{E4A6} Delete Category"),
+            d.has("\u{E4A6} Delete Category…"),
             "{:?}",
             d.visible_labels()
         );

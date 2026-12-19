@@ -103,7 +103,7 @@ pub fn render_conflict_merge(
         }
         if state.conflict_count() == 0 {
             if let Some(error) = state.versions.working_error.as_deref() {
-                ui.colored_label(Color32::YELLOW, error);
+                ui.colored_label(warning(), error);
                 ui.label("Choose which version to keep; this stages and resolves the conflict immediately:");
                 ui.horizontal_wrapped(|ui| {
                     let free = !state.version_running;
@@ -344,7 +344,7 @@ fn render_deleted_choice(
     });
     // Binary, too large, a link or a submodule: said, not shown as lines.
     if let Some(why) = state.versions.working_error.as_deref() {
-        ui.label(egui::RichText::new(why).color(Color32::GRAY));
+        ui.label(egui::RichText::new(why).color(text_muted()));
         return;
     }
     // The lines are already split (`pieces`): the rows on screen alone are drawn.
@@ -622,7 +622,7 @@ fn render_output_toolbar(
         );
         ui.add(
             egui::Label::new(
-                egui::RichText::new(format!("{resolved} of {total} resolved")).color(Color32::GRAY),
+                egui::RichText::new(format!("{resolved} of {total} resolved")).color(text_muted()),
             )
             .truncate(),
         );
@@ -1177,7 +1177,7 @@ fn render_pane_header(
                     let joiner_width = crate::fit::text_width(ui, joiner, body.clone()) + spacing;
                     let room = ui.available_width() - joiner_width;
                     if room >= 40.0 {
-                        ui.label(egui::RichText::new(joiner).color(Color32::GRAY));
+                        ui.label(egui::RichText::new(joiner).color(text_muted()));
                         crate::fit::chip_within(
                             ui,
                             None,
@@ -1441,7 +1441,7 @@ fn pane_cell(
         ui.label(
             egui::RichText::new("(no lines on this side)")
                 .italics()
-                .color(Color32::GRAY),
+                .color(text_muted()),
         );
     } else {
         let text = line.text.trim_end_matches(['\r', '\n']);
@@ -1497,7 +1497,7 @@ fn pane_cell(
             egui::Align2::RIGHT_CENTER,
             line.number.to_string(),
             font,
-            Color32::GRAY,
+            text_muted(),
         );
     }
     // The tick: the whole row of a conflict's line answers, not only the box.
@@ -1784,10 +1784,10 @@ fn render_output_editor(
                 let (fill, letter, color) = match origin {
                     Origin::Side(Side::Current) => (Some(current_color()), "A", current_color()),
                     Origin::Side(Side::Incoming) => (Some(incoming_color()), "B", incoming_color()),
-                    Origin::Manual => (None, "\u{E3B4}", Color32::GRAY),
+                    Origin::Manual => (None, "\u{E3B4}", text_muted()),
                     Origin::Ai(confidence) => (Some(ai_color(*confidence)), "AI", ai_color(*confidence)),
-                    Origin::Unresolved(_) => (Some(unresolved_color()), "", Color32::GRAY),
-                    Origin::Common => (None, "", Color32::GRAY),
+                    Origin::Unresolved(_) => (Some(unresolved_color()), "", text_muted()),
+                    Origin::Common => (None, "", text_muted()),
                 };
                 if let Some(fill) = fill {
                     shapes.push(egui::Shape::rect_filled(
@@ -1825,7 +1825,7 @@ fn render_output_editor(
                     egui::Align2::RIGHT_CENTER,
                     format!("{}", index + 1),
                     font.clone(),
-                    Color32::GRAY,
+                    text_muted(),
                 );
             }
             for (line, conflict) in &layout.unresolved {
@@ -1857,7 +1857,7 @@ fn render_output_editor(
             ui.painter().vline(
                 pin + ORIGIN_WIDTH + LINE_NUMBER_WIDTH + OUTPUT_NUMBER_GAP / 2.0,
                 visible.y_range(),
-                Stroke::new(1.0, Color32::GRAY.gamma_multiply(0.45)),
+                Stroke::new(1.0, text_muted().gamma_multiply(0.45)),
             );
             ui.painter().set(backgrounds, egui::Shape::Vec(shapes));
         });

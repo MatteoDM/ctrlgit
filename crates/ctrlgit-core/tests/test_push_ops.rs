@@ -2203,6 +2203,21 @@ fn sync_push_refused__a_stale_replacement_that_sent_a_tag_records_it() {
         ctrlgit_core::ops::what_a_push_sent(&error).as_deref(),
         Some("Pushed tag 'rel'")
     );
+    let sent = ctrlgit_core::ops::sent_beside_a_refused_branch;
+    assert_eq!(
+        sent(&error).as_deref(),
+        Some("The tag 'rel' was sent: only the branch was refused.")
+    );
+    let tag = |name: &str| format!(" * [new tag]         {name} -> {name}\n");
+    assert_eq!(
+        sent(&["a", "b", "c", "d", "e"].map(tag).concat()).as_deref(),
+        Some("The tags 'a', 'b', 'c' and 2 more were sent: only the branch was refused.")
+    );
+    assert_eq!(
+        sent(&(tag("a") + "   1111111..2222222  dev -> dev\n")).as_deref(),
+        Some("The tag 'a' and the branch 'dev' were sent: only the branch was refused.")
+    );
+    assert_eq!(sent(" ! [rejected] main -> main (fetch first)\n"), None);
     let local = vec![ctrlgit_core::types::NamedRef {
         name: "rel".to_string(),
         hash: git(&team.me, &["rev-parse", "rel^{commit}"]),
@@ -2215,6 +2230,37 @@ fn sync_push_refused__a_stale_replacement_that_sent_a_tag_records_it() {
         "the remote tag list knows 'rel' on origin: {:?}",
         seen.on_remotes
     );
+}
+
+/// `git fetch --all` leaves out the remotes with `skipFetchAll` or `skipDefaultUpdate`: their
+/// tags are not read after it either, as a remote reached only through a VPN would be waited for
+/// after every background fetch. A fetch of that remote alone reads them.
+#[test]
+fn sync_fetch__a_remote_that_fetch_all_skips_is_not_asked_for_its_tags() {
+    let team = team("skip_fetch_all");
+    let me = team.me.to_str().unwrap();
+    git(&team.origin, &["tag", "v1", "main"]);
+    let origin = team.origin.to_str().unwrap();
+    for name in ["away", "old.way", "kept"] {
+        git(&team.me, &["remote", "add", name, origin]);
+    }
+    git(&team.me, &["config", "remote.away.skipFetchAll", "true"]);
+    git(
+        &team.me,
+        &["config", "remote.old.way.skipDefaultUpdate", "yes"],
+    );
+    // The last of the two in the file counts, as git reads both into one.
+    git(&team.me, &["config", "remote.kept.skipFetchAll", "true"]);
+    git(
+        &team.me,
+        &["config", "remote.kept.skipDefaultUpdate", "false"],
+    );
+
+    ctrlgit_core::ops::fetch(me, false).expect("fetch");
+    let read = || ctrlgit_core::remote_tags::remote_tags_seen(me, &[]).read;
+    assert_eq!(read(), ["kept", "origin"]);
+    ctrlgit_core::ops::fetch_remote_named(me, "away", false).expect("fetch away");
+    assert_eq!(read(), ["away", "kept", "origin"]);
 }
 
 /// The tags `push.followTags` sends along are recorded as the remote's with one `git rev-parse`

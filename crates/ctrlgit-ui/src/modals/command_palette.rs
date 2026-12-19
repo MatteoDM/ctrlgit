@@ -168,6 +168,8 @@ pub struct PaletteContext {
     pub anything_hidden: bool,
     /// A diff is shown, whose Hex view can be toggled.
     pub diff_shown: bool,
+    /// It is an image's, which has a view of its own and no Hex one.
+    pub image_shown: bool,
     pub editor_available: bool,
     pub signoff: bool,
     pub sign_commits: bool,
@@ -780,12 +782,17 @@ impl PaletteCommand {
             PaletteCommand::UnmuteAllBranches => "unmute, mute", // glossary: old name
             PaletteCommand::ViewLfsLocks => "view locked files", // glossary: old name
             // GitLab's name, which its sidebar section and menus use (glossary: pull request).
-            PaletteCommand::CreatePullRequest => "create merge request, merge request",
+            PaletteCommand::CreatePullRequest => {
+                "create merge request, new merge request, new pull request, merge request"
+            }
             PaletteCommand::CheckoutPullRequest => {
                 "browse merge requests, check out merge request, merge requests"
             }
             PaletteCommand::RefreshPullRequests => "refresh merge requests, merge requests",
             PaletteCommand::TogglePullRequests => "toggle merge requests, merge requests",
+            PaletteCommand::ToggleCiStatus => {
+                "toggle ci status of commits and merge requests, ci status merge requests"
+            }
             _ => "",
         }
     }
@@ -1157,7 +1164,7 @@ impl PaletteCommand {
                 Some("Git LFS is not installed: install it (git-lfs), then restart CtrlGit")
             }
             ViewLfsLocks | LfsPrune | LfsPull | LfsFetchAll if !c.uses_lfs => Some(
-                "This repository does not use Git LFS: no pattern of the top-level .gitattributes has filter=lfs, and it has no LFS files",
+                "This repository does not use Git LFS: no .gitattributes has a pattern with filter=lfs, and it has no LFS files",
             ),
             Fetch | PruneRemotes | EditRemoteUrl | CheckoutPullRequest | RefreshPullRequests
                 if !c.has_remotes =>
@@ -1414,6 +1421,7 @@ impl PaletteCommand {
             ClearPathFilter if !c.path_filter => Some("The graph is not filtered by a path"),
             UnmuteAllBranches if !c.anything_hidden => Some("Nothing is hidden in the graph"),
             ToggleHexDiff if !c.diff_shown => Some("Open a file's diff first"),
+            ToggleHexDiff if c.image_shown => Some("An image has no hex view"),
             ToggleMarkdownPreview if !c.markdown_file => Some("Open a Markdown file (.md) first"),
             TakeFileFromBranch if !c.file_shown => Some("Open a file first"),
             TakeFileFromBranch if !c.other_refs => Some("No other branch or tag"),
@@ -2407,7 +2415,12 @@ fn paint_command_row(
         egui::Align::Min,
         title,
         font_body(),
-        if dimmed { text_dim() } else { text_primary() },
+        match row.command {
+            _ if dimmed => text_dim(),
+            // It replaces commits on the remote, as its button's color says.
+            PaletteCommand::ForcePush => crate::theme::warning(),
+            _ => text_primary(),
+        },
         right.get() - title_left,
     );
 }
@@ -2593,6 +2606,7 @@ mod tests {
             path_filter: true,
             anything_hidden: true,
             diff_shown: true,
+            image_shown: false,
             editor_available: true,
             signoff: false,
             sign_commits: false,
@@ -2839,6 +2853,17 @@ mod tests {
         assert_eq!(
             first("toggle merge requests"),
             PaletteCommand::TogglePullRequests
+        );
+        // The words of GitLab's own button, and the CI status of its requests (the targeted
+        // review of 0.33, minor 13).
+        assert_eq!(
+            first("new merge request"),
+            PaletteCommand::CreatePullRequest
+        );
+        assert_eq!(first("new pull request"), PaletteCommand::CreatePullRequest);
+        assert_eq!(
+            first("ci status merge requests"),
+            PaletteCommand::ToggleCiStatus
         );
         // "merge" alone finds every command whose title says merge before these.
         let rows = palette.command_rows("merge");

@@ -133,7 +133,7 @@ pub fn read_again(ctx: &egui::Context) {
 /// The files of `targets` Git LFS tracks, as git's attributes say
 /// ([`ctrlgit_core::ops::lfs_tracked_by_attributes`]: a `.gitattributes` of a folder too, the
 /// targeted review of 0.33, I4), `None` until they are read: once for the menu opened on them.
-/// Without in-process reads, the top-level patterns ([`ctrlgit_core::ops::lfs_tracked`]).
+/// Without in-process reads, git says it ([`ctrlgit_core::ops::lfs_tracked_by_git`]).
 /// Asked on every frame the menu is open: the selection, of any size, is hashed there and copied
 /// only for a read.
 pub fn tracked(ctx: &egui::Context, root: &str, targets: &[String]) -> Option<Arc<Vec<String>>> {
@@ -144,8 +144,7 @@ pub fn tracked(ctx: &egui::Context, root: &str, targets: &[String]) -> Option<Ar
         let (root, targets) = (root.to_string(), targets.to_vec());
         move || {
             ctrlgit_core::ops::lfs_tracked_by_attributes(&root, &targets).unwrap_or_else(|| {
-                let lfs = ctrlgit_core::ops::get_lfs_local_state(&root);
-                ctrlgit_core::ops::lfs_tracked(&lfs, targets.iter().map(String::as_str))
+                ctrlgit_core::ops::lfs_tracked_by_git(&root, &targets).unwrap_or_default()
             })
         }
     })

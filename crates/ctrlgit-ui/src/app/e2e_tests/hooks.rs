@@ -9,7 +9,7 @@ use crate::modals::command_palette::PaletteCommand;
 use ctrlgit_core::hooks::HookedOperation;
 
 /// Writes the hook `name`: `body` after a `#!/bin/sh` line.
-fn hook(repo: &Path, name: &str, body: &str) {
+pub(super) fn hook(repo: &Path, name: &str, body: &str) {
     let path = repo.join(".git/hooks").join(name);
     fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("write hook");
     #[cfg(unix)]

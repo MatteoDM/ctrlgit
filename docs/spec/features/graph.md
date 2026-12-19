@@ -717,9 +717,11 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   Branch '<origin/b>'…* (`branch.delete-remote`) for each remote branch; **Tags on This Commit** ▸ with *Delete Tag
   '<t>'…* and *Delete Tag '<t>' from Remote…* for each tag and *Delete All N Tags…* with two or more (`tag.delete`,
   `tag.delete-remote`); on a stash row, *Hide Stash 'stash@{N}' in Graph* (`graph.hide-ref`) and *Drop Stash…*
-  (`stash.drop`). Every entry that deletes is red. On a stash row there is no fast-forward, merge, rebase or reset: the
-  stash's commit, whose parent is the index, is no place for a branch (targeted review of 0.33, decision D4,
-  16/12/2026); its cherry-pick and revert stay (roadmap). The two submenus, as every menu that names a branch or a
+  (`stash.drop`). Every entry that deletes is red. On a stash row there is no fast-forward, merge, rebase, reset,
+  cherry-pick or revert: the stash's commit, a merge with the index, is no place for a branch (targeted review of
+  0.33, decision D4, 16/12/2026), and *Apply Stash* is the way to its changes (0.34 plan, phase 8). With a stash among
+  several commits selected, *Cherry-Pick N commit(s)...* and *Revert N commit(s)* are greyed: *A stash is selected:
+  apply it from STASHES*. The two submenus, as every menu that names a branch or a
   tag, are at most 420 points wide (`popup::within_window`; targeted review of 0.33, minor 1). The *Stashes (n)* submenu, with *Pop Latest Stash* and *Apply Latest
   Stash*, is on the uncommitted-changes (WIP) row's menu only, not on a commit's. An entry that cannot run is greyed
   with its reason, such as *A merge commit can't be dropped: revert it instead*. With several commits selected and the
@@ -728,8 +730,8 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   Squash into the oldest; greyed unless they follow each other on the branch checked out) and, after the rewrites
   (*Edit messages of N commits...*, *Drop N Commits...*) and *Compare these two commits* for two, *Copy N Commit
   Hashes* (one per line, newest first; *Copied N commit hashes*); no entry that acts on one commit. *Copy Commit
-  Message* copies the whole message, read once (*Copied commit message*); *Copy Subject* its first line (*Copied commit
-  subject*).
+  Message* copies the whole message, read once (*Copied the commit message*); *Copy Subject* its first line (*Copied the
+  commit subject*).
 - **Thread**: whether a commit is on the current branch is answered from the loaded rows, else asked once on a thread
   (*Finding out whether this commit is on the current branch…* meanwhile) and kept for 64 commits.
 - **Uses**: the cards named above.
@@ -739,7 +741,7 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   `crates/ctrlgit-ui/src/graph/canvas.rs::two_compared_commits_go_from_the_older_to_the_newer`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::graph_commit_menu__deletions_are_last_in_submenus_of_their_own`,
   `branches.rs::graph_commit_menu__has_only_what_acts_on_the_commit`,
-  `branches.rs::graph_commit_menu__a_stash_row_offers_no_fast_forward_merge_rebase_or_reset`,
+  `branches.rs::graph_commit_menu__a_stash_row_offers_nothing_that_takes_its_commit_for_one_of_the_history`,
   `e2e_tests/menus.rs::graph_commit_menu__the_branches_and_tags_submenus_keep_to_420_points`.
 
 Acceptance:
@@ -749,6 +751,8 @@ Acceptance:
 - [ ] A commit's menu has no *Stashes (n)*; the WIP row's has it.
 - [ ] With HEAD detached, *Reset 'HEAD' to Here* is greyed and says *HEAD is detached: check out a branch to reset it*;
       stopped in a rebase, it is not.
+- [ ] The menu of a stash's row has no *Cherry-Pick* and no *Revert*; with the stash and a commit selected, both are
+      greyed and say *A stash is selected: apply it from STASHES*.
 - [ ] With two commits selected, the menu offers *Compare these two commits*.
 - [ ] With three commits selected, the menu on one of them offers *Cherry-Pick 3 commit(s)...*, *Revert 3 commit(s)*,
       *Squash 3 Commits...* and *Copy 3 Commit Hashes*, and neither *Reset '<branch>' to Here* nor *Check Out Commit

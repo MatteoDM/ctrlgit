@@ -393,15 +393,15 @@ impl CtrlGitApp {
             }
             SidebarAction::CopyBranchName(name) => {
                 ctx.copy_text(name.clone());
-                self.set_status(format!("Copied branch name: {}", name));
+                self.set_status(format!("Copied the branch name: {name}"));
             }
             SidebarAction::CopyPath(path) => {
                 ctx.copy_text(path.clone());
-                self.set_status(format!("Copied path: {path}"));
+                self.set_status(format!("Copied the relative path: {path}"));
             }
             SidebarAction::CopyTagName(name) => {
                 ctx.copy_text(name.clone());
-                self.set_status(format!("Copied tag name: {}", name));
+                self.set_status(format!("Copied the tag name: {name}"));
             }
             SidebarAction::ApplyStash(r) => {
                 self.run_git_action_async("Apply stash", move |root| {
@@ -584,8 +584,9 @@ impl CtrlGitApp {
                 }
             }
             SidebarAction::CopyPullRequestUrl(url) => {
+                let said = format!("Copied the pull request's URL: {url}");
                 ctx.copy_text(url);
-                self.set_status("PR URL copied to clipboard");
+                self.set_status(said);
             }
             SidebarAction::OpenIntegrationsSettings => {
                 self.settings_state.active_category =
@@ -702,7 +703,7 @@ impl CtrlGitApp {
             }
             BranchAction::CopyName(name) => {
                 ctx.copy_text(name.clone());
-                self.set_status(format!("Copied branch name: {name}"));
+                self.set_status(format!("Copied the branch name: {name}"));
             }
             BranchAction::ExportArchive(name) => {
                 self.open_export_archive_prompt(&name);
@@ -720,13 +721,9 @@ impl CtrlGitApp {
                 self.active_tab = AppTab::Compare;
             }
             BranchAction::ForceDeletePrompt(name) => {
-                self.open_dialog(
-                    self.repo_root.clone(),
-                    PromptModal::DeleteBranchConfirm {
-                        name,
-                        unmerged: true,
-                    },
-                );
+                let root = self.repo_root.clone();
+                let commits = prompt_modal::BranchCommitsRead::start(&self.repaint, &root, &name);
+                self.open_dialog(root, PromptModal::DeleteBranchConfirm { name, commits });
             }
             BranchAction::SetUpstreamPrompt(branch) => self.set_upstream_prompt(branch),
             BranchAction::UnsetUpstream(branch) => self.unset_upstream_of(branch),
@@ -794,23 +791,27 @@ impl CtrlGitApp {
         let reading = tips.is_some();
         let answer = std::sync::Arc::new(std::sync::OnceLock::new());
         let (given, root, ctx) = (answer.clone(), self.repo_root.clone(), ctx.clone());
+        let stop = std::sync::Arc::new(crate::branch_menu::StopRead::default());
+        let stopped = stop.0.clone();
         let started = std::thread::Builder::new()
             .name("ctrlgit-drop-menu".into())
             .spawn(move || {
-                let counts = tips.and_then(|(s, t)| {
-                    ctrlgit_core::ops::commits_apart(&root, &s, &t)
-                        .inspect_err(|e| log::warn!("reading how two branches stand: {e}"))
-                        .ok()
-                        .map(|(only_s, only_t)| (s, t, only_s, only_t))
-                });
-                let merge_commits = branches
-                    .into_iter()
-                    .filter(|branch| ctrlgit_core::ops::merge_always_commits(&root, branch))
-                    .collect();
-                let _ = given.set(DropReadAnswer {
-                    counts,
-                    merge_commits,
-                });
+                let _ = given.set(ctrlgit_core::git::exec::cancellable(stopped, || {
+                    let histories = tips.and_then(|(s, t)| {
+                        ctrlgit_core::ops::histories_of(&root, &s, &t)
+                            .inspect_err(|e| log::warn!("reading how two branches stand: {e}"))
+                            .ok()
+                            .map(|(s_in_t, t_in_s)| (s, t, s_in_t, t_in_s))
+                    });
+                    let merge_commits = branches
+                        .into_iter()
+                        .filter(|branch| ctrlgit_core::ops::merge_always_commits(&root, branch))
+                        .collect();
+                    DropReadAnswer {
+                        histories,
+                        merge_commits,
+                    }
+                }));
                 ctx.request_repaint();
             });
         // Without the thread, the menu stays as the rows say: every action where they can't tell.
@@ -834,6 +835,7 @@ impl CtrlGitApp {
                 source: source.clone(),
                 target: target.clone(),
                 answer,
+                stop,
             });
         }
         Some(menu)
@@ -1188,6 +1190,11 @@ impl CtrlGitApp {
                 || self.hide_stashes,
             diff_shown: self.inspector_state.selected_file.is_some()
                 && self.inspector_state.diff_content.is_some(),
+            image_shown: self
+                .inspector_state
+                .selected_file
+                .as_ref()
+                .is_some_and(|file| is_image_path(&file.path)),
             editor_available: ctrlgit_core::is_editor_available(&self.config.editor_command),
             signoff: self.inspector_state.signoff,
             sign_commits: self.inspector_state.gpg_sign,

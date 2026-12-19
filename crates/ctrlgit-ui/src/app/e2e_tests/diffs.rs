@@ -2662,6 +2662,41 @@ fn e2e_a_text_file_opens_as_text_and_hex_stays_with_the_file_it_was_chosen_for()
     );
 }
 
+/// An image has its own view and no hex one: the palette's command says so instead of *Hex diff
+/// viewer enabled* over the image (0.34 plan, phase 8; the bar has no *Hex* there).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn diff_hex_diff__e2e_over_an_image_the_palette_says_there_is_no_hex_view() {
+    run_isolated!(
+        "diff_hex_diff__e2e_over_an_image_the_palette_says_there_is_no_hex_view",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("logo.png"), b"\x89PNG\r\n\x1a\n\x00").expect("write logo.png");
+            let mut d = Driver::open(&repo);
+            d.click_label("logo.png");
+            d.run_until("the image's diff", |app| {
+                app.inspector_state
+                    .selected_file
+                    .as_ref()
+                    .is_some_and(|f| f.path == "logo.png")
+                    && app.inspector_state.diff_content.is_some()
+            });
+            d.settle();
+            d.key(Key::P, Modifiers::CTRL | Modifiers::SHIFT);
+            d.type_text("hex diff");
+            d.settle();
+            assert!(
+                d.has("An image has no hex view"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.hex_diff_override.is_none());
+        }
+    );
+}
+
 #[test]
 fn e2e_hex_and_binary_diff_viewer() {
     run_isolated!("e2e_hex_and_binary_diff_viewer", |area| {
@@ -4112,6 +4147,116 @@ fn lfs_lock__a_file_a_folders_gitattributes_tracks_can_be_locked_from_changes() 
             assert!(!shows(&d, crate::labels::LOCK_LFS_FILE));
             assert!(shows(&d, "Track '*.txt' with Git LFS"));
         }
+    );
+}
+
+/// A repository whose `topic` has two commits, the first in conflict with `main`, with the
+/// cherry-pick of both started in the window and stopped at the first.
+fn stopped_cherry_pick_of_two(area: &Path) -> (PathBuf, Driver) {
+    let repo = fixture_repo(area);
+    git(&repo, &["stash", "-q"]);
+    git(&repo, &["checkout", "-qb", "topic", "HEAD~1"]);
+    fs::write(repo.join("a.txt"), "one\ntopic\n").unwrap();
+    git(&repo, &["commit", "-qam", "topic clash"]);
+    fs::write(repo.join("two.txt"), "two\n").unwrap();
+    git(&repo, &["add", "two.txt"]);
+    git(&repo, &["commit", "-qm", "topic two"]);
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["stash", "pop", "-q"]);
+    let mut d = Driver::open(&repo);
+    d.app.selected_hashes = ["topic", "topic~1"]
+        .iter()
+        .map(|rev| git_stdout(&repo, &["rev-parse", rev]).trim().to_string())
+        .collect();
+    d.context_click_label("topic two");
+    d.click_label("\u{E830} Cherry-Pick 2 commit(s)...");
+    d.target("Start Cherry-Pick").expect("the editor is shown");
+    d.click_label("Start Cherry-Pick");
+    d.run_until("the cherry-pick to stop", |app| {
+        app.rebase_editor.is_none()
+            && jobs_and_their_refresh_done(app)
+            && app
+                .repo_state
+                .as_ref()
+                .is_some_and(|repo| repo.operation.is_some() && !repo.working.conflicts.is_empty())
+    });
+    d.settle();
+    d.key(Key::Escape, Modifiers::NONE);
+    d.settle();
+    (repo, d)
+}
+
+/// A cherry-pick that stops and is continued to its end selects the commits made and says how
+/// many, as one that never stopped (the targeted review of 0.33, minor 26).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn pick_cherry_pick__e2e_one_continued_after_a_conflict_selects_and_counts_the_commits_made() {
+    run_isolated!(
+        "pick_cherry_pick__e2e_one_continued_after_a_conflict_selects_and_counts_the_commits_made",
+        |area| {
+            let (repo, mut d) = stopped_cherry_pick_of_two(area);
+            fs::write(repo.join("a.txt"), "both\n").unwrap();
+            git(&repo, &["add", "a.txt"]);
+            d.app.refresh_state();
+            d.run_until("the conflict to be resolved", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.is_empty())
+            });
+            d.settle();
+            d.click_label("Continue Cherry-pick");
+            d.run_until("the cherry-pick to finish", |app| {
+                !app.git_action_running()
+                    && jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            d.settle();
+            let made: HashSet<String> = ["main", "main~1"]
+                .iter()
+                .map(|rev| git_stdout(&repo, &["rev-parse", rev]).trim().to_string())
+                .collect();
+            assert_eq!(status_text(&d.app), "Cherry-picked 2 commits onto main.");
+            assert_eq!(d.app.selected_hashes, made);
+        },
+    );
+}
+
+/// The same when the commit it stopped at is skipped: the other one is selected and counted;
+/// and nothing when it is aborted.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn pick_cherry_pick__e2e_one_that_skips_a_commit_selects_and_counts_the_others() {
+    run_isolated!(
+        "pick_cherry_pick__e2e_one_that_skips_a_commit_selects_and_counts_the_others",
+        |area| {
+            let (repo, mut d) = stopped_cherry_pick_of_two(area);
+            let clash = git_stdout(&repo, &["rev-parse", "--short", "topic~1"]);
+            d.click_label(&format!("Skip commit {}", clash.trim()));
+            d.settle();
+            d.click_label("Skip commit");
+            d.run_until("the cherry-pick to finish", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            d.settle();
+            let made = git_stdout(&repo, &["rev-parse", "main"]).trim().to_string();
+            assert_eq!(
+                status_text(&d.app),
+                format!(
+                    "Skipped commit {}. Cherry-picked 1 commit onto main.",
+                    clash.trim()
+                )
+            );
+            assert_eq!(d.app.selected_hashes, HashSet::from([made]));
+        },
     );
 }
 

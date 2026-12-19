@@ -96,9 +96,11 @@ pub const APPLY_STASH_DOES: &str = "Apply the stash's changes and keep it in the
 pub const POP_STASH_DOES: &str = "Apply the stash's changes and remove it from the list";
 /// What *Drop Stash…* does, for its tooltip.
 pub const DROP_STASH_DOES: &str = "Remove the stash from the list, after asking";
+/// The message of a quick stash.
+pub const QUICK_STASH_MESSAGE: &str = "CtrlGit quick stash";
 /// What *Quick Stash* does, for its tooltip.
 pub const QUICK_STASH_DOES: &str =
-    "Stash every change, untracked files included, without a message";
+    "Stash every change, untracked files included, with the message 'CtrlGit quick stash'";
 /// Several stashes picked in STASHES.
 pub fn drop_stashes(count: usize) -> String {
     format!("Drop {count} Stashes…")

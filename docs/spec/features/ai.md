@@ -148,10 +148,11 @@ not in the list can still be typed.
     the models whose `supportedGenerationMethods` has `generateContent`, without the `models/` of their names.
   - Ollama: `GET {base}/api/tags`, the endpoint without a final `/api/generate`: the models pulled to this computer,
     and those of Ollama's cloud signed in to.
-  - Antigravity: `agy models` (a line per model: its name, then its description after two spaces or more); Codex:
-    `codex debug models` (the JSON catalog, only those of `visibility` `list` (or of none), in its `priority` order). Each in an
+  - Antigravity: `agy models` (a line per model: its name, then its description after two spaces or more; a page that
+    asks to sign in, with a link, is no list); Codex: `codex debug models` (the JSON catalog, found among what else
+    it prints, only those of `visibility` `list` (or of none), in its `priority` order). Each in an
     empty folder of its own, with no prompt.
-  - At most 20 pages; 30 seconds for each request or program.
+  - At most 20 pages, and none after one that repeats the last cursor; a model listed twice is shown once; 30 seconds for each request or program.
 - **Plan**: nothing changes; the list is kept for the session, by provider, endpoint and recipient.
 - **Thread**: background (`ctrlgit-ai-models`): *Asking for the models…* in the list and under the field.
 - **After**: the list, with a filter, each model by its name and its provider's description on hover; a click fills
@@ -171,7 +172,10 @@ not in the list can still be typed.
   `ai_models__gemini_keeps_what_answers_generate_content_without_the_models_prefix`,
   `ai_models__ollama_lists_its_models_beside_the_generate_address`, `ai_models__a_refusal_is_said_in_the_providers_words`,
   `ai_models__antigravity_lists_each_name_of_agy_models_as_it_is`,
+  `ai_models__a_sign_in_with_a_link_is_not_a_list_of_models`,
   `ai_models__codex_lists_its_catalog_without_the_hidden_ones_in_its_order`,
+  `ai_models__codex_is_read_past_what_it_prints_around_its_catalog`,
+  `ai_models__a_list_whose_cursor_does_not_move_is_asked_once_more_and_not_repeated`,
   `ai_models__only_the_clis_with_a_command_that_lists_them_are_asked`),
   `crates/ctrlgit-core/tests/ai_recipient.rs::ai_provider__a_model_typed_reaches_each_cli_as_it_is_and_their_lists_come_from_them`,
   `crates/ctrlgit-ui/src/app/e2e_tests/tools.rs::ai_models__e2e_the_list_comes_from_the_provider_and_the_name_goes_as_it_is`,

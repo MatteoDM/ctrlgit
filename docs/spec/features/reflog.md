@@ -218,13 +218,13 @@ Copies the entry's full commit hash, or its selector (`HEAD@{2}`), to the clipbo
 - **Function**: none in the core.
 - **Implemented in**: the `ReflogAction` copy arms (`app/reflog_view.rs`).
 - **Entry points**: *Copy Commit Hash*, *Copy Reflog Selector* (not on a lost commit) in an entry's menu.
-- **After**: *Copied commit hash: <hash>*; *Copied reflog selector: HEAD@{2}*.
+- **After**: *Copied the commit hash: <hash>*; *Copied the reflog selector: HEAD@{2}*.
 - **Tested by**: *none*
 
 Acceptance:
 
-- [ ] *Copy Reflog Selector* on the third entry of `HEAD` puts `HEAD@{2}` on the clipboard and says *Copied reflog
-      selector: HEAD@{2}*.
+- [ ] *Copy Reflog Selector* on the third entry of `HEAD` puts `HEAD@{2}` on the clipboard and says *Copied the
+      reflog selector: HEAD@{2}*.
 - [ ] *Copy Commit Hash* puts the 40-character hash on the clipboard.
 - [ ] A lost commit's menu has no *Copy Reflog Selector*.
 

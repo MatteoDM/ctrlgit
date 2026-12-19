@@ -108,10 +108,47 @@ pub fn parse_ls_remote_tags(output: &str) -> BTreeMap<String, String> {
     direct
 }
 
-/// Re-reads the tags of every remote. A remote that cannot be reached keeps its previous list;
-/// the call fails only when no remote answered.
+/// Re-reads the tags of every remote `git fetch --all` reads ([`skipped_by_fetch_all`]). A
+/// remote that cannot be reached keeps its previous list; the call fails only when no remote
+/// answered.
 pub fn refresh_remote_tags(root: &str) -> AppResult<()> {
-    refresh_where(root, |_| true)
+    refresh_remote_tags_except(root, &[])
+}
+
+/// The remotes `git fetch --all` leaves out: `remote.<name>.skipFetchAll`, or its older name
+/// `skipDefaultUpdate`, the last of the two that git reads. A value git refuses leaves out none.
+fn skipped_by_fetch_all(root: &str) -> HashSet<String> {
+    const KEYS: [&str; 2] = [".skipfetchall", ".skipdefaultupdate"];
+    let set = crate::repo::read_or_git(
+        root,
+        crate::git::inproc::remotes_skipped_by_fetch_all,
+        &[
+            "config",
+            "--type=bool",
+            "--get-regexp",
+            r"^remote\..*\.(skipfetchall|skipdefaultupdate)$",
+        ],
+    )
+    .unwrap_or_default();
+    let mut skipped = HashSet::new();
+    for line in set.lines() {
+        let Some((key, value)) = line.rsplit_once(' ') else {
+            continue;
+        };
+        let Some(remote) = key.strip_prefix("remote.").and_then(|key| {
+            KEYS.iter()
+                .find_map(|suffix| key.strip_suffix(suffix))
+                .map(str::to_string)
+        }) else {
+            continue;
+        };
+        if value == "true" {
+            skipped.insert(remote);
+        } else {
+            skipped.remove(&remote);
+        }
+    }
+    skipped
 }
 
 /// [`refresh_remote_tags`] of `only` when given (the remote a pull fetched from: one
@@ -124,7 +161,10 @@ pub fn refresh_remote_tags_of(root: &str, only: Option<&str>) -> AppResult<()> {
 /// [`refresh_remote_tags`] of the remotes but `failed` (those a fetch could not reach just
 /// now: asking them again would wait for the same timeout); theirs stay as last read.
 pub fn refresh_remote_tags_except(root: &str, failed: &[String]) -> AppResult<()> {
-    refresh_where(root, |remote| !failed.iter().any(|f| f == remote))
+    let skipped = skipped_by_fetch_all(root);
+    refresh_where(root, |remote| {
+        !skipped.contains(remote) && !failed.iter().any(|f| f == remote)
+    })
 }
 
 fn refresh_where(root: &str, read: impl Fn(&str) -> bool) -> AppResult<()> {

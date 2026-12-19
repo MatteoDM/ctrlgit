@@ -958,6 +958,7 @@ impl CtrlGitApp {
         self.follow_commit_gpg_sign();
         self.redo_available = false;
         self.selected_hashes.clear();
+        self.forget_follow_from();
         self.commit_detail = None;
         self.multi_commit_detail = None;
         self.inspector_state.selected_file = None;
@@ -1110,12 +1111,9 @@ impl CtrlGitApp {
         }
 
         // Track in recent_repos & repo_groups
-        self.config.ensure_repo_in_group(&path, None);
+        self.config.list_opened_repo(&path);
         self.config.last_opened_repo = Some(path.clone());
         self.remember_open_tabs();
-        if self.config.recent_repos.len() > 15 {
-            self.config.recent_repos.truncate(15);
-        }
         self.save_settings();
 
         if self.config.auto_open_in_editor

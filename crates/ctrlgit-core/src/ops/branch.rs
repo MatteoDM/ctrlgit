@@ -1055,6 +1055,72 @@ pub fn delete_branch(root: &str, name: &str, force: bool) -> AppResult<()> {
     Ok(())
 }
 
+/// What deleting a branch would leave of its commits ([`commits_of_a_branch`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BranchCommits {
+    /// Its tip, in full: what a branch made again starts from.
+    pub tip: String,
+    /// How many of its commits no other branch, tag or remote branch has, nor `HEAD`: nothing
+    /// names them once the branch is gone, and git deletes them when it cleans up.
+    pub alone: usize,
+    /// With none of those, a branch, a remote branch or a tag that has them all, when one does.
+    pub also_in: Option<String>,
+}
+
+/// Where the commits of local branch `name` are besides it, for the question of a forced
+/// deletion (`git branch -D`, which says nothing of it): `git rev-list --count` of the branch
+/// without every other ref, then `git for-each-ref --contains` when none is left out. Two or
+/// three git processes that may walk the history: on a thread.
+pub fn commits_of_a_branch(root: &str, name: &str) -> AppResult<BranchCommits> {
+    not_an_option(name, "branch name")?;
+    let full = format!("refs/heads/{name}");
+    let tip = git_exec(root, &["rev-parse", "--verify", &full])?
+        .trim()
+        .to_string();
+    // `--exclude` is for the next `--branches` alone, and takes the name without `refs/heads/`.
+    let exclude = format!("--exclude={name}");
+    let count = |head: &[&str]| {
+        let mut args = vec!["rev-list", "--count", &tip, "--not", &exclude, "--branches"];
+        args.extend(["--tags", "--remotes"]);
+        args.extend(head);
+        git_exec(root, &args)
+    };
+    // No commit at `HEAD` yet (an orphan branch just started): without it.
+    let alone = count(&["HEAD"]).or_else(|_| count(&[]))?;
+    let alone = alone.trim().parse().map_err(|_| {
+        crate::AppError::GitError(format!("git rev-list --count said '{}'", alone.trim()))
+    })?;
+    let mut also_in = None;
+    if alone == 0 {
+        let contains = format!("--contains={tip}");
+        let refs = git_exec(
+            root,
+            &[
+                "for-each-ref",
+                &contains,
+                "--format=%(refname)",
+                "refs/heads/",
+                "refs/remotes/",
+                "refs/tags/",
+            ],
+        )?;
+        also_in = refs
+            .lines()
+            .filter(|r| *r != full && !(r.starts_with("refs/remotes/") && r.ends_with("/HEAD")))
+            .find_map(|r| {
+                ["refs/heads/", "refs/remotes/", "refs/tags/"]
+                    .iter()
+                    .find_map(|kind| r.strip_prefix(kind))
+            })
+            .map(str::to_string);
+    }
+    Ok(BranchCommits {
+        tip,
+        alone,
+        also_in,
+    })
+}
+
 pub fn rename_branch(root: &str, old_name: &str, new_name: &str) -> AppResult<()> {
     not_an_option(old_name, "branch name")?;
     not_an_option(new_name, "branch name")?;
@@ -1385,22 +1451,26 @@ pub fn delete_branches(root: &str, names: &[String], force: bool) -> AppResult<D
     Ok(done)
 }
 
-/// How many commits only `a` has and only `b` has (`git rev-list --left-right --count a...b`):
-/// one is in the other's history when it has none of its own. For the drop menu, when the
-/// loaded history can't tell; one process, on the caller's thread (never the window's).
-pub fn commits_apart(root: &str, a: &str, b: &str) -> AppResult<(usize, usize)> {
+/// Whether `a` is in `b`'s history and `b` in `a`'s (`git merge-base --is-ancestor`, once each
+/// way, the second only when the first is a no). For the drop menu, when the loaded history
+/// can't tell, on the caller's thread (never the window's): counting the commits between the two
+/// (`git rev-list --left-right --count`) took 1.2 s over the Linux kernel, where these take 54 ms.
+pub fn histories_of(root: &str, a: &str, b: &str) -> AppResult<(bool, bool)> {
     not_an_option(a, "commit")?;
     not_an_option(b, "commit")?;
-    let counts = git_exec(
-        root,
-        &["rev-list", "--left-right", "--count", &format!("{a}...{b}")],
-    )?;
-    let mut numbers = counts.split_whitespace().map(str::parse::<usize>);
-    match (numbers.next(), numbers.next()) {
-        (Some(Ok(only_a)), Some(Ok(only_b))) => Ok((only_a, only_b)),
-        _ => Err(AppError::General(format!(
-            "git rev-list said '{}' for {a}...{b}",
-            counts.trim()
-        ))),
-    }
+    let is_ancestor = |ancestor: &str, descendant: &str| {
+        match git_exec(root, &["merge-base", "--is-ancestor", ancestor, descendant]) {
+            Ok(_) => Ok(true),
+            // git's "no" says nothing.
+            Err(AppError::GitError(said)) if said == "git merge-base exited with status 1" => {
+                Ok(false)
+            }
+            Err(error) => Err(error),
+        }
+    };
+    Ok(if is_ancestor(a, b)? {
+        (true, false)
+    } else {
+        (false, is_ancestor(b, a)?)
+    })
 }

@@ -13,6 +13,11 @@ pub(super) type ReadAnswer = (
     Box<dyn FnOnce(&mut CtrlGitApp) + Send>,
 );
 
+/// Makes the next reads fail to start their thread, as a system out of threads does.
+#[cfg(test)]
+pub(super) static NO_THREAD: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
 impl CtrlGitApp {
     /// Runs `read` with the repository's root on a thread, then `then` with its answer on the
     /// UI thread, unless another repository was opened meanwhile.
@@ -27,36 +32,49 @@ impl CtrlGitApp {
     }
 
     /// [`Self::read_then`] in the repository at `root`: the one a dialog is about
-    /// (`app/dialog_runs.rs`), which is shown. The answer is applied only while it is.
+    /// (`app/dialog_runs.rs`), which is shown. The answer is applied only while it is. Whether the
+    /// thread started: without it no answer comes, as the status bar says.
     pub(super) fn read_then_in<T: Send + 'static>(
         &mut self,
         root: &str,
         name: impl Into<Cow<'static, str>>,
         read: impl FnOnce(&str) -> T + Send + 'static,
         then: impl FnOnce(&mut CtrlGitApp, T) + Send + 'static,
-    ) {
+    ) -> bool {
         let (root, name) = (root.to_string(), name.into());
         let shown = name.clone();
         let (tx, repaint) = (self.read_answers_tx.clone(), self.repaint.clone());
-        let spawned = std::thread::Builder::new()
-            .name(format!("ctrlgit-read-{name}"))
-            .spawn(move || {
-                let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&root)));
-                let apply: Box<dyn FnOnce(&mut CtrlGitApp) + Send> = match read {
-                    Ok(value) => Box::new(move |app| then(app, value)),
-                    Err(_) => {
-                        let name = name.clone();
-                        Box::new(move |app| {
-                            app.set_status(format!("Could not read the {name}: the read stopped"))
-                        })
-                    }
-                };
-                let _ = tx.send((root, name, apply));
-                repaint.request_repaint();
-            });
+        let builder = std::thread::Builder::new().name(format!("ctrlgit-read-{name}"));
+        let read_and_answer = move || {
+            let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&root)));
+            let apply: Box<dyn FnOnce(&mut CtrlGitApp) + Send> = match read {
+                Ok(value) => Box::new(move |app| then(app, value)),
+                Err(_) => {
+                    let name = name.clone();
+                    Box::new(move |app| {
+                        app.set_status(format!("Could not read the {name}: the read stopped"))
+                    })
+                }
+            };
+            let _ = tx.send((root, name, apply));
+            repaint.request_repaint();
+        };
+        #[cfg(not(test))]
+        let spawned = builder.spawn(read_and_answer);
+        #[cfg(test)]
+        let spawned = match NO_THREAD.load(std::sync::atomic::Ordering::Relaxed) {
+            true => Err(std::io::Error::other("no thread left")),
+            false => builder.spawn(read_and_answer),
+        };
         match spawned {
-            Ok(_) => self.reads_pending += 1,
-            Err(error) => self.set_status(format!("Could not read the {shown}: {error}")),
+            Ok(_) => {
+                self.reads_pending += 1;
+                true
+            }
+            Err(error) => {
+                self.set_status(format!("Could not read the {shown}: {error}"));
+                false
+            }
         }
     }
 

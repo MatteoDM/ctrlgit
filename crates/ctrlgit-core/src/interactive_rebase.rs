@@ -993,6 +993,21 @@ pub fn is_cherry_pick_in_progress(git_dir: &Path) -> bool {
     !head.is_empty() && head == orig.trim()
 }
 
+/// The cherry-pick of the graph in progress in `root` ([`is_cherry_pick_in_progress`]): the tip
+/// it started from and the branch checked out then, `None` on a detached `HEAD`. Two small files
+/// of the Git directory, no git: read before a continue or a skip, which may take them away.
+pub fn cherry_pick_started_at(root: &str) -> Option<(String, Option<String>)> {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
+    if !is_cherry_pick_in_progress(&git_dir) {
+        return None;
+    }
+    let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    let tip = read("rebase-merge/orig-head")?.trim().to_string();
+    let branch = read("rebase-merge/head-name")
+        .and_then(|name| name.trim().strip_prefix("refs/heads/").map(str::to_string));
+    Some((tip, branch))
+}
+
 /// Whether `git reset --keep` refused because uncommitted changes are in the way ("Entry 'f' not
 /// uptodate", "would be overwritten").
 pub(crate) fn keep_refused(message: &str) -> bool {

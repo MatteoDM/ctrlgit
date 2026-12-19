@@ -1145,7 +1145,7 @@ fn branch_drag_and_drop__a_rebase_of_another_branch_replacing_tracked_files_by_f
 
 /// The residue of I1 of the review of 0.32: a branch whose tip is past the page loaded can't be
 /// placed by the rows. The menu says it reads, asks git on a thread
-/// (`git rev-list --left-right --count`), then offers what git's answer says: the fast-forward of
+/// (`git merge-base --is-ancestor`, once each way), then offers what git's answer says: the fast-forward of
 /// a branch only behind, the merge of one diverged, never both fast-forwards.
 #[test]
 fn branch_drag_and_drop__tips_past_the_page_are_placed_by_git_on_a_thread() {
@@ -1241,6 +1241,49 @@ fn branch_drag_and_drop__tips_past_the_page_are_placed_by_git_on_a_thread() {
                 offers(&labels, MERGE) && offers(&labels, REBASE),
                 "{labels:?}"
             );
+            // Asked with what git answers in milliseconds on a long history, not by counting it.
+            let asked: Vec<String> = ctrlgit_core::get_git_command_log()
+                .into_iter()
+                .map(|entry| entry.command)
+                .collect();
+            assert!(
+                asked.iter().any(|c| c.contains("merge-base --is-ancestor")),
+                "{asked:#?}"
+            );
+            assert!(
+                !asked.iter().any(|c| c.contains("rev-list --left-right")),
+                "{asked:#?}"
+            );
+            d.key(Key::Escape, Modifiers::NONE);
+
+            // Closed while git reads, the menu stops it: a git that would answer in a minute.
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let (slow, started) = (area.join("slow-git"), area.join("started"));
+                fs::write(
+                    &slow,
+                    format!(
+                        "#!/bin/sh\ncase \"$*\" in *--is-ancestor*) : > '{}'; exec sleep 60;; esac\nexec git \"$@\"\n",
+                        started.display()
+                    ),
+                )
+                .expect("write the slow git");
+                fs::set_permissions(&slow, fs::Permissions::from_mode(0o755)).expect("chmod");
+                d.app.config.git_use_custom_executable = true;
+                d.app.config.git_executable_path = slow.to_string_lossy().into_owned();
+                d.settle();
+                ctrlgit_core::clear_git_command_log();
+                d.drag_label_onto("Local branch diverged", "Local branch main");
+                d.run_until("git to start reading", |_| started.exists());
+                d.key(Key::Escape, Modifiers::NONE);
+                assert!(d.app.branch_drop_menu.is_none());
+                d.run_until("the read to stop", |_| {
+                    ctrlgit_core::get_git_command_log()
+                        .iter()
+                        .any(|entry| entry.command.contains("--is-ancestor") && !entry.success)
+                });
+            }
         },
     );
 }
