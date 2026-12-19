@@ -1083,22 +1083,22 @@ impl CtrlGitApp {
 
     /// What the command palette needs to know of the window to say which commands can run:
     /// read from what the app already holds, never git (it runs every frame the palette is
-    /// open). The one disk read is LFS's: `.gitattributes` and the store, at most every two
-    /// seconds (`lfs_local_state_cached`), and whether git-lfs is there, once per process.
+    /// open), nor the disk: what is looked up for it (Git LFS, the diff and merge tools, the AI's
+    /// programs) is on a thread, and counts as unknown until then.
     pub(crate) fn palette_context(&self) -> PaletteContext {
         let repo = self.repo_state.as_ref();
         let forge_remote = repo.is_some_and(crate::branch_menu::has_forge_remote);
         let health = self.repo_health();
         let to_drop = self.selected_commits_to_drop();
-        let lfs_installed = ctrlgit_core::ops::is_lfs_installed();
-        let uses_lfs = lfs_installed
-            && repo.is_some_and(|r| {
-                let lfs = crate::inspector::lfs_local_state_cached(&self.repaint, &r.root);
-                lfs.has_lfs_attributes || lfs.has_lfs_objects
-            });
+        // Read on a thread: `None` while it is.
+        let lfs =
+            repo.and_then(|r| crate::inspector::lfs_reads::local_state(&self.repaint, &r.root));
         PaletteContext {
-            lfs_installed,
-            uses_lfs,
+            lfs_unread: repo.is_some() && lfs.is_none(),
+            lfs_installed: lfs.as_ref().is_some_and(|lfs| lfs.installed),
+            uses_lfs: lfs.is_some_and(|lfs| {
+                lfs.installed && (lfs.has_lfs_attributes || lfs.has_lfs_objects)
+            }),
             has_repo: repo.is_some(),
             has_commits: repo.is_some_and(|r| r.head.is_some()),
             on_branch: repo.is_some_and(|r| r.head.is_some() && r.branch.is_some()),
@@ -1213,7 +1213,7 @@ impl CtrlGitApp {
                 .config
                 .ai
                 .feature_off(ctrlgit_core::ai::AiFeature::CommitMessages)
-                .or_else(|| self.config.ai.missing_model()),
+                .or_else(|| crate::ai_programs::missing_model(&self.repaint, &self.config.ai)),
             diff_tool_file: self.shown_diff_for_diff_tool().is_some(),
             commit_shown: self.commit_detail.is_some() || self.multi_commit_detail.is_some(),
             // Looked up on a thread while the palette shows: unknown counts as there.
@@ -1262,6 +1262,8 @@ impl CtrlGitApp {
                 .is_empty(),
             first_parent: self.first_parent_history(),
             line_history: self.line_history_target().err(),
+            blame_unavailable: self.blame_on_screen().err(),
+            blame_shown: self.blame_shown(),
             selected_commits: to_drop.len(),
             worktree_selected: self.selected_hashes.contains("WORKTREE"),
             // The graph's answers over the rows it holds (no git): one walk from HEAD, kept.
@@ -1956,6 +1958,10 @@ impl CtrlGitApp {
             PaletteCommand::ToggleMarkdownPreview => {
                 self.toggle_markdown_preview();
             }
+            PaletteCommand::ToggleBlame => match self.blame_on_screen() {
+                Ok(target) => self.toggle_blame(target),
+                Err(why) => self.set_status(why),
+            },
             PaletteCommand::Undo => {
                 self.run_undo();
             }
@@ -2155,7 +2161,7 @@ impl CtrlGitApp {
             PaletteCommand::OpenReflog => {
                 self.active_tab = AppTab::Reflog;
                 self.bisect_open = false;
-                self.editor_file_path = None;
+                self.leave_file_view();
                 self.load_reflog_if_needed();
             }
             PaletteCommand::ApplyPatch => {

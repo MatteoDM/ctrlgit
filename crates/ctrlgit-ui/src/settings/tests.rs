@@ -1,41 +1,6 @@
 use super::*;
 
 #[test]
-fn the_git_on_path_is_looked_up_once_not_every_frame() {
-    let ctx = egui::Context::default();
-    let mut config = CtrlGitConfig::default();
-    let mut state = SettingsState::default();
-    let mut frame = |state: &mut SettingsState| {
-        let mut texts = Vec::new();
-        let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
-            render_git_executable_row(ui, &mut config, state);
-        });
-        output.textures_delta.clear();
-        for clipped in &output.shapes {
-            if let egui::Shape::Text(text) = &clipped.shape {
-                texts.push(text.galley.text().to_string());
-            }
-        }
-        texts
-    };
-    frame(&mut state);
-    let found = state
-        .system_git
-        .clone()
-        .expect("looked up on the first frame");
-    assert_eq!(found, ctrlgit_core::git::exec::find_system_git().ok());
-    // What the page shows comes from that answer from then on: say git went missing.
-    state.system_git = Some(None);
-    for _ in 0..3 {
-        let texts = frame(&mut state);
-        assert!(
-            texts.iter().any(|t| t == "git was not found on PATH"),
-            "{texts:?}"
-        );
-    }
-}
-
-#[test]
 fn test_settings_categories_coverage() {
     let all = SettingsCategory::all();
     assert_eq!(all.len(), 14);

@@ -1,3 +1,4 @@
+pub mod ai_programs;
 pub mod app;
 pub mod askpass_dialog;
 pub mod avatars;

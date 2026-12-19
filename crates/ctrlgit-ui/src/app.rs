@@ -37,7 +37,7 @@ use crate::dialog::{
 use crate::graph::{GraphAction, GraphCanvasState, history_range, render_graph_canvas};
 use crate::icons::*;
 use crate::inspector::blame_view::{
-    BlameHeat, TextOptions, TextRequests, render_file_editor_view, render_interactive_blame,
+    BlameHeat, BlameRequests, TextOptions, TextRequests, render_blame, render_file_editor_view,
 };
 use crate::inspector::code_editor::{CodeEditor, EditTarget, EditorAction, render_code_editor};
 use crate::inspector::code_view::{CodeViewState, encoding_picker};
@@ -55,6 +55,7 @@ use crate::inspector::history_view::{
 use crate::inspector::image_diff::{
     ImageDiffState, is_image_path, is_raster_image_path, is_svg_path,
 };
+use crate::inspector::reading::FileText;
 use crate::inspector::{
     CommitTrees, InspectorAction, InspectorState, MultiCommitDetail, render_inspector,
 };
@@ -71,7 +72,6 @@ use crate::sidebar::{SidebarAction, SidebarState, render_sidebar};
 use crate::terminal::{TerminalDrawerState, render_terminal_drawer};
 use crate::theme::*;
 use crate::toolbar;
-use ctrlgit_core::types::FileBlameResult;
 use ctrlgit_core::{read_diff_images_raw_bytes, read_file_image_raw_bytes};
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, pos2, vec2};
 
@@ -561,26 +561,6 @@ fn diff_style_of(mode: DiffMode) -> &'static str {
     }
 }
 
-/// Which view asked for a file's blame.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum BlameTarget {
-    /// The file opened from the file browser.
-    Editor,
-    /// The file whose diff is open.
-    Diff,
-}
-
-/// (request id, repository root, file path, view, blame or error) from a background blame.
-type BlameMessage = (
-    u64,
-    String,
-    String,
-    BlameTarget,
-    Result<FileBlameResult, String>,
-);
-
-/// What a blame is about: a revision, `None` for the working tree, and the file's path there.
-type BlameSource = (Option<String>, String);
 /// (request id, repository, the bisect view or an error).
 type BisectMessage = (
     u64,
@@ -744,7 +724,7 @@ pub struct CtrlGitApp {
     /// name: a second one waits for no answer of its own (Delete held on a commit, a button
     /// double-clicked, review 2026-11-26, M11). The same read of another repository is not held
     /// back by it (R12).
-    reads_in_flight: HashSet<(String, &'static str)>,
+    reads_in_flight: HashSet<(String, std::borrow::Cow<'static, str>)>,
     /// The dialog whose **Browse…** opened the file picker answering on `patch_file_pick_rx`:
     /// its repository and number. The file picked goes to that dialog only, on screen or set
     /// aside (review 2026-11-26, R13).
@@ -844,10 +824,16 @@ pub struct CtrlGitApp {
     pub editor_file_path: Option<String>,
     /// The open file's text, shared so the view takes it each frame without copying it.
     pub editor_file_content: Option<std::sync::Arc<str>>,
+    /// The same text as the file view shows it, or why it has none yet: being read, or too
+    /// large to read unasked.
+    editor_file_text: FileText,
+    /// The read of the working-tree file of the file view in flight (`app/file_reads.rs`).
+    editor_reading: Option<file_reads::InFlight>,
     /// When and how large the working-tree file of the file view was when it was read: a
     /// refresh reads it again when these changed (review 2026-11-18, M18).
     editor_file_stamp: Option<(std::time::SystemTime, u64)>,
-    pub editor_blame_result: Option<FileBlameResult>,
+    /// The file view's blame.
+    pub editor_blame: file_reads::BlameView,
     pub editor_blame_active: bool,
     /// The file whose editor was drawn on the last frame ([`crate::inspector::code_editor::shown_editor`]),
     /// read once at the start of each frame: what Ctrl+F and the palette's *Edit: Find* search.
@@ -875,9 +861,8 @@ pub struct CtrlGitApp {
     /// The setting of the Mermaid diagrams last followed: a change resets the view's switch.
     mermaid_setting_seen: Option<bool>,
     pub diff_blame_active: bool,
-    pub diff_blame_result: Option<FileBlameResult>,
-    /// What `diff_blame_result` is, or is being read, about.
-    diff_blame_source: Option<BlameSource>,
+    /// The open diff's blame.
+    pub diff_blame: file_reads::BlameView,
     /// The diff's file shown whole instead of its changes: editable for a working-tree file,
     /// as committed for a commit's.
     pub diff_file_mode: bool,
@@ -888,8 +873,8 @@ pub struct CtrlGitApp {
     /// 2026-11-25, M22). Tried again when the file view is turned on, and after a refresh that
     /// read the working tree.
     pub(crate) editor_open_error: Option<(String, String)>,
-    /// The committed file the File mode shows: (revision, path, contents or why there are none).
-    diff_file_snapshot: Option<(String, String, Result<std::sync::Arc<str>, String>)>,
+    /// The committed file the File mode shows: (revision, path, its text).
+    diff_file_snapshot: Option<(String, String, FileText)>,
     /// The caret, selection and search of that read-only file.
     diff_file_view: CodeViewState,
     /// The diff's file shown as its history, and the file view's.
@@ -914,7 +899,7 @@ pub struct CtrlGitApp {
     /// The file named first has a diff too large to read unasked, of this many bytes.
     pub diff_too_large: Option<(String, u64)>,
     /// The files (repository, path) whose large diff the user asked to see anyway.
-    large_diffs_shown: HashSet<(String, String)>,
+    large_files_shown: HashSet<(String, String)>,
     /// Whether the diff view and the file view were open last frame: when one closes, it
     /// frees its layouts.
     views_open: (bool, bool),
@@ -931,8 +916,6 @@ pub struct CtrlGitApp {
     /// The encoding the open file was read in, and whether it has bytes it can't read.
     pub editor_encoding: &'static str,
     pub editor_has_invalid_text: bool,
-    blame_tx: crossbeam_channel::Sender<BlameMessage>,
-    blame_rx: crossbeam_channel::Receiver<BlameMessage>,
     /// The bisect view replaces the graph (while a bisect runs; the Graph tab hides it).
     pub bisect_open: bool,
     /// What the bisect view shows, read in the background each time the bisect refs or HEAD
@@ -943,7 +926,8 @@ pub struct CtrlGitApp {
     bisect_tx: crossbeam_channel::Sender<BisectMessage>,
     bisect_rx: crossbeam_channel::Receiver<BisectMessage>,
     /// The latest blame requested; older answers are ignored.
-    blame_request_id: u64,
+    /// The reads asked for the file view and the blames: each one's number.
+    file_reads_asked: u64,
     /// `(enabled, -w -M)` from Settings when the blames on screen were requested.
     blame_options: (bool, bool),
     multi_files_tx: crossbeam_channel::Sender<MultiFilesMessage>,
@@ -1529,7 +1513,6 @@ impl CtrlGitApp {
         let (diff_tool_tx, diff_tool_rx) = unbounded();
         let pull_requests_settings = (config.pull_requests_enabled, config.pull_requests_auto_load);
         let (diff_tx, diff_rx) = unbounded();
-        let (blame_tx, blame_rx) = unbounded();
         let (history_tx, history_rx) = unbounded();
         let (bisect_tx, bisect_rx) = unbounded();
         let (multi_files_tx, multi_files_rx) = unbounded();
@@ -1679,8 +1662,10 @@ impl CtrlGitApp {
 
             editor_file_path: None,
             editor_file_content: None,
+            editor_file_text: FileText::Text("".into()),
+            editor_reading: None,
             editor_file_stamp: None,
-            editor_blame_result: None,
+            editor_blame: file_reads::BlameView::default(),
             editor_blame_active: false,
             shown_editor: None,
             editor_edit_mode: false,
@@ -1704,28 +1689,25 @@ impl CtrlGitApp {
             history_requests: 0,
             history_tx,
             history_rx,
-            diff_blame_result: None,
-            diff_blame_source: None,
+            diff_blame: file_reads::BlameView::default(),
             file_encodings: HashMap::new(),
             diff_encoding: None,
             diff_has_invalid_utf8: false,
             diff_error: None,
             diff_too_large: None,
-            large_diffs_shown: HashSet::new(),
+            large_files_shown: HashSet::new(),
             diff_whitespace_hidden: None,
             views_open: (false, false),
             editor_view: CodeViewState::default(),
             editor_encoding: ctrlgit_core::encoding::UTF8,
             editor_has_invalid_text: false,
-            blame_tx,
-            blame_rx,
             bisect_open: false,
             bisect_view: None,
             bisect_view_key: None,
             bisect_request_id: 0,
             bisect_tx,
             bisect_rx,
-            blame_request_id: 0,
+            file_reads_asked: 0,
             blame_options,
             multi_files_tx,
             multi_files_rx,
@@ -2402,11 +2384,7 @@ impl CtrlGitApp {
     /// With Auto-prune on in Settings → Git LFS, deletes in the background the local LFS objects
     /// the retention period no longer keeps: after a background fetch, or a pull.
     fn lfs_auto_prune(&self) {
-        if !self.config.lfs_auto_prune
-            || self.repo_root.is_empty()
-            || !ctrlgit_core::ops::is_lfs_installed()
-            || !ctrlgit_core::ops::get_lfs_local_state(&self.repo_root).has_lfs_attributes
-        {
+        if !self.config.lfs_auto_prune || self.repo_root.is_empty() {
             return;
         }
         let (root, keep_days) = (
@@ -2416,6 +2394,12 @@ impl CtrlGitApp {
         std::thread::Builder::new()
             .name("ctrlgit-lfs-auto-prune".into())
             .spawn(move || {
+                // Both look at the disk: here, not where the fetch ended.
+                if !ctrlgit_core::ops::is_lfs_installed()
+                    || !ctrlgit_core::ops::get_lfs_local_state(&root).has_lfs_attributes
+                {
+                    return;
+                }
                 let _ = ctrlgit_core::ops::lfs_prune(&root, keep_days);
             })
             .ok();
@@ -2806,7 +2790,7 @@ impl CtrlGitApp {
         if self.merge_tool_picks_not_saved() {
             return false;
         }
-        self.editor_file_path = None;
+        self.leave_file_view();
         self.selected_hashes.clear();
         self.selected_hashes.insert("WORKTREE".to_string());
         self.commit_detail = None;
@@ -4481,7 +4465,7 @@ impl CtrlGitApp {
     /// those values (queued or ended since) is dropped, and the card asks again.
     fn read_git_config_shown(&mut self) {
         const NAME: &str = "git configuration shown in Settings";
-        let key = (self.repo_root.clone(), NAME);
+        let key = (self.repo_root.clone(), NAME.into());
         if self.reads_in_flight.contains(&key) {
             return;
         }
@@ -4992,9 +4976,6 @@ impl CtrlGitApp {
     pub fn open_editor_file(&mut self, path: String) {
         self.show_editor_file(path.clone());
         self.load_editor_file(&path);
-        if self.editor_blame_active {
-            self.request_blame(BlameTarget::Editor, path.clone(), (None, path));
-        }
     }
 
     /// The file view made ready for `path`, its text not read yet.
@@ -5007,12 +4988,13 @@ impl CtrlGitApp {
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
         self.diff_blame_active = false;
-        self.diff_blame_result = None;
+        self.diff_blame = file_reads::BlameView::default();
         self.editor_edit_mode = false;
         self.editor_from_files = false;
         self.editor_file_path = Some(path.clone());
         self.editor_view = CodeViewState::default();
-        self.editor_blame_result = None;
+        self.await_editor_text();
+        self.editor_blame = file_reads::BlameView::default();
         self.editor_blame_active &= !is_raster_image_path(&path);
         // A Markdown file opens as the last one was shown; the others as text.
         if crate::markdown::is_markdown_path(&path) && self.editor_preview {
@@ -6509,10 +6491,14 @@ impl eframe::App for CtrlGitApp {
                 .parent()
                 .filter(|dir| !dir.as_os_str().is_empty())
                 .map(std::path::Path::to_path_buf)
+                // The git on PATH, if it was looked up already: the dialog does not wait for it.
                 .or_else(|| {
-                    ctrlgit_core::git::exec::find_system_git()
-                        .ok()
-                        .and_then(|git| git.parent().map(std::path::Path::to_path_buf))
+                    let git = crate::tool_probe::get(&ctx, &crate::tool_probe::Probe::SystemGit);
+                    git?.ok().and_then(|git| {
+                        std::path::Path::new(&git.path)
+                            .parent()
+                            .map(std::path::Path::to_path_buf)
+                    })
                 });
             spawn_safe_file_dialog(
                 self.git_executable_pick_tx.clone(),
@@ -6735,35 +6721,6 @@ fn run_each(names: &[String], done: &str, one: impl Fn(&str) -> Result<(), Strin
             failed.join("; ")
         )
     }
-}
-
-/// The diff panel's place for a diff too large to read unasked (`size` bytes); `true` when the
-/// user asks to see it anyway.
-fn render_too_large_diff(ui: &mut egui::Ui, size: u64) -> bool {
-    let mut show = false;
-    ui.vertical_centered(|ui| {
-        ui.add_space(40.0);
-        ui.label(
-            egui::RichText::new(format!(
-                "This diff is too large to show ({}).",
-                ctrlgit_core::hex_diff::format_byte_size(size as usize)
-            ))
-            .font(font_heading())
-            .color(text_primary()),
-        );
-        ui.add_space(8.0);
-        ui.label(
-            egui::RichText::new(
-                "Its lines would take several times that in memory, and the window would stall \
-                 while they are laid out.",
-            )
-            .font(font_small())
-            .color(text_muted()),
-        );
-        ui.add_space(12.0);
-        show = ui.button("Show Anyway").clicked();
-    });
-    show
 }
 
 /// What the status bar says once when `config.json` was not read in full: what was lost and
@@ -7896,6 +7853,11 @@ mod tests {
             Some("API status")
         );
         app.open_editor_file("file.txt".into());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while app.editor_reading.is_some() && std::time::Instant::now() < deadline {
+            app.apply_read_answers();
+            std::thread::sleep(Duration::from_millis(5));
+        }
         assert_eq!(app.editor_file_content.as_deref(), Some("main contents\n"));
 
         app.open_repository(repo.to_string_lossy().into_owned());
@@ -8052,6 +8014,7 @@ mod create_pull_request;
 mod dialog_runs;
 mod diffs;
 mod external_tools;
+pub(crate) mod file_reads;
 mod git_autostash;
 mod git_check;
 mod git_view;

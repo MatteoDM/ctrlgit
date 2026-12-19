@@ -39,13 +39,21 @@ pub struct LfsState {
     pub files_not_downloaded: usize,
 }
 
+static LFS_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+
+/// What [`is_lfs_installed`] found, `None` while nobody has asked it: looks at nothing.
+pub fn lfs_looked_for() -> Option<bool> {
+    LFS_INSTALLED.get().copied()
+}
+
 /// Checks once per process whether `git-lfs` is available: on `PATH`, or next to the git
 /// CtrlGit runs ([`lfs_next_to_git`]), where Git for Windows keeps it.
 pub fn is_lfs_installed() -> bool {
-    static LFS_INSTALLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *LFS_INSTALLED.get_or_init(|| {
-        which::which("git-lfs").is_ok()
-            || crate::git::exec::find_git().is_ok_and(|git| lfs_next_to_git(&git).is_some())
+        crate::git::exec::disk_read("git-lfs looked up on PATH", || {
+            which::which("git-lfs").is_ok()
+                || crate::git::exec::find_git().is_ok_and(|git| lfs_next_to_git(&git).is_some())
+        })
     })
 }
 
@@ -70,6 +78,13 @@ pub fn lfs_next_to_git(git: &Path) -> Option<PathBuf> {
 /// subprocess or network call. Safe to call from UI context menus (through a cache: it reads
 /// the disk).
 pub fn get_lfs_local_state(root: &str) -> LfsState {
+    crate::git::exec::disk_read("the Git LFS patterns (.gitattributes)", || {
+        read_lfs_local_state(root)
+    })
+}
+
+/// [`get_lfs_local_state`], once counted.
+fn read_lfs_local_state(root: &str) -> LfsState {
     let installed = is_lfs_installed();
     let root = std::path::Path::new(root);
     // The store is the repository's, shared by its linked worktrees: in the common Git

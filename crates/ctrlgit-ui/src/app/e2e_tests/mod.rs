@@ -699,7 +699,10 @@ impl Driver {
         // A click's reads run on a thread (`app/click_reads.rs`): their answers are part of
         // what the click does.
         let deadline = std::time::Instant::now() + Duration::from_secs(20);
-        while self.app.reads_pending > 0 && std::time::Instant::now() < deadline {
+        // So are Git LFS's, which a menu asks for (`inspector/lfs_reads.rs`).
+        let lfs_reads =
+            || crate::inspector::lfs_reads::IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0;
+        while (self.app.reads_pending > 0 || lfs_reads()) && std::time::Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(2));
             self.step(Vec::new());
         }
@@ -2302,6 +2305,7 @@ mod bench;
 mod bin_refusals;
 mod branch_drag_and_drop;
 mod branches;
+mod budgets;
 mod changes;
 mod ci;
 mod commit_box;
@@ -2311,6 +2315,7 @@ mod conflicts;
 mod dialogs;
 mod diffs;
 mod external_tools;
+mod file_views;
 mod graph;
 mod hooks;
 mod jobs;

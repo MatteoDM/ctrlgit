@@ -75,49 +75,85 @@ fn read_file_blame(
     file_path: &str,
     ignore_whitespace_and_moves: bool,
 ) -> AppResult<FileBlameResult> {
-    let mut args = vec!["blame", "--line-porcelain"];
-    if ignore_whitespace_and_moves {
-        args.extend(["-w", "-M"]);
-    }
-    args.extend(["--", file_path]);
-    let raw = git_exec(root, &args)?;
-    let lines = parse_blame(&raw);
-    let full_path = std::path::Path::new(root).join(file_path);
-    let on_disk = std::fs::symlink_metadata(&full_path);
-    let content = if on_disk.as_ref().is_ok_and(|meta| meta.is_symlink()) {
-        // A symbolic link: git blames its target, the one line of the link's content. Never the
-        // file it leads to, which may be `/dev/zero` or out of the repository.
-        std::fs::read_link(&full_path)
-            .map(|target| {
-                let target = target.to_string_lossy().into_owned();
-                // git writes a link's target with `/` on every system.
-                if cfg!(windows) {
-                    vec![target.replace('\\', "/")]
-                } else {
-                    vec![target]
-                }
-            })
-            .unwrap_or_default()
-    } else if on_disk.is_ok() {
-        crate::contained::read_regular_file_within(root, file_path, u64::MAX)
-            .ok()
-            .and_then(|bytes| String::from_utf8(bytes).ok())
-            .unwrap_or_default()
-            .lines()
-            .map(|s| s.to_string())
-            .collect()
-    } else {
-        git_exec(root, &["show", &format!("HEAD:{}", file_path)])
-            .unwrap_or_default()
-            .lines()
-            .map(|s| s.to_string())
-            .collect()
-    };
+    // A file missing from the disk is blamed as `HEAD` has it, as the file view shows it: without
+    // a revision git refuses (*Cannot lstat*).
+    let missing = std::fs::symlink_metadata(std::path::Path::new(root).join(file_path))
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound);
+    let commit = missing.then_some("HEAD");
+    let (lines, content) = run_blame(root, commit, file_path, ignore_whitespace_and_moves)?;
     Ok(FileBlameResult {
         path: file_path.to_string(),
         revision: None,
         lines,
         content,
+    })
+}
+
+/// `git blame --line-porcelain`: who wrote each line, and the lines themselves, which git repeats
+/// after a tab. The file is not read again beside it: it is the text git blamed (a symbolic
+/// link's target, never the file it leads to, which may be `/dev/zero` or out of the repository),
+/// and bytes that are not UTF-8 are shown as U+FFFD.
+fn run_blame(
+    root: &str,
+    commit: Option<&str>,
+    file_path: &str,
+    ignore_whitespace_and_moves: bool,
+) -> AppResult<(Vec<BlameLine>, Vec<String>)> {
+    let mut args = vec!["blame", "--line-porcelain"];
+    if ignore_whitespace_and_moves {
+        args.extend(["-w", "-M"]);
+    }
+    args.extend(commit);
+    args.extend(["--", file_path]);
+    let raw = git_exec(root, &args)?;
+    let content = raw
+        .lines()
+        .filter_map(|line| line.strip_prefix('\t'))
+        .map(str::to_string)
+        .collect();
+    Ok((parse_blame(&raw), content))
+}
+
+/// Why a file has no blame to show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BlameFailure {
+    /// Its text is over the limit asked for: this many bytes.
+    TooLarge(u64),
+    /// No commit has the file yet: it is untracked, or nothing is committed.
+    NotCommitted,
+    /// What git said.
+    Git(String),
+}
+
+/// The blame a view shows of `file_path`: the working tree's, or as committed in `rev`
+/// ([`get_file_blame_with`], [`get_file_blame_at`]), of a file of at most `max_bytes` when a
+/// limit is given. git writes about 400 bytes for each line, so a file over the limit is not
+/// blamed at all.
+pub fn blame_to_show(
+    root: &str,
+    rev: Option<&str>,
+    file_path: &str,
+    ignore_whitespace_and_moves: bool,
+    max_bytes: Option<u64>,
+) -> Result<FileBlameResult, BlameFailure> {
+    if let Some(max) = max_bytes
+        && let Some(size) = file_size(root, rev, file_path).filter(|size| *size > max)
+    {
+        return Err(BlameFailure::TooLarge(size));
+    }
+    match rev {
+        Some(rev) => get_file_blame_at(root, rev, file_path, ignore_whitespace_and_moves),
+        None => get_file_blame_with(root, file_path, ignore_whitespace_and_moves),
+    }
+    .map_err(|error| {
+        // git's own words, in English whatever the user's language (`exec.rs`, `LC_MESSAGES`):
+        // "no such path 'a.txt' in HEAD", and before the first commit "no such ref: HEAD".
+        let said = error.to_string();
+        if rev.is_none() && (said.contains("no such path") || said.contains("no such ref: HEAD")) {
+            BlameFailure::NotCommitted
+        } else {
+            BlameFailure::Git(said)
+        }
     })
 }
 
@@ -151,22 +187,12 @@ fn read_file_blame_at(
     file_path: &str,
     ignore_whitespace_and_moves: bool,
 ) -> AppResult<FileBlameResult> {
-    let mut args = vec!["blame", "--line-porcelain"];
-    if ignore_whitespace_and_moves {
-        args.extend(["-w", "-M"]);
-    }
-    args.extend([commit, "--", file_path]);
-    let raw = git_exec(root, &args)?;
+    let (lines, content) = run_blame(root, Some(commit), file_path, ignore_whitespace_and_moves)?;
     Ok(FileBlameResult {
         path: file_path.to_string(),
         revision: Some(commit.to_string()),
-        lines: parse_blame(&raw),
-        // `--line-porcelain` repeats each line of the file after a tab.
-        content: raw
-            .lines()
-            .filter_map(|line| line.strip_prefix('\t'))
-            .map(str::to_string)
-            .collect(),
+        lines,
+        content,
     })
 }
 
@@ -204,6 +230,75 @@ pub fn get_file_bytes(root: &str, file_path: &str) -> AppResult<Vec<u8>> {
         Err(Refusal::Missing) => git_exec_bytes(root, &["show", &format!("HEAD:{}", file_path)]),
         Err(refusal) => Err(AppError::Refused(refusal.describe(file_path))),
     }
+}
+
+/// A file read for a view that shows it whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileToShow {
+    Bytes(Vec<u8>),
+    /// Over the limit asked for, and so not read: its size in bytes.
+    TooLarge(u64),
+}
+
+/// The bytes of `file_path` to show: the working tree's, or `HEAD`'s when it is not on the disk
+/// ([`get_file_bytes`]), or as committed in `rev`. With a limit, a file over `max_bytes` is not
+/// read. Never on the window's thread: a read of any size, and `git show` for a file missing
+/// from the disk.
+pub fn file_to_show(
+    root: &str,
+    rev: Option<&str>,
+    file_path: &str,
+    max_bytes: Option<u64>,
+) -> AppResult<FileToShow> {
+    use crate::contained::{Refusal, read_regular_file_within};
+    if let Some(rev) = rev {
+        not_an_option(rev, "revision")?;
+    } else {
+        match read_regular_file_within(root, file_path, max_bytes.unwrap_or(u64::MAX)) {
+            Ok(bytes) => return Ok(FileToShow::Bytes(bytes)),
+            Err(Refusal::TooLarge(size)) => return Ok(FileToShow::TooLarge(size)),
+            Err(Refusal::Missing) => {}
+            Err(refusal) => return Err(AppError::Refused(refusal.describe(file_path))),
+        }
+    }
+    let rev = rev.unwrap_or("HEAD");
+    if let Some(max) = max_bytes
+        && let Some(size) = size_in_commit(root, rev, file_path).filter(|size| *size > max)
+    {
+        return Ok(FileToShow::TooLarge(size));
+    }
+    crate::repo::read_file_raw_bytes(root, Some(rev), file_path).map(FileToShow::Bytes)
+}
+
+/// How many bytes `file_path` has in the working tree (`HEAD`'s when it is not on the disk), or
+/// in `rev`; `None` when that can't be told without reading it.
+pub fn file_size(root: &str, rev: Option<&str>, file_path: &str) -> Option<u64> {
+    use crate::contained::{Refusal, metadata_within};
+    if rev.is_none() {
+        match metadata_within(root, file_path) {
+            Ok((_, meta)) => return Some(meta.len()),
+            Err(Refusal::Missing) => {}
+            Err(_) => return None,
+        }
+    }
+    size_in_commit(root, rev.unwrap_or("HEAD"), file_path)
+}
+
+/// The size of `file_path`'s blob in `rev`, from its header: in process, or with
+/// `git cat-file -s`.
+fn size_in_commit(root: &str, rev: &str, file_path: &str) -> Option<u64> {
+    use crate::git::inproc;
+    not_an_option(rev, "revision").ok()?;
+    if inproc::enabled()
+        && let Ok(size) = inproc::tree_file_sizes(root, None, rev, file_path)
+    {
+        return Some(size);
+    }
+    git_exec(root, &["cat-file", "-s", &format!("{rev}:{file_path}")])
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Whether `commit` is in the history of `descendant` (`git merge-base --is-ancestor`), as

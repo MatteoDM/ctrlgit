@@ -54,6 +54,11 @@ pub fn regular_file_within(root: &str, path: &str) -> Result<PathBuf, Refusal> {
 /// it changed, without a probe of its own. One `lstat` per part of the path, as many as the
 /// path has (a path with no link costs what one `metadata` did, plus one per folder above it).
 pub fn metadata_within(root: &str, path: &str) -> Result<(PathBuf, std::fs::Metadata), Refusal> {
+    crate::git::exec::disk_read("a file of the working tree looked at", || walk(root, path))
+}
+
+/// [`metadata_within`], not counted: for the reads that count themselves.
+fn walk(root: &str, path: &str) -> Result<(PathBuf, std::fs::Metadata), Refusal> {
     let root = Path::new(root);
     // The names of the folder an absolute link may write it with, asked only when one is met.
     let mut names = RootNames::new(root);
@@ -149,10 +154,17 @@ pub fn open_regular_file_within(
     root: &str,
     path: &str,
 ) -> Result<(std::fs::File, std::fs::Metadata), Refusal> {
+    crate::git::exec::disk_read("a file of the working tree opened", || {
+        open_walk(root, path)
+    })
+}
+
+/// [`open_regular_file_within`], not counted.
+fn open_walk(root: &str, path: &str) -> Result<(std::fs::File, std::fs::Metadata), Refusal> {
     let mut attempts = 0;
     loop {
         attempts += 1;
-        let (full, walked) = metadata_within(root, path)?;
+        let (full, walked) = walk(root, path)?;
         match open_walked(&full, &walked) {
             Ok(Some(opened)) => return Ok(opened),
             Ok(None) => {}

@@ -2136,3 +2136,453 @@ fn bench_settings_slider_drag() {
     );
     let _ = fs::remove_dir_all(&config_dir);
 }
+
+/// What showing a file and its blame costs the window (0.34 plan, phase 6c; M3): a file of the
+/// working tree opened (short, of 100 000 lines, of 45 MB, missing from the disk and so read from
+/// `HEAD`), the blame of the 100 000 lines drawn and scrolled, and the Git LFS attributes of a
+/// file in a repository of 100 000 files. For each opening, the longest frame until the text
+/// shows (how long the window stops), the time until it shows, and what the window's thread asked:
+/// git processes and counted reads of the disk (`git::exec::take_window_thread_work`). The
+/// repository is made in the folder `CTRLGIT_BENCH_REPO` names (emptied first):
+/// `CTRLGIT_BENCH_REPO=/scratch/views cargo test --release -p ctrlgit-ui --features heap-count --lib bench_file_views -- --ignored --nocapture`.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_file_views() {
+    use ctrlgit_core::git::exec::take_window_thread_work;
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    isolate_bench_config();
+    let repo = std::path::PathBuf::from(repo);
+    let _ = fs::remove_dir_all(&repo);
+    fs::create_dir_all(&repo).expect("create the repository's folder");
+    let repo = canonical_path(&repo).expect("canonicalize the repository");
+    const LINES: usize = 100_000;
+    const ROUNDS: usize = 7;
+    let init = |dir: &Path| {
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.name", "Bench"]);
+        git(dir, &["config", "user.email", "bench@example.com"]);
+        git(dir, &["config", "core.autocrlf", "false"]);
+    };
+    init(&repo);
+    // Ten commits, each of a tenth of the long file's lines, spread over it.
+    for commit in 0..10 {
+        let lines: String = (0..LINES)
+            .map(|n| {
+                let written = if n % 10 <= commit { n % 10 } else { 0 };
+                format!("    let value_{n} = compute({n}, \"{written}\"); // a line of code\n")
+            })
+            .collect();
+        fs::write(repo.join("long.rs.txt"), lines).expect("write the long file");
+        fs::write(repo.join("short.txt"), format!("a short file\n{commit}\n")).unwrap();
+        fs::write(repo.join("gone.txt"), "line\n".repeat(2_000)).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-q", "-m", &format!("commit {commit}")]);
+    }
+    fs::remove_file(repo.join("gone.txt")).expect("a file missing from the disk");
+    fs::write(repo.join(".git/info/exclude"), "big.log\n").expect("exclude the large file");
+    fs::write(
+        repo.join("big.log"),
+        "a line of a log, sixty-four bytes long with its line ending....\n".repeat(45 << 14),
+    )
+    .expect("write the 45 MB file");
+
+    let ctx = egui::Context::default();
+    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
+    let mut d = Driver {
+        ctx,
+        frame: eframe::Frame::_new_kittest(),
+        app,
+        widgets: Vec::new(),
+        texts: Vec::new(),
+        icons: Vec::new(),
+        inputs: Vec::new(),
+        scroll_bars: Vec::new(),
+        viewport: vec2(1600.0, 1000.0),
+        tessellate: true,
+        clock: 0.0,
+        copied: None,
+        close_asked: false,
+        cursor: egui::CursorIcon::Default,
+    };
+    d.run_until("the history", |app| {
+        app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty()) && !app.is_refreshing
+    });
+    d.settle();
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let median = |times: &mut Vec<Duration>| {
+        times.sort();
+        (ms(times[times.len() / 2]), ms(*times.last().unwrap()))
+    };
+
+    for path in ["short.txt", "long.rs.txt", "big.log", "gone.txt"] {
+        let (mut stops, mut shown) = (Vec::new(), Vec::new());
+        let (mut git, mut reads) = (0, 0);
+        for _ in 0..ROUNDS {
+            take_window_thread_work();
+            let started = std::time::Instant::now();
+            d.app.open_editor_file(path.to_string());
+            d.step(Vec::new());
+            let mut longest = started.elapsed();
+            while d
+                .app
+                .editor_file_content
+                .as_deref()
+                .is_none_or(str::is_empty)
+            {
+                assert!(
+                    started.elapsed() < Duration::from_secs(60),
+                    "{path}: not read"
+                );
+                std::thread::sleep(Duration::from_millis(1));
+                let frame = std::time::Instant::now();
+                d.step(Vec::new());
+                longest = longest.max(frame.elapsed());
+            }
+            // The frame that lays the text out.
+            let frame = std::time::Instant::now();
+            d.step(Vec::new());
+            longest = longest.max(frame.elapsed());
+            stops.push(longest);
+            shown.push(started.elapsed());
+            let work = take_window_thread_work();
+            git = git.max(work.git.len());
+            reads = reads.max(work.disk_reads.len());
+            d.app.close_file_view();
+            d.step(Vec::new());
+            d.step(Vec::new());
+        }
+        let (stop, shown) = (median(&mut stops), median(&mut shown));
+        eprintln!(
+            "open {path}: the window stops {:.1} ms (max {:.1}), shown in {:.1} ms (max {:.1}); on \
+             its thread at most {git} git processes, {reads} reads",
+            stop.0, stop.1, shown.0, shown.1
+        );
+    }
+
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let before = live_mb();
+    d.app.open_editor_file("long.rs.txt".into());
+    d.app.editor_blame_active = true;
+    let started = std::time::Instant::now();
+    d.app.open_editor_file("long.rs.txt".into());
+    d.run_until("the blame", |app| app.editor_blame.result.is_some());
+    let read = started.elapsed();
+    let mut first: Vec<_> = (0..3).map(|_| time(&mut d, Vec::new())).collect();
+    let first = median(&mut first);
+    eprintln!(
+        "blame of {LINES} lines: read in {:.0} ms, the first frames at most {:.1} ms, heap {:.1} MB",
+        ms(read),
+        first.1,
+        live_mb() - before
+    );
+    let over_text = pos2(900.0, 500.0);
+    let mut idle: Vec<_> = (0..30)
+        .map(|_| time(&mut d, vec![Event::PointerMoved(over_text)]))
+        .collect();
+    let idle = median(&mut idle);
+    let mut scroll: Vec<_> = (0..60)
+        .map(|_| {
+            time(
+                &mut d,
+                vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -3000.0),
+                    phase: egui::TouchPhase::Move,
+                    modifiers: Modifiers::NONE,
+                    source: egui::MouseWheelSource::Wheel,
+                }],
+            )
+        })
+        .collect();
+    let scroll = median(&mut scroll);
+    eprintln!(
+        "blame of {LINES} lines: an idle frame {:.2} ms (max {:.2}), a scrolling one {:.2} ms (max {:.2})",
+        idle.0, idle.1, scroll.0, scroll.1
+    );
+    let mut close = vec![{
+        let started = std::time::Instant::now();
+        d.app.close_file_view();
+        d.step(Vec::new());
+        started.elapsed()
+    }];
+    eprintln!("the blame closed: {:.1} ms", median(&mut close).0);
+
+    // The Git LFS menu: an index of 100 000 files, none of them on the disk.
+    let lfs = repo.join(".git").join("bench-lfs");
+    fs::create_dir_all(lfs.join("assets")).unwrap();
+    init(&lfs);
+    fs::write(lfs.join(".gitattributes"), "*.psd filter=lfs\n").unwrap();
+    fs::write(lfs.join("assets/.gitattributes"), "*.bin filter=lfs\n").unwrap();
+    fs::write(lfs.join("a.txt"), "a\n").unwrap();
+    let blob = git_stdout(&lfs, &["hash-object", "-w", "a.txt"]);
+    let entries: String = (0..LINES)
+        .map(|n| format!("100644 {}\tassets/d{}/f{n}.bin\n", blob.trim(), n % 100))
+        .collect();
+    fs::write(lfs.join("entries"), entries).unwrap();
+    let fed = Command::new("git")
+        .args(["update-index", "--index-info"])
+        .current_dir(&lfs)
+        .stdin(fs::File::open(lfs.join("entries")).unwrap())
+        .status()
+        .expect("fill the index");
+    assert!(fed.success());
+    let root = lfs.to_string_lossy().into_owned();
+    let (mut asks, mut known) = (Vec::new(), Vec::new());
+    take_window_thread_work();
+    for n in 0..ROUNDS {
+        let started = std::time::Instant::now();
+        let targets = [format!("assets/d0/f{}.bin", n * 100)];
+        let mut stopped = std::time::Duration::ZERO;
+        // A frame's two questions, asked again until they are answered, as frames do.
+        loop {
+            let asked = std::time::Instant::now();
+            let state = crate::inspector::lfs_reads::local_state(&d.ctx, &root);
+            let tracked = crate::inspector::lfs_reads::tracked(&d.ctx, &root, &targets);
+            stopped = stopped.max(asked.elapsed());
+            if state.is_some() && tracked.is_some() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
+        }
+        asks.push(stopped);
+        known.push(started.elapsed());
+    }
+    let work = take_window_thread_work();
+    let first = ms(asks.remove(0));
+    let first_known = ms(known.remove(0));
+    let (later, later_known) = (median(&mut asks), median(&mut known));
+    eprintln!(
+        "the Git LFS menu of a file, 100 000 files: the window stops {first:.1} ms the first time, \
+         {:.1} ms (max {:.1}) the next; its entries are known in {first_known:.1} ms, then \
+         {:.1} ms; on its thread {} git processes, {} reads",
+        later.0,
+        later.1,
+        later_known.0,
+        work.git.len(),
+        work.disk_reads.len()
+    );
+}
+
+/// The budgets of the quality page (QA15, QA16, QA18, QA19), the one benchmark that fails over
+/// them: on the repository of 100 000 files (`scripts/bench_repos.py files <dir>`) and a
+/// reference machine,
+/// `CTRLGIT_BENCH_REPO=<dir> cargo test --release -p ctrlgit-ui --lib bench_budgets -- --ignored --nocapture`.
+/// QA17 (the status against git's) is `bench_status`'s. It writes 2 000 untracked files for the
+/// list of changes, stages and unstages a changed file and discards a file of its own: the
+/// repository is left as it was.
+#[test]
+#[ignore = "needs CTRLGIT_BENCH_REPO"]
+fn bench_budgets() {
+    let Some(repo) = std::env::var_os("CTRLGIT_BENCH_REPO") else {
+        return;
+    };
+    if cfg!(debug_assertions) {
+        panic!("the budgets are of a release build: --release");
+    }
+    isolate_bench_config();
+    let repo = canonical_path(Path::new(&repo)).expect("the repository");
+    let ms = |d: Duration| d.as_secs_f64() * 1e3;
+    let mut over: Vec<String> = Vec::new();
+    let mut budget = |row: &str, what: &str, measured: f64, most: f64| {
+        eprintln!("{row} {what}: {measured:.2} ms, budget {most} ms");
+        if measured > most {
+            over.push(format!("{row} {what}: {measured:.2} ms, over {most} ms"));
+        }
+    };
+    // The frames of a list: the median and the longest.
+    let of = |mut frames: Vec<Duration>| {
+        frames.sort();
+        (ms(frames[frames.len() / 2]), ms(*frames.last().unwrap()))
+    };
+
+    // The file this benchmark discards, tracked and changed by it alone.
+    let mine = git_stdout(&repo, &["ls-files"])
+        .lines()
+        .last()
+        .expect("a tracked file")
+        .to_string();
+    const MINE: &str = "changed by the benchmark\n";
+    // Left changed by a run stopped halfway; a change of anyone else stays.
+    assert!(
+        git_stdout(&repo, &["diff", "--name-only", "--", &mine]).is_empty()
+            || fs::read_to_string(repo.join(&mine)).is_ok_and(|text| text == MINE),
+        "{mine} has changes this benchmark would discard"
+    );
+    git(&repo, &["checkout", "-q", "--", &mine]);
+    let changed = git_stdout(&repo, &["diff", "--name-only"])
+        .lines()
+        .next()
+        .expect("a changed file")
+        .to_string();
+    fs::write(repo.join(&mine), MINE).expect("change a file");
+    let many = repo.join("bench-budgets-untracked");
+    let _ = fs::remove_dir_all(&many);
+    fs::create_dir_all(&many).expect("a folder of changes");
+    for n in 0..2_000 {
+        fs::write(many.join(format!("{n:04}.txt")), "x\n").expect("an untracked file");
+    }
+
+    let ctx = egui::Context::default();
+    let started = std::time::Instant::now();
+    let app = CtrlGitApp::started(&ctx, Some(repo.clone()), bench_config());
+    let mut d = Driver::around(ctx, app);
+    d.viewport = vec2(1600.0, 1000.0);
+    d.tessellate = true;
+    d.run_until("the graph", |app| {
+        app.repo_state.as_ref().is_some_and(|r| !r.rows.is_empty())
+    });
+    budget(
+        "QA16",
+        "opening until the graph is drawn",
+        ms(started.elapsed()),
+        3_000.0,
+    );
+    let idle = |app: &CtrlGitApp| !app.is_refreshing && app.local_jobs_pending == 0;
+    d.run_until("the opening's reads", idle);
+    open_working_changes(&mut d.app);
+    d.settle();
+
+    let time = |d: &mut Driver, events: Vec<Event>| {
+        let started = std::time::Instant::now();
+        d.step(events);
+        started.elapsed()
+    };
+    let wheel = |delta: f32| {
+        vec![Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: vec2(0.0, delta),
+            phase: egui::TouchPhase::Move,
+            modifiers: Modifiers::NONE,
+            source: egui::MouseWheelSource::Wheel,
+        }]
+    };
+    for (what, at) in [
+        ("the graph", pos2(700.0, 500.0)),
+        ("the sidebar", pos2(120.0, 500.0)),
+        ("the changes", pos2(1_450.0, 600.0)),
+    ] {
+        let still: Vec<_> = (0..60)
+            .map(|_| time(&mut d, vec![Event::PointerMoved(at)]))
+            .collect();
+        budget(
+            "QA15",
+            &format!("a frame with the pointer on {what}"),
+            of(still).0,
+            4.0,
+        );
+        let scrolled: Vec<_> = (0..200)
+            .map(|i| time(&mut d, wheel(if i < 150 { -300.0 } else { 300.0 })))
+            .collect();
+        budget(
+            "QA18",
+            &format!("the longest frame scrolling {what}"),
+            of(scrolled).1,
+            50.0,
+        );
+    }
+
+    // Each action: the longest frame from the click until its result shows, and how long that
+    // takes. The second number is the job's and git's own: printed beside.
+    let act = |d: &mut Driver,
+               start: &mut dyn FnMut(&mut CtrlGitApp),
+               done: &dyn Fn(&CtrlGitApp) -> bool| {
+        let started = std::time::Instant::now();
+        // What the click itself does is a part of the frame it is made in.
+        start(&mut d.app);
+        let mut longest = started.elapsed();
+        loop {
+            let frame = std::time::Instant::now();
+            d.step(Vec::new());
+            longest = longest.max(frame.elapsed());
+            if done(&d.app) {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the action never ended"
+            );
+            std::thread::sleep(Duration::from_micros(200));
+        }
+        (ms(longest), ms(started.elapsed()))
+    };
+    let listed = |path: String, staged: bool| {
+        move |app: &CtrlGitApp| {
+            app.repo_state.as_ref().is_some_and(|r| {
+                let list = if staged {
+                    &r.working.staged
+                } else {
+                    &r.working.unstaged
+                };
+                list.iter().any(|f| f.path == path)
+            })
+        }
+    };
+    let file = FileChange {
+        status: "M".into(),
+        path: mine.clone(),
+        old_path: None,
+    };
+    let (stop, shown) = act(
+        &mut d,
+        &mut |app| {
+            app.inspector_state.selected_file = Some(file.clone());
+            app.inspector_state.is_working_tree = true;
+            app.inspector_state.is_staged = false;
+            app.request_file_diff(DiffSource::Unstaged, &file, true);
+        },
+        &|app| {
+            app.inspector_state
+                .diff_content
+                .as_deref()
+                .is_some_and(|diff| diff.contains("changed by the benchmark"))
+        },
+    );
+    budget("QA19", "a diff, the window's longest stop", stop, 100.0);
+    budget("QA19", "a diff, until it shows", shown, 100.0);
+    d.settle();
+    for staged in [true, false] {
+        let what = if staged { "a stage" } else { "an unstage" };
+        let (stop, shown) = act(
+            &mut d,
+            &mut |app| {
+                let paths = vec![changed.clone()];
+                if staged {
+                    app.stage_paths(paths)
+                } else {
+                    app.unstage_paths(paths)
+                }
+            },
+            &listed(changed.clone(), staged),
+        );
+        budget(
+            "QA19",
+            &format!("{what}, the window's longest stop"),
+            stop,
+            100.0,
+        );
+        eprintln!("     {what} shows in {shown:.1} ms");
+        d.run_until("the refresh after it", idle);
+        d.settle();
+    }
+    // Without its question, whose answer is the user's time, and without filling the bin.
+    d.app.config.confirm_discard_files = false;
+    d.app.config.discard_to_trash = false;
+    let path = mine.clone();
+    let still_changed = listed(mine.clone(), false);
+    let (stop, shown) = act(
+        &mut d,
+        &mut |app| app.request_destructive(DestructiveAction::DiscardFiles(vec![path.clone()])),
+        &|app| !still_changed(app),
+    );
+    budget("QA19", "a discard, the window's longest stop", stop, 100.0);
+    eprintln!("     a discard shows in {shown:.1} ms");
+    d.run_until("the refresh after it", idle);
+    let _ = fs::remove_dir_all(&many);
+    assert!(over.is_empty(), "over budget:\n{}", over.join("\n"));
+}

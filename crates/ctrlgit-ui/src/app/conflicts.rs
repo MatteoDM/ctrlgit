@@ -37,18 +37,74 @@ impl CtrlGitApp {
             self.set_status(refusal);
             return;
         }
-        let request = match again {
+        let Some(request) = self.conflicts_request(again) else {
+            return;
+        };
+        let config = self.config.ai.clone();
+        let asked = request.clone();
+        // One at a time for a file: another file's is asked while this one's, left, is dropped.
+        // Who answers is looked for on PATH, and every conflict searched for secrets: on a
+        // thread (0.34 plan, phase 6c).
+        self.read_once_then(
+            format!("conflicts of '{}' for the AI", asked.path),
+            move |_| ctrlgit_core::ai::prepare_conflicts(&config, &request),
+            move |app, prepared| app.offer_conflicts_to_ai(again, &asked, prepared),
+        );
+    }
+
+    /// What the open file's conflicts would ask of the AI now: all those left, or one `again`.
+    fn conflicts_request(
+        &self,
+        again: Option<usize>,
+    ) -> Option<ctrlgit_core::ai::AiConflictRequest> {
+        let editor = self.inspector_state.conflict_editor.as_ref()?;
+        let mut request = match again {
             Some(conflict) => editor.ai_request_again(conflict),
             None => editor.ai_request(),
-        };
-        let Some(mut request) = request else { return };
+        }?;
         request.instructions = self
             .config
             .ai_repository_instructions
             .get(&self.repo_root)
             .cloned()
             .unwrap_or_default();
-        match ctrlgit_core::ai::prepare_conflicts(&self.config.ai, &request) {
+        Some(request)
+    }
+
+    /// [`Self::confirm_conflicts_for_ai`], once what would go is ready: nothing is asked nor
+    /// sent if the file was closed, or a conflict resolved, or the AI turned off meanwhile, and
+    /// the status bar says which, unless the user left the file.
+    fn offer_conflicts_to_ai(
+        &mut self,
+        again: Option<usize>,
+        asked: &ctrlgit_core::ai::AiConflictRequest,
+        prepared: Result<ctrlgit_core::ai::AiConflictSend, String>,
+    ) {
+        if let Some(off) = self
+            .config
+            .ai
+            .feature_off(ctrlgit_core::ai::AiFeature::Conflicts)
+        {
+            self.set_status(format!("Nothing was sent: {off}"));
+            return;
+        }
+        let now = self.conflicts_request(again);
+        if now.as_ref() != Some(asked) {
+            // Another file, or none: the user left this one.
+            if self
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|editor| editor.path == asked.path)
+            {
+                self.set_status(format!(
+                    "Nothing was sent: the conflicts of '{}' changed meanwhile",
+                    asked.path
+                ));
+            }
+            return;
+        }
+        match prepared {
             // Settings → Ask before sending off: what goes without a doubt goes at once.
             Ok(send)
                 if !self.config.ai.ask_before_sending
@@ -128,9 +184,8 @@ impl CtrlGitApp {
         let (cancel, answered) = editor.ai_asked(id, send.asked.len());
         editor.ai_hint_taken();
         self.set_status(format!("Asking {} about '{}'...", send.who, send.path));
-        let (tx, ai_config, repaint, root) = (
+        let (tx, repaint, root) = (
             self.ai_conflicts_tx.clone(),
-            self.config.ai.clone(),
             self.repaint.clone(),
             root.to_string(),
         );
@@ -140,8 +195,7 @@ impl CtrlGitApp {
                 answered.store(count, std::sync::atomic::Ordering::Relaxed);
                 wake.request_repaint();
             };
-            let answer =
-                ctrlgit_core::ai::resolve_conflicts_with_ai(&ai_config, &send, &cancel, &progress);
+            let answer = ctrlgit_core::ai::resolve_conflicts_with_ai(&send, &cancel, &progress);
             let _ = tx.send((root, send.path.clone(), id, answer));
             repaint.request_repaint();
         });
@@ -1261,7 +1315,7 @@ impl CtrlGitApp {
         // the merge tool open stays, `show_operation_panel` keeps it.
         if self.inspector_state.conflict_editor.is_none() {
             self.bisect_open = false;
-            self.editor_file_path = None;
+            self.leave_file_view();
             self.inspector_state.selected_file = None;
             self.inspector_state.diff_content = None;
             self.inspector_state.clear_file_selection();

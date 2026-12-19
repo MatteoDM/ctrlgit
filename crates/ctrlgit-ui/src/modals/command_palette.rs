@@ -237,6 +237,8 @@ pub struct PaletteContext {
     pub has_message_history: bool,
     /// The graph follows only first parents (`ctrlgit.graph.firstParent`).
     pub first_parent: bool,
+    /// Whether this repository uses Git LFS is still being read, on a thread.
+    pub lfs_unread: bool,
     /// `git-lfs` was found (once, at the first ask: `ops::is_lfs_installed`).
     pub lfs_installed: bool,
     /// The repository has a pattern of `.gitattributes` with `filter=lfs` (read at most every
@@ -245,6 +247,10 @@ pub struct PaletteContext {
     /// Why the lines shown can't have their history read (none selected, not committed), or
     /// `None` when they can.
     pub line_history: Option<&'static str>,
+    /// Why the file on screen has no blame to toggle.
+    pub blame_unavailable: Option<&'static str>,
+    /// A blame is on screen.
+    pub blame_shown: bool,
     /// Commits selected in the graph (the working-tree row aside), what *Drop Selected
     /// Commits* drops; the working-tree row is among them; one of them is known not to be on
     /// the branch checked out (from the graph's rows, never git).
@@ -333,6 +339,7 @@ pub enum PaletteCommand {
     ToggleConsole,
     ToggleTerminal,
     ToggleWordWrap,
+    ToggleBlame,
     ToggleMarkdownPreview,
     ZoomIn,
     ZoomOut,
@@ -602,6 +609,7 @@ impl PaletteCommand {
         PaletteCommand::ToggleConsole,
         PaletteCommand::ToggleTerminal,
         PaletteCommand::ToggleWordWrap,
+        PaletteCommand::ToggleBlame,
         PaletteCommand::ToggleMarkdownPreview,
         PaletteCommand::ToggleMermaidDiagrams,
         PaletteCommand::ToggleHexDiff,
@@ -863,6 +871,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleConsole => "View: Toggle Git Console Drawer",
             PaletteCommand::ToggleTerminal => "View: Toggle Terminal Drawer",
             PaletteCommand::ToggleWordWrap => "View: Toggle Word Wrap",
+            PaletteCommand::ToggleBlame => "View: Toggle Git Blame",
             PaletteCommand::ToggleMarkdownPreview => "View: Toggle Markdown Preview",
             PaletteCommand::ZoomIn => "View: Zoom In",
             PaletteCommand::ZoomOut => "View: Zoom Out",
@@ -1139,6 +1148,9 @@ impl PaletteCommand {
         }
         let in_operation = c.operation.is_some();
         match self {
+            ViewLfsLocks | LfsPrune | LfsPull | LfsFetchAll if c.lfs_unread => {
+                Some("Reading whether this repository uses Git LFS: one moment")
+            }
             // Said before git refuses with "'lfs' is not a git command" (interface review 0.33,
             // X15).
             ViewLfsLocks | LfsPrune | LfsPull | LfsFetchAll if !c.lfs_installed => {
@@ -1444,6 +1456,7 @@ impl PaletteCommand {
             ToggleFirstParent if !c.has_commits => Some(NO_COMMITS),
             SearchCode if !c.has_commits => Some(NO_COMMITS),
             ShowLineHistory if c.line_history.is_some() => c.line_history,
+            ToggleBlame if c.blame_unavailable.is_some() => c.blame_unavailable,
             RangeDiffPrevious | RangeDiffUpstream if !c.has_commits => Some(NO_COMMITS),
             RangeDiffPrevious | RangeDiffUpstream if !c.on_branch => Some(DETACHED),
             RangeDiffUpstream if !c.has_upstream => Some("The current branch has no upstream"),
@@ -1460,6 +1473,7 @@ impl PaletteCommand {
             PaletteCommand::ToggleCommitSignoff => Some(c.signoff),
             PaletteCommand::ToggleCommitGpgSign => Some(c.sign_commits),
             PaletteCommand::ToggleWordWrap => Some(c.word_wrap),
+            PaletteCommand::ToggleBlame => Some(c.blame_shown),
             PaletteCommand::ToggleMarkdownPreview => Some(c.markdown_preview),
             PaletteCommand::ToggleMermaidDiagrams => Some(c.mermaid_diagrams),
             PaletteCommand::ToggleCiStatus => Some(c.ci_status),
@@ -1518,6 +1532,7 @@ impl PaletteCommand {
             ToggleConsole | ToggleHexDiff => Codicon::Code,
             ToggleTerminal | OpenInTerminal => Codicon::Terminal,
             ToggleWordWrap => Codicon::WordWrap,
+            ToggleBlame => Codicon::Blame,
             ToggleMarkdownPreview => Codicon::Eye,
             ZoomIn => Codicon::Plus,
             ZoomOut => Codicon::Minus,
@@ -2598,6 +2613,8 @@ mod tests {
             has_message_history: true,
             first_parent: false,
             line_history: None,
+            blame_unavailable: None,
+            blame_shown: false,
             selected_commits: 2,
             worktree_selected: false,
             selection_off_branch: false,
@@ -2614,6 +2631,7 @@ mod tests {
             compare_shown: true,
             working_file_shown: true,
             merge_tool_missing: false,
+            lfs_unread: false,
             lfs_installed: true,
             uses_lfs: true,
         }
@@ -2643,7 +2661,17 @@ mod tests {
             uses_lfs: false,
             ..everything()
         };
+        let unread = PaletteContext {
+            lfs_unread: true,
+            ..missing.clone()
+        };
         for command in lfs {
+            assert!(
+                command
+                    .unavailable(&unread)
+                    .is_some_and(|why| why.starts_with("Reading whether")),
+                "{command:?}"
+            );
             assert!(
                 command
                     .unavailable(&missing)

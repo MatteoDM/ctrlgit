@@ -72,7 +72,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
 - **File and Folder Icons by Type**: from the Material Icon Theme, in every tree and list of files — files by name and extension (`Cargo.toml`, `package.json`, `Dockerfile`, `.rs`, `.ts`…), folders by name (`src`, `tests`, `docs`, `.github`…) open and closed, with light variants in light themes; one switch in *Settings → Appearance* brings back the simple icons.
 - **Multi-Commit Selection Inspector**: `Ctrl + Click` two commits on any branch to compare them, or more to view their aggregated diff; `Shift + Click` selects a range along the history of a branch.
 - **Markdown Preview**: a `.md` file reads as a page (the eye in its header or its diff's turns it on and off, `Ctrl + Shift + V`), set as GitHub sets Markdown, in the theme's colours: headings, lists and task lists, tables, quotes and GitHub's alerts, code in its syntax colours, the repository's images and Mermaid diagrams (drawn in Rust, no browser). Its links open files of the same revision, anchors go to their heading, web pages open in the browser; any other scheme (`file:`, `javascript:`…) and remote images are never opened.
-- **File Blame**: *Toggle Git Blame* shows, on each line, the commit's short hash, age and author (date and message on hover); a click shows the commit in the graph.
+- **File Blame**: *Toggle Git Blame* (also in the command palette) shows, on each line, the commit's short hash, age and author (date and message on hover); a click shows the commit in the graph.
 
 ### 📦 Comprehensive Stash Operations
 - **Dedicated Stash Context Menu**: Right-click any stash commit in the graph to:

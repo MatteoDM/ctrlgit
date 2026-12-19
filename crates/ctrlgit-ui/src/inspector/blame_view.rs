@@ -1,7 +1,9 @@
 use crate::inspector::code_view::*;
 use crate::inspector::image_diff::is_raster_image_path;
+use crate::inspector::reading::{self, FileText};
 use crate::theme::*;
 use ctrlgit_core::config::CtrlGitConfig;
+use ctrlgit_core::ops::BlameFailure;
 use ctrlgit_core::types::{BlameLine, FileBlameResult};
 use egui::{
     Align2, Color32, CornerRadius, CursorIcon, Id, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2,
@@ -50,32 +52,50 @@ pub struct TextRequests {
     pub toggle_preview: bool,
     /// The preview's Mermaid switch was clicked.
     pub toggle_diagrams: bool,
+    /// *Show Anyway* for a file too large to read unasked.
+    pub show_anyway: bool,
+    /// What the blame asked for.
+    pub blame: BlameRequests,
+}
+
+/// What a blame asked for.
+#[derive(Debug, Default)]
+pub struct BlameRequests {
+    /// The commit clicked, to show in the graph.
+    pub select_commit: Option<String>,
     /// *Show History of Line N* in the blame of a commit's file.
     pub line_history: Option<u32>,
+    /// *Show Anyway* for a file too large to blame unasked.
+    pub show_anyway: bool,
 }
 
 /// Why the blame of the working tree's file offers no line's history.
 pub const WORKING_TREE_BLAME: &str =
     "This is the blame of the working tree: a line's history is read in a commit";
 
-/// Central File Editor / Viewer supporting full code inspection and interactive Git Blame toggle
+/// Central File Editor / Viewer supporting full code inspection and interactive Git Blame toggle.
+/// `content` is the file's text, empty while `file_text` has none to show; `blame` is its blame,
+/// `None` when it is off.
 pub fn render_file_editor_view(
     ui: &mut Ui,
     file_path: &str,
     content: &Arc<str>,
-    blame_result: Option<&FileBlameResult>,
-    is_blame_active: bool,
+    file_text: &FileText,
+    blame: Option<&crate::app::file_reads::BlameView>,
     blame_allowed: bool,
     blame_heat: Option<BlameHeat>,
     on_toggle_blame: &mut bool,
     on_close: &mut bool,
-    on_select_commit: &mut Option<String>,
     text: &TextOptions,
     requests: &mut TextRequests,
     view_state: &mut CodeViewState,
     other_body: &mut dyn FnMut(&mut Ui),
 ) {
-    let total_lines = line_count(ui, content);
+    let is_blame_active = blame.is_some();
+    let total_lines = match file_text {
+        FileText::Text(_) => Some(line_count(ui, content)),
+        _ => None,
+    };
     let has_text = !is_raster_image_path(file_path);
 
     ui.vertical(|ui| {
@@ -161,8 +181,11 @@ pub fn render_file_editor_view(
                     ui.allocate_exact_size(crate::theme::icon_size(), Sense::hover());
                 crate::inspector::file_tree::paint_file_icon(ui.painter(), f_icon_rect, file_path);
 
-                let lines_str = format!("({} lines)", total_lines);
-                let show_lines = has_text && !narrow;
+                // Known once the file is read.
+                let lines_str =
+                    total_lines.map_or(String::new(), |lines| format!("({lines} lines)"));
+                let has_lines = has_text && total_lines.is_some();
+                let show_lines = has_lines && !narrow;
                 let lines_w = crate::fit::text_width(ui, &lines_str, font_small()) + 8.0;
                 let rev_str = text
                     .revision
@@ -183,7 +206,7 @@ pub fn render_file_editor_view(
                     text_bright(),
                     path_room,
                 );
-                p_resp.on_hover_text(if has_text {
+                p_resp.on_hover_text(if has_lines {
                     format!("{file_path} {lines_str}")
                 } else {
                     file_path.to_string()
@@ -217,35 +240,36 @@ pub fn render_file_editor_view(
         ui.separator();
 
         // Editor Body
-        if text.history_active || requests.edit_active || text.image_shown || previewing {
+        if text.history_active || requests.edit_active || text.image_shown {
             other_body(ui);
-        } else if is_blame_active {
-            if let Some(blame) = blame_result {
-                // A commit's file: its lines are that commit's; the working tree's have none yet.
-                let line_history = match text.revision {
-                    Some(_) => Ok(()),
-                    None => Err(WORKING_TREE_BLAME),
-                };
-                render_interactive_blame(
-                    ui,
-                    file_path,
-                    blame,
-                    blame_heat,
-                    on_select_commit,
-                    line_history,
-                    &mut requests.line_history,
-                );
-            } else {
-                ui.centered_and_justified(|ui| {
-                    ui.label(
-                        egui::RichText::new("Loading Git Blame annotations...")
-                            .font(font_body())
-                            .color(text_dim()),
-                    );
-                });
-            }
+        } else if let Some(blame) = blame {
+            // A commit's file: its lines are that commit's; the working tree's have none yet.
+            let line_history = match text.revision {
+                Some(_) => Ok(()),
+                None => Err(WORKING_TREE_BLAME),
+            };
+            render_blame(
+                ui,
+                file_path,
+                blame,
+                blame_heat,
+                line_history,
+                &mut requests.blame,
+            );
         } else {
-            render_clean_code(ui, file_path, content, text.word_wrap, view_state);
+            match file_text {
+                FileText::Reading(since) => {
+                    reading::render_reading(ui, reading::READING, *since);
+                }
+                FileText::TooLarge(size) => {
+                    requests.show_anyway = reading::render_too_large(ui, "This file", *size);
+                }
+                FileText::Failed(why) => reading::render_why(ui, why),
+                FileText::Text(_) if previewing => other_body(ui),
+                FileText::Text(_) => {
+                    render_clean_code(ui, file_path, content, text.word_wrap, view_state);
+                }
+            }
         }
     });
 }
@@ -963,27 +987,143 @@ fn parse_hex_color(text: &str) -> Option<Color32> {
     Some(Color32::from_rgb(channel(0)?, channel(2)?, channel(4)?))
 }
 
-/// Interactive Git Blame Viewer with sticky blame annotations, clickable commit hashes, and tooltips
+/// A blame as a view shows it: what git answered, and how wide its text is. Made on the thread
+/// that read the blame, so no frame measures every line.
+pub struct ShownBlame {
+    blame: FileBlameResult,
+    /// The longest line, in characters with its tabs expanded, and the tab size it was measured
+    /// with: measured again once when that setting changes.
+    longest: std::cell::Cell<(usize, usize)>,
+}
+
+impl ShownBlame {
+    pub fn new(blame: FileBlameResult) -> Self {
+        let longest = longest_line(&blame);
+        ShownBlame {
+            blame,
+            longest: std::cell::Cell::new((editor_tab_size(), longest)),
+        }
+    }
+
+    fn longest(&self) -> usize {
+        let (tab, longest) = self.longest.get();
+        if tab == editor_tab_size() {
+            return longest;
+        }
+        let longest = longest_line(&self.blame);
+        self.longest.set((editor_tab_size(), longest));
+        longest
+    }
+}
+
+/// Measured as the file view measures its lines ([`FileLayout::max_len`]).
+fn longest_line(blame: &FileBlameResult) -> usize {
+    blame
+        .content
+        .iter()
+        .map(|line| expand_tabs(line).len())
+        .max()
+        .unwrap_or(0)
+}
+
+impl std::ops::Deref for ShownBlame {
+    type Target = FileBlameResult;
+    fn deref(&self) -> &FileBlameResult {
+        &self.blame
+    }
+}
+
+impl Drop for ShownBlame {
+    /// The strings of a long file's blame take about 15 ms to free for 100 000 lines: on a
+    /// thread, not in the frame that closes it.
+    fn drop(&mut self) {
+        if self.blame.lines.len() > 5_000 {
+            crate::worker::free_on_thread((
+                std::mem::take(&mut self.blame.lines),
+                std::mem::take(&mut self.blame.content),
+            ));
+        }
+    }
+}
+
+/// What a view says while its blame is read.
+const READING_BLAME: &str = "Reading the blame…";
+
+/// A view's blame, or in its place what it waits for or why there is none.
+pub fn render_blame(
+    ui: &mut Ui,
+    file_path: &str,
+    view: &crate::app::file_reads::BlameView,
+    heat: Option<BlameHeat>,
+    line_history: Result<(), &'static str>,
+    requests: &mut BlameRequests,
+) {
+    match (&view.result, &view.failure) {
+        (Some(blame), _) => {
+            render_interactive_blame(ui, file_path, blame, heat, line_history, requests);
+        }
+        (None, Some(BlameFailure::TooLarge(size))) => {
+            requests.show_anyway = reading::render_too_large(ui, "This file", *size);
+        }
+        (None, Some(BlameFailure::NotCommitted)) => {
+            reading::render_why(ui, "This file is not committed yet: it has no blame");
+        }
+        (None, Some(BlameFailure::Git(error))) => {
+            reading::render_why(ui, &format!("Blame failed: {error}"));
+        }
+        (None, None) => reading::render_reading(
+            ui,
+            READING_BLAME,
+            view.since.unwrap_or_else(std::time::Instant::now),
+        ),
+    }
+}
+
+/// Where the columns of a blame's gutter are, from its left edge.
+struct BlameColumns {
+    /// The right end of the line numbers.
+    number: f32,
+    hash: f32,
+    date: f32,
+    author: f32,
+    /// Where the text begins.
+    width: f32,
+}
+
+impl BlameColumns {
+    /// Wide enough for the number of the last line.
+    fn for_lines(lines: usize, char_w: f32) -> Self {
+        let digits = lines.max(1).ilog10() as f32 + 1.0;
+        let number = (digits * char_w + 6.0).max(36.0);
+        let hash = number + 12.0;
+        let date = hash + 64.0;
+        let author = date + 78.0;
+        BlameColumns {
+            number,
+            hash,
+            date,
+            author,
+            width: author + 112.0,
+        }
+    }
+}
+
+/// Interactive Git Blame Viewer with sticky blame annotations, clickable commit hashes, and
+/// tooltips. Every row is as tall as the others, so only those on screen are looked at.
 pub fn render_interactive_blame(
     ui: &mut Ui,
     file_path: &str,
-    blame: &FileBlameResult,
+    blame: &ShownBlame,
     heat: Option<BlameHeat>,
-    on_select_commit: &mut Option<String>,
     line_history: Result<(), &'static str>,
-    on_line_history: &mut Option<u32>,
+    requests: &mut BlameRequests,
 ) {
     let lines_count = blame.lines.len().max(blame.content.len());
-    let max_len = blame.content.iter().map(|l| l.len()).max().unwrap_or(40);
-
     let row_height = editor_row_height();
-    let line_num_w = 42.0;
-    let hash_w = 64.0;
-    let date_w = 78.0;
-    let author_w = 110.0;
-    let blame_gutter_w = line_num_w + hash_w + date_w + author_w + 14.0;
-
-    let content_w = (max_len as f32 * 8.0 + blame_gutter_w + 60.0).max(ui.available_width());
+    let char_w = char_width(ui);
+    let columns = BlameColumns::for_lines(lines_count, char_w);
+    let content_w =
+        (blame.longest() as f32 * char_w + columns.width + 60.0).max(ui.available_width());
 
     let salt = ui
         .scope_id()
@@ -992,168 +1132,227 @@ pub fn render_interactive_blame(
     egui::ScrollArea::both()
         .id_salt(salt)
         .auto_shrink([false, false])
-        .scroll_bar_visibility(egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+        .scroll_bar_visibility(
+            egui::containers::scroll_area::ScrollBarVisibility::VisibleWhenNeeded,
+        )
         .show(ui, |ui| {
             ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
-
-            let mut prev_hash = String::new();
-
-            for idx in 0..lines_count {
-                let line_num = idx + 1;
-                let code_text = blame.content.get(idx).map(|s| s.as_str()).unwrap_or("");
-                let blame_line = blame.lines.get(idx);
-
-                let (row_rect, row_response) =
-                    ui.allocate_exact_size(vec2(content_w, row_height), Sense::click());
-                crate::popup::context_menu(&row_response, ("blame-line", line_num), |ui| {
-                    let button = ui
-                        .add_enabled(
-                            line_history.is_ok(),
-                            egui::Button::new(format!("Show History of Line {line_num}")),
-                        )
-                        .on_hover_text("The commits that changed this line (git log -L)");
-                    let button = match line_history {
-                        Err(why) => button.on_disabled_hover_text(why),
-                        Ok(()) => button,
-                    };
-                    if button.clicked() {
-                        *on_line_history = Some(line_num as u32);
-                        crate::popup::close(ui);
-                    }
-                });
-                let draw_bottom = row_rect.bottom();
-
-                let view_left = ui.clip_rect().left();
-                let view_right = ui.clip_rect().right();
-
-                // 1. Row background
-                let full_row = Rect::from_min_max(row_rect.min, pos2(row_rect.right(), draw_bottom));
-                fill_crisp(ui.painter(), full_row, diff_code_bg());
-
-                // 2. Code text (scrolled)
-                let code_start_x = row_rect.left() + blame_gutter_w + 14.0;
-                let code_clip = Rect::from_min_max(pos2(view_left + blame_gutter_w, row_rect.top()), pos2(view_right, draw_bottom));
-                let text_painter = ui.painter().with_clip_rect(code_clip);
-                let clean_text = expand_tabs(code_text);
-                text_painter.text(
-                    pos2(code_start_x, row_rect.center().y),
-                    Align2::LEFT_CENTER,
-                    clean_text,
-                    font_editor(),
-                    text_primary(),
-                );
-
-                // 3. Sticky Blame Gutter
-                let gutter_rect = Rect::from_min_max(pos2(view_left, row_rect.top()), pos2(view_left + blame_gutter_w, draw_bottom));
-                fill_crisp(ui.painter(), gutter_rect, diff_gutter_bg());
-                if let (Some(heat), Some(line)) = (heat, blame_line) {
-                    let stripe = Rect::from_min_max(
-                        pos2(view_left, row_rect.top()),
-                        pos2(view_left + 3.0, draw_bottom),
-                    );
-                    fill_crisp(ui.painter(), stripe, heat.color(line));
-                }
-
-                // Line number
-                ui.painter().text(
-                    pos2(view_left + line_num_w - 6.0, row_rect.center().y),
-                    Align2::RIGHT_CENTER,
-                    line_num.to_string(),
-                    font_editor(),
-                    diff_linenum(),
-                );
-
-                // Subtle separator between line number and blame annotations
-                ui.painter().line_segment(
-                    [pos2(view_left + line_num_w, row_rect.top()), pos2(view_left + line_num_w, draw_bottom)],
-                    Stroke::new(1.0, diff_gutter_sep().linear_multiply(0.6)),
-                );
-
-                // Blame Annotation Fields
-                if let Some(b) = blame_line {
-                    let is_same_commit = !prev_hash.is_empty() && prev_hash == b.hash;
-                    let short_hash = if b.hash.len() >= 7 { &b.hash[..7] } else { &b.hash };
-
-                    let hash_x = view_left + line_num_w + 6.0;
-                    let hash_rect = Rect::from_min_size(pos2(hash_x, row_rect.top() + 2.0), vec2(hash_w - 4.0, row_height - 4.0));
-                    let hash_resp = ui.interact(hash_rect, ui.scope_id().with(("blame_hash", idx)), Sense::click());
-
-                    if hash_resp.hovered() {
-                        ui.painter().rect_filled(hash_rect, CornerRadius::same(crate::theme::RADIUS_SMALL), bg_hover());
-                        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
-                    }
-
-                    if hash_resp.clicked() {
-                        *on_select_commit = Some(b.hash.clone());
-                    }
-
-                    let hash_color = if hash_resp.hovered() {
-                        link_hover()
-                    } else if is_same_commit {
-                        info().linear_multiply(0.35)
-                    } else {
-                        info()
-                    };
-
-                    ui.painter().text(
-                        pos2(hash_x, row_rect.center().y),
-                        Align2::LEFT_CENTER,
-                        short_hash,
-                        font_editor(),
-                        hash_color,
-                    );
-
-                    // Formatted relative or ISO date
-                    let date_str = format_blame_date(b.date);
-                    let date_x = view_left + line_num_w + hash_w + 6.0;
-                    ui.painter().text(
-                        pos2(date_x, row_rect.center().y),
-                        Align2::LEFT_CENTER,
-                        date_str,
-                        font_small(),
-                        if is_same_commit { text_dim().linear_multiply(0.4) } else { text_dim() },
-                    );
-
-                    // Author name (clipped)
-                    let author_x = date_x + date_w;
-                    let author_clip = Rect::from_min_max(pos2(author_x, row_rect.top()), pos2(author_x + author_w, draw_bottom));
-                    let a_painter = ui.painter().with_clip_rect(author_clip);
-                    a_painter.text(
-                        pos2(author_x, row_rect.center().y),
-                        Align2::LEFT_CENTER,
-                        &b.author,
-                        font_small(),
-                        if is_same_commit { text_secondary().linear_multiply(0.4) } else { text_secondary() },
-                    );
-
-                    // Hover tooltip on the whole blame cell
-                    let blame_cell_rect = Rect::from_min_max(pos2(view_left + line_num_w, row_rect.top()), pos2(view_left + blame_gutter_w, draw_bottom));
-                    let cell_resp = ui.interact(blame_cell_rect, ui.scope_id().with(("blame_cell", idx)), Sense::hover());
-                    let tooltip_text = format!(
-                        "Commit: {}\nAuthor: {}\nDate: {}\nMessage: {}\n\n(Click commit to view in Graph)",
-                        b.hash,
-                        b.author,
-                        format_full_date(b.date),
-                        b.summary
-                    );
-                    cell_resp.on_hover_text(tooltip_text);
-
-                    prev_hash = b.hash.clone();
-                }
-
-                // Gutter divider separating blame from code
-                ui.painter().line_segment(
-                    [pos2(view_left + blame_gutter_w, row_rect.top()), pos2(view_left + blame_gutter_w, draw_bottom)],
-                    Stroke::new(1.0, diff_gutter_sep()),
-                );
+            let (rect, _) = ui.allocate_exact_size(
+                vec2(content_w, lines_count as f32 * row_height),
+                Sense::hover(),
+            );
+            let clip = ui.clip_rect();
+            let first = ((clip.top() - rect.top()) / row_height).floor().max(0.0) as usize;
+            let last = ((clip.bottom() - rect.top()) / row_height).ceil().max(0.0) as usize;
+            for idx in first..last.min(lines_count) {
+                // Added up in f64: 100 000 rows down, an f32 moves in steps of a quarter of a
+                // point.
+                let top = (f64::from(rect.top()) + idx as f64 * f64::from(row_height)) as f32;
+                let row = Rect::from_min_size(pos2(rect.left(), top), vec2(content_w, row_height));
+                blame_row(ui, blame, idx, row, &columns, heat, line_history, requests);
             }
         });
 }
 
-fn format_blame_date(ts: i64) -> String {
-    if ts == 0 {
-        return "Not committed".to_string();
+/// One line of a blame in `row`: its annotations, which stay at the left of the view, and its
+/// text.
+#[allow(clippy::too_many_arguments)]
+fn blame_row(
+    ui: &mut Ui,
+    blame: &ShownBlame,
+    idx: usize,
+    row: Rect,
+    columns: &BlameColumns,
+    heat: Option<BlameHeat>,
+    line_history: Result<(), &'static str>,
+    requests: &mut BlameRequests,
+) {
+    let line_num = idx + 1;
+    let clip = ui.clip_rect();
+    let (left, middle) = (clip.left(), row.center().y);
+    let response = ui.interact(
+        row.intersect(clip),
+        ui.scope_id().with(("blame-row", idx)),
+        Sense::click(),
+    );
+    crate::popup::context_menu(&response, ("blame-line", line_num), |ui| {
+        let button = ui
+            .add_enabled(
+                line_history.is_ok(),
+                egui::Button::new(format!("Show History of Line {line_num}")),
+            )
+            .on_hover_text("The commits that changed this line (git log -L)");
+        let button = match line_history {
+            Err(why) => button.on_disabled_hover_text(why),
+            Ok(()) => button,
+        };
+        if button.clicked() {
+            requests.line_history = Some(line_num as u32);
+            crate::popup::close(ui);
+        }
+    });
+
+    // 1. Row background
+    fill_crisp(ui.painter(), row, diff_code_bg());
+
+    // 2. Code text (scrolled)
+    let code_clip = Rect::from_min_max(
+        pos2(left + columns.width, row.top()),
+        pos2(clip.right(), row.bottom()),
+    );
+    if let Some(text) = blame.content.get(idx) {
+        ui.painter().with_clip_rect(code_clip.intersect(clip)).text(
+            pos2(row.left() + columns.width + 14.0, middle),
+            Align2::LEFT_CENTER,
+            expand_tabs(text),
+            font_editor(),
+            text_primary(),
+        );
     }
+
+    // 3. Sticky Blame Gutter
+    let gutter = Rect::from_min_max(
+        pos2(left, row.top()),
+        pos2(left + columns.width, row.bottom()),
+    );
+    fill_crisp(ui.painter(), gutter, diff_gutter_bg());
+    let line = blame.lines.get(idx);
+    if let (Some(heat), Some(line)) = (heat, line) {
+        let stripe = Rect::from_min_size(gutter.min, vec2(3.0, row.height()));
+        fill_crisp(ui.painter(), stripe, heat.color(line));
+    }
+    ui.painter().text(
+        pos2(left + columns.number, middle),
+        Align2::RIGHT_CENTER,
+        line_num.to_string(),
+        font_editor(),
+        diff_linenum(),
+    );
+    // Subtle separator between line number and blame annotations
+    let vertical = |x: f32, color: Color32| {
+        ui.painter().line_segment(
+            [pos2(x, row.top()), pos2(x, row.bottom())],
+            Stroke::new(1.0, color),
+        );
+    };
+    vertical(
+        left + columns.number + 6.0,
+        diff_gutter_sep().linear_multiply(0.6),
+    );
+    vertical(left + columns.width, diff_gutter_sep());
+    if let Some(line) = line {
+        // The lines that follow one of the same commit are dimmed, the row above on screen or not.
+        let same_commit = idx
+            .checked_sub(1)
+            .and_then(|above| blame.lines.get(above))
+            .is_some_and(|above| above.hash == line.hash);
+        blame_annotations(ui, line, idx, gutter, columns, same_commit, requests);
+    }
+}
+
+/// Who wrote the line and when, in the blame's gutter: the commit, a click of which shows it in
+/// the graph, its age and its author; *Not committed* for a change of the working tree.
+fn blame_annotations(
+    ui: &mut Ui,
+    line: &BlameLine,
+    idx: usize,
+    gutter: Rect,
+    columns: &BlameColumns,
+    same_commit: bool,
+    requests: &mut BlameRequests,
+) {
+    let (left, middle) = (gutter.left(), gutter.center().y);
+    let cell = Rect::from_min_max(pos2(left + columns.number + 6.0, gutter.top()), gutter.max)
+        .intersect(ui.clip_rect());
+    let cell = ui.interact(
+        cell,
+        ui.scope_id().with(("blame_cell", idx)),
+        Sense::hover(),
+    );
+    let dimmed = |color: Color32, by: f32| {
+        if same_commit {
+            color.linear_multiply(by)
+        } else {
+            color
+        }
+    };
+    if !line.committed {
+        ui.painter().text(
+            pos2(left + columns.hash, middle),
+            Align2::LEFT_CENTER,
+            "Not committed",
+            font_small(),
+            dimmed(text_dim(), 0.4),
+        );
+        cell.on_hover_text("This line is a change of the working tree: no commit has it yet");
+        return;
+    }
+
+    let hash_rect = Rect::from_min_max(
+        pos2(left + columns.hash, gutter.top() + 2.0),
+        pos2(left + columns.date - 4.0, gutter.bottom() - 2.0),
+    );
+    let hash = ui.interact(
+        hash_rect.intersect(ui.clip_rect()),
+        ui.scope_id().with(("blame_hash", idx)),
+        Sense::click(),
+    );
+    if hash.hovered() {
+        ui.painter().rect_filled(
+            hash_rect,
+            CornerRadius::same(crate::theme::RADIUS_SMALL),
+            bg_hover(),
+        );
+        ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
+    }
+    if hash.clicked() {
+        requests.select_commit = Some(line.hash.clone());
+    }
+    ui.painter().text(
+        pos2(left + columns.hash, middle),
+        Align2::LEFT_CENTER,
+        line.hash.get(..7).unwrap_or(&line.hash),
+        font_editor(),
+        if hash.hovered() {
+            link_hover()
+        } else {
+            dimmed(info(), 0.35)
+        },
+    );
+    ui.painter().text(
+        pos2(left + columns.date, middle),
+        Align2::LEFT_CENTER,
+        format_blame_date(line.date),
+        font_small(),
+        dimmed(text_dim(), 0.4),
+    );
+    let author_clip = Rect::from_min_max(
+        pos2(left + columns.author, gutter.top()),
+        pos2(left + columns.width - 2.0, gutter.bottom()),
+    );
+    ui.painter()
+        .with_clip_rect(author_clip.intersect(ui.clip_rect()))
+        .text(
+            pos2(left + columns.author, middle),
+            Align2::LEFT_CENTER,
+            &line.author,
+            font_small(),
+            dimmed(text_secondary(), 0.4),
+        );
+
+    // Hover tooltip on the whole blame cell, written only while it shows.
+    cell.on_hover_ui(|ui| {
+        ui.label(format!(
+            "Commit: {}\nAuthor: {}\nDate: {}\nMessage: {}\n\n(Click commit to view in Graph)",
+            line.hash,
+            line.author,
+            format_full_date(line.date),
+            line.summary
+        ));
+    });
+}
+
+fn format_blame_date(ts: i64) -> String {
     let now = chrono::Utc::now().timestamp();
     let diff = now.saturating_sub(ts);
     if diff < 60 {
@@ -1172,9 +1371,6 @@ fn format_blame_date(ts: i64) -> String {
 }
 
 fn format_full_date(ts: i64) -> String {
-    if ts == 0 {
-        return "Working tree".to_string();
-    }
     if let Some(dt) = chrono::DateTime::from_timestamp(ts, 0) {
         dt.format("%Y-%m-%d %H:%M:%S UTC").to_string()
     } else {

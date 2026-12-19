@@ -21,7 +21,17 @@ pub(super) struct RevisionRead {
     /// The row of the change list selected when the read started: another one clicked since
     /// shows its diff, which the answer does not replace (review 2026-11-26, B14).
     pub selected: Option<String>,
-    pub answer: crossbeam_channel::Receiver<Result<Vec<u8>, String>>,
+    pub answer: crossbeam_channel::Receiver<Result<RevisionFile, String>>,
+}
+
+/// A file as a commit has it, read for the file view.
+pub(super) enum RevisionFile {
+    /// Its text, the encoding it was read in, and whether some bytes can't be read in it.
+    Text(std::sync::Arc<str>, &'static str, bool),
+    /// Over `ops::DIFF_SIZE_LIMIT`, and not read unless asked: its size in bytes.
+    TooLarge(u64),
+    /// `git show <rev>:<folder>` lists the folder.
+    Folder,
 }
 
 /// A place of the file view to go back to.
@@ -65,6 +75,19 @@ pub(super) struct PreviewOrigin {
 
 /// The longest way back kept.
 const MAX_BACK: usize = 50;
+
+/// The bytes of `path` as `rev` has them, for the file view, decoded in `encoding`.
+fn revision_text(bytes: &[u8], rev: &str, path: &str, encoding: &str) -> RevisionFile {
+    if bytes.starts_with(b"tree ")
+        && !is_raster_image_path(path)
+        && String::from_utf8_lossy(bytes).starts_with(&format!("tree {rev}:"))
+    {
+        return RevisionFile::Folder;
+    }
+    let (text, encoding) = ctrlgit_core::encoding::decode(bytes, encoding);
+    let invalid = text.contains('\u{FFFD}');
+    RevisionFile::Text(text.into(), encoding, invalid)
+}
 
 fn short(rev: &str) -> &str {
     &rev[..rev.len().min(7)]
@@ -125,10 +148,27 @@ impl CtrlGitApp {
             Some(rev) => {
                 let root = self.repo_root.clone();
                 let (read_path, read_rev) = (path.clone(), rev.clone());
+                let limit = self.size_limit(&path);
+                let choice = self
+                    .file_encodings
+                    .get(&path)
+                    .map_or(ctrlgit_core::encoding::UTF8, String::as_str)
+                    .to_string();
                 let answer =
                     crate::worker::on_thread(&self.repaint, "ctrlgit-file-at", move || {
+                        // A raster image has no text to lay out: its own view has its limit.
+                        let limit = limit.filter(|_| !is_raster_image_path(&read_path));
+                        if let Some(max) = limit
+                            && let Some(size) =
+                                ctrlgit_core::ops::file_size(&root, Some(&read_rev), &read_path)
+                                    .filter(|size| *size > max)
+                        {
+                            return Ok(RevisionFile::TooLarge(size));
+                        }
                         match crate::markdown::read_at_revision(&root, &read_rev, &read_path) {
-                            Ok(Some(bytes)) => Ok(bytes),
+                            Ok(Some(bytes)) => {
+                                Ok(revision_text(&bytes, &read_rev, &read_path, &choice))
+                            }
                             // A link to a submodule: said so, not "does not exist".
                             Err(error) if error.ends_with(ctrlgit_core::repo::NOT_A_FILE) => {
                                 Err(error)
@@ -207,8 +247,22 @@ impl CtrlGitApp {
         {
             return;
         }
-        let bytes = match answer {
-            Ok(bytes) => bytes,
+        let (text, encoding, invalid) = match answer {
+            Ok(RevisionFile::Text(text, encoding, invalid)) => {
+                (FileText::Text(text), encoding, invalid)
+            }
+            Ok(RevisionFile::TooLarge(size)) => (
+                FileText::TooLarge(size),
+                ctrlgit_core::encoding::UTF8,
+                false,
+            ),
+            Ok(RevisionFile::Folder) => {
+                if matches!(self.editor_file_text, FileText::Reading(_)) {
+                    self.show_editor_text("".into());
+                }
+                self.set_status(format!("{} is a folder: only files open here", read.path));
+                return;
+            }
             Err(reason) => {
                 // Previous / Next File onto a row the file view cannot show at that commit (a
                 // submodule's commit has no file there): its diff instead, as a click on the row
@@ -222,23 +276,15 @@ impl CtrlGitApp {
                     self.request_file_diff(source, &file, true);
                     return;
                 }
+                // The file on screen, read whatever its size because the user asked: there is
+                // no text to go back to.
+                if matches!(self.editor_file_text, FileText::Reading(_)) {
+                    self.show_editor_text(format!("Error reading file: {reason}").into());
+                }
                 self.set_status(reason);
                 return;
             }
         };
-        if bytes.starts_with(b"tree ") && !is_raster_image_path(&read.path) {
-            // `git show <rev>:<folder>` lists the folder.
-            let listing = String::from_utf8_lossy(&bytes);
-            if listing.starts_with(&format!("tree {}:", read.rev)) {
-                self.set_status(format!("{} is a folder: only files open here", read.path));
-                return;
-            }
-        }
-        let choice = self
-            .file_encodings
-            .get(&read.path)
-            .map_or(ctrlgit_core::encoding::UTF8, String::as_str);
-        let (content, encoding) = ctrlgit_core::encoding::decode(&bytes, choice);
         let same_file = self.editor_file_path.as_deref() == Some(read.path.as_str())
             && self.editor_revision.as_deref() == Some(read.rev.as_str());
         if !same_file {
@@ -254,19 +300,22 @@ impl CtrlGitApp {
             self.markdown.view.reset();
         }
         self.editor_revision = Some(read.rev);
-        self.editor_has_invalid_text = content.contains('\u{FFFD}');
+        self.editor_has_invalid_text = invalid;
         self.editor_encoding = encoding;
-        self.editor_file_content = Some(content.into());
+        match text {
+            FileText::Text(text) => self.show_editor_text(text),
+            text => {
+                self.editor_file_content = Some("".into());
+                self.editor_file_text = text;
+            }
+        }
         self.editor_preview = read.preview && is_markdown_path(&read.path);
+        self.editor_blame_active &= !is_raster_image_path(&read.path);
         // A file reached with the blame on (a link, Previous / Next File) is blamed at its
         // commit, as the blame's button asks; another file opened as a Markdown preview has no
         // blame (the same file read again, in another encoding, keeps it).
         if self.editor_preview && !same_file {
             self.editor_blame_active = false;
-        } else if self.editor_blame_active && self.editor_blame_result.is_none() {
-            let path = read.path.clone();
-            let rev = self.editor_revision.clone();
-            self.request_blame(BlameTarget::Editor, path.clone(), (rev, path));
         }
         if read.anchor.is_some() || !same_file {
             self.markdown.view.go_to_anchor(read.anchor);
@@ -318,9 +367,8 @@ impl CtrlGitApp {
         // A file of a commit still being read (a link followed, Previous / Next File) is not
         // shown once it arrives: the view closed reopened by itself (code review 2026-11-25).
         self.editor_revision_read = None;
-        self.editor_file_path = None;
-        self.editor_file_content = None;
-        self.editor_blame_result = None;
+        self.leave_file_view();
+        self.editor_blame = file_reads::BlameView::default();
         self.editor_blame_active = false;
     }
 
@@ -576,11 +624,10 @@ impl CtrlGitApp {
             origin.staged = staged;
         }
         self.editor_preview = origin.preview_before;
-        self.editor_file_path = None;
-        self.editor_file_content = None;
+        self.leave_file_view();
         self.editor_revision = None;
         self.editor_revision_read = None;
-        self.editor_blame_result = None;
+        self.editor_blame = file_reads::BlameView::default();
         self.markdown.view.reset();
         let state = &mut self.inspector_state;
         state.conflict_editor = None;

@@ -228,6 +228,34 @@ fn working_tree_edits_are_incremental_and_new_commits_rebuild_history() {
     assert_eq!(state.changes, 0);
 }
 
+/// QA17 of the quality page, by what can be counted: the status read again after a change starts
+/// no git process, with one file or thousands, and gives that change alone. Its time against
+/// `git status` is checked by `bench_status`, in release.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn changes_list__the_status_after_a_change_starts_no_git_process_whatever_the_files() {
+    let area = TestArea::new("many_files");
+    let repo = area.repo("repo");
+    for n in 0..2_000 {
+        let folder = repo.join(format!("d{:02}", n % 40));
+        std::fs::create_dir_all(&folder).expect("create a folder");
+        std::fs::write(folder.join(format!("f{n}.txt")), "x\n").expect("write a file");
+    }
+    git(&repo, &["add", "-A"]);
+    git(&repo, &["commit", "-qm", "many files"]);
+    let (_, cursor) = full_state(&repo);
+
+    std::fs::write(repo.join("d07/f7.txt"), "changed\n").expect("edit a file");
+    let before = last_command_id();
+    let (outcome, _) = refresh(&repo, Some(&cursor));
+    let RefreshOutcome::Working(snapshot) = outcome else {
+        panic!("an edit only changes the working tree, got {outcome:?}");
+    };
+    assert_eq!(snapshot.changes, 1);
+    let commands = commands_since(&repo, before);
+    assert!(commands.is_empty(), "the refresh ran {commands:?}");
+}
+
 #[test]
 fn conflicting_merge_is_reported_without_a_history_rebuild() {
     let area = TestArea::new("merge");

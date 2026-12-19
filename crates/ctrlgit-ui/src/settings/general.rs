@@ -641,12 +641,11 @@ pub(super) fn render_git_executable_row(
             }
         }
     } else {
-        let system_git = state
-            .system_git
-            .get_or_insert_with(|| ctrlgit_core::git::exec::find_system_git().ok());
-        match system_git {
-            Some(path) => setting_status(ui, true, &format!("Will run {}", path.display())),
-            None => setting_status(ui, false, "git was not found on PATH"),
+        use crate::tool_probe::{Probe, get};
+        match get(ui.ctx(), &Probe::SystemGit) {
+            Some(Ok(git)) => setting_status(ui, true, &format!("Will run {}", git.path)),
+            Some(Err(_)) => setting_status(ui, false, "git was not found on PATH"),
+            None => setting_status(ui, true, "Looking for git on PATH…"),
         }
     }
     ui.add_space(6.0);

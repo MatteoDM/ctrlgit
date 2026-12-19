@@ -592,7 +592,8 @@ fn history_blame__the_file_of_the_same_path_in_the_repository_shown_gets_its_own
             open_unstaged_diff(&mut d, "dir/b.txt", "bee changed");
             d.click_label("Toggle Git Blame");
             d.run_until("A's blame", |app| {
-                app.diff_blame_result
+                app.diff_blame
+                    .result
                     .as_ref()
                     .is_some_and(|blame| blame.content.iter().any(|l| l == "bee changed"))
             });
@@ -601,7 +602,8 @@ fn history_blame__the_file_of_the_same_path_in_the_repository_shown_gets_its_own
             open_unstaged_diff(&mut d, "dir/b.txt", "bee in beta");
             assert!(d.app.diff_blame_active, "the blame stays on, as chosen");
             d.run_until("B's blame", |app| {
-                app.diff_blame_result
+                app.diff_blame
+                    .result
                     .as_ref()
                     .is_some_and(|blame| blame.content.iter().any(|l| l == "bee in beta"))
             });

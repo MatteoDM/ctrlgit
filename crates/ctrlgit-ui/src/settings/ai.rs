@@ -143,9 +143,20 @@ fn render_ai_provider_cards(
                 }
             });
             ui.add_space(4.0);
-            match config.ai.recipient_note() {
-                Ok(note) => setting_status(ui, true, &note),
-                Err(refusal) => setting_status(ui, false, &refusal),
+            if crate::ai_programs::route_known(ui.ctx(), &config.ai) {
+                match config.ai.recipient_note() {
+                    Ok(note) => setting_status(ui, true, &note),
+                    Err(refusal) => setting_status(ui, false, &refusal),
+                }
+            } else {
+                setting_status(
+                    ui,
+                    true,
+                    &format!(
+                        "Looking for the programs {} can answer with…",
+                        config.ai.provider.display_name()
+                    ),
+                );
             }
             ui.add_space(8.0);
 
@@ -161,7 +172,7 @@ fn render_ai_provider_cards(
             ui.add_space(4.0);
 
             // Endpoint URL: a CLI has none. Custom keeps it, as `cli://agy` is written there.
-            if config.ai.provider == ctrlgit_core::AiProvider::Custom || config.ai.uses_endpoint() {
+            if config.ai.provider == ctrlgit_core::AiProvider::Custom || uses_endpoint(ui, config) {
                 changed |= setting_text_row(
                     ui,
                     "API Endpoint URL",
@@ -315,7 +326,7 @@ fn render_ai_provider_cards(
                 true,
             );
             // A CLI takes neither, and Anthropic's API is not told a temperature.
-            if config.ai.uses_endpoint() {
+            if uses_endpoint(ui, config) {
                 changed |= setting_u32_slider_row(
                     ui,
                     "Max Response Tokens",
@@ -434,6 +445,12 @@ enum ModelField {
     Conflicts,
 }
 
+/// Whether the endpoint's rows count with these settings; `false` while the programs are looked
+/// for.
+fn uses_endpoint(ui: &Ui, config: &CtrlGitConfig) -> bool {
+    crate::ai_programs::route_known(ui.ctx(), &config.ai) && config.ai.uses_endpoint()
+}
+
 /// What the list of the models of these settings is kept under: the provider, its endpoint,
 /// who answers there (the API, or which CLI) and a hash of the key, since another key may be
 /// another account with other models. The key itself is not kept here.
@@ -526,12 +543,20 @@ fn model_row(
         return false;
     }
     take_arrived_models(state);
-    let key = ai_models_key(&config.ai);
-    let lists = config
-        .ai
-        .route()
-        .is_ok_and(ctrlgit_core::AiRecipient::lists_models);
+    // While the programs are looked for, who answers is not known: a field without its list.
+    let known = crate::ai_programs::route_known(ui.ctx(), &config.ai);
+    let key = if known {
+        ai_models_key(&config.ai)
+    } else {
+        Default::default()
+    };
+    let lists = known
+        && config
+            .ai
+            .route()
+            .is_ok_and(ctrlgit_core::AiRecipient::lists_models);
     let hint = match which {
+        _ if !known => String::new(),
         ModelField::Messages => empty_model_hint(&config.ai),
         ModelField::Conflicts => match config.ai.model.trim() {
             "" => empty_model_hint(&config.ai),
@@ -707,6 +732,9 @@ fn models_list(ui: &mut Ui, state: &mut SettingsState, key: &str, current: &str)
 fn render_model_list_status(ui: &mut Ui, config: &CtrlGitConfig, state: &mut SettingsState) {
     // Also here: a search may hide both model rows and leave *Refresh Models*.
     take_arrived_models(state);
+    if !crate::ai_programs::route_known(ui.ctx(), &config.ai) {
+        return;
+    }
     let route = config.ai.route();
     if let Ok(recipient) = route
         && let Some(note) = recipient.unlisted_models()

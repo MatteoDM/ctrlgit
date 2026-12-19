@@ -1002,15 +1002,14 @@ impl CtrlGitApp {
         self.clear_compare_diffs();
         self.compare_image = None;
         self.compare_stream = compare_view::Stream::default();
-        self.editor_file_path = None;
-        self.editor_file_content = None;
+        self.leave_file_view();
         // A file of a commit still being read is the repository left's (review 2026-11-18, M12).
         self.editor_revision_read = None;
-        self.editor_blame_result = None;
+        self.editor_reading = None;
+        self.editor_blame = file_reads::BlameView::default();
         // With what it is about: a file of the same path here (or of a commit with the same id)
         // was taken for the one blamed, and its blame never asked (0.34 plan, phase 2c).
-        self.diff_blame_result = None;
-        self.diff_blame_source = None;
+        self.diff_blame = file_reads::BlameView::default();
         self.sidebar_state.cached_tree = None;
         // The files listed are this repository's, loaded again when the Files tab is next drawn:
         // left "loaded", an empty list said "No files found" when the sidebar was not drawn with

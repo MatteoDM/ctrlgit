@@ -694,10 +694,6 @@ impl CtrlGitApp {
         }
         self.views_open = views_open;
 
-        while let Ok(message) = self.blame_rx.try_recv() {
-            self.receive_blame(message);
-            ctx.request_repaint();
-        }
         while let Ok(message) = self.history_rx.try_recv() {
             self.receive_history(message);
             ctx.request_repaint();

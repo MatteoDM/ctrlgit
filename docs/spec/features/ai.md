@@ -90,6 +90,8 @@ Ollama, or a custom endpoint, and the model, whose name goes to it as it is.
     own default model*.
 - **Settings**: `ctrlgit.ai` → `provider`, `model` (empty), `endpoint`, `max_tokens` (300), `temperature` (0.2); the
   key in the keychain.
+- **Thread**: the programs are looked for on `PATH` and in their install folders once per process, on the thread of the
+  tool lookups (`tool_probe.rs`, `ai_programs.rs`); until then the page says *Looking for the programs…*.
 - **Uses**: `account.secret-storage`.
 - **Tested by**: `crates/ctrlgit-core/src/ai.rs::the_recipient_is_the_one_named_and_never_another_vendor`,
   `ai.rs::every_provider_has_one_recipient_with_and_without_a_key`,
@@ -102,10 +104,12 @@ Ollama, or a custom endpoint, and the model, whose name goes to it as it is.
   `ai.rs::ai_provider__a_refusal_that_speaks_of_the_model_says_where_to_choose_another`,
   `ai.rs::ai_provider__the_page_says_why_nothing_can_go_without_a_refused_sends_words`,
   `crates/ctrlgit-core/tests/ai_recipient.rs::ai_provider__a_model_typed_reaches_each_cli_as_it_is_and_their_lists_come_from_them`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/file_views.rs::settings_ai__e2e_the_programs_are_looked_for_off_the_window_thread`,
   `crates/ctrlgit-core/src/secrets.rs::each_ai_provider_keeps_its_own_key`.
 
 Acceptance:
 
+- [ ] Opening *Settings → AI Assistant* looks for no program on the window's thread.
 - [ ] Claude without a key and without the `claude` CLI refuses with "No API key for Anthropic Claude and its CLI is
       not installed: nothing was sent. Configure it in Settings → AI Assistant or set ANTHROPIC_API_KEY."
 - [ ] Claude with a key in Settings goes to `https://api.anthropic.com/v1` with the key in `x-api-key`.

@@ -359,8 +359,8 @@ pub fn render_repo_tree_node(
     }
 }
 
-/// `lfs`: the repository's root and LFS state when Git LFS is installed; the menus of the files
-/// it tracks, as git's attributes say ([`crate::inspector::lfs_tracked_cached`]), offer to lock
+/// `lfs`: the repository's root when Git LFS is installed; the menus of the files
+/// it tracks, as git's attributes say ([`crate::inspector::lfs_reads::tracked`]), offer to lock
 /// them (interface review 0.33, X15; the targeted review of 0.33, I4). `heights`
 /// keeps what the folders measured, given the shape of `expanded_folders` beforehand
 /// (`FolderHeights::shape`, `expanded_shape`).
@@ -371,7 +371,7 @@ pub fn render_repo_tree_node_actions(
     expanded_folders: &mut HashSet<String>,
     heights: &mut FolderHeights,
     depth: usize,
-    lfs: Option<(&str, &ctrlgit_core::ops::LfsState)>,
+    lfs: Option<&str>,
 ) -> Option<RepoTreeAction> {
     let mut selected = None;
 
@@ -587,15 +587,14 @@ pub fn render_repo_tree_node_actions(
                     selected = Some(RepoTreeAction::FilterGraph(f_path.clone()));
                     crate::popup::close(ui);
                 }
-                // Read once for the menu opened on this file, never per frame.
-                if lfs.is_some_and(|(root, lfs)| {
-                    !crate::inspector::lfs_tracked_cached(
+                // Read on a thread for the menu opened on this file: they come when it is known.
+                if lfs.is_some_and(|root| {
+                    crate::inspector::lfs_reads::tracked(
                         ui.ctx(),
                         root,
-                        lfs,
                         std::slice::from_ref(&f_path),
                     )
-                    .is_empty()
+                    .is_some_and(|tracked| !tracked.is_empty())
                 }) {
                     ui.separator();
                     if ui

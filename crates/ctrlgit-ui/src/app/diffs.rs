@@ -3,10 +3,8 @@
 //! views drawn in place of the graph (file, image, hex, history).
 
 use super::*;
-use crate::inspector::code_editor::file_stamp;
-
-/// What the file view of a commit says while `git show` reads the file.
-const READING: &str = "Reading the file…";
+use crate::inspector::reading::{self, FileText};
+use ctrlgit_core::ops::FileToShow;
 
 impl CtrlGitApp {
     /// The File mode of the diff: the working-tree file in the editor, or the file as the
@@ -102,7 +100,14 @@ impl CtrlGitApp {
         match editor.save(root) {
             Ok(()) => {
                 self.set_status(format!("Saved '{}'", file_path));
-                self.load_editor_file(file_path);
+                // An SVG's picture, kept by its path.
+                self.image_diff_state.reset_cache();
+                // Saved from a diff, the file view behind it may hold another file.
+                if self.editor_file_path.as_deref() == Some(file_path)
+                    && self.editor_revision.is_none()
+                {
+                    self.load_editor_file(file_path);
+                }
                 self.refresh_state();
                 self.reload_open_diff();
             }
@@ -214,32 +219,38 @@ impl CtrlGitApp {
         {
             // Read on a thread (`git show`); the view says so until it is in.
             self.diff_file_view = CodeViewState::default();
-            self.diff_file_snapshot = Some((rev.clone(), path.clone(), Err(READING.to_string())));
+            let since = std::time::Instant::now();
+            self.diff_file_snapshot = Some((rev.clone(), path.clone(), FileText::Reading(since)));
             let (asked_rev, asked_path) = (rev.clone(), path.clone());
+            let limit = self.size_limit(&path);
             self.read_then(
                 "committed file",
-                move |root| {
-                    ctrlgit_core::ops::file_at_revision(root, &asked_rev, &asked_path)
-                        .map_err(|e| e.to_string())
-                        .and_then(|bytes| {
-                            String::from_utf8(bytes)
-                                .map_err(|_| "This file is not UTF-8 text.".to_string())
-                        })
-                        .map(std::sync::Arc::from)
+                move |root| match ctrlgit_core::ops::file_to_show(
+                    root,
+                    Some(&asked_rev),
+                    &asked_path,
+                    limit,
+                ) {
+                    Ok(FileToShow::TooLarge(size)) => FileText::TooLarge(size),
+                    Ok(FileToShow::Bytes(bytes)) => match String::from_utf8(bytes) {
+                        Ok(text) => FileText::Text(text.into()),
+                        Err(_) => FileText::Failed("This file is not UTF-8 text.".into()),
+                    },
+                    Err(error) => FileText::Failed(error.to_string()),
                 },
-                move |app, contents| {
+                move |app, text| {
                     if let Some((r, p, slot)) = app.diff_file_snapshot.as_mut()
                         && *r == rev
                         && *p == path
                     {
-                        *slot = contents;
+                        *slot = text;
                     }
                 },
             );
         }
         if let Some((_, path, contents)) = self.diff_file_snapshot.as_ref() {
             match contents {
-                Ok(contents) => {
+                FileText::Text(contents) => {
                     let contents = contents.clone();
                     self.diff_file_view.offer_line_history = true;
                     crate::inspector::blame_view::render_clean_code(
@@ -253,7 +264,15 @@ impl CtrlGitApp {
                         self.show_selected_lines_history();
                     }
                 }
-                Err(error) => message(ui, error),
+                FileText::Failed(error) => message(ui, error),
+                FileText::Reading(since) => reading::render_reading(ui, reading::READING, *since),
+                FileText::TooLarge(size) => {
+                    if reading::render_too_large(ui, "This file", *size) {
+                        let path = path.clone();
+                        self.show_large_file(&path);
+                        self.diff_file_snapshot = None;
+                    }
+                }
             }
         }
     }
@@ -604,8 +623,7 @@ impl CtrlGitApp {
                 self.editor_history_active = false;
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
-                self.editor_file_path = None;
-                self.editor_file_content = None;
+                self.leave_file_view();
                 self.select_commit_in_graph(hash.clone());
                 self.graph_state.scroll_to_hash = Some(hash);
             }
@@ -672,7 +690,7 @@ impl CtrlGitApp {
         let root = self.repo_root.clone();
         let file = file.clone();
         let size_checked = !self
-            .large_diffs_shown
+            .large_files_shown
             .contains(&(root.clone(), file.path.clone()));
         // On the diff reader: a newer click replaces this one if it hasn't started yet.
         let spawned = self.diff_reader.submit(move || {
@@ -704,65 +722,6 @@ impl CtrlGitApp {
         });
         if !spawned {
             self.diff_loading = false;
-        }
-    }
-
-    /// Reads the open file in the encoding picked for it (UTF-8 unless one was).
-    pub(super) fn load_editor_file(&mut self, path: &str) {
-        use ctrlgit_core::encoding;
-        if let Some(rev) = self.editor_revision.clone() {
-            // A file of a commit: read again on a worker, in the encoding picked.
-            let preview = self.editor_preview;
-            self.open_file_at(path.to_string(), Some(rev), preview, None, None);
-            return;
-        }
-        self.image_diff_state.reset_cache();
-        if is_raster_image_path(path) {
-            // No text: the image is read on a thread when it is drawn.
-            self.editor_has_invalid_text = false;
-            self.editor_encoding = encoding::UTF8;
-            self.editor_file_content = Some("".into());
-            return;
-        }
-        self.editor_file_stamp = file_stamp(&self.repo_root, path);
-        // Only as a regular file inside the repository (`get_file_bytes`): a file linked out of
-        // it was shown, one linked to `/dev/zero` read on this thread until memory ran out
-        // (review 2026-11-25, M10, and the counter-review of its phases 7–9). Deleted, it is
-        // read as `HEAD` has it.
-        let read =
-            ctrlgit_core::ops::get_file_bytes(&self.repo_root, path).map_err(|e| e.to_string());
-        match read {
-            Ok(bytes) => {
-                let choice = self
-                    .file_encodings
-                    .get(path)
-                    .map_or(encoding::UTF8, String::as_str);
-                let (content, name) = encoding::decode(&bytes, choice);
-                self.editor_has_invalid_text = content.contains('\u{FFFD}');
-                self.editor_encoding = name;
-                self.editor_file_content = Some(content.into());
-            }
-            Err(e) => {
-                self.editor_has_invalid_text = false;
-                self.editor_encoding = encoding::UTF8;
-                self.editor_file_content = Some(format!("Error reading file: {}", e).into());
-            }
-        }
-    }
-
-    /// After a refresh: the open editors without unsaved edits, and the file view of a
-    /// working-tree file, read their file again when another program changed it (a formatter,
-    /// a pull, a checkout). One probe of each file; the read only when it changed.
-    pub(super) fn follow_files_changed_on_disk(&mut self) {
-        for editor in self.editors.values_mut() {
-            editor.reload_if_changed(&self.repo_root);
-        }
-        if self.editor_revision.is_none()
-            && let Some(path) = self.editor_file_path.clone()
-            && !is_raster_image_path(&path)
-            && file_stamp(&self.repo_root, &path) != self.editor_file_stamp
-        {
-            self.load_editor_file(&path);
         }
     }
 
@@ -816,38 +775,6 @@ impl CtrlGitApp {
                 format!("Commit {}: {}", &d.hash[..7.min(d.hash.len())], d.subject),
             ),
         })
-    }
-
-    /// Runs `git blame` on a worker thread: on a long history it takes seconds, and the view
-    /// shows its loading state meanwhile instead of freezing the window.
-    pub(super) fn request_blame(&mut self, target: BlameTarget, path: String, source: BlameSource) {
-        self.blame_request_id += 1;
-        let id = self.blame_request_id;
-        let tx = self.blame_tx.clone();
-        let repaint = self.repaint.clone();
-        let root = self.repo_root.clone();
-        let ignore_whitespace_and_moves = self.config.blame_ignore_whitespace_and_moves;
-        self.blame_options = (self.config.blame_enabled, ignore_whitespace_and_moves);
-        let spawned = std::thread::Builder::new()
-            .name("ctrlgit-blame".into())
-            .spawn(move || {
-                let (rev, blamed) = source;
-                let result = match rev {
-                    Some(rev) => ctrlgit_core::ops::get_file_blame_at(
-                        &root,
-                        &rev,
-                        &blamed,
-                        ignore_whitespace_and_moves,
-                    ),
-                    None => get_file_blame_with(&root, &blamed, ignore_whitespace_and_moves),
-                }
-                .map_err(|e| e.to_string());
-                let _ = tx.send((id, root, path, target, result));
-                repaint.request_repaint();
-            });
-        if let Err(error) = spawned {
-            self.set_status(format!("Blame failed: {}", error));
-        }
     }
 
     /// Reads the files changed across a multi-commit selection on a worker thread: it runs
@@ -922,8 +849,8 @@ impl CtrlGitApp {
         let Some(file) = self.inspector_state.selected_file.as_ref() else {
             return;
         };
-        self.large_diffs_shown
-            .insert((self.repo_root.clone(), file.path.clone()));
+        let path = file.path.clone();
+        self.show_large_file(&path);
         self.diff_too_large = None;
         self.diff_loading = true;
         self.reload_open_diff();
@@ -1047,97 +974,5 @@ impl CtrlGitApp {
     pub(super) fn toggle_word_wrap(&mut self) {
         self.config.diff_word_wrap = !self.config.diff_word_wrap;
         self.save_settings();
-    }
-
-    /// Follows the blame settings: turning blame off closes the blames on screen; changing
-    /// `-w -M` reads them again.
-    pub(super) fn apply_blame_settings(&mut self) {
-        let options = (
-            self.config.blame_enabled,
-            self.config.blame_ignore_whitespace_and_moves,
-        );
-        if options == self.blame_options {
-            return;
-        }
-        self.blame_options = options;
-        self.editor_blame_result = None;
-        self.diff_blame_result = None;
-        self.diff_blame_source = None;
-        if !self.config.blame_enabled {
-            self.editor_blame_active = false;
-            self.diff_blame_active = false;
-            return;
-        }
-        self.diff_blame_source = None;
-        if self.editor_blame_active
-            && let Some(path) = self.editor_file_path.clone()
-        {
-            // The version the file view shows: a commit's file is blamed at that commit.
-            let rev = self.editor_revision.clone();
-            self.request_blame(BlameTarget::Editor, path.clone(), (rev, path));
-        }
-    }
-
-    /// The version of `file` the open diff shows, which its blame is about: the working tree's,
-    /// or `HEAD`'s when the file is gone from it, or the selected commit's.
-    fn diff_blame_source_of(&self, file: &FileChange) -> BlameSource {
-        if self.inspector_state.is_working_tree {
-            let gone = file.status.contains('D');
-            return (gone.then(|| "HEAD".to_string()), file.path.clone());
-        }
-        match self.committed_version(file) {
-            Some((rev, path)) => (Some(rev), path),
-            None => (None, file.path.clone()),
-        }
-    }
-
-    /// Keeps the blame on screen the one of what is open: stepping to another file or opening
-    /// another diff leaves the blame showing.
-    pub(super) fn keep_diff_blame_on(&mut self, file: &FileChange) {
-        let source = self.diff_blame_source_of(file);
-        if self.diff_blame_source.as_ref() != Some(&source) {
-            self.diff_blame_result = None;
-            self.diff_blame_source = Some(source.clone());
-            self.request_blame(BlameTarget::Diff, file.path.clone(), source);
-        }
-    }
-
-    /// Shows a finished blame if the view that asked for it still shows that file.
-    pub(super) fn receive_blame(&mut self, message: BlameMessage) {
-        let (id, root, path, target, result) = message;
-        if id != self.blame_request_id || root != self.repo_root {
-            return;
-        }
-        let (active, wanted) = match target {
-            // The same version too: the working tree's blame of a path is not its commit's.
-            BlameTarget::Editor => (
-                self.editor_blame_active,
-                self.editor_file_path.as_deref() == Some(path.as_str())
-                    && result
-                        .as_ref()
-                        .map_or(true, |blame| blame.revision == self.editor_revision),
-            ),
-            BlameTarget::Diff => (
-                self.diff_blame_active,
-                self.inspector_state
-                    .selected_file
-                    .as_ref()
-                    .is_some_and(|file| file.path == path),
-            ),
-        };
-        if !active || !wanted {
-            return;
-        }
-        match (result, target) {
-            (Ok(blame), BlameTarget::Editor) => self.editor_blame_result = Some(blame),
-            (Ok(blame), BlameTarget::Diff) => self.diff_blame_result = Some(blame),
-            (Err(error), _) => {
-                match target {
-                    BlameTarget::Editor => self.editor_blame_active = false,
-                    BlameTarget::Diff => self.diff_blame_active = false,
-                }
-                self.set_status(format!("Blame failed: {}", error));
-            }
-        }
     }
 }

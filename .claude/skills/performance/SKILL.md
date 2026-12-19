@@ -287,6 +287,13 @@ CTRLGIT_BENCH_REPO=<scratch>/sides CTRLGIT_TRASH_DIR=<scratch>/sides-bin cargo t
 # the conflicts' `git add`s and the opening of one: how long the window stops, when the result shows, and the git
 # processes and counted reads on its thread (the folder is emptied and made into a merge with conflicts):
 CTRLGIT_BENCH_REPO=<scratch>/writes cargo test --release -p ctrlgit-ui --features heap-count --lib bench_conflict_writes -- --ignored --nocapture
+# a file opened in the file view (short, 100 000 lines, 45 MB, deleted from the disk), the blame of 100 000 lines, the
+# Git LFS menu of a file in a repository of 100 000 (BIG): how long the window stops, when the result shows (the
+# folder is emptied and made into the repository):
+CTRLGIT_BENCH_REPO=<scratch>/views cargo test --release -p ctrlgit-ui --features heap-count --lib bench_file_views -- --ignored --nocapture
+# the budgets QA15, QA16, QA18 and QA19 of docs/spec/quality.md, asserted: it fails when one is over (QA17 is
+# bench_status's, asserted there on the same repository):
+CTRLGIT_BENCH_REPO=<scratch>/files100k cargo test --release -p ctrlgit-ui --features heap-count --lib bench_budgets -- --ignored --nocapture
 ```
 
 The diff of a real source file, with its syntax colours (the benchmarks above use text the
@@ -449,6 +456,10 @@ machine, after the work that introduced this skill:
 | Save a conflict and open the next one | 82 ms, 1 git process (was 490 ms, 16) |
 | the same, off the window's thread (`bench_conflict_writes`, 0.34 plan phase 6b, medians of three runs), Windows: the window stops / the next conflict on screen | *Save and mark resolved* 2.7-2.9 / 74-75 ms (was 71-77 / the same); *Mark resolved* 2.0-2.6 / 75-83 ms (was 65-66 / the same); the external tool closed 1.8-2.7 / 295-296 ms (was 68 / 289-294); a conflict opened 1.1-1.6 / 8-10 ms (was 5.7-6.4 / the same); *Mark resolved* beside 2 000 recorded resolutions 2.0-2.6 / 147-150 ms (was 77-78 / 218-219). No git process and no counted read on the window's thread (was 1 and up to 11) |
 | the same on Linux | 1.9 / 7.7-7.8 ms (was 6.1-6.3 / the same); 1.0-1.1 / 6.4-6.5 ms (was 4.5-4.6); 1.1 / 12.2-12.3 ms (was 5.2-5.3 / 12.4-12.5); 0.8 / 4.0-4.1 ms (was 1.3); 1.0-1.1 / 7.1-8.3 ms (was 5.0-5.2 / 11.5-11.6). The cost of the thread: the result shows 2-3 ms later where git is fast |
+| a file opened in the file view (`bench_file_views`, 0.34 plan phase 6c, medians of three runs), Windows: the window stops / the text on screen | 100 000 lines 8.9 / 17.6 ms (was 15.9 / 16.7); 45 MB 48.5 / 98 ms (was 98 / 99); deleted from the disk 1.1 / 60 ms (was 57 / 57.5, `git show` on the window's thread); 0 git processes and 0 reads on it (was 1 and 2) |
+| the same on Linux | 6.4 / 10.2 ms (was 9.1 / 9.6); 39.5 / 65.6 ms (was 65.1 / 65.6); 0.8 / 3.1 ms (was 3.7 / 4.2). What is left is the layout of the text |
+| the blame of 100 000 lines of 10 commits (`bench_file_views`): idle / scroll frame, heap (Linux; Windows) | 0.5 / 1.1 ms, 63 MB; 0.7 / 1.4 ms, 63 MB (was 692 / 691 ms, 1.6 GB; 818 / 813 ms: every line drawn on every frame). `git blame` itself takes 1.4 s there on Linux, 10 s on Windows, and 75 s with `diff.algorithm=histogram` in the user's configuration: git's cost, on a thread |
+| the Git LFS menu of a file, 100 000 files: the window stops / the entries known, the first time (Linux; Windows) | 0.1 / 22 ms; 0.1 / 35 ms (was 20.4; 31.6 ms, 9 reads on the window's thread) |
 | the submodule check before a push, on the push's thread, Linux kernel, commits the remote lacks: 70 / 235 / 1 999 (Linux, 0.34 plan phase 6b) | in process 82 / 102 / 480 ms; with git commands 23 / 44 / 202 ms and 3 processes a push, also without submodules (was 1). 9 166 commits: 1.2 s and 620 MB at the peak in process; past 20 000 it stops counting (~235 ms) and reads only the paths a `.gitmodules` declares |
 | a GitLab group of 5 000 projects (`bench_hosting_pages`, Windows): server at 200 ms a page / instant | 4.2 s / 1.0 s, 11 curl processes (was 12.5 s / 2.3 s, 51: one curl per page, in turn); three pages, instant: 185 ms (was 176 ms: the third page is asked with a fourth, the answers through files) |
 | configuration probes: opening a conflict / a full refresh (Linux) | 7 / 7 (was 63 / 70: a check per read) |

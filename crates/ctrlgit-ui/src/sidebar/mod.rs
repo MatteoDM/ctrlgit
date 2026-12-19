@@ -2351,14 +2351,10 @@ pub fn render_sidebar(
                             );
                         });
                     } else {
-                        let lfs_state = crate::inspector::lfs_local_state_cached(
-                            ui.ctx(),
-                            &state.last_repo_root,
-                        );
                         // Whether a file is tracked is read in its menu, from git's attributes
                         // (a `.gitattributes` of a folder too: the targeted review of 0.33, I4).
-                        let lfs = ctrlgit_core::ops::is_lfs_installed()
-                            .then_some((state.last_repo_root.as_str(), &lfs_state));
+                        let lfs = (crate::inspector::lfs_reads::installed(ui.ctx()) == Some(true))
+                            .then_some(state.last_repo_root.as_str());
                         let open_folders = if is_filtering {
                             &mut state.filter_folders
                         } else {

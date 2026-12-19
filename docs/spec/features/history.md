@@ -126,52 +126,77 @@ Shows the whole file with, on each line, the commit that last changed it, its ag
 commit shows it in the graph.
 
 - **Kind**: View
-- **Function**: `ctrlgit_core::ops::get_file_blame_with(root, file_path, ignore_whitespace_and_moves: bool)` (the working
-  tree) and `ctrlgit_core::ops::get_file_blame_at(root, rev, file_path, ignore_whitespace_and_moves)` (a commit),
-  `-> AppResult<FileBlameResult>` (`crates/ctrlgit-core/src/ops/history.rs`), parsed by `parse_blame`
-  (`git/parse.rs`); the view `render_interactive_blame(ui, file_path, blame, heat, on_select_commit, line_history,
-  on_line_history)` (`crates/ctrlgit-ui/src/inspector/blame_view.rs`).
-- **Implemented in**: `request_blame`, `diff_blame_source_of`, `keep_diff_blame_on`, `receive_blame`,
-  `apply_blame_settings` (`crates/ctrlgit-ui/src/app/diffs.rs`); the toggles in `app/graph_tab.rs`.
-- **Entry points**: **Toggle Git Blame** in the diff header and in the file view's bar; on a line, the commit (shows it
-  in the graph) and *Show History of Line N* (`history.line-history`).
-- **Offered when**: `ctrlgit.blame.enabled` is on; not for a hex diff, a nested repository, a submodule or a raster
-  image.
-- **Plan**: the working tree: `git blame --line-porcelain [-w -M] -- <path>`, the text read from the disk (a deleted
-  file: as `HEAD` has it). A commit: `git blame --line-porcelain [-w -M] <commit> -- <path>`. With in-process reads on,
-  a blame is kept until `HEAD` or the file changes (a commit's, for each set of options).
-- **Thread**: *background* (`ctrlgit-blame`), one per request; an answer for another file or repository is dropped; it
-  cannot be cancelled. The blame stays on when another repository is shown, and the file opened there gets its own,
-  even with the same path.
+- **Function**: `ctrlgit_core::ops::blame_to_show(root, rev: Option<&str>, file_path, ignore_whitespace_and_moves,
+  max_bytes: Option<u64>) -> Result<FileBlameResult, BlameFailure>` (`crates/ctrlgit-core/src/ops/history.rs`), over
+  `get_file_blame_with` (the working tree) and `get_file_blame_at` (a commit), parsed by `parse_blame`
+  (`git/parse.rs`); the view `render_blame` and `render_interactive_blame`
+  (`crates/ctrlgit-ui/src/inspector/blame_view.rs`).
+- **Implemented in**: `CtrlGitApp::toggle_blame`, `blame_on_screen`, `keep_blame_on`, `follow_files_changed_on_disk`,
+  `apply_blame_settings` (`crates/ctrlgit-ui/src/app/file_reads.rs`); the buttons in `app/graph_tab.rs`.
+- **Entry points**: **Toggle Git Blame** in the diff header and in the file view's bar, and the palette, which turns it
+  on and off in the view on screen; on a line, the commit (shows it in the graph) and *Show History of Line N*
+  (`history.line-history`).
+- **Commands**: `PaletteCommand::ToggleBlame` (*View: Toggle Git Blame*, marked *On* or *Off*).
+- **Offered when**: `ctrlgit.blame.enabled` is on; not for a hex diff, a nested repository, a submodule or an image.
+  The palette lists it dimmed with the reason: *Open a file or its diff first*, *An image has no lines to blame*,
+  *Blame is turned off in Settings → Diff, Blame & Merge*, *A repository of its own: open it to see its files' blame*,
+  *A submodule has no lines to blame: open it to see its files' blame*, *The file is shown in hex: it has no lines to
+  blame*.
+- **Plan**: the working tree: `git blame --line-porcelain [-w -M] -- <path>`; a file deleted from it, as `HEAD` has it. A
+  commit: `git blame --line-porcelain [-w -M] <commit> -- <path>`. The lines shown are those git answers with, never a
+  second read of the file. With in-process reads on, a blame is kept until `HEAD` or the file changes (a commit's, for
+  each set of options).
+- **Thread**: *background*, one per request (`CtrlGitApp::read_then`); an answer for another file or repository is
+  dropped; it cannot be cancelled. After 150 ms with nothing to show, *Reading the blame…* with a spinner in the middle
+  of the view. The blame stays on when another file or another repository is shown, and the file opened there gets its
+  own, even with the same path. Only the rows on screen are laid out.
 - **After**: each line: number, short hash, age (*Not committed*, *3d ago*, *2mo ago*), author, an age colour
   (`history.blame-age`); its tooltip has the commit, author, date and message. Turning blame on turns the file history
-  and the file mode off.
-- **Refuses**: *Blame failed: <error>* (the toggle turns itself off).
-- **Settings**: `ctrlgit.blame.enabled` (on; off, open blames close and the toggle goes);
-  `ctrlgit.blame.ignoreWhitespaceAndMoves` (off; on adds `-w -M` and reads the blame again); the age colours of
-  `history.blame-age`.
+  and the file mode off. After a refresh, the blame of the working tree or of `HEAD` is read again when the file (one
+  probe of its time and size, on a thread) or `HEAD` changed, the one on screen staying until the new one is here;
+  nothing changed, or a blame off the screen, no git runs. A
+  file not committed is also asked for again when the index changes, and turning the blame off and on reads it again. An
+  image, a file shown in hex, a submodule and a nested repository have none: the blame left on goes off at them.
+- **Refuses**: in the place of the blame, which stays on: *This file is not committed yet: it has no blame*, *Blame
+  failed: <error>*, and for a file over 50 MB (`ops::DIFF_SIZE_LIMIT`) *This file is too large to show (N MB).* with
+  **Show Anyway**, which holds for that file until CtrlGit closes, as in its diff.
+- **Settings**: `ctrlgit.blame.enabled` (*Show the blame button*, on; off, open blames close and the button goes);
+  `ctrlgit.blame.ignoreWhitespaceAndMoves` (off; on adds `-w -M` and reads the blame again, of the version shown); the
+  age colours of `history.blame-age`.
 - **Uses**: `history.blame-age`, `history.line-history`, `graph.select-commit`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_blame_loads_in_the_background`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/file_views.rs::history_blame__e2e_a_long_file_draws_only_the_rows_on_screen`,
+  `e2e_tests/file_views.rs::history_blame__e2e_a_file_not_committed_says_so_and_the_next_has_its_blame`,
+  `e2e_tests/file_views.rs::history_blame__e2e_the_blame_follows_the_file_and_head`,
+  `e2e_tests/file_views.rs::history_blame__e2e_a_blame_that_failed_is_tried_again`,
+  `e2e_tests/file_views.rs::history_blame__e2e_an_image_and_a_hex_file_have_none`,
+  `e2e_tests/file_views.rs::history_blame__e2e_a_blame_off_the_screen_is_not_read_again`,
+  `e2e_tests/file_views.rs::history_blame__e2e_the_whitespace_setting_keeps_the_commit_s_file`,
+  `e2e_tests/file_views.rs::history_blame__e2e_the_palette_toggles_the_blame_or_says_why_not`,
+  `e2e_tests/file_views.rs::history_blame__e2e_settings_promises_the_button_only`,
+  `e2e_tests/diffs.rs::e2e_blame_loads_in_the_background`,
   `e2e_tests/diffs.rs::e2e_blame_settings_hide_and_reread_blame`,
   `e2e_tests/diffs.rs::e2e_blame_from_a_commit_is_of_the_file_that_commit_has`,
   `e2e_tests/diffs.rs::e2e_blame_of_a_deleted_file_is_of_the_version_that_went`,
+  `crates/ctrlgit-core/tests/file_to_show.rs::history_blame__a_file_no_commit_has_is_told_from_gits_failures`,
+  `crates/ctrlgit-core/tests/file_to_show.rs::history_blame__text_that_is_not_utf8_is_shown_line_for_line`,
   `crates/ctrlgit-core/tests/inproc_vs_cli.rs::blame_is_cached_until_head_or_the_file_changes`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::blame_of_a_commit_keeps_a_line_that_looks_like_git_output`,
   `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::history_blame__the_file_of_the_same_path_in_the_repository_shown_gets_its_own_blame`.
-- **Differs**: the view is not virtualized: every frame it lays out every line of the file and measures the longest
-  (`inspector/blame_view.rs:973`, `997`), against "lists and diffs virtualized" (`performance` skill). No palette
-  command toggles blame (`feature-completeness` skill). In the file view of a commit's file, changing
-  `ctrlgit.blame.ignoreWhitespaceAndMoves` reads the working tree's blame instead (`app/diffs.rs:1075`), and stepping to
-  another file with blame on leaves *Loading Git Blame annotations...* (nothing asks again; `app.rs:4649-4650`). The
-  Settings row reads *Enable inline file blame*; there is no inline blame (`settings/appearance.rs:602-607`).
 
 Acceptance:
 
 - [ ] **Toggle Git Blame** on a 2-line file shows 2 blamed lines, read on a thread.
-- [ ] Turning `ctrlgit.blame.ignoreWhitespaceAndMoves` on reads the blame again with `-w -M`.
-- [ ] Turning `ctrlgit.blame.enabled` off closes the blame and removes **Toggle Git Blame**.
+- [ ] The blame of a file of thousands of lines draws only the rows on screen, still and scrolled, and asks git and the
+      disk nothing on the window's thread.
+- [ ] Turning `ctrlgit.blame.ignoreWhitespaceAndMoves` on reads the blame again with `-w -M`; over a commit's file, the
+      blame of that commit.
+- [ ] Turning `ctrlgit.blame.enabled` off closes the blame and removes **Toggle Git Blame**; the palette's command says
+      *Blame is turned off in Settings → Diff, Blame & Merge*.
 - [ ] The blame from a commit's diff is of the file as that commit has it; a deleted file's, of the version that went.
-- [ ] A line not committed yet reads *Not committed*.
+- [ ] A line not committed yet reads *Not committed*; a file not committed yet, *This file is not committed yet: it has
+      no blame*, and the next file opened has its blame.
+- [ ] With the blame on, a file changed on disk or a new commit shows the new blame after the refresh; a refresh that
+      changes neither runs no git.
 - [ ] With in-process reads on, a second blame of an unchanged file runs no git.
 - [ ] With the blame on in the diff of `dir/b.txt` in A, the diff of `dir/b.txt` in B shows B's blame.
 
@@ -264,7 +289,7 @@ The sidebar's **Files** tab: the tree of the files git tracks, to open one, filt
   shown or as soon as it is shown again. A read again keeps the tree on screen, compares the list's hash on the
   thread, and hands the list over only when it differs (a stage, which writes the index, changes nothing on screen);
   one that fails keeps the list. The tree is rebuilt when the list, the filter or the count changes; rows out of view
-  are skipped. Opening a file reads it on the window's thread (once per click). Measured on the Linux kernel (97 371
+  are skipped. Opening a file reads it on a thread (`diff.file-view`). Measured on the Linux kernel (97 371
   files, the Linux node, 18/12/2026): a read again is one `git ls-files --stage -t -z` of 31 ms (median of 7) on the
   thread; on the Windows node, 100,001 files (`files100k`), 168–174 ms (7 runs). Never two at once: one starts only
   when the last is done. Nothing more per frame than comparing two stamps, and no more reads of the index per refresh

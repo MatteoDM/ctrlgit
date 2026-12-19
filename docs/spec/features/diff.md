@@ -313,8 +313,7 @@ common encoding, or guesses it.
   binary).
 - **Plan**: `git diff -U5 --no-color --no-ext-diff --submodule=short <revisions> -- <path>` (always git: it hands
   over the file's bytes), decoded in the encoding chosen.
-- **Thread**: background for a diff (the diff reader); the file view decodes on the window's thread (see
-  `diff.file-view`).
+- **Thread**: background: the diff reader for a diff, the file's read for the file view (`diff.file-view`).
 - **After**: the choice is kept per path until CtrlGit closes; picking UTF-8 forgets it. The tooltip says
   *Encoding: <label>*, *(guessed)* when guessed, *Some bytes aren't valid UTF-8: pick the file's encoding or Guess
   encoding* when they are not, and *Staging single lines needs UTF-8* for a diff read otherwise.
@@ -496,42 +495,53 @@ of a diff as a commit has it, with line numbers, syntax colours, the ruler, find
 image.
 
 - **Kind**: View
-- **Function**: `CtrlGitApp::open_editor_file(path)` and `load_editor_file(path)`; `ctrlgit_core::ops::get_file_bytes(
-  root, path) -> AppResult<Vec<u8>>`; for a commit's file `crate::markdown::read_at_revision(root, rev, path)`.
-- **Implemented in**: `crates/ctrlgit-ui/src/app.rs` (`open_editor_file`, `show_editor_file`), `app/diffs.rs`
-  (`load_editor_file`, `follow_files_changed_on_disk`, `render_file_image`), `app/markdown_view.rs`
-  (`open_file_at`), `inspector/code_view.rs`.
+- **Function**: `CtrlGitApp::open_editor_file(path)` and `load_editor_file(path)`; `ctrlgit_core::ops::file_to_show(
+  root, rev: Option<&str>, path, max_bytes: Option<u64>) -> AppResult<FileToShow>` (`Bytes` or `TooLarge(size)`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app.rs` (`open_editor_file`, `show_editor_file`), `app/file_reads.rs`
+  (`load_editor_file`, `follow_files_changed_on_disk`), `app/diffs.rs` (`render_file_image`), `app/markdown_view.rs`
+  (`open_file_at`), `inspector/reading.rs`, `inspector/code_view.rs`.
 - **Entry points**: a file of the sidebar's **Files** tab, `Ctrl+P`; *Show the File as Committed* in a commit's diff
   bar (read-only: the pencil says *This is the file as committed: open it from the working tree to edit it*).
 - **Offered when**: a repository is open.
 - **Reads**: the working-tree file, only as a regular file inside the repository (a symbolic link is followed while it
   stays inside); a file missing from disk as `HEAD` has it; a commit's file in process, else `git show <rev>:<path>`.
 - **Plan**: a file missing from the working tree: `git show HEAD:<path>`.
-- **Thread**: a commit's file is read on a worker (*Reading the file…*); the working-tree file is read and decoded on
-  the window's thread. After a refresh, one probe of the file's time and size; read again only when it changed and
-  nothing is being edited.
+- **Thread**: background: the file is read and decoded on a thread, the working tree's, `HEAD`'s and a commit's; the
+  view is ready at once, and after 150 ms with nothing to show says *Reading the file…* with a spinner in its middle. A
+  commit's file reached by a link or *Previous / Next File* takes the place of the one on screen once it is read.
+  After a refresh, one probe of the file's time and size, on a thread; read again only when it changed and nothing is
+  being edited, the text on screen staying until the new one is here. The lines are measured on the window's thread,
+  once per text.
 - **Refuses**: a file linked out of the repository, to a device or to a network share is not read, and the view says
-  why.
+  why. A file over 50 MB (`ops::DIFF_SIZE_LIMIT`) is not read: *This file is too large to show (N MB).* with **Show
+  Anyway**, which reads it and keeps reading that file whatever its size until CtrlGit closes, as in its diff and its
+  blame.
 - **Settings**: `ctrlgit.diff.wordWrap`, `ctrlgit.editor.fontSize`, `ctrlgit.editor.tabSize`.
 - **Uses**: `app.quick-open`, `diff.encoding`, `diff.find`, `diff.select-text`, `diff.overview-ruler`,
   `diff.markdown-preview`, `diff.edit-file`, `diff.image-diff`, `history.blame`, `history.file-history`.
-- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_file_view_selects_and_searches_text`,
+- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/file_views.rs::diff_file_view__e2e_a_file_is_read_off_the_window_thread`,
+  `…/file_views.rs::diff_file_view__e2e_a_file_too_large_is_read_only_when_asked`,
+  `…/file_views.rs::diff_file_view__e2e_a_file_closed_frees_its_text`,
+  `…/file_views.rs::diff_file_view__e2e_a_save_from_a_diff_leaves_the_file_view_s_read_alone`,
+  `…/file_views.rs::diff_file_view__e2e_a_large_file_left_while_it_is_read_comes_when_shown_again`,
+  `…/file_views.rs::diff_file_view__e2e_a_save_from_a_diff_drops_the_pictures_kept`,
+  `ctrlgit-core/tests/file_to_show.rs::diff_file_view__a_file_over_the_limit_says_its_size_unread`,
+  `ctrlgit-core/tests/file_to_show.rs::diff_file_view__a_revision_that_is_an_option_is_refused`,
+  `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_file_view_selects_and_searches_text`,
   `…/diffs.rs::e2e_file_view_reads_a_file_in_the_guessed_encoding`,
   `…/diffs.rs::e2e_a_diffs_file_view_refuses_a_file_linked_to_a_device`,
   `…/diffs.rs::e2e_files_linked_out_of_the_repository_are_not_shown_by_a_diff_or_the_file_view`,
   `ctrlgit-ui/src/app/e2e_tests/markdown.rs::e2e_the_file_view_follows_the_file_changed_on_disk_after_a_refresh`.
-- **Differs**: the working-tree file is read whole, with no size bound, on the window's thread
-  (`app/diffs.rs:733`, `ops/history.rs:202` reads up to `u64::MAX`), and a file missing from disk runs
-  `git show HEAD:<path>` there (`ops/history.rs:204`): git and a read of any size on the window's thread (`performance`
-  skill, rule 1; product promise "The window never waits for git"). Done when the file is read on a thread, with a
-  bound and the message the other views give for a file too large (review 2026-11-26, B25).
 
 Acceptance:
 
 - [ ] A file of **Files** opens with its text; a symbolic link to `/dev/zero` or to a file outside the repository is
       not read and the view says why.
+- [ ] Opening a file, also one missing from the disk, starts no git process and reads nothing on the window's thread.
+- [ ] A file of 50 MB + 1 byte says *This file is too large to show (50.00 MB).* and is not read; **Show Anyway** shows
+      it, and again when it is opened again.
 - [ ] A file changed by another program shows its new text after the next refresh, when it is not being edited.
-- [ ] A commit's file shows *Reading the file…* until the worker answers, and the pencil is disabled with *This is the
+- [ ] *Show the File as Committed* says *Reading the file…* until the worker answers, and the pencil is disabled with *This is the
       file as committed: open it from the working tree to edit it*.
 
 ### `diff.markdown-preview` — Markdown preview

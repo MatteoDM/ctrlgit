@@ -4,7 +4,8 @@
 //!
 //! `CTRLGIT_BENCH_REPO=<dir> cargo test --release -p ctrlgit-core --test bench_status -- --ignored --nocapture`
 //!
-//! Like the UI benchmarks it reads with no user or system git configuration, unless
+//! Like the UI benchmarks it reads with no user or system git configuration (on Windows with the
+//! `core.fscache=true` Git for Windows sets), unless
 //! `CTRLGIT_BENCH_USER_CONFIG=1`.
 
 mod common;
@@ -43,8 +44,12 @@ fn bench_status() {
     };
     let root = repo.to_string_lossy().to_string();
     if std::env::var_os("CTRLGIT_BENCH_USER_CONFIG").is_none() {
-        let empty = std::env::temp_dir().join("ctrlgit_bench_empty_gitconfig");
-        std::fs::write(&empty, "").expect("write an empty git config");
+        let empty = std::env::temp_dir().join("ctrlgit_bench_status_gitconfig");
+        // Git for Windows' own system setting: without it `git status` asks for each file, some
+        // twenty times slower, and the comparison says nothing.
+        let fscache = "[core]\n\tfscache = true\n";
+        std::fs::write(&empty, if cfg!(windows) { fscache } else { "" })
+            .expect("write the git config");
         // SAFETY: before any thread of this test binary reads the environment.
         unsafe {
             std::env::set_var("GIT_CONFIG_GLOBAL", &empty);
@@ -73,6 +78,12 @@ fn bench_status() {
         "refresh status: {refresh:.1?} median, {processes:.1} git processes each; \
          `git status` alone: {with_git:.1?} median ({} entries listed)",
         git.split('\0').filter(|e| !e.is_empty()).count()
+    );
+    // QA17 of the quality page: at most 1.2 times git's own, on the same machine. Under 20 ms the
+    // ratio says only how loaded it is.
+    assert!(
+        with_git < Duration::from_millis(20) || refresh <= with_git.mul_f64(1.2),
+        "QA17: the status read takes {refresh:.1?}, over 1.2 x {with_git:.1?} of `git status`"
     );
     // The reads that time the reader not in use come every PROBE_EVERY reads, which a median
     // leaves out: the mean of three rounds of them counts them.

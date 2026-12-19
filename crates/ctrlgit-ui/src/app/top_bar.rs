@@ -794,7 +794,7 @@ impl CtrlGitApp {
                 None,
             )
         {
-            self.editor_file_path = None;
+            self.leave_file_view();
         }
     }
 
@@ -842,7 +842,7 @@ impl CtrlGitApp {
         self.bisect_open = false;
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
-        self.editor_file_path = None;
+        self.leave_file_view();
     }
 
     /// The entries of the View menu. Every one has a key of its own, shown beside it: the menu
