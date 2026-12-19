@@ -2348,6 +2348,12 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   rilanciato finché passa. **Prossimo passo**: capire se la lettura incrementale può non vedere il passo del rebase
   (granularità degli mtime su Windows, `operation_detail` letto prima che git scriva `done`), con una prova che lo
   riproduca.
+- [ ] **Test instabile `changes::e2e_committing_everything_selects_the_new_commit`** (`e2e_tests/changes.rs`, CI
+  macOS su `main` a `723951ea`, 19/12/2026, una volta): *timed out waiting for the new commit to be selected*; la
+  traccia finisce con il `git commit`, riuscito. Causa probabile, nel test: `before` (lo `HEAD` di prima) si legge
+  *dopo* il clic su *Commit changes to 1 file*, che fa già girare dei fotogrammi; se il commit e la rilettura arrivano
+  dentro quei fotogrammi, `before` è già il commit nuovo e `head != before` non diventa mai vero. **Prossimo passo**:
+  leggere `before` prima del clic, e controllare che il test fallisca se la rilettura arriva subito (fase 8).
 - [ ] **Test instabile `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`** (`inproc_vs_cli.rs:2161`,
   CI Windows della PR #17, 19/12/2026, una volta): dopo `edit("five!")` la lettura dice ancora `three`. I due valori
   hanno la stessa lunghezza, quindi `config` ha la stessa dimensione, e il test scrive di proposito senza pause: se
