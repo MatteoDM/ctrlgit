@@ -484,18 +484,21 @@ impl CodeEditor {
         }
     }
 
-    /// After a refresh: reads the file again when its time or size on disk changed and there is
-    /// no unsaved edit here (one probe of the file; the read only when it changed). An edited
-    /// one is left as it is, and its Save asks.
-    pub fn reload_if_changed(&mut self, root: &str) {
-        if self.is_dirty() {
+    /// When and how large the file was as last read or saved.
+    pub fn stamp(&self) -> Option<(std::time::SystemTime, u64)> {
+        self.stamp
+    }
+
+    /// After a refresh: takes the file as `change` read it again on a thread. An editor edited,
+    /// saved or read again since the look is left as it is (its Save asks).
+    pub fn follow(&mut self, change: EditorChange) {
+        if self.is_dirty() || self.stamp != change.seen {
             return;
         }
-        let stamp = file_stamp(root, &self.path);
-        if stamp.is_some() && stamp != self.stamp {
-            self.reload_if_clean(root);
-            self.stamp = stamp;
+        if let Some(fresh) = change.fresh.filter(|fresh| fresh.on_disk != self.on_disk) {
+            self.replace_with(fresh);
         }
+        self.stamp = change.stamp;
     }
 
     /// Reads the file again, edits here thrown away: *Reload* when the file changed on disk.
@@ -511,6 +514,37 @@ impl CodeEditor {
         let find = std::mem::take(&mut self.find);
         *self = fresh;
         self.find = find;
+    }
+}
+
+/// An open editor's file that changed on the disk since it was read (its time or size), read
+/// again: one probe of the file, and the read only when it changed. For a thread.
+pub struct EditorChange {
+    path: String,
+    /// The stamp of the editor when it was looked at.
+    seen: Option<(std::time::SystemTime, u64)>,
+    stamp: Option<(std::time::SystemTime, u64)>,
+    /// `None` when the file can no longer be edited here: the text open stays.
+    fresh: Option<CodeEditor>,
+}
+
+impl EditorChange {
+    pub fn since(
+        root: &str,
+        path: &str,
+        seen: Option<(std::time::SystemTime, u64)>,
+    ) -> Option<Self> {
+        let stamp = file_stamp(root, path);
+        (stamp.is_some() && stamp != seen).then(|| EditorChange {
+            path: path.to_string(),
+            seen,
+            stamp,
+            fresh: CodeEditor::open(root, path).ok(),
+        })
+    }
+
+    pub fn path(&self) -> &str {
+        &self.path
     }
 }
 
@@ -1528,11 +1562,17 @@ mod tests {
         let root = dir.to_str().unwrap();
         std::fs::write(dir.join("a.txt"), "first\n").unwrap();
         let mut editor = CodeEditor::open(root, "a.txt").unwrap();
+        // What a refresh does, its look on a thread.
+        let follow = |editor: &mut CodeEditor| {
+            if let Some(change) = EditorChange::since(root, "a.txt", editor.stamp()) {
+                editor.follow(change);
+            }
+        };
         assert!(!editor.changed_on_disk(root));
 
         std::fs::write(dir.join("a.txt"), "from another program\n").unwrap();
         assert!(editor.changed_on_disk(root));
-        editor.reload_if_changed(root);
+        follow(&mut editor);
         assert_eq!(
             editor.text, "from another program\n",
             "a clean editor follows"
@@ -1541,7 +1581,7 @@ mod tests {
 
         editor.text.push_str("mine\n");
         std::fs::write(dir.join("a.txt"), "again, longer than before\n").unwrap();
-        editor.reload_if_changed(root);
+        follow(&mut editor);
         assert_eq!(
             editor.text, "from another program\nmine\n",
             "an edit is kept"

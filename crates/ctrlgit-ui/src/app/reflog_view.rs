@@ -139,7 +139,7 @@ impl CtrlGitApp {
     pub(crate) fn find_lost_commits(&mut self) {
         self.active_tab = AppTab::Reflog;
         self.bisect_open = false;
-        self.editor_file_path = None;
+        self.leave_file_view();
         self.reflog_state.selected_ref = LOST_COMMITS.to_string();
         self.reflog_state.dirty = true;
         self.load_reflog_if_needed();

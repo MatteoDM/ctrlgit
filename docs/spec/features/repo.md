@@ -878,6 +878,7 @@ too old, with the way to fix it.
 - **Tested by**: `e2e_tests/palette.rs::e2e_the_first_screen_lists_the_recent_repositories_and_says_when_git_is_missing`,
   `e2e_tests/settings.rs::e2e_settings_choose_a_custom_git_executable`,
   `e2e_tests/settings.rs::e2e_settings_a_custom_git_path_is_used_once_confirmed`,
+  `e2e_tests/file_views.rs::settings_git_executable__e2e_the_git_on_path_is_looked_up_off_the_window_thread`,
   `git_check.rs::an_old_git_is_said_with_the_guard_tested_from_the_recommended_version`.
 
 Acceptance:

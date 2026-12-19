@@ -2,34 +2,67 @@
 
 use super::*;
 
-/// Shows the repository's LFS patterns at once (`.gitattributes`, no process) and reads the
-/// locks, which ask the server, on a thread.
+/// Reads the repository's LFS state on a thread: its patterns first (`.gitattributes`, no
+/// process), then the whole of it with the locks, which ask the server.
 fn refresh_lfs_state(state: &mut SettingsState, repo_root: &str, ctx: &egui::Context) {
-    let mut local = ctrlgit_core::ops::get_lfs_local_state(repo_root);
-    // What the server and git said last stays shown until they answer again.
-    if let Some((root, last)) = state.cached_lfs_state.take()
-        && root == repo_root
-    {
-        local = ctrlgit_core::ops::LfsState {
-            locks: last.locks,
-            filters_configured: last.filters_configured,
-            files: last.files,
-            files_not_downloaded: last.files_not_downloaded,
-            ..local
-        };
-    }
-    state.cached_lfs_state = Some((repo_root.to_string(), local));
-    let (tx, rx) = crossbeam_channel::bounded(1);
+    state.lfs_state_stale = false;
+    let (tx, rx) = crossbeam_channel::bounded(2);
     let root = repo_root.to_string();
     let ctx = ctx.clone();
     let spawned = std::thread::Builder::new()
         .name("ctrlgit-lfs-state".into())
         .spawn(move || {
+            let local = ctrlgit_core::ops::get_lfs_local_state(&root);
+            let _ = tx.send(LfsRead::Patterns(local));
+            ctx.request_repaint();
             let lfs = ctrlgit_core::ops::get_lfs_state(&root);
-            let _ = tx.send((root, lfs));
+            let _ = tx.send(LfsRead::Whole(lfs));
             ctx.request_repaint();
         });
-    state.lfs_state_rx = spawned.is_ok().then_some(rx);
+    state.lfs_state_rx = spawned.is_ok().then(|| (repo_root.to_string(), rx));
+}
+
+/// What the thread of [`refresh_lfs_state`] read so far.
+pub enum LfsRead {
+    Patterns(ctrlgit_core::ops::LfsState),
+    Whole(ctrlgit_core::ops::LfsState),
+}
+
+/// Takes what the thread of [`refresh_lfs_state`] read since the last frame.
+fn take_lfs_state(state: &mut SettingsState, repo_root: &str) {
+    while let Some((root, rx)) = &state.lfs_state_rx {
+        // Of a repository left, whose server may take a minute more: not waited for.
+        if root != repo_root {
+            state.lfs_state_rx = None;
+            return;
+        }
+        let read = match rx.try_recv() {
+            Ok(read) => read,
+            Err(crossbeam_channel::TryRecvError::Empty) => return,
+            Err(crossbeam_channel::TryRecvError::Disconnected) => {
+                state.lfs_state_rx = None;
+                return;
+            }
+        };
+        if matches!(read, LfsRead::Whole(_)) {
+            state.lfs_state_rx = None;
+        }
+        let lfs = match read {
+            LfsRead::Whole(whole) => whole,
+            // What the server and git said last stays shown until they answer again.
+            LfsRead::Patterns(local) => match state.cached_lfs_state.take() {
+                Some((shown, last)) if shown == repo_root => ctrlgit_core::ops::LfsState {
+                    locks: last.locks,
+                    filters_configured: last.filters_configured,
+                    files: last.files,
+                    files_not_downloaded: last.files_not_downloaded,
+                    ..local
+                },
+                _ => local,
+            },
+        };
+        state.cached_lfs_state = Some((repo_root.to_string(), lfs));
+    }
 }
 
 pub(super) fn render_git_lfs_section(
@@ -44,14 +77,7 @@ pub(super) fn render_git_lfs_section(
     // Without a repository (the search draws every page hidden, D5) the rows only: nothing is
     // read, and a read in flight is left for the page drawn.
     if !repo_root.is_empty() {
-        if let Some(rx) = &state.lfs_state_rx
-            && let Ok((root, lfs)) = rx.try_recv()
-        {
-            state.lfs_state_rx = None;
-            if root == repo_root {
-                state.cached_lfs_state = Some((root, lfs));
-            }
-        }
+        take_lfs_state(state, repo_root);
         // Locks and downloads change elsewhere too: the page reads them again each time it
         // opens.
         let pass = ui.ctx().cumulative_pass_nr();
@@ -59,23 +85,30 @@ pub(super) fn render_git_lfs_section(
         state.lfs_page_seen_pass = pass;
         if state.lfs_state_rx.is_none()
             && (reopened
+                || state.lfs_state_stale
                 || state.cached_lfs_state.as_ref().map(|(r, _)| r.as_str()) != Some(repo_root))
         {
             refresh_lfs_state(state, repo_root, ui.ctx());
         }
     }
-    let local_lfs = state
+    let shown_lfs = state
         .cached_lfs_state
         .as_ref()
-        .map(|(_, s)| s.clone())
-        .unwrap_or_default();
+        .filter(|(root, _)| root == repo_root)
+        .map(|(_, s)| s.clone());
+    // Until the patterns are read, nothing is said of them.
+    let patterns_read = shown_lfs.is_some();
+    let local_lfs = shown_lfs.unwrap_or_default();
     let reading = state.lfs_state_rx.is_some();
     // One LFS command at a time from this page: they run on the app's job queue.
     // Every action runs `git lfs`: without it they would only fail.
-    let lfs_installed_now = ctrlgit_core::ops::is_lfs_installed();
-    let idle = state.lfs_actions_pending == 0 && lfs_installed_now;
+    // Looked for on a thread, once: `None` until then.
+    let lfs_installed_now = crate::inspector::lfs_reads::installed(ui.ctx());
+    let idle = state.lfs_actions_pending == 0 && lfs_installed_now == Some(true);
     // Said on every button it turns off (interface review of 0.33, A7).
-    let lfs_why = if !lfs_installed_now {
+    let lfs_why = if lfs_installed_now.is_none() {
+        Some("Looking for git-lfs")
+    } else if lfs_installed_now == Some(false) {
         Some("Git LFS is not installed")
     } else if state.lfs_actions_pending > 0 {
         Some("A Git LFS command is running: wait for it")
@@ -109,9 +142,11 @@ pub(super) fn render_git_lfs_section(
             "Git LFS System Status & Repository Setup",
             "Git Large File Storage (LFS) manages audio, video, datasets and large binaries without repo bloat",
             |ui| {
-                let lfs_installed = ctrlgit_core::ops::is_lfs_installed();
+                let lfs_installed = lfs_installed_now == Some(true);
                 ui.horizontal_wrapped(|ui| {
-                    if lfs_installed {
+                    if lfs_installed_now.is_none() {
+                        ui.label(egui::RichText::new("Looking for git-lfs…").color(text_muted()));
+                    } else if lfs_installed {
                         ui.label(egui::RichText::new("\u{E182} git-lfs is installed").color(success()).strong());
                     } else {
                         ui.label(egui::RichText::new("\u{E4E0} git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to track files.").color(warning()).strong());
@@ -120,6 +155,13 @@ pub(super) fn render_git_lfs_section(
                 ui.add_space(4.0);
 
                 if repo_root.is_empty() {
+                    return;
+                }
+                if !patterns_read {
+                    ui.label(
+                        egui::RichText::new("Reading this repository's Git LFS patterns…")
+                            .color(text_muted()),
+                    );
                     return;
                 }
                 let filters_missing = lfs_installed && local_lfs.filters_configured == Some(false);
@@ -267,8 +309,9 @@ pub(super) fn render_git_lfs_section(
                         )
                         .color(text_muted()),
                     );
+                } else if !patterns_read {
+                    ui.label(egui::RichText::new("Reading the patterns…").color(text_muted()));
                 } else {
-                    // local_lfs is read from cached_lfs_state
                     if local_lfs.tracked_patterns.is_empty() {
                         ui.label(
                             egui::RichText::new(

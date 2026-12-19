@@ -748,7 +748,7 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.ai.repositoryInstructions` | `{}`, left out when empty | AI Assistant | What the AI keeps in mind on the conflicts of a repository, by its path | `conflict.resolve-with-ai` |
 | `ctrlgit.appVersion` | the running version | *not shown* (the footer shows the running one) | The CtrlGit that last saved or exported the file | `settings.read`, `settings.save`, `settings.export` |
 | `ctrlgit.avatars.download` | `true` | Graph View | Download the authors' pictures (Gravatar, GitHub); off, initials and no email leaves the computer | `graph.avatars`, `forge.avatars` |
-| `ctrlgit.blame.enabled` | `true` | Diff, Blame & Merge | Show the blame toggle in the diff and file views | `history.blame` |
+| `ctrlgit.blame.enabled` | `true` | Diff, Blame & Merge | *Show the blame button*: **Toggle Git Blame** in the diff and file views, and the palette's command | `history.blame` |
 | `ctrlgit.blame.ignoreWhitespaceAndMoves` | `false` | Diff, Blame & Merge | Blame with `-w -M` | `history.blame` |
 | `ctrlgit.branches.openIn` | `checkout` | *not shown* | Read into `RepoState::open_branches` (`types.rs:751`) and used nowhere | `settings.read` |
 | `ctrlgit.checkout.autostash` | `true` | General | A checkout git refuses over uncommitted changes stashes them, checks out and applies them back; off, it fails as with git | `branch.checkout`, `branch.checkout-with-changes`, `branch.create`, `branch.track-remote`, `branch.reset-local-to-remote`, `reflog.checkout`, `reset.checkout-commit`, `tag.checkout` |
@@ -790,7 +790,7 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.forge.ciStatus` | `true` | Cloud & Forge Integrations | Show the CI status of commits, branches and pull requests | `ci.status`, `ci.marks`, `ci.toggle` |
 | `ctrlgit.forge.pullRequests` | `true` | Cloud & Forge Integrations | The pull requests: list, create, check out; off, no request is sent for them | `pr.list`, `pr.toggle`, `pr.create`, `branch.drag-and-drop` |
 | `ctrlgit.forge.pullRequestsAutoLoad` | `true` | Cloud & Forge Integrations | Read the pull requests when a repository opens and refreshes; off, only when asked | `pr.auto-load` |
-| `ctrlgit.git.executablePath` | empty | General | The `git` run when `ctrlgit.git.useCustomExecutable` is on | `repo.git-check` |
+| `ctrlgit.git.executablePath` | empty | General | The `git` run when `ctrlgit.git.useCustomExecutable` is on; the one on `PATH` is looked for on a thread (*Looking for git on PATH…*) | `repo.git-check` |
 | `ctrlgit.git.inProcessReads` | `true` | General (*Read backend*) | Read history, status, details and diffs in-process (gitoxide); `CTRLGIT_NO_INPROC=1` overrides it | `repo.refresh`, `diff.read-file-diff`, `compare.read-diffs` |
 | `ctrlgit.git.saveCredentials` | `true` | Git & Identity (*Credentials*) | Save the HTTPS credentials a remote accepted in the keychain; off, kept for the session | `account.saved-credentials`, `account.credential-prompt`, `account.token-for-git` |
 | `ctrlgit.git.skipHooksWhenReplaying` | `false` | Git & Identity (*Git Hooks*) | Rebase, cherry-pick and revert without the repository's hooks | `hooks.stop-note`, `rebase.onto`, `rebase.interactive`, `rebase.drop-commits`, `rebase.squash-commits`, `pick.cherry-pick`, `pick.revert`, `operation.continue-operation` |

@@ -3550,3 +3550,82 @@ fn conflict_restart__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_
         }
     );
 }
+
+/// The conflicts are prepared on a thread: what was prepared for one provider goes to that one,
+/// whatever Settings says when it is ready (another would get it with no look for secrets), and
+/// a conflict changed meanwhile is not sent, the status bar saying so.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn conflict_resolve_with_ai__e2e_what_was_prepared_goes_to_the_one_it_was_prepared_for() {
+    run_isolated!(
+        "conflict_resolve_with_ai__e2e_what_was_prepared_goes_to_the_one_it_was_prepared_for",
+        |area| {
+            use std::sync::atomic::Ordering;
+            let repo = merge_conflict_repo(area);
+            let (chosen, asked) = slow_ollama_stub(Duration::ZERO);
+            let (later, asked_later) = slow_ollama_stub(Duration::ZERO);
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+                app.config.ai.model = "stub-model".into();
+                app.config.ai.endpoint = chosen.clone();
+                app.config.ai.ask_before_sending = false;
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+
+            // Turned off while it is prepared: nothing goes, and it is said.
+            d.app.confirm_conflicts_for_ai(None);
+            d.app.config.ai.enabled = false;
+            d.settle();
+            let said = |d: &Driver| d.app.status_message.as_ref().map(|(m, _)| m.clone());
+            assert!(
+                said(&d).is_some_and(|m| m.starts_with("Nothing was sent: ")),
+                "{:?}",
+                said(&d)
+            );
+            d.app.config.ai.enabled = true;
+
+            d.app.confirm_conflicts_for_ai(None);
+            d.app.config.ai.provider = ctrlgit_core::ai::AiProvider::Custom;
+            d.app.config.ai.endpoint = later;
+            d.run_until("the request to arrive", |_| {
+                asked.load(Ordering::SeqCst) + asked_later.load(Ordering::SeqCst) > 0
+            });
+            assert_eq!(asked.load(Ordering::SeqCst), 1, "who it was prepared for");
+            assert_eq!(asked_later.load(Ordering::SeqCst), 0);
+        }
+    );
+}
+
+/// Asked for a file while another's conflicts, left, are still prepared: this one's are asked
+/// for too. It was told to wait for an answer that was then dropped.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn conflict_resolve_with_ai__e2e_another_file_is_asked_for_while_one_is_prepared() {
+    run_isolated!(
+        "conflict_resolve_with_ai__e2e_another_file_is_asked_for_while_one_is_prepared",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with(&repo, |app| {
+                app.config.ai.provider = ctrlgit_core::ai::AiProvider::Ollama;
+                app.config.ai.model = "stub-model".into();
+            });
+            d.run_until("the merge to be detected", in_merge_with_conflicts);
+            d.settle();
+            d.click_label("C conflict.txt");
+            d.settle();
+            d.app.confirm_conflicts_for_ai(None);
+            let editor = d.app.inspector_state.conflict_editor.as_mut().unwrap();
+            editor.path = "another.txt".into();
+            d.app.confirm_conflicts_for_ai(None);
+            d.settle();
+            assert!(
+                matches!(d.app.prompt_modal, Some(PromptModal::ResolveWithAi { .. })),
+                "{:?}",
+                d.app.status_message.as_ref().map(|(m, _)| m)
+            );
+        }
+    );
+}

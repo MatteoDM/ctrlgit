@@ -166,29 +166,39 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   `commit-messages.json` con versione 2, copie datate, taglio invece della sostituzione e merge fra istanze (D30, era
   Q6); la lista del portachiavi riletta prima di scriverla; i test di `ctrlgit-core` senza la configurazione git di
   chi li lancia; `CTRLGIT_CONFIG_DIR` con un servizio del portachiavi suo. RS2, RS3 e RS13 tolti.
-- [ ] **M3 — La finestra non aspetta mai** ([M3](spec/roadmap.md#m3--the-window-never-waits)): 14
-  schede, i rischi RS4, RS5 e RS14 (i budget). Fatta la fase 6a del piano 0.34 (18/12/2026): il conteggio per
-  thread (`git::exec::take_window_thread_work`), `commit.gpgSign` all'apertura, `rev-list --count`, le tre schede
-  di Settings, la ricerca della CLI dell'AI fuori dal thread della finestra; la storia del kernel fino in fondo.
-  Fatta la fase 6b (19/12/2026): *Save*, *Mark resolved* e lo strumento esterno nella coda del repository,
-  l'apertura dei conflitti e lo stato di rerere letti su un thread, rerere nella guida, il push che controlla ogni
-  gitlink cambiato. Restano (fase 6c): la vista di un file letta per intero, il blame disegnato per intero, la prima
-  lettura degli attributi di LFS. Ogni carta con i numeri prima/dopo. **L.**
-  - Lasciati fuori dalla 6a, senza scheda (trovati facendola, 18/12/2026): la prima ricerca di ogni CLI dell'AI
-    (`AiCli::installed`, una per programma e per processo) avviene ancora sul thread della finestra quando la pagina
-    *AI Assistant* di Settings disegna la riga del destinatario (`AiConfig::recipient_note`) o quando *Auto-resolve
-    with AI* prepara i conflitti (`ai::prepare_conflicts`, `app/conflicts.rs`); la prima ricerca del `git` di sistema
-    di *Settings → General* (`find_system_git`, una per processo). Una volta per processo, ma ognuna un giro di
-    `is_file` su ogni cartella del PATH: sotto un antivirus decine di ms. Da portare su un thread con la 6c, o con
-    una scheda nuova. Il test della 6a sulle pagine di Settings conta i processi git, non le letture del disco, per
-    questo.
-  - Lasciati fuori dalla 6b, nel controllo dei sottomoduli prima di un push (trovati dalla contro-revisione,
-    19/12/2026): la memoria, che sul kernel arriva a 620 MB di picco con 9 166 commit da spingere (1,2 s, sul thread
-    del push; un limite più basso di 20 000, o gli alberi letti un commit alla volta); un clone *Treeless* **con**
-    sottomoduli, spinto a un remote mai scaricato, dove `git log` scarica gli alberi un commit alla volta (300 commit,
-    302 `git fetch`; senza sottomoduli il controllo non parte più); un gitlink a un percorso non UTF-8 o con `:`, che
-    git controlla e CtrlGit salta (detto nella scheda). **Fatto quando** ciascuno è corretto, con il numero prima e
-    dopo per i primi due, o lasciato per scelta qui.
+- [x] **M3 — La finestra non aspetta mai** ([M3](spec/roadmap.md#m3--the-window-never-waits)): 14
+  schede, i rischi RS4, RS5 e RS14 (i budget). **Chiusa** con le fasi 6a (18/12/2026), 6b e 6c (19/12/2026) del piano
+  0.34. 6a: il conteggio per thread (`git::exec::take_window_thread_work`), `commit.gpgSign` all'apertura, `rev-list
+  --count`, le tre schede di Settings, la CLI dell'AI per *AI Generate*; la storia del kernel fino in fondo. 6b:
+  *Save*, *Mark resolved* e lo strumento esterno nella coda del repository, l'apertura dei conflitti e lo stato di
+  rerere letti su un thread, il push che controlla ogni gitlink cambiato. 6c: la vista di un file e il blame letti su un
+  thread, il blame che disegna solo le righe a schermo e segue il file, gli attributi di LFS dei menu, le ricerche dei
+  programmi dell'AI e del `git` di sistema, i budget QA15–QA19 con i loro test. RS4 e RS5 tolti, RS14 senza i budget.
+  Quello che non era in una scheda di M3 ed è rimasto: le tre voci qui sotto.
+- [ ] **Il controllo dei sottomoduli prima di un push: memoria, cloni *Treeless*, percorsi non UTF-8** (trovati dalla
+  contro-revisione della fase 6b del piano 0.34, 19/12/2026): la memoria, che sul kernel arriva a 620 MB di picco con
+  9 166 commit da spingere (1,2 s, sul thread del push; un limite più basso di 20 000, o gli alberi letti un commit alla
+  volta); un clone *Treeless* **con** sottomoduli, spinto a un remote mai scaricato, dove `git log` scarica gli alberi
+  un commit alla volta (300 commit, 302 `git fetch`; senza sottomoduli il controllo non parte più); un gitlink a un
+  percorso non UTF-8 o con `:`, che git controlla e CtrlGit salta (detto nella scheda). **Fatto quando** ciascuno è
+  corretto, con il numero prima e dopo per i primi due, o lasciato per scelta qui. **S–M.**
+- [ ] **Letture piccole rimaste sul thread della finestra, fuori dalle schede di M3** (lasciate dalla fase 6c del piano
+  0.34, 19/12/2026): l'editor di un file che si apre e si salva (al più 1 MB, `diff.edit-file`: `CodeEditor::open` e
+  *Save*, un file per clic); la sonda del percorso scritto a mano per il `git` in *Settings → General* (un `is_file`);
+  la sonda di un link dell'anteprima Markdown al clic (`diff.markdown-link`); le sonde della fiducia all'apertura di un
+  repository (`trust_key`, `check_key`: sezione 3). Nessuna avvia git. **Fatto quando** sono su un thread come le altre
+  (`read_then`), con un test che conta zero letture, o restano per scelta con il numero misurato su Windows. **S.**
+  Della stessa fase, due punti della contro-revisione lasciati (bassi, non visti sulle due macchine): le voci di LFS
+  di un menu arrivano appena si sanno, e se la lettura dura più di un frame spostano in giù *Copy Relative Path* e *Copy
+  Full Path* (si toglie mettendole in fondo al menu); le ricerche dei programmi (strumenti, AI, `git`) sono in fila su
+  un thread solo (`tool_probe.rs`), quindi un `git config` bloccato su una condivisione morta le tiene su *Looking
+  for…*.
+- [ ] ***Unstage* di un file lento su Windows con 100 000 file** (visto misurando i budget nella fase 6c del piano 0.34,
+  19/12/2026, `bench_budgets`): il file passa tra i *Staged* e gli *Unstaged* dopo 2,2 s, contro 0,3 s dello *Stage*
+  (Linux: 0,18 e 0,17 s). La finestra non si ferma (18–32 ms). Il comando è `git reset HEAD -- <file>`; l'ipotesi, da
+  verificare, è che alla fine rinfreschi tutto l'indice (`--no-refresh`, da git 2.36, o `git restore --staged` lo
+  eviterebbero). **Fatto quando** la causa è misurata e l'*Unstage* costa quanto lo *Stage*, o resta per scelta con il
+  perché. **S.**
 - [ ] **M4 — Ogni azione nella palette** ([M4](spec/roadmap.md#m4--every-action-in-the-palette)): 20
   schede, il rischio RS6. I comandi che mancano (reword, commit senza hook, rinomina e rimozione dei
   remoti, tag, stash, patch, worktree, sottomoduli, *Cancel*, solo, cronologia dei file, modi del diff,
@@ -309,10 +319,7 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     - il modello della 0.32 (minore 27) aspetta un portachiavi che non ha risposto in tempo o è bloccato, e si svuota
       senza portachiavi (`config::keychain_answered`): il "bloccato" si riconosce dalle parole dell'errore
       (`locked`), che il crate `keyring` non dà come tipo; un portachiavi bloccato che risponde con altre parole conta
-      come risposta;
-    - la prima lettura degli attributi di I4 quando si apre un menu costa fino a 25 ms sul thread della finestra sul
-      repository di Linux (poi 1,3 ms per un file, 3,9 ms per 1 000, tenuta 2 s): da portare su un thread se su Windows
-      si sente.
+      come risposta.
 
   **Fatto quando** ogni punto qui sopra è corretto con un test che fallisce senza la correzione, oppure Matteo ha
   deciso di lasciarlo; i punti si possono dividere in voci proprie. **S–M** in tutto.
@@ -2102,9 +2109,8 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
   rebase, il reflog, `reword_impact` e il controllo di fiducia girano su un thread
   (`app/click_reads.rs`, da `71fecc86` dell'08/11/2026 e `aedb684d` del 13/11/2026); le sonde del file
   system della fiducia all'apertura di un repository (`trust_key`, `check_key`: nessun processo git)
-  restano sul thread della finestra. Non è l'unico caso: git e il disco che girano ancora sul thread
-  della finestra sono il rischio RS4 della specifica, carta per carta, nella milestone M3 (voce
-  *Le milestone della specifica* qui sopra).
+  restano sul thread della finestra, con le altre della voce *Letture piccole rimaste sul thread della
+  finestra* qui sopra (M3, chiusa il 19/12/2026, ha portato su un thread il resto).
 - **Annulla su Windows**: forzato (`taskkill /F`), può lasciare un lock che l'app poi propone di
   togliere.
 - **Diff per righe**: CtrlGit usa l'algoritmo di git (`diff.algorithm`), non quello di Client K.

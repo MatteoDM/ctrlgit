@@ -770,7 +770,11 @@ fn e2e_a_commits_file_read_for_the_preview_stays_in_its_repository() {
                 app.repo_root == other.display().to_string()
                     && app.repo_state.as_ref().is_some_and(|r| r.changes > 0)
             });
-            let _ = answer.send(Ok(b"# Readme A\n\nIn A.\n".to_vec()));
+            let _ = answer.send(Ok(super::super::markdown_view::RevisionFile::Text(
+                "# Readme A\n\nIn A.\n".into(),
+                ctrlgit_core::encoding::UTF8,
+                false,
+            )));
             d.settle_until_still();
             assert_eq!(
                 d.app.editor_file_path,

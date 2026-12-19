@@ -630,7 +630,7 @@ impl CtrlGitApp {
                 self.inspector_state.diff_content = None;
                 self.inspector_state.diff_selection.clear();
                 self.diff_blame_active = false;
-                self.diff_blame_result = None;
+                self.diff_blame = file_reads::BlameView::default();
             } else if self.editor_file_path.is_some() && self.editor_view.find.open {
                 self.editor_view.find.open = false;
                 self.editor_view.find.in_selection = None;

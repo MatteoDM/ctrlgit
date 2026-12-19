@@ -415,9 +415,6 @@ pub struct SettingsState {
     /// Whether the custom git path names a file, checked when the path changes rather than
     /// every frame: `(path, is_file)`.
     pub git_executable_check: Option<(String, bool)>,
-    /// The git on PATH, looked up the first time the page shows it rather than every frame
-    /// (a PATH search; core keeps only a found one).
-    pub system_git: Option<Option<std::path::PathBuf>>,
     pub ai_test_status: Option<Result<String, String>>,
     pub ai_test_loading: bool,
     pub ai_test_rx: Option<crossbeam_channel::Receiver<Result<String, String>>>,
@@ -435,7 +432,10 @@ pub struct SettingsState {
     pub cached_lfs_state: Option<(String, ctrlgit_core::ops::LfsState)>,
     /// The full LFS state with the server's locks (`git lfs locks` asks the server), read on a
     /// thread: the page shows the local state until it arrives.
-    pub lfs_state_rx: Option<crossbeam_channel::Receiver<(String, ctrlgit_core::ops::LfsState)>>,
+    /// The repository being read, and its answers.
+    pub lfs_state_rx: Option<(String, crossbeam_channel::Receiver<lfs::LfsRead>)>,
+    /// An LFS command of the page changed what it shows: read again, the old one shown meanwhile.
+    pub lfs_state_stale: bool,
     /// An LFS command clicked on the page, for the app to queue ([`LfsAction`]).
     pub request_lfs_action: Option<LfsAction>,
     /// The health of the repository open, as the app read it on a thread: the Large
@@ -550,7 +550,6 @@ impl Default for SettingsState {
             request_forget_credentials: false,
             request_git_executable_picker: false,
             git_executable_check: None,
-            system_git: None,
             ai_test_status: None,
             ai_test_loading: false,
             ai_test_rx: None,
@@ -560,6 +559,7 @@ impl Default for SettingsState {
             lfs_pattern_input: String::new(),
             cached_lfs_state: None,
             lfs_state_rx: None,
+            lfs_state_stale: false,
             request_lfs_action: None,
             repo_health: None,
             repo_health_reads: 0,
@@ -660,7 +660,6 @@ impl SettingsState {
             request_git_executable_picker: _,
             request_forget_credentials: _,
             git_executable_check: _,
-            system_git: _,
             ai_test_status: _,
             ai_test_loading: _,
             ai_test_rx: _,
@@ -670,6 +669,7 @@ impl SettingsState {
             lfs_pattern_input: _,
             cached_lfs_state: _,
             lfs_state_rx: _,
+            lfs_state_stale: _,
             request_lfs_action: _,
             repo_health: _,
             repo_health_reads: _,
@@ -747,7 +747,9 @@ impl SettingsState {
             self.lfs_pattern_input.clear();
         }
         // Every command can change what the page shows: patterns, locks, files downloaded.
-        self.cached_lfs_state = None;
+        // One under way may have read them before it.
+        self.lfs_state_rx = None;
+        self.lfs_state_stale = true;
     }
 
     pub fn sync_inputs_from_config(&mut self, config: &CtrlGitConfig) {

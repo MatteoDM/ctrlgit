@@ -20,8 +20,9 @@ checked-out commit were never downloaded.
 - **Reads**: `git-lfs` on `PATH` or next to git (Git for Windows' `ucrt64\bin`, `mingw64\bin`, `clangarm64\bin`), once
   per process; `.gitattributes` for `filter=lfs` when the page shows; on a thread, `git config --get
   filter.lfs.process`, `git lfs ls-files` and `git lfs locks`, each time the page opens.
-- **Thread**: background (`ctrlgit-lfs-state`) for what asks git or the server; the `.gitattributes` read when the page
-  opens.
+- **Thread**: background (`ctrlgit-lfs-state`), the `.gitattributes` included; `git-lfs` is looked for on a
+  thread too, once per process (`inspector/lfs_reads.rs`). A read of a repository left is not waited for. Until the answers are there: *Looking for git-lfs…*, *Reading this repository's
+  Git LFS patterns…*.
 - **After**: *git-lfs is installed* or *git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to
   track files.*; *Git LFS is configured in this repository (.gitattributes)* or *Git LFS is not yet active in this
   repository: track a pattern below to start.*; *Git doesn't run the LFS filter here (git lfs install was never run):
@@ -33,7 +34,8 @@ checked-out commit were never downloaded.
 - **Tested by**: `crates/ctrlgit-core/tests/lfs_ops.rs::the_lfs_state_counts_files_and_pull_downloads_the_missing_ones`,
   `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::lfs_files_not_downloaded_are_counted`,
   `rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`,
-  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_status__a_linked_worktree_finds_the_store_of_its_repository`.
+  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_status__a_linked_worktree_finds_the_store_of_its_repository`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/file_views.rs::lfs_status__e2e_a_read_of_another_repository_is_not_waited_for`.
 
 Acceptance:
 
@@ -41,7 +43,7 @@ Acceptance:
       1 not downloaded (only pointers in the working tree)*.
 - [ ] With `git-lfs` not found, the card says *git-lfs binary was not found on PATH* and every button of the page is
       off.
-- [ ] The page's state is read on a thread: no `git lfs` process runs on the window's thread.
+- [ ] The page's state is read on a thread: no `git lfs` process and no read of the disk on the window's thread.
 - [ ] A repository with `filter=lfs` in `.gitattributes` but no `filter.lfs.process` set says *Git doesn't run the LFS
       filter here*.
 
@@ -184,7 +186,8 @@ With the setting on, prunes the local LFS cache in the background after a backgr
 - **Offered when**: `ctrlgit.lfs.autoPrune` is on, `git-lfs` is installed, and `.gitattributes` has a `filter=lfs`
   pattern.
 - **Plan**: as `lfs.prune`.
-- **Thread**: background (its own thread, `ctrlgit-lfs-auto-prune`, not the job queue).
+- **Thread**: background (its own thread, `ctrlgit-lfs-auto-prune`, not the job queue), which first looks whether
+  `git-lfs` is installed and the repository has a pattern.
 - **Danger**: None (as `lfs.prune`).
 - **Undo**: not by Undo.
 - **After**: nothing is said, success or failure.
@@ -281,12 +284,13 @@ selected at once.
   LFS*.
 - **Offered when**: the *Git LFS* submenu when LFS is installed or used in the repository; its lock entries, and those
   of the Files tab, only for the files git's attributes send through LFS (the others of a selection are left out;
-  interface review 0.33, X15). The menu reads them when it opens and keeps the answer two seconds for those paths
-  (`inspector::lfs_tracked_cached`, an egui temporary): never a read per frame. On the Linux kernel's tree a read
-  takes 1.3 ms for one file (up to 25 ms the first time), 3.9 ms for 1 000.
+  interface review 0.33, X15). The attributes are read on a thread from when the file's menu opens, and the
+  answer is kept two seconds for those paths (`inspector/lfs_reads.rs`, eight answers at most): never a read per frame.
+  The entries come as soon as they are known; in a repository without LFS they never do. On the Linux kernel's tree a
+  read takes 1.3 ms for one file (up to 25 ms the first time), 3.9 ms for 1 000.
 - **Plan**: `git lfs lock <path>`; `git lfs unlock <path>`; one each for several files, in one job, the first refusal
   stopping it.
-- **Thread**: background (the repository's job queue).
+- **Thread**: background (the repository's job queue); the reads of the menu on threads.
 - **Danger**: None.
 - **Undo**: not by Undo; each is the other's reverse.
 - **After**: *Locked LFS file '<path>'*, *Locked N LFS files*; *Unlocked LFS file '<path>'* (menu), *Unlocked
@@ -302,6 +306,7 @@ selected at once.
 
 Acceptance:
 
+- [ ] Opening a file's menu reads no attributes on the window's thread.
 - [ ] A file no `.gitattributes` LFS pattern matches has no *Lock LFS File* in its menus; `art/hero.psd` under
       `*.psd filter=lfs` has it.
 - [ ] `game/a.txt` under `game/.gitattributes` with `*.txt filter=lfs` has *Lock LFS File* in the Changes list's menu,

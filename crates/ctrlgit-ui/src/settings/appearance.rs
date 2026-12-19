@@ -647,13 +647,13 @@ pub(super) fn render_diff_blame_section(
     if matches_filter(filter, &["blame", "author", "age", "heatmap", "whitespace"]) {
         card_frame(
             ui,
-            "Git Blame Annotations",
-            "Settings for inline line blame and author attribution",
+            "Git Blame",
+            "Who last changed each line, with the commit and its date: Toggle Git Blame in the diff and in the file view",
             |ui| {
                 changed |= setting_toggle_row(
                     ui,
-                    "Enable inline file blame",
-                    "Show the blame toggle in the diff and file views",
+                    "Show the blame button",
+                    "Off, the Toggle Git Blame button of the diff and the file view is hidden, and the palette's command is off",
                     Key::App("ctrlgit.blame.enabled"),
                     &mut config.blame_enabled,
                 );

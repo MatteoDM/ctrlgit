@@ -300,8 +300,9 @@ fn join_log(
 /// of the disk wrapped in [`disk_read`]: those that ask the system for a file per call, or many
 /// (the configuration check and repository open of every in-process read,
 /// [`crate::git::inproc`]; the lookup of an AI's CLI on PATH and in its install folders,
-/// [`crate::ai`]; that of the merge tools' presets, [`crate::mergetool`]; git's recorded
-/// resolutions, `ops::get_rerere_info`).
+/// [`crate::ai`]; that of the merge tools' presets, [`crate::mergetool`]; those of `git` and
+/// `git-lfs`; git's recorded resolutions, `ops::get_rerere_info`; a file of the working tree
+/// looked at or opened, [`crate::contained`]; the Git LFS patterns, `ops::get_lfs_local_state`).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct WindowThreadWork {
     /// The git commands, as the console shows them.
@@ -889,7 +890,7 @@ pub fn find_system_git() -> AppResult<PathBuf> {
     if let Some(path) = GIT_BIN.get() {
         return Ok(path.clone());
     }
-    let path = which::which("git")
+    let path = disk_read("git looked up on PATH", || which::which("git"))
         .map_err(|e| AppError::GitError(format!("Git executable not found in PATH: {}", e)))?;
     Ok(GIT_BIN.get_or_init(|| path).clone())
 }

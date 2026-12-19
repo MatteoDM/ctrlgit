@@ -4,11 +4,12 @@
 //! second under an antivirus; docs/reviews/CODE_REVIEW_2026-11.md, 2.8).
 
 use super::CtrlGitApp;
+use std::borrow::Cow;
 
 /// The repository a read was made in, its name, and what to do with its answer.
 pub(super) type ReadAnswer = (
     String,
-    &'static str,
+    Cow<'static, str>,
     Box<dyn FnOnce(&mut CtrlGitApp) + Send>,
 );
 
@@ -17,7 +18,7 @@ impl CtrlGitApp {
     /// UI thread, unless another repository was opened meanwhile.
     pub(super) fn read_then<T: Send + 'static>(
         &mut self,
-        name: &'static str,
+        name: impl Into<Cow<'static, str>>,
         read: impl FnOnce(&str) -> T + Send + 'static,
         then: impl FnOnce(&mut CtrlGitApp, T) + Send + 'static,
     ) {
@@ -30,11 +31,12 @@ impl CtrlGitApp {
     pub(super) fn read_then_in<T: Send + 'static>(
         &mut self,
         root: &str,
-        name: &'static str,
+        name: impl Into<Cow<'static, str>>,
         read: impl FnOnce(&str) -> T + Send + 'static,
         then: impl FnOnce(&mut CtrlGitApp, T) + Send + 'static,
     ) {
-        let root = root.to_string();
+        let (root, name) = (root.to_string(), name.into());
+        let shown = name.clone();
         let (tx, repaint) = (self.read_answers_tx.clone(), self.repaint.clone());
         let spawned = std::thread::Builder::new()
             .name(format!("ctrlgit-read-{name}"))
@@ -42,16 +44,19 @@ impl CtrlGitApp {
                 let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| read(&root)));
                 let apply: Box<dyn FnOnce(&mut CtrlGitApp) + Send> = match read {
                     Ok(value) => Box::new(move |app| then(app, value)),
-                    Err(_) => Box::new(move |app| {
-                        app.set_status(format!("Could not read the {name}: the read stopped"))
-                    }),
+                    Err(_) => {
+                        let name = name.clone();
+                        Box::new(move |app| {
+                            app.set_status(format!("Could not read the {name}: the read stopped"))
+                        })
+                    }
                 };
                 let _ = tx.send((root, name, apply));
                 repaint.request_repaint();
             });
         match spawned {
             Ok(_) => self.reads_pending += 1,
-            Err(error) => self.set_status(format!("Could not read the {name}: {error}")),
+            Err(error) => self.set_status(format!("Could not read the {shown}: {error}")),
         }
     }
 
@@ -62,14 +67,16 @@ impl CtrlGitApp {
     /// will be dropped, holds nothing back (R12).
     pub(super) fn read_once_then<T: Send + 'static>(
         &mut self,
-        name: &'static str,
+        name: impl Into<Cow<'static, str>>,
         read: impl FnOnce(&str) -> T + Send + 'static,
         then: impl FnOnce(&mut CtrlGitApp, T) + Send + 'static,
     ) {
-        let key = (self.repo_root.clone(), name);
+        let name = name.into();
+        let key = (self.repo_root.clone(), name.clone());
         if !self.reads_in_flight.insert(key.clone()) {
             self.set_status(format!(
-                "Still reading the {name}: it asks once that is done"
+                "Still reading the {}: it asks once that is done",
+                key.1
             ));
             return;
         }

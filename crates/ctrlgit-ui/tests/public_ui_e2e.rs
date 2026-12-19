@@ -11,8 +11,8 @@ use ctrlgit_ui::icons::{
     ui_codicon,
 };
 use ctrlgit_ui::inspector::blame_view::{
-    BlameHeat, TextOptions, TextRequests, render_clean_code, render_file_editor_view,
-    render_interactive_blame,
+    BlameHeat, BlameRequests, ShownBlame, TextOptions, TextRequests, render_clean_code,
+    render_file_editor_view, render_interactive_blame,
 };
 use ctrlgit_ui::inspector::code_view::CodeViewState;
 use ctrlgit_ui::inspector::conflict_merge::{ConflictEditorState, render_conflict_merge};
@@ -23,6 +23,7 @@ use ctrlgit_ui::inspector::diff_view::{
 use ctrlgit_ui::inspector::file_tree::{
     FolderFold, TreeNode, render_repo_tree_node, render_tree_node, render_working_tree_node,
 };
+use ctrlgit_ui::inspector::reading::FileText;
 use ctrlgit_ui::inspector::{InspectorState, MultiCommitDetail, render_inspector};
 use ctrlgit_ui::modals::clone_repo::CloneRepoModal;
 use ctrlgit_ui::rebase_editor::{RebaseEditorKind, RebaseEditorState, render_rebase_editor};
@@ -184,7 +185,6 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
     };
     let mut toggle_blame = false;
     let mut close = false;
-    let mut selected_commit = None;
     let mut conflict = ConflictEditorState::new(
         "conflict.rs".into(),
         ctrlgit_core::ops::ConflictVersions {
@@ -322,23 +322,21 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
         render_interactive_blame(
             ui,
             "src/file.rs",
-            &blame,
+            &ShownBlame::new(blame.clone()),
             heat,
-            &mut selected_commit,
             Ok(()),
-            &mut None,
+            &mut BlameRequests::default(),
         );
         render_file_editor_view(
             ui,
             "src/file.rs",
             &file_text,
-            Some(&blame),
-            false,
+            &FileText::Text(file_text.clone()),
+            None,
             true,
             heat,
             &mut toggle_blame,
             &mut close,
-            &mut selected_commit,
             &TextOptions {
                 word_wrap: true,
                 encoding: "UTF-8",

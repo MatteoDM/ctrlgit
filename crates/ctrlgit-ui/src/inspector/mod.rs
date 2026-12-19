@@ -9,8 +9,10 @@ pub mod file_tree;
 pub mod history_view;
 pub mod hook_note;
 pub mod image_diff;
+pub mod lfs_reads;
 pub mod operation_panel;
 pub mod panel_kit;
+pub mod reading;
 pub mod word_completion;
 pub use image_diff::*;
 pub mod hex_diff;
@@ -3878,70 +3880,18 @@ fn untracked_files_heading(ui: &mut Ui, d: &CommitDetail) {
     ui.add_space(2.0);
 }
 
-/// The repository's LFS patterns (`.gitattributes`), read again at most every 2 seconds: menus
-/// and lists drawn every frame ask for them.
-pub fn lfs_local_state_cached(ctx: &egui::Context, root: &str) -> ctrlgit_core::ops::LfsState {
-    let cache_id = egui::Id::unique("ctrlgit_lfs_local_cache");
-    let now = std::time::Instant::now();
-    ctx.data_mut(|d| {
-        if let Some((cached_root, ts, state)) =
-            d.get_temp::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(cache_id)
-            && cached_root == root
-            && now.duration_since(ts) < std::time::Duration::from_secs(2)
-        {
-            return state;
-        }
-        let fresh = ctrlgit_core::ops::get_lfs_local_state(root);
-        d.insert_temp(cache_id, (root.to_string(), now, fresh.clone()));
-        fresh
-    })
-}
-
-/// The files of `targets` Git LFS tracks, as git's attributes say
-/// ([`ctrlgit_core::ops::lfs_tracked_by_attributes`]: a `.gitattributes` of a folder too, the
-/// targeted review of 0.33, I4), read once for the menu opened on them and kept while it stays
-/// open on the same files, read again at most every 2 seconds as the patterns are: never per
-/// frame. Without in-process reads, the top-level patterns of `lfs` ([`ctrlgit_core::ops::lfs_tracked`]).
-pub fn lfs_tracked_cached(
-    ctx: &egui::Context,
-    root: &str,
-    lfs: &ctrlgit_core::ops::LfsState,
-    targets: &[String],
-) -> Vec<String> {
-    type Cached = (String, Vec<String>, std::time::Instant, Vec<String>);
-    let cache_id = egui::Id::unique("ctrlgit_lfs_attributes_cache");
-    let now = std::time::Instant::now();
-    if let Some((cached_root, cached_targets, at, tracked)) =
-        ctx.data(|d| d.get_temp::<Cached>(cache_id))
-        && cached_root == root
-        && cached_targets == targets
-        && now.duration_since(at) < std::time::Duration::from_secs(2)
-    {
-        return tracked;
-    }
-    let tracked = ctrlgit_core::ops::lfs_tracked_by_attributes(root, targets)
-        .unwrap_or_else(|| ctrlgit_core::ops::lfs_tracked(lfs, targets.iter().map(String::as_str)));
-    ctx.data_mut(|d| {
-        d.insert_temp::<Cached>(
-            cache_id,
-            (root.to_string(), targets.to_vec(), now, tracked.clone()),
-        )
-    });
-    tracked
-}
-
 /// The files a menu of a file list acts on: the selection when the file clicked is in it and it
 /// has several, else the file clicked (interface review 0.33, B6).
-fn menu_targets(file_path: &str, selected: &[String]) -> Vec<String> {
+fn menu_targets<'a>(file_path: &str, selected: &'a [String]) -> std::borrow::Cow<'a, [String]> {
     if selected.len() > 1 && selected.iter().any(|p| p == file_path) {
-        selected.to_vec()
+        selected.into()
     } else {
-        vec![file_path.to_string()]
+        vec![file_path.to_string()].into()
     }
 }
 
 /// Context submenu for Git LFS file locking and pattern tracking. Lock and Unlock act on the
-/// files selected that Git LFS tracks as git's attributes say ([`lfs_tracked_cached`]), and show
+/// files selected that Git LFS tracks as git's attributes say ([`lfs_reads::tracked`]), and show
 /// only when there is one (interface review 0.33, B6 and X15; the targeted review of 0.33, I4).
 /// *Track* is not offered for a file LFS tracks already.
 pub fn render_lfs_menu(
@@ -3954,13 +3904,16 @@ pub fn render_lfs_menu(
     if root.is_empty() {
         return;
     }
-    let cache_id = egui::Id::unique("ctrlgit_lfs_local_cache");
-    let lfs = lfs_local_state_cached(ui.ctx(), root);
+    // Both read on a thread, from the moment the file's menu opens: what is not known yet is not
+    // drawn, and comes with the answer.
+    let Some(lfs) = lfs_reads::local_state(ui.ctx(), root) else {
+        return;
+    };
     if lfs.installed || lfs.has_lfs_attributes {
+        let tracked = lfs_reads::tracked(ui.ctx(), root, &menu_targets(file_path, selected));
         ui.menu_button(crate::labels::GIT_LFS_SUBMENU, |ui| {
-            // Only while the submenu is open, read once for the whole selection.
-            let tracked =
-                lfs_tracked_cached(ui.ctx(), root, &lfs, &menu_targets(file_path, selected));
+            let known = tracked.is_some();
+            let tracked = tracked.as_deref().map_or(&[][..], Vec::as_slice);
             if !tracked.is_empty() {
                 let (lock, unlock) = if tracked.len() == 1 {
                     (
@@ -3980,7 +3933,7 @@ pub fn render_lfs_menu(
                     )
                     .clicked()
                 {
-                    *requested_action = Some(InspectorAction::LfsLockFiles(tracked.clone()));
+                    *requested_action = Some(InspectorAction::LfsLockFiles(tracked.to_vec()));
                     crate::popup::close(ui);
                 }
                 if ui
@@ -3988,7 +3941,7 @@ pub fn render_lfs_menu(
                     .on_hover_text("Release your lock on the LFS server")
                     .clicked()
                 {
-                    *requested_action = Some(InspectorAction::LfsUnlockFiles(tracked.clone()));
+                    *requested_action = Some(InspectorAction::LfsUnlockFiles(tracked.to_vec()));
                     crate::popup::close(ui);
                 }
             }
@@ -3999,22 +3952,15 @@ pub fn render_lfs_menu(
                 let pat = format!("*.{ext}");
                 if lfs.tracked_patterns.iter().any(|p| p == &pat) {
                     if ui.button(format!("Untrack '{pat}' from Git LFS")).clicked() {
-                        ui.ctx().data_mut(|d| {
-                            d.remove::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(
-                                cache_id,
-                            )
-                        });
+                        lfs_reads::read_again(ui.ctx());
                         *requested_action = Some(InspectorAction::LfsUntrackPattern(pat));
                         crate::popup::close(ui);
                     }
-                } else if !tracked.iter().any(|path| path == file_path)
+                } else if known
+                    && !tracked.iter().any(|path| path == file_path)
                     && ui.button(format!("Track '{pat}' with Git LFS")).clicked()
                 {
-                    ui.ctx().data_mut(|d| {
-                        d.remove::<(String, std::time::Instant, ctrlgit_core::ops::LfsState)>(
-                            cache_id,
-                        )
-                    });
+                    lfs_reads::read_again(ui.ctx());
                     *requested_action = Some(InspectorAction::LfsTrackPattern(pat));
                     crate::popup::close(ui);
                 }

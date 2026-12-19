@@ -24,29 +24,18 @@ pub enum AiProvider {
     Copilot,
 }
 
-pub fn is_agy_installed() -> bool {
-    static AGY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *AGY.get_or_init(|| find_cli_binary("agy").is_some())
+/// Looks for every program of [`AiCli`] that was not looked for yet: a probe per folder of PATH
+/// for each, so never on the window's thread. [`AiConfig::route`] and the others that run on
+/// every frame then answer from memory.
+pub fn look_for_programs() {
+    for cli in AiCli::ALL {
+        cli.installed();
+    }
 }
 
-pub fn is_claude_installed() -> bool {
-    static CLAUDE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CLAUDE.get_or_init(|| find_cli_binary("claude").is_some())
-}
-
-pub fn is_gemini_installed() -> bool {
-    static GEMINI: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *GEMINI.get_or_init(|| find_cli_binary("gemini").is_some())
-}
-
-pub fn is_codex_installed() -> bool {
-    static CODEX: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *CODEX.get_or_init(|| find_cli_binary("codex").is_some())
-}
-
-pub fn is_copilot_installed() -> bool {
-    static COPILOT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *COPILOT.get_or_init(|| find_cli_binary("copilot").is_some())
+/// Whether [`look_for_programs`] has nothing left to look for.
+pub fn programs_looked_for() -> bool {
+    AiCli::ALL.iter().all(|cli| cli.found().get().is_some())
 }
 
 /// Detects the best out-of-the-box AI provider available on this machine.
@@ -1314,6 +1303,14 @@ pub enum AiCli {
 }
 
 impl AiCli {
+    const ALL: [AiCli; 5] = [
+        AiCli::Antigravity,
+        AiCli::Claude,
+        AiCli::Gemini,
+        AiCli::Codex,
+        AiCli::Copilot,
+    ];
+
     fn binary(self) -> &'static str {
         match self {
             AiCli::Antigravity => "agy",
@@ -1324,16 +1321,18 @@ impl AiCli {
         }
     }
 
+    /// Where what was found the first time is remembered.
+    fn found(self) -> &'static std::sync::OnceLock<bool> {
+        static FOUND: [std::sync::OnceLock<bool>; 5] = [const { std::sync::OnceLock::new() }; 5];
+        &FOUND[self as usize]
+    }
+
     /// Whether it is here, as of the first time this was asked: cheap enough for a page to ask
-    /// on every frame. Starting it looks again.
+    /// on every frame once [`look_for_programs`] has run. Starting it looks again.
     fn installed(self) -> bool {
-        match self {
-            AiCli::Antigravity => is_agy_installed(),
-            AiCli::Claude => is_claude_installed(),
-            AiCli::Gemini => is_gemini_installed(),
-            AiCli::Codex => is_codex_installed(),
-            AiCli::Copilot => is_copilot_installed(),
-        }
+        *self
+            .found()
+            .get_or_init(|| find_cli_binary(self.binary()).is_some())
     }
 
     /// The program and who is behind it.
@@ -1540,6 +1539,22 @@ fn said_on_the_page(refusal: &str) -> String {
 }
 
 impl AiConfig {
+    /// Whether who answers depends on the programs that are here ([`look_for_programs`]): until
+    /// they were looked for, the questions below would look for them where they are asked.
+    pub fn depends_on_programs(&self) -> bool {
+        let asked = std::cell::Cell::new(false);
+        let _ = route_among(self, |_| {
+            asked.set(true);
+            false
+        });
+        asked.get()
+    }
+
+    /// Whether a model must be chosen with this provider and none is.
+    pub fn wants_a_model(&self) -> bool {
+        self.provider.needs_model().is_some() && self.chosen_model().is_none()
+    }
+
     /// Whether the endpoint and the numbers of the request count with these settings: a CLI
     /// has neither. It only looks at what is remembered, so it can run on every frame.
     pub fn uses_endpoint(&self) -> bool {
@@ -1827,6 +1842,10 @@ pub struct AiConflictSend {
     pub system: String,
     /// The requests, one after the other.
     pub batches: Vec<AiBatch>,
+    /// The settings it was prepared with (those of the conflicts): it goes by them, whatever
+    /// Settings says by then. Another provider chosen meanwhile would get what was neither
+    /// shown nor searched for secrets for it.
+    config: AiConfig,
     /// What each of them starts with, and the tag of its lines, for one split in two.
     header: String,
     tag: String,
@@ -1975,6 +1994,7 @@ fn prepare_conflicts_among(
         doubtful,
         system: conflict_system_prompt(&kept, &tag),
         batches: Vec::new(),
+        config: config.clone(),
         header: conflict_header(&kept, &tag),
         tag,
     };
@@ -2396,14 +2416,12 @@ fn no_answer(number: usize, reason: &str) -> AiResolution {
 /// have an answer. It blocks on the network until the last answer, a timeout or `cancel`: never
 /// call it from the UI thread.
 pub fn resolve_conflicts_with_ai(
-    config: &AiConfig,
     send: &AiConflictSend,
     cancel: &AtomicBool,
     progress: &dyn Fn(usize),
 ) -> Result<Vec<AiResolution>, String> {
-    let config = config.for_conflicts();
     resolve_batches(send, cancel, progress, |batch| {
-        let mut config = config.clone();
+        let mut config = send.config.clone();
         config.max_tokens = config.max_tokens.max(batch.max_tokens);
         ask_recipient(
             &config,

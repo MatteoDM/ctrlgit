@@ -27,14 +27,13 @@ impl CtrlGitApp {
         }
 
         if let Some(hash) = self.blame_jump_commit.take() {
-            self.editor_file_path = None;
-            self.editor_file_content = None;
-            self.editor_blame_result = None;
+            self.leave_file_view();
+            self.editor_blame = file_reads::BlameView::default();
             self.editor_blame_active = false;
             self.inspector_state.selected_file = None;
             self.inspector_state.diff_content = None;
             self.diff_blame_active = false;
-            self.diff_blame_result = None;
+            self.diff_blame = file_reads::BlameView::default();
             self.select_commit(hash);
             self.active_tab = AppTab::Graph;
         }
@@ -158,7 +157,7 @@ impl CtrlGitApp {
                         self.inspector_state.ai_commit_off = ai_off;
                         // With the AI off, nothing looks for the CLIs.
                         self.inspector_state.ai_commit_missing =
-                            if ai_off { None } else { self.config.ai.missing_model() };
+                            if ai_off { None } else { crate::ai_programs::missing_model(ui.ctx(), &self.config.ai) };
                         self.inspector_state.keys_free = !self.something_on_top(ui.ctx());
                         let graph = &self.graph_state;
                         let action = render_inspector(
@@ -656,16 +655,8 @@ impl CtrlGitApp {
                     // the commit it records, and it has no text of its own here. A file view or
                     // blame left on from the row before would hide its diff and the panel above
                     // it (with its buttons), and the file view would try to open a folder (code
-                    // review 2026-11-25, M22). Told by its diff's header (a few hundred bytes,
-                    // longer ones are not looked into); while that is read, by the submodules
-                    // declared. History stays: the repository has one.
-                    let gitlink = if diff.is_empty() || self.diff_loading {
-                        self.repo_state
-                            .as_ref()
-                            .is_some_and(|repo| repo.submodules.iter().any(|s| s.path == file.path))
-                    } else {
-                        ctrlgit_core::ops::is_gitlink_diff(diff)
-                    };
+                    // review 2026-11-25, M22). History stays: the repository has one.
+                    let gitlink = self.is_gitlink_row(&file.path, diff);
                     if gitlink || inside_only {
                         self.diff_file_mode = false;
                         self.diff_blame_active = false;
@@ -674,6 +665,10 @@ impl CtrlGitApp {
                     let is_hex = self.is_hex_diff_active(diff, &file.path);
                     let sel_count = self.inspector_state.diff_selection.selected_changes;
                     let is_image = is_image_path(&file.path);
+                    // Nothing to blame, and no lit button to turn the blame off with.
+                    if is_hex || is_image {
+                        self.diff_blame_active = false;
+                    }
                     // A gitlink's lines are commits, not text: no line of them is staged or
                     // discarded (`git apply` of one changes nothing in the working tree, M24).
                     let has_text_selection = is_working_tree && !is_hex && !is_image && !gitlink && sel_count > 0;
@@ -744,12 +739,7 @@ impl CtrlGitApp {
                                 }
                                 // Hidden when blame is turned off in Settings.
                                 if self.config.blame_enabled && toolbar::blame_toggle(ui, self.diff_blame_active, !is_hex && !nested && !gitlink) {
-                                    self.diff_blame_active = !self.diff_blame_active;
-                                    self.diff_file_mode = false;
-                                    self.diff_history_active = false;
-                                    if self.diff_blame_result.is_none() {
-                                        self.diff_blame_source = None;
-                                    }
+                                    self.toggle_blame(file_reads::BlameTarget::Diff);
                                 }
                                 let toggle_file = if is_working_tree {
                                     toolbar::edit_toggle(ui, self.diff_file_mode, !is_hex && !nested && !gitlink)
@@ -1000,21 +990,22 @@ impl CtrlGitApp {
                         self.render_diff_file(ui, file);
                     } else if self.diff_blame_active {
                         self.keep_diff_blame_on(file);
-                        if let Some(ref blame) = self.diff_blame_result {
-                            let heat = BlameHeat::from_config(&self.config);
-                            let line_history = match &self.diff_blame_source {
-                                Some((Some(_), _)) => Ok(()),
-                                _ => Err(crate::inspector::blame_view::WORKING_TREE_BLAME),
-                            };
-                            let mut asked = None;
-                            render_interactive_blame(ui, &file.path, blame, heat, &mut self.blame_jump_commit, line_history, &mut asked);
-                            if let (Some(line), Some((Some(rev), blamed))) = (asked, self.diff_blame_source.clone()) {
-                                self.open_line_history(super::line_history::LineHistoryTarget { rev, path: blamed, start: line, end: line });
-                            }
-                        } else {
-                            ui.centered_and_justified(|ui| {
-                                ui.spinner();
-                            });
+                        let heat = BlameHeat::from_config(&self.config);
+                        let source = self.diff_blame.source().cloned();
+                        let line_history = match &source {
+                            Some((Some(_), _)) => Ok(()),
+                            _ => Err(crate::inspector::blame_view::WORKING_TREE_BLAME),
+                        };
+                        let mut asked = BlameRequests::default();
+                        render_blame(ui, &file.path, &self.diff_blame, heat, line_history, &mut asked);
+                        if let Some(commit) = asked.select_commit {
+                            self.blame_jump_commit = Some(commit);
+                        }
+                        if asked.show_anyway {
+                            self.show_large_blame(file_reads::BlameTarget::Diff);
+                        }
+                        if let (Some(line), Some((Some(rev), blamed))) = (asked.line_history, source) {
+                            self.open_line_history(super::line_history::LineHistoryTarget { rev, path: blamed, start: line, end: line });
                         }
                     } else if nested {
                         let focused = ui.ctx().input(|i| i.focused);
@@ -1048,7 +1039,7 @@ impl CtrlGitApp {
                         .filter(|(path, _)| *path == file.path && diff.trim().is_empty())
                         .map(|(_, size)| *size)
                     {
-                        large_diff_wanted = render_too_large_diff(ui, size);
+                        large_diff_wanted = crate::inspector::reading::render_too_large(ui, "This diff", size);
                     } else if let Some((_, error)) = self
                         .diff_error
                         .as_ref()
@@ -1232,7 +1223,7 @@ impl CtrlGitApp {
                     self.inspector_state.diff_content = None;
                     self.inspector_state.diff_selection.clear();
                     self.diff_blame_active = false;
-                    self.diff_blame_result = None;
+                    self.diff_blame = file_reads::BlameView::default();
                     self.diff_file_mode = false;
                     self.diff_history_active = false;
                     self.active_diff_source = None;
@@ -1292,17 +1283,20 @@ impl CtrlGitApp {
 
                 // A commit's file offers the history of the lines selected in it.
                 self.editor_view.offer_line_history = revision.is_some();
+                self.keep_editor_text_coming(file_path);
+                if self.editor_blame_active {
+                    self.keep_editor_blame_on(file_path);
+                }
                 render_file_editor_view(
                     ui,
                     file_path,
                     content,
-                    self.editor_blame_result.as_ref(),
-                    self.editor_blame_active,
+                    &self.editor_file_text,
+                    self.editor_blame_active.then_some(&self.editor_blame),
                     self.config.blame_enabled,
                     BlameHeat::from_config(&self.config),
                     &mut toggle_blame,
                     &mut close_editor,
-                    &mut self.blame_jump_commit,
                     &text_options,
                     &mut text_requests,
                     &mut self.editor_view,
@@ -1348,6 +1342,12 @@ impl CtrlGitApp {
                             if let Some(selection) = editor.selection() {
                                 self.editor_view.selection = Some(selection);
                             }
+                            // The text the editor left is not the one on screen (it was just
+                            // saved): waited for, or the line to go back to would be looked for
+                            // in the old one.
+                            if !editor.is_dirty() && editor.stamp() != self.editor_file_stamp {
+                                self.await_editor_text();
+                            }
                         }
                         self.load_editor_file(file_path);
                     }
@@ -1355,7 +1355,16 @@ impl CtrlGitApp {
                 if std::mem::take(&mut self.editor_view.line_history_asked) {
                     self.show_selected_lines_history();
                 }
-                if let (Some(line), Some(rev)) = (text_requests.line_history, revision.clone()) {
+                if let Some(commit) = text_requests.blame.select_commit.take() {
+                    self.blame_jump_commit = Some(commit);
+                }
+                if text_requests.blame.show_anyway {
+                    self.show_large_blame(file_reads::BlameTarget::Editor);
+                }
+                if text_requests.show_anyway {
+                    self.show_large_editor_file(file_path);
+                }
+                if let (Some(line), Some(rev)) = (text_requests.blame.line_history, revision.clone()) {
                     self.open_line_history(super::line_history::LineHistoryTarget {
                         rev,
                         path: file_path.clone(),
@@ -1398,15 +1407,7 @@ impl CtrlGitApp {
                 }
 
                 if toggle_blame {
-                    self.editor_blame_active = !self.editor_blame_active;
-                    if self.editor_blame_active {
-                        self.editor_edit_mode = false;
-                        self.editor_history_active = false;
-                        if self.editor_blame_result.is_none() {
-                            let rev = self.editor_revision.clone();
-                            self.request_blame(BlameTarget::Editor, file_path.clone(), (rev, file_path.clone()));
-                        }
-                    }
+                    self.toggle_blame(file_reads::BlameTarget::Editor);
                 }
 
                 if close_editor {

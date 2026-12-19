@@ -20,6 +20,8 @@ and stops if the section is missing.
   dialog as the remote's menu in the sidebar.
 - ***Preferences: Import Settings…* in the command palette**: it opens Settings and the file picker, as **Import…**
   does.
+- ***View: Toggle Git Blame* in the command palette**: it shows and hides the blame of the file or the diff on screen,
+  and says why when there is none to show.
 
 ### Changed
 - **Importing settings asks first and keeps what belongs to this machine**: after the file is chosen, Settings asks
@@ -36,6 +38,10 @@ and stops if the section is missing.
   on a double-click, not a click; *Merge Tool Fills the
   Window* was described backwards; a panic's backtrace is written only with `RUST_BACKTRACE=1`; there are no macOS
   builds; and no speed or memory figure is given that a measure does not back (the old "60 FPS" is gone).
+- ***Enable inline file blame* in Settings is now *Show the blame button***: there never was an inline blame; the
+  setting (the same one in `config.json`) shows or hides **Toggle Git Blame**.
+- **A file over 50 MB opens only when asked**: the file view and the blame say *This file is too large to show (N MB).*
+  with **Show Anyway**, as a diff does, and remember the answer for that file until CtrlGit closes.
 - **Undo of a reset puts back exactly what the reset changed, or refuses**: it reads from the index and the files
   whether the reset was soft, mixed or hard, and undoes it the same way (a soft reset moves the branch only; a mixed
   one the branch and the staging of its files, keeping what you staged since; a hard one writes its files back). A
@@ -44,6 +50,18 @@ and stops if the section is missing.
   the undone reset again the same way: a mixed reset redone no longer writes over the files.
 
 ### Fixed
+- **The blame of a long file scrolls**: every frame laid out every line of the file, so the blame of 100 000 lines drew
+  about one frame a second and held 1.6 GB; it now lays out the rows on screen (frames of about 1 ms, 63 MB).
+- **The blame is of the file on screen**: changing *Ignore whitespace and moved lines* over a commit's file showed the
+  working tree's blame; stepping to another file could leave *Loading Git Blame annotations...* for ever; a file
+  changed on disk, or a new commit, left the old blame. The blame is now read again for what is shown, also after a
+  refresh, and only when the file or `HEAD` changed. A file with no blame says why in its place (*This file is not
+  committed yet: it has no blame*) and the blame stays on for the next one.
+- **Opening a file no longer stops the window**: the file view read the whole file, and ran `git show` for one missing
+  from the disk, in the frame of the click; it is now read in the background, the window saying *Reading the file…*
+  when it takes more than a moment. The same goes for what the menus of files read of the Git LFS attributes, for the
+  patterns in *Settings → Git LFS*, for the AI programs that *Settings → AI Assistant* and **Auto-resolve with AI**
+  look for, and for the git shown in *Settings → General*.
 - **The window no longer waits for git on conflicts**: **Save and mark resolved**, *Mark resolved*, **Mark all
   resolved** and the staging after the external merge tool closes ran `git add` in the frame of the click, which
   stopped the window; they now run in the repository's queue, in the order of the clicks. While a file is saved it

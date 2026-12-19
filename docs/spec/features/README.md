@@ -212,7 +212,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`diff.step-change`](diff.md#diffstep-change--previous-and-next-change) | Previous and next change | View | — | Documented |
 | [`diff.select-text`](diff.md#diffselect-text--select-and-copy-text) | Select and copy text | View | — | Documented |
 | [`diff.step-file`](diff.md#diffstep-file--previous-and-next-file) | Previous and next file | View | — | Documented |
-| [`diff.file-view`](diff.md#difffile-view--show-a-file) | Show a file | View | M3 | Differs |
+| [`diff.file-view`](diff.md#difffile-view--show-a-file) | Show a file | View | M3 | Documented |
 | [`diff.markdown-preview`](diff.md#diffmarkdown-preview--markdown-preview) | Markdown preview | View | — | Documented |
 | [`diff.markdown-link`](diff.md#diffmarkdown-link--follow-a-link-of-the-markdown-preview) | Follow a link of the Markdown preview | View | — | Documented |
 | [`diff.mermaid-diagrams`](diff.md#diffmermaid-diagrams--mermaid-diagrams-in-the-markdown-preview) | Mermaid diagrams in the Markdown preview | View | — | Documented |
@@ -263,7 +263,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | --- | --- | --- | --- | --- |
 | [`history.file-history`](history.md#historyfile-history--file-history) | File history | View | M4 | Differs |
 | [`history.line-history`](history.md#historyline-history--history-of-selected-lines) | History of selected lines | View | M6 | Documented |
-| [`history.blame`](history.md#historyblame--blame) | Blame | View | M3 | Differs |
+| [`history.blame`](history.md#historyblame--blame) | Blame | View | M3 | Documented |
 | [`history.blame-age`](history.md#historyblame-age--blame-age-colours) | Blame age colours | Derivation | — | Documented |
 | [`history.file-as-committed`](history.md#historyfile-as-committed--the-file-as-a-commit-has-it) | The file as a commit has it | View | M4 | Differs |
 | [`history.files-tab`](history.md#historyfiles-tab--the-files-tab) | The Files tab | View | M6 | Documented |

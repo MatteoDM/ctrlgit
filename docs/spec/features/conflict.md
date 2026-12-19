@@ -635,7 +635,9 @@ one after the other (`CONFLICT_BATCH_BYTES`), each with 180 seconds by default (
   The model is **Model for Conflicts** (`conflict_model`), or when it is empty **Model Identifier** (`model`), sent
   as it is (`ai.provider`); with neither, an API that wants a model refuses before anything goes ("AI resolution not
   started: No model is chosen for …").
-- **Thread**: background, a thread of its own; cancellable (*Cancel request*, or closing the file).
+- **Thread**: background: what goes is prepared on a thread (the program that answers is looked for there), and
+  goes to the one it was prepared for, with the settings of then; the request on a thread of its own,
+  cancellable (*Cancel request*, or closing the file).
 - **Danger**: Confirm, because the file's text leaves this computer for a provider not on it: asked by default.
 - **Undo**: nothing is saved: **Discard** brings a conflict back, **Reset** takes all the answers out.
 - **After**: *Asking <who> about '<path>'...*, then *The AI resolved N of M conflict(s) in '<path>': review them in
@@ -645,13 +647,15 @@ one after the other (`CONFLICT_BATCH_BYTES`), each with 180 seconds by default (
   started: …", among them "'<path>' looks like <kind>: it stays on this computer. Nothing was sent." and "The conflicts
   of '<path>' hold what looks like <kind>: they stay on this computer. Nothing was sent."; "AI resolution failed: …";
   "'<path>' was being saved or replaced when the AI answered: its answer was left out";
-  "The request to the AI was cancelled"; "Nothing was sent: <off>"; "AI resolution stopped, the rest was not sent:
+  "The request to the AI was cancelled"; "Nothing was sent: <off>"; "Nothing was sent: the conflicts of '<path>' changed meanwhile" (while they were prepared); "AI resolution stopped, the rest was not sent:
   <off>".
 - **Settings**: `ctrlgit.ai` (its `conflicts`, `conflict_model`, `conflict_instructions`, `conflict_max_kb`,
   `conflict_timeout_seconds`, `ask_before_sending`), `ctrlgit.ai.repositoryInstructions`; the provider is the `ai.`
   cards'.
 - **Uses**: `ai.confirm-send`, `conflict.resolve`, `conflict.save`.
-- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal`,
+- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve_with_ai__e2e_what_was_prepared_goes_to_the_one_it_was_prepared_for`,
+  `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve_with_ai__e2e_another_file_is_asked_for_while_one_is_prepared`,
+  `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_conflicts_go_to_the_ai_only_after_confirming_and_come_back_as_a_proposal`,
   `ctrlgit-core/src/ai.rs::conflict_resolve_with_ai__conflicts_take_their_own_model_or_that_of_commit_messages`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_conflict_instructions_of_the_settings_reach_the_ai_for_their_repository`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_turning_the_ai_off_stops_a_conflict_resolution_under_way`,
@@ -673,6 +677,8 @@ Acceptance:
       again".
 - [ ] Turning AI off in Settings while a request runs stops it with "AI resolution stopped, the rest was not sent:
       …".
+- [ ] Another provider chosen in Settings after the click gets nothing: what was prepared goes to the one it was prepared
+      for, the one the confirmation names.
 - [ ] The repository's *Conflict Instructions* are in the text sent for that repository only.
 
 ### `conflict.whole-sides` — Conflicts with each side whole

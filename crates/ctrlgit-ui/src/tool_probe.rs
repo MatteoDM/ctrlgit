@@ -26,6 +26,11 @@ pub enum Probe {
     Program(String),
     /// The diff tool `git difftool` would run in a repository with this command of Settings.
     DiffTool { root: String, command: String },
+    /// The git on PATH.
+    SystemGit,
+    /// The AI's command-line programs (`claude`, `codex`, …): the answer says only that they
+    /// were looked for, and `ctrlgit_core::ai` remembers which are here.
+    AiPrograms,
 }
 
 /// A tool found: its name, and where its program is (or what runs it).
@@ -169,6 +174,17 @@ fn look_up(probe: &Probe) -> Answer {
                 folders: true,
             })
             .ok_or_else(|| "not found".to_string()),
+        Probe::SystemGit => ctrlgit_core::git::exec::find_system_git()
+            .map(|path| Found {
+                name: "git".to_string(),
+                path: path.display().to_string(),
+                folders: false,
+            })
+            .map_err(|error| error.to_string()),
+        Probe::AiPrograms => {
+            ctrlgit_core::ai::look_for_programs();
+            Err(String::new())
+        }
         Probe::DiffTool { root, command } => {
             use ctrlgit_core::difftool::{DiffTool, resolve_diff_tool};
             resolve_diff_tool(root, command).map(|tool| {

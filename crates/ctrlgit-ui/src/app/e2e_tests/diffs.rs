@@ -6,16 +6,18 @@ use super::*;
 fn e2e_blame_loads_in_the_background() {
     run_isolated!("e2e_blame_loads_in_the_background", |area| {
         let mut d = Driver::open(&fixture_repo(area));
+        ctrlgit_core::git::exec::take_window_thread_work();
         d.app.editor_blame_active = true;
         d.app.open_editor_file("a.txt".into());
-        assert!(
-            d.app.editor_blame_result.is_none(),
-            "git blame must not run on the UI thread"
-        );
         d.run_until("the blame of a.txt", |app| {
-            app.editor_blame_result.is_some()
+            app.editor_blame.result.is_some()
         });
-        let blame = d.app.editor_blame_result.as_ref().expect("blame");
+        let work = ctrlgit_core::git::exec::take_window_thread_work();
+        assert!(
+            work.git.is_empty() && work.disk_reads.is_empty(),
+            "git blame must not run on the window's thread: {work:?}"
+        );
+        let blame = d.app.editor_blame.result.as_ref().expect("blame");
         assert_eq!(blame.lines.len(), 2);
         assert!(d.app.editor_blame_active);
     });
@@ -61,7 +63,7 @@ fn e2e_blame_settings_hide_and_reread_blame() {
         d.app.editor_blame_active = true;
         d.app.open_editor_file("a.txt".into());
         d.run_until("the blame of a.txt", |app| {
-            app.editor_blame_result.is_some()
+            app.editor_blame.result.is_some()
         });
 
         // -w -M changed: the blame is read again.
@@ -69,14 +71,14 @@ fn e2e_blame_settings_hide_and_reread_blame() {
         d.settle();
         assert!(d.app.editor_blame_active);
         d.run_until("the blame read again", |app| {
-            app.editor_blame_result.is_some()
+            app.editor_blame.result.is_some()
         });
 
         // Blame turned off: the blame closes and its button is gone.
         d.app.config.blame_enabled = false;
         d.settle();
         assert!(!d.app.editor_blame_active);
-        assert!(d.app.editor_blame_result.is_none());
+        assert!(d.app.editor_blame.result.is_none());
         assert!(!d.has("Toggle Git Blame"));
     });
 }
@@ -1303,7 +1305,7 @@ fn e2e_a_diff_too_large_is_read_only_when_asked() {
         assert!(d.app.diff_request_id > asked, "read again");
         assert!(
             d.app
-                .large_diffs_shown
+                .large_files_shown
                 .contains(&(d.app.repo_root.clone(), "huge.log".to_string()))
         );
     });
@@ -2173,7 +2175,7 @@ fn e2e_blame_from_a_commit_is_of_the_file_that_commit_has() {
             open_diff_in_commit(&mut d, &commits[1], "new.txt");
             d.click_label("Toggle Git Blame");
             d.run_until("the blame of the commit", |app| {
-                app.diff_blame_result.as_ref().is_some_and(|b| {
+                app.diff_blame.result.as_ref().is_some_and(|b| {
                     b.content == ["alpha", "beta"]
                         && b.revision.as_deref() == Some(commits[1].as_str())
                 })
@@ -2197,7 +2199,8 @@ fn e2e_blame_from_a_commit_is_of_the_file_that_commit_has() {
                 true,
             );
             d.run_until("the newer version", |app| {
-                app.diff_blame_result
+                app.diff_blame
+                    .result
                     .as_ref()
                     .is_some_and(|b| b.content.len() == 3)
             });
@@ -2206,7 +2209,8 @@ fn e2e_blame_from_a_commit_is_of_the_file_that_commit_has() {
             d.run_until("the other file's blame", |app| {
                 app.diff_blame_active
                     && app
-                        .diff_blame_result
+                        .diff_blame
+                        .result
                         .as_ref()
                         .is_some_and(|b| b.path == "other.txt" && b.content == ["other"])
             });
@@ -2231,7 +2235,8 @@ fn e2e_blame_of_a_deleted_file_is_of_the_version_that_went() {
             open_diff_in_commit(&mut d, &deleted, "a.txt");
             d.click_label("Toggle Git Blame");
             d.run_until("the blame of the parent's file", |app| {
-                app.diff_blame_result
+                app.diff_blame
+                    .result
                     .as_ref()
                     .is_some_and(|b| b.content == ["one", "two"])
             });
@@ -2252,7 +2257,8 @@ fn e2e_blame_of_a_deleted_file_is_of_the_version_that_went() {
             d.settle();
             d.click_label("Toggle Git Blame");
             d.run_until("the blame of HEAD's file", |app| {
-                app.diff_blame_result
+                app.diff_blame
+                    .result
                     .as_ref()
                     .is_some_and(|b| b.content == ["cee"])
             });
@@ -2998,7 +3004,7 @@ fn e2e_the_history_of_selected_lines_from_the_diff_the_file_and_the_blame() {
             // A line of the blame of the commit.
             d.click_label("File History");
             d.click_label("Toggle Git Blame");
-            d.run_until("the blame", |app| app.diff_blame_result.is_some());
+            d.run_until("the blame", |app| app.diff_blame.result.is_some());
             d.settle();
             d.context_click_label("one");
             d.click_label("Show History of Line 1");
@@ -3076,7 +3082,7 @@ fn history_line_history__lines_selected_in_a_commit_s_file_view_list_their_commi
             // A line of the blame of the commit's file.
             d.click_label("File History");
             d.click_label("Toggle Git Blame");
-            d.run_until("the blame", |app| app.editor_blame_result.is_some());
+            d.run_until("the blame", |app| app.editor_blame.result.is_some());
             d.settle();
             d.context_click_label("one");
             d.click_label("Show History of Line 1");
@@ -3125,7 +3131,7 @@ fn history_line_history__a_commit_s_file_reached_with_the_blame_on_is_blamed_at_
             // The working tree's copy has a line more at the top.
             fs::write(repo.join("a.txt"), "zero\none\nTWO\nthree\n").expect("edit a.txt");
             let blamed_at_head = |app: &CtrlGitApp| {
-                app.editor_blame_result.as_ref().is_some_and(|blame| {
+                app.editor_blame.result.as_ref().is_some_and(|blame| {
                     blame.revision.as_deref() == Some(head.as_str()) && blame.lines.len() == 3
                 })
             };
@@ -3138,7 +3144,8 @@ fn history_line_history__a_commit_s_file_reached_with_the_blame_on_is_blamed_at_
             });
             d.click_label("Toggle Git Blame");
             d.run_until("the working tree's blame", |app| {
-                app.editor_blame_result
+                app.editor_blame
+                    .result
                     .as_ref()
                     .is_some_and(|blame| blame.revision.is_none() && blame.lines.len() == 4)
             });
@@ -3152,7 +3159,7 @@ fn history_line_history__a_commit_s_file_reached_with_the_blame_on_is_blamed_at_
             d.app.config.blame_ignore_whitespace_and_moves =
                 !d.app.config.blame_ignore_whitespace_and_moves;
             d.app.apply_blame_settings();
-            assert!(d.app.editor_blame_result.is_none());
+            assert!(d.app.editor_blame.result.is_none());
             d.run_until("the blame of a.txt at the commit, again", blamed_at_head);
             d.settle();
             d.context_click_label("one");

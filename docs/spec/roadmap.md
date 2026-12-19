@@ -12,10 +12,10 @@ place: a defect on a card is its **Differs** line, and `docs/ROADMAP.md` has no 
 card (a risk's scenario, a limit measured on Windows) is an item of `docs/ROADMAP.md`, and [risks.md](risks.md) points
 to it.
 
-**Next**: [M3](#m3--the-window-never-waits) (phases 6a–6c), with the 0.34 plan
-([`docs/reviews/PIANO_0_34.md`](../reviews/PIANO_0_34.md)); [M0](#m0--the-workshop),
-[M1](#m1--nothing-lost-without-asking), [M2](#m2--settings-that-are-never-lost) and
-[M6](#m6--the-guide-tells-the-truth) are done, and what comes after is
+**Next**: none under way. [M0](#m0--the-workshop), [M1](#m1--nothing-lost-without-asking),
+[M2](#m2--settings-that-are-never-lost), [M3](#m3--the-window-never-waits) and
+[M6](#m6--the-guide-tells-the-truth) are done, the last four with the 0.34 plan
+([`docs/reviews/PIANO_0_34.md`](../reviews/PIANO_0_34.md)), and what comes after is
 decided from [`docs/ROADMAP.md`](../ROADMAP.md). How to take a milestone: read its section, then each card it lists, in order;
 change the code until the card's **Differs** line can be removed (or change the card, when the decision is that the
 code is right), with the tests of its acceptance lines; then set the card *Documented* in the
@@ -121,9 +121,9 @@ read no git configuration of the developer (phase 3b, 2026-12-18).
 **Goal**: no git process, no unbounded read and no whole-list layout runs on the window's thread, on the reference
 machine (Windows with an antivirus, a very large repository).
 **Depends on**: [M0](#m0--the-workshop).
-**Status**: in progress: cards 1, 2 and 5 to 14 are *Documented* (phases 6a and 6b of the 0.34 plan, 2026-12-18 and
-2026-12-19), each with a test that counts no git process and no counted read on the window's thread; `diff.file-view`,
-`history.blame`, the first read of the Git LFS attributes and the budgets are left (phase 6c)
+**Status**: done: the 14 cards are *Documented* (phases 6a, 6b and 6c of the 0.34 plan, 2026-12-18 and 2026-12-19), each
+with a test that counts no git process and no counted read on the window's thread; the budgets QA15–QA19 have a test of
+their counts and a benchmark that fails over their time; RS4 and RS5 are removed, and RS14 no longer names the budgets.
 
 ### Features
 
@@ -150,9 +150,11 @@ machine (Windows with an antivirus, a very large repository).
 
 ### Exit criteria
 
-- [ ] A test counts the git processes and file reads of each card's action on the window's thread: none.
-- [ ] The blame view of a 100,000-line file draws only the visible rows.
-- [ ] RS4 and RS5 are removed from [risks.md](risks.md).
+- [x] A test counts the git processes and file reads of each card's action on the window's thread: none
+      (`app/e2e_tests/window_thread.rs`, `file_views.rs` and `budgets.rs`, with `git::exec::take_window_thread_work`).
+- [x] The blame view of a 100,000-line file draws only the visible rows
+      (`history_blame__e2e_a_long_file_draws_only_the_rows_on_screen`; the 100,000 lines: `bench_file_views`).
+- [x] RS4 and RS5 are removed from [risks.md](risks.md).
 
 ## M4 — Every action in the palette
 
