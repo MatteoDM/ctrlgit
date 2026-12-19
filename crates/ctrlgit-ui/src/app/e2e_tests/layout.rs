@@ -207,6 +207,82 @@ fn e2e_drop_menu_is_dismissed_with_escape() {
     });
 }
 
+/// The question of a forced deletion says what would be left with no name and how to bring the
+/// branch back, or that only the name goes: it said git *permanently discards* the commits,
+/// which stay until git cleans up, also for a branch whose commits are all in `main` (0.34 plan,
+/// phase 8).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names() {
+    run_isolated!(
+        "branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "topic", "topic.txt");
+            git(&repo, &["branch", "old", "main~1"]);
+            let tip = git_stdout(&repo, &["rev-parse", "topic"]);
+            let short = &tip[..10];
+            let mut d = Driver::open(&repo);
+            let ask = |d: &mut Driver, name: &str| {
+                d.context_click_label(&format!("Local branch {name}"));
+                d.click_label("\u{E4A6} Force Delete (-D)...");
+                assert!(
+                    matches!(
+                        d.app.prompt_modal,
+                        Some(PromptModal::DeleteBranchConfirm { .. })
+                    ),
+                    "the question"
+                );
+                let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                while d.has_text_starting_with("Looking for the commits") {
+                    assert!(std::time::Instant::now() < deadline, "the read");
+                    std::thread::sleep(Duration::from_millis(5));
+                    d.settle();
+                }
+                d.settle();
+            };
+            ask(&mut d, "old");
+            assert!(
+                d.has("The commits of 'old' are also in 'main': only the branch's name goes."),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Cancel (Esc)");
+            d.settle();
+
+            ask(&mut d, "topic");
+            assert!(
+                d.has("'topic' has 1 commit in no other branch or tag."),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|l| l.contains(&format!("git branch topic {short}"))),
+                "{:?}",
+                d.visible_labels()
+            );
+            let problems = d.layout_problems();
+            assert!(problems.is_empty(), "{problems:#?}");
+            d.click_label("Force Delete (-D)");
+            d.run_until("the branch to be deleted", |app| {
+                app.prompt_modal.is_none()
+                    && app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branches.len() == 2)
+            });
+            d.settle();
+            assert_eq!(
+                d.app.status_message.as_ref().map(|(said, _)| said.as_str()),
+                Some(format!("Force-deleted branch 'topic' (it was at {short})").as_str())
+            );
+        }
+    );
+}
+
 #[test]
 fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
     run_isolated!(
@@ -224,7 +300,7 @@ fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
             d.run_until("the unmerged branch to offer -D", |app| {
                 matches!(
                     app.prompt_modal,
-                    Some(PromptModal::DeleteBranchConfirm { unmerged: true, .. })
+                    Some(PromptModal::DeleteBranchConfirm { .. })
                 )
             });
             // A window shows from its second frame; the first one measures it.

@@ -217,7 +217,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`diff.markdown-link`](diff.md#diffmarkdown-link--follow-a-link-of-the-markdown-preview) | Follow a link of the Markdown preview | View | — | Documented |
 | [`diff.mermaid-diagrams`](diff.md#diffmermaid-diagrams--mermaid-diagrams-in-the-markdown-preview) | Mermaid diagrams in the Markdown preview | View | — | Documented |
 | [`diff.image-diff`](diff.md#diffimage-diff--image-diff) | Image diff | View | — | Documented |
-| [`diff.hex-diff`](diff.md#diffhex-diff--hex-diff) | Hex diff | View | M5 | Differs |
+| [`diff.hex-diff`](diff.md#diffhex-diff--hex-diff) | Hex diff | View | M5 | Documented |
 | [`diff.hex-compare`](diff.md#diffhex-compare--compare-two-binaries-byte-by-byte) | Compare two binaries byte by byte | Derivation | — | Documented |
 | [`diff.lfs-from-cache`](diff.md#difflfs-from-cache--read-a-git-lfs-file-from-the-local-cache) | Read a Git LFS file from the local cache | Read | — | Documented |
 | [`diff.edit-file`](diff.md#diffedit-file--edit-a-file-in-ctrlgit) | Edit a file in CtrlGit | Operation | M6 | Documented |

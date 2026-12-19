@@ -1077,7 +1077,12 @@ fn accounts_card(ui: &mut Ui, config: &CtrlGitConfig, state: &mut SettingsState)
     }
     for (target, kind, name) in targets {
         ui.push_id(("ssh-account", format!("{target:?}")), |ui| {
-            ui.label(egui::RichText::new(&name).font(font_body()).strong());
+            ui.horizontal_wrapped(|ui| {
+                ui.label(egui::RichText::new(&name).font(font_body()).strong());
+                if kind.is_preview() {
+                    crate::fit::preview_badge(ui, kind.preview_note());
+                }
+            });
             if let Some((_, account)) = account_of(config, target) {
                 account_key_row(ui, state, target, kind, &account, &public_key);
             }

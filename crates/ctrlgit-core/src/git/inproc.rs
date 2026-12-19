@@ -1124,6 +1124,29 @@ pub fn config_strings(root: &str, key: &str) -> InprocResult<Vec<String>> {
         .collect())
 }
 
+/// `git config --type=bool --get-regexp` of `remote.<name>.skipFetchAll` and
+/// `skipDefaultUpdate`. A remote with both is left to git, whose order says which counts.
+pub fn remotes_skipped_by_fetch_all(root: &str) -> InprocResult<String> {
+    let repo = open(root)?;
+    let snapshot = repo.config_snapshot();
+    let mut out = String::new();
+    for name in repo.remote_names() {
+        let name = lossy(name.as_ref());
+        let mut set = 0;
+        for key in ["skipfetchall", "skipdefaultupdate"] {
+            let key = format!("remote.{name}.{key}");
+            if let Some(value) = snapshot.try_boolean(key.as_str()).map_err(err)? {
+                out.push_str(&format!("{key} {value}\n"));
+                set += 1;
+            }
+        }
+        if set > 1 {
+            return Err(format!("remote.{name} has both keys"));
+        }
+    }
+    Ok(out)
+}
+
 /// The keys [`crate::ops::repo_health`] reads, as its `git config -z --get-regexp` gives them
 /// to it: `(key in lowercase, value)`, the last value of a key set more than once, every
 /// `maintenance.repo`, and `remote.<name>.promisor` of each remote. The booleans as `true` /

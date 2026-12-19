@@ -508,6 +508,58 @@ fn e2e_a_rejected_push_offers_pull_before_force() {
     });
 }
 
+/// With `push.followTags` a push refused for its branch still sends the annotated tags: both
+/// dialogs of a refused push say so (0.34 plan, phase 8), and nothing the second time, when the
+/// tag is there already.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_push_refused__e2e_the_dialog_says_the_tag_the_push_sent() {
+    run_isolated!(
+        "sync_push_refused__e2e_the_dialog_says_the_tag_the_push_sent",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            let other = clone_of(area, &origin, "other");
+            git(
+                &other,
+                &["config", "user.email", "colleague@example.invalid"],
+            );
+            fs::write(other.join("theirs.txt"), "theirs\n").expect("write");
+            git(&other, &["add", "."]);
+            git(&other, &["commit", "-qm", "colleague work"]);
+            git(&other, &["push", "-q"]);
+            git(&me, &["config", "push.followTags", "true"]);
+            fs::write(me.join("mine.txt"), "mine\n").expect("write");
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "my work"]);
+            git(&me, &["tag", "-a", "rel", "-m", "release"]);
+            fs::write(
+                me.join("scratch.txt"),
+                "untracked
+",
+            )
+            .expect("write");
+
+            let said = "The tag 'rel' was sent: only the branch was refused.";
+            let mut d = Driver::open(&me);
+            d.click_label("Push ↑1");
+            d.run_until("the push to be rejected", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+            });
+            d.settle();
+            assert_eq!(git_stdout(&origin, &["tag", "-l"]), "rel\n");
+            assert!(d.has(said), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            d.click_label("Push ↑1");
+            d.run_until("the push to be rejected again", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::PushRejected { .. }))
+            });
+            d.settle();
+            assert!(!d.has(said), "{:?}", d.visible_labels());
+        }
+    );
+}
+
 #[test]
 fn e2e_a_push_git_refuses_for_the_upstream_name_asks_where_to_push() {
     run_isolated!(
@@ -1968,6 +2020,21 @@ fn e2e_settings_cloud_and_forge_integrations() {
             d.visible_labels()
         );
 
+        // GitLab has no token: nothing is *Saved*, only said where one will be (0.34 plan,
+        // phase 8).
+        let saved = "Saved in the system keychain";
+        let will_be = "What you type here is saved in the system keychain (Secret Service, Keychain or Credential Manager), never in config.json";
+        assert!(!d.has(will_be));
+        d.click_label("GitLab");
+        d.settle();
+        assert!(d.has("No token set"), "{:?}", d.visible_labels());
+        assert!(d.has(will_be), "{:?}", d.visible_labels());
+        assert!(!d.has_text_starting_with(saved), "{:?}", d.visible_labels());
+        d.click_label("Self-hosted servers");
+        d.settle();
+        assert!(d.has(will_be), "{:?}", d.visible_labels());
+        assert!(!d.has_text_starting_with(saved), "{:?}", d.visible_labels());
+
         // Switch to Azure DevOps tab
         d.click_label("Azure DevOps");
         d.settle();
@@ -2818,7 +2885,10 @@ fn e2e_a_commit_opens_on_its_service_and_its_message_links_its_references() {
             );
             d.click_label(crate::inspector::commit_info::COPY_LINK);
             d.settle();
-            assert_eq!(status_text(&d.app), format!("Copied {commit_page}"));
+            assert_eq!(
+                status_text(&d.app),
+                format!("Copied the commit link: {commit_page}")
+            );
 
             let context = d.app.palette_context();
             assert_eq!(
@@ -3295,6 +3365,7 @@ fn e2e_wide_dialogs_keep_their_title_bar_over_their_content() {
                             ..refusal.clone()
                         },
                         pull,
+                        sent: Some("The tag 'rel' was sent: only the branch was refused.".into()),
                     },
                 ),
                 (
@@ -3303,6 +3374,7 @@ fn e2e_wide_dialogs_keep_their_title_bar_over_their_content() {
                         branch: "main".into(),
                         pull,
                         refusal: Some(refusal.clone()),
+                        sent: Some("The tag 'rel' was sent: only the branch was refused.".into()),
                     },
                 ),
                 (

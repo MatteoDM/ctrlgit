@@ -1381,6 +1381,38 @@ pub fn what_a_push_sent(report: &str) -> Option<String> {
     Some(format!("Pushed {}", parts.join(" and ")))
 }
 
+/// What a push refused for its branch sent all the same, as a sentence for the dialog of the
+/// refusal: *The tag 'rel' was sent: only the branch was refused.* `None` when git sent nothing.
+pub fn sent_beside_a_refused_branch(report: &str) -> Option<String> {
+    let refs = refs_a_push_updated(report);
+    let named = |tags: bool| -> Vec<String> {
+        refs.iter()
+            .filter(|r| r.new_tag == tags)
+            .map(|r| format!("'{}'", r.to))
+            .collect()
+    };
+    // As many names as a line takes: a first push may send hundreds of tags.
+    let said = |what: &str, names: Vec<String>| match names.as_slice() {
+        [] => None,
+        [one] => Some((format!("{what} {one}"), false)),
+        [first, second, third, rest @ ..] if !rest.is_empty() => Some((
+            format!("{what}s {first}, {second}, {third} and {} more", rest.len()),
+            true,
+        )),
+        more => Some((format!("{what}s {}", more.join(", ")), true)),
+    };
+    let (what, many) = match (said("tag", named(true)), said("branch", named(false))) {
+        (None, None) => return None,
+        (Some(one), None) | (None, Some(one)) => one,
+        (Some((tags, _)), Some((others, _))) => (format!("{tags} and the {others}"), true),
+    };
+    let what = what.replace("branchs ", "branches ");
+    let was = if many { "were" } else { "was" };
+    Some(format!(
+        "The {what} {was} sent: only the branch was refused."
+    ))
+}
+
 /// A refusal that starts with [`NOTHING_PUSHED`], said after what the push sent all the same
 /// (`report`, git's words): *Pushed tag 'rel'; not done: …*. As it is when git sent nothing.
 pub fn refusal_after_what_was_sent(report: &str, refusal: String) -> String {

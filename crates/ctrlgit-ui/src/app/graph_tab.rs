@@ -39,6 +39,50 @@ impl CtrlGitApp {
         }
     }
 
+    /// Where the job of an interactive cherry-pick in `root`, started or going on after a stop,
+    /// leaves the commits it made: they take the place of the commits selected now. One that
+    /// stopped leaves nothing, and the next one's takes its place here.
+    pub(super) fn expect_picked_commits(&mut self, root: &str) -> super::PickedCommits {
+        let made = super::PickedCommits::default();
+        self.picked_commits.insert(
+            root.to_string(),
+            super::Picking {
+                made: made.clone(),
+                selected: self.selected_hashes.clone(),
+            },
+        );
+        made
+    }
+
+    /// What the cherry-pick of `root` that just ended made, in words
+    /// (*Cherry-picked 2 commits onto main.*); read before [`Self::select_picked_commits`].
+    pub(super) fn picked_said(&self, root: &str) -> Option<String> {
+        let picking = self.picked_commits.get(root)?;
+        picking.made.get().map(|picked| picked.said.clone())
+    }
+
+    /// *Skip commit* of the operation in progress in `root`: `what` is the commit in words,
+    /// `label` the job's.
+    pub(super) fn skip_commit_in(
+        &mut self,
+        root: &str,
+        operation: String,
+        what: String,
+        label: &str,
+    ) {
+        let made = self.expect_picked_commits(root);
+        self.queue_local_job_in(root, label, None, move |root| {
+            super::Picked::going_on(root, &made, || {
+                ctrlgit_core::ops::skip_operation(root, &operation)
+            })
+            .map(|()| match made.get() {
+                Some(picked) => format!("Skipped {what}. {}", picked.said),
+                None => format!("Skipped {what}"),
+            })
+            .map_err(|error| super::failed(&format!("Could not skip {what}"), error))
+        });
+    }
+
     /// The commits an interactive cherry-pick in `root` made, once its job has ended: selected
     /// in the graph in place of those it picked, the newest the one a Shift+click goes from.
     /// Not over commits the user selected meanwhile: theirs stays.
@@ -416,7 +460,7 @@ impl CtrlGitApp {
                                 }
                                 InspectorAction::CopyHash(hash) => {
                                     ui.ctx().copy_text(hash.clone());
-                                    self.set_status(format!("Copied {}", hash));
+                                    self.set_status(format!("Copied the commit hash: {hash}"));
                                 }
                             }
                         }
@@ -1592,11 +1636,11 @@ impl CtrlGitApp {
                         GraphAction::PushTag(name) => self.push_tags(vec![name], false),
                         GraphAction::CopyBranchName(name) => {
                             ctx.copy_text(name.clone());
-                            self.set_status(format!("Copied branch '{}' to clipboard", name));
+                            self.set_status(format!("Copied the branch name: {name}"));
                         }
                         GraphAction::CopyTagName(name) => {
                             ctx.copy_text(name.clone());
-                            self.set_status(format!("Copied tag '{}' to clipboard", name));
+                            self.set_status(format!("Copied the tag name: {name}"));
                         }
                         GraphAction::StageAll => self.stage_all_changes(),
                         GraphAction::UnstageAll => self.unstage_all_changes(),
@@ -1735,7 +1779,7 @@ impl CtrlGitApp {
                         }
                         GraphAction::CopySubject(subject) => {
                             ui.ctx().copy_text(subject);
-                            self.set_status("Copied commit subject");
+                            self.set_status("Copied the commit subject");
                         }
                         GraphAction::CopyMessage(hash) => self.read_then(
                             "copy-message",
@@ -1743,7 +1787,7 @@ impl CtrlGitApp {
                             |app, read| match read {
                                 Ok(message) => {
                                     app.repaint.copy_text(message);
-                                    app.set_status("Copied commit message");
+                                    app.set_status("Copied the commit message");
                                 }
                                 Err(e) => app.set_status(format!("Could not read the commit message: {e}")),
                             },
@@ -1756,7 +1800,7 @@ impl CtrlGitApp {
                         GraphAction::SearchCode(hash) => self.open_code_search(hash),
                         GraphAction::CopySha(hash) => {
                             ui.ctx().copy_text(hash.clone());
-                            self.set_status(format!("Copied {}", hash));
+                            self.set_status(format!("Copied the commit hash: {hash}"));
                         }
                         GraphAction::OpenWorkingChanges => {
                             self.selected_hashes.clear();
@@ -1994,7 +2038,7 @@ fn commit_done_message(summary: &str, amend: bool) -> String {
 
 /// The commits `picking` made, as a selection and the newest, when it made any.
 fn made_selection(picking: &super::Picking) -> Option<(HashSet<String>, Option<String>)> {
-    let made = picking.made.get().filter(|made| !made.is_empty())?;
+    let made = &picking.made.get()?.commits;
     Some((made.iter().cloned().collect(), made.first().cloned()))
 }
 

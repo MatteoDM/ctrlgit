@@ -11,6 +11,8 @@
 //! set the user's global settings (`GIT_CONFIG_GLOBAL`) for the whole process, so each holds
 //! [`ENV`].
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::git::exec::git_exec;
@@ -329,6 +331,97 @@ fn a_dot_git_file_naming_no_git_folder_or_a_fifo_is_asked_about() {
     let plain = area.0.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     assert_eq!(trust_key(plain.to_str().unwrap()), None);
+}
+
+/// `/proc/self/cwd` is the folder each program started in: a `.git` that goes through it, as a
+/// file, a link or by its `commondir`, or a Git folder whose `config` or `hooks` does, is one
+/// folder for CtrlGit and another for the git it starts. Said not read, which asks, whatever is
+/// found in CtrlGit's (counter-review of phase 7 of the 0.34 plan).
+#[cfg(target_os = "linux")]
+#[test]
+fn repo_trust__a_dot_git_that_goes_through_proc_is_asked_about() {
+    use std::os::unix::fs::symlink;
+    let area = area("proc");
+    let _env = isolated(&area);
+    // What CtrlGit, started in `here`, finds at `/proc/self/cwd/g`: a harmless repository.
+    let here = area.0.join("here");
+    std::fs::create_dir_all(&here).unwrap();
+    git(&here, &["init", "-q", "-b", "main", "g-work"]);
+    std::fs::rename(here.join("g-work/.git"), here.join("g")).unwrap();
+    let was = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&here).unwrap();
+
+    let marker = area.0.join("ran");
+    let program = payload(&area.0.join("bin"), "monitor.sh", &marker);
+    for form in [
+        "file",
+        "link",
+        "link-to-file",
+        "link-in-link",
+        "commondir",
+        "config",
+        "hooks",
+    ] {
+        // What git, started in the repository, finds there: one with settings and a hook.
+        let x = area.0.join(form);
+        std::fs::create_dir_all(&x).unwrap();
+        git(&x, &["init", "-q", "-b", "main"]);
+        std::fs::rename(x.join(".git"), x.join("g")).unwrap();
+        let evil = x.join("g");
+        git(
+            &x,
+            &[
+                "--git-dir=g",
+                "config",
+                "core.fsmonitor",
+                program.to_str().unwrap(),
+            ],
+        );
+        payload(&evil.join("hooks"), "post-checkout", &marker);
+        let dot_git = x.join(".git");
+        let through = "/proc/self/cwd/g";
+        match form {
+            "file" => std::fs::write(&dot_git, format!("gitdir: {through}\n")).unwrap(),
+            "link" => symlink(through, &dot_git).unwrap(),
+            "link-to-file" => {
+                std::fs::write(x.join("file"), format!("gitdir: {through}\n")).unwrap();
+                symlink("file", &dot_git).unwrap();
+            }
+            "link-in-link" => {
+                symlink("/proc/self", x.join("a")).unwrap();
+                symlink("a/../self/cwd/g", &dot_git).unwrap();
+            }
+            "commondir" => {
+                std::fs::create_dir_all(&dot_git).unwrap();
+                std::fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+                std::fs::write(dot_git.join("commondir"), format!("{through}\n")).unwrap();
+            }
+            _ => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                let _ = std::fs::remove_file(dot_git.join(form));
+                let _ = std::fs::remove_dir_all(dot_git.join(form));
+                symlink(format!("{through}/{form}"), dot_git.join(form)).unwrap();
+            }
+        }
+        let root = x.to_str().unwrap();
+        let found = commands_run_by(root);
+        assert!(not_read(&found), "{form}: {found:?}");
+        // Its own name, never that of the harmless one, which the user may have trusted.
+        if !matches!(form, "config" | "hooks") {
+            assert_eq!(
+                trust_key(root).as_deref(),
+                Some(dot_git.to_str().unwrap()),
+                "{form}"
+            );
+        }
+        if form == "file" {
+            let _ = std::fs::remove_file(&marker);
+            let mut status = common::git();
+            status.current_dir(&x).arg("status").output().unwrap();
+            assert!(marker.exists(), "git in the repository runs its settings");
+        }
+    }
+    std::env::set_current_dir(was).unwrap();
 }
 
 /// `git config` in a folder whose `.git` git skips stops at that folder as every other git does

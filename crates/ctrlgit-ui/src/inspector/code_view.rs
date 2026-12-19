@@ -125,19 +125,17 @@ fn contains_word(text: &str, word: &str) -> bool {
 
 /// Background of the other occurrences of the selected text.
 pub fn occurrence_bg() -> Color32 {
-    let c = info();
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 52)
+    crate::theme::tint(info(), 52)
 }
 
 /// Background of the selected text.
 pub fn text_selection_bg() -> Color32 {
-    let c = selection_bg();
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 200)
+    crate::theme::tint(selection_bg(), 200)
 }
 
 /// Background of the matches of the Ctrl+F search, and of the current one.
 pub fn find_match_bg(current: bool) -> Color32 {
-    Color32::from_rgba_unmultiplied(0xea, 0x5c, 0x00, if current { 150 } else { 70 })
+    crate::theme::tint(warning(), if current { 150 } else { 70 })
 }
 
 /// A part of a line painted with a background: a changed word, an occurrence.
@@ -402,18 +400,8 @@ pub fn overview_ruler(
                     fill(removed_lane, top, bottom, diff_del())
                 }
                 // Short lines, not proportional blocks.
-                MarkKind::Occurrence => fill(
-                    match_lane,
-                    top,
-                    top + 2.0,
-                    Color32::from_rgba_unmultiplied(0xa0, 0xa0, 0xa0, 0xcc),
-                ),
-                MarkKind::FindMatch => fill(
-                    match_lane,
-                    top,
-                    top + 2.0,
-                    Color32::from_rgb(0xd1, 0x86, 0x16),
-                ),
+                MarkKind::Occurrence => fill(match_lane, top, top + 2.0, text_muted()),
+                MarkKind::FindMatch => fill(match_lane, top, top + 2.0, warning()),
             }
         };
         for mark in marks {

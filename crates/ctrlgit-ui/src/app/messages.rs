@@ -435,12 +435,11 @@ impl CtrlGitApp {
                 (Err(message), Some(JobFollowUp::DeleteBranch { name }))
                     if message.contains("not fully merged") =>
                 {
+                    let commits =
+                        prompt_modal::BranchCommitsRead::start(&self.repaint, &root, &name);
                     self.offer_modal(
                         root.clone(),
-                        PromptModal::DeleteBranchConfirm {
-                            name,
-                            unmerged: true,
-                        },
+                        PromptModal::DeleteBranchConfirm { name, commits },
                     );
                 }
                 (Err(message), _) if super::submodule_push::is_question(&message) => {
@@ -950,6 +949,7 @@ impl CtrlGitApp {
                     Some(*state)
                 }
                 Some((RefreshOutcome::Working(snapshot), cursor)) => {
+                    self.note_working_read(snapshot.operation.as_deref());
                     if let Some(mut repo) = self.repo_state.take() {
                         let was_rebasing = repo.operation.as_deref() == Some("rebase");
                         repo.apply_working(snapshot);
@@ -986,6 +986,8 @@ impl CtrlGitApp {
                     self.refresh_cursor = Some(cursor);
                     // Nothing changed since the list shown was read: it is the disk as found now.
                     self.working_read_at = Some(self.refresh_started_at);
+                    let operation = self.repo_state.as_ref().and_then(|r| r.operation.clone());
+                    self.note_working_read(operation.as_deref());
                     // The state shown is this read's: what hooks left is settled against it
                     // (a return to a repository shown from the cache).
                     if let Some(repo) = self.repo_state.take() {
@@ -1064,9 +1066,8 @@ impl CtrlGitApp {
                     .repo_state
                     .as_ref()
                     .and_then(|before| submodules::url_change_note(before, &new_state));
-                // The rows replaced are freed on a thread: up to 90 ms on 280 000 rows.
                 let replaced = self.repo_state.replace(natural_order(new_state));
-                crate::worker::free_on_thread(replaced);
+                self.keep_or_free_replaced(replaced);
                 self.settle_restored_selection();
                 // The remotes just read and the settings in memory: what the pull requests
                 // miss without an account.
@@ -1224,7 +1225,12 @@ impl CtrlGitApp {
                         // No longer shallow: its command and banner go.
                         self.after_repo_layout_changed();
                     }
-                    Some(format!("{} completed", said_as(&label)))
+                    let said = self
+                        .picked_said(&root)
+                        .filter(|_| label == super::conflicts::PICK_CONTINUE)
+                        .unwrap_or_else(|| format!("{} completed", said_as(&label)));
+                    self.select_picked_commits(&root);
+                    Some(said)
                 }
                 // Submodule commits no remote has: nothing was pushed, the question says why.
                 // The pull request window says it itself, and is on top.
@@ -1249,6 +1255,9 @@ impl CtrlGitApp {
                     // Explained on the push's thread (`push_refusal`): a branch rewritten here,
                     // or whose missing commits are all the user's, is offered to replace the
                     // remote one; someone else's commits are offered to pull first.
+                    let sent = ctrlgit_core::ops::sent_beside_a_refused_branch(
+                        super::push_refusal::readable(&error),
+                    );
                     let refusal = super::push_refusal::take(&error);
                     let replace = refusal.as_ref().is_some_and(|r| {
                         matches!(
@@ -1263,6 +1272,7 @@ impl CtrlGitApp {
                                 root: self.repo_root.clone(),
                                 refusal,
                                 pull: self.configured_pull(),
+                                sent,
                             });
                         }
                         refusal => {
@@ -1274,6 +1284,7 @@ impl CtrlGitApp {
                             self.offer_modal(root.clone(), PromptModal::PushRejected {
                                 branch,
                                 pull: self.configured_pull(),
+                                sent,
                                 refusal: refusal.filter(|r| {
                                     r.kind() != ctrlgit_core::ops::RefusalKind::Unknown
                                 }),

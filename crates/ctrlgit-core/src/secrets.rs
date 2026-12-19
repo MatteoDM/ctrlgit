@@ -46,6 +46,9 @@ pub fn ai_account(provider: AiProvider) -> String {
     format!("ai:{provider:?}").to_lowercase()
 }
 
+/// The [`SecretsStatus::SessionOnly`] reason when no keychain was ever asked (the tests).
+pub const NO_KEYCHAIN_IN_USE: &str = "no keychain in use";
+
 /// Where the secrets of the settings are kept, for Settings to say.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SecretsStatus {
@@ -92,7 +95,7 @@ impl SecretStore {
     pub fn without_keychain() -> Self {
         Self {
             state: Mutex::new(State {
-                problem: Some("no keychain in use".into()),
+                problem: Some(NO_KEYCHAIN_IN_USE.into()),
                 ..State::default()
             }),
             changed: Condvar::new(),

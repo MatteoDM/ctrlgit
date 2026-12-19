@@ -355,6 +355,7 @@ impl CtrlGitApp {
             refresh_epoch: _,
             refresh_started_at: _,
             working_read_at: _,
+            follow_from: _,
             last_periodic_refresh: _,
             refresh_cursor: _,
             pending_full_refresh: _,
@@ -466,6 +467,7 @@ impl CtrlGitApp {
             tab_to_replace: _,
             trust_check: _,
             trust_at_startup: _,
+            asked_at_startup: _,
             terminal_state: _,
             // About what is open, read only while it is (the file, the diff, the dialog the switch
             // closes) and written again by the next read or opening before it is used.

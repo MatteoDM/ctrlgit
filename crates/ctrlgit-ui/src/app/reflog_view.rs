@@ -2,7 +2,7 @@ use crate::app::{AppTab, CtrlGitApp};
 use crate::icons::*;
 use crate::theme::*;
 use ctrlgit_core::types::ReflogEntry;
-use egui::{Align, Align2, Color32, CornerRadius, Layout, Rect, Sense, pos2, vec2};
+use egui::{Align, Align2, CornerRadius, Layout, Rect, Sense, pos2, vec2};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -718,7 +718,7 @@ impl CtrlGitApp {
                         ui.painter().rect_filled(
                             sel_rect,
                             CornerRadius::same(crate::theme::RADIUS_ROW),
-                            Color32::from_rgba_unmultiplied(120, 100, 200, 30),
+                            crate::theme::tint(purple(), 30),
                         );
                         let sel_clip = ui
                             .painter()
@@ -740,34 +740,27 @@ impl CtrlGitApp {
                             vec2(act_w, 16.0),
                         );
                         let act_lower = entry.action.to_lowercase();
-                        let (bg_color, fg_color) = if act_lower.starts_with("commit") {
-                            (Color32::from_rgba_unmultiplied(60, 160, 80, 35), success())
+                        let fg_color = if act_lower.starts_with("commit") {
+                            success()
                         } else if act_lower.starts_with("checkout") {
-                            (
-                                Color32::from_rgba_unmultiplied(60, 130, 240, 35),
-                                Color32::from_rgb(100, 170, 255),
-                            )
+                            info()
                         } else if act_lower.starts_with("merge") {
-                            (Color32::from_rgba_unmultiplied(160, 100, 240, 35), purple())
-                        } else if act_lower.starts_with("rebase") {
-                            (Color32::from_rgba_unmultiplied(240, 140, 40, 35), warning())
+                            purple()
+                        } else if act_lower.starts_with("rebase")
+                            || act_lower.starts_with("cherry-pick")
+                        {
+                            warning()
                         } else if act_lower.starts_with("reset") {
-                            (Color32::from_rgba_unmultiplied(240, 60, 60, 35), danger())
-                        } else if act_lower.starts_with("cherry-pick") {
-                            (Color32::from_rgba_unmultiplied(220, 180, 40, 35), warning())
-                        } else if act_lower.starts_with("pull") || act_lower.starts_with("fetch") {
-                            (
-                                Color32::from_rgba_unmultiplied(40, 200, 200, 35),
-                                Color32::from_rgb(80, 220, 220),
-                            )
-                        } else if act_lower.starts_with("branch") {
-                            (Color32::from_rgba_unmultiplied(60, 180, 220, 35), accent())
+                            danger()
+                        } else if ["pull", "fetch", "branch"]
+                            .iter()
+                            .any(|action| act_lower.starts_with(action))
+                        {
+                            accent()
                         } else {
-                            (
-                                Color32::from_rgba_unmultiplied(120, 120, 120, 35),
-                                text_muted(),
-                            )
+                            text_muted()
                         };
+                        let bg_color = crate::theme::tint(fg_color, 35);
                         ui.painter().rect_filled(
                             act_rect,
                             CornerRadius::same(crate::theme::RADIUS_ROW),
@@ -1038,11 +1031,11 @@ impl CtrlGitApp {
                 ReflogAction::Explain(text) => self.set_status(text),
                 ReflogAction::CopyHash(hash) => {
                     ui.ctx().copy_text(hash.clone());
-                    self.set_status(format!("Copied commit hash: {hash}"));
+                    self.set_status(format!("Copied the commit hash: {hash}"));
                 }
                 ReflogAction::CopySelector(sel) => {
                     ui.ctx().copy_text(sel.clone());
-                    self.set_status(format!("Copied reflog selector: {sel}"));
+                    self.set_status(format!("Copied the reflog selector: {sel}"));
                 }
                 ReflogAction::ExportPatch(hash) => {
                     self.open_export_commit_patch_prompt(&hash, "reflog entry");

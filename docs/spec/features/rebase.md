@@ -200,7 +200,9 @@ a question that says what happens.
   drop moved put back with `git update-ref`), also after a drop that stopped and was continued or skipped to its end;
   refused, changing nothing, when uncommitted changes touch the files it would change back. `undo.redo` drops them
   again.
-- **After**: **Dropped 1 commit from '<branch>'.<stacked>** (*Dropped N commits …*); a stop on a conflict shows *Drop
+- **After**: **Dropped 1 commit from '<branch>'.<stacked>** (*Dropped N commits …*); the selection goes to the commit
+  now where the dropped ones were, worked out on the rows shown before the drop, also when a refresh lands in the
+  middle of the rebase; a stop on a conflict shows *Drop
   in progress* and the *Drop Conflicts* panel with **Continue Drop** / **Abort Drop**.
 - **Refuses**: palette: *The repository has no commit yet*, *HEAD is not on a branch*, *Finish or abort the operation
   in progress first*, *Resolve or undo the conflicts first*, *The working tree row is selected: select only commits*,
@@ -219,6 +221,7 @@ a question that says what happens.
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying`; git's `rebase.updateRefs`.
 - **Uses**: `rebase.interactive`, `rebase.update-refs`, `undo.undo`, `operation.panel`, `hooks.retry-without-hooks`.
 - **Tested by**: `tests/drop_commits.rs::a_commit_in_the_middle_is_dropped_and_the_ones_after_keep_their_files`,
+  `app/e2e_tests/rewrite.rs::rebase_drop_commits__a_refresh_in_the_middle_keeps_the_selection_in_its_place`,
   `tests/drop_commits.rs::the_last_commit_is_dropped_with_a_reset_that_keeps_uncommitted_changes`,
   `tests/drop_commits.rs::a_merge_in_the_range_or_selected_is_refused_never_flattened`,
   `tests/drop_commits.rs::a_drop_answered_after_the_branch_changed_is_refused`,

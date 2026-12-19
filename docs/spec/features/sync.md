@@ -24,7 +24,8 @@ Brings every remote's branches and tags up to date without touching the local br
 - **Thread**: background, as a git action (*Fetch all remotes*); cancellable (`sync.cancel`).
 - **Danger**: None: only remote branches and tags move; with prune, the remote branches the remote no longer has go.
 - **Undo**: nothing to undo.
-- **After**: *Fetch all remotes completed*; the ahead/behind counts and the remote tags are read again. Failure *Fetch
+- **After**: *Fetch all remotes completed*; the ahead/behind counts and the remote tags are read again
+  (not those of a remote with `skipFetchAll`, which git skips too). Failure *Fetch
   all remotes failed: <message>*.
 - **Refuses**: palette: "Open a repository first", "This repository has no remote". Handler: "A Git operation is
   already running".
@@ -338,7 +339,9 @@ never forcing silently.
   **Pull** is the main button and **Force Push with Lease** asks first (`sync.force-push`). The dialog was called
   `"Replace the Remote Branch"` before 0.33. Someone else's commits: **Push
   Rejected**, naming them with their authors, **Integrate and Replace** (`sync.integrate-and-replace`), **Pull**,
-  **Force Push…** (`sync.force-push`), *Cancel (Esc)*.
+  **Force Push…** (`sync.force-push`), *Cancel (Esc)*. When the same push sent something else, as a tag of
+  `push.followTags`, both say it under their first line: *The tag 'v1' was sent: only the branch was refused.*
+  (`ops::sent_beside_a_refused_branch`; three names, then how many more).
 - **Reads**: the push target fetched first, from where the push goes (a `pushurl` when the remote has one); the commits
   only it has, their authors and whether the branch ever contained them (its reflog). Their authors and subjects are
   git's text in UTF-8 (`--encoding=UTF-8`); the *Force Push ↑N* look of the refresh (`ops::rewritten_here`, in
@@ -364,6 +367,7 @@ never forcing silently.
   `test_push_ops.rs::sync_push_refused__a_stale_replacement_that_sent_a_tag_records_it`,
   `test_push_ops.rs::sync_push_refused__a_rewritten_latin1_commit_is_named_as_git_names_it`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_a_push_refused_after_a_rewrite_offers_to_replace_the_remote_branch`,
+  `remotes.rs::sync_push_refused__e2e_the_dialog_says_the_tag_the_push_sent`,
   `remotes.rs::e2e_own_commits_from_another_computer_are_pulled_first_and_replaced_only_when_confirmed`,
   `remotes.rs::e2e_a_force_push_or_pull_asked_for_a_branch_never_acts_on_one_checked_out_since`.
 
@@ -380,7 +384,8 @@ Acceptance:
       names it.
 - [ ] A branch checked out elsewhere since the dialog opened is not pushed, and the status says so.
 - [ ] With `push.followTags` and a new annotated tag, a push refused because the remote moved says *Pushed tag 'v1';
-      not done: …*, not *Nothing pushed*, and the tag shows as on the remote.
+      not done: …*, not *Nothing pushed*, and the tag shows as on the remote; the dialog that opens says *The tag 'v1'
+      was sent: only the branch was refused.*
 
 ### `sync.integrate-and-replace` — Integrate a colleague's commits, then replace
 
@@ -457,6 +462,7 @@ commits the branch never had.
 - **Uses**: `submodule.push-first`, `sync.push-refused`, `hooks.retry-without-hooks`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::force_with_lease_refuses_when_the_remote_moved_since_the_last_fetch`,
   `crates/ctrlgit-ui/src/app/e2e_tests/menus.rs::sync_force_push__e2e_the_repository_menu_sets_force_push_apart`,
+  `e2e_tests/palette.rs::sync_force_push__e2e_the_palette_shows_it_in_the_warning_color`,
   `test_push_ops.rs::force_with_lease_pushes_a_rewritten_branch_nobody_else_touched`,
   `test_push_ops.rs::force_with_lease_protects_a_branch_without_an_upstream`,
   `test_push_ops.rs::a_force_push_of_a_named_branch_pushes_it_where_git_does_and_only_while_checked_out`,

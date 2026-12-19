@@ -20,6 +20,55 @@ pub(super) fn palette_with(d: &mut Driver, query: &str) {
     d.settle();
 }
 
+/// *Git: Force Push…* replaces commits on the remote: in the warning's color in the palette, as
+/// its button is, and dimmed as any other when it can't run (0.34 plan, phase 8).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_force_push__e2e_the_palette_shows_it_in_the_warning_color() {
+    run_isolated!(
+        "sync_force_push__e2e_the_palette_shows_it_in_the_warning_color",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let color = |d: &mut Driver, title: &str| {
+                let root = d.app.repo_root.clone();
+                d.app
+                    .command_palette
+                    .open(crate::modals::command_palette::PaletteMode::Commands, &root);
+                d.app.command_palette.query = format!("> {}", title.trim_end_matches('…'));
+                d.settle();
+                let hit = d.texts.iter().find(|t| t.text == title);
+                hit.unwrap_or_else(|| panic!("{title}: {:?}", d.visible_labels()))
+                    .color
+            };
+            let title = crate::labels::PALETTE_FORCE_PUSH;
+            assert_eq!(color(&mut d, title), crate::theme::text_dim(), "no remote");
+            let origin = area.join("origin.git");
+            git(
+                area,
+                &["init", "--bare", "-q", origin.to_str().expect("UTF-8")],
+            );
+            git(
+                &repo,
+                &["remote", "add", "origin", origin.to_str().expect("UTF-8")],
+            );
+            git(&repo, &["push", "-q", "-u", "origin", "main"]);
+            d.app.command_palette.close();
+            d.app.refresh_state();
+            d.run_until("the remote", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| !repo.remotes.is_empty())
+            });
+            assert_eq!(color(&mut d, title), crate::theme::warning());
+            assert_eq!(
+                color(&mut d, "Git: Push to Remote"),
+                crate::theme::text_primary()
+            );
+        }
+    );
+}
+
 /// Fields and painted rows have names a screen reader says (and a test finds them by).
 #[test]
 fn e2e_dialog_fields_palette_rows_and_settings_pages_are_named() {

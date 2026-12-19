@@ -130,7 +130,7 @@ Turns the CI status off (no request is sent) or on again.
   (**CI Status** in the card **Pull Requests, Merge Requests & CI**).
 - **Entry points**: the Settings toggle; the palette, *View: Toggle CI Status of Commits and Pull Requests* (shows
   On/Off).
-- **Commands**: `PaletteCommand::ToggleCiStatus`.
+- **Commands**: `PaletteCommand::ToggleCiStatus` (found by *ci status merge requests* too, GitLab's name).
 - **Offered when**: always (no repository needed).
 - **Thread**: window (saves `config.json`).
 - **Danger**: None.

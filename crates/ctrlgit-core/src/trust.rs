@@ -70,8 +70,13 @@ pub enum CommandKind {
 /// as an empty `.git` folder is: [`commands_run_by`] says its settings could not be read (screen
 /// tests of 2026-12-01, defect 3: it opened half-read without a question). `None` when `root`
 /// has no `.git`: an `lstat` more, only then.
+///
+/// One reached through `/proc` ([`crate::git::gitdir::goes_through_proc`]) is too: the folder it
+/// leads CtrlGit to is not the one git uses, and may be a repository already trusted.
 pub fn trust_key(root: &str) -> Option<String> {
-    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .filter(|_| !crate::git::gitdir::goes_through_proc(Path::new(root)))
+    else {
         let dot_git = Path::new(root).join(".git");
         return std::fs::symlink_metadata(&dot_git)
             .is_ok()
@@ -403,6 +408,12 @@ fn git_folder_of_working_tree(opened: &Opened<'_>, dir: &Path) -> Result<ToRead,
     // readable, as an archive can leave them), and would skip it when its owner is another user
     // (`safe.directory`), listing settings that are not its own.
     let dirs = crate::git::gitdir::resolve_git_dirs(dir);
+    if crate::git::gitdir::goes_through_proc(dir) {
+        return Err(not_read_settings_and_hooks(
+            &named,
+            "(could not be read: its .git goes through /proc, which is another folder for each program)",
+        ));
+    }
     // A `commondir` there but not read (over 1 MiB, not UTF-8, a FIFO): the settings and hooks
     // git uses are in the folder it names, which is not known, and every git started here reads
     // it, waiting for good on a FIFO. Not read is not safe, and no git runs (U1, and the
@@ -586,6 +597,12 @@ fn git_folder_alone(opened: &Opened<'_>, folder: &Path) -> Result<ToRead, Vec<Re
         .to_string_lossy()
         .replace('\\', "/");
     let prefix = format!("submodule Git folder {place}: ");
+    if crate::git::gitdir::git_folder_goes_through_proc(folder) {
+        return Err(not_read_settings_and_hooks(
+            &|source: &str| format!("{prefix}{source}"),
+            "(could not be read: it goes through /proc, which is another folder for each program)",
+        ));
+    }
     // A folder of `modules/` git writes has no `commondir`; one that names another folder is not
     // one CtrlGit reads.
     if crate::git::exec::git_directory(folder) != Some(true)

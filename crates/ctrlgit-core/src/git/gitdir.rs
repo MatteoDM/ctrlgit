@@ -100,6 +100,99 @@ fn resolve_git_dirs_with(root: &Path, dot_git_is_dir: Option<bool>) -> Option<Gi
     })
 }
 
+/// Whether the Git folder of the working tree at `root` is reached through `/proc`: its `.git`
+/// (a link, or the folder a `.git` file names), its `commondir`, or the `config`,
+/// `config.worktree`, `hooks` or `modules` of either folder. `/proc/self/cwd` is the folder each
+/// program started in, so what CtrlGit reads there is not what the git it starts uses (the 0.34
+/// plan, phase 8). A few `lstat` per folder on the way, and none but on Linux, where `/proc` is.
+pub(crate) fn goes_through_proc(root: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let dot_git = root.join(".git");
+    if leads_through_proc(&dot_git) {
+        return true;
+    }
+    let mut git_dir = dot_git;
+    if let Some(content) = probe(|| read_small_text(&git_dir))
+        && let Some(target) = content.strip_prefix("gitdir: ")
+    {
+        // `join` keeps an absolute target as it is.
+        git_dir = root.join(git_line(target));
+        if leads_through_proc(&git_dir) {
+            return true;
+        }
+    }
+    git_folder_goes_through_proc(&git_dir)
+}
+
+/// [`goes_through_proc`] for the Git folder `git_dir` itself, the way to it apart.
+pub(crate) fn git_folder_goes_through_proc(git_dir: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let common_dir = probe(|| read_small_text(&git_dir.join("commondir")))
+        .map(|content| git_dir.join(git_line(&content)));
+    std::iter::once(git_dir)
+        .chain(common_dir.as_deref())
+        .any(|folder| {
+            // The way to the folder once, then only the names that are links: there may be
+            // hundreds of submodules.
+            leads_through_proc(folder)
+                || ["config", "config.worktree", "hooks", "modules"]
+                    .iter()
+                    .map(|name| folder.join(name))
+                    .any(|path| {
+                        probe(|| std::fs::read_link(&path)).is_ok() && leads_through_proc(&path)
+                    })
+        })
+}
+
+/// Whether the system goes through `/proc` to reach `path`: every link on the way followed one
+/// step at a time, which `canonicalize` does not tell (it gives where they lead for this
+/// program).
+fn leads_through_proc(path: &Path) -> bool {
+    use std::path::Component;
+    let Ok(path) = std::path::absolute(path) else {
+        return false;
+    };
+    let parts = |path: &Path| -> Vec<std::ffi::OsString> {
+        path.components()
+            .rev()
+            .map(|part| part.as_os_str().to_os_string())
+            .collect()
+    };
+    let mut at = PathBuf::new();
+    let mut left = parts(&path);
+    // As many links as the system follows (`ELOOP` past them).
+    let mut links = 40;
+    while let Some(part) = left.pop() {
+        match Path::new(&part).components().next() {
+            Some(Component::ParentDir) => {
+                at.pop();
+            }
+            Some(Component::Normal(name)) => {
+                at.push(name);
+                if at == Path::new("/proc") {
+                    return true;
+                }
+                if let Ok(target) = probe(|| std::fs::read_link(&at)) {
+                    if links == 0 {
+                        return false;
+                    }
+                    links -= 1;
+                    at.pop();
+                    left.extend(parts(&target));
+                }
+            }
+            // The root: an absolute link starts again from it.
+            Some(root) => at = PathBuf::from(root.as_os_str()),
+            None => {}
+        }
+    }
+    false
+}
+
 /// Whether `<git_dir>/commondir` is there but [`resolve_git_dirs`] did not read it (larger than
 /// [`SMALL_FILE_LIMIT`], not UTF-8, not a regular file), and so took `git_dir` for the common
 /// directory, which git does not: git reads `commondir` whole whatever its size

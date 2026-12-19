@@ -102,14 +102,31 @@ impl CtrlGitApp {
     /// instead. A selected commit rewritten (reword, amend, rebase) is selected in its new
     /// version; one reset away or a stash dropped gives the selection to the row that took its
     /// place, as a file manager after a deletion, or to none ([`replacements`]).
+    ///
+    /// It is followed from the rows of before the operation that writes ([`FollowFrom`]), not
+    /// from those a refresh read in the middle of it.
     pub(super) fn follow_vanished_selection(&mut self, new_state: &RepoState) {
-        let Some(old_state) = self.repo_state.as_ref() else {
+        let Some(shown) = self.repo_state.as_ref() else {
             return;
         };
+        let had_changes = shown.changes > 0 || self.follow_from.had_changes;
+        // A commit selected since is in the rows shown, not in those.
+        let old_state = self
+            .follow_from
+            .rows
+            .as_ref()
+            .filter(|before| {
+                self.selected_hashes.iter().all(|hash| {
+                    hash == "WORKTREE"
+                        || before.rows.iter().any(|row| row.hash == *hash)
+                        || before.stashes.iter().any(|stash| stash.hash == *hash)
+                })
+            })
+            .unwrap_or(shown);
         let worktree_only =
             self.selected_hashes.len() == 1 && self.selected_hashes.contains("WORKTREE");
         if worktree_only {
-            let all_saved = old_state.changes > 0
+            let all_saved = had_changes
                 && new_state.changes == 0
                 && new_state.operation.is_none()
                 && self.inspector_state.conflict_editor.is_none();
@@ -166,6 +183,65 @@ impl CtrlGitApp {
             }
             // What is left of a multi-selection is shown on its own.
             _ => self.update_commit_selection_details(),
+        }
+    }
+
+    /// Whether what a refresh reads now can be the middle of an operation that writes to the
+    /// repository shown: a job or a Git action of CtrlGit, or a rebase, also one of a terminal.
+    fn read_in_the_middle(&self, operation: Option<&str>) -> bool {
+        operation == Some("rebase")
+            || self.git_action_running()
+            || self.repo_work.pending_in(&self.repo_root) > 0
+    }
+
+    /// Before a working-tree read is applied over the state shown: a commit can have emptied
+    /// the list of changes in a read that found `HEAD` still where it was.
+    pub(super) fn note_working_read(&mut self, operation: Option<&str>) {
+        if self.read_in_the_middle(operation) {
+            self.follow_from.had_changes |= self.repo_state.as_ref().is_some_and(|r| r.changes > 0);
+        } else {
+            self.forget_follow_from();
+        }
+    }
+
+    /// Takes the state a complete read replaced, `before`: kept to follow the selection from
+    /// while the operation that writes goes on, and let go with what was kept once it ended.
+    pub(super) fn keep_or_free_replaced(&mut self, before: Option<RepoState>) {
+        let operation = self.repo_state.as_ref().and_then(|r| r.operation.clone());
+        if !self.read_in_the_middle(operation.as_deref()) {
+            self.forget_follow_from();
+            crate::worker::free_on_thread(before);
+            return;
+        }
+        let Some(mut before) = before else {
+            return;
+        };
+        self.follow_from.had_changes |= before.changes > 0;
+        if self.follow_from.rows.is_some() {
+            crate::worker::free_on_thread(before);
+            return;
+        }
+        let deepest = before
+            .rows
+            .iter()
+            .rposition(|row| self.selected_hashes.contains(&row.hash))
+            .map_or(0, |at| at + 1);
+        let mut rows = std::mem::take(&mut before.rows).into_iter();
+        self.follow_from.rows = Some(RepoState {
+            rows: rows.by_ref().take(deepest + FOLLOWED_ROWS).collect(),
+            stashes: std::mem::take(&mut before.stashes),
+            head: before.head.take(),
+            ..RepoState::default()
+        });
+        // The rest is freed on a thread: up to 90 ms on 280 000 rows.
+        crate::worker::free_on_thread((rows, before));
+    }
+
+    /// Nothing writes any more, or another repository is shown.
+    pub(super) fn forget_follow_from(&mut self) {
+        let kept = std::mem::take(&mut self.follow_from);
+        if kept.rows.is_some() {
+            crate::worker::free_on_thread(kept);
         }
     }
 
@@ -778,6 +854,25 @@ pub(super) fn read_ahead(
         on_head,
         search,
     }
+}
+
+/// The rows kept below the deepest commit selected in [`FollowFrom`]: they tell whether a commit
+/// is gone or past the rows loaded ([`may_be_past_the_rows`]). A bound, as a rebase stopped at a
+/// conflict can stay so for hours over hundreds of thousands of rows.
+const FOLLOWED_ROWS: usize = 2_000;
+
+/// The repository as it was shown before an operation that writes to it began, to follow the
+/// selection from. A refresh does not wait for the operation: one that lands in the middle of a
+/// rebase reads the commits twice, the replayed ones above the old, and one in the middle of a
+/// commit can find the changes gone and `HEAD` not moved yet. Followed from those, the selection
+/// after a drop fell one row lower.
+#[derive(Default)]
+pub(super) struct FollowFrom {
+    /// The first rows, the stashes and `HEAD` of before; `None` while no read has landed since
+    /// the operation began (the state shown is still that one) or when nothing writes.
+    pub(super) rows: Option<RepoState>,
+    /// Whether there were changes before, or in a read since.
+    pub(super) had_changes: bool,
 }
 
 /// Whether the commit `hash`, a row of `old` that `new`'s rows do not list, can still be past

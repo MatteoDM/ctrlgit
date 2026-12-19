@@ -13,8 +13,10 @@ checked-out commit were never downloaded.
 
 - **Kind**: View
 - **Function**: `ctrlgit_core::ops::is_lfs_installed() -> bool` (once per process),
-  `ops::get_lfs_local_state(root) -> LfsState` (the top-level `.gitattributes` only, `[attr]` macro lines skipped;
-  the object store of the common Git directory, shared by linked worktrees), `ops::get_lfs_state(root) -> LfsState`.
+  `ops::get_lfs_local_state(root) -> LfsState` (the patterns of the top-level `.gitattributes`, read as git reads
+  them: quotes, macros; a `filter=lfs` in `.git/info/attributes` or in a folder's `.gitattributes` in the index counts
+  as using LFS; the object store of the common Git directory, shared by linked worktrees),
+  `ops::get_lfs_state(root) -> LfsState`.
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/lfs.rs` (`render_git_lfs_section`, `refresh_lfs_state`).
 - **Entry points**: *Settings → Git LFS*, card **Git LFS System Status & Repository Setup**.
 - **Reads**: `git-lfs` on `PATH` or next to git (Git for Windows' `ucrt64\bin`, `mingw64\bin`, `clangarm64\bin`), once
@@ -35,6 +37,8 @@ checked-out commit were never downloaded.
   `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::lfs_files_not_downloaded_are_counted`,
   `rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`,
   `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_status__a_linked_worktree_finds_the_store_of_its_repository`,
+  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_status__the_patterns_of_a_folder_count_as_using_lfs`,
+  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_track__a_quoted_pattern_is_listed_without_its_quotes`,
   `crates/ctrlgit-ui/src/app/e2e_tests/file_views.rs::lfs_status__e2e_a_read_of_another_repository_is_not_waited_for`.
 
 Acceptance:
@@ -89,9 +93,9 @@ Downloads the LFS files of the checked-out commit that are only pointers in the 
 - **Offered when**: a repository is open, `git-lfs` is installed and the repository uses Git LFS. The palette says why
   not, for this command and the other three Git LFS commands (*Git LFS: Manage Locks…*, *Prune Local LFS Objects*,
   *Fetch All LFS Objects*), before git refuses: *Git LFS is not installed: install it (git-lfs), then restart
-  CtrlGit* or *This repository does not use Git LFS: no pattern of the top-level .gitattributes has filter=lfs, and it
-  has no LFS files* (a pattern of the top-level `.gitattributes` or the store `lfs/objects` of the common Git directory
-  counts; a folder's `.gitattributes` is not read here, and the text says so) (interface review 0.33, X15). The page's buttons need `git-lfs`.
+  CtrlGit* or *This repository does not use Git LFS: no .gitattributes has a pattern with filter=lfs, and
+  it has no LFS files* (a pattern of any `.gitattributes`, folders' included, of `.git/info/attributes`, or the store
+  `lfs/objects` of the common Git directory counts) (interface review 0.33, X15). The page's buttons need `git-lfs`.
 - **Plan**: `git lfs pull`.
 - **Thread**: background (the repository's job queue; **Cancel** stops it).
 - **Danger**: None: git-lfs writes only files that are pointers.

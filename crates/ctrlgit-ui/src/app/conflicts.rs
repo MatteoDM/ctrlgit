@@ -518,13 +518,17 @@ impl CtrlGitApp {
         if skip_hooks {
             self.runs_without_hooks(label);
         }
+        let root = self.repo_root.clone();
+        let made = self.expect_picked_commits(&root);
         self.run_git_action_async(label, move |root| {
-            let result = if skip_hooks {
-                continue_operation_without_hooks(&root, &kind, message.as_deref())
-            } else {
-                continue_operation(&root, &kind, message.as_deref())
-            };
-            result.map_err(|error| error.to_string())
+            Picked::going_on(&root, &made, || {
+                if skip_hooks {
+                    continue_operation_without_hooks(&root, &kind, message.as_deref())
+                } else {
+                    continue_operation(&root, &kind, message.as_deref())
+                }
+            })
+            .map_err(|error| error.to_string())
         });
     }
 
@@ -1355,7 +1359,7 @@ impl CtrlGitApp {
         if !read {
             return;
         }
-        self.read_then_in(
+        let started = self.read_then_in(
             &root,
             "conflicts to restart",
             // A read that stops says so in the question, which would otherwise wait for it.
@@ -1365,28 +1369,38 @@ impl CtrlGitApp {
                 }))
                 .unwrap_or_else(|_| ctrlgit_core::ops::BinRead::not_checked("the read stopped"))
             },
-            move |app, read| {
-                // The question is set aside while an answer applies (`apply_answer`), or waits
-                // behind another dialog.
-                let waiting = app
-                    .answer_under_dialog
-                    .as_mut()
-                    .map(|(modal, _, _)| modal)
-                    .into_iter()
-                    .chain(app.prompt_modal.as_mut())
-                    .chain(app.pending_modal.iter_mut().map(|(_, _, modal)| modal));
-                for modal in waiting {
-                    if let PromptModal::RestartConflictsConfirm {
-                        bin, reading: of, ..
-                    } = modal
-                        && *of == reading
-                    {
-                        *bin = Some(read);
-                        break;
-                    }
-                }
-            },
+            move |app, read| app.answer_restart_conflicts(reading, read),
         );
+        // Nothing is on its way: said in the question, which would wait for it until closed.
+        if !started {
+            self.answer_restart_conflicts(
+                reading,
+                ctrlgit_core::ops::BinRead::not_checked("the read could not start"),
+            );
+        }
+    }
+
+    /// Gives *Restart Conflicts*' question number `reading` what the bin would make of its files.
+    /// The question is set aside while an answer applies (`apply_answer`), or waits behind
+    /// another dialog.
+    fn answer_restart_conflicts(&mut self, reading: u64, read: ctrlgit_core::ops::BinRead) {
+        let waiting = self
+            .answer_under_dialog
+            .as_mut()
+            .map(|(modal, _, _)| modal)
+            .into_iter()
+            .chain(self.prompt_modal.as_mut())
+            .chain(self.pending_modal.iter_mut().map(|(_, _, modal)| modal));
+        for modal in waiting {
+            if let PromptModal::RestartConflictsConfirm {
+                bin, reading: of, ..
+            } = modal
+                && *of == reading
+            {
+                *bin = Some(read);
+                break;
+            }
+        }
     }
 
     pub(super) fn close_conflict_editor(&mut self) {

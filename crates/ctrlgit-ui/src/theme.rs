@@ -959,8 +959,13 @@ pub fn adapt(color: Color32) -> Color32 {
 /// The theme's brightest text color at `alpha`: a faint highlight over any background (it
 /// darkens a light theme instead of disappearing).
 pub fn overlay(alpha: u8) -> Color32 {
-    let c = text_bright();
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+    tint(text_bright(), alpha)
+}
+
+/// `color` of the theme at `alpha`: the faint background of a badge or of a marked byte, whose
+/// text is `color` itself.
+pub fn tint(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
 /// The frame of a side panel or the toolbar: the chrome around the content.

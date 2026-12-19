@@ -227,7 +227,7 @@ fn render_diff_tool_card(
                 git_clicked = ui
                     .add(button)
                     .on_hover_text(
-                        "Let git choose: its diff.tool (else merge.tool), with difftool.<name>.cmd and .path, as git difftool does on the command line",
+                        "Let git choose: its diff.guitool or merge.guitool, else diff.tool or merge.tool, with difftool.<name>.cmd and .path, as git difftool does on the command line",
                     )
                     .clicked();
             };
@@ -246,7 +246,7 @@ fn render_diff_tool_card(
             if setting_text_row(
                 ui,
                 "Diff tool command",
-                "Program and arguments; $LOCAL and $REMOTE are replaced by the two files compared (two folders for a whole commit). Empty uses git's diff.tool, else the first installed preset.",
+                "Program and arguments; $LOCAL and $REMOTE are replaced by the two files compared (two folders for a whole commit). Empty uses the tool git is set to, else the first installed preset.",
                 Key::App("ctrlgit.diffTool.command"),
                 &mut state.diff_tool_input,
                 "meld $LOCAL $REMOTE",

@@ -2552,3 +2552,30 @@ Test: `repo_trust__submodules_asked_together_give_what_each_gives_alone`,
 `repo_refresh__a_tick_with_submodules_in_deep_folders_runs_no_git` (`tests/many_submodules.rs`),
 `submodule_status__each_gitlink_is_listed_as_git_status_lists_it`,
 `submodule_status__the_position_of_a_submodule_matches_git` (`tests/inproc_vs_cli.rs`).
+
+### 65. Il commit di uno stash, il force delete, il push a metà e un `.git` attraverso `/proc` (piano della 0.34, fase 8, 19/12/2026)
+
+Quattro comportamenti decisi da Matteo il 19/12/2026 ("Si a tutte" alle proposte della fase):
+
+- **Il commit di uno stash** è un merge con l'indice come secondo genitore: `git cherry-pick` e `git revert` lo rifiutano
+  senza `-m`, e con `-m 1` applicano le modifiche senza i file non tracciati né lo stage. `git stash apply` fa la cosa
+  giusta, ed è già nel menu della riga. *Cherry-Pick* e *Revert* escono dal menu; in una selezione che contiene uno
+  stash sono spenti, con il motivo.
+- **`git branch -D`** cancella senza dire che cosa si perde. La domanda lo legge prima: se un altro branch, un branch
+  remoto o un tag ha gli stessi commit se ne va solo il nome; altrimenti dice quanti commit non hanno più un nome e il
+  `git branch <nome> <id>` che rimette il branch. Non dice più che si perdono per sempre: git li tiene finché non fa
+  pulizia.
+- **Un push rifiutato** può avere già mandato altro (`push.followTags`): git aggiorna ogni ref per conto suo. Il dialogo
+  del rifiuto nomina ciò che è partito, letto dal resoconto di git.
+- **Un `.git` che passa per `/proc`** (Linux): `/proc/self/cwd` è la cartella di chi legge, quindi CtrlGit controllava
+  una cartella e git ne usava un'altra, con i suoi `core.fsmonitor` e hook. Ogni forma (file o link `.git`, `commondir`,
+  `config`, `config.worktree`, `hooks`, `modules`) è detta non letta, e il repository chiede.
+
+**Regola**: una domanda che cancella dice che cosa resta senza nome, letto da git; un percorso che cambia secondo chi lo
+legge non è mai considerato letto.
+
+Test: `graph_commit_menu__a_stash_row_offers_nothing_that_takes_its_commit_for_one_of_the_history`,
+`branch_delete__the_commits_nothing_else_names_are_counted`,
+`branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names`,
+`sync_push_refused__e2e_the_dialog_says_the_tag_the_push_sent`,
+`repo_trust__a_dot_git_that_goes_through_proc_is_asked_about`.

@@ -1064,7 +1064,7 @@ impl CtrlGitApp {
         }
         let window = PerfReportWindow::of(&result);
         self.repaint.copy_text(window.text.clone());
-        self.set_status("Performance Report copied to the clipboard");
+        self.set_status("Copied the Performance Report");
         self.perf_report_window = Some(window);
     }
 
@@ -1265,7 +1265,7 @@ impl CtrlGitApp {
         }
         if copy {
             ctx.copy_text(window.text.clone());
-            self.set_status("Performance Report copied to the clipboard");
+            self.set_status("Copied the Performance Report");
         }
         if close || !open {
             self.perf_report_window = None;

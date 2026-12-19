@@ -3070,6 +3070,31 @@ fn e2e_deinitialize_names_the_work_and_deletes_it_with_the_bin_off() {
     );
 }
 
+/// *Deinitialize Submodule…* deletes the submodule's files: red in its menu, as *Discard* and
+/// *Delete* beside it (0.34 plan, phase 8).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn submodule_deinit__e2e_its_menu_entry_is_red() {
+    run_isolated!("submodule_deinit__e2e_its_menu_entry_is_red", |area| {
+        let f = fixture(area);
+        let parent = canonical_path(&f.parent).unwrap();
+        let mut d = Driver::open(&parent);
+        d.run_until("the submodule", |app| submodule(app, "deps/lib").is_some());
+        d.settle();
+        d.context_click_label("Submodule deps/lib");
+        d.settle();
+        let color = |words: &str| {
+            d.texts
+                .iter()
+                .find(|t| t.text.contains(words))
+                .unwrap_or_else(|| panic!("{words}: {:?}", d.visible_labels()))
+                .color
+        };
+        assert_eq!(color("Deinitialize Submodule"), crate::theme::danger());
+        assert_ne!(color("Copy Full Path"), crate::theme::danger());
+    });
+}
+
 /// Code review 2026-12-01b, B12: *Git: Open Submodule…* and *Git: Deinitialize Submodule…* in the
 /// palette, as the submodule's menu has them: the second step lists the submodules (only those
 /// checked out for *Deinitialize*), and goes the same way as the menu.
@@ -3148,7 +3173,7 @@ fn submodule_status__e2e_copy_relative_path_copies_the_path_and_says_so() {
             d.click_label("\u{E1CA} Copy Relative Path");
             d.settle();
             assert_eq!(d.copied.as_deref(), Some("deps/lib"));
-            assert_eq!(status_text(&d.app), "Copied path: deps/lib");
+            assert_eq!(status_text(&d.app), "Copied the relative path: deps/lib");
         }
     );
 }

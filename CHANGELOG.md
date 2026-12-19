@@ -286,6 +286,53 @@ and stops if the section is missing.
   tree, so *Push To…* of a branch not checked out, or a branch dragged onto a remote one, that records a submodule
   commit no remote has went out without the question; and a submodule moved since its last commit was not checked.
   It now reads the pushed commit's `.gitmodules`, as git does, and finds each submodule in the folder it has now.
+- **The selection after dropping commits, or after a commit, is the one meant**: on a busy computer a refresh could
+  land in the middle of the rebase, and the graph then selected another commit than the one that took the place of
+  those dropped, or none after a commit of every change.
+- **Git LFS is found wherever its patterns are**: a repository that tracks files only from the `.gitattributes` of a
+  folder, or from `.git/info/attributes`, was said not to use Git LFS, and the palette's LFS commands and Auto-Prune
+  were off; a pattern in quotes was listed with them, so **Untrack** did not find it. With *Read backend* on *Git
+  only* a file's menu now reads every `.gitattributes` too, through `git check-attr`.
+- **A remote that *Fetch All* skips is not asked for its tags**: with `remote.<name>.skipFetchAll`, git leaves the
+  remote out and CtrlGit still ran `git ls-remote` on it after every fetch.
+- **A model the AI settings of 0.32 chose by itself is forgotten also after a step back**: a `config.json` opened by
+  0.33, then saved by 0.32, kept 0.32's old default; and a keychain that is locked, or that did not answer, is told
+  apart from an empty one by the keychain's own answer and not by a word of its message.
+- **The lists of AI models**: Codex's is read also when the program prints something around it; a page of Antigravity
+  that asks to sign in is no longer listed as models; a provider that repeats a page is not asked 20 times.
+- ***Restart Conflicts* never waits for good**: if what the Recycle Bin would keep cannot be read, the question says
+  so.
+- **The menu of a branch dropped on another one stops its read of git when it closes**, and reads only whether one
+  contains the other instead of counting every commit between them.
+- **The *Preview* mark of Bitbucket and Azure DevOps** is also beside their account in the *Init* tab's **Create on a
+  service** and in *Settings → SSH*.
+- **The command palette finds *Create Pull Request…* by `new pull request` and `new merge request`**, and the CI
+  status by `merge requests`.
+- **Tooltips and descriptions that said something else than what CtrlGit does**: *Quick Stash* names the message it
+  gives the stash, *Put Back* runs `git clean -fd`, lines are staged also with whitespace differences hidden, and the
+  diff tool's *git's own* names `diff.guitool` and `merge.guitool`, which come first.
+- **A repository whose `.git` goes through `/proc` asks to be trusted** (Linux): that path is another folder for each
+  program, so CtrlGit looked at one while git ran the commands and hooks of another.
+- ***Confirm Force Delete Branch* says what goes**: only the branch's name when another branch or tag has its commits,
+  otherwise how many commits nothing else names, and the `git branch <name> <commit>` that brings the branch back. It
+  said the commits were discarded for good in either case.
+- ***Push Rejected* and *Force Push* say what the same push did send**: *The tag 'v1' was sent: only the branch was
+  refused.*
+- **A cherry-pick that stopped on a conflict ends as one that did not**: after **Continue Cherry-pick** or *Skip* the
+  graph selects the commits made and the status bar counts them.
+- **A repository given on the command line enters the recent repositories.**
+- **The commit of a stash in the graph** no longer offers *Cherry-Pick* and *Revert*, which take it for a commit of the
+  history: *Apply Stash* is there for it.
+- **A branch dropped on the remote branch it is published as** no longer offers a pull request of the branch towards
+  itself.
+- **The palette's hex view over an image** is off and says why; it said *Hex diff viewer enabled* and changed nothing.
+- **With no token or key set, Settings no longer says *Saved in the system keychain***: it says where what you type is
+  saved.
+- **Every copy says what it copied in the status bar**, in the same words (*Copied the commit hash: …*): some copied in
+  silence.
+- **Colors that warn and colors that follow the theme**: *Git: Force Push…* is in the warning's color in the palette and
+  *Deinitialize Submodule…* is red; the Reflog's badges, the *ASSUMED* and *SKIPPED* labels, the matches of a search and
+  the hex view and the merge tool's notes are drawn in the theme's colors, a light or a custom one too.
 
 ## [0.33.0] - 2026-12-16
 

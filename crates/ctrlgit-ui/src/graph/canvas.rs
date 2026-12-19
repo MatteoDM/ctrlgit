@@ -2301,7 +2301,15 @@ fn several_commits_menu(
     };
 
     let n = hashes.len();
-    let none_why = (n == 0).then_some("Only the working tree row is selected");
+    // A stash's commit is no commit of the history, as in the menu of its own row.
+    let stash_selected = hashes
+        .iter()
+        .any(|hash| state.stashes_by_hash.contains_key(hash));
+    let none_why = if n == 0 {
+        Some("Only the working tree row is selected")
+    } else {
+        stash_selected.then_some("A stash is selected: apply it from STASHES")
+    };
     let cherry_pick = egui::Button::new(format!("\u{E830} Cherry-Pick {n} commit(s)..."));
     if ui
         .add_enabled(none_why.is_none(), cherry_pick)
@@ -3653,7 +3661,9 @@ pub fn render_graph_canvas(
                     } else {
                         None
                     };
-                    ui.separator();
+                    if !is_stash_row {
+                        ui.separator();
+                    }
                     // A commit the branch already contains has nothing to merge or rebase onto.
                     let contained = on_branch;
                     if let Some(ref current) = repo.branch
@@ -3669,22 +3679,26 @@ pub fn render_graph_canvas(
                             crate::popup::close(ui);
                         }
                     }
-                    ui.separator();
-                    let selection: Vec<String> = vec![row.hash.clone()];
-                    // "..." only when a window opens first: the cherry-pick editor, or the choice of
-                    // parent a merge needs; a revert of ordinary commits runs at once.
-                    let has_merge = repo
-                        .rows
-                        .iter()
-                        .any(|row| row.parents.len() > 1 && selection.contains(&row.hash));
-                    if ui.button(format!("\u{E830} Cherry-Pick {} commit(s)...", selection.len())).clicked() {
-                        requested_action = Some(GraphAction::CherryPick(selection.clone()));
-                        crate::popup::close(ui);
-                    }
-                    let revert_label = format!("\u{E08A} Revert {} commit(s){}", selection.len(), if has_merge { "..." } else { "" });
-                    if ui.button(revert_label).clicked() {
-                        requested_action = Some(GraphAction::Revert(selection.clone()));
-                        crate::popup::close(ui);
+                    // Nor is it cherry-picked or reverted: its diff is a merge's, the index its second
+                    // parent, and *Apply Stash* above is the way (0.34 plan, phase 8).
+                    if !is_stash_row {
+                        ui.separator();
+                        let selection: Vec<String> = vec![row.hash.clone()];
+                        // "..." only when a window opens first: the cherry-pick editor, or the choice of
+                        // parent a merge needs; a revert of ordinary commits runs at once.
+                        let has_merge = repo
+                            .rows
+                            .iter()
+                            .any(|row| row.parents.len() > 1 && selection.contains(&row.hash));
+                        if ui.button(format!("\u{E830} Cherry-Pick {} commit(s)...", selection.len())).clicked() {
+                            requested_action = Some(GraphAction::CherryPick(selection.clone()));
+                            crate::popup::close(ui);
+                        }
+                        let revert_label = format!("\u{E08A} Revert {} commit(s){}", selection.len(), if has_merge { "..." } else { "" });
+                        if ui.button(revert_label).clicked() {
+                            requested_action = Some(GraphAction::Revert(selection.clone()));
+                            crate::popup::close(ui);
+                        }
                     }
                     // Reset moves the branch checked out: with none (HEAD detached) it is off, and says
                     // why (interface review 0.33, B6). Not while a rebase or another operation is
@@ -4400,7 +4414,7 @@ pub fn render_graph_canvas(
                     ui.painter().rect_filled(
                         rect,
                         CornerRadius::ZERO,
-                        Color32::from_rgba_unmultiplied(bg.r(), bg.g(), bg.b(), 170),
+                        crate::theme::tint(bg, 170),
                     );
                 }
             }

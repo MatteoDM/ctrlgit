@@ -150,6 +150,19 @@ pub const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(5);
 /// What a call to a keychain given up on answers.
 pub const KEYCHAIN_DID_NOT_ANSWER: &str = "the keychain did not answer";
 
+/// What a keychain that is there and did not let CtrlGit in answers, before its own words: it is
+/// locked, or its request to unlock it was dismissed. It may still hold what was asked.
+pub const KEYCHAIN_NO_ACCESS: &str = "Couldn't access platform storage";
+
+/// The words of a keychain's error, [`KEYCHAIN_NO_ACCESS`] first when its kind says so: the
+/// words of the store under it change with the desktop.
+pub(crate) fn keychain_error(error: keyring::Error) -> String {
+    match error {
+        keyring::Error::NoStorageAccess(why) => format!("{KEYCHAIN_NO_ACCESS}: {why}"),
+        error => error.to_string(),
+    }
+}
+
 /// The system's keychain: the Secret Service (GNOME Keyring, KWallet) on Linux, the Keychain on
 /// macOS, the Credential Manager on Windows. A call that has no answer in [`KEYCHAIN_TIMEOUT`]
 /// makes it given up on for the rest of the session ([`BoundedKeychain`]): on Linux a new D-Bus
@@ -276,14 +289,14 @@ impl Keychain for KeyringKeychain {
         {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(keychain_error(error)),
         }
     }
 
     fn write(&self, account: &str, secret: &str) -> Result<(), String> {
         keyring::Entry::new(keychain_service(), account)
             .and_then(|entry| entry.set_password(secret))
-            .map_err(|error| error.to_string())
+            .map_err(keychain_error)
     }
 
     fn delete(&self, account: &str) -> Result<(), String> {
@@ -291,7 +304,7 @@ impl Keychain for KeyringKeychain {
             .and_then(|entry| entry.delete_credential())
         {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(error.to_string()),
+            Err(error) => Err(keychain_error(error)),
         }
     }
 }

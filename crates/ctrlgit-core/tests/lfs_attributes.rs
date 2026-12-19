@@ -131,6 +131,11 @@ fn lfs_lock__a_file_a_folders_gitattributes_tracks_is_tracked_as_git_check_attr_
     let tracked = ctrlgit_core::ops::lfs_tracked_by_attributes(repo.to_str().unwrap(), &asked)
         .expect("read in process");
     assert_eq!(tracked, git_says);
+    // *Git only* asks git itself, for the paths as the lists have them.
+    assert_eq!(
+        ctrlgit_core::ops::lfs_tracked_by_git(repo.to_str().unwrap(), &asked).expect("with git"),
+        git_says
+    );
 
     // A `.gitattributes` only in the index (deleted from the disk) still counts, as for git.
     git(&repo, &["add", "game/.gitattributes"]);
@@ -170,11 +175,57 @@ fn lfs_status__a_linked_worktree_finds_the_store_of_its_repository() {
         ],
     );
     let state = ctrlgit_core::ops::get_lfs_local_state(linked.to_str().unwrap());
-    assert!(!state.has_lfs_attributes, "no pattern at the top");
+    assert!(state.has_lfs_attributes, "a folder's pattern, committed");
+    assert!(state.tracked_patterns.is_empty(), "none at the top");
     assert!(state.has_lfs_objects, "the repository's store");
     let hero = ["game/hero.fbx".to_string()];
     assert_eq!(
         ctrlgit_core::ops::lfs_tracked_by_attributes(linked.to_str().unwrap(), &hero).unwrap(),
         hero
     );
+}
+
+/// A repository whose only LFS patterns are in a folder's `.gitattributes` or in the Git
+/// directory's `info/attributes` uses Git LFS, before any file of it was downloaded; a comment, a
+/// macro nobody uses or another filter does not make it one. Found again when the index changes.
+#[test]
+fn lfs_status__the_patterns_of_a_folder_count_as_using_lfs() {
+    let area = Area::new("folder_only");
+    let repo = repo(&area);
+    let root = repo.to_str().unwrap().to_string();
+    let uses = || ctrlgit_core::ops::get_lfs_local_state(&root).has_lfs_attributes;
+    write(
+        &repo,
+        "docs/.gitattributes",
+        "# *.psd filter=lfs\n*.md filter=lfsx\n[attr]big filter=lfs\n",
+    );
+    write(&repo, "a.txt", "a\n");
+    git(&repo, &["add", "."]);
+    assert!(!uses());
+    write(
+        &repo,
+        "game/art/.gitattributes",
+        "[ab]*.fbx text filter=lfs -text\n",
+    );
+    git(&repo, &["add", "."]);
+    assert!(uses());
+    git(&repo, &["rm", "-q", "--cached", "game/art/.gitattributes"]);
+    assert!(!uses());
+    write(&repo, ".git/info/attributes", "*.blend filter=lfs\n");
+    assert!(uses());
+}
+
+/// A pattern git allows in quotes is listed without them, and matches its files.
+#[test]
+fn lfs_track__a_quoted_pattern_is_listed_without_its_quotes() {
+    let area = Area::new("quoted");
+    let repo = repo(&area);
+    write(
+        &repo,
+        ".gitattributes",
+        "\"a b.psd\" filter=lfs diff=lfs\n*.bin filter=lfs -text\n/top/*.x   filter=lfs\n*.bin filter=lfs\n*.y filter=lfsx\n",
+    );
+    let state = ctrlgit_core::ops::get_lfs_local_state(repo.to_str().unwrap());
+    assert_eq!(state.tracked_patterns, ["a b.psd", "*.bin", "/top/*.x"]);
+    assert!(ctrlgit_core::ops::lfs_tracks(&state, "art/a b.psd"));
 }
