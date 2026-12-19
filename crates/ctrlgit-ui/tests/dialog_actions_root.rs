@@ -61,14 +61,9 @@ const STOPS: &[(&str, &str)] = &[
         "reads the repository shown again, to draw it: the dialog's, while its answer runs",
     ),
     (
-        "after_read",
-        "notes a message to say again once the repository shown is read, with that repository: \
-         the dialog's, while its answer runs; said naming it if another one is shown first",
-    ),
-    (
         "screen_after_read",
-        "notes the sentence on screen to say again once the repository shown is read, as \
-         `after_read` does: the dialog's, while its answer runs",
+        "notes the sentence on screen to say again once the repository shown is read, naming the \
+         repository if another one is shown first: the dialog's, while its answer runs",
     ),
     (
         "set_status",
@@ -82,10 +77,6 @@ const STOPS: &[(&str, &str)] = &[
     (
         "reload_open_diff",
         "shows the diff open again, of the repository shown",
-    ),
-    (
-        "open_next_conflict",
-        "shows the next conflict of the repository shown in the merge tool",
     ),
 ];
 

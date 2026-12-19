@@ -1191,20 +1191,15 @@ pub(crate) fn config_z_entries(output: &str) -> impl Iterator<Item = (&str, &str
 /// The submodules the working tree's `.gitmodules` at `root` declares inside it, `(name, path)`,
 /// sorted by path; empty when it can't be read. Whether each has a gitlink is not looked at.
 pub(crate) fn declared_names_and_paths(root: &str) -> Vec<(String, String)> {
-    let mut declared: Vec<(String, String)> =
-        parse_gitmodules_output(&gitmodules_listing(root, false).unwrap_or_default())
-            .into_iter()
-            .map(|(name, declared)| (name, declared.path))
-            .collect();
-    declared.sort_by(|a, b| a.1.cmp(&b.1));
-    declared
+    names_and_paths(&gitmodules_listing(root, false).unwrap_or_default())
 }
 
 /// The submodules the `.gitmodules` of the commit `reference` (a full name, `refs/heads/<b>`)
 /// declares inside it ([`is_path_inside`]), `(name, path)`, as git reads them for a push
 /// (`submodule_from_path` at that commit); empty when that commit has no `.gitmodules` or it
 /// can't be read. In process when it can, else `git config -z --blob <reference>:.gitmodules`
-/// (which fails, read as none, when that commit has no `.gitmodules`).
+/// (which fails, read as none, when that commit has no `.gitmodules`). An empty `reference` is
+/// the index.
 pub(crate) fn declared_names_and_paths_at(root: &str, reference: &str) -> Vec<(String, String)> {
     let in_process = crate::git::inproc::enabled()
         .then(|| {
@@ -1233,11 +1228,17 @@ pub(crate) fn declared_names_and_paths_at(root: &str, reference: &str) -> Vec<(S
             .unwrap_or_default()
         }
     };
-    let mut declared: Vec<(String, String)> = parse_gitmodules_output(&listing)
+    names_and_paths(&listing)
+}
+
+/// The submodules a listing of `.gitmodules` declares ([`gitmodules_listing`]), `(name, path)`,
+/// sorted by path.
+pub(crate) fn names_and_paths(listing: &str) -> Vec<(String, String)> {
+    let mut declared: Vec<(String, String)> = parse_gitmodules_output(listing)
         .into_iter()
         .map(|(name, declared)| (name, declared.path))
         .collect();
-    declared.sort_by(|a, b| a.1.cmp(&b.1));
+    declared.sort_by(|a, b| (&a.1, &a.0).cmp(&(&b.1, &b.0)));
     declared
 }
 
@@ -1255,7 +1256,8 @@ fn parse_gitmodules_output(output: &str) -> HashMap<String, Declared> {
         };
         let entry = declared.entry(name.to_string()).or_default();
         match prop {
-            "path" => entry.path = val.to_string(),
+            // Declared twice, git keeps the first.
+            "path" if entry.path.is_empty() => entry.path = val.to_string(),
             "url" => entry.url = val.to_string(),
             "branch" => entry.branch = Some(val.to_string()),
             "ignore" => entry.ignore = Some(val.to_string()),

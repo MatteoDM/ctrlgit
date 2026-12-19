@@ -282,11 +282,15 @@ impl CtrlGitApp {
             // A return not read yet keeps what it was left with.
             conflict_stop: self.conflict_stop_left.take().or_else(|| {
                 self.last_auto_opened_conflict_key.clone().map(|stop| {
+                    // The one being read would have been open in a moment.
                     let file = self
-                        .inspector_state
-                        .conflict_editor
-                        .as_ref()
-                        .map(|editor| editor.path.clone());
+                        .conflict_being_opened()
+                        .or(self
+                            .inspector_state
+                            .conflict_editor
+                            .as_ref()
+                            .map(|editor| editor.path.as_str()))
+                        .map(str::to_string);
                     (stop, file)
                 })
             }),

@@ -201,8 +201,7 @@ fn the_push_check_of_hundreds_of_submodules_fits_on_a_command_line() {
             "in process {in_process}: a submodule without its recorded commit"
         );
         let tip = git(&parent, &["rev-parse", "HEAD"]);
-        let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-        let read = pushed_gitlinks_cli(root, &tip, "origin", &refs).expect("read with git");
+        let read = pushed_gitlinks_cli(root, &tip, "origin").expect("read with git");
         assert_eq!(read.at_tip.len(), paths.len());
         assert_eq!(read.changed.len(), paths.len());
         for entry in get_git_command_log() {

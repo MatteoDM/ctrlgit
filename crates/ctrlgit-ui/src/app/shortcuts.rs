@@ -91,9 +91,13 @@ impl CtrlGitApp {
             return false;
         }
         let path = editor.path.clone();
-        self.set_status(format!(
-            "Your picks in the merge tool for '{path}' are not saved: save them, or close the merge tool to drop them"
-        ));
+        self.set_status(if self.conflict_being_saved(&path) {
+            format!("'{path}' is still being saved: wait until it ends, or close the merge tool")
+        } else {
+            format!(
+                "Your picks in the merge tool for '{path}' are not saved: save them, or close the merge tool to drop them"
+            )
+        });
         true
     }
 

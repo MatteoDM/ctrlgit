@@ -582,17 +582,22 @@ and asks before publishing commits nobody else can check out.
   (`crates/ctrlgit-ui/src/app/submodule_push.rs`); `PromptModal::SubmodulesNotPushed`.
 - **Entry points**: every push of this repository (`sync.push`, *Push To…*, *Force Push…*, a branch dropped on a
   remote one, *Commit and Push*, the head of a new pull request).
-- **Offered when**: the repository or the branch pushed has a `.gitmodules`, HEAD is on a branch, and neither `push.recurseSubmodules` nor
+- **Offered when**: the commits pushed change a gitlink, HEAD is on a branch, and neither `push.recurseSubmodules` nor
   `submodule.recurse` is set (then git decides).
 - **Asks**: **Submodule Commits Not Pushed**: each submodule with its commit (*<path>: commit <short> and <n> more*),
   the branch that holds it and where it pushes, those below it first; **Cancel (Esc)**, **Push Anyway**, **Push
   Submodules First** (off when a submodule has no single branch with its commit or no remote); a link to *Settings →
   Submodules & Worktrees → Submodules on Push*.
-- **Reads**: the submodules the pushed commit's `.gitmodules` declares (as git, `submodule_from_path`), each checked
-  in the folder the working tree's `.gitmodules` gives its name, else at its path, and those of the working tree's
-  `.gitmodules` with a gitlink in the index; the gitlinks changed by the commits the remote lacks, each checked against the submodule's
-  remote-tracking branches, in process with a git fallback; down every level whose own configuration leaves it to
-  CtrlGit.
+- **Reads**: every gitlink the commits the remote lacks change, a merge's only where it differs from every parent, as
+  git: also one removed again within them, moved, or declared by no `.gitmodules` (a repository added with `git add`).
+  Each is named by the `.gitmodules` of the commit that changes it and checked in the folder the working tree's
+  `.gitmodules` (the index's, then `HEAD`'s, where the file is missing) gives that name, else at its path, else in the
+  folder of its name. CtrlGit asks in two cases git passes: a removed submodule's folder left under another path than
+  its name, and a gitlink of the history's root commit. One not checked out passes, and so does a path not in UTF-8
+  or with a `:`. A partial clone with no trace of submodules that lacks the trees is not checked: reading them would
+  download the history a commit at a time. Its commits are checked
+  against its remote-tracking branches, in process with a git fallback; down every level whose own configuration
+  leaves it to CtrlGit. Past 20 000 commits (a first push) only the paths a `.gitmodules` of those commits declares.
 - **Plan**: per submodule, deepest first: the branch checked out pushed as *Push* does, or `git push` of another
   branch to its upstream or under its own name; then the push of this repository.
 - **Thread**: background (the push's own thread, only when a push is asked).
@@ -615,10 +620,16 @@ and asks before publishing commits nobody else can check out.
   `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_push_whose_submodule_commit_is_on_no_remote_asks_first`,
   `submodules.rs::e2e_a_refused_submodule_push_is_never_taken_for_this_repositorys`,
   `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_branch_not_checked_out_that_records_a_submodule_is_checked`,
-  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder`.
-- **Differs**: a submodule a pushed commit adds and a later pushed commit removes is in neither
-  `.gitmodules` read, so it is not checked, where git checks every gitlink the pushed commits change (decision of
-  17/12/2026: the limit is said in the user guide).
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_submodule_added_and_removed_in_the_pushed_commits_is_checked`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__the_only_submodule_added_and_removed_is_checked_too`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_submodule_moved_within_the_pushed_commits_is_one_check`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_repository_added_without_a_gitmodules_is_checked`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__each_commit_is_read_with_its_own_gitmodules`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_first_push_of_a_long_history_still_checks_its_submodules`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_gitmodules_missing_on_disk_is_read_from_the_index`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::submodule_push_first__a_treeless_clone_downloads_nothing_for_the_check`,
+  `crates/ctrlgit-core/tests/submodule_push.rs::without_submodules_the_check_starts_no_git`.
 
 Acceptance:
 
@@ -631,6 +642,9 @@ Acceptance:
 - [ ] *Push To…* of `main`, which records a submodule commit no remote has, from a branch with no `.gitmodules` asks
       the question.
 - [ ] A submodule moved with `git mv` and not committed yet is named at its new folder and pushed from there.
+- [ ] A submodule added by a pushed commit and removed by a later one, its folder left there, asks the question when its
+      commit is on no remote, as `git push --recurse-submodules=check` refuses it.
+- [ ] A clone made with *Treeless*, pushed to a remote never fetched, starts no `git fetch` for the check.
 
 ### `submodule.recurse-on-clone` — Clone the submodules with the repository
 

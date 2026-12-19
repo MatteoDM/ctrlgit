@@ -79,8 +79,9 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   `rebase-merge/message` or `MERGE_MSG`, without git's `# Conflicts:` block; whether a rebase waits for the user, from
   its files: `rebase-merge/amend`, `stopped-sha`, a `break` as the last line done, a `reword` CtrlGit could not finish,
   or a step a hook refused that git put back on the todo list); the rerere state
-  (`ctrlgit_core::ops::get_rerere_info`), cached per repository, message, number of conflicts and of staged files.
-- **Thread**: *window*: drawing, plus the rerere read when its key changes.
+  (`ctrlgit_core::ops::get_rerere_info`), read again per repository, message, number of conflicts and of staged files,
+  and after each read of the repository or job there.
+- **Thread**: *window*: drawing; *background*: the rerere state, the line as last read staying until then.
 - **After**: title **Merge Conflicts**, **Rebase Conflicts**, **Drop Conflicts**, **Patch Conflicts (am)**, **Revert
   Conflicts**, **Cherry-pick Conflicts** (*… Stopped by a Hook* when a hook stopped it; a rebase stopped at an `edit`
   **Rebase Stopped at <hash>**, at a `break` **Rebase Stopped**, with no **Conflicted Files** list and the staged
@@ -102,6 +103,7 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   `app/e2e_tests/rewrite.rs::e2e_a_drop_stopped_by_a_conflict_says_so_in_the_operation_panel`,
   `tests/test_conflict_ops.rs::merge_detail_names_both_branches_and_continue_commits_the_given_message`,
   `tests/test_conflict_ops.rs::rebase_conflict_is_described_labelled_and_can_be_continued_or_aborted`,
+  `crates/ctrlgit-core/tests/test_conflict_ops.rs::operation_panel__a_stopped_patch_has_its_number`,
   `app/e2e_tests/stop_view.rs::operation_panel__a_merge_stopped_on_conflicts_shows_at_once_from_compare`,
   `app/e2e_tests/stop_view.rs::operation_panel__a_rebase_stopped_on_conflicts_shows_at_once_from_a_selected_commit`,
   `app/e2e_tests/stop_view.rs::operation_panel__an_interactive_rebase_stopped_on_conflicts_shows_at_once`,
@@ -119,14 +121,12 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   `app/e2e_tests/stop_view.rs::operation_panel__continue_with_no_summary_keeps_the_open_diff`,
   `app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_as_it_was_left`,
   `app/e2e_tests/merge_tool_window.rs::conflict_resolve__e2e_a_tab_left_at_a_stop_comes_back_on_the_next_conflict_if_its_file_was_resolved`,
+  `app/e2e_tests/window_thread.rs::operation_panel__e2e_the_rerere_line_is_read_off_the_window_thread`,
   `tests/test_hooks.rs::a_reword_refused_by_prepare_commit_msg_keeps_its_message`.
-- **Differs**: the rerere state is read on the window's thread (`crates/ctrlgit-ui/src/inspector/operation_panel.rs:253`):
-  `get_rerere_info` lists `rr-cache` and checks each entry with a `stat`, reads `MERGE_RR` and the configuration,
-  each time the key changes (every resolved or staged file), where the promise is that reads of many files run on a
-  background thread.
 
 Acceptance:
 
+- [ ] A `git am` of two patches stopped on the first shows *Patch 1 of 2*, and after *Skip this patch* *Patch 2 of 2*.
 - [ ] A merge of `feature` into `main` stopped on a conflict shows **Merge Conflicts**, *Merging feature into main*,
       the file under **Conflicted Files**, and **Commit and Merge** disabled with *Resolve every conflicted file
       first*.
@@ -147,6 +147,8 @@ Acceptance:
 - [ ] A rebase that stops on a conflict in a repository not shown says *'<name>' stopped on 1 conflicted file…* in
       the status bar, not a failure; showing that repository again opens the merge tool.
 - [ ] A `git rebase --continue` in a terminal that a `prepare-commit-msg` hook refuses shows the panel once read.
+- [ ] A file resolved with rerere on and resolutions recorded: the line *rerere: active (N cached)* is read with no
+      read of the disk on the window's thread.
 - [ ] The banner's finish button with no summary typed, the working changes shown, keeps the file open in the centre.
 
 ### `operation.continue-operation` — Continue the operation

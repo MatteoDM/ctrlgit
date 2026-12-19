@@ -7,8 +7,62 @@ use crate::inspector::hook_note::{self, HookNoteClick, WithoutHooks};
 use crate::inspector::panel_kit::*;
 use crate::inspector::{InspectorAction, InspectorState};
 use crate::theme::*;
+use ctrlgit_core::ops::RerereInfo;
 use ctrlgit_core::types::{FileChange, RepoState};
 use egui::{CornerRadius, Rect, Sense, Ui, pos2, vec2};
+
+/// What the panel's line about git's rerere is read for: another operation or step, files
+/// resolved, the repository read again.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RerereKey {
+    pub root: String,
+    pub operation: String,
+    pub conflicts: usize,
+    pub staged: usize,
+    /// [`RerereLine::repository_read`]'s count.
+    pub read: u64,
+}
+
+/// The panel's line about git's rerere. The panel asks and draws, the app reads on a thread
+/// (`CtrlGitApp::read_rerere_line`): until a read ends, what the one before it found stays, and
+/// nothing shows before the first.
+#[derive(Default)]
+pub struct RerereLine {
+    /// How many times the repository was read, or written by CtrlGit, while it is shown.
+    reads: u64,
+    asked: Option<RerereKey>,
+    known: Option<(RerereKey, std::sync::Arc<RerereInfo>)>,
+}
+
+impl RerereLine {
+    /// What to draw for `key`, which the app reads next when it is not what is known.
+    fn shown(&mut self, key: RerereKey) -> std::sync::Arc<RerereInfo> {
+        let known = self
+            .known
+            .as_ref()
+            .filter(|(known, _)| known.root == key.root)
+            .map(|(_, info)| info.clone())
+            .unwrap_or_default();
+        self.asked = Some(key);
+        known
+    }
+
+    /// What the panel drew last and is not known yet.
+    pub fn wanted(&self) -> Option<&RerereKey> {
+        let known = self.known.as_ref().map(|(known, _)| known);
+        self.asked.as_ref().filter(|asked| known != Some(*asked))
+    }
+
+    pub fn was_read(&mut self, key: RerereKey, info: RerereInfo) {
+        self.known = Some((key, std::sync::Arc::new(info)));
+    }
+
+    /// The repository was read again, or a job of CtrlGit's ended in it: the recorded
+    /// resolutions may have changed too.
+    pub fn repository_read(&mut self) {
+        self.reads += 1;
+    }
+}
 
 /// What a rebase in progress is to the user: git sees a rebase in all three, and its continue,
 /// skip and abort are a rebase's.
@@ -321,25 +375,12 @@ pub fn render_operation_panel(
         });
     });
     ui.add_space(4.0);
-    let rerere_cache_id = egui::Id::unique("ctrlgit_rerere_info_cache");
-    let rerere_key = (
-        repo.root.clone(),
-        state.operation_message_key.clone().unwrap_or_default(),
-        conflicts.len(),
-        repo.working.staged.len(),
-    );
-    let rerere = ui.ctx().data_mut(|d| {
-        if let Some((cached_key, info)) = d.get_temp::<(
-            (String, String, usize, usize),
-            ctrlgit_core::ops::RerereInfo,
-        )>(rerere_cache_id)
-            && cached_key == rerere_key
-        {
-            return info;
-        }
-        let fresh = ctrlgit_core::ops::get_rerere_info(&repo.root);
-        d.insert_temp(rerere_cache_id, (rerere_key, fresh.clone()));
-        fresh
+    let rerere = state.rerere.shown(RerereKey {
+        root: repo.root.clone(),
+        operation: state.operation_message_key.clone().unwrap_or_default(),
+        conflicts: conflicts.len(),
+        staged: repo.working.staged.len(),
+        read: state.rerere.reads,
     });
     if rerere.enabled || rerere.cache_count > 0 || !rerere.active_files.is_empty() {
         ui.horizontal(|ui| {

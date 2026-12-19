@@ -766,14 +766,22 @@ pub fn gitmodules_at(root: &str, reference: &str) -> InprocResult<Option<String>
     if !entry.mode().is_blob() {
         return Ok(None);
     }
-    let blob = repo.find_object(entry.object_id()).map_err(err)?;
+    gitmodules_of_blob(&repo, entry.object_id()).map(Some)
+}
+
+/// [`gitmodules_at`] for the `.gitmodules` that is `blob`.
+pub(crate) fn gitmodules_of_blob(
+    repo: &gix::Repository,
+    blob: gix::ObjectId,
+) -> InprocResult<String> {
+    let blob = repo.find_object(blob).map_err(err)?;
     let file = gix::config::File::from_bytes_no_includes(
         &blob.data,
         gix::config::file::Metadata::from(gix::config::Source::Local),
         Default::default(),
     )
     .map_err(err)?;
-    gitmodules_listing_of(&file).map(Some)
+    gitmodules_listing_of(&file)
 }
 
 /// The `submodule.*` entries of a `.gitmodules` file, as [`gitmodules_output`] lists them.

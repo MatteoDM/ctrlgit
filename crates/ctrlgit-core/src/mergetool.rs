@@ -125,6 +125,29 @@ pub fn effective_merge_tool(configured: &str) -> Option<String> {
     installed_preset().map(str::to_string)
 }
 
+/// [`effective_merge_tool`] when it is known without looking for a preset on PATH: `None` when
+/// nobody asked yet, or while the first ask still looks.
+pub fn known_merge_tool(configured: &str) -> Option<Option<String>> {
+    if !configured.trim().is_empty() {
+        return Some(effective_merge_tool(configured));
+    }
+    let looked_up = match KNOWN_PRESET.try_lock() {
+        Ok(known) => known.is_some(),
+        Err(std::sync::TryLockError::Poisoned(known)) => known.into_inner().is_some(),
+        Err(std::sync::TryLockError::WouldBlock) => false,
+    };
+    looked_up.then(|| effective_merge_tool(configured))
+}
+
+/// The preset found on this system, once it was looked for ([`installed_preset`]).
+struct KnownPreset {
+    command: Option<&'static str>,
+    checked: std::time::Instant,
+    rechecking: bool,
+}
+
+static KNOWN_PRESET: std::sync::Mutex<Option<KnownPreset>> = std::sync::Mutex::new(None);
+
 /// How long the detected preset is trusted before it is looked up again, in the background.
 const PRESET_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 
@@ -134,15 +157,8 @@ const PRESET_RECHECK: std::time::Duration = std::time::Duration::from_secs(30);
 /// answer; once it is older than [`PRESET_RECHECK`] it is looked up again on a background
 /// thread (a tool installed or removed meanwhile shows up a moment later).
 fn installed_preset() -> Option<&'static str> {
-    use std::sync::Mutex;
     use std::time::Instant;
 
-    struct Known {
-        command: Option<&'static str>,
-        checked: Instant,
-        rechecking: bool,
-    }
-    static KNOWN: Mutex<Option<Known>> = Mutex::new(None);
     let detect = || {
         MERGE_TOOL_PRESETS
             .iter()
@@ -150,7 +166,7 @@ fn installed_preset() -> Option<&'static str> {
             .map(|preset| preset.command)
     };
 
-    let mut known = KNOWN
+    let mut known = KNOWN_PRESET
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     match known.as_mut() {
@@ -161,13 +177,14 @@ fn installed_preset() -> Option<&'static str> {
                     .name("ctrlgit-merge-tool-lookup".into())
                     .spawn(move || {
                         let command = detect();
-                        *KNOWN
+                        *KNOWN_PRESET
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Known {
-                            command,
-                            checked: Instant::now(),
-                            rechecking: false,
-                        });
+                            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                            Some(KnownPreset {
+                                command,
+                                checked: Instant::now(),
+                                rechecking: false,
+                            });
                     });
                 if spawned.is_err() {
                     entry.rechecking = false;
@@ -177,8 +194,8 @@ fn installed_preset() -> Option<&'static str> {
             entry.command
         }
         None => {
-            let command = detect();
-            *known = Some(Known {
+            let command = crate::git::exec::disk_read("the merge tools installed (PATH)", detect);
+            *known = Some(KnownPreset {
                 command,
                 checked: Instant::now(),
                 rechecking: false,

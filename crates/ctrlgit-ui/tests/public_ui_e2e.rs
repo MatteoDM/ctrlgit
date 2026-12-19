@@ -195,6 +195,7 @@ fn file_diff_blame_and_tree_public_apis_render_headlessly() {
             working_error: None,
             whole_conflicts: None,
             symbolic_link: false,
+            stages: Default::default(),
         },
     );
 

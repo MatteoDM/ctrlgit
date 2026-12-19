@@ -184,13 +184,13 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | --- | --- | --- | --- | --- |
 | [`conflict.list`](conflict.md#conflictlist--the-conflicted-files) | The conflicted files | View | — | Documented |
 | [`conflict.resolve`](conflict.md#conflictresolve--the-3-way-merge-tool) | The 3-way merge tool | View | M6 | Documented |
-| [`conflict.save`](conflict.md#conflictsave--save-the-output-and-mark-the-file-resolved) | Save the Output and mark the file resolved | Operation | M3 | Differs |
-| [`conflict.mark-resolved`](conflict.md#conflictmark-resolved--mark-files-resolved-as-they-are-on-disk) | Mark files resolved as they are on disk | Operation | M3 | Differs |
+| [`conflict.save`](conflict.md#conflictsave--save-the-output-and-mark-the-file-resolved) | Save the Output and mark the file resolved | Operation | M3 | Documented |
+| [`conflict.mark-resolved`](conflict.md#conflictmark-resolved--mark-files-resolved-as-they-are-on-disk) | Mark files resolved as they are on disk | Operation | M3 | Documented |
 | [`conflict.use-side`](conflict.md#conflictuse-side--use-the-current-or-the-incoming-version) | Use the current or the incoming version | Operation | — | Documented |
 | [`conflict.keep-base`](conflict.md#conflictkeep-base--keep-the-base-version) | Keep the base version | Operation | — | Documented |
 | [`conflict.restart`](conflict.md#conflictrestart--put-the-conflicts-back) | Put the conflicts back | Operation | — | Documented |
-| [`conflict.open-in-merge-tool`](conflict.md#conflictopen-in-merge-tool--open-a-conflict-in-the-external-merge-tool) | Open a conflict in the external merge tool | Operation | M3 | Differs |
-| [`conflict.rerere-run`](conflict.md#conflictrerere-run--apply-the-recorded-resolutions) | Apply the recorded resolutions | Operation | M3 | Differs |
+| [`conflict.open-in-merge-tool`](conflict.md#conflictopen-in-merge-tool--open-a-conflict-in-the-external-merge-tool) | Open a conflict in the external merge tool | Operation | M3 | Documented |
+| [`conflict.rerere-run`](conflict.md#conflictrerere-run--apply-the-recorded-resolutions) | Apply the recorded resolutions | Operation | M3 | Documented |
 | [`conflict.rerere-toggle`](conflict.md#conflictrerere-toggle--turn-the-reuse-of-recorded-resolutions-on-or-off) | Turn the reuse of recorded resolutions on or off | Operation | M5 | Differs |
 | [`conflict.resolve-with-ai`](conflict.md#conflictresolve-with-ai--resolve-the-conflicts-with-the-ai) | Resolve the conflicts with the AI | Operation | M4 | Differs |
 | [`conflict.whole-sides`](conflict.md#conflictwhole-sides--conflicts-with-each-side-whole) | Conflicts with each side whole | Derivation | — | Documented |
@@ -325,7 +325,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
 | [`operation.banner`](operation.md#operationbanner--operation-in-progress-banner) | Operation in progress banner | View | — | Documented |
-| [`operation.panel`](operation.md#operationpanel--operation-panel) | Operation panel | View | M3 | Differs |
+| [`operation.panel`](operation.md#operationpanel--operation-panel) | Operation panel | View | M3 | Documented |
 | [`operation.continue-operation`](operation.md#operationcontinue-operation--continue-the-operation) | Continue the operation | Operation | — | Documented |
 | [`operation.continue-without-hooks`](operation.md#operationcontinue-without-hooks--continue-without-hooks) | Continue without hooks | Operation | — | Documented |
 | [`operation.skip`](operation.md#operationskip--skip-the-commit-the-operation-stopped-at) | Skip the commit the operation stopped at | Operation | — | Documented |
@@ -497,7 +497,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`submodule.discard`](submodule.md#submodulediscard--discard-submodule-changes) | Discard submodule changes | Operation | — | Documented |
 | [`submodule.deinit`](submodule.md#submoduledeinit--deinitialize-a-submodule) | Deinitialize a submodule | Operation | — | Documented |
 | [`submodule.delete`](submodule.md#submoduledelete--delete-a-submodule) | Delete a submodule | Operation | — | Documented |
-| [`submodule.push-first`](submodule.md#submodulepush-first--push-the-submodule-commits-a-push-records) | Push the submodule commits a push records | Operation | M3 | Differs |
+| [`submodule.push-first`](submodule.md#submodulepush-first--push-the-submodule-commits-a-push-records) | Push the submodule commits a push records | Operation | M3 | Documented |
 | [`submodule.recurse-on-clone`](submodule.md#submodulerecurse-on-clone--clone-the-submodules-with-the-repository) | Clone the submodules with the repository | Operation | — | Documented |
 | [`submodule.nested-repository`](submodule.md#submodulenested-repository--a-repository-inside-the-repository) | A repository inside the repository | View | — | Documented |
 | [`submodule.open-nested`](submodule.md#submoduleopen-nested--open-a-nested-repository) | Open a nested repository | Operation | — | Documented |

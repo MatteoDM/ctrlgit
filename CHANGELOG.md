@@ -44,6 +44,22 @@ and stops if the section is missing.
   the undone reset again the same way: a mixed reset redone no longer writes over the files.
 
 ### Fixed
+- **The window no longer waits for git on conflicts**: **Save and mark resolved**, *Mark resolved*, **Mark all
+  resolved** and the staging after the external merge tool closes ran `git add` in the frame of the click, which
+  stopped the window; they now run in the repository's queue, in the order of the clicks. While a file is saved it
+  stays on screen, read-only, and the next conflict opens once it is staged; if git refuses, the file stays open with
+  your picks and the status bar says why. Opening a conflict reads its versions in the background too: what is on
+  screen stays until the file is read, the last one clicked opens, and it does not come back over a view you went to
+  meanwhile. The panel's *rerere* line no longer reads the recorded resolutions on the window's thread.
+- **The conflicts panel says which patch a `git am` stopped at** (*Patch 2 of 5*), as it does for the commits of a
+  rebase; with two patches that stop on the same file, the merge tool opens the second one's conflict instead of
+  keeping the first's.
+- **A push checks every submodule commit it records**: a submodule added and removed again within the pushed commits,
+  with its folder still there, and a repository added without a `.gitmodules` were not checked, and their commits could
+  be published without being on any remote of theirs. **Submodule Commits Not Pushed** now names them, as
+  `git push --recurse-submodules=check` refuses them.
+- **The user guide describes rerere**: what *Git: Toggle Reuse of Recorded Resolutions (rerere.enabled)* and *Git:
+  Apply Recorded Conflict Resolutions (rerere)* do and what the panel's line means.
 - **The Linux kernel's graph scrolls to its last commit**: a commit written in ISO-8859-1 (an `encoding` header, as
   191 of the kernel's from 2011) stopped the history read in the background, which then read every later page with
   `git log --skip`, slower and slower, never reaching the end. Such commits are now decoded as `git log` decodes them

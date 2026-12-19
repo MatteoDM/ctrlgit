@@ -276,6 +276,9 @@ impl ConflictEditorState {
     /// Brings back the conflicts of these notes as they were before the AI answered. What was
     /// picked or typed anywhere else stays.
     fn restore_ai(&mut self, numbers: &[usize]) {
+        if self.being_written {
+            return;
+        }
         self.refresh_layout();
         let lines = line_spans(&self.proposal);
         let text_lines = split_lines(Some(&self.proposal));

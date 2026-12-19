@@ -424,6 +424,9 @@ impl CtrlGitApp {
                     }
                 });
 
+            // What the panel just drew asked for.
+            self.read_rerere_line();
+
             let insp_rect = insp_response.response.rect;
             self.perf_inspector_rect = Some(insp_rect);
             self.inspector_hovered = insp_response.response.hovered()
@@ -511,6 +514,17 @@ impl CtrlGitApp {
                 }
                 return;
             }
+            let (locked, being_written) = self
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .map(|editor| {
+                    (
+                        self.conflict_locked(&editor.path).is_some(),
+                        self.conflict_being_written(&editor.path),
+                    )
+                })
+                .unwrap_or_default();
             if let (Some(file), Some(editor)) = (
                 self.inspector_state.selected_file.clone(),
                 self.inspector_state.conflict_editor.as_mut(),
@@ -522,7 +536,8 @@ impl CtrlGitApp {
                     .position(|conflict| conflict.path == editor.path)
                     .map(|position| (position, conflicts.len()));
                 editor.panes_share = self.config.conflicts_panes_share;
-                editor.version_running = self.conflict_jobs.contains_key(&self.repo_root);
+                editor.version_running = locked;
+                editor.being_written = being_written;
                 // A Save confirmed while a version is being kept waits for it.
                 let queued_save = self
                     .merge_save_queued
@@ -582,11 +597,6 @@ impl CtrlGitApp {
                         let kept = KeptVersion::chosen(self.inspector_state.conflict_editor.as_ref(), side);
                         self.keep_conflict_version(file.path.clone(), kept);
                     }
-                    // Saved while a version of a conflict is being kept: after it.
-                    Some(ConflictMergeAction::Save) if self.conflict_job_running().is_some() => {
-                        let running = self.conflict_job_running().unwrap_or_default();
-                        self.set_status(format!("Save: wait until '{running}' finishes"));
-                    }
                     Some(ConflictMergeAction::Save) => {
                         if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
                             if editor.conflict_count() == 0 {
@@ -598,31 +608,7 @@ impl CtrlGitApp {
                                 // the other sides.
                                 self.keep_conflict_version(file.path.clone(), KeptVersion::Deletion { use_current });
                             } else {
-                                let resolution_result = save_conflict_resolution_with(
-                                    &self.repo_root,
-                                    &file.path,
-                                    &editor.proposal,
-                                    LineEnding::from_setting(&self.config.editor_line_ending),
-                                );
-                                match resolution_result {
-                                    Ok(()) => {
-                                        let said = format!("Resolved '{}'", file.path);
-                                        self.status_after_refresh = Some(self.after_read(said.clone()));
-                                        self.refresh_state();
-                                        self.set_status(said.clone());
-                                        if let Err(error) = self.open_next_conflict(std::slice::from_ref(&file.path)) {
-                                            let said = format!("{said}, but could not load the remaining conflicts: {error}");
-                                            self.status_after_refresh = Some(self.after_read(said.clone()));
-                                            self.set_status(said);
-                                        }
-                                    }
-                                    Err(error) => {
-                                        if ctrlgit_core::ops::is_partly_done(&error.to_string()) {
-                                            self.refresh_state();
-                                        }
-                                        self.set_status(failed("Could not save conflict resolution", error));
-                                    }
-                                }
+                                self.save_conflict_output(file.path.clone());
                             }
                         }
                     }

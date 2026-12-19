@@ -218,6 +218,14 @@ pub enum JobFollowUp {
         paths: Vec<String>,
         first: std::sync::Arc<std::sync::OnceLock<Option<String>>>,
     },
+    /// *Mark resolved* of `paths` (`CtrlGitApp::queue_marking`), or the file an external merge
+    /// `tool` resolved: those that still hold markers are asked about, and the next conflict
+    /// opens when the merge tool shows one of them. `outcome` is unset when the job never ran.
+    ConflictsMarked {
+        paths: Vec<String>,
+        tool: Option<String>,
+        outcome: std::sync::Arc<std::sync::OnceLock<conflicts::MarkedResolved>>,
+    },
 }
 
 /// The AI's answer about the conflicts of a file: the repository, the file, which request it
@@ -1031,10 +1039,22 @@ pub struct CtrlGitApp {
     /// The local jobs queued or running in every repository, for quitting and the repaint;
     /// one repository's are `repo_work.pending_in(root)`.
     pub local_jobs_pending: usize,
-    /// The repositories where a conflict's side, its base or a restart is queued or running,
-    /// with its label: one at a time there, and a second click says to wait instead of
-    /// running twice (`conflicts::keep_conflict_version`, `restart_conflicts`).
-    conflict_jobs: HashMap<String, String>,
+    /// The repositories where a Save of the merge tool, a conflict's side, its base or a
+    /// restart is queued or running, with its label: one at a time there, and a second click
+    /// says to wait instead of running twice (`conflicts::save_conflict_output`,
+    /// `keep_conflict_version`, `restart_conflicts`).
+    conflict_jobs: HashMap<String, conflicts::ConflictJob>,
+    /// The files being marked resolved, queued or running, with their repository: one entry a
+    /// job, in click order (`conflicts::queue_marking`).
+    conflicts_marking: Vec<(String, Vec<String>)>,
+    /// What the rerere line being read on a thread is about (`read_rerere_line`).
+    rerere_reading: Option<crate::inspector::operation_panel::RerereKey>,
+    /// The conflict asked and not yet in the merge tool (`conflict_opening.rs`).
+    conflict_opening: Option<conflict_opening::ConflictOpening>,
+    /// The opening whose file is being read on a thread: one at a time.
+    conflict_read: Option<u64>,
+    /// The openings asked so far: the number of the last one.
+    conflict_openings: u64,
     /// The refresh (`refresh_epoch`) in flight when a job of a repository no longer shown said
     /// how it went: that refresh landing does not say "Repository refreshed" over it.
     refresh_quiet_epoch: Option<u64>,
@@ -1766,6 +1786,11 @@ impl CtrlGitApp {
             local_result_rx,
             local_jobs_pending: 0,
             conflict_jobs: HashMap::new(),
+            conflicts_marking: Vec::new(),
+            rerere_reading: None,
+            conflict_opening: None,
+            conflict_read: None,
+            conflict_openings: 0,
             refresh_quiet_epoch: None,
             commit_detail_tx,
             commit_detail_rx,
@@ -4787,7 +4812,10 @@ impl CtrlGitApp {
             | JobFollowUp::GitConfigSettings => {}
             JobFollowUp::RepoLayout => self.after_repo_layout_changed(),
             JobFollowUp::TagsPushed { commits } => self.ci_tags_pushed(&commits),
-            JobFollowUp::ConflictKept { path } => self.after_conflict_kept(&path),
+            JobFollowUp::ConflictKept { path } => self.open_conflict_after(vec![path]),
+            JobFollowUp::ConflictsMarked { paths, outcome, .. } => {
+                self.after_conflicts_marked(paths, outcome.get());
+            }
             JobFollowUp::ConflictsRestarted { all, paths, first } => {
                 self.after_conflicts_restarted(all, &paths, first.get().cloned());
             }
@@ -5398,11 +5426,15 @@ impl CtrlGitApp {
             && !repo.working.conflicts.is_empty()
         {
             let conflicts = &repo.working.conflicts;
+            // From the one being read, when the arrow is pressed again before it shows.
             let current_idx = self
-                .inspector_state
-                .conflict_editor
-                .as_ref()
-                .and_then(|c| conflicts.iter().position(|f| f.path == c.path));
+                .conflict_being_opened()
+                .or(self
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .map(|editor| editor.path.as_str()))
+                .and_then(|path| conflicts.iter().position(|f| f.path == path));
             let next_idx = match current_idx {
                 Some(idx) => {
                     if forward {
@@ -8012,6 +8044,7 @@ mod coauthors;
 mod commit_links;
 mod compare_view;
 mod config_file;
+mod conflict_opening;
 mod conflict_preview;
 mod conflicts;
 use conflicts::KeptVersion;

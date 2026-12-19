@@ -168,21 +168,21 @@ fn the_pushed_commits_are_the_ones_git_lists_under_remote_commits_dated_before_t
 
     let root = root.to_str().unwrap();
     let by_git =
-        ctrlgit_core::ops::pushed_gitlinks_cli(root, "refs/heads/main", "origin", &["lib"])
-            .expect("git");
-    let in_process = ctrlgit_core::git::inproc_push::pushed_gitlinks(
-        root,
-        "refs/heads/main",
-        "origin",
-        &["lib"],
-    )
-    .expect("in process");
+        ctrlgit_core::ops::pushed_gitlinks_cli(root, "refs/heads/main", "origin").expect("git");
+    let in_process =
+        ctrlgit_core::git::inproc_push::pushed_gitlinks(root, "refs/heads/main", "origin")
+            .expect("in process")
+            .expect("few commits");
     assert_eq!(
         in_process.changed, by_git.changed,
         "the in-process read and git's disagree on what the push records"
     );
     assert_eq!(
-        in_process.changed.get("lib").map(|ids| ids.len()),
+        in_process
+            .changed
+            .iter()
+            .find(|(gitlink, _)| gitlink.path == "lib")
+            .map(|(_, ids)| ids.len()),
         Some(1),
         "only W's"
     );

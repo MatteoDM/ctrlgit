@@ -95,9 +95,9 @@ Why: git and staging, commit and checkout froze the window (`0da30d50`, `4fb7f92
 Rejected: blocking the window while git runs; running writes of one repository in parallel.
 
 Cost: every answer arrives frames later and is applied in `logic()`; answers that open a dialog go through
-`offer_modal`; threads must answer even after a panic (`repo_work::run_caught`). A few short writes are still made on
-the window thread (marking a conflict resolved, *Use this version*, rerere, three `git config` cards of Settings) and
-take the lock with `try_lock`.
+`offer_modal`; threads must answer even after a panic (`repo_work::run_caught`); a write that waited in the
+queue checks that what it was asked about is still there (a conflict saved behind a *Skip*). The last writes made on
+the window thread (the `git config` cards of Settings, marking a conflict resolved) left it with the 0.34.
 
 *Reconstructed from `0da30d50` (2026-10-22), `4fb7f92f` (2026-10-23), `adb9bf0d` (2026-11-07) and the `performance`
 skill.*

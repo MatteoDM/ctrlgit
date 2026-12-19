@@ -2389,7 +2389,7 @@ sottomodulo, o un sottomodulo spostato con `git mv` non ancora committato, sfugg
 Matteo (17/12/2026): i sottomoduli del `.gitmodules` del commit in cima al ramo spinto più quelli della working tree;
 la cartella per nome come git (il nome dal `.gitmodules` del commit, la cartella dal `.gitmodules` della working tree
 con quel nome, altrimenti il percorso). Limite detto nella guida: un sottomodulo aggiunto e tolto dentro i commit
-spinti resta fuori. Test: `submodule_push_first__a_branch_not_checked_out_that_records_a_submodule_is_checked`,
+spinti resta fuori (tolto dalla fase 6b, caso 62). Test: `submodule_push_first__a_branch_not_checked_out_that_records_a_submodule_is_checked`,
 `submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder`.
 
 ### 60. Il reword dell'ultimo commit a un'operazione ferma, e il reword in un'altra codifica (piano della 0.34, fase 4, 18/12/2026)
@@ -2455,3 +2455,48 @@ byte Latin-1), `tests/history_pages.rs`
 `graph_show__rows_are_utf8_whatever_i18n_log_output_encoding_says`), `tests/test_push_ops.rs`
 (`sync_push_refused__a_rewritten_latin1_commit_is_named_as_git_names_it`), `git/commit_text.rs` (i byte 0x80–0x9F,
 l'intestazione dopo un'altra).
+
+### 62. Un sottomodulo aggiunto e tolto dentro i commit spinti (piano della 0.34, fase 6b, 19/12/2026)
+
+`git push --recurse-submodules=check` guarda ogni gitlink che i commit spinti cambiano, non i sottomoduli che la cima
+ha ancora. Provato con Git 2.56: un sottomodulo aggiunto e poi tolto con la cartella rimasta è rifiutato; con la
+cartella tolta (`git rm`) passa, perché non c'è nulla da guardare; un repository aggiunto con `git add` senza
+`.gitmodules` è rifiutato; uno spostato con `git mv` conta anche per i commit registrati al percorso vecchio; un
+percorso non dichiarato che è il nome di un altro sottomodulo è saltato con un avviso. CtrlGit partiva dai percorsi
+dichiarati dal `.gitmodules` della cima e della working tree, e gli sfuggivano tre casi: l'aggiunto e tolto con la
+cartella rimasta, il repository senza `.gitmodules` e il percorso vecchio di uno spostato.
+
+**Regola decisa da Matteo (19/12/2026)**: ogni gitlink cambiato dai commit spinti, come git. Il nome viene dal
+`.gitmodules` del commit che lo cambia; la cartella da quello della working tree con quel nome, altrimenti il percorso,
+altrimenti la cartella col nome del sottomodulo. git guarda solo quest'ultima quando il nome non è più dichiarato:
+CtrlGit chiede anche dove git passa (nome diverso dal percorso, cartella rimasta), perché quel commit manca davvero, e
+per un gitlink del primo commit della storia, che git non guarda. Senza il `.gitmodules` sul disco vale quello
+dell'indice, poi di `HEAD`, come git. Un clone parziale senza traccia di sottomoduli non si controlla: senza gli alberi
+`git log --raw` li scaricherebbe un commit alla volta (300 commit, 302 `git fetch`, 6,4 s in locale; trovato dalla
+controrevisione). In
+process si leggono solo le cartelle che un commit cambia rispetto a ogni genitore; oltre 20 000 commit (un primo push)
+solo i percorsi dichiarati da qualche `.gitmodules` di quei commit. Test in `tests/submodule_push.rs`:
+`submodule_push_first__a_submodule_added_and_removed_in_the_pushed_commits_is_checked`,
+`submodule_push_first__the_only_submodule_added_and_removed_is_checked_too`,
+`submodule_push_first__a_submodule_moved_within_the_pushed_commits_is_one_check`,
+`submodule_push_first__a_repository_added_without_a_gitmodules_is_checked`,
+`submodule_push_first__each_commit_is_read_with_its_own_gitmodules`,
+`submodule_push_first__a_first_push_of_a_long_history_still_checks_its_submodules`,
+`submodule_push_first__a_gitmodules_missing_on_disk_is_read_from_the_index`,
+`submodule_push_first__a_treeless_clone_downloads_nothing_for_the_check`.
+
+### 63. Una risoluzione in coda dietro uno *Skip* (piano della 0.34, fase 6b, 19/12/2026)
+
+Con *Save*, le versioni tenute e *Mark resolved* nella coda del repository, un clic fatto mentre gira uno *Skip* o un
+*Continue* arriva dopo: se l'operazione si ferma di nuovo sullo stesso file, quello è un altro conflitto, e la
+risoluzione del passo prima ci finirebbe sopra, staged, senza che nessuno lo abbia visto (trovato dalla
+controrevisione, prima del commit).
+
+**Regola**: una scrittura in coda controlla che ciò per cui è stata chiesta ci sia ancora. Save e le versioni tenute
+portano le voci dell'indice con cui il conflitto è stato aperto (`ops::check_same_conflict`), *Mark resolved* il passo
+dell'operazione (`ops::operation_step`; per `git am` il numero della patch, `rebase-apply/next`); se sono cambiati,
+niente è scritto, lo si dice, e dopo un Save rifiutato il file si riapre com'è ora. Test:
+`conflict_save__e2e_a_save_behind_a_skip_leaves_the_next_step_in_conflict`,
+`conflict_mark_resolved__e2e_behind_a_skip_nothing_is_marked`,
+`conflict_mark_resolved__e2e_behind_a_skipped_patch_nothing_is_marked`,
+`conflict_save__e2e_refused_over_another_conflict_the_file_opens_as_it_is_now`.

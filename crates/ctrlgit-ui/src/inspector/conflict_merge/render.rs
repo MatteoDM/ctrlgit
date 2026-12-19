@@ -177,7 +177,7 @@ pub fn render_conflict_merge(
         render_divider(ui, state, panes_top, room);
         state.refresh_layout();
         let active_locked = state.layout.edited.get(state.active_conflict).copied().unwrap_or(false);
-        render_output_toolbar(ui, state, !active_locked, &mut action);
+        render_output_toolbar(ui, state, !active_locked && !state.being_written, &mut action);
         render_ai_summary(ui, state, &mut action);
         render_ai_note(ui, state, &mut action);
         let (typed, ai_in_view) = {
@@ -194,7 +194,14 @@ pub fn render_conflict_merge(
                         "\u{E3B4} Output edited by hand: the conflicts you typed in keep your text, the others can still be picked."
                     },
                 );
-                if ui.small_button("Discard edits").clicked() {
+                if ui
+                    .add_enabled(
+                        !state.being_written,
+                        egui::Button::new("Discard edits").small(),
+                    )
+                    .on_disabled_hover_text(KEEPING)
+                    .clicked()
+                {
                     state.rebuild_proposal();
                     state.ai = AiMerge::default();
                 }
@@ -503,6 +510,10 @@ fn render_header(
                     format!("Waiting for {tool}…"),
                     format!("Save and close {tool} to come back here"),
                 ),
+                (Some(tool), false) if state.being_written => (
+                    format!("Open in {tool}"),
+                    "This file is being saved or replaced: wait until that ends".to_string(),
+                ),
                 (Some(tool), false) => (
                     format!("Open in {tool}"),
                     format!(
@@ -515,7 +526,10 @@ fn render_header(
                 ),
             };
             if ui
-                .add_enabled(!state.external_running && !link, egui::Button::new(label))
+                .add_enabled(
+                    !state.external_running && !link && !state.being_written,
+                    egui::Button::new(label),
+                )
                 .on_hover_text(hover.as_str())
                 .on_disabled_hover_text(hover)
                 .clicked()
@@ -686,6 +700,8 @@ fn output_actions(
         let open = resolved < total;
         let why_not = if state.ai_running() {
             "Waiting for the answer"
+        } else if state.being_written {
+            "This file is being saved or replaced: wait until that ends"
         } else {
             state
                 .ai_refusal()
@@ -693,7 +709,10 @@ fn output_actions(
         };
         if ui
                 .add_enabled(
-                    open && !state.ai_running() && state.ai_refusal().is_none(),
+                    open
+                        && !state.ai_running()
+                        && !state.being_written
+                        && state.ai_refusal().is_none(),
                     egui::Button::new(label).min_size(vec2(width, 0.0)),
                 )
                 .on_hover_text("Ask the AI for the conflicts still open. You confirm what is sent, and the answer goes in the Output for you to review")
@@ -1547,6 +1566,9 @@ pub(super) fn output_text_id() -> egui::Id {
 
 /// While the list of words is open it has the keys it uses, before the text box sees them.
 fn take_completion_keys(ui: &Ui, state: &mut ConflictEditorState, text_id: egui::Id) {
+    if state.being_written {
+        state.completion = None;
+    }
     if state.completion.is_none() {
         return;
     }
@@ -1657,7 +1679,14 @@ fn render_output_editor(
             if std::mem::take(&mut state.fresh_output) {
                 ui.data_mut(|data| data.remove::<egui::text_edit::TextEditState>(text_id));
             }
-            let output = egui::TextEdit::multiline(&mut state.proposal)
+            // Read only while it is written to the file: what is typed then would be lost.
+            let mut as_it_is = state.proposal.as_str();
+            let text: &mut dyn egui::TextBuffer = if state.being_written {
+                &mut as_it_is
+            } else {
+                &mut state.proposal
+            };
+            let output = egui::TextEdit::multiline(text)
                 .id(text_id)
                 .code_editor()
                 .frame(Frame::NONE)
@@ -1678,7 +1707,9 @@ fn render_output_editor(
                 // Typing invalidates where unresolved conflicts sat; the layout is rebuilt next frame.
                 ui.ctx().request_repaint();
             }
-            show_completion(ui, &mut state.completion, &mut state.proposal, &output, text_id.with("completion"), text_id);
+            if !state.being_written {
+                show_completion(ui, &mut state.completion, &mut state.proposal, &output, text_id.with("completion"), text_id);
+            }
 
             // Ctrl+F starts from the text selected here, when it is part of a line.
             if std::mem::take(&mut state.find.view.find.prefill)

@@ -1,6 +1,7 @@
 //! Reading the repository again: full and cheap refreshes, the next pages of the history, the
 //! automatic fetch, and what the graph hides or shows alone (muted refs, solo).
 
+use super::conflict_opening::{ConflictWanted, OpeningAs};
 use super::*;
 
 /// Set by a test: the thread that reads a page of the history panics.
@@ -511,10 +512,17 @@ impl CtrlGitApp {
     }
 
     pub(super) fn refresh_selected_working_diff(&mut self, repo: &RepoState) -> Option<String> {
+        if let Some(opening) = self.conflict_opening.as_mut() {
+            opening.refreshed = true;
+        }
         // The open file is no longer conflicted (operation aborted or skipped, here or from a
         // terminal): there is nothing left to merge, so the editor closes back to the graph.
         if let Some(editor) = self.inspector_state.conflict_editor.as_ref() {
             let path = editor.path.clone();
+            // Another conflict is being read in its place: looked at once that ends.
+            if self.conflict_opening.is_some() {
+                return None;
+            }
             // Read while a skip or a continue runs, between its reset and its next stop: the
             // file may be in conflict again in a moment. Decided once the action is done.
             // This repository's only: a job of another one never ends here, nor asks for this
@@ -541,29 +549,16 @@ impl CtrlGitApp {
                 _ if opened_at_the_stop => self.inspector_state.conflict_editor_step = step,
                 None if step.is_none() => {}
                 shown if step.as_ref() != shown.as_ref() => {
-                    self.inspector_state.conflict_editor_step = step;
-                    match new_conflict_editor(
-                        &self.repo_root,
-                        &path,
-                        self.config.conflicts_auto_resolve,
-                    ) {
-                        Ok(mut fresh) => {
-                            let editor = self
-                                .inspector_state
-                                .conflict_editor
-                                .as_ref()
-                                .expect("checked above");
-                            fresh.external_tool = editor.external_tool.clone();
-                            fresh.file_position = editor.file_position;
-                            self.inspector_state.conflict_editor = Some(fresh);
-                        }
-                        Err(error) => {
-                            self.inspector_state.conflict_editor = None;
-                            self.inspector_state.conflict_editor_step = None;
-                            self.inspector_state.selected_file = None;
-                            return Some(format!("Could not open conflict: {error}"));
-                        }
-                    }
+                    self.inspector_state.conflict_editor_step = step.clone();
+                    self.open_in_merge_tool_at(
+                        ConflictWanted::File(path),
+                        OpeningAs {
+                            keep_tab: true,
+                            replaces: true,
+                            ..Default::default()
+                        },
+                        step,
+                    );
                 }
                 _ => {}
             }

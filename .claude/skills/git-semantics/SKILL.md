@@ -539,6 +539,12 @@ disk is marked resolved with `git rm --cached`. Tests: `tests/conflict_sides.rs`
 `e2e_a_side_kept_over_a_changed_file_says_the_file_is_in_the_bin`,
 `e2e_restart_conflicts_says_where_the_resolution_goes_and_bins_it`.
 
+**A resolution waiting in the queue.** A Save, a version kept or a *Mark resolved* queued behind a skip or a continue
+may find another step's conflict of the same file: the job compares the index entries the conflict was opened with
+(`ops::check_same_conflict`) or the operation's step (`ops::operation_step`) and writes nothing when they changed.
+Tests: `conflict_save__e2e_a_save_behind_a_skip_leaves_the_next_step_in_conflict`,
+`conflict_mark_resolved__e2e_behind_a_skip_nothing_is_marked`; GIT_SEMANTICS_AUDIT.md, 63.
+
 **AI on conflicts.** The content of a conflicted file leaves the machine only after a confirmation
 for that file, every time (`PromptModal::ResolveWithAi`), never on a thread of the UI, and with
 only the conflicts still open. `ai::prepare_conflicts` decides everything before asking: one
@@ -765,13 +771,17 @@ branches passes), but commit by commit where git passes a whole submodule, and a
 branch holding the commits, else the only one; none, nothing is pushed; an upstream on another
 remote is kept; a refusal there is the submodule's, `is_submodule_push_failure`, never the parent's
 *Push Rejected*), *Push Anyway*, *Cancel*; an answer for a repository no longer shown pushes nothing.
-`push.recurseSubmodules` or `submodule.recurse` set, to any value, leaves it to git. The submodules
-are read as git reads them for a push: from the `.gitmodules` of the pushed branch's tip (a *Push
-To…* of a branch not checked out), each in the folder the working tree's `.gitmodules` gives its
-name, else its path, plus the working tree's (`submodule_folders`); one added and removed within
-the pushed commits stays out (said in the guide). Tests:
+`push.recurseSubmodules` or `submodule.recurse` set, to any value, leaves it to git. Every
+gitlink those commits change is looked at, as git does, whatever the pushed tip still has (added and removed again
+within them, moved, or with no `.gitmodules`: `inproc_push::gitlinks_changed`, `pushed_gitlinks_cli`), named by the
+`.gitmodules` of the commit that changes it and checked in the folder the working tree's `.gitmodules` gives that name,
+else its path, else the folder of its name (`folder_of`); past `MAX_WALKED` commits only the paths some `.gitmodules`
+of them declares, and in a partial clone with no trace of submodules nothing: git would download the trees a commit at
+a time. GIT_SEMANTICS_AUDIT.md, 62. Tests:
 `submodule_push_first__a_branch_not_checked_out_that_records_a_submodule_is_checked`,
-`submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder`. Tests in
+`submodule_push_first__a_submodule_moved_since_the_pushed_commit_is_checked_in_its_folder`,
+`submodule_push_first__a_submodule_added_and_removed_in_the_pushed_commits_is_checked`,
+`submodule_push_first__a_repository_added_without_a_gitmodules_is_checked`. Tests in
 `tests/submodule_push.rs`, `e2e_a_push_whose_submodule_commit_is_on_no_remote_asks_first` and its
 neighbours.
 

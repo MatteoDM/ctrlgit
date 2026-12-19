@@ -620,6 +620,7 @@ fn conflict_use_side__e2e_a_file_added_on_one_side_is_kept_as_the_file() {
                             .any(|file| file.path == "b.txt")
                     })
             });
+            d.settle();
             let said = d
                 .app
                 .status_message

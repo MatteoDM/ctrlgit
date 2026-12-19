@@ -304,6 +304,22 @@ fn rebase_waits_for_user(git_dir: &Path) -> bool {
         .unwrap_or(false)
 }
 
+/// The step an operation in progress stopped at: its kind, the commit and its number. Never the
+/// branches it names: a fetch that moves `origin/main` meanwhile leaves the same step.
+pub fn step_name(kind: &str, detail: Option<&OperationDetail>) -> String {
+    format!(
+        "{kind}:{}:{:?}",
+        detail.and_then(|d| d.commit.as_deref()).unwrap_or(""),
+        detail.and_then(|d| d.current_step),
+    )
+}
+
+/// The [`step_name`] of the operation in progress in `root` now, if one is.
+pub fn operation_step(root: &str) -> Option<String> {
+    let kind = crate::git::gitdir::detect_operation(Path::new(root))?;
+    Some(step_name(&kind, operation_detail(root, &kind).as_ref()))
+}
+
 /// [`operation_detail`] of the operation `kind` in progress, if any, with whether the staged
 /// files of its step are resolutions ([`has_resolutions`]), read only when that can matter:
 /// nothing in conflict, and something staged (`working`) or a rebase that waits for the user.
@@ -394,6 +410,15 @@ fn operation_steps(root: &str, git_dir: &Path, kind: &str) -> (Option<usize>, Op
                 return (Some(c.clamp(1, t)), Some(t));
             }
             (None, None)
+        }
+        "am" => {
+            let number = |name: &str| read(name).and_then(|s| s.trim().parse::<usize>().ok());
+            match (number("rebase-apply/next"), number("rebase-apply/last")) {
+                (Some(current), Some(total)) if total > 0 => {
+                    (Some(current.clamp(1, total)), Some(total))
+                }
+                _ => (None, None),
+            }
         }
         "cherry-pick" | "revert" => {
             if let Some(todo) = read("sequencer/todo") {
