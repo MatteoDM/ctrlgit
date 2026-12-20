@@ -43,8 +43,10 @@ trusting the new one need.
 - **Undo**: open the other repository again; nothing changes on disk.
 - **After**: the repository gets a tab at the end (or the one it already has: a repository is never in two tabs), is
   added to the recent repositories (at most 15) and to the category *Repositories* when it is in none, and becomes
-  `ctrlgit.lastOpenedRepo`. With *Auto-open in editor* on, it opens in the external editor too. What the repository left
-  was asking (its dialogs, its windows, a palette pick) closes and the status bar names it.
+  `ctrlgit.lastOpenedRepo`; so is one CtrlGit is started with (`ctrlgit <folder>`, or in its folder with nothing to
+  reopen), and the settings are saved then, while the one it reopens by itself moves nothing. With *Auto-open in
+  editor* on, it opens in the external editor too. What the repository left was asking (its dialogs, its windows, a
+  palette pick) closes and the status bar names it.
 - **Refuses**: a folder in no repository: "Not opened: <name> is not a Git repository (<folder>)"; a bare repository:
   "Not opened: a bare repository, with no working tree to show (<folder>). To work on it, clone it (File > Clone
   Repository) and open the clone."; a repository deleted or moved since it was listed: "<path> is no longer a Git
@@ -59,6 +61,7 @@ trusting the new one need.
   `e2e_tests/repos.rs::e2e_a_dropped_or_picked_folder_follows_one_rule_and_runs_no_failing_git`,
   `e2e_tests/repos.rs::e2e_a_folder_with_no_git_of_its_own_never_opens_unasked`,
   `e2e_tests/layout.rs::e2e_file_opens_a_repository_once_and_help_checks_for_updates`,
+  `e2e_tests/repos.rs::repo_open__e2e_a_repository_given_at_start_enters_the_recent_ones`,
   `e2e_tests/window_thread.rs::repo_open__e2e_switching_tabs_reads_no_git_setting_on_the_window_thread`,
   `e2e_tests/budgets.rs::repo_open__e2e_the_git_processes_do_not_grow_with_the_submodules`,
   `crates/ctrlgit-core/tests/many_submodules.rs::repo_open__the_git_processes_of_the_first_read_do_not_grow_with_the_submodules`.
@@ -74,7 +77,8 @@ Acceptance:
       keeps the merge tool as it was.
 - [ ] A recent repository deleted since is removed from the list with "<path> is no longer a Git repository; removed
       from the list".
-- [ ] After opening, `ctrlgit.recentRepos` starts with it and holds at most 15 entries.
+- [ ] After opening, `ctrlgit.recentRepos` has it, first when it was not there, and holds at most 15 entries,
+      also when it was given on the command line.
 - [ ] A repository with 600 submodules opens with as many git processes as one with two, the trust check included.
 - [ ] With *Read backend: Git only*, switching to a tab starts no git on the window's thread; *Sign* is ticked once
       the read of a repository with `commit.gpgSign=true` lands.
@@ -926,7 +930,20 @@ them and asks.
   --list --includes --show-origin -z` that includes the settings and `.gitmodules` of each (`trust_batch.rs`); and a
   look at the hooks folders. A submodule whose files include others or whose `.git` is a link, or whose settings git may read in another way on its
   own (a format or an extension that changes the read, settings per worktree, a file git cannot parse), is asked with a
-  git of its own, and nothing is taken from a git that failed. A read that fails counts as running something.
+  git of its own, and nothing is taken from a git that failed. A read that fails counts as running something, and so
+  does, on Linux, a `.git` that leads through `/proc` (the file or link itself, or the `commondir`, `config`,
+  `config.worktree`, `hooks`, `modules`, `branches` or `remotes` in it, one hook, one file of `branches/` or
+  `remotes/`, a `core.worktree`, a submodule's `.git` or Git folder: `gitdir::leads_through_proc`): `/proc/self/cwd`
+  is another folder for each program, so what CtrlGit reads there is not what git runs, and an answer is never kept
+  for it (`trust::check_key`). It is said *(could not be read: its .git goes through /proc, which is another folder
+  for each program)* and nothing of it is read. So does, on every system, what a checkout
+  in one of the repository's working trees can change (`gitdir::CheckedOut`), as another branch may have a program
+  there: one of those names, a hook or `.git` itself that is a link to a working tree, to nothing or into the Git
+  folder (*<name> (could not be read: a link to the working tree, to nothing or to a file git writes: what it leads to
+  can change)*, a hook as *<hook> -> <target>*), also a hook with Git LFS's text; a link of a working tree on the way
+  a `.git` file names; a Git folder kept in its own working tree under another name than `.git` (not a bare one with
+  its worktrees beside it). Any `include.path` of its own counts. A link to a place no checkout writes is followed and
+  read.
 - **Thread**: background (`ctrlgit-trust-check`); the repository shown stays meanwhile; the question waits for any
   dialog on screen.
 - **Danger**: Confirm, because the repository's programs then run at every read.
@@ -951,6 +968,11 @@ them and asks.
   `many_submodules.rs::repo_trust__a_submodule_folder_a_checkout_deleted_leaves_its_settings_readable`,
   `many_submodules.rs::repo_trust__a_submodule_cannot_take_back_what_git_lists_of_it`,
   `many_submodules.rs::repo_trust__a_git_folder_behind_a_link_is_read_where_git_reads_it`,
+  `repo_trust_what_git_takes.rs::repo_trust__a_dot_git_that_goes_through_proc_is_asked_about`,
+  `repo_trust_what_git_takes.rs::repo_trust__a_link_a_checkout_can_change_is_asked_about`,
+  `repo_trust_what_git_takes.rs::repo_trust__a_link_is_asked_about_only_by_the_trees_a_checkout_writes`,
+  `repo_trust_what_git_takes.rs::repo_trust__a_dot_git_a_checkout_can_lead_elsewhere_is_asked_about`,
+  `repo_trust_what_git_takes.rs::repo_trust__a_bare_git_folder_of_a_submodule_in_the_tree_is_asked_about`,
   `many_submodules.rs::repo_trust__a_git_folder_left_whose_working_tree_is_elsewhere_is_said_not_read`.
 
 Acceptance:
@@ -966,5 +988,6 @@ Acceptance:
       lists.
 - [ ] A branch without a submodule checked out, its folder gone and its Git folder still in `.git/modules`, brings no
       question by itself; one whose `core.worktree` leads to a missing folder outside the repository is said not read.
+- [ ] On Linux, a `.git` file that says `gitdir: /proc/self/cwd/g` asks, and the question says it could not be read.
 - [ ] `remote.origin.url = ../remote.git` is listed with *(a path or an unknown scheme can make git run a program)*;
       `remote.origin.pushurl = --receive-pack=evil` with *(read as an option, it makes git run a program)*.

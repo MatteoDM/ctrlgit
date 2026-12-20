@@ -300,11 +300,9 @@ commands.
   (`Driver::layout_problems`).*
 - **R10.6** Colors and sizes come from the theme (`theme.rs`: `text_muted()`, `danger()`, `RADIUS*`, `list_row_h()`,
   `icon_px()`); buttons from `buttons.rs`, icons from `icons.rs`. *Source: the `add-git-operation` and
-  `feature-completeness` skills.* *Target: `Color32::from_rgb`/`from_rgba_unmultiplied` still appear outside
-  `theme.rs` in 15 files (checked 2026-12-13: the avatar, syntax, terminal and splash palettes, which are data, one
-  e2e test, and literal tints in `reflog_view.rs`, `blame_view.rs`, `file_tree.rs`, `prompt_modal.rs`,
-  `graph/canvas.rs`, `inspector/mod.rs`, `code_view.rs`, `hex_diff.rs`, `image_diff.rs`, `markdown/images.rs`); a file
-  changed anyway moves its literals to theme tokens.*
+  `feature-completeness` skills.* A faint background is a color of the theme at an alpha (`theme::tint`).
+  *Enforced: `rule_r10_6__colors_are_the_theme_s` (`crates/ctrlgit-ui/tests/theme_colors.rs`), which lists the files with colors of
+  their own and why (avatars, syntax, terminal, splash, file types, the blame's age, BEFORE and AFTER over a picture).*
 - **R10.7** Labels use the icon font, never emoji. *Source: project choice.* *Enforced:
   `labels_use_the_icon_font_not_emoji` (`crates/ctrlgit-ui/src/icons.rs`).*
 - **R10.8** A dialog opens only through `open_dialog(root, …)`, with the repository where its action started; what its

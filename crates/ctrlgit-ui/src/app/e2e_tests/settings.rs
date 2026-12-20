@@ -2343,7 +2343,8 @@ fn lfs_pull__the_git_lfs_page_has_one_button_that_pulls() {
 
 /// What a description of the Settings promised and the code did not do (interface review 0.33,
 /// D5): dates shown relative, a zoom only at startup, an autostash only for a rebase, a diff
-/// that went with no confirmation whatever Ask before sending said.
+/// that went with no confirmation whatever Ask before sending said. The same of the tooltips the
+/// documents' pass of 16/12/2026 found wrong, wherever they are.
 #[test]
 #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 fn settings_open__no_description_promises_what_the_code_does_not_do() {
@@ -2360,6 +2361,11 @@ fn settings_open__no_description_promises_what_the_code_does_not_do() {
             "Preview / Source",
             "Editor → Font size",
             "Help > ",
+            // Selected lines are staged from the diff with the hidden changes.
+            "staging single lines then needs it on",
+            // `diff.guitool` and `merge.guitool` come first.
+            "its diff.tool (else merge.tool)",
+            "Empty uses git's diff.tool",
         ] {
             if text.contains(false_text) {
                 found.push(format!("{}: {false_text}", entry.path().display()));
@@ -2367,6 +2373,17 @@ fn settings_open__no_description_promises_what_the_code_does_not_do() {
         }
     }
     assert!(found.is_empty(), "{found:?}");
+    // The stash gets a message of its own; *Put Back* deletes the folders the checkout made too.
+    assert!(
+        crate::labels::QUICK_STASH_DOES.contains(crate::labels::QUICK_STASH_MESSAGE),
+        "{}",
+        crate::labels::QUICK_STASH_DOES
+    );
+    let put_back =
+        fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/app/half_done.rs"))
+            .unwrap();
+    assert!(!put_back.contains("git clean -f,"));
+    assert!(put_back.contains("git clean -fd,"));
 }
 
 /// Bitbucket and Azure DevOps, never tried with a real account, say *Preview* wherever the
@@ -2457,6 +2474,48 @@ fn account_connect__e2e_bitbucket_and_azure_devops_say_preview_where_the_service
             d.settle();
             assert_eq!(d.count_text("Preview"), 4, "{:?}", d.visible_labels());
             let problems = d.layout_problems();
+            assert!(problems.is_empty(), "{problems:#?}");
+
+            // The accounts an SSH key is added to, and the account a repository is created on
+            // (the targeted review of 0.33, minor 12).
+            use ctrlgit_core::hosting::HostingKind;
+            for kind in [HostingKind::Bitbucket, HostingKind::GitLab] {
+                let account = d.app.config.integrations.cloud_account_mut(kind);
+                let account = account.expect("a cloud account");
+                account.enabled = true;
+                account.token = "t0ken".into();
+            }
+            d.app.settings_state.active_category = crate::settings::SettingsCategory::Ssh;
+            // Tall enough for the card of the accounts, at the end of the page.
+            d.viewport = vec2(1440.0, 2400.0);
+            d.settle();
+            assert_eq!(d.count_text("Preview"), 1, "{:?}", d.visible_labels());
+            d.viewport = vec2(1440.0, 900.0);
+            d.app.active_tab = AppTab::Graph;
+            d.settle();
+            let before = d.texts.clone();
+            d.key(Key::O, Modifiers::CTRL | Modifiers::SHIFT);
+            d.click_label("Init");
+            d.click_label("Create on a service");
+            d.settle();
+            let marks = d.count_text("Preview");
+            d.click_label("Choose…");
+            d.settle();
+            assert_eq!(
+                d.count_text("Preview"),
+                marks + 1,
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Bitbucket.org");
+            d.settle();
+            assert_eq!(
+                d.count_text("Preview"),
+                marks + 1,
+                "beside the account chosen: {:?}",
+                d.visible_labels()
+            );
+            let problems = d.overlay_problems(&before);
             assert!(problems.is_empty(), "{problems:#?}");
         }
     );

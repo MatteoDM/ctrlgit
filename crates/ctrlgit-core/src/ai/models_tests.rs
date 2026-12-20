@@ -238,6 +238,64 @@ fn ai_models__antigravity_lists_each_name_of_agy_models_as_it_is() {
 }
 
 #[test]
+fn ai_models__a_sign_in_with_a_link_is_not_a_list_of_models() {
+    let asked = "Sign in to continue:\nhttps://accounts.example.com/o/oauth2/agy\nDone\n";
+    assert_eq!(ids(&agy_models(asked)), Vec::<&str>::new());
+    let error = listed_by_agy(asked, "").expect_err("signed out");
+    assert!(error.contains("Sign in to continue"), "{error}");
+    // The list that comes after it is still read.
+    assert_eq!(
+        ids(&agy_models(&format!(
+            "{asked}gemini-5-x   Gemini 5\nauto\n"
+        ))),
+        ["gemini-5-x", "auto"]
+    );
+}
+
+#[test]
+fn ai_models__codex_is_read_past_what_it_prints_around_its_catalog() {
+    let text = "WARNING: proceeding, even though we could not update PATH: {denied}\n\
+        {\"models\":[{\"slug\":\"gpt-next\",\"display_name\":\"GPT Next\"}]}\nDone.\n";
+    assert_eq!(ids(&codex_models(text).expect("the catalog")), ["gpt-next"]);
+    assert!(codex_models("{not json}\n{\"error\":\"x\"}\n").is_err());
+}
+
+#[test]
+fn ai_models__a_list_whose_cursor_does_not_move_is_asked_once_more_and_not_repeated() {
+    let page = |_| {
+        answer(
+            200,
+            r#"{"data":[{"type":"model","id":"claude-opus-5-5"}],"has_more":true,"last_id":"claude-opus-5-5"}"#,
+        )
+    };
+    let server = Server::answering((0..4).map(page).collect());
+    let config = settings(
+        AiProvider::Claude,
+        &format!("{}/v1/messages", server.base),
+        "sk-ant-test",
+    );
+    let models = list_ai_models(&config).expect("the list");
+    assert_eq!(ids(&models), ["claude-opus-5-5"]);
+    assert_eq!(server.requests().len(), 2);
+
+    let page = |_| {
+        answer(
+            200,
+            r#"{"models":[{"name":"models/gemini-5-x","supportedGenerationMethods":["generateContent"]}],"nextPageToken":"again"}"#,
+        )
+    };
+    let server = Server::answering((0..4).map(page).collect());
+    let config = settings(
+        AiProvider::Gemini,
+        &format!("{}/v1beta", server.base),
+        "gemini-test",
+    );
+    let models = list_ai_models(&config).expect("the list");
+    assert_eq!(ids(&models), ["gemini-5-x"]);
+    assert_eq!(server.requests().len(), 2);
+}
+
+#[test]
 fn ai_models__codex_lists_its_catalog_without_the_hidden_ones_in_its_order() {
     let text = r#"{"models":[
         {"slug":"gpt-6.2-sol","display_name":"GPT-6.2-Sol","visibility":"list","priority":2},

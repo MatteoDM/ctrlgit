@@ -3654,13 +3654,14 @@ fn graph_commit_menu__has_only_what_acts_on_the_commit() {
 
 /// The targeted review of 0.33, decision D4: a stash's row has no fast-forward, merge, rebase or
 /// reset of the branch to the stash's commit (a merge commit whose parent is the index), whose
-/// menu the graph would otherwise offer as for any commit ahead of the branch. A commit's row
-/// still has them.
+/// menu the graph would otherwise offer as for any commit ahead of the branch. Nor a cherry-pick
+/// or a revert of it (0.34 plan, phase 8): *Apply Stash* is the way. A commit's row still has
+/// them, and with a stash among the commits selected both say why they are off.
 #[test]
 #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
-fn graph_commit_menu__a_stash_row_offers_no_fast_forward_merge_rebase_or_reset() {
+fn graph_commit_menu__a_stash_row_offers_nothing_that_takes_its_commit_for_one_of_the_history() {
     run_isolated!(
-        "graph_commit_menu__a_stash_row_offers_no_fast_forward_merge_rebase_or_reset",
+        "graph_commit_menu__a_stash_row_offers_nothing_that_takes_its_commit_for_one_of_the_history",
         |area| {
             let repo = fixture_repo(area);
             git(&repo, &["stash", "push", "-q", "-m", "parked work"]);
@@ -3681,6 +3682,8 @@ fn graph_commit_menu__a_stash_row_offers_no_fast_forward_merge_rebase_or_reset()
                             || l.contains("Merge into 'older'")
                             || l.contains("Rebase 'older' onto this")
                             || l.contains(&crate::labels::reset_to_here("older"))
+                            || l.contains("Cherry-Pick 1 commit(s)")
+                            || l.contains("Revert 1 commit(s)")
                     })
                     .collect::<std::collections::BTreeSet<_>>()
                     .into_iter()
@@ -3698,10 +3701,32 @@ fn graph_commit_menu__a_stash_row_offers_no_fast_forward_merge_rebase_or_reset()
             d.key(Key::Escape, Modifiers::NONE);
             d.settle();
 
-            // `second`, a commit ahead of `older`: all four.
+            // `second`, a commit ahead of `older`: all six.
             d.context_click_label("second");
             d.settle();
-            assert_eq!(offered(&d).len(), 4, "{:?}", d.visible_labels());
+            assert_eq!(offered(&d).len(), 6, "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            // Both selected.
+            d.click_label("second");
+            d.settle();
+            let stash = text_rect(&d, "parked work").center();
+            d.ctrl_click(stash);
+            d.settle();
+            d.context_click_label("second");
+            d.settle();
+            assert!(d.has("2 commits selected"), "{:?}", d.visible_labels());
+            let at = text_rect(&d, "\u{E830} Cherry-Pick 2 commit(s)...").center();
+            hover(&mut d, at);
+            for _ in 0..45 {
+                d.step(Vec::new());
+            }
+            assert!(
+                d.has("A stash is selected: apply it from STASHES"),
+                "{:?}",
+                d.visible_labels()
+            );
         }
     );
 }

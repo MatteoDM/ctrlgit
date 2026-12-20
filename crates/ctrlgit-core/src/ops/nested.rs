@@ -44,9 +44,9 @@ impl NestedTrust {
 
     /// The commands the repository at `dir` would run that are not allowed, with the
     /// [`NestedTrust::check_key`] to keep the answer under (`None` when it is trusted, nothing to
-    /// keep; or when it has none: then its commands are not read and it counts as running some). Empty when it may run them, or runs none. At most one `git
-    /// config --list` (and one per submodule of it, as [`crate::trust::commands_run_by`]), none
-    /// when known already.
+    /// keep; or when it has none: then its commands are not read and it counts as running some).
+    /// Empty when it may run them, or runs none. At most one `git config --list` (and one per
+    /// submodule of it, as [`crate::trust::commands_run_by`]), none when known already.
     pub fn commands_of(&self, dir: &str) -> (Option<String>, Vec<RepoCommand>) {
         let not_read = || {
             vec![RepoCommand {
@@ -54,9 +54,6 @@ impl NestedTrust {
                 command: "(could not be read)".to_string(),
                 kind: crate::trust::CommandKind::Runs,
             }]
-        };
-        let Some(key) = Self::check_key(dir) else {
-            return (None, not_read());
         };
         // Trusted by the user, as when it is opened: a linked worktree with settings of its own
         // has a key of its own ([`crate::trust::trust_key`]).
@@ -66,6 +63,9 @@ impl NestedTrust {
             // Nothing found to keep: a trust forgotten later asks again.
             return (None, Vec::new());
         }
+        let Some(key) = Self::check_key(dir) else {
+            return (None, not_read());
+        };
         if self.checked.contains(&key) {
             return (Some(key), Vec::new());
         }

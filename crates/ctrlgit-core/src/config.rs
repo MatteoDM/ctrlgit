@@ -1379,6 +1379,13 @@ impl AppConfig {
         }
     }
 
+    /// A repository opened enters the recent ones (at most 15) and, when it is in none, a
+    /// category.
+    pub fn list_opened_repo(&mut self, repo_path: &str) {
+        self.ensure_repo_in_group(repo_path, None);
+        self.recent_repos.truncate(15);
+    }
+
     pub fn ensure_repo_in_group(&mut self, repo_path: &str, group_name: Option<&str>) {
         let path = plain_path(repo_path);
         if !self.recent_repos.contains(&path) {
@@ -1841,7 +1848,14 @@ fn migrate_config_object(file: &mut serde_json::Map<String, serde_json::Value>) 
     // Antigravity's are cleared (a custom endpoint `cli://agy` is Antigravity); OpenAI's waits
     // for the key, which says whether the API or a CLI took the requests
     // (`AiConfig::settle_model_of_an_older_version`). No model name is compared.
-    if version < 4
+    //
+    // An older CtrlGit that opens a file of version 4 keeps that number and fills the models with
+    // its own defaults again; every save writes the version of the application, which tells.
+    let saved_by_an_older_app = file
+        .get("ctrlgit.appVersion")
+        .and_then(|v| v.as_str())
+        .is_some_and(|app| crate::update_check::is_newer("0.33.0", app));
+    if (version < 4 || saved_by_an_older_app)
         && let Some(serde_json::Value::Object(ai)) = file.get_mut("ctrlgit.ai")
     {
         let agy_endpoint = ai
@@ -2893,8 +2907,8 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
 /// Whether the keychain gave its answer about the keys of an earlier session, for the model of
 /// an OpenAI file of before 0.33 ([`crate::ai::AiConfig::settle_model_of_an_older_version`]):
 /// read, or known to hold nothing because there is none (no Secret Service, no keychain in
-/// use). Not while it is read, nor when it did not answer in time or is locked: it may still
-/// hold the key, and the model then waits for a later start. Waiting on a machine with no
+/// use). Not while it is read, nor when it did not answer in time, is locked or refused: it may
+/// still hold the key, and the model then waits for a later start. Waiting on a machine with no
 /// keychain kept the model forever (the targeted review of 0.33, minor 27, and its
 /// counter-review).
 pub(crate) fn keychain_answered(status: &crate::secrets::SecretsStatus) -> bool {
@@ -2902,13 +2916,19 @@ pub(crate) fn keychain_answered(status: &crate::secrets::SecretsStatus) -> bool 
         crate::secrets::SecretsStatus::Loading => false,
         crate::secrets::SecretsStatus::Keychain => true,
         crate::secrets::SecretsStatus::SessionOnly(why) => {
-            !why.contains(crate::credential_cache::KEYCHAIN_DID_NOT_ANSWER)
-                && !why
-                    .to_lowercase()
-                    .split(|c: char| !c.is_alphanumeric())
-                    .any(|word| word == "locked")
+            keychain_may_not_hold(why, cfg!(any(windows, target_os = "macos")))
         }
     }
+}
+
+/// Whether a keychain that failed with `why` holds nothing: there is none. Where the system
+/// always has one (`always_there`: macOS, Windows), any failure of it leaves the key in it.
+fn keychain_may_not_hold(why: &str, always_there: bool) -> bool {
+    if always_there {
+        return why == crate::secrets::NO_KEYCHAIN_IN_USE;
+    }
+    !why.contains(crate::credential_cache::KEYCHAIN_DID_NOT_ANSWER)
+        && !why.contains(crate::credential_cache::KEYCHAIN_NO_ACCESS)
 }
 
 #[cfg(test)]
@@ -3455,22 +3475,35 @@ mod tests {
         assert!(!keychain_answered(&SecretsStatus::Loading));
         assert!(keychain_answered(&SecretsStatus::Keychain));
         assert!(keychain_answered(&SecretsStatus::SessionOnly(
-            "no keychain in use".into()
+            crate::secrets::NO_KEYCHAIN_IN_USE.into()
         )));
-        assert!(keychain_answered(&SecretsStatus::SessionOnly(
-            "Platform secure storage failure: The name org.freedesktop.secrets was not provided"
-                .into()
-        )));
+        assert!(keychain_may_not_hold(
+            "Platform failure: The name org.freedesktop.secrets was not provided",
+            false
+        ));
         assert!(!keychain_answered(&SecretsStatus::SessionOnly(
             crate::credential_cache::KEYCHAIN_DID_NOT_ANSWER.into()
         )));
-        assert!(!keychain_answered(&SecretsStatus::SessionOnly(
-            "the collection is locked".into()
-        )));
-        // "locked" as a word, not inside another one.
-        assert!(keychain_answered(&SecretsStatus::SessionOnly(
-            "access blocked by policy".into()
-        )));
+        // Told by the kind of the error, whatever the desktop's words: a collection locked, a
+        // request to unlock it dismissed.
+        for why in ["the collection is locked", "prompt dismissed", "è bloccato"] {
+            let said = crate::credential_cache::keychain_error(keyring::Error::NoStorageAccess(
+                why.into(),
+            ));
+            assert!(
+                !keychain_answered(&SecretsStatus::SessionOnly(said.clone())),
+                "{said}"
+            );
+        }
+        // Words alone say nothing where there may be no keychain; where there always is one,
+        // whatever failed, it may hold the key.
+        let failed = "Platform failure: the name is blocked by policy, not locked";
+        assert!(keychain_may_not_hold(failed, false));
+        assert!(!keychain_may_not_hold(failed, true));
+        assert!(keychain_may_not_hold(
+            crate::secrets::NO_KEYCHAIN_IN_USE,
+            true
+        ));
     }
 
     /// The targeted review of 0.33, minor 27: an OpenAI file of 0.32 without a key, read where
@@ -3559,6 +3592,24 @@ mod tests {
                 "endpoint": "", "prompt_style": "Standard", "max_tokens": 300, "temperature": 0.2}}"#,
         );
         assert_eq!(config.ai.model, "chosen");
+
+        // 0.32 that opened a file of 0.33 keeps its number and fills the models with its own
+        // defaults again: the version that wrote the file says so.
+        let written_by = |app: &str, provider: &str| {
+            file(provider, "").replace(
+                r#""ctrlgit.configVersion": 3"#,
+                &format!(r#""ctrlgit.configVersion": 4, "ctrlgit.appVersion": "{app}""#),
+            )
+        };
+        for provider in ["Copilot", "Antigravity"] {
+            let (config, _) = parse_config(&written_by("0.32.1", provider));
+            assert_eq!(config.ai.model, "", "{provider}");
+            assert_eq!(config.ai.conflict_model, "", "{provider}");
+            for app in ["0.33.0", "0.34.0", "1.0.0"] {
+                let (config, _) = parse_config(&written_by(app, provider));
+                assert_eq!(config.ai.model, "old-default", "{provider}, {app}");
+            }
+        }
 
         // Read before the keychain answered, OpenAI's waits for the key.
         let mut config = AppConfig::default();

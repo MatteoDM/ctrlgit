@@ -207,6 +207,154 @@ fn e2e_drop_menu_is_dismissed_with_escape() {
     });
 }
 
+/// The question of a forced deletion says what would be left with no name and how to bring the
+/// branch back, or that only the name goes: it said git *permanently discards* the commits,
+/// which stay until git cleans up, also for a branch whose commits are all in `main` (0.34 plan,
+/// phase 8).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names() {
+    run_isolated!(
+        "branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names",
+        |area| {
+            let repo = fixture_repo(area);
+            commit_on_branch(&repo, "topic", "topic.txt");
+            git(&repo, &["branch", "old", "main~1"]);
+            let tip = git_stdout(&repo, &["rev-parse", "topic"]);
+            let short = &tip[..10];
+            let mut d = Driver::open(&repo);
+            let ask = |d: &mut Driver, name: &str| {
+                d.context_click_label(&format!("Local branch {name}"));
+                d.click_label("\u{E4A6} Force Delete (-D)...");
+                assert!(
+                    matches!(
+                        d.app.prompt_modal,
+                        Some(PromptModal::DeleteBranchConfirm { .. })
+                    ),
+                    "the question"
+                );
+                let deadline = std::time::Instant::now() + Duration::from_secs(30);
+                while d.has_text_starting_with("Looking for the commits") {
+                    assert!(std::time::Instant::now() < deadline, "the read");
+                    std::thread::sleep(Duration::from_millis(5));
+                    d.settle();
+                }
+                d.settle();
+            };
+            ask(&mut d, "old");
+            assert!(
+                d.has("The commits of 'old' are also in 'main': only the branch's name goes."),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Cancel (Esc)");
+            d.settle();
+            // A tag, said as one: it may have the branch's own name.
+            git(&repo, &["tag", "topic", "topic"]);
+            ask(&mut d, "topic");
+            assert!(
+                d.has("The commits of 'topic' are also in the tag 'topic': only the branch's name goes."),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Cancel (Esc)");
+            d.settle();
+            git(&repo, &["tag", "-d", "topic"]);
+            // A detached `HEAD` has them too: no branch nor tag.
+            git(&repo, &["checkout", "-q", "--detach", "topic"]);
+            d.app.refresh_state();
+            d.run_until("the detached HEAD", |app| {
+                !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.branch.is_none())
+            });
+            d.settle();
+            ask(&mut d, "topic");
+            for said in [
+                "'topic' has 1 commit in no other branch or tag.",
+                &format!("git branch topic {short}"),
+            ] {
+                assert!(
+                    d.visible_labels().iter().any(|l| l.contains(said)),
+                    "{said}: {:?}",
+                    d.visible_labels()
+                );
+            }
+            d.click_label("Cancel (Esc)");
+            d.settle();
+            git(&repo, &["checkout", "-q", "main"]);
+            d.app.refresh_state();
+            d.run_until("main", |app| {
+                !app.is_refreshing && app.repo_state.as_ref().is_some_and(|r| r.branch.is_some())
+            });
+            d.settle();
+
+            ask(&mut d, "topic");
+            assert!(
+                d.has("'topic' has 1 commit in no other branch or tag."),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|l| l.contains(&format!("git branch topic {short}"))),
+                "{:?}",
+                d.visible_labels()
+            );
+            let problems = d.layout_problems();
+            assert!(problems.is_empty(), "{problems:#?}");
+            d.click_label("Force Delete (-D)");
+            d.run_until("the branch to be deleted", |app| {
+                app.prompt_modal.is_none()
+                    && app.local_jobs_pending == 0
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branches.len() == 2)
+            });
+            d.settle();
+            assert_eq!(
+                d.app.status_message.as_ref().map(|(said, _)| said.as_str()),
+                Some(format!("Force-deleted branch 'topic' (it was at {short})").as_str())
+            );
+        }
+    );
+}
+
+/// The answer makes the forced question taller: from the frame that shows it, the button is where
+/// it stays, or a click there would be lost.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn branch_delete__e2e_the_button_of_the_forced_question_does_not_move_once_it_is_on() {
+    run_isolated!(
+        "branch_delete__e2e_the_button_of_the_forced_question_does_not_move_once_it_is_on",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let (answer, read) = crossbeam_channel::bounded(1);
+            d.app.prompt_modal = Some(PromptModal::DeleteBranchConfirm {
+                name: "topic".into(),
+                commits: crate::app::prompt_modal::BranchCommitsRead::answered_by(read),
+            });
+            d.settle();
+            let button = |d: &Driver| d.target("Force Delete (-D)").expect("the button");
+            let off = button(&d);
+            answer
+                .send(Ok(ctrlgit_core::ops::BranchCommits {
+                    tip: "0123456789abcdef".into(),
+                    alone: 1,
+                    also_in: None,
+                }))
+                .expect("the read waits");
+            d.step(Vec::new());
+            assert!(d.has("'topic' has 1 commit in no other branch or tag."));
+            let first = button(&d);
+            assert_ne!(first, off, "the question is taller");
+            d.settle();
+            assert_eq!(first, button(&d), "moved after its first frame");
+        }
+    );
+}
+
 #[test]
 fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
     run_isolated!(
@@ -224,11 +372,17 @@ fn e2e_force_delete_dialog_keeps_its_buttons_apart_for_long_names() {
             d.run_until("the unmerged branch to offer -D", |app| {
                 matches!(
                     app.prompt_modal,
-                    Some(PromptModal::DeleteBranchConfirm { unmerged: true, .. })
+                    Some(PromptModal::DeleteBranchConfirm { .. })
                 )
             });
-            // A window shows from its second frame; the first one measures it.
-            d.settle();
+            // The button is off until the dialog has read what goes.
+            let read = format!("'{long}' has 1 commit in no other branch or tag.");
+            let deadline = std::time::Instant::now() + Duration::from_secs(30);
+            while !d.has(&read) && std::time::Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+                d.settle();
+            }
+            assert!(d.has(&read), "{:?}", d.visible_labels());
             let cancel = d.target("Cancel (Esc)").expect("cancel button");
             let force = d.target("Force Delete (-D)").expect("force delete button");
             assert!((force.y - cancel.y).abs() < 4.0, "buttons share a row");
@@ -916,6 +1070,9 @@ fn fd_long_name_dialogs_at_the_narrowest_window() {
             d.app.config.ui_font_size = size;
             crate::theme::set_ui_font_size(&d.ctx, size);
             d.app.prompt_modal = None;
+            // *Repository refreshed* goes after 5 seconds: under a dialog, the branch beside it
+            // moved and was taken for the dialog's.
+            d.app.status_message = None;
             d.settle();
             let before = d.texts.clone();
             d.app.prompt_modal = Some(modal);

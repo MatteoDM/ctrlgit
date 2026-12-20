@@ -102,18 +102,41 @@ impl CtrlGitApp {
     /// instead. A selected commit rewritten (reword, amend, rebase) is selected in its new
     /// version; one reset away or a stash dropped gives the selection to the row that took its
     /// place, as a file manager after a deletion, or to none ([`replacements`]).
+    ///
+    /// It is followed from the rows of before the operation that writes ([`FollowFrom`]), not
+    /// from those a refresh read in the middle of it.
     pub(super) fn follow_vanished_selection(&mut self, new_state: &RepoState) {
-        let Some(old_state) = self.repo_state.as_ref() else {
+        let Some(shown) = self.repo_state.as_ref() else {
             return;
         };
+        let had_changes = shown.changes > 0 || self.follow_from.had_changes;
+        let old_state = self
+            .follow_from
+            .rows
+            .as_ref()
+            .filter(|before| {
+                self.selected_hashes.iter().all(|hash| {
+                    hash == "WORKTREE"
+                        || before.rows.iter().any(|row| row.hash == *hash)
+                        || before.stashes.iter().any(|stash| stash.hash == *hash)
+                })
+            })
+            .unwrap_or(shown);
         let worktree_only =
             self.selected_hashes.len() == 1 && self.selected_hashes.contains("WORKTREE");
         if worktree_only {
-            let all_saved = old_state.changes > 0
+            let all_saved = had_changes
                 && new_state.changes == 0
                 && new_state.operation.is_none()
                 && self.inspector_state.conflict_editor.is_none();
-            if all_saved && let Some(head) = new_state.head.clone() {
+            // Read in the middle of a commit, `HEAD` can still be the commit before: the read
+            // at the end says which one is new. A push that follows the commit is no reason to
+            // wait, once `HEAD` moved.
+            let still_writing = self.repo_work.pending_in(&self.repo_root) > 0
+                || (self.git_action_running() && shown.head == new_state.head);
+            if all_saved && still_writing {
+                self.follow_from.saved = true;
+            } else if all_saved && let Some(head) = new_state.head.clone() {
                 self.select_commit_in_graph(head);
             }
             return;
@@ -144,9 +167,23 @@ impl CtrlGitApp {
         if gone.is_empty() {
             return;
         }
+        // A selection made since, as a rebase can stay stopped for hours, is followed from the
+        // rows it was made in. Only its new version may be there already, replayed before the
+        // stop: the rows of before, which have the commit and not that one, tell it.
+        let made_since =
+            !std::ptr::eq(old_state, shown) && self.selected_hashes != self.follow_from.selected;
         self.selected_hashes.retain(|hash| !gone.contains(hash));
         let left = self.selected_hashes.len();
-        let replaced = replacements(old_state, new_state, &gone, left > 0);
+        let replaced = if made_since {
+            let found = new_versions(&[(old_state, true), (shown, false)], new_state, &gone);
+            if found.is_empty() {
+                replacements(shown, new_state, &gone, left > 0)
+            } else {
+                found
+            }
+        } else {
+            replacements(old_state, new_state, &gone, left > 0)
+        };
         self.selected_hashes.extend(replaced);
         match self.selected_hashes.len() {
             0 => {
@@ -166,6 +203,84 @@ impl CtrlGitApp {
             }
             // What is left of a multi-selection is shown on its own.
             _ => self.update_commit_selection_details(),
+        }
+    }
+
+    /// Whether what a refresh reads now can be the middle of an operation that writes to the
+    /// repository shown: a job or a Git action of CtrlGit, or a rebase, also one of a terminal.
+    fn read_in_the_middle(&self, operation: Option<&str>) -> bool {
+        operation == Some("rebase")
+            || self.git_action_running()
+            || self.repo_work.pending_in(&self.repo_root) > 0
+    }
+
+    /// Before a working-tree read is applied over the state shown: a commit can have emptied
+    /// the list of changes in a read that found `HEAD` still where it was.
+    pub(super) fn note_working_read(&mut self, operation: Option<&str>) {
+        if self.read_in_the_middle(operation) {
+            self.follow_from.had_changes |= self.repo_state.as_ref().is_some_and(|r| r.changes > 0);
+        } else {
+            self.forget_follow_from();
+        }
+    }
+
+    /// A read that found nothing new since the last complete one, which may have been in the
+    /// middle of a commit but after git was done: what that one left to this is done here.
+    pub(super) fn select_head_once_saved(&mut self, saved: bool) {
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let ready = saved
+            && !self.read_in_the_middle(repo.operation.as_deref())
+            && repo.changes == 0
+            && repo.operation.is_none()
+            && self.inspector_state.conflict_editor.is_none()
+            && self.selected_hashes.len() == 1
+            && self.selected_hashes.contains("WORKTREE");
+        if ready && let Some(head) = repo.head.clone() {
+            self.select_commit_in_graph(head);
+        }
+    }
+
+    /// Takes the state a complete read replaced, `before`: kept to follow the selection from
+    /// while the operation that writes goes on, and let go with what was kept once it ended.
+    pub(super) fn keep_or_free_replaced(&mut self, before: Option<RepoState>) {
+        let operation = self.repo_state.as_ref().and_then(|r| r.operation.clone());
+        if !self.read_in_the_middle(operation.as_deref()) {
+            self.forget_follow_from();
+            crate::worker::free_on_thread(before);
+            return;
+        }
+        let Some(mut before) = before else {
+            return;
+        };
+        self.follow_from.had_changes |= before.changes > 0;
+        if self.follow_from.rows.is_some() {
+            crate::worker::free_on_thread(before);
+            return;
+        }
+        let deepest = before
+            .rows
+            .iter()
+            .rposition(|row| self.selected_hashes.contains(&row.hash))
+            .map_or(0, |at| at + 1);
+        let mut rows = std::mem::take(&mut before.rows).into_iter();
+        self.follow_from.rows = Some(RepoState {
+            rows: rows.by_ref().take(deepest + FOLLOWED_ROWS).collect(),
+            stashes: std::mem::take(&mut before.stashes),
+            head: before.head.take(),
+            ..RepoState::default()
+        });
+        self.follow_from.selected = self.selected_hashes.clone();
+        // The rest is freed on a thread: up to 90 ms on 280 000 rows.
+        crate::worker::free_on_thread((rows, before));
+    }
+
+    /// Nothing writes any more, or another repository is shown.
+    pub(super) fn forget_follow_from(&mut self) {
+        let kept = std::mem::take(&mut self.follow_from);
+        if kept.rows.is_some() {
+            crate::worker::free_on_thread(kept);
         }
     }
 
@@ -780,6 +895,29 @@ pub(super) fn read_ahead(
     }
 }
 
+/// The rows kept below the deepest commit selected in [`FollowFrom`]: they tell whether a commit
+/// is gone or past the rows loaded ([`may_be_past_the_rows`]). A bound, as a rebase stopped at a
+/// conflict can stay so for hours over hundreds of thousands of rows.
+const FOLLOWED_ROWS: usize = 2_000;
+
+/// The repository as it was shown before an operation that writes to it began, to follow the
+/// selection from. A refresh does not wait for the operation: one that lands in the middle of a
+/// rebase reads the commits twice, the replayed ones above the old, and one in the middle of a
+/// commit can find the changes gone and `HEAD` not moved yet. Followed from those, the selection
+/// after a drop fell one row lower.
+#[derive(Default)]
+pub(super) struct FollowFrom {
+    /// The first rows, the stashes and `HEAD` of before; `None` while no read has landed since
+    /// the operation began (the state shown is still that one) or when nothing writes.
+    pub(super) rows: Option<RepoState>,
+    /// What was selected then: of another selection, the place is the one in the rows shown.
+    selected: HashSet<String>,
+    /// Whether there were changes before, or in a read since.
+    pub(super) had_changes: bool,
+    /// Whether a complete read found them all saved while the operation still wrote.
+    pub(super) saved: bool,
+}
+
 /// Whether the commit `hash`, a row of `old` that `new`'s rows do not list, can still be past
 /// the end of them: none of the rows that came after it in `old` is in `new`, as when commits
 /// arrive on top and push the rows read down. One of them in `new` puts its place inside the
@@ -828,50 +966,12 @@ pub(super) fn replacements(
     gone: &[String],
     others: bool,
 ) -> Vec<String> {
-    let position = |hash: &str| old.rows.iter().position(|row| row.hash == hash);
-    let listed: HashSet<&str> = new.rows.iter().map(|row| row.hash.as_str()).collect();
-    let vanished: Vec<&Row> = old
-        .rows
-        .iter()
-        .filter(|row| !listed.contains(row.hash.as_str()))
-        .collect();
-    let mut found = Vec::new();
-    for hash in gone {
-        let Some(at) = position(hash) else {
-            continue;
-        };
-        let was = &old.rows[at];
-        if old.stashes.iter().any(|stash| stash.hash == *hash) {
-            continue;
-        }
-        let rewritten = new
-            .rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| {
-                row.date == was.date
-                    && row.author == was.author
-                    && row.email == was.email
-                    && !found.contains(&row.hash)
-                    && position(&row.hash).is_none()
-                    && (row.subject == was.subject
-                        || !vanished.iter().any(|other| {
-                            other.hash != was.hash
-                                && other.subject == row.subject
-                                && other.date == row.date
-                                && other.author == row.author
-                                && other.email == row.email
-                        }))
-            })
-            .min_by_key(|(index, row)| (row.subject != was.subject, index.abs_diff(at)));
-        if let Some((_, row)) = rewritten {
-            found.push(row.hash.clone());
-        }
-    }
+    let found = new_versions(&[(old, false)], new, gone);
     if !found.is_empty() || others {
         return found;
     }
-    if let Some(at) = gone.iter().filter_map(|hash| position(hash)).min() {
+    let position = |hash: &String| old.rows.iter().position(|row| row.hash == *hash);
+    if let Some(at) = gone.iter().filter_map(position).min() {
         return new
             .rows
             .get(at)
@@ -889,6 +989,75 @@ pub(super) fn replacements(
         .collect()
 }
 
+/// The new version in `new` of each commit of `gone` that was rewritten, as [`replacements`]
+/// tells it, from the first of `olds` that does; with `true`, only one with the same subject.
+fn new_versions(olds: &[(&RepoState, bool)], new: &RepoState, gone: &[String]) -> Vec<String> {
+    let listed: HashSet<&str> = new.rows.iter().map(|row| row.hash.as_str()).collect();
+    let vanished: Vec<Vec<&Row>> = olds
+        .iter()
+        .map(|(old, _)| {
+            old.rows
+                .iter()
+                .filter(|row| !listed.contains(row.hash.as_str()))
+                .collect()
+        })
+        .collect();
+    let mut found: Vec<String> = Vec::new();
+    for hash in gone {
+        let version = olds
+            .iter()
+            .zip(&vanished)
+            .find_map(|((old, same_subject), vanished)| {
+                let position = |hash: &str| old.rows.iter().position(|row| row.hash == hash);
+                let at = position(hash)?;
+                let was = &old.rows[at];
+                if old.stashes.iter().any(|stash| stash.hash == *hash) {
+                    return None;
+                }
+                // Commits alike in everything the rows say keep their order.
+                let alike = |row: &Row| {
+                    (&row.subject, row.date, &row.author, &row.email)
+                        == (&was.subject, was.date, &was.author, &was.email)
+                };
+                let before: Vec<&&Row> = vanished.iter().filter(|row| alike(row)).collect();
+                let now: Vec<&Row> = new
+                    .rows
+                    .iter()
+                    .filter(|row| alike(row) && position(&row.hash).is_none())
+                    .collect();
+                if before.len() > 1
+                    && before.len() == now.len()
+                    && let Some(nth) = before.iter().position(|row| row.hash == *hash)
+                {
+                    return Some(now[nth].hash.clone());
+                }
+                new.rows
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, row)| {
+                        row.date == was.date
+                            && row.author == was.author
+                            && row.email == was.email
+                            && !found.contains(&row.hash)
+                            && position(&row.hash).is_none()
+                            && (row.subject == was.subject
+                                || !same_subject
+                                    && !vanished.iter().any(|other| {
+                                        other.hash != was.hash
+                                            && other.subject == row.subject
+                                            && other.date == row.date
+                                            && other.author == row.author
+                                            && other.email == row.email
+                                    }))
+                    })
+                    .min_by_key(|(index, row)| (row.subject != was.subject, index.abs_diff(at)))
+                    .map(|(_, row)| row.hash.clone())
+            });
+        found.extend(version);
+    }
+    found
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -904,6 +1073,31 @@ mod tests {
             subject: String::new(),
             description: String::new(),
         }
+    }
+
+    /// Two commits of the same subject and second, the first replayed before a rebase stopped (it
+    /// is among the rows shown then), the second after: each is followed to its own new version.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn graph_select_commit__two_commits_alike_are_followed_each_to_its_own_version() {
+        let state = |hashes: &[&str]| RepoState {
+            rows: hashes
+                .iter()
+                .map(|hash| Row {
+                    date: i64::from(["onto", "later", "base"].contains(hash)),
+                    ..row(hash, &[])
+                })
+                .collect(),
+            ..RepoState::default()
+        };
+        let before = state(&["later", "second", "first", "base"]);
+        let stopped = state(&["first2", "onto", "later", "second", "first", "base"]);
+        let after = state(&["second2", "first2", "onto", "base"]);
+        let gone = |hash: &str| vec![hash.to_string()];
+        let followed =
+            |hash: &str| new_versions(&[(&before, true), (&stopped, false)], &after, &gone(hash));
+        assert_eq!(followed("first"), ["first2"]);
+        assert_eq!(followed("second"), ["second2"]);
     }
 
     #[test]

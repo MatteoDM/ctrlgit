@@ -93,6 +93,7 @@ impl CtrlGitApp {
                         root: self.repo_root.clone(),
                         refusal,
                         pull: self.configured_pull(),
+                        sent: None,
                     },
                 );
             }

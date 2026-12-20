@@ -50,6 +50,9 @@ Makes a commit of what is staged, with the message typed in the box, recorded as
 - **Uses**: `commit.setup-note`, `commit.template`, `commit.previous-messages`, `commit.sign`, `hooks.stop-note`,
   `undo.undo`.
 - **Tested by**: `app/e2e_tests/changes.rs::e2e_changes_commit_staged_file`,
+  `app/e2e_tests/changes.rs::e2e_committing_everything_selects_the_new_commit`,
+  `app/e2e_tests/changes.rs::commit_create__a_refresh_in_the_middle_still_selects_the_new_commit`,
+  `app/e2e_tests/changes.rs::commit_create__a_complete_read_in_the_middle_still_selects_the_new_commit`,
   `app/e2e_tests/changes.rs::e2e_a_refused_commit_keeps_its_message`,
   `app/e2e_tests/changes.rs::e2e_the_commit_button_says_which_step_is_missing`,
   `app/e2e_tests/changes.rs::e2e_ctrl_enter_in_a_dialog_does_not_commit_the_message_being_written`,

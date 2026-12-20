@@ -3864,7 +3864,7 @@ fn graph_commit_menu__e2e_copy_commit_message_copies_the_whole_message() {
             assert!(!d.has("\u{E23A} View Diff in Stage"));
             d.click_label("\u{E1CA} Copy Commit Message");
             d.run_until("the message copied", |app| {
-                status_text(app) == "Copied commit message"
+                status_text(app) == "Copied the commit message"
             });
             d.settle();
             assert_eq!(
@@ -3877,7 +3877,7 @@ fn graph_commit_menu__e2e_copy_commit_message_copies_the_whole_message() {
             d.click_label("\u{E1CA} Copy Subject");
             d.settle();
             assert_eq!(d.copied.as_deref(), Some("Third subject"));
-            assert_eq!(status_text(&d.app), "Copied commit subject");
+            assert_eq!(status_text(&d.app), "Copied the commit subject");
         }
     );
 }

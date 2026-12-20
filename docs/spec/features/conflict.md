@@ -454,7 +454,7 @@ Brings the conflicts of this commit back as git left them, replacing what was pi
   the files is read on a thread, *Checking what the Recycle Bin would keep…* meanwhile and *Put markers back* off
   until then; a bin that would not keep them is said in its place (*This can't run with the Recycle Bin: …*), the
   question promises nothing of the bin (*… What you wrote or picked to resolve them is replaced.*), and the button
-  stays off.
+  stays off; a read that could not start is said there too, instead of waiting.
 - **Reads**: `git ls-files --unmerged -z` and, during an operation or after such an apply, `git ls-files
   --resolve-undo -z`.
 - **Plan**: `git checkout --conflict=merge -- ':(literal)<path>' …` in batches for the files with both sides; a file
@@ -476,6 +476,7 @@ Brings the conflicts of this commit back as git left them, replacing what was pi
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_restart_after_an_apply_from_a_stash_leaves_a_merge_already_committed_alone`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_a_side_git_refuses_is_said_and_restart_runs_once`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_restart__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
+  `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_restart__e2e_a_read_that_cannot_start_is_said_in_the_question`,
   `ctrlgit-ui/src/modals/command_palette.rs::restart_conflicts_is_offered_only_with_something_to_put_back`,
   `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_use_side__cancel_stops_a_side_and_a_restart_waiting_in_the_queue`.
 

@@ -29,7 +29,7 @@ altri 21 minori (4, 5, 7–10, 12–19, 21–27) sono nelle voci qui sotto che l
 
 Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](reviews/REVISIONE_MIRATA_0.32.md) (diff `v0.31.0..a254e7ae`). I1–I9 e i minori 1, 7, 25 e 26 corretti prima della release (fase 8b di [`reviews/PIANO_0_32.md`](reviews/PIANO_0_32.md)); gli altri 25 minori (2–6, 8–24, 27–29) e le domande D3–D7 sono chiusi nella 0.33 ([`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)): i minori 2–6 e le domande D3 e D6 nella fase 3, i minori 8–10 e 18–23, il residuo di I1 e le domande D4, D5 e D7 nella fase 4 (il residuo di I1 e il minore 20 erano nei *Known issues* della 0.32.0), i minori 11–17, 24, 27 e 28 nella fase 5, il 29 come limite (*Limiti noti*). Le misure della fase 5 sono in [`reviews/MISURA_FASE5_0.33.md`](reviews/MISURA_FASE5_0.33.md): la lettura dello stato più lenta nella 0.31.0 che nella 0.30.1 era disposizione del codice (allineati, 2–6 ms, non 25), e la voce è chiusa.
 
-Revisione mirata della 0.33, 16/12/2026: [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md) (diff `v0.32.0..71254e73`, fase 10 di [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)). Nessun bloccante, 4 importanti (I1–I4) e 28 minori, più 5 punti che c'erano già nella 0.32.0. La fase 10b (16/12/2026) ha corretto i 4 importanti, 13 minori e il menu dello stash nel grafo, la 10c altri 4 minori (2, 15, 17, 19) e il test del deinit instabile su Windows; il resto è nella voce *Correzioni della revisione mirata della 0.33* (*Media priorità*).
+Revisione mirata della 0.33, 16/12/2026: [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md) (diff `v0.32.0..71254e73`, fase 10 di [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)). Nessun bloccante, 4 importanti (I1–I4) e 28 minori, più 5 punti che c'erano già nella 0.32.0. La fase 10b (16/12/2026) ha corretto i 4 importanti, 13 minori e il menu dello stash nel grafo, la 10c altri 4 minori (2, 15, 17, 19) e il test del deinit instabile su Windows; la fase 1 del piano 0.34 il 18 e la fase 8 tutto il resto, tranne il 21 (voce dei nomi B1/B2): voce *Correzioni della revisione mirata della 0.33* (*Media priorità*).
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
@@ -222,52 +222,13 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
 ### Media priorità
 
 - [ ] **Difetti del codice trovati dalla passata sui documenti** (16/12/2026, fase dei documenti allineati: ogni
-  frase dei documenti per l'utente confrontata con il codice da quattro lettori e da un verificatore per documento).
-  Dove il documento prometteva il comportamento giusto e il codice no, il documento ora dice quello che il codice fa;
-  il difetto resta qui. Quelli che hanno già una riga **Differs** nella loro scheda non sono ripetuti (il chip della
-  worktree che non apre la worktree, `Ctrl+S` nel merge tool, la lista *Files* non riletta, l'Undo del reset che
-  ripiega su `--mixed`, i documenti lunghi letti sul thread della finestra, *Write Commit-Graph* offerto in un clone
-  shallow, il `rev-list` alla selezione di un commit non caricato, il messaggio dello stash applicato). Nuovi:
-  - **Il crash log senza backtrace**: `apps/ctrlgit/src/main.rs:78` usa `Backtrace::capture()`, che senza
-    `RUST_BACKTRACE` scrive solo *disabled backtrace*; QA48 promette il backtrace. Correzione: `force_capture()`.
-  - **`ctrlgit.ai` letto a metà si azzera**: `AiConfig` (`crates/ctrlgit-core/src/ai.rs:172-183`) non ha
-    `#[serde(default)]`, così `"ctrlgit.ai": {"enabled": false}` non si legge e tutto il blocco torna ai default, con
-    l'AI **accesa** (`config.rs:1886-1898`).
-  - **Le worktree lette senza `-z`**: `git worktree list --porcelain` (`repo.rs:1883`, `parse.rs:400-420`) legge male
-    un percorso con un a capo o con spazi agli estremi (`-z` da git 2.36; per le versioni prima resta il formato di
-    oggi).
-  - **Due thread senza `run_caught`**: la lista dei file di Compare (`app/compare_view.rs:792-813`; dopo un panic lo
-    spinner resta) e la pagina della storia `ctrlgit-bg-history` (`app/refresh.rs:303-310`; ripiega su un refresh
-    intero).
-  - **Colori scritti a mano** (contro la regola dei colori del tema): i badge del Reflog
-    (`app/reflog_view.rs:700-746`), le etichette ASSUMED / SKIPPED (`app/prompt_modal.rs:5303-5304`), lo sfondo delle
-    corrispondenze e i segni del ruler (`inspector/code_view.rs:140`, `409`, `415`), le tinte del diff esadecimale
-    (`inspector/hex_diff.rs:140-629`): non seguono un tema chiaro né uno personalizzato.
-  - **Testi dell'interfaccia sbagliati** (la guida è giusta): il tooltip di *Quick Stash* dice "without a message" ma
-    il comando passa `-m "CtrlGit quick stash"` (`labels.rs:100-101`); quello di *Put Back* dice `git clean -f` ma il
-    codice esegue `clean -fd` (`app/half_done.rs:308-310`); la descrizione dello spazio bianco dice che per lo stage
-    delle righe serve acceso (`settings/appearance.rs:567`); i suggerimenti dello strumento di diff esterno non
-    nominano `diff.guitool` e `merge.guitool` (`settings/tools.rs:230`, `249`); un commento vecchio di `CiCache`
-    (`ci_status.rs:1250`).
-  - **Colori di pericolo mancanti**: la riga della palette del force push non è nel colore di avviso
-    (`modals/command_palette.rs:2356-2363`; i menu sì), e *Deinitialize Submodule…* non è rosso
-    (`sidebar/mod.rs:4788-4794`).
-  - **Immagini aperte ma non lette**: `is_image_path` manda BMP, ICO e TIFF al visore
-    (`inspector/image_diff.rs:24-25`), ma `image` è compilato solo con png, jpeg, gif e webp (`Cargo.toml:80`): il
-    visore dice *Image decode error*. O si accendono quei formati, o quei file vanno al diff di testo o esadecimale.
-  - **Riformulare l'ultimo commit durante un rebase o un cherry-pick fermo** fa `commit --amend --only` sul commit
-    appena riapplicato senza dirlo (`ops/reword.rs:75-101`): o lo dice, o lo rifiuta come per i commit più vecchi.
-  - **Da provare su un Mac**: `⌘H` (il Reflog) è con ogni probabilità preso da macOS per *Nascondi*
-    (`keys.rs:199`); la guida non lo promette più.
-
-  **Fatto quando** ognuno è corretto con il suo test (il crash log, `AiConfig`, le worktree e i due thread con un test
-  che fallisce prima), o è passato alla riga **Differs** della sua scheda con una milestone. **M**.
-
-  **Stato (18/12/2026)**: `AiConfig` corretto dalla fase 3b del piano 0.34; il crash log, le worktree, i due thread (e
-  il thread del visore delle immagini), le immagini (D-A) e il reword a un'operazione ferma (D-B) corretti dalla fase 4,
-  ognuno con il suo test. Restano: i testi dell'interfaccia, i colori di pericolo e i colori scritti a mano (fase 8 del
-  piano 0.34); `⌘H` su un Mac, con la voce C6 (macOS non prima della 1.0, D19). Lasciati dalla contro-revisione della
-  fase 4, scritti qui per non perderli:
+  frase dei documenti per l'utente confrontata con il codice). Quelli che hanno una riga **Differs** nella loro scheda
+  non sono qui. Corretti, ognuno con il suo test: `AiConfig` letto a metà (fase 3b del piano 0.34); il crash log, le
+  worktree senza `-z`, i thread senza `run_caught`, le immagini non lette (D-A) e il reword a un'operazione ferma (D-B)
+  (fase 4); i testi dell'interfaccia sbagliati, i colori di pericolo mancanti e i colori scritti a mano (fase 8,
+  19/12/2026: R10.6 ora è tenuta da `rule_r10_6__colors_are_the_theme_s`). Restano:
+  - **da provare su un Mac**: `⌘H` (il Reflog) è con ogni probabilità preso da macOS per *Nascondi* (`keys.rs:199`); la
+    guida non lo promette più. Con la voce C6 (macOS non prima della 1.0, D19);
   - il reword di un commit più vecchio converte (Latin-1, `verify_utf8`) anche l'intestazione `mergetag` che tiene, e
     un tag firmato con byte non UTF-8 non verifica più: git fa lo stesso quando scrive un commit (`verify_utf8` su
     tutto l'oggetto), ma `git rebase` la toglie. Da decidere se tenerla intatta (S);
@@ -276,66 +237,41 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   - a uno stop `edit` con modifiche in stage il reword lascia fuori lo stage (`--amend --only`, come git) e
     *Continue* si ferma poi su *You have uncommitted changes*: il dialogo potrebbe dirlo (S).
 
-- [ ] **Correzioni della revisione mirata della 0.33** (16/12/2026,
-  [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md); ogni punto ha lì il file e la riga, la
-  riproduzione con il suo test esplorativo e la correzione proposta). La fase 10b (16/12/2026, decisioni D1–D5 di
-  Matteo in [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)) ha corretto I1–I4, i minori 1, 3, 5, 7, 11, 14, 16, 20,
-  22, 24, 25, 27 e 28 e il primo punto *Fuori dal diff* (il menu dello stash nel grafo, D4), ognuno con il suo test;
-  la fase 10c (16/12/2026) i minori 2, 15, 17 e 19; la fase 1 del piano 0.34 (16/12/2026) il minore 18. Restano qui:
-  - **Minori** (correzione S salvo dove detto): la domanda a git oltre la pagina lenta e senza stop, con due `merge-base --is-ancestor` e il processo fermato alla
-    chiusura del menu (4, S–M); `remote.<r>.skipFetchAll` contattato con `ls-remote` dopo ogni fetch (6); tornare alla
-    0.32 e poi alla 0.33 rimette i vecchi modelli (8); i parser di `agy models` e `codex debug models` (9); le liste a
-    pagine con un cursore che non avanza (10); *Preview* nella scelta dell'account per creare un repository e per la
-    chiave SSH (12); *new merge request* nella palette (13); un'azione con
-    due nomi e "checkout" come verbo (21, con la voce dei nomi B1/B2); le copie che non lo dicono nella barra di stato
-    (23); F3 dopo *Continue* di un cherry-pick fermato (26, S/M). Dalla contro-revisione della 10c: la domanda di
-    *Restart Conflicts* legge il Cestino quando si apre, e il clic usa l'impostazione del momento: se *Move discarded
-    files to the Recycle Bin* cambia mentre la domanda è aperta (se le Impostazioni si possono aprire sopra), il
-    pulsante resta come la lettura lo ha lasciato, come nelle altre domande che leggono il Cestino; e se il thread
-    della lettura non parte (`read_then_in` lo dice nella barra di stato), la domanda resta in attesa finché la si
-    chiude (S).
-  - **Fuori dal diff** (c'erano già nella 0.32.0): *Confirm Force Delete Branch* dice "permanently discard" quando un
-    altro ramo ha quei commit; il trascinamento sull'upstream divergente offre una PR del ramo verso sé stesso;
-    `recentRepos` non prende i repository aperti dalla riga di comando; *Saved in the system keychain* con *No token
-    set*.
-  - **Lasciati dalla 10b** (trovati facendo le correzioni):
-    - sul commit di uno stash nel grafo restano *Cherry-Pick* e *Revert*: D4 chiedeva di togliere fast-forward, merge,
-      rebase e reset; un cherry-pick del commit dello stash (un merge con l'indice) va guardato con la skill
-      `git-semantics` prima di toglierlo;
-    - il *Push* della barra rifiutato perché il remoto è andato avanti apre *Push Rejected* o *Force Push*, che non
-      dicono che `push.followTags` ha mandato un tag nello stesso push: il tag è segnato come del remoto
-      (`ops::push_to_remote`, in ogni push con la destinazione nota, *Push To…* compreso), ma il dialogo non lo nomina;
-      I1 riguardava il messaggio del menu del trascinamento e del lease scaduto, corretti;
-    - la palette di Git LFS (`uses_lfs`) e *Track / Untrack* leggono solo il `.gitattributes` della radice: il testo del
-      rifiuto ora lo dice (*no pattern of the top-level .gitattributes*); *Lock LFS File* legge gli attributi come git
-      (I4), ma con *Read backend* su *Git only* (o `CTRLGIT_NO_INPROC`) ancora solo quelli della radice, come dicono
-      CHANGELOG e guida: un `git check-attr` per menu aperto sarebbe un processo sul thread della finestra, da fare su un
-      thread se serve;
-    - `tracked_patterns` non toglie le virgolette di un pattern scritto fra virgolette (`"a b.psd" filter=lfs`): lo fa
-      la lettura degli attributi di I4, non la lista della pagina *Git LFS*;
-    - il modello della 0.32 (minore 27) aspetta un portachiavi che non ha risposto in tempo o è bloccato, e si svuota
-      senza portachiavi (`config::keychain_answered`): il "bloccato" si riconosce dalle parole dell'errore
-      (`locked`), che il crate `keyring` non dà come tipo; un portachiavi bloccato che risponde con altre parole conta
-      come risposta.
+  **Fatto quando** ognuno è corretto con il suo test, o Matteo ha deciso di lasciarlo. **S.**
 
-  **Fatto quando** ogni punto qui sopra è corretto con un test che fallisce senza la correzione, oppure Matteo ha
-  deciso di lasciarlo; i punti si possono dividere in voci proprie. **S–M** in tutto.
+- [x] **Correzioni della revisione mirata della 0.33** — fatto il 19/12/2026 (fase 8 del piano 0.34;
+  [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md), con il file, la riga e la riproduzione di
+  ogni punto). Le fasi 10b e 10c della 0.33 e la fase 1 del piano 0.34 avevano corretto I1–I4 e i minori 1–3, 5, 7, 11,
+  14–20, 22, 24, 25, 27 e 28; la fase 8 i minori 4, 6, 8, 9, 10, 12, 13, 23 e 26, i quattro punti *Fuori dal diff*, i
+  cinque *Lasciati dalla 10b* e i residui della 10c, ognuno con il suo test. Il **21** (un'azione con due nomi,
+  "checkout" come verbo) è della voce dei nomi (B1/B2). Non era un difetto il residuo della 10c sul Cestino cambiato a
+  domanda aperta: le Impostazioni non si aprono sopra un dialogo (`something_on_top`).
+- [ ] **Il punto di uno stash trascinato su un commit apre *Combine Commits*** (fase 8 del piano 0.34, 19/12/2026,
+  trovato leggendo): nel grafo il punto di ogni riga si trascina su un'altra per unire due commit, anche quello di uno
+  stash (`graph/canvas.rs`, `dot_dnd`), che non è un commit della storia. **Da fare**: provare che cosa risponde il
+  dialogo, e non offrire il trascinamento per uno stash, né come sorgente né come arrivo. **Fatto quando** un test
+  trascina il punto di uno stash e non si apre niente. **S.**
 
-- [ ] **`rewrite::fd_drop_a_shift_click_range_with_delete` instabile su Windows sotto carico** (trovato nella fase 4
-  della 0.33, 14/12/2026). Nelle suite complete sul nodo Windows: passato il 07/12 e alle 16:26 del 14/12, fallito
-  alle 17:48 (`target/win-logs/20261214-174824-test.log`): dopo il drop di `fifth` e `third` resta selezionato
-  `second` invece di `fourth`. Da solo, sullo stesso codice, 5 esecuzioni su 5 passano. Su Linux passa sempre.
-  **Causa probabile** (il refresh a metà rebase non è stato visto nel log, che non traccia le letture in processo; il
-  resto è riprodotto: `replacements` con lo stato intermedio come "prima" dà `second`): il refresh non aspetta i job locali, e uno che cade a metà del
-  `git rebase -i` del drop legge uno stato intermedio, con `fourth'` (data di commit nuova) in cima alle righe e i
-  commit vecchi ancora sotto `main`. Al refresh dopo, `refresh::replacements` prende quello stato come "prima":
-  `fifth` vi è alla riga 2, e la riga 2 dello stato finale è `second`, esattamente il valore sbagliato del log. Non
-  viene dalla fase 4, che non tocca né quando parte un refresh né il drop né la selezione. È anche un difetto
-  visibile: sotto carico, dopo un drop o un rebase la selezione può finire una riga più giù.
-  **Fatto quando** la selezione dopo un'operazione che riscrive la storia si calcola sullo stato di prima
-  dell'operazione (o i refresh a metà di un job che riscrive non toccano la selezione), con un test che fa cadere un
-  refresh a metà del rebase e fallisce senza la correzione, e 5 suite complete sul nodo Windows senza il fallimento.
-  **S–M.**
+- [ ] **Un repository annidato che diventa sottomodulo su un altro ramo non passa dal controllo di fiducia** (fase 8 del
+  piano 0.34, 19/12/2026, contro-revisione; c'era già): un repository arrivato da fuori (un archivio) può avere `sub/`
+  con un `.git` suo, non tracciato su questo ramo; un altro ramo ha il gitlink `sub`. Dopo `git checkout` di quel ramo
+  un `git status` del repository esegue i comandi della configurazione di `sub` (provato con git da terminale e
+  `core.fsmonitor`, che CtrlGit spegne da sé; i suoi filtri no). Il controllo guarda i sottomoduli quando il repository
+  si apre, non i gitlink che arrivano dopo. **Da fare**: rifare il controllo quando l'indice ha un gitlink nuovo la cui
+  cartella ha già un `.git`. **Fatto quando** un test fa il checkout di quel ramo e CtrlGit chiede prima di leggere
+  `sub`. **M.**
+- [ ] **I pattern di Git LFS dati da una macro** (fase 8 del piano 0.34, 19/12/2026, contro-revisione): con
+  `[attr]grande filter=lfs` e `*.psd grande` nel `.gitattributes`, git manda i file a LFS e CtrlGit dice che il
+  repository non usa Git LFS (`lfs_patterns` guarda solo `filter=lfs` sulla riga). `git lfs track` non scrive mai una
+  macro: sono file fatti a mano. **Da fare**: leggere le macro del `.gitattributes` della radice e di
+  `.git/info/attributes`, le sole che git accetta. **Fatto quando** un repository così è detto con Git LFS, con test. **S.**
+
+- [x] **`rewrite::fd_drop_a_shift_click_range_with_delete` instabile su Windows sotto carico** — fatto il 19/12/2026
+  (fase 8 del piano 0.34). Era un difetto dell'app, quello supposto: un refresh caduto a metà del `git rebase -i` del
+  drop diventava il "prima" di quello dopo, e la selezione finiva una riga più giù. Ora la selezione si segue dallo
+  stato di prima dell'operazione (`refresh::FollowFrom`), con un test che fa cadere un refresh a metà del rebase e
+  fallisce senza la correzione. Cinque suite intere sul nodo Windows (19 e 20/12/2026, le ultime tre sul codice
+  definitivo) senza questo fallimento.
 
 - [ ] **Durante un refresh di 100 000 file la finestra si ferma un po' di più su Windows**
   (fase 1 della 0.32): la ricerca dei non tracciati occupa tutti i processori insieme al confronto
@@ -849,14 +785,11 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   lettura di CtrlGit può avviare un fetch dal remote promisor (rete, attesa, credenziali) su
   un'azione che dovrebbe solo leggere. Fatto: la variabile nell'ambiente dei processi git di
   lettura (`git/exec.rs`), con i fetch voluti che la tolgono, e un test.
-- [ ] **Un `.git` che passa per `/proc/self/cwd` sfugge al controllo di fiducia** (Linux; riprodotto dalla
-  contro-revisione della fase 7 del piano 0.34, 19/12/2026; c'era già prima). Quel percorso è una cartella diversa per
-  ogni programma, secondo da dove parte: CtrlGit ne controlla una, git ne usa un'altra. Con un file `.git` che dice
-  `gitdir: /proc/self/cwd/g` e CtrlGit avviato nel repository il controllo non elenca niente e `git status` esegue il
-  `core.fsmonitor` del sottomodulo (avviato nella cartella che lo contiene, lo esegue un git avviato nel sottomodulo); gli
-  hook non sono elencati né con il file né con un link `.git` (con il link le impostazioni sì). **Fatto
-  quando** un `.git`, file o link, che passa per `/proc` è detto non letto, e quindi chiede, con i test delle due forme
-  per impostazioni e hook che falliscono prima. **S.**
+- [x] **Un `.git` che passa per `/proc/self/cwd` sfugge al controllo di fiducia** — fatto il 19/12/2026 (fase 8 del
+  piano 0.34; trovato dalla contro-revisione della fase 7). Su Linux un `.git` (file o link) o un `commondir`, `config`,
+  `config.worktree`, `hooks` o `modules` che passa per `/proc` è detto non letto, e il repository chiede *Trust This
+  Repository?* (`gitdir::leads_through_proc`; le forme in
+  `repo_trust__a_dot_git_that_goes_through_proc_is_asked_about`).
 - [x] **Scansioni O(modifiche × submoduli) a ogni refresh** — fatto il 19/12/2026 (fase 7 del piano 0.34): la lista
   delle modifiche si scorre poche volte in tutto, con insiemi e mappe al posto delle ricerche lineari
   (`repo_refresh__the_changes_are_gone_over_a_few_times_whatever_the_submodules` conta le righe guardate). Con 300
@@ -2352,12 +2285,24 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   rilanciato finché passa. **Prossimo passo**: capire se la lettura incrementale può non vedere il passo del rebase
   (granularità degli mtime su Windows, `operation_detail` letto prima che git scriva `done`), con una prova che lo
   riproduca.
-- [ ] **Test instabile `changes::e2e_committing_everything_selects_the_new_commit`** (`e2e_tests/changes.rs`, CI
-  macOS su `main` a `723951ea`, 19/12/2026, una volta): *timed out waiting for the new commit to be selected*; la
-  traccia finisce con il `git commit`, riuscito. Causa probabile, nel test: `before` (lo `HEAD` di prima) si legge
-  *dopo* il clic su *Commit changes to 1 file*, che fa già girare dei fotogrammi; se il commit e la rilettura arrivano
-  dentro quei fotogrammi, `before` è già il commit nuovo e `head != before` non diventa mai vero. **Prossimo passo**:
-  leggere `before` prima del clic, e controllare che il test fallisca se la rilettura arriva subito (fase 8).
+- [x] **Test instabile `changes::e2e_committing_everything_selects_the_new_commit`** — fatto il 19/12/2026 (fase 8 del
+  piano 0.34). La causa era il test: leggeva `before` dopo il clic, quando a volte il commit era già arrivato. Ora lo
+  legge prima. Passa sulla CI macOS della PR 19 (run 50548511027).
+- [x] **Test instabile `file_views::diff_file_view__e2e_a_file_too_large_is_read_only_when_asked`** — fatto il
+  19/12/2026 (fase 8 del piano 0.34; CI macOS su `main` a `4cd42a1e`, run 50517935097). La causa era il test: un file di
+  un commit si legge su un thread suo (`open_file_at`, `editor_revision_read`), che `Driver::settle` non aspettava; con
+  quella lettura ritardata di 300 ms fallivano in quattro. Ora `settle` la aspetta. Passa sulla CI macOS della PR 19
+  (run 50548511027).
+- [x] **Test instabile `file_views::history_blame__e2e_a_file_not_committed_says_so_and_the_next_has_its_blame`** — fatto
+  il 19/12/2026 (fase 8 del piano 0.34; CI Windows su `main` a `4cd42a1e`, run 50517935097, nella suite e da solo). La
+  causa era il test, dello stesso genere: i dettagli del commit scelto e il diff del file scelto si leggono su un thread
+  loro (`latest.rs`, `detail_reader` e `diff_reader`), che `Driver::settle` non aspettava. Con quelle letture ritardate
+  di 300 ms fallivano questo e altri due (`diffs::e2e_a_match_on_the_first_line_…`, `diffs::e2e_the_diff_keeps_its_line_…`);
+  ora `settle` le aspetta e con lo stesso ritardo passano tutti i 1632. Passa sulla CI Windows della PR 19 (run
+  50548511027).
+- [x] **Test instabile `layout::fd_long_name_dialogs_at_the_narrowest_window`** (questo nodo, una volta, 19/12/2026) —
+  fatto nella stessa fase. La causa era il test: *Repository refreshed* esce dalla barra di stato dopo 5 secondi, e se
+  usciva a finestra aperta il nome del branch che si spostava era preso per un testo della finestra.
 - [ ] **Test instabile `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`** (`inproc_vs_cli.rs:2161`,
   CI Windows della PR #17, 19/12/2026, una volta): dopo `edit("five!")` la lettura dice ancora `three`. I due valori
   hanno la stessa lunghezza, quindi `config` ha la stessa dimensione, e il test scrive di proposito senza pause: se

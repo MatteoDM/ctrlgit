@@ -965,6 +965,7 @@ fn e2e_a_question_waiting_is_not_dropped_without_a_word() {
                 branch: "main".into(),
                 pull: d.app.configured_pull(),
                 refusal: None,
+                sent: None,
             };
             let title = dialog_title(&rejected);
             d.app.offer_modal(d.app.repo_root.clone(), rejected);
@@ -1515,6 +1516,7 @@ fn e2e_closing_a_tab_names_the_questions_it_drops() {
             branch: "main".into(),
             pull: d.app.configured_pull(),
             refusal: None,
+            sent: None,
         };
         let title = dialog_title(&rejected);
         d.app.offer_modal(d.app.repo_root.clone(), rejected);
@@ -1691,6 +1693,7 @@ fn e2e_removing_the_only_tab_names_its_questions_now_not_later() {
                 branch: "main".into(),
                 pull: d.app.configured_pull(),
                 refusal: None,
+                sent: None,
             };
             let title = dialog_title(&rejected);
             d.app.offer_modal(d.app.repo_root.clone(), rejected);

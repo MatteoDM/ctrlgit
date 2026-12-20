@@ -546,8 +546,9 @@ const GIT_KEYS: &[(&str, Class)] = &[
     ("imap.user", Nothing),
     // The file named can change after the question: a tracked file on a pull or a checkout, a
     // condition (`onbranch:`) that holds only on another branch, whose file the listing leaves
-    // out. A file inside the Git folder, included without a condition, is read with the listing.
-    ("include.path", RunsIf(rules::outside_the_git_folder)),
+    // out, a file inside the Git folder that git itself writes (`MERGE_MSG`: a commit's message) or
+    // that is a link to the working tree.
+    ("include.path", Runs),
     ("includeIf.*.path", Runs),
     ("index.maxPathLen", Nothing),
     ("index.recordEndOfIndexEntries", Nothing),
@@ -1366,15 +1367,6 @@ mod rules {
         !a_false_boolean(setting)
     }
 
-    /// `include.path`: relative to the settings file, so inside the Git folder unless it is
-    /// absolute, starts at the home folder or goes up (`..`).
-    pub(super) fn outside_the_git_folder(setting: &Setting<'_>) -> bool {
-        let value = setting.value;
-        value.starts_with(['/', '\\', '~'])
-            || value.as_bytes().get(1) == Some(&b':')
-            || value.split(['/', '\\']).any(|part| part == "..")
-    }
-
     /// A tool named by a path: git sources that file (`git difftool`, `git mergetool`).
     pub(super) fn not_a_tool_name(setting: &Setting<'_>) -> bool {
         !crate::difftool::is_tool_name(setting.value)
@@ -1802,6 +1794,7 @@ mod tests {
             // An included file can change after the question.
             ("include.path", "../shared.gitconfig"),
             ("include.path", "/etc/elsewhere"),
+            ("include.path", "inc.cfg"),
             ("include.path", "~/x.cfg"),
             ("include.path", "C:/x.cfg"),
             ("include.path", "sub/../../x.cfg"),
@@ -1840,8 +1833,6 @@ mod tests {
             ("protocol.ext.allow", "never"),
             ("protocol.allow", "never"),
             ("help.autocorrect", "0"),
-            ("include.path", "inc.cfg"),
-            ("include.path", "config.d/more.cfg"),
             ("help.autocorrect", "prompt"),
             ("help.autocorrect", "never"),
             ("help.autocorrect", "show"),

@@ -2534,9 +2534,9 @@ pub fn render_inspector(
                             }
 
                             let (badge, badge_fill, badge_text) = if is_assumed {
-                                ("assumed", egui::Color32::from_rgba_unmultiplied(140, 100, 240, 35), purple())
+                                ("assumed", crate::theme::tint(purple(), 35), purple())
                             } else {
-                                ("skipped", egui::Color32::from_rgba_unmultiplied(220, 160, 60, 35), warning())
+                                ("skipped", crate::theme::tint(warning(), 35), warning())
                             };
                             let b_rect = Rect::from_min_size(pos2(row_rect.left() + 4.0, row_rect.center().y - 8.0), vec2(58.0, 16.0));
                             ui.painter().rect_filled(b_rect, CornerRadius::same(crate::theme::RADIUS_ROW), badge_fill);

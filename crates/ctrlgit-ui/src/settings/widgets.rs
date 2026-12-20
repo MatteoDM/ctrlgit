@@ -568,9 +568,22 @@ pub(super) fn setting_status(ui: &mut Ui, ok: bool, text: &str) {
 }
 
 /// Where the tokens and keys typed on this page are kept: the system's keychain, or this
-/// session only when it can't be reached.
-pub(super) fn secrets_storage_status(ui: &mut Ui) {
+/// session only when it can't be reached. With none (`!saved`), where one typed will be: it
+/// said *Saved…* with a ✓ over *No token set* (0.34 plan, phase 8).
+pub(super) fn secrets_storage_status(ui: &mut Ui, saved: bool) {
     match ctrlgit_core::secrets::status() {
+        ctrlgit_core::secrets::SecretsStatus::Keychain if !saved => {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "What you type here is saved in the system keychain (Secret Service, Keychain or Credential Manager), never in config.json",
+                    )
+                    .font(font_small())
+                    .color(text_dim()),
+                )
+                .wrap(),
+            );
+        }
         ctrlgit_core::secrets::SecretsStatus::Keychain => setting_status(
             ui,
             true,

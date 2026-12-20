@@ -1303,6 +1303,9 @@ pub struct PushedRef {
     pub from: String,
     /// A tag the push created (`[new tag]`), as `push.followTags` sends one with a branch.
     pub new_tag: bool,
+    /// Whether it is a branch for sure: git's report names a tag moved by force, or any ref
+    /// deleted, as it names a branch.
+    pub branch: bool,
 }
 
 /// The refs a push updated, read from git's report (its standard error, or the error of a push
@@ -1347,6 +1350,8 @@ pub fn refs_a_push_updated(report: &str) -> Vec<PushedRef> {
             to: to.to_string(),
             from: from.to_string(),
             new_tag: flag == '*' && summary == "[new tag]",
+            // git shortens the names of branches and tags only: `refs/notes/commits` stays whole.
+            branch: (flag == ' ' && !to.starts_with("refs/")) || summary == "[new branch]",
         });
     }
     refs
@@ -1379,6 +1384,47 @@ pub fn what_a_push_sent(report: &str) -> Option<String> {
         parts.push(others.join(", "));
     }
     Some(format!("Pushed {}", parts.join(" and ")))
+}
+
+/// What a push refused for its branch sent all the same, as a sentence for the dialog of the
+/// refusal: *The tag 'rel' was sent: only the branch was refused.* `None` when git sent nothing.
+pub fn sent_beside_a_refused_branch(report: &str) -> Option<String> {
+    let refs = refs_a_push_updated(report);
+    let named = |of_kind: fn(&PushedRef) -> bool| -> Vec<String> {
+        refs.iter()
+            .filter(|r| of_kind(r))
+            .map(|r| format!("'{}'", r.to))
+            .collect()
+    };
+    // As many names as a line takes: a first push may send hundreds of tags.
+    let said = |what: &str, names: Vec<String>| match names.as_slice() {
+        [] => None,
+        [one] => Some((format!("{what} {one}"), false)),
+        [first, second, third, rest @ ..] if !rest.is_empty() => Some((
+            format!("{what}s {first}, {second}, {third} and {} more", rest.len()),
+            true,
+        )),
+        more => Some((format!("{what}s {}", more.join(", ")), true)),
+    };
+    let parts: Vec<(String, bool)> = [
+        said("tag", named(|r| r.new_tag)),
+        said("branch", named(|r| r.branch)),
+        said("ref", named(|r| !r.new_tag && !r.branch)),
+    ]
+    .into_iter()
+    .flatten()
+    .collect();
+    let many = match parts.as_slice() {
+        [] => return None,
+        [(_, many)] => *many,
+        _ => true,
+    };
+    let what: Vec<String> = parts.into_iter().map(|(what, _)| what).collect();
+    let what = what.join(" and the ").replace("branchs ", "branches ");
+    let was = if many { "were" } else { "was" };
+    Some(format!(
+        "The {what} {was} sent: only the branch was refused."
+    ))
 }
 
 /// A refusal that starts with [`NOTHING_PUSHED`], said after what the push sent all the same

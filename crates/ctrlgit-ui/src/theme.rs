@@ -959,8 +959,13 @@ pub fn adapt(color: Color32) -> Color32 {
 /// The theme's brightest text color at `alpha`: a faint highlight over any background (it
 /// darkens a light theme instead of disappearing).
 pub fn overlay(alpha: u8) -> Color32 {
-    let c = text_bright();
-    Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), alpha)
+    tint(text_bright(), alpha)
+}
+
+/// `color` of the theme at `alpha`: the faint background of a badge or of a marked byte, whose
+/// text is `color` itself.
+pub fn tint(color: Color32, alpha: u8) -> Color32 {
+    Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha)
 }
 
 /// The frame of a side panel or the toolbar: the chrome around the content.
@@ -1466,6 +1471,33 @@ mod tests {
                     "{name}: label on {tone:?}"
                 );
             }
+        }
+    }
+
+    /// The theme's warning color is lighter than the orange the matches had: at the same
+    /// opacity the code on the current match had a contrast of 1.8 in One Dark.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn diff_find__the_code_is_readable_on_a_match_in_every_preset() {
+        let (other, current) = crate::inspector::code_view::FIND_MATCH_ALPHA;
+        for preset in PRESETS {
+            let c = &preset.colors;
+            let name = preset.name;
+            let on = |alpha: u8| mix(c.code_bg, c.warning, f32::from(alpha) / 255.0);
+            let (other, current) = (on(other), on(current));
+            assert!(
+                contrast(c.text_primary, current) >= 3.0,
+                "{name}: the current match"
+            );
+            assert!(contrast(c.text_primary, other) >= 4.5, "{name}: a match");
+            assert!(
+                contrast(current, other) >= 1.3,
+                "{name}: which one is current"
+            );
+            assert!(
+                contrast(other, c.code_bg) >= 1.15,
+                "{name}: a match stands out"
+            );
         }
     }
 

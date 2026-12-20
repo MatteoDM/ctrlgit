@@ -33,7 +33,7 @@ impl CtrlGitApp {
         match self.commit_web_url(hash) {
             Ok(url) => {
                 ctx.copy_text(url.clone());
-                self.set_status(format!("Copied {url}"));
+                self.set_status(format!("Copied the commit link: {url}"));
             }
             Err(reason) => self.set_status(reason),
         }

@@ -1247,8 +1247,9 @@ struct Kept {
 }
 
 /// The CI statuses of one repository's commits, by commit id, with when to read each again.
-/// Bounded by [`CI_CACHE_BYTES`] (the oldest read go first); its owner clears it when the
-/// repository changes ([`CiCache::set_root`]) and when CI status is turned off.
+/// Bounded by [`CI_CACHE_BYTES`] (the oldest read go first). When the repository changes
+/// ([`CiCache::set_root`]) the statuses of the one left are kept aside for the way back, for the
+/// last [`OTHER_REPOSITORIES_KEPT`]; its owner clears it when CI status is turned off.
 #[derive(Debug, Default)]
 pub struct CiCache {
     root: String,

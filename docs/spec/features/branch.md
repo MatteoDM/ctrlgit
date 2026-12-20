@@ -387,7 +387,9 @@ Acceptance:
 Deletes a branch; a branch with commits found nowhere else is deleted only after a confirmation.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::delete_branch(root, name, force) -> AppResult<()>`
+- **Function**: `ctrlgit_core::ops::delete_branch(root, name, force) -> AppResult<()>`; what the forced question says,
+  `ops::commits_of_a_branch(root, name) -> AppResult<BranchCommits>` (its tip, how many commits it alone names, else a
+  branch or a tag that has them).
 - **Implemented in**: `CtrlGitApp::delete_local_branch` and `delete_branch_job` (`crates/ctrlgit-ui/src/app.rs`), the
   follow-up `JobFollowUp::DeleteBranch` (`app/messages.rs`), dialog `PromptModal::DeleteBranchConfirm`.
 - **Entry points**: **Delete Branch...** and **Force Delete (-D)...** in a local branch's menu (not the current one);
@@ -400,14 +402,25 @@ Deletes a branch; a branch with commits found nowhere else is deleted only after
 - **Asks**: **Delete Branch**, *Delete branch '<b>'? Git deletes it only when its commits are merged; if they are not,
   you are asked again before Force Delete.*, **Delete branch** or **Cancel** (`request_destructive`, unless
   `ctrlgit.confirm.deleteBranch` is off). When git says *not fully merged*, or from **Force Delete (-D)...**: **Confirm
-  Force Delete Branch**, *Branch '<b>' is not fully merged*, **Force Delete (-D)** or *Cancel (Esc)*.
+  Force Delete Branch**, which reads what goes first (*Looking for the commits of '<b>' in the other branches and
+  tags…*, the button off meanwhile): *The commits of '<b>' are also in '<other>': only the branch's name goes.* (*the
+  tag '<t>'* for a tag), or *'<b>' has N commit(s) in no other branch or tag.* and *Deleting it leaves them with no
+  name. Until git cleans them up, this brings the branch back: git branch <b> <id>* (the name quoted when a shell
+  needs it); **Force Delete (-D)** or *Cancel (Esc)*. A read that fails says so and leaves the button on. The button
+  is where it stays from the frame it turns on (as in every dialog of fixed width that changes height: it is laid out
+  again before it is shown).
+- **Reads**: for the forced question, on a thread stopped when the dialog closes: `git rev-list --count` of the branch
+  without every other branch, remote branch and tag (a detached `HEAD` holds them only until the next checkout), and,
+  when there are none, `git for-each-ref --contains`. A branch that is only another name of this one (`git
+  symbolic-ref refs/heads/main refs/heads/master`) does not count.
 - **Plan**: `git branch -d <name>`; after the confirmation `git branch -D <name>`.
 - **Thread**: background, queued.
 - **Danger**: Confirm (the setting turns off only the first question): for an unmerged branch the second question is
   always asked, because its commits then stay only in the reflog (`-d` keeps any branch whose commits are found
   nowhere else).
-- **Undo**: not undone; the commits of a deleted branch are found with `reflog.show` or `reflog.lost-commits`.
-- **After**: *Deleted branch '<b>'* or *Force-deleted branch '<b>'*; a soloed branch deleted ends solo.
+- **Undo**: not undone; the forced question and its status give the commit to make the branch from again, and the
+  commits of a deleted branch are found with `reflog.show` or `reflog.lost-commits`.
+- **After**: *Deleted branch '<b>'* or *Force-deleted branch '<b>' (it was at <id>)*; a soloed branch deleted ends solo.
 - **Refuses**: palette: "The repository has no commit yet", "No branch to delete but the current one". Handler:
   *Cannot delete current checked-out branch '<b>'. Switch to another branch first.* git: *Failed to delete branch:
   <message>*, *Failed to force-delete branch: <message>*.
@@ -416,6 +429,10 @@ Deletes a branch; a branch with commits found nowhere else is deleted only after
   `branches.rs::branch_delete__e2e_one_branch_is_asked_first_from_the_sidebar_and_the_graph`,
   `crates/ctrlgit-core/src/config.rs::older_config_files_ask_before_deleting_a_branch`,
   `branches.rs::e2e_solo_mode_ends_when_the_branch_is_deleted`,
+  `e2e_tests/layout.rs::branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names`,
+  `e2e_tests/layout.rs::branch_delete__e2e_the_button_of_the_forced_question_does_not_move_once_it_is_on`,
+  `crates/ctrlgit-ui/src/app/prompt_modal.rs::branch_delete__the_command_that_brings_it_back_is_quoted_for_a_shell`,
+  `crates/ctrlgit-core/tests/branch_ops.rs::branch_delete__the_commits_nothing_else_names_are_counted`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
 
 Acceptance:
@@ -424,6 +441,8 @@ Acceptance:
       `git branch -d <b>` and says *Deleted branch '<b>'*; with `ctrlgit.confirm.deleteBranch` off it runs at once.
 - [ ] Deleting a branch with commits found nowhere else opens **Confirm Force Delete Branch**; **Force Delete (-D)**
       runs `git branch -D <b>`.
+- [ ] That dialog says *only the branch's name goes* for a branch whose commits another one has, and how many commits
+      it alone names, with the `git branch` command that brings it back, otherwise.
 - [ ] *Cancel (Esc)* there leaves the branch.
 - [ ] With only one local branch the palette shows "No branch to delete but the current one".
 
@@ -690,7 +709,9 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   other's history when the walk from the other does not meet it and every commit past the rows that walk reaches,
   its own walk reaches too (a commit is never in the history of one of its ancestors). Not over a history filtered
   by path, whose rows have the parents git rewrites (`--parents`, and the side of a merge that took nothing for the
-  path dropped): there only the walk answers (`rows_hold_the_parents`):
+  path dropped): there only the walk answers (`rows_hold_the_parents`). *Create Pull Request…* is never offered
+  between a local branch and the remote branch it is published as (`branch_menu::published_as`, as `pr.create` reads
+  it): it would be a pull request of the branch towards itself:
   - local onto local: the one behind gets *Fast-forward '<behind>' to '<ahead>'*, whichever was dragged, and the
     other's own commits *Interactive Rebase…*; diverged ones get *Merge '<s>' into '<t>'*, *Rebase* and *Interactive
     Rebase…* both ways;
@@ -714,8 +735,9 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   - history the loaded rows can't tell (a tip past them, a base past them, one of the two having merged since
     their base a history that the other's rows do not reach, forked past them, or a history filtered by path
     whose walks reach commits past the rows): git is asked on a thread (`branch_menu::tips_to_ask`,
-    `ops::commits_apart`: `git rev-list --left-right --count <s>...<t>`); meanwhile the menu offers nothing but
-    *Cancel* and says *Reading how '<s>' and '<t>' stand in the history…*, then shows the actions of git's answer.
+    `ops::histories_of`: `git merge-base --is-ancestor`, once each way); meanwhile the menu offers nothing but
+    *Cancel* and says *Reading how '<s>' and '<t>' stand in the history…*, then shows the actions of git's answer;
+    closed before it, it stops git's process.
     Should git fail, every action of the pair, both fast-forwards included; git refuses what cannot run.
 
   A fast-forward of a branch whose merge always commits (`merge.ff=false`, or `--no-ff` last in
@@ -779,6 +801,7 @@ names the branch it changes; the branch behind is fast-forwarded whichever of th
   `branch_drag_and_drop.rs::branch_drag_and_drop__a_rebase_of_another_branch_looks_for_untracked_files_git_does_not_list`,
   `branch_drag_and_drop.rs::branch_drag_and_drop__a_rebase_of_another_branch_replacing_tracked_files_by_folders_runs`,
   `crates/ctrlgit-core/tests/git_autostash.rs::branch_drag_and_drop__a_rebase_of_another_branch_reads_onbranch_of_the_branch_checked_out`,
+  `crates/ctrlgit-ui/src/branch_menu.rs::branch_drag_and_drop__a_branch_and_the_one_it_is_published_as_offer_no_pull_request`,
   `e2e_tests/branches.rs::e2e_dragging_a_graph_label_onto_a_sidebar_branch_offers_fast_forward`,
   `branches.rs::e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches`,
   `branches.rs::e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`,

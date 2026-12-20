@@ -125,8 +125,8 @@ fn with_what_it_said(error: String, err: &str) -> String {
 
 /// The models of `agy models`: a line for each, its name, then after two spaces or more its
 /// description (`gemini-4-neon-high   Gemini 4 Neon (High)`). A line of words with single spaces
-/// ("Fetching available models..."), a heading in capitals, or a word that ends a sentence
-/// ("Done.", "Error:") is not a model.
+/// ("Fetching available models..."), a heading in capitals, a word that ends a sentence
+/// ("Done.", "Error:") or stands for one ("Done"), or a link (to sign in) is not a model.
 fn agy_models(text: &str) -> Vec<AiModel> {
     let mut models: Vec<AiModel> = Vec::new();
     for line in without_colors(text).lines() {
@@ -141,8 +141,16 @@ fn agy_models(text: &str) -> Vec<AiModel> {
             .all(|c| c.is_ascii_alphanumeric() || "-._:/@".contains(c));
         let heading = id.chars().any(|c| c.is_ascii_uppercase())
             && !id.chars().any(|c| c.is_ascii_lowercase());
-        let sentence = id.ends_with(['.', ':']);
-        if separated && named && !heading && !sentence && !models.iter().any(|model| model.id == id)
+        let sentence = id.ends_with(['.', ':'])
+            || (id.starts_with(|c: char| c.is_ascii_uppercase())
+                && id[1..].chars().all(|c| c.is_ascii_lowercase()));
+        let link = id.contains("://");
+        if separated
+            && named
+            && !heading
+            && !sentence
+            && !link
+            && !models.iter().any(|model| model.id == id)
         {
             models.push(AiModel::new(id, rest));
         }
@@ -171,10 +179,26 @@ fn without_colors(text: &str) -> String {
 }
 
 /// The models of `codex debug models`, the catalog Codex itself offers: `{"models": [{"slug",
-/// "display_name", "visibility", "priority"}]}`, the hidden ones left out, in its order.
+/// "display_name", "visibility", "priority"}]}`, the hidden ones left out, in its order. Codex may
+/// print a warning before it, or something after: the catalog is the first JSON object with
+/// `models` that starts a line.
 fn codex_models(text: &str) -> Result<Vec<AiModel>, String> {
-    let value: serde_json::Value = serde_json::from_str(text).map_err(|error| {
-        format!("Codex CLI (OpenAI) listed its models in a form CtrlGit does not read: {error}")
+    let value: serde_json::Value = serde_json::from_str(text).or_else(|error| {
+        let starts = std::iter::once(0).chain(text.match_indices('\n').map(|(at, _)| at + 1));
+        starts
+            .filter(|&at| text[at..].trim_start().starts_with('{'))
+            .find_map(|at| {
+                serde_json::Deserializer::from_str(&text[at..])
+                    .into_iter::<serde_json::Value>()
+                    .next()?
+                    .ok()
+                    .filter(|value| value.get("models").is_some())
+            })
+            .ok_or_else(|| {
+                format!(
+                    "Codex CLI (OpenAI) listed its models in a form CtrlGit does not read: {error}"
+                )
+            })
     })?;
     let mut listed: Vec<(i64, AiModel)> = value
         .get("models")
@@ -237,6 +261,25 @@ fn get_json(url: &str, headers: &[(&str, &str)]) -> Result<serde_json::Value, St
     value.ok_or_else(|| "The provider's list of models is not JSON.".to_string())
 }
 
+/// Adds the models of a page to `models`, each once, and gives the cursor of the next page:
+/// `None` when there is none, or when it is one already asked (a proxy that ignores it would give
+/// the same page until [`MOST_PAGES`]).
+fn add_page(
+    models: &mut Vec<AiModel>,
+    page: Vec<AiModel>,
+    next: Option<&str>,
+    asked: &mut Vec<String>,
+) -> Option<String> {
+    for model in page {
+        if !models.iter().any(|listed| listed.id == model.id) {
+            models.push(model);
+        }
+    }
+    let next = next.filter(|next| !asked.iter().any(|cursor| cursor == next))?;
+    asked.push(next.to_string());
+    Some(next.to_string())
+}
+
 /// The models of the API at the endpoint, page after page.
 fn endpoint_models(config: &AiConfig) -> Result<Vec<AiModel>, String> {
     // A provider that needs a key gets here only with one: without, it goes to its CLI.
@@ -265,7 +308,7 @@ fn endpoint_models(config: &AiConfig) -> Result<Vec<AiModel>, String> {
                 ("x-api-key", key.as_str()),
                 ("anthropic-version", "2023-06-01"),
             ];
-            let mut models = Vec::new();
+            let (mut models, mut asked) = (Vec::new(), Vec::new());
             let mut after: Option<String> = None;
             for _ in 0..MOST_PAGES {
                 let url = match &after {
@@ -273,14 +316,13 @@ fn endpoint_models(config: &AiConfig) -> Result<Vec<AiModel>, String> {
                     None => format!("{base}/models?limit=1000"),
                 };
                 let page = get_json(&url, &headers)?;
-                models.extend(anthropic_models(&page));
-                after = page
+                let next = page
                     .get("has_more")
                     .and_then(|v| v.as_bool())
                     .unwrap_or(false)
                     .then(|| page.get("last_id").and_then(|v| v.as_str()))
-                    .flatten()
-                    .map(str::to_string);
+                    .flatten();
+                after = add_page(&mut models, anthropic_models(&page), next, &mut asked);
                 if after.is_none() {
                     break;
                 }
@@ -290,7 +332,7 @@ fn endpoint_models(config: &AiConfig) -> Result<Vec<AiModel>, String> {
         AiProvider::Gemini => {
             let base = endpoint.trim().trim_end_matches('/');
             let headers = [("x-goog-api-key", key.as_str())];
-            let mut models = Vec::new();
+            let (mut models, mut asked) = (Vec::new(), Vec::new());
             let mut token: Option<String> = None;
             for _ in 0..MOST_PAGES {
                 let url = match &token {
@@ -303,12 +345,11 @@ fn endpoint_models(config: &AiConfig) -> Result<Vec<AiModel>, String> {
                     None => format!("{base}/models?pageSize=1000"),
                 };
                 let page = get_json(&url, &headers)?;
-                models.extend(gemini_models(&page));
-                token = page
+                let next = page
                     .get("nextPageToken")
                     .and_then(|v| v.as_str())
-                    .filter(|token| !token.is_empty())
-                    .map(str::to_string);
+                    .filter(|token| !token.is_empty());
+                token = add_page(&mut models, gemini_models(&page), next, &mut asked);
                 if token.is_none() {
                     break;
                 }

@@ -530,9 +530,8 @@ fn repo_trust__a_git_folder_left_whose_working_tree_is_elsewhere_is_said_not_rea
     }
 }
 
-/// A link may lead each program elsewhere (`/proc/self/cwd`, the folder it runs in): a submodule
-/// whose Git folder is behind one is asked with a git started in its folder, as every git that
-/// later runs there.
+/// A submodule whose `.git` is a link is read where git reads it; one that leads through `/proc`,
+/// another folder for each program (`/proc/self/cwd`, the folder it runs in), is said not read.
 #[cfg(target_os = "linux")]
 #[test]
 fn repo_trust__a_git_folder_behind_a_link_is_read_where_git_reads_it() {
@@ -562,24 +561,31 @@ fn repo_trust__a_git_folder_behind_a_link_is_read_where_git_reads_it() {
         .unwrap();
     }
     std::fs::remove_file(sub.join(".git")).unwrap();
-    std::os::unix::fs::symlink("/proc/self/cwd/g", sub.join(".git")).unwrap();
-    // CtrlGit started in the repository, as from a terminal there.
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "repo_trust__a_git_folder_behind_a_link_is_read_where_git_reads_it",
-            "--nocapture",
-        ])
-        .env(CHILD, &parent)
-        .current_dir(&parent)
-        .output()
-        .unwrap();
-    let shown = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success(), "{shown}");
-    assert!(
-        shown.contains("submodule subs/s001: core.fsmonitor = evil"),
-        "{shown}"
-    );
+    let there = sub.join("g");
+    for (target, said) in [
+        (text(&there), "submodule subs/s001: core.fsmonitor = evil"),
+        (
+            "/proc/self/cwd/g",
+            "submodule subs/s001: settings = (could not be read: its .git goes through /proc",
+        ),
+    ] {
+        std::os::unix::fs::symlink(target, sub.join(".git")).unwrap();
+        // CtrlGit started in the repository, as from a terminal there.
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "repo_trust__a_git_folder_behind_a_link_is_read_where_git_reads_it",
+                "--nocapture",
+            ])
+            .env(CHILD, &parent)
+            .current_dir(&parent)
+            .output()
+            .unwrap();
+        let shown = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "{shown}");
+        assert!(shown.contains(said), "{target}: {shown}");
+        std::fs::remove_file(sub.join(".git")).unwrap();
+    }
 }
 
 /// The user's own settings count with each submodule's, as git lists them: a relative

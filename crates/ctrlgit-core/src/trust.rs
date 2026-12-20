@@ -70,8 +70,13 @@ pub enum CommandKind {
 /// as an empty `.git` folder is: [`commands_run_by`] says its settings could not be read (screen
 /// tests of 2026-12-01, defect 3: it opened half-read without a question). `None` when `root`
 /// has no `.git`: an `lstat` more, only then.
+///
+/// One reached through `/proc` ([`crate::git::gitdir::goes_through_proc`]) is too: the folder it
+/// leads CtrlGit to is not the one git uses, and may be a repository already trusted.
 pub fn trust_key(root: &str) -> Option<String> {
-    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .filter(|_| !crate::git::gitdir::goes_through_proc(Path::new(root)))
+    else {
         let dot_git = Path::new(root).join(".git");
         return std::fs::symlink_metadata(&dot_git)
             .is_ok()
@@ -91,9 +96,11 @@ pub fn trust_key(root: &str) -> Option<String> {
 
 /// The name what was found of the commands of the working tree at `root` is kept under for the
 /// session: its own Git folder, canonical (each worktree has settings of its own). `None` when
-/// `root` is not a working tree.
+/// `root` is not a working tree, or its Git folder is reached through `/proc`: the folder CtrlGit
+/// finds there is another's, whose answer would be given for this one.
 pub fn check_key(root: &str) -> Option<String> {
-    let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root))?;
+    let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .filter(|_| !crate::git::gitdir::goes_through_proc(Path::new(root)))?;
     Some(
         dunce_canonical(&dirs.git_dir)
             .to_string_lossy()
@@ -403,6 +410,12 @@ fn git_folder_of_working_tree(opened: &Opened<'_>, dir: &Path) -> Result<ToRead,
     // readable, as an archive can leave them), and would skip it when its owner is another user
     // (`safe.directory`), listing settings that are not its own.
     let dirs = crate::git::gitdir::resolve_git_dirs(dir);
+    if crate::git::gitdir::goes_through_proc(dir) {
+        return Err(not_read_settings_and_hooks(
+            &named,
+            "(could not be read: its .git goes through /proc, which is another folder for each program)",
+        ));
+    }
     // A `commondir` there but not read (over 1 MiB, not UTF-8, a FIFO): the settings and hooks
     // git uses are in the folder it names, which is not known, and every git started here reads
     // it, waiting for good on a FIFO. Not read is not safe, and no git runs (U1, and the
@@ -492,11 +505,16 @@ fn read_repository(opened: &Opened<'_>, repository: &ToRead, answer: &Answer) ->
                 kind: CommandKind::Runs,
             });
         }
-        let submodules =
-            module_git_folders(opened, &[dirs.git_dir.join("modules")], &named, &mut found)
-                .into_iter()
-                .map(Repository::GitFolder)
-                .collect();
+        let submodules = module_git_folders(
+            opened,
+            dirs,
+            &[dirs.git_dir.join("modules")],
+            &named,
+            &mut found,
+        )
+        .into_iter()
+        .map(Repository::GitFolder)
+        .collect();
         return ReadRepository {
             found,
             settings,
@@ -535,7 +553,7 @@ fn read_repository(opened: &Opened<'_>, repository: &ToRead, answer: &Answer) ->
         modules.push(dirs.common_dir.join("modules"));
     }
     submodules.extend(
-        module_git_folders(opened, &modules, &named, &mut found)
+        module_git_folders(opened, dirs, &modules, &named, &mut found)
             .into_iter()
             .filter(|folder| !read_with_their_working_tree.contains(&dunce_canonical(folder)))
             .map(Repository::GitFolder),
@@ -586,6 +604,12 @@ fn git_folder_alone(opened: &Opened<'_>, folder: &Path) -> Result<ToRead, Vec<Re
         .to_string_lossy()
         .replace('\\', "/");
     let prefix = format!("submodule Git folder {place}: ");
+    if crate::git::gitdir::git_folder_goes_through_proc(folder) {
+        return Err(not_read_settings_and_hooks(
+            &|source: &str| format!("{prefix}{source}"),
+            "(could not be read: it goes through /proc, which is another folder for each program)",
+        ));
+    }
     // A folder of `modules/` git writes has no `commondir`; one that names another folder is not
     // one CtrlGit reads.
     if crate::git::exec::git_directory(folder) != Some(true)
@@ -672,6 +696,48 @@ fn read_git_folder(
                 })
             }),
     );
+    // The repository opened is bare: it has no files to check out, the worktrees beside it have
+    // their own trees. Not a linked worktree, where git does not read `core.bare`, nor a
+    // submodule, whose Git folder a checkout of the repository above can write.
+    let bare = dirs.git_dir == dirs.common_dir
+        && working_tree == Some(opened.top)
+        && entries
+            .iter()
+            .rev()
+            .filter(|e| e.scope == "local" || e.scope == "worktree")
+            .find(|e| e.key.eq_ignore_ascii_case("core.bare"))
+            .is_some_and(|e| {
+                e.bare
+                    || matches!(
+                        e.value.to_ascii_lowercase().as_str(),
+                        "true" | "yes" | "on" | "1"
+                    )
+            });
+    let trees = std::iter::once(opened.top)
+        .chain(working_tree)
+        .filter(|_| !bare);
+    let checked_out = crate::git::gitdir::CheckedOut::new(dirs, trees);
+    let mut a_checkout_changes = |what: &str, why: &str| {
+        found.push(RepoCommand {
+            source: named("settings"),
+            command: format!("{what} (could not be read: {why})"),
+            kind: CommandKind::Runs,
+        });
+    };
+    if checked_out.writes_in_the_git_folder() {
+        a_checkout_changes(
+            "the Git folder",
+            "it is in the working tree, so the next checkout can change it",
+        );
+    }
+    if let Some(dir) = working_tree
+        && checked_out.changes_the_way_to_git(dir, dirs)
+    {
+        a_checkout_changes(".git", A_CHECKOUT_CHANGES);
+    }
+    for name in checked_out.links_in(dirs) {
+        a_checkout_changes(&name, A_CHECKOUT_CHANGES);
+    }
     if let Some(dir) = working_tree
         && let Some(elsewhere) = working_tree_elsewhere(dir, entries)
     {
@@ -704,6 +770,17 @@ fn read_git_folder(
 
     // Hooks: those of the folder git runs them from.
     if let Some(hooks) = hooks_folder(entries, dirs, working_tree) {
+        // A folder of the working tree the user's `core.hooksPath` names (`.githooks`), or one
+        // above it, can be a link through `/proc`.
+        if crate::git::gitdir::leads_through_proc(&hooks) {
+            found.push(RepoCommand {
+                source: named("hooks"),
+                command: "(could not be read: they go through /proc, which is another folder for each program)"
+                    .to_string(),
+                kind: CommandKind::Runs,
+            });
+            return;
+        }
         // The user's template only: one the repository names in its own settings would hide
         // the hooks it copied there (phase 1 of the restructuring plan); that setting is listed
         // itself.
@@ -717,7 +794,7 @@ fn read_git_folder(
                 std::env::var_os("GIT_TEMPLATE_DIR").map(|d| PathBuf::from(d).join("hooks"))
             });
         found.extend(
-            hooks_in(opened.top, &hooks, template_hooks.as_deref())
+            hooks_in(opened.top, &hooks, template_hooks.as_deref(), &checked_out)
                 .into_iter()
                 .map(|hook| RepoCommand {
                     source: named(&hook.source),
@@ -726,6 +803,10 @@ fn read_git_folder(
         );
     }
 }
+
+/// Why a link the check found is not trusted for what it leads to now.
+const A_CHECKOUT_CHANGES: &str =
+    "a link to the working tree, to nothing or to a file git writes: what it leads to can change";
 
 /// The folder git runs this repository's hooks from, when the check lists them: the Git
 /// folder's `hooks`, unless `core.hooksPath` is set (its last value that is not empty). Set by
@@ -815,7 +896,11 @@ fn checked_out_submodules(
         })
         .filter(|path| seen.insert(path.clone()))
         .map(|path| dir.join(path))
-        .filter(|sub| sub.join(".git").exists())
+        // One that leads through `/proc` may be there for git and not for CtrlGit.
+        .filter(|sub| {
+            let dot_git = sub.join(".git");
+            dot_git.exists() || crate::git::gitdir::leads_through_proc(&dot_git)
+        })
         .collect()
 }
 
@@ -827,7 +912,10 @@ fn checked_out_submodules(
 /// an index. One listing of the Git folder and a read of the index.
 fn index_gitlinks(dir: &Path, dirs: &GitDirs, sha1: bool) -> Option<Vec<String>> {
     let index = dirs.git_dir.join("index");
-    let regular = |path: &Path| std::fs::metadata(path).is_ok_and(|meta| meta.is_file());
+    // A link through `/proc` is another file for git.
+    let regular = |path: &Path| {
+        std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) && !link_through_proc(path)
+    };
     match std::fs::symlink_metadata(&index) {
         Err(_) => return Some(Vec::new()),
         Ok(_) if !regular(&index) => return None,
@@ -889,10 +977,12 @@ fn index_gitlinks(dir: &Path, dirs: &GitDirs, sha1: bool) -> Option<Vec<String>>
 /// read (`found`). One listing per folder and a few `stat`s per folder found.
 fn module_git_folders(
     opened: &Opened<'_>,
+    dirs: &GitDirs,
     modules: &[PathBuf],
     named: &dyn Fn(&str) -> String,
     found: &mut Vec<RepoCommand>,
 ) -> Vec<PathBuf> {
+    let checked_out = crate::git::gitdir::CheckedOut::new(dirs, [opened.top]);
     let mut git_folders = Vec::new();
     let mut too_deep = false;
     let mut to_look: Vec<(PathBuf, usize)> = modules.iter().map(|m| (m.clone(), 0)).collect();
@@ -903,8 +993,12 @@ fn module_git_folders(
         let mut entries: Vec<PathBuf> = read
             .flatten()
             .filter(|entry| {
-                // Links followed, as git follows them.
-                std::fs::metadata(entry.path()).is_ok_and(|meta| meta.is_dir())
+                // Links followed, as git follows them; one through `/proc` leads git elsewhere,
+                // also when there is nothing there for CtrlGit.
+                std::fs::metadata(entry.path()).map_or_else(
+                    |_| entry.file_type().is_ok_and(|kind| kind.is_symlink()),
+                    |meta| meta.is_dir(),
+                ) || link_through_proc(&entry.path())
             })
             .map(|entry| entry.path())
             .collect();
@@ -920,7 +1014,18 @@ fn module_git_folders(
                 });
                 return git_folders;
             }
-            if crate::git::exec::git_directory(&entry) != Some(false) {
+            if std::fs::read_link(&entry).is_ok() && checked_out.changes(&entry) {
+                found.push(RepoCommand {
+                    source: named("modules"),
+                    command: format!(
+                        "{} (could not be read: {A_CHECKOUT_CHANGES})",
+                        entry.file_name().unwrap_or_default().to_string_lossy()
+                    ),
+                    kind: CommandKind::Runs,
+                });
+            }
+            // `git_folder_alone` says one through `/proc` not read.
+            if link_through_proc(&entry) || crate::git::exec::git_directory(&entry) != Some(false) {
                 git_folders.push(entry);
             } else if depth + 1 < MAX_MODULES_DEPTH {
                 to_look.push((entry, depth + 1));
@@ -941,6 +1046,12 @@ fn module_git_folders(
     git_folders.sort();
     git_folders.dedup();
     git_folders
+}
+
+/// Whether `path` is a link the system follows through `/proc`. One `readlink` for a path that is
+/// none.
+fn link_through_proc(path: &Path) -> bool {
+    std::fs::read_link(path).is_ok() && crate::git::gitdir::leads_through_proc(path)
 }
 
 /// How many folders deep [`module_git_folders`] looks under `modules/` (a submodule's name with
@@ -975,7 +1086,12 @@ fn working_tree_elsewhere(dir: &Path, entries: &[Entry]) -> Option<RepoCommand> 
             } else {
                 dirs.git_dir.join(set)
             };
-            let reached = reached(&set);
+            // Through `/proc`, the folder opened for CtrlGit can be another one for git.
+            let reached = if crate::git::gitdir::leads_through_proc(&set) {
+                None
+            } else {
+                reached(&set)
+            };
             if reached.as_deref() == Some(opened.as_path()) {
                 return None;
             }
@@ -1024,6 +1140,9 @@ fn working_tree_gone_elsewhere(
             }
             // Joined, an absolute value stands for itself.
             let set = repository.canonical_git_dir.join(&e.value);
+            if crate::git::gitdir::leads_through_proc(&set) {
+                return true;
+            }
             if let Some(path) = reached(&set).filter(|path| path.is_dir()) {
                 // Found only by one who may enter it.
                 return std::fs::metadata(path.join(".")).is_err();
@@ -1114,17 +1233,21 @@ fn legacy_remote_files(common_dir: &Path) -> Vec<RepoCommand> {
             .flatten()
             .filter(|entry| entry.file_type().is_ok_and(|t| !t.is_dir()))
             .map(|entry| {
-                let first = match crate::contained::read_small_file(
-                    &entry.path(),
-                    crate::git::gitdir::SMALL_FILE_LIMIT,
-                ) {
-                    Ok(text) => String::from_utf8_lossy(&text)
+                let read = || {
+                    crate::contained::read_small_file(
+                        &entry.path(),
+                        crate::git::gitdir::SMALL_FILE_LIMIT,
+                    )
+                };
+                // A link through `/proc` is another file for git: its remote is not this one.
+                let first = match (!link_through_proc(&entry.path())).then(read) {
+                    Some(Ok(text)) => String::from_utf8_lossy(&text)
                         .lines()
                         .map(str::trim)
                         .find(|line| !line.is_empty())
                         .unwrap_or_default()
                         .to_string(),
-                    Err(_) => "(could not be read)".to_string(),
+                    _ => "(could not be read)".to_string(),
                 };
                 RepoCommand {
                     source: format!(
@@ -1427,8 +1550,15 @@ fn hook_name(name: &str) -> String {
 const MAX_HOOK_READ: u64 = 16 << 20;
 
 /// The hooks in `dir` git would run: files with a hook's name (executable ones, on Unix),
-/// leaving out Git LFS's and those identical to the user's template.
-fn hooks_in(root: &Path, dir: &Path, template: Option<&Path>) -> Vec<RepoCommand> {
+/// leaving out Git LFS's and those identical to the user's template. A link a checkout can change
+/// (`checked_out`) counts whatever it leads to now: the branch checked out next may have a program
+/// of its own there.
+fn hooks_in(
+    root: &Path,
+    dir: &Path,
+    template: Option<&Path>,
+    checked_out: &crate::git::gitdir::CheckedOut,
+) -> Vec<RepoCommand> {
     let Ok(read) = std::fs::read_dir(dir) else {
         return Vec::new();
     };
@@ -1445,15 +1575,34 @@ fn hooks_in(root: &Path, dir: &Path, template: Option<&Path>) -> Vec<RepoCommand
                 return None;
             }
             let path = entry.path();
-            if !is_executable(&path) {
-                return None;
-            }
             // `.git/hooks/<name>`, short, when the folder is in the working tree.
             let shown = path
                 .strip_prefix(root)
                 .unwrap_or(&path)
                 .display()
                 .to_string();
+            // Before anything read there: git finds another file.
+            if link_through_proc(&path) {
+                return Some(RepoCommand {
+                    source: format!("hook {name}"),
+                    command: format!(
+                        "{shown} (could not be read: it goes through /proc, which is another folder for each program)"
+                    ),
+                    kind: CommandKind::Runs,
+                });
+            }
+            // Before what is left out: Git LFS's hook now can be another after a checkout.
+            if entry.file_type().is_ok_and(|kind| kind.is_symlink()) && checked_out.changes(&path) {
+                let leads_to = std::fs::read_link(&path).unwrap_or_default();
+                return Some(RepoCommand {
+                    source: format!("hook {name}"),
+                    command: format!("{shown} -> {}", leads_to.display()),
+                    kind: CommandKind::Runs,
+                });
+            }
+            if !is_executable(&path) {
+                return None;
+            }
             // Read as a small regular file (code review 2026-12-01, M3): a link to a FIFO or a
             // device is never waited on nor read without end, and counts as not read.
             let content = match crate::contained::read_small_file(&path, MAX_HOOK_READ) {

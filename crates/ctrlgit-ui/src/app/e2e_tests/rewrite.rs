@@ -2391,6 +2391,236 @@ fn fd_drop_a_shift_click_range_with_delete() {
     });
 }
 
+/// A refresh that lands while a drop's rebase replays the commits reads them twice, the new ones
+/// above the old: the selection is still followed from the rows the user dropped from, not from
+/// those, and is the row now where the first commit dropped was. From the rows in between,
+/// `second` was selected (Windows suite, 14/12/2026).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn rebase_drop_commits__a_refresh_in_the_middle_keeps_the_selection_in_its_place() {
+    run_isolated!(
+        "rebase_drop_commits__a_refresh_in_the_middle_keeps_the_selection_in_its_place",
+        |area| {
+            let repo = drop_fixture(area);
+            for name in ["fifth", "sixth"] {
+                fs::write(repo.join(format!("{name}.txt")), format!("{name}\n")).expect("write");
+                git(&repo, &["add", &format!("{name}.txt")]);
+                git(&repo, &["commit", "-qm", name]);
+            }
+            // `sixth`, replayed after `fourth`, waits for the test.
+            let go = area.join("go");
+            super::hooks::hook(
+                &repo,
+                "prepare-commit-msg",
+                &format!(
+                    "grep -q sixth \"$1\" || exit 0\ni=0\nwhile [ ! -e '{}' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done",
+                    go.to_str().expect("UTF-8 path").replace('\\', "/")
+                ),
+            );
+            let mut d = super::hooks::open(&repo);
+            select_rows(&mut d, &repo, &[("HEAD~1", "fifth"), ("HEAD~3", "third")]);
+            d.key(Key::Delete, Modifiers::NONE);
+            d.run_until("the question", drop_asked);
+            d.settle_until_still();
+            d.click_label("Drop 2 Commits");
+            let fourths = |app: &CtrlGitApp| {
+                app.repo_state.as_ref().map_or(0, |r| {
+                    r.rows.iter().filter(|row| row.subject == "fourth").count()
+                })
+            };
+            for _ in 0..200 {
+                if fourths(&d.app) == 2 {
+                    break;
+                }
+                d.app.refresh_state();
+                d.run_until("a refresh in the middle", |app| !app.is_refreshing);
+            }
+            assert_eq!(fourths(&d.app), 2, "{}", status_text(&d.app));
+            assert!(d.app.local_jobs_pending > 0, "the drop still runs");
+            fs::write(&go, "").expect("let the rebase go on");
+            d.run_until("the drop", |app| {
+                app.local_jobs_pending == 0 && app.prompt_modal.is_none() && !app.is_refreshing
+            });
+            d.settle_until_still();
+            assert_eq!(subjects(&repo), "sixth fourth second base");
+            assert_eq!(
+                d.app.selected_hashes,
+                HashSet::from([rev(&repo, "HEAD~1")]),
+                "`fourth` replayed, alone"
+            );
+            assert!(
+                d.app.follow_from.rows.is_none(),
+                "the rows of before are let go"
+            );
+        }
+    );
+}
+
+/// While a rebase is stopped, a selection made since is followed from the rows it was made in,
+/// not from those of before the rebase.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_select_commit__a_selection_made_while_a_rebase_is_stopped_goes_to_the_next_row() {
+    run_isolated!(
+        "graph_select_commit__a_selection_made_while_a_rebase_is_stopped_goes_to_the_next_row",
+        |area| {
+            let repo = drop_fixture(area);
+            git(&repo, &["checkout", "-q", "--", "."]);
+            let commit = |file: &str, text: &str, subject: &str| {
+                fs::write(repo.join(file), text).expect("write");
+                git(&repo, &["add", file]);
+                git(&repo, &["commit", "-qm", subject]);
+            };
+            // A branch with a commit of its own, dated after the others': rows by date.
+            let dated = |name: &str, minutes: u64| {
+                let at = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .expect("a clock")
+                    .as_secs()
+                    + minutes * 60;
+                let made = std::process::Command::new("git")
+                    .args(["commit-tree", "-p", "main~3", "-m", name, "main~3^{tree}"])
+                    .env("GIT_COMMITTER_DATE", format!("@{at} +0000"))
+                    .current_dir(&repo)
+                    .output()
+                    .expect("commit-tree");
+                assert!(made.status.success(), "{made:?}");
+                let id = String::from_utf8_lossy(&made.stdout).trim().to_string();
+                git(&repo, &["branch", name, &id]);
+            };
+            dated("side", 40);
+            git(&repo, &["checkout", "-q", "-b", "onto", "main~3"]);
+            commit("clash.txt", "theirs\n", "onto work");
+            git(&repo, &["checkout", "-q", "main"]);
+            commit("clash.txt", "ours\n", "clash");
+            // A change of the working tree, for `Driver::open`.
+            fs::write(repo.join("new.txt"), "new\n").expect("write");
+            let mut d = super::hooks::open(&repo);
+            let rebase = std::process::Command::new("git")
+                .args(["rebase", "onto"])
+                .current_dir(&repo)
+                .output()
+                .expect("rebase");
+            assert!(!rebase.status.success(), "it stops at the conflict");
+            d.app.refresh_state();
+            d.run_until("the rebase stopped", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.as_deref() == Some("rebase"))
+            });
+            d.settle();
+            // A commit that came since, above it: its row is one lower than before the rebase.
+            dated("newer", 60);
+            d.app.refresh_state();
+            d.run_until("the new branch", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.branches.iter().any(|b| b.name == "newer"))
+            });
+            let side = rev(&repo, "side");
+            let rows: Vec<String> = d.app.repo_state.as_ref().map_or_else(Vec::new, |r| {
+                r.rows.iter().map(|row| row.hash.clone()).collect()
+            });
+            let at = rows.iter().position(|hash| *hash == side).expect("its row");
+            assert_eq!(rows[at - 1], rev(&repo, "newer"), "{rows:?}");
+            d.app.selected_hashes = HashSet::from([side]);
+            git(&repo, &["branch", "-qD", "side"]);
+            d.app.refresh_state();
+            d.run_until("the branch gone", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| !r.branches.iter().any(|b| b.name == "side"))
+            });
+            assert_eq!(
+                d.app.selected_hashes,
+                HashSet::from([rows[at + 1].clone()]),
+                "the row after it: {rows:?}"
+            );
+        }
+    );
+}
+
+/// A commit selected while a rebase is stopped, after it was replayed, is followed to its new
+/// version once the rebase ends, though the rows it was selected in already had both.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_select_commit__one_selected_while_a_rebase_is_stopped_is_followed_to_its_new_version() {
+    run_isolated!(
+        "graph_select_commit__one_selected_while_a_rebase_is_stopped_is_followed_to_its_new_version",
+        |area| {
+            let repo = drop_fixture(area);
+            git(&repo, &["checkout", "-q", "--", "."]);
+            let commit = |file: &str, text: &str, subject: &str| {
+                fs::write(repo.join(file), text).expect("write");
+                git(&repo, &["add", file]);
+                git(&repo, &["commit", "-qm", subject]);
+            };
+            git(&repo, &["checkout", "-q", "-b", "onto", "main~3"]);
+            commit("clash.txt", "theirs\n", "onto work");
+            git(&repo, &["checkout", "-q", "main"]);
+            commit("clash.txt", "ours\n", "clash");
+            let fourth = rev(&repo, "main~1");
+            commit("later.txt", "later\n", "later");
+            let later = rev(&repo, "main");
+            let fourth_is = |at: &str| {
+                assert_eq!(
+                    git_stdout(&repo, &["log", "-1", "--format=%s", at]).trim(),
+                    "fourth"
+                )
+            };
+            fourth_is("main~2");
+            // A change of the working tree, for `Driver::open`.
+            fs::write(repo.join("new.txt"), "new\n").expect("write");
+            let mut d = super::hooks::open(&repo);
+            let rebase = |args: &[&str]| {
+                std::process::Command::new("git")
+                    .arg("rebase")
+                    .args(args)
+                    .current_dir(&repo)
+                    .output()
+                    .expect("rebase")
+                    .status
+                    .success()
+            };
+            assert!(!rebase(&["onto"]), "it stops at the conflict");
+            d.app.refresh_state();
+            d.run_until("the rebase stopped", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.as_deref() == Some("rebase"))
+            });
+            d.settle();
+            // One replayed already, one not yet.
+            d.app.selected_hashes = HashSet::from([fourth.clone(), later.clone()]);
+            assert!(rebase(&["--skip"]));
+            d.app.refresh_state();
+            d.run_until("the rebase over", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            fourth_is("main~1");
+            assert_ne!(rev(&repo, "main~1"), fourth);
+            assert_eq!(
+                d.app.selected_hashes,
+                HashSet::from([rev(&repo, "main~1"), rev(&repo, "main")]),
+                "'fourth' and 'later', replayed: {}",
+                subjects(&repo)
+            );
+        }
+    );
+}
+
 /// Esc with the Git console open over the rebase editor closes the console, and only that: the
 /// editor and its plan stay (the next Esc is the editor's).
 #[test]

@@ -217,7 +217,7 @@ a local tag says whether the remotes have it, on its commit or on another one.
 
 - **Kind**: View
 - **Function**: `ctrlgit_core::remote_tags::refresh_remote_tags(root)` (`git ls-remote --tags <remote>`, one per
-  remote, after a fetch, a clone and a background fetch, even when the fetch of another remote failed, then
+  remote that *Fetch All* asks: one with `remote.<name>.skipFetchAll` or `skipDefaultUpdate` is left out, after a fetch, a clone and a background fetch, even when the fetch of another remote failed, then
   `refresh_remote_tags_except` without the remotes that failed; never after a cancelled one) and `refresh_remote_tags_of(root, Some(remote))` (the remote a pull fetched from, after a pull
   that fetched, and the remote of the sidebar's *Fetch* on one remote, `ops::fetch_remote_named`; targeted review of
   0.33, minor 5); `remote_tags::remote_tags_seen(root, local_tags)` at the refresh, from the

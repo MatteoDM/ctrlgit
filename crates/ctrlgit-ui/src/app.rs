@@ -144,8 +144,51 @@ pub(crate) enum PickAsker {
     DefaultCloneFolder,
 }
 
-/// The commits an interactive cherry-pick made, newest first, given by its job when it ends.
-pub(crate) type PickedCommits = std::sync::Arc<std::sync::OnceLock<Vec<String>>>;
+/// What an interactive cherry-pick made, given by its job when it ends.
+pub(crate) type PickedCommits = std::sync::Arc<std::sync::OnceLock<Picked>>;
+
+/// The commits of an interactive cherry-pick that ended.
+pub(crate) struct Picked {
+    /// Newest first.
+    pub commits: Vec<String>,
+    /// *Cherry-picked 2 commits onto main.*
+    pub said: String,
+}
+
+impl Picked {
+    /// The commits `HEAD` has since `tip`, where the cherry-pick onto `branch` started: one git
+    /// call, on the job's thread. `None` when it made none.
+    fn since(root: &str, tip: &str, branch: Option<&str>) -> Option<Self> {
+        let commits = ctrlgit_core::interactive_rebase::commits_since(root, tip).ok()?;
+        let said = match commits.len() {
+            0 => return None,
+            count => format!(
+                "Cherry-picked {} onto {}.",
+                conflict_preview::count(count, "commit"),
+                branch.unwrap_or("HEAD")
+            ),
+        };
+        Some(Self { commits, said })
+    }
+
+    /// Runs `go_on`, the continue or the skip of the operation in progress in `root`, and gives
+    /// `made` the commits when that ended a cherry-pick of the graph; not when it stopped again.
+    pub(crate) fn going_on<T, E>(
+        root: &str,
+        made: &PickedCommits,
+        go_on: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let started = ctrlgit_core::interactive_rebase::cherry_pick_started_at(root);
+        let done = go_on()?;
+        if let Some((tip, branch)) = started
+            && ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(root)).is_none()
+            && let Some(picked) = Self::since(root, &tip, branch.as_deref())
+        {
+            let _ = made.set(picked);
+        }
+        Ok(done)
+    }
+}
 
 /// An interactive cherry-pick running in a repository, or ended there: the graph selects the
 /// commits it made once it ends, in place of the selection it started from, and only while that
@@ -972,6 +1015,8 @@ pub struct CtrlGitApp {
     /// autostash may delete is read from that list only while it is fresh
     /// (`app/git_autostash.rs`, the release review of 2026-12-07, I1).
     pub(crate) working_read_at: Option<Instant>,
+    /// What the selection is followed from while something writes to the repository shown.
+    follow_from: refresh::FollowFrom,
     /// When the window last got the focus back: a list read before then may miss what was done
     /// meanwhile in a terminal.
     pub(crate) focus_regained_at: Option<Instant>,
@@ -1171,6 +1216,9 @@ pub struct CtrlGitApp {
     )>,
     /// The repository being looked at is the one CtrlGit started with: it opens as at startup.
     trust_at_startup: bool,
+    /// The repository CtrlGit starts with was asked for, by a path or by the folder it was
+    /// started in, not reopened as the last one: it enters *Recent* as it opens.
+    asked_at_startup: bool,
     /// Key of the conflict step that was already auto-opened, so background refreshes do not
     /// reopen the merge tool after the user closes it on the same commit.
     last_auto_opened_conflict_key: Option<String>,
@@ -1437,7 +1485,9 @@ impl CtrlGitApp {
                 let root = canonical_path(&root).unwrap_or(root);
                 Some(root.to_string_lossy().to_string())
             });
+        let given_here = given.is_some();
         let startup = repo_tabs::startup_tabs(given, &config, repo_tabs::has_dot_git);
+        let asked_at_startup = given_here || startup.active.is_none();
         let root_str = startup.active.unwrap_or_else(|| {
             // A folder given and not opened (not there, a bare repository, no repository) leaves
             // the first screen and the reason, not the folder CtrlGit was started in shown in
@@ -1740,6 +1790,7 @@ impl CtrlGitApp {
             refresh_epoch: 0,
             refresh_started_at: Instant::now(),
             working_read_at: None,
+            follow_from: refresh::FollowFrom::default(),
             focus_regained_at: None,
             last_periodic_refresh: Instant::now(),
             last_refresh_interval_seconds: initial_refresh_interval,
@@ -1825,6 +1876,7 @@ impl CtrlGitApp {
             nested_answers: Default::default(),
             trust_check: None,
             trust_at_startup: false,
+            asked_at_startup,
             last_auto_opened_conflict_key: None,
             conflict_stop_left: None,
             stop_shown_at_once: None,
@@ -1957,8 +2009,15 @@ impl CtrlGitApp {
             }
         }
         if repo_tabs::has_dot_git(&root) {
+            let asked = std::mem::take(&mut self.asked_at_startup);
+            if asked {
+                self.config.list_opened_repo(&root);
+            }
             self.config.last_opened_repo = Some(root);
             self.remember_open_tabs();
+            if asked {
+                self.save_settings();
+            }
         }
         self.restore_hidden_refs();
         self.refresh_state();
@@ -4076,21 +4135,12 @@ impl CtrlGitApp {
         };
         // A cherry-pick says how many commits it made and where, and the graph selects them
         // (interface review 0.33, F3): read on the job's thread, before and after.
+        let root = self.repo_root.clone();
         let picked: Option<PickedCommits> =
             matches!(editor.kind, RebaseEditorKind::CherryPick { .. })
-                .then(|| std::sync::Arc::new(std::sync::OnceLock::new()));
-        if let Some(cell) = &picked {
-            self.picked_commits.insert(
-                self.repo_root.clone(),
-                Picking {
-                    made: cell.clone(),
-                    selected: self.selected_hashes.clone(),
-                },
-            );
-        }
+                .then(|| self.expect_picked_commits(&root));
         // `git rebase -i --autostash`: asked about first when git's autostash would delete
         // something (`app/git_autostash.rs`).
-        let root = self.repo_root.clone();
         let run = git_autostash::GitAutostashRun::new(
             label,
             what,
@@ -4119,26 +4169,19 @@ impl CtrlGitApp {
                 match run_interactive_rebase(root, &target, &steps) {
                     Ok(RebaseOutcome::Finished { moved }) => {
                         let made = match (&picked, &before) {
-                            (Some(cell), Some(before)) => before.tip.as_deref().and_then(|tip| {
-                                let commits =
-                                    ctrlgit_core::interactive_rebase::commits_since(root, tip)
-                                        .ok()?;
-                                let _ = cell.set(commits.clone());
-                                Some((commits.len(), before.branch.clone()))
-                            }),
+                            (Some(cell), Some(before)) => before
+                                .tip
+                                .as_deref()
+                                .and_then(|tip| Picked::since(root, tip, before.branch.as_deref()))
+                                .map(|picked| {
+                                    let said = picked.said.clone();
+                                    let _ = cell.set(picked);
+                                    said
+                                }),
                             _ => None,
                         };
-                        Ok(match made {
-                            Some((count, branch)) => format!(
-                                "Cherry-picked {count} commit{} onto {}.{}",
-                                if count == 1 { "" } else { "s" },
-                                branch.as_deref().unwrap_or("HEAD"),
-                                branch_tools::stacked_note(&moved)
-                            ),
-                            None => {
-                                format!("{label} completed.{}", branch_tools::stacked_note(&moved))
-                            }
-                        })
+                        let said = made.unwrap_or_else(|| format!("{label} completed."));
+                        Ok(format!("{said}{}", branch_tools::stacked_note(&moved)))
                     }
                     Ok(RebaseOutcome::StoppedToEdit(commit)) => Ok(format!(
                         "Stopped at {commit} to edit it: amend the commit (or commit more), then Continue"
@@ -7004,7 +7047,7 @@ mod action_tests {
             "Push completed",
             "Reading Git LFS locks…",
             "Unlocked 'a.psd' (forced)",
-            "Copied branch name: failed-build",
+            "Copied the branch name: failed-build",
             "Deleted branches: 2",
             "Created the worktree at '/w/x'",
             "Background fetch skipped a remote that needs an answer (a key's passphrase, a new host or a sign-in): Fetch to give it",

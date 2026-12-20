@@ -213,15 +213,28 @@ pub struct DropMenuRead {
     pub source: BranchDragPayload,
     pub target: BranchDragPayload,
     pub answer: std::sync::Arc<std::sync::OnceLock<DropReadAnswer>>,
+    /// Stops what still reads when the menu closes: without it each drag left a git process
+    /// behind on a history it takes long to walk.
+    pub stop: std::sync::Arc<StopRead>,
+}
+
+/// Set when the menu that asked is gone ([`DropMenuRead::stop`]), it stops the git process of
+/// its read.
+#[derive(Debug, Default)]
+pub struct StopRead(pub std::sync::Arc<std::sync::atomic::AtomicBool>);
+
+impl Drop for StopRead {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// The answer of a [`DropMenuRead`].
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct DropReadAnswer {
-    /// The source's tip, the target's, and how many commits only each has
-    /// (`git rev-list --left-right --count <source>...<target>`); `None` when it was not asked,
-    /// or git could not say.
-    pub counts: Option<(String, String, usize, usize)>,
+    /// The source's tip, the target's, and whether each is in the other's history
+    /// (`git merge-base --is-ancestor`); `None` when it was not asked, or git could not say.
+    pub histories: Option<(String, String, bool, bool)>,
     /// The local branches a merge into always commits.
     pub merge_commits: Vec<String>,
 }
@@ -265,10 +278,9 @@ pub fn answered_ancestry<'a>(
     answer: &'a DropReadAnswer,
     rows: &'a dyn Fn(&str, &str) -> Option<bool>,
 ) -> impl Fn(&str, &str) -> Option<bool> + 'a {
-    move |ancestor: &str, descendant: &str| match &answer.counts {
-        // `ancestor` is in `descendant`'s history when it has no commit of its own.
-        Some((s, t, only_s, only_t)) if ancestor == s && descendant == t => Some(*only_s == 0),
-        Some((s, t, only_s, only_t)) if ancestor == t && descendant == s => Some(*only_t == 0),
+    move |ancestor: &str, descendant: &str| match &answer.histories {
+        Some((s, t, s_in_t, _)) if ancestor == s && descendant == t => Some(*s_in_t),
+        Some((s, t, _, t_in_s)) if ancestor == t && descendant == s => Some(*t_in_s),
         _ => rows(ancestor, descendant),
     }
 }
@@ -1573,7 +1585,10 @@ fn drop_menu_offers(
             if relation != Relation::Same {
                 menu.actions.push(compare);
             }
-            if relation != Relation::Same && relation != Relation::SourceBehind {
+            if relation != Relation::Same
+                && relation != Relation::SourceBehind
+                && !published_as(repo, &s, &t)
+            {
                 menu.actions
                     .push(DropAction::CreatePullRequest { head: s, base: t });
             }
@@ -1610,7 +1625,10 @@ fn drop_menu_offers(
                     head: branch_revision(repo, &t, false),
                 });
             }
-            if relation != Relation::Same && relation != Relation::TargetBehind {
+            if relation != Relation::Same
+                && relation != Relation::TargetBehind
+                && !published_as(repo, &t, &s)
+            {
                 menu.actions
                     .push(DropAction::CreatePullRequest { head: t, base: s });
             }
@@ -1689,6 +1707,32 @@ fn tracks(repo: &RepoState, branch: &str, remote_branch: &str) -> bool {
         .find(|b| b.name == branch)
         .and_then(|b| b.upstream.as_ref())
         .is_some_and(|upstream| upstream.name == remote_branch)
+}
+
+/// A branch a pull request goes into rather than comes from: the main line of a project.
+pub(crate) fn is_main_line(branch: &str) -> bool {
+    matches!(
+        branch,
+        "main" | "master" | "develop" | "development" | "dev" | "trunk"
+    ) || branch.starts_with("release/")
+}
+
+/// Whether the local `branch` is published as `remote_branch`: a pull request of one into the
+/// other would be of a branch towards itself. As the window of the pull request reads it
+/// (`open_create_pull_request`): its upstream, but for a branch that tracks the main line under
+/// another name, which is published under its own; with no upstream the branch of its name, when
+/// there is one remote it can be pushed to.
+fn published_as(repo: &RepoState, branch: &str, remote_branch: &str) -> bool {
+    let Some(local) = repo.branches.iter().find(|b| b.name == branch) else {
+        return false;
+    };
+    match &local.upstream {
+        Some(upstream) => {
+            upstream.name == remote_branch
+                && (upstream.branch == local.name || !is_main_line(&upstream.branch))
+        }
+        None => repo.remotes.len() == 1 && split_remote(repo, remote_branch).1 == local.name,
+    }
 }
 
 /// Offers *Push 'local' to 'remote/remote_branch'* (`set_upstream`: *… and set upstream to …*).
@@ -3677,13 +3721,66 @@ mod tests {
                     base: "origin/main".into(),
                     head: "main".into(),
                 },
-                DropAction::CreatePullRequest {
-                    head: "main".into(),
-                    base: "origin/main".into(),
-                },
             ]
         );
         assert_eq!(menu.note, None);
+    }
+
+    /// A pull request of a branch towards itself is never offered (0.34 plan, phase 8): not onto
+    /// the branch it is published as, dragged either way, nor onto the one of its name a first
+    /// push would make it. Onto any other one it is, and for a branch that only tracks the main
+    /// line, which is published under its own name.
+    #[test]
+    fn branch_drag_and_drop__a_branch_and_the_one_it_is_published_as_offer_no_pull_request() {
+        let mut repo = repo();
+        repo.remotes = vec!["origin".into()];
+        repo.remote_branches = vec![
+            remote_ref("origin/main", "a"),
+            remote_ref("origin/mine", "a"),
+            remote_ref("origin/topic", "a"),
+        ];
+        repo.branches = vec![
+            tracking(branch("main", "b", true), "origin", "origin/main"),
+            tracking(branch("local-name", "b", false), "origin", "origin/mine"),
+            tracking(branch("from-main", "b", false), "origin", "origin/main"),
+            branch("topic", "b", false),
+        ];
+        let offered = |repo: &RepoState, local_name: &str, remote_name: &str| {
+            [
+                (local(local_name), remote(remote_name)),
+                (remote(remote_name), local(local_name)),
+            ]
+            .map(|(source, target)| {
+                drop_menu_for(
+                    repo,
+                    &|a, d| is_ancestor(repo, a, d),
+                    &source,
+                    &target,
+                    Pos2::ZERO,
+                )
+                .actions
+                .iter()
+                .any(|action| matches!(action, DropAction::CreatePullRequest { .. }))
+            })
+        };
+        for (local_name, remote_name, expected) in [
+            ("main", "origin/main", false),
+            ("local-name", "origin/mine", false),
+            ("topic", "origin/topic", false),
+            ("local-name", "origin/main", true),
+            ("from-main", "origin/main", true),
+            ("topic", "origin/main", true),
+        ] {
+            assert_eq!(
+                offered(&repo, local_name, remote_name),
+                [expected; 2],
+                "{local_name} and {remote_name}"
+            );
+        }
+        // A fork: `topic` has no upstream, and which remote its push goes to is not known here.
+        repo.remotes.push("upstream".into());
+        repo.remote_branches.push(remote_ref("upstream/topic", "a"));
+        assert_eq!(offered(&repo, "topic", "upstream/topic"), [true; 2]);
     }
 
     /// A local branch named `LOCAL` or like a remote is a branch as a drop target, not the LOCAL
@@ -4190,9 +4287,9 @@ mod tests {
             None,
             "a remote without that branch: a push, nothing to ask"
         );
-        // `old` (a) is behind `main` (b): git counts 0 commits only `old` has.
+        // `old` (a) is behind `main` (b): git says so.
         let answer = DropReadAnswer {
-            counts: Some(("a".into(), "b".into(), 0, 1)),
+            histories: Some(("a".into(), "b".into(), true, false)),
             merge_commits: Vec::new(),
         };
         let ancestry = answered_ancestry(&answer, &unknown);
@@ -4202,7 +4299,7 @@ mod tests {
         assert_eq!(menu.actions, answered_by_rows.actions);
         // Diverged: one commit each.
         let answer = DropReadAnswer {
-            counts: Some(("d".into(), "b".into(), 1, 1)),
+            histories: Some(("d".into(), "b".into(), false, false)),
             merge_commits: Vec::new(),
         };
         let ancestry = answered_ancestry(&answer, &unknown);

@@ -6,6 +6,7 @@
 //! thread.
 
 use super::*;
+use crate::branch_menu::is_main_line;
 use crate::modals::create_pull_request::{
     BaseChoice, CreatePrAction, CreatePrPhase, CreatePrReading, CreatePullRequestWindow, HeadBranch,
 };
@@ -481,14 +482,6 @@ impl CtrlGitApp {
             window.error = Some(format!("Could not start the request: {error}"));
         }
     }
-}
-
-/// A branch a pull request goes into rather than comes from: the main line of a project.
-fn is_main_line(branch: &str) -> bool {
-    matches!(
-        branch,
-        "main" | "master" | "develop" | "development" | "dev" | "trunk"
-    ) || branch.starts_with("release/")
 }
 
 /// What was typed in a *Create Pull Request* window, kept when it closed without creating.
