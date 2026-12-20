@@ -131,6 +131,11 @@ fn lfs_lock__a_file_a_folders_gitattributes_tracks_is_tracked_as_git_check_attr_
     let tracked = ctrlgit_core::ops::lfs_tracked_by_attributes(repo.to_str().unwrap(), &asked)
         .expect("read in process");
     assert_eq!(tracked, git_says);
+    // *Git only* asks git itself, for the paths as the lists have them.
+    assert_eq!(
+        ctrlgit_core::ops::lfs_tracked_by_git(repo.to_str().unwrap(), &asked).expect("with git"),
+        git_says
+    );
 
     // A `.gitattributes` only in the index (deleted from the disk) still counts, as for git.
     git(&repo, &["add", "game/.gitattributes"]);
@@ -170,11 +175,185 @@ fn lfs_status__a_linked_worktree_finds_the_store_of_its_repository() {
         ],
     );
     let state = ctrlgit_core::ops::get_lfs_local_state(linked.to_str().unwrap());
-    assert!(!state.has_lfs_attributes, "no pattern at the top");
+    assert!(state.has_lfs_attributes, "a folder's pattern, committed");
+    assert!(state.tracked_patterns.is_empty(), "none at the top");
     assert!(state.has_lfs_objects, "the repository's store");
     let hero = ["game/hero.fbx".to_string()];
     assert_eq!(
         ctrlgit_core::ops::lfs_tracked_by_attributes(linked.to_str().unwrap(), &hero).unwrap(),
         hero
     );
+}
+
+/// A repository whose only LFS patterns are in a folder's `.gitattributes` or in the Git
+/// directory's `info/attributes` uses Git LFS, before any file of it was downloaded; a comment, a
+/// macro nobody uses or another filter does not make it one. Found again when the index changes.
+#[test]
+fn lfs_status__the_patterns_of_a_folder_count_as_using_lfs() {
+    let area = Area::new("folder_only");
+    let repo = repo(&area);
+    let root = repo.to_str().unwrap().to_string();
+    let uses = || ctrlgit_core::ops::get_lfs_local_state(&root).has_lfs_attributes;
+    write(
+        &repo,
+        "docs/.gitattributes",
+        "  # *.psd filter=lfs\n*.md filter=lfsx\n[attr]big filter=lfs\n",
+    );
+    write(&repo, "a.txt", "a\n");
+    git(&repo, &["add", "."]);
+    assert!(!uses());
+    write(
+        &repo,
+        "game/art/.gitattributes",
+        "[ab]*.fbx text filter=lfs -text\n",
+    );
+    git(&repo, &["add", "."]);
+    assert!(uses());
+    git(&repo, &["rm", "-q", "--cached", "game/art/.gitattributes"]);
+    assert!(!uses());
+    write(&repo, ".git/info/attributes", "*.blend filter=lfs\n");
+    assert!(uses());
+    also_without_inproc("lfs_status__the_patterns_of_a_folder_count_as_using_lfs");
+}
+
+/// Runs the test named `name` again in a child with in-process reads off (*Git only*:
+/// `CTRLGIT_NO_INPROC` is global to the process).
+fn also_without_inproc(name: &str) {
+    if std::env::var_os("CTRLGIT_NO_INPROC").is_some() {
+        return;
+    }
+    let child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", name, "--nocapture", "--test-threads=1"])
+        .env("CTRLGIT_NO_INPROC", "1")
+        .output()
+        .expect("run the test in a child");
+    let out = String::from_utf8_lossy(&child.stdout);
+    assert!(
+        child.status.success() && out.contains("1 passed"),
+        "{out}{}",
+        String::from_utf8_lossy(&child.stderr)
+    );
+}
+
+/// What a line of a folder's `.gitattributes` says is read alike in process and with git (*Git
+/// only*), as git applies it; the top-level file counts as the working tree has it.
+#[test]
+fn lfs_status__a_line_is_read_the_same_in_process_and_with_git() {
+    for (line, lfs) in [
+        ("*.psd filter=lfs", true),
+        ("\t*.psd\ttext\tfilter=lfs", true),
+        ("[at]*.psd filter=lfs", true),
+        ("\"a b.psd\" filter=lfs", true),
+        ("*.psd -filter filter=lfs", true),
+        ("  # *.psd filter=lfs", false),
+        ("!a.psd filter=lfs", false),
+        ("[attr]big filter=lfs", false),
+        ("\"x filter=lfs y\" text", false),
+        ("*.psd filter=lfs -filter", false),
+        ("*.psd filter=lfsx", false),
+        ("*.psd filter=lfs filter=lfs", true),
+        ("*.psd filter=lfs -filter filter=lfs", true),
+        ("\"!a.psd\" filter=lfs", false),
+        ("\u{feff}*.psd filter=lfs", true),
+    ] {
+        let area = Area::new("line");
+        let repo = repo(&area);
+        let root = repo.to_str().unwrap().to_string();
+        write(&repo, "art/.gitattributes", &format!("{line}\n"));
+        write(&repo, ".gitattributes", "*.bin filter=lfs\n");
+        git(&repo, &["add", "."]);
+        // Untracked, and not staged yet.
+        write(&repo, ".gitattributes", "");
+        let state = ctrlgit_core::ops::get_lfs_local_state(&root);
+        assert_eq!(state.has_lfs_attributes, lfs, "{line}");
+    }
+    also_without_inproc("lfs_status__a_line_is_read_the_same_in_process_and_with_git");
+}
+
+/// The top-level file as git reads it: from the working tree, else from the index, and never
+/// through a link.
+#[test]
+fn lfs_status__a_top_level_file_not_on_the_disk_is_read_from_the_index() {
+    let area = Area::new("top");
+    let repo = repo(&area);
+    let root = repo.to_str().unwrap().to_string();
+    write(&repo, ".gitattributes", "*.bin filter=lfs\n");
+    git(&repo, &["add", "."]);
+    let uses = || ctrlgit_core::ops::get_lfs_local_state(&root).has_lfs_attributes;
+    assert!(uses());
+    write(&repo, ".gitattributes", "*.bin text\n");
+    assert!(!uses(), "the working tree's");
+    std::fs::remove_file(repo.join(".gitattributes")).unwrap();
+    assert!(uses(), "the index's");
+    #[cfg(unix)]
+    {
+        git(&repo, &["rm", "-q", "--cached", ".gitattributes"]);
+        write(&repo, "elsewhere", "*.bin filter=lfs\n");
+        std::os::unix::fs::symlink("elsewhere", repo.join(".gitattributes")).unwrap();
+        assert!(!uses(), "a link");
+    }
+    also_without_inproc("lfs_status__a_top_level_file_not_on_the_disk_is_read_from_the_index");
+}
+
+/// A partial clone without the folders' `.gitattributes` is not made to download them: the
+/// palette and Settings ask whether the repository uses Git LFS, and say they use no network.
+#[test]
+fn lfs_status__a_partial_clone_downloads_nothing_to_look_for_patterns() {
+    let area = Area::new("partial");
+    let repo = repo(&area);
+    for folder in ["a", "b", "c"] {
+        write(
+            &repo,
+            &format!("{folder}/.gitattributes"),
+            &format!("*.{folder} text\n"),
+        );
+    }
+    write(&repo, "top.txt", "top\n");
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-qm", "base"]);
+    git(&repo, &["config", "uploadpack.allowFilter", "true"]);
+    // `file:///C:/…` on Windows.
+    let path = repo.to_str().unwrap().replace('\\', "/");
+    let url = format!("file:///{}", path.trim_start_matches('/'));
+    git(
+        &area.0,
+        &[
+            "clone",
+            "-q",
+            "--filter=blob:none",
+            "--sparse",
+            &url,
+            "partial",
+        ],
+    );
+    let partial = area.0.join("partial");
+    let missing = || {
+        git(
+            &partial,
+            &["rev-list", "--objects", "--missing=print", "HEAD"],
+        )
+        .lines()
+        .filter(|line| line.starts_with('?'))
+        .count()
+    };
+    assert_eq!(missing(), 3, "the folders' files");
+    let state = ctrlgit_core::ops::get_lfs_local_state(partial.to_str().unwrap());
+    assert!(!state.has_lfs_attributes);
+    assert_eq!(missing(), 3, "nothing downloaded");
+    also_without_inproc("lfs_status__a_partial_clone_downloads_nothing_to_look_for_patterns");
+}
+
+/// A pattern git allows in quotes is listed without them, and matches its files.
+#[test]
+fn lfs_track__a_quoted_pattern_is_listed_without_its_quotes() {
+    let area = Area::new("quoted");
+    let repo = repo(&area);
+    write(
+        &repo,
+        ".gitattributes",
+        "\"a b.psd\" filter=lfs diff=lfs\n*.bin filter=lfs -text\n/top/*.x   filter=lfs\n*.bin filter=lfs\n*.y filter=lfsx\n",
+    );
+    let state = ctrlgit_core::ops::get_lfs_local_state(repo.to_str().unwrap());
+    assert_eq!(state.tracked_patterns, ["a b.psd", "*.bin", "/top/*.x"]);
+    assert!(ctrlgit_core::ops::lfs_tracks(&state, "art/a b.psd"));
 }

@@ -13,8 +13,11 @@ checked-out commit were never downloaded.
 
 - **Kind**: View
 - **Function**: `ctrlgit_core::ops::is_lfs_installed() -> bool` (once per process),
-  `ops::get_lfs_local_state(root) -> LfsState` (the top-level `.gitattributes` only, `[attr]` macro lines skipped;
-  the object store of the common Git directory, shared by linked worktrees), `ops::get_lfs_state(root) -> LfsState`.
+  `ops::get_lfs_local_state(root) -> LfsState` (the patterns of the top-level `.gitattributes`, read as git reads
+  them: quotes, macros; a `filter=lfs` in `.git/info/attributes` or in a folder's `.gitattributes` in the index counts
+  as using LFS, but not through a macro of the repository (`[attr]x filter=lfs`); a partial clone downloads nothing
+  for it, with *Git only* from Git 2.44; the object store of the common Git directory, shared by linked worktrees),
+  `ops::get_lfs_state(root) -> LfsState`.
 - **Implemented in**: `crates/ctrlgit-ui/src/settings/lfs.rs` (`render_git_lfs_section`, `refresh_lfs_state`).
 - **Entry points**: *Settings → Git LFS*, card **Git LFS System Status & Repository Setup**.
 - **Reads**: `git-lfs` on `PATH` or next to git (Git for Windows' `ucrt64\bin`, `mingw64\bin`, `clangarm64\bin`), once
@@ -35,6 +38,11 @@ checked-out commit were never downloaded.
   `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::lfs_files_not_downloaded_are_counted`,
   `rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`,
   `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_status__a_linked_worktree_finds_the_store_of_its_repository`,
+  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_status__the_patterns_of_a_folder_count_as_using_lfs`,
+  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_status__a_partial_clone_downloads_nothing_to_look_for_patterns`,
+  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_status__a_line_is_read_the_same_in_process_and_with_git`,
+  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_status__a_top_level_file_not_on_the_disk_is_read_from_the_index`,
+  `crates/ctrlgit-core/tests/lfs_attributes.rs::lfs_track__a_quoted_pattern_is_listed_without_its_quotes`,
   `crates/ctrlgit-ui/src/app/e2e_tests/file_views.rs::lfs_status__e2e_a_read_of_another_repository_is_not_waited_for`.
 
 Acceptance:
@@ -89,9 +97,10 @@ Downloads the LFS files of the checked-out commit that are only pointers in the 
 - **Offered when**: a repository is open, `git-lfs` is installed and the repository uses Git LFS. The palette says why
   not, for this command and the other three Git LFS commands (*Git LFS: Manage Locks…*, *Prune Local LFS Objects*,
   *Fetch All LFS Objects*), before git refuses: *Git LFS is not installed: install it (git-lfs), then restart
-  CtrlGit* or *This repository does not use Git LFS: no pattern of the top-level .gitattributes has filter=lfs, and it
-  has no LFS files* (a pattern of the top-level `.gitattributes` or the store `lfs/objects` of the common Git directory
-  counts; a folder's `.gitattributes` is not read here, and the text says so) (interface review 0.33, X15). The page's buttons need `git-lfs`.
+  CtrlGit* or *This repository does not use Git LFS: no .gitattributes has a pattern with filter=lfs, and
+  it has no LFS files* (a pattern of the root's `.gitattributes`, of a folder's once staged, of
+  `.git/info/attributes`, or the store `lfs/objects` of the common Git directory counts) (interface review 0.33, X15).
+  The page's buttons need `git-lfs`.
 - **Plan**: `git lfs pull`.
 - **Thread**: background (the repository's job queue; **Cancel** stops it).
 - **Danger**: None: git-lfs writes only files that are pointers.
@@ -214,19 +223,22 @@ Adds a glob pattern to `.gitattributes` so that matching files are stored in LFS
   **Track Pattern**, **Untrack** beside each pattern; a changed file's menu **Git LFS...** → **Track '*.<ext>' with Git
   LFS** / **Untrack '*.<ext>' from Git LFS**.
 - **Offered when**: `git-lfs` is installed (the page); the file menu shows *Git LFS...* when LFS is installed or used.
-- **Plan**: `git lfs track <pattern>`; `git lfs untrack <pattern>`.
+- **Plan**: `git lfs track <pattern>`; `git lfs untrack <pattern>`. Git LFS leaves a pattern git reads in another
+  way than it is written (`"a b.psd"`, `\!a.psd`, the first line after a byte order mark) where it is and says nothing
+  (3.8): CtrlGit takes its lines out of the top-level `.gitattributes` itself.
 - **Thread**: background (the repository's job queue).
 - **Danger**: None (`.gitattributes` changes, to commit).
 - **Undo**: not by Undo; each is the other's reverse.
 - **After**: *Tracking '<pattern>' in Git LFS (.gitattributes)*; *Untracked '<pattern>' from Git LFS*.
 - **Refuses**: *Failed to track '<pattern>': <error>*; *Untrack failed: <error>*.
 - **Uses**: `changes.stage`, `commit.create`.
-- **Tested by**: `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`.
+- **Tested by**: `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`,
+  `rerere_and_lfs_tests.rs::lfs_untrack__the_lines_of_a_quoted_pattern_go_and_the_others_stay`.
 
 Acceptance:
 
 - [ ] **Track Pattern** with `*.psd` adds `*.psd filter=lfs diff=lfs merge=lfs -text` to `.gitattributes`.
-- [ ] **Untrack** beside `*.psd` takes the line out.
+- [ ] **Untrack** beside `*.psd` takes the line out, and so does one beside `a b.psd`, written `"a b.psd"`.
 - [ ] The menu of a changed `art.psd` offers **Track '*.psd' with Git LFS** when `*.psd` is not tracked, and
       **Untrack '*.psd' from Git LFS** when it is.
 

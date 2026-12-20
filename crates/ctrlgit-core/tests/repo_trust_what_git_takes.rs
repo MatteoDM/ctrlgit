@@ -11,6 +11,8 @@
 //! set the user's global settings (`GIT_CONFIG_GLOBAL`) for the whole process, so each holds
 //! [`ENV`].
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::git::exec::git_exec;
@@ -329,6 +331,483 @@ fn a_dot_git_file_naming_no_git_folder_or_a_fifo_is_asked_about() {
     let plain = area.0.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
     assert_eq!(trust_key(plain.to_str().unwrap()), None);
+}
+
+/// `/proc/self/cwd` is the folder each program started in: a `.git` that goes through it, as a
+/// file, a link or by its `commondir`, or a Git folder whose `config` or `hooks` does, is one
+/// folder for CtrlGit and another for the git it starts. Said not read, which asks, whatever is
+/// found in CtrlGit's (counter-review of phase 7 of the 0.34 plan).
+#[cfg(target_os = "linux")]
+#[test]
+fn repo_trust__a_dot_git_that_goes_through_proc_is_asked_about() {
+    use std::os::unix::fs::symlink;
+    let area = area("proc");
+    let _env = isolated(&area);
+    let global = area.0.join("empty-global");
+    // What CtrlGit, started in `here`, finds at `/proc/self/cwd/g`: a harmless repository.
+    let here = area.0.join("here");
+    std::fs::create_dir_all(&here).unwrap();
+    git(&here, &["init", "-q", "-b", "main", "g-work"]);
+    std::fs::rename(here.join("g-work/.git"), here.join("g")).unwrap();
+    let was = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&here).unwrap();
+
+    let marker = area.0.join("ran");
+    let program = payload(&area.0.join("bin"), "monitor.sh", &marker);
+    for form in [
+        "file",
+        "link",
+        "link-to-file",
+        "link-in-link",
+        "link-to-here",
+        "commondir",
+        "commondir-link",
+        "config",
+        "worktree",
+        "hooks",
+        "hooks-from-here",
+        "hook-not-there",
+        "one-hook",
+        "remotes",
+        "one-remote",
+        "branches",
+        "modules",
+        "a-module",
+        "a-submodule",
+        "index",
+        "users-hooks",
+    ] {
+        // What git, started in the repository, finds there: one with settings and a hook.
+        let x = area.0.join(form);
+        std::fs::create_dir_all(&x).unwrap();
+        git(&x, &["init", "-q", "-b", "main"]);
+        std::fs::rename(x.join(".git"), x.join("g")).unwrap();
+        let evil = x.join("g");
+        git(
+            &x,
+            &[
+                "--git-dir=g",
+                "config",
+                "core.fsmonitor",
+                program.to_str().unwrap(),
+            ],
+        );
+        payload(&evil.join("hooks"), "post-checkout", &marker);
+        let dot_git = x.join(".git");
+        let through = "/proc/self/cwd/g";
+        match form {
+            "file" => std::fs::write(&dot_git, format!("gitdir: {through}\n")).unwrap(),
+            "link" => symlink(through, &dot_git).unwrap(),
+            "link-to-file" => {
+                std::fs::write(x.join("file"), format!("gitdir: {through}\n")).unwrap();
+                symlink("file", &dot_git).unwrap();
+            }
+            "link-in-link" => {
+                symlink("/proc/self", x.join("a")).unwrap();
+                symlink("a/../self/cwd/g", &dot_git).unwrap();
+            }
+            // A link written `./…`, from its own folder.
+            "link-to-here" => {
+                symlink(through, x.join("dot")).unwrap();
+                symlink("./dot", &dot_git).unwrap();
+            }
+            "hooks-from-here" => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                std::fs::remove_dir_all(dot_git.join("hooks")).unwrap();
+                symlink("/proc/self/cwd/g/hooks", dot_git.join("h2")).unwrap();
+                symlink("./h2", dot_git.join("hooks")).unwrap();
+            }
+            "one-hook" => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                std::fs::create_dir_all(dot_git.join("hooks")).unwrap();
+                symlink(
+                    format!("{through}/hooks/post-checkout"),
+                    dot_git.join("hooks/post-checkout"),
+                )
+                .unwrap();
+            }
+            // A remote CtrlGit would name by the harmless one's URL.
+            "one-remote" => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                std::fs::create_dir_all(dot_git.join("remotes")).unwrap();
+                std::fs::create_dir_all("g/remotes").unwrap();
+                std::fs::write("g/remotes/up", "URL: https://example.invalid/up\n").unwrap();
+                symlink(format!("{through}/remotes/up"), dot_git.join("remotes/up")).unwrap();
+            }
+            // A submodule whose Git folder is nowhere for CtrlGit.
+            "a-submodule" => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                let commit = git(
+                    &x,
+                    &[
+                        "commit-tree",
+                        "4b825dc642cb6eb9a060e54bf8d69288fbee4904",
+                        "-m",
+                        "s",
+                    ],
+                );
+                git(
+                    &x,
+                    &[
+                        "update-index",
+                        "--add",
+                        "--cacheinfo",
+                        &format!("160000,{commit},sub"),
+                    ],
+                );
+                std::fs::write(
+                    x.join(".gitmodules"),
+                    "[submodule \"sub\"]\n\tpath = sub\n\turl = ./sub\n",
+                )
+                .unwrap();
+                std::fs::create_dir_all(x.join("sub")).unwrap();
+                symlink("/proc/self/cwd/none", x.join("sub/.git")).unwrap();
+            }
+            "a-module" => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                std::fs::create_dir_all(dot_git.join("modules")).unwrap();
+                // Nothing there for CtrlGit.
+                symlink("/proc/self/cwd/none", dot_git.join("modules/sub")).unwrap();
+            }
+            // Nothing there for CtrlGit: no `commondir` for it, one for git.
+            "commondir-link" => {
+                git(&x, &["init", "-q", "-b", "main", "work"]);
+                std::fs::rename(x.join("work/.git"), x.join("cd")).unwrap();
+                git(&x, &["init", "-q", "-b", "main"]);
+                std::fs::write(x.join("cdfile"), "../cd\n").unwrap();
+                symlink("/proc/self/cwd/cdfile", dot_git.join("commondir")).unwrap();
+            }
+            // The folder opened for CtrlGit, started in `here`, and another for git.
+            "worktree" => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                git(
+                    &x,
+                    &["config", "core.worktree", "/proc/self/cwd/../worktree"],
+                );
+            }
+            // A program another branch tracks.
+            "hook-not-there" => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                std::fs::create_dir_all(dot_git.join("hooks")).unwrap();
+                symlink("../../tools/hook", dot_git.join("hooks/post-checkout")).unwrap();
+            }
+            // The user's own hooks folder, in each repository.
+            "users-hooks" => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                std::fs::write(&global, "[core]\n\thooksPath = .githooks\n").unwrap();
+                symlink(format!("{through}/hooks"), x.join(".githooks")).unwrap();
+            }
+            "commondir" => {
+                std::fs::create_dir_all(&dot_git).unwrap();
+                std::fs::write(dot_git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+                std::fs::write(dot_git.join("commondir"), format!("{through}\n")).unwrap();
+            }
+            _ => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                let _ = std::fs::remove_file(dot_git.join(form));
+                let _ = std::fs::remove_dir_all(dot_git.join(form));
+                symlink(format!("{through}/{form}"), dot_git.join(form)).unwrap();
+            }
+        }
+        let root = x.to_str().unwrap();
+        let found = commands_run_by(root);
+        if form == "users-hooks" {
+            std::fs::write(&global, "").unwrap();
+        }
+        let said = match form {
+            "worktree" => "not in the folder opened",
+            "hook-not-there" => "../../tools/hook",
+            _ => "could not be read",
+        };
+        assert!(
+            found.iter().any(|c| c.command.contains(said)),
+            "{form}: {found:?}"
+        );
+        // Its own name, never that of the harmless one, which the user may have trusted; and no
+        // name at all to keep an answer under, when CtrlGit finds a Git folder there.
+        if matches!(
+            form,
+            "file" | "link" | "link-to-file" | "link-in-link" | "link-to-here" | "commondir"
+        ) {
+            assert_eq!(ctrlgit_core::trust::check_key(root), None, "{form}");
+            let key = trust_key(root);
+            assert_eq!(key.as_deref(), Some(dot_git.to_str().unwrap()), "{form}");
+            // Inside another repository: asked about, until the user trusts it.
+            let nested = |trusted: &[String]| {
+                ctrlgit_core::ops::NestedTrust {
+                    trusted: trusted.to_vec(),
+                    ..Default::default()
+                }
+                .commands_of(root)
+            };
+            assert!(!nested(&[]).1.is_empty(), "{form}");
+            assert!(nested(&Vec::from_iter(key)).1.is_empty(), "{form}");
+        }
+        if form == "file" {
+            let _ = std::fs::remove_file(&marker);
+            let mut status = common::git();
+            status.current_dir(&x).arg("status").output().unwrap();
+            assert!(marker.exists(), "git in the repository runs its settings");
+        }
+    }
+    std::env::set_current_dir(was).unwrap();
+}
+
+/// A link in the Git folder to a file or folder of the working tree, or to nothing: harmless on this
+/// branch, it can lead to a program after the next checkout, so it asks (counter-review of phase 8
+/// of the 0.34 plan). A link to a place no checkout writes asks nothing.
+#[cfg(unix)]
+#[test]
+fn repo_trust__a_link_a_checkout_can_change_is_asked_about() {
+    use std::os::unix::fs::symlink;
+    let area = area("checkout-changes");
+    let _env = isolated(&area);
+    const LFS: &str = "#!/bin/sh\ngit lfs post-checkout \"$@\"\n";
+    // What the link is named, where it leads from `.git`, whether it asks.
+    for (name, target, asks) in [
+        ("hooks", "../tools", true),
+        ("hooks", "../nothing", true),
+        ("config", "../harmless.cfg", true),
+        ("config.worktree", "../nothing.cfg", true),
+        ("remotes", "../nothing", true),
+        ("modules", "../tools", true),
+        ("modules/sub", "../../nothing", true),
+        ("hooks/post-checkout", "../../tools/lfs", true),
+        ("hooks/post-checkout", "../../nothing", true),
+        // By a link of the working tree to a folder out of it.
+        ("hooks", "../way-out", true),
+        ("config.worktree", "COMMIT_EDITMSG", true),
+        ("hooks", "../../shared", false),
+        ("config", "../../shared/config", false),
+        ("hooks/post-checkout", "../../../shared/lfs", false),
+        (
+            "hooks/post-checkout",
+            "../../../shared/not-a-program",
+            false,
+        ),
+    ] {
+        let shared = area.0.join("shared");
+        std::fs::create_dir_all(&shared).unwrap();
+        let x = area.0.join("x");
+        let _ = std::fs::remove_dir_all(&x);
+        std::fs::create_dir_all(x.join("tools")).unwrap();
+        git(&x, &["init", "-q", "-b", "main"]);
+        let dot_git = x.join(".git");
+        std::fs::copy(dot_git.join("config"), shared.join("config")).unwrap();
+        std::fs::copy(dot_git.join("config"), x.join("harmless.cfg")).unwrap();
+        write_script(&shared.join("lfs"), LFS);
+        write_script(&x.join("tools/lfs"), LFS);
+        std::fs::write(shared.join("not-a-program"), "text\n").unwrap();
+        std::fs::write(dot_git.join("COMMIT_EDITMSG"), "a message\n").unwrap();
+        symlink("../shared", x.join("way-out")).unwrap();
+        let link = dot_git.join(name);
+        let _ = std::fs::remove_file(&link);
+        let _ = std::fs::remove_dir_all(&link);
+        std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(target, &link).unwrap();
+        let found = commands_run_by(x.to_str().unwrap());
+        assert_eq!(!found.is_empty(), asks, "{name} -> {target}: {found:?}");
+    }
+}
+
+/// A Git folder kept in a folder of its own working tree that a branch can track (`.git` names
+/// it): each checkout can change its settings and hooks.
+#[test]
+fn repo_trust__a_git_folder_a_checkout_can_write_is_asked_about() {
+    let area = area("tracked-git-folder");
+    let _env = isolated(&area);
+    let x = area.0.join("x");
+    std::fs::create_dir_all(&x).unwrap();
+    git(
+        &x,
+        &["init", "-q", "-b", "main", "--separate-git-dir", "store"],
+    );
+    assert!(!commands_run_by(x.to_str().unwrap()).is_empty());
+    // Out of it, as a submodule's or a linked worktree's is: nothing to ask.
+    let y = area.0.join("y");
+    std::fs::create_dir_all(&y).unwrap();
+    git(
+        &y,
+        &[
+            "init",
+            "-q",
+            "-b",
+            "main",
+            "--separate-git-dir",
+            "../y-store",
+        ],
+    );
+    let found = commands_run_by(y.to_str().unwrap());
+    assert!(found.is_empty(), "{found:?}");
+}
+
+/// The way to the Git folder goes by a file a checkout writes, or not.
+#[cfg(unix)]
+#[test]
+fn repo_trust__a_dot_git_a_checkout_can_lead_elsewhere_is_asked_about() {
+    use std::os::unix::fs::symlink;
+    let area = area("dot-git-way");
+    let _env = isolated(&area);
+    for (form, asks) in [
+        ("link-to-a-tracked-file", true),
+        ("file-through-a-tracked-link", true),
+        ("link-out", false),
+        ("file-out", false),
+        ("bare-beside-its-worktrees", false),
+        ("a-worktree-of-it", false),
+        ("bare-by-a-link", false),
+        ("bare-by-a-linked-home", false),
+        ("bare-of-a-linked-worktree", true),
+        ("bare-through-a-link-of-its-worktree", true),
+        ("bare-inside-its-worktree", true),
+        ("file-back-through-a-tracked-link", true),
+    ] {
+        let x = area.0.join(form);
+        let real = area.0.join(format!("{form}-real"));
+        std::fs::create_dir_all(&x).unwrap();
+        let mut opened = x.clone();
+        match form {
+            "bare-beside-its-worktrees"
+            | "a-worktree-of-it"
+            | "bare-by-a-link"
+            | "bare-by-a-linked-home"
+            | "bare-of-a-linked-worktree"
+            | "bare-through-a-link-of-its-worktree"
+            | "bare-inside-its-worktree" => {
+                git(&x, &["init", "-q", "--bare", "-b", "main", ".bare"]);
+                match form {
+                    "bare-by-a-link" => symlink(".bare", x.join(".git")).unwrap(),
+                    "bare-by-a-linked-home" => {
+                        let home = area.0.join("home");
+                        symlink(&area.0, &home).unwrap();
+                        let gitdir =
+                            format!("gitdir: {}\n", home.join(form).join(".bare").display());
+                        std::fs::write(x.join(".git"), gitdir).unwrap();
+                    }
+                    _ => std::fs::write(x.join(".git"), "gitdir: ./.bare\n").unwrap(),
+                }
+                let tree = git(&x, &["hash-object", "-t", "tree", "-w", "/dev/null"]);
+                let commit = git(&x, &["commit-tree", tree.trim(), "-m", "c"]);
+                git(&x, &["update-ref", "refs/heads/main", commit.trim()]);
+                git(&x, &["worktree", "add", "-q", "main"]);
+                if form == "a-worktree-of-it" {
+                    opened = x.join("main");
+                }
+                if form == "bare-through-a-link-of-its-worktree" {
+                    symlink("../.bare", x.join("main/way")).unwrap();
+                    std::fs::write(x.join(".git"), "gitdir: main/way\n").unwrap();
+                }
+                // The worktree that has the Git folder it shares among its own files: git reads
+                // no `core.bare` there.
+                let tree = x.join("main");
+                if matches!(
+                    form,
+                    "bare-of-a-linked-worktree" | "bare-inside-its-worktree"
+                ) {
+                    std::fs::rename(x.join(".bare"), tree.join("store")).unwrap();
+                    std::fs::write(tree.join(".git"), "gitdir: store/worktrees/main\n").unwrap();
+                    std::fs::write(x.join(".git"), "gitdir: main/store\n").unwrap();
+                }
+                if form == "bare-of-a-linked-worktree" {
+                    opened = tree;
+                }
+            }
+            _ => {
+                git(&x, &["init", "-q", "-b", "main"]);
+                std::fs::rename(x.join(".git"), &real).unwrap();
+                let gitdir = format!("gitdir: ../{form}-real\n");
+                match form {
+                    "link-to-a-tracked-file" => {
+                        std::fs::write(x.join("gitfile"), gitdir).unwrap();
+                        symlink("gitfile", x.join(".git")).unwrap();
+                    }
+                    "file-through-a-tracked-link" => {
+                        symlink(format!("../{form}-real"), x.join("way")).unwrap();
+                        std::fs::write(x.join(".git"), "gitdir: way\n").unwrap();
+                    }
+                    // `sub/..` is the folder it is written in, until `way` leads elsewhere.
+                    "file-back-through-a-tracked-link" => {
+                        std::fs::create_dir_all(x.join("sub")).unwrap();
+                        symlink("sub", x.join("way")).unwrap();
+                        let gitdir = format!("gitdir: way/../../{form}-real\n");
+                        std::fs::write(x.join(".git"), gitdir).unwrap();
+                    }
+                    "link-out" => symlink(&real, x.join(".git")).unwrap(),
+                    _ => std::fs::write(x.join(".git"), gitdir).unwrap(),
+                }
+            }
+        }
+        let found = commands_run_by(opened.to_str().unwrap());
+        assert_eq!(!found.is_empty(), asks, "{form}: {found:?}");
+    }
+}
+
+/// A submodule whose Git folder is among the files of the repository above: `core.bare`, there
+/// now, may be gone on another branch.
+#[test]
+fn repo_trust__a_bare_git_folder_of_a_submodule_in_the_tree_is_asked_about() {
+    let area = area("bare-submodule");
+    let _env = isolated(&area);
+    let x = area.0.join("x");
+    let sub = x.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&x, &["init", "-q", "-b", "main"]);
+    git(&sub, &["init", "-q", "-b", "main"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "s"]);
+    let gitmodules = "[submodule \"s\"]\n\tpath = sub\n\turl = ./s\n";
+    std::fs::write(x.join(".gitmodules"), gitmodules).unwrap();
+    git(&x, &["add", "sub", ".gitmodules"]);
+    assert!(commands_run_by(x.to_str().unwrap()).is_empty());
+    git(&sub, &["config", "core.bare", "true"]);
+    std::fs::rename(sub.join(".git"), x.join("store")).unwrap();
+    std::fs::write(sub.join(".git"), "gitdir: ../store\n").unwrap();
+    let found = commands_run_by(x.to_str().unwrap());
+    assert!(!found.is_empty());
+}
+
+/// A link to the files of another worktree of the repository, and the links of a submodule that
+/// keeps its `.git` folder inside: what a checkout changes is the same, what it does not is too.
+#[cfg(unix)]
+#[test]
+fn repo_trust__a_link_is_asked_about_only_by_the_trees_a_checkout_writes() {
+    use std::os::unix::fs::symlink;
+    let area = area("trees");
+    let _env = isolated(&area);
+    let x = area.0.join("x");
+    std::fs::create_dir_all(&x).unwrap();
+    git(&x, &["init", "-q", "-b", "main"]);
+    git(&x, &["commit", "-q", "--allow-empty", "-m", "c"]);
+    git(&x, &["worktree", "add", "-q", "../linked"]);
+    let lfs = "#!/bin/sh\ngit lfs post-checkout \"$@\"\n";
+    write_script(&area.0.join("linked/hook"), lfs);
+    write_script(&area.0.join("shared-hook"), lfs);
+    let hooks = x.join(".git/hooks");
+    std::fs::create_dir_all(&hooks).unwrap();
+    symlink("../../../linked/hook", hooks.join("post-checkout")).unwrap();
+    for opened in [&x, &area.0.join("linked")] {
+        assert!(!commands_run_by(opened.to_str().unwrap()).is_empty());
+    }
+    std::fs::remove_file(hooks.join("post-checkout")).unwrap();
+
+    // A submodule with its own `.git` folder, whose hook leads out of every tree.
+    let sub = x.join("libs/s");
+    std::fs::create_dir_all(&sub).unwrap();
+    git(&sub, &["init", "-q", "-b", "main"]);
+    git(&sub, &["commit", "-q", "--allow-empty", "-m", "s"]);
+    std::fs::create_dir_all(sub.join(".git/hooks")).unwrap();
+    symlink(
+        area.0.join("shared-hook"),
+        sub.join(".git/hooks/post-checkout"),
+    )
+    .unwrap();
+    std::fs::write(
+        x.join(".gitmodules"),
+        "[submodule \"s\"]\n\tpath = libs/s\n\turl = ./s\n",
+    )
+    .unwrap();
+    git(&x, &["add", "libs/s", ".gitmodules"]);
+    let found = commands_run_by(x.to_str().unwrap());
+    assert!(found.is_empty(), "{found:?}");
 }
 
 /// `git config` in a folder whose `.git` git skips stops at that folder as every other git does

@@ -20,9 +20,10 @@ checked out, or is in the middle of something.
   (`submodule_read_interval`, `submodule_looks`), `crates/ctrlgit-ui/src/app/refresh.rs` (`read_submodules_next_time`).
 - **Entry points**: the sidebar's **Refs** tab, section **SUBMODULES** with its count and its **+** (*Add
   submodule...*, `submodule.add`); a row's `⋮` button or right click opens its menu: *Open*, *Update*, *Edit*, *Sync URL*,
-  the paths (*Copy Relative Path* copies the path and says *Copied path: <path>*), then *Deinitialize* and, red,
-  *Discard Submodule Changes…* and *Delete This Submodule…*; a click, a double click or `Enter`
-  on a row opens the submodule (`submodule.open`). Below the rows, **Sync all** and **Update all**.
+  the paths (*Copy Relative Path* copies the path and says *Copied the relative path: <path>*, *Copy Full Path* the
+  one on the disk, *Copied the full path: …*), then, red, *Deinitialize Submodule…*, *Discard Submodule Changes…* and
+  *Delete This Submodule…*; a click, a double click or `Enter` on a row opens the submodule (`submodule.open`). Below
+  the rows, **Sync all** and **Update all**.
 - **Reads**: the gitlinks of the index (a `.gitmodules` section without a gitlink is no submodule), `.gitmodules`,
   each submodule's HEAD and branch; with *Show submodule status* on, each checked-out submodule's working tree in
   process, following `submodule.<name>.ignore` then `diff.ignoreSubmodules` (`dirty`, `all`: not read; `untracked`:
@@ -466,7 +467,8 @@ that *Initialize* brings it back.
   `ops::submodule_uncommitted(root, path)` and `ops::deinit_needs_force(root, path)`.
 - **Implemented in**: `CtrlGitApp::open_deinit_submodule`, `render_deinit_submodule`
   (`crates/ctrlgit-ui/src/app/submodules.rs`).
-- **Entry points**: a row's menu **Deinitialize Submodule…**; the command palette.
+- **Entry points**: a row's menu **Deinitialize Submodule…**, red (it empties the submodule's folder); the command
+  palette.
 - **Commands**: `PaletteCommand::DeinitSubmodule`
 - **Offered when**: the submodule is checked out (menu: *Not checked out*; palette: *No submodules*, *No submodule is
   checked out*, and lists only those).
@@ -499,6 +501,7 @@ that *Initialize* brings it back.
   `crates/ctrlgit-core/tests/bin_read.rs::submodule_deinit__a_bin_read_that_fails_says_so_and_promises_nothing`,
   `crates/ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::submodule_deinit__e2e_a_bin_that_would_not_keep_the_work_is_said_before_the_click`,
   `submodules.rs::e2e_deinitialize_names_the_work_and_deletes_it_with_the_bin_off`,
+  `submodules.rs::submodule_deinit__e2e_its_menu_entry_is_red`,
   `submodules.rs::e2e_a_submodule_is_opened_and_deinitialized_from_the_palette`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_submodule_add_deinit_and_sync`,
   `crates/ctrlgit-core/tests/fsmonitor_missed_change.rs::a_submodule_deinit_refuses_a_change_the_monitor_missed`,

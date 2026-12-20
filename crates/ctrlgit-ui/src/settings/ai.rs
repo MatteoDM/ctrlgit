@@ -228,7 +228,7 @@ fn render_ai_provider_cards(
                         .color(success()),
                     );
                 }
-                secrets_storage_status(ui);
+                secrets_storage_status(ui, !config.ai.api_key.trim().is_empty());
                 ui.add_space(6.0);
             }
 

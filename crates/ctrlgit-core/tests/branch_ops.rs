@@ -9,8 +9,8 @@
 mod common;
 
 use ctrlgit_core::ops::{
-    branch_cleanup, checkout, delete_branches, delete_remote_branch, delete_remote_tag,
-    fast_forward, fast_forward_branch, local_name_of_remote_branch, merge,
+    branch_cleanup, checkout, commits_of_a_branch, delete_branches, delete_remote_branch,
+    delete_remote_tag, fast_forward, fast_forward_branch, local_name_of_remote_branch, merge,
     remove_worktree_and_branch, reset_branch_to_remote, set_upstream, unset_upstream,
 };
 use std::fs;
@@ -806,4 +806,54 @@ fn branch_create__a_revision_with_a_reflog_or_upstream_suffix_is_passed_as_it_is
     ctrlgit_core::ops::create_branch(&root, "from-stash", "stash@{0}", false)
         .expect("create from the stash");
     assert_eq!(commit_of(&me, "refs/heads/from-stash"), stashed);
+}
+
+/// What a forced deletion would leave with no name: the commits no other branch, tag or remote
+/// branch has; with none, what has them.
+#[test]
+fn branch_delete__the_commits_nothing_else_names_are_counted() {
+    let area = Area::new("commits_alone");
+    let (me, root) = (area.me(), area.root());
+    git(&me, &["checkout", "-q", "-b", "feature/a"]);
+    area.commit("one.txt", "one");
+    let tip = area.commit("two.txt", "two");
+    // With a name like it beside: only the branch itself is left out.
+    git(&me, &["branch", "a", "main"]);
+    git(&me, &["checkout", "-q", "main"]);
+    let read = || commits_of_a_branch(&root, "feature/a").expect("read");
+    assert_eq!(
+        (read().tip, read().alone, read().also_in),
+        (tip.clone(), 2, None)
+    );
+
+    git(&me, &["tag", "half", "feature/a~1"]);
+    assert_eq!((read().alone, read().also_in), (1, None));
+    git(&me, &["tag", "whole", "feature/a"]);
+    assert_eq!(
+        (read().alone, read().also_in),
+        (0, Some("tag whole".into()))
+    );
+    git(&me, &["tag", "-d", "whole"]);
+    git(&me, &["push", "-q", "origin", "feature/a"]);
+    assert_eq!(
+        (read().alone, read().also_in),
+        (0, Some("origin/feature/a".into()))
+    );
+    git(&me, &["push", "-q", "origin", ":feature/a"]);
+    git(&me, &["branch", "copy", "feature/a"]);
+    assert_eq!((read().alone, read().also_in), (0, Some("copy".into())));
+    git(&me, &["branch", "-qD", "copy"]);
+    // Another name of the same branch, which leads nowhere without it.
+    git(
+        &me,
+        &["symbolic-ref", "refs/heads/alias", "refs/heads/feature/a"],
+    );
+    assert_eq!((read().alone, read().also_in), (1, None));
+    git(&me, &["symbolic-ref", "-d", "refs/heads/alias"]);
+    // A detached `HEAD` is no branch nor tag: it holds them until the next checkout.
+    git(&me, &["checkout", "-q", "--detach", "feature/a"]);
+    assert_eq!((read().alone, read().also_in), (1, None));
+    // No commit at `HEAD`.
+    git(&me, &["checkout", "-q", "--orphan", "fresh"]);
+    assert_eq!(read().alone, 1);
 }

@@ -3551,6 +3551,39 @@ fn conflict_restart__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_
     );
 }
 
+/// The thread that reads the bin for *Restart Conflicts*' question does not start: the question
+/// says it could not check, instead of waiting for an answer until it is closed (the
+/// counter-review of 0.33 phase 10c).
+#[test]
+fn conflict_restart__e2e_a_read_that_cannot_start_is_said_in_the_question() {
+    run_isolated!(
+        "conflict_restart__e2e_a_read_that_cannot_start_is_said_in_the_question",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            fs::write(repo.join("a.txt"), "my own resolution\n").unwrap();
+            git(&repo, &["add", "a.txt"]);
+            ctrlgit_core::trash::refuse_under_for_tests(&repo);
+            let mut d = Driver::open(&repo);
+            d.run_until("read", |app| {
+                !app.is_refreshing && app.repo_state.is_some() && app.reads_pending == 0
+            });
+            d.settle();
+            if d.app.merge_tool_open() {
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+            }
+            let no_thread = &crate::app::click_reads::NO_THREAD;
+            no_thread.store(true, std::sync::atomic::Ordering::Relaxed);
+            d.app.ask_restart_conflicts(Some(vec!["a.txt".to_string()]));
+            no_thread.store(false, std::sync::atomic::Ordering::Relaxed);
+            d.settle();
+            let drawn = d.visible_labels().join("\n");
+            assert!(drawn.contains("Could not check what the"), "{drawn}");
+            assert_eq!(d.enabled("Put markers back"), Some(false));
+        }
+    );
+}
+
 /// The conflicts are prepared on a thread: what was prepared for one provider goes to that one,
 /// whatever Settings says when it is ready (another would get it with no look for secrets), and
 /// a conflict changed meanwhile is not sent, the status bar saying so.

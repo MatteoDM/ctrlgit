@@ -455,6 +455,76 @@ pub(super) fn guarded_action(
     }
 }
 
+/// Under the headline of a refused push, what it sent all the same: without it the dialog reads
+/// as if nothing had left this computer.
+fn said_sent(ui: &mut egui::Ui, sent: Option<&str>) {
+    if let Some(sent) = sent {
+        ui.add_space(4.0);
+        ui.add(
+            egui::Label::new(
+                egui::RichText::new(sent)
+                    .font(font_body())
+                    .color(text_primary()),
+            )
+            .wrap(),
+        );
+    }
+}
+
+/// Where the commits of a branch about to be force-deleted are besides it, read on a thread
+/// from the moment the dialog is made; its git stops when the dialog goes.
+#[derive(Clone)]
+pub struct BranchCommitsRead {
+    answer: crossbeam_channel::Receiver<Result<ctrlgit_core::ops::BranchCommits, String>>,
+    read: Option<Result<ctrlgit_core::ops::BranchCommits, String>>,
+    _stop: std::sync::Arc<crate::branch_menu::StopRead>,
+}
+
+/// The same for every read: the same question asked twice is one (`offer_modal`).
+impl std::fmt::Debug for BranchCommitsRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("BranchCommitsRead")
+    }
+}
+
+impl BranchCommitsRead {
+    pub(super) fn start(ctx: &egui::Context, root: &str, name: &str) -> Self {
+        let stop = crate::branch_menu::StopRead::default();
+        let (cancel, root, name) = (stop.0.clone(), root.to_string(), name.to_string());
+        let answer = crate::worker::on_thread(ctx, "ctrlgit-branch-commits", move || {
+            ctrlgit_core::git::exec::cancellable(cancel, || {
+                ctrlgit_core::ops::commits_of_a_branch(&root, &name).map_err(|e| e.to_string())
+            })
+        });
+        Self {
+            answer,
+            read: None,
+            _stop: std::sync::Arc::new(stop),
+        }
+    }
+
+    /// A read a test answers when it wants.
+    #[cfg(test)]
+    pub(super) fn answered_by(
+        answer: crossbeam_channel::Receiver<Result<ctrlgit_core::ops::BranchCommits, String>>,
+    ) -> Self {
+        Self {
+            answer,
+            read: None,
+            _stop: std::sync::Arc::default(),
+        }
+    }
+
+    /// The answer, `None` while it is read.
+    pub(super) fn poll(&mut self) -> Option<&Result<ctrlgit_core::ops::BranchCommits, String>> {
+        if self.read.is_none() {
+            self.read =
+                crate::worker::answer_or(&self.answer, || Err(crate::worker::LOST.to_string()));
+        }
+        self.read.as_ref()
+    }
+}
+
 #[derive(Debug, Clone)]
 pub enum PromptModal {
     DestructiveConfirm {
@@ -599,6 +669,8 @@ pub enum PromptModal {
         branch: String,
         pull: (PullMode, PullOptions),
         refusal: Option<ctrlgit_core::ops::PushRefusal>,
+        /// What the push sent all the same: the tags of `push.followTags`.
+        sent: Option<String>,
     },
     /// A push refused because the remote still has the version of the branch it was rewritten
     /// from here (amend, reword, rebase, reset, undo), or commits that are all the user's: offers
@@ -609,6 +681,8 @@ pub enum PromptModal {
         root: String,
         refusal: ctrlgit_core::ops::PushRefusal,
         pull: (PullMode, PullOptions),
+        /// What the refused push sent all the same: the tags of `push.followTags`.
+        sent: Option<String>,
     },
     /// Local branch `branch` tracks `remote_branch` but points elsewhere — typically after a
     /// rebase or force push on the remote: reset it there ("Reset Local to Here"), or check
@@ -766,9 +840,10 @@ pub enum PromptModal {
         stash_ref: String,
         branch_name: String,
     },
+    /// **Force Delete (-D)** of a local branch: `commits` says what nothing else would name.
     DeleteBranchConfirm {
         name: String,
-        unmerged: bool,
+        commits: BranchCommitsRead,
     },
     DeleteRemoteTagConfirm {
         tag: String,
@@ -834,6 +909,13 @@ pub(super) enum DialogRun {
         /// What the hook note shows of it (the message a reword runs again with).
         detail: Option<String>,
         job: super::hooks::JobAction,
+    },
+    /// *Skip commit* of the operation in progress (`CtrlGitApp::skip_commit_in`).
+    SkipCommit {
+        operation: String,
+        /// The commit in words: *commit abc1234*.
+        what: String,
+        label: String,
     },
     /// Create branch `name` at `at` and check it out, with the configured autostash.
     CreateBranch {
@@ -2702,13 +2784,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         PromptModal::TrustRepository { .. } => "Trust This Repository?",
         PromptModal::StashSave { .. } => "Stash Changes",
         PromptModal::BranchFromStash { .. } => "Branch from Stash",
-        PromptModal::DeleteBranchConfirm { unmerged, .. } => {
-            if *unmerged {
-                "Confirm Force Delete Branch"
-            } else {
-                "Delete Branch"
-            }
-        }
+        PromptModal::DeleteBranchConfirm { .. } => "Confirm Force Delete Branch",
         PromptModal::DeleteRemoteTagConfirm { .. } => "Confirm Delete Remote Tag",
         PromptModal::DeleteAllBranchesConfirm { .. } => "Delete All Branches on Commit",
         PromptModal::DeleteAllTagsConfirm { .. } => "Delete All Tags on Commit",
@@ -3836,11 +3912,7 @@ pub(super) fn render_prompt_modal(
                                     } else {
                                         format!("Skipping {what} of the {noun}")
                                     };
-                                    *run = DialogRun::job(queue(label, None, move |root| {
-                                        skip_operation(root, &operation)
-                                            .map(|()| format!("Skipped {what}"))
-                                            .map_err(|error| super::failed(&format!("Could not skip {what}"), error))
-                                    }));
+                                    *run = Some(DialogRun::SkipCommit { operation, what, label });
                                     close = true;
                                 }
                             });
@@ -4439,7 +4511,7 @@ Commits on your local branches will not be affected."
                     PromptModal::SubmodulesNotPushed { root, request, submodules, on_branch } => {
                         super::submodule_push::render_question(ui, root, request, submodules, on_branch.as_ref(), focus_now, &mut close, run);
                     }
-                    PromptModal::PushRejected { branch, pull: (pull_mode, options), refusal } => {
+                    PromptModal::PushRejected { branch, pull: (pull_mode, options), refusal, sent } => {
                         let refusal = &*refusal;
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
@@ -4462,6 +4534,7 @@ Commits on your local branches will not be affected."
                             _ => format!("The remote has commits that '{branch}' doesn't have, probably pushed by someone else."),
                         };
                         ui.label(egui::RichText::new(headline).font(font_body()).color(text_bright()));
+                        said_sent(ui, sent.as_deref());
                         if !theirs.is_empty() {
                             ui.add_space(4.0);
                             for commit in theirs.iter().take(6) {
@@ -4548,7 +4621,7 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::ReplaceRemote { root, refusal, pull: (pull_mode, options) } => {
+                    PromptModal::ReplaceRemote { root, refusal, pull: (pull_mode, options), sent } => {
                         let ahead = refusal.ahead;
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
                             close = true;
@@ -4570,6 +4643,7 @@ Commits on your local branches will not be affected."
                             format!("You rewrote '{branch}' here (amend, reword, rebase, reset or undo): '{remote_branch}' still has its previous version.")
                         };
                         ui.label(egui::RichText::new(headline).font(font_body()).color(text_bright()));
+                        said_sent(ui, sent.as_deref());
                         ui.add_space(8.0);
                         ui.label(
                             egui::RichText::new(format!("Leaves '{remote_branch}' ({count}):"))
@@ -5058,80 +5132,89 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::DeleteBranchConfirm { name, unmerged } => {
-                        if *unmerged {
-                            ui.horizontal(|ui| {
+                    PromptModal::DeleteBranchConfirm { name, commits } => {
+                        let read = commits.poll();
+                        let loses = !matches!(read, Some(Ok(read)) if read.alone == 0);
+                        let question = match read {
+                            None => format!("Looking for the commits of '{name}' in the other branches and tags…"),
+                            Some(Ok(read)) if read.alone == 0 => match &read.also_in {
+                                Some(other) => {
+                                    let other = match other.strip_prefix("tag ") {
+                                        Some(tag) => format!("the tag '{tag}'"),
+                                        None => format!("'{other}'"),
+                                    };
+                                    format!("The commits of '{name}' are also in {other}: only the branch's name goes.")
+                                }
+                                None => format!("The commits of '{name}' are also in other branches or tags: only the branch's name goes."),
+                            },
+                            Some(Ok(read)) => format!(
+                                "'{name}' has {} in no other branch or tag.",
+                                super::conflict_preview::count(read.alone, "commit")
+                            ),
+                            Some(Err(_)) => format!("'{name}' may have commits in no other branch or tag."),
+                        };
+                        ui.horizontal(|ui| {
+                            if read.is_none() {
+                                ui.spinner();
+                            } else {
                                 let (ic_rect, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-                                paint_codicon(ui.painter(), ic_rect, Codicon::Warning, warning());
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(format!("Branch '{}' is not fully merged", name))
-                                            .font(font_body())
-                                            .strong()
-                                            .color(warning()),
-                                    )
-                                    .wrap(),
-                                );
-                            });
+                                let (icon, color) = if loses { (Codicon::Warning, warning()) } else { (Codicon::Info, text_secondary()) };
+                                paint_codicon(ui.painter(), ic_rect, icon, color);
+                            }
+                            let text = egui::RichText::new(question).font(font_body()).strong();
+                            let color = if loses && read.is_some() { warning() } else { text_primary() };
+                            ui.add(egui::Label::new(text.color(color)).wrap());
+                        });
+                        let then = match read {
+                            Some(Ok(read)) if loses => format!(
+                                "Deleting it leaves them with no name. Until git cleans them up, this brings the branch back:\ngit branch {} {}",
+                                shell_word(name),
+                                &read.tip[..read.tip.len().min(10)]
+                            ),
+                            Some(Err(error)) => format!("Could not look for them in the other branches and tags: {error}"),
+                            _ => String::new(),
+                        };
+                        if !then.is_empty() {
                             ui.add_space(8.0);
-                            ui.separator();
-                            ui.add_space(8.0);
-
-                            ui.label(
-                                egui::RichText::new(format!(
-                                    "The branch '{}' contains commits that have not been merged into your current branch (HEAD).",
-                                    name
-                                ))
-                                .font(font_body())
-                                .color(text_primary()),
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(then).font(font_small()).color(text_muted()))
+                                    .wrap()
+                                    .selectable(true),
                             );
-                            ui.add_space(6.0);
-                            ui.label(
-                                egui::RichText::new("\u{E4E0} Warning: Force deleting (-D) this branch will permanently discard those unmerged commits.")
-                                    .font(font_small())
-                                    .color(text_muted()),
-                            );
-
-                            ui.add_space(14.0);
-                            ui.horizontal(|ui| {
-                                if safe_choice(ui, "Cancel (Esc)", focus_now) {
-                                    close = true;
-                                }
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let btn_force = solid_button("Force Delete (-D)", Tone::Danger);
-
-                                    if ui.add(btn_force).on_hover_text("Unconditionally delete branch and unmerged commits (git branch -D)").clicked() {
-                                        let name = name.clone();
-                                        *run = DialogRun::job(queue(format!("Deleting '{name}'"), None, move |root| {
-                                            delete_branch(root, &name, true)
-                                                .map(|_| format!("Force-deleted branch '{name}'"))
-                                                .map_err(|e| format!("Failed to force-delete branch: {e}"))
-                                        }));
-                                        close = true;
-                                    }
-                                });
-                            });
-                        } else {
-                            ui.label(
-                                egui::RichText::new(format!("Are you sure you want to delete branch '{}'?", name))
-                                    .font(font_body())
-                                    .color(text_primary()),
-                            );
-                            ui.add_space(14.0);
-                            ui.horizontal(|ui| {
-                                if safe_choice(ui, "Cancel (Esc)", focus_now) {
-                                    close = true;
-                                }
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    let btn_delete = solid_button("Delete Branch", Tone::Danger);
-
-                                    if ui.add(btn_delete).clicked() {
-                                        *run = DialogRun::job(delete_branch_job(name));
-                                        close = true;
-                                    }
-                                });
-                            });
                         }
+
+                        ui.add_space(14.0);
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Cancel (Esc)", focus_now) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let btn_force = solid_button("Force Delete (-D)", Tone::Danger);
+                                let hover = if loses {
+                                    "Delete the branch though its commits are nowhere else (git branch -D)"
+                                } else {
+                                    "Delete the branch (git branch -D)"
+                                };
+                                if ui
+                                    .add_enabled(read.is_some(), btn_force)
+                                    .on_hover_text(hover)
+                                    .on_disabled_hover_text("Looking for its commits elsewhere first")
+                                    .clicked()
+                                {
+                                    let name = name.clone();
+                                    let was = match read {
+                                        Some(Ok(read)) => format!(" (it was at {})", &read.tip[..read.tip.len().min(10)]),
+                                        _ => String::new(),
+                                    };
+                                    *run = DialogRun::job(queue(format!("Deleting '{name}'"), None, move |root| {
+                                        delete_branch(root, &name, true)
+                                            .map(|_| format!("Force-deleted branch '{name}'{was}"))
+                                            .map_err(|e| format!("Failed to force-delete branch: {e}"))
+                                    }));
+                                    close = true;
+                                }
+                            });
+                        });
                     }
                     PromptModal::DeleteRemoteTagConfirm { tag, remote } => {
                         dialog_body(ui, "delete-remote", |ui| {
@@ -5336,8 +5419,8 @@ Commits on your local branches will not be affected."
                                     for item in matching_files {
                                         ui.horizontal(|ui| {
                                             let (badge_text, badge_color) = match item.kind {
-                                                ctrlgit_core::types::LocalIgnoreKind::AssumeUnchanged => ("ASSUMED", egui::Color32::from_rgb(86, 156, 214)),
-                                                ctrlgit_core::types::LocalIgnoreKind::SkipWorktree => ("SKIPPED", egui::Color32::from_rgb(180, 140, 220)),
+                                                ctrlgit_core::types::LocalIgnoreKind::AssumeUnchanged => ("ASSUMED", purple()),
+                                                ctrlgit_core::types::LocalIgnoreKind::SkipWorktree => ("SKIPPED", warning()),
                                             };
                                             ui.label(
                                                 egui::RichText::new(format!("[{badge_text}]"))
@@ -5918,7 +6001,7 @@ Commits on your local branches will not be affected."
                                                     }
                                                     if ui.small_button("Copy").on_hover_text("Copy URL").clicked() {
                                                         ctx.copy_text(pr.url.clone());
-                                                        status_update = Some("URL copied to clipboard".to_string());
+                                                        status_update = Some(format!("Copied the pull request's URL: {}", pr.url));
                                                     }
                                                 }
                                                 if ui.small_button(crate::labels::CHECK_OUT).on_hover_text(format!("Check out the branch '{}'", pr.head_ref)).clicked() {
@@ -6170,6 +6253,24 @@ Commits on your local branches will not be affected."
                 }
             });
         if let Some(shown) = shown {
+            // Centered by the height of the frame before: when an answer makes the dialog taller or
+            // shorter, its buttons would stand elsewhere for a frame, and a click on them be lost.
+            let height = shown.response.rect.height();
+            let frame = ctx.cumulative_frame_nr();
+            let id = egui::Id::unique(("prompt_modal_height", title));
+            let before = ctx.data_mut(|data| {
+                let before = data.get_temp::<(u64, f32)>(id);
+                data.insert_temp(id, (frame, height));
+                // Only of this showing of it.
+                before
+                    .filter(|(at, _)| at + 1 >= frame)
+                    .map(|(_, height)| height)
+            });
+            if !(is_locally_ignored || is_pr_modal)
+                && before.is_some_and(|before| (before - height).abs() > 0.5)
+            {
+                ctx.request_discard("the dialog changed height");
+            }
             modal_layer(ctx, shown.response.layer_id, focus_now);
         }
     }
@@ -6721,10 +6822,34 @@ mod patch_name_tests {
     }
 }
 
+/// `word` as a shell reads it whole: in single quotes when it has a character that means
+/// something there (`#12-fix` starts a comment, `fix(ui)` is a syntax error; git takes both).
+fn shell_word(word: &str) -> String {
+    let plain = |c: char| c.is_alphanumeric() || "/._-+@%=,:".contains(c);
+    if word.chars().all(plain) {
+        word.to_string()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::tags_on_remotes_said;
     use ctrlgit_core::types::{RepoState, TagOnRemotes};
+
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn branch_delete__the_command_that_brings_it_back_is_quoted_for_a_shell() {
+        for (name, word) in [
+            ("feature/a-1.2", "feature/a-1.2"),
+            ("#12-fix", "'#12-fix'"),
+            ("fix(ui)", "'fix(ui)'"),
+            ("it's", "'it'\\''s'"),
+        ] {
+            assert_eq!(super::shell_word(name), word);
+        }
+    }
 
     /// The second review of phase 4: deleting several tags, one of them a remote's, says each
     /// in the right number.

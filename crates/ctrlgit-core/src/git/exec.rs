@@ -112,6 +112,7 @@ fn is_negative_answer(args: &[&str], exit_code: Option<i32>, stderr: &str) -> bo
     match command {
         "config" => has("--get") || has("--get-all") || has("--get-regexp"),
         "merge-base" => has("--is-ancestor"),
+        "grep" => has("-q"),
         "diff" | "diff-index" | "diff-files" => has("--quiet") || has("--exit-code"),
         "rev-parse" => has("--verify") && (has("--quiet") || has("-q")),
         _ => false,

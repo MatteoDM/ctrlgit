@@ -284,6 +284,125 @@ fn e2e_a_failure_in_the_status_bar_opens_the_git_console() {
     );
 }
 
+/// Every copy says what it copied: the console's four buttons and *Copy Commit Hash* of a file's
+/// history copied in silence (the targeted review of 0.33, minor 23).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_context_menus__e2e_the_console_and_a_file_s_history_say_what_they_copied() {
+    run_isolated!(
+        "app_context_menus__e2e_the_console_and_a_file_s_history_say_what_they_copied",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            let root = d.app.repo_root.clone();
+            ctrlgit_core::git::exec::git_exec(&root, &["rev-parse", "--verify", "no-such-ref"])
+                .expect_err("a command with an error output");
+            ctrlgit_core::git::exec::git_exec(&root, &["rev-parse", "HEAD"])
+                .expect("one with output");
+            d.app.console_state.is_open = true;
+            d.app.console_state.height = 500.0;
+            d.settle();
+            for (command, button, copied, said) in [
+                (
+                    "git rev-parse HEAD",
+                    "Copy Command",
+                    "rev-parse HEAD",
+                    "Copied the command",
+                ),
+                (
+                    "git rev-parse HEAD",
+                    "Copy STDOUT",
+                    "",
+                    "Copied the command's STDOUT",
+                ),
+                (
+                    "git rev-parse --verify no-such-ref",
+                    "Copy STDERR",
+                    "fatal:",
+                    "Copied the command's STDERR",
+                ),
+                (
+                    "git rev-parse HEAD",
+                    "Copy Log",
+                    "no-such-ref",
+                    "Copied the log",
+                ),
+            ] {
+                d.click_label(command);
+                d.settle();
+                d.copied = None;
+                d.click_label(button);
+                d.settle();
+                assert!(
+                    d.copied
+                        .as_deref()
+                        .is_some_and(|text| text.contains(copied)),
+                    "{button}: {:?}",
+                    d.copied
+                );
+                assert_eq!(status_text(&d.app), said);
+            }
+
+            d.app.console_state.is_open = false;
+            d.settle();
+            d.click_label("b.txt");
+            d.run_until("the diff", |app| app.inspector_state.diff_content.is_some());
+            d.click_label("File History");
+            d.run_until("the history", |app| {
+                app.file_history
+                    .as_ref()
+                    .is_some_and(|h| matches!(&h.entries, Some(Ok(_))) && h.diff.is_some())
+            });
+            d.settle();
+            let hash = d
+                .app
+                .file_history
+                .as_ref()
+                .unwrap()
+                .selected_entry()
+                .unwrap()
+                .hash
+                .clone();
+            let subject = git_stdout(&repo, &["log", "-1", "--format=%s", &hash]);
+            d.context_click_label(subject.trim());
+            d.settle();
+            d.click_label("Copy Commit Hash");
+            d.settle();
+            assert_eq!(d.copied.as_deref(), Some(hash.as_str()));
+            assert_eq!(
+                status_text(&d.app),
+                format!("Copied the commit hash: {hash}")
+            );
+        },
+    );
+}
+
+/// The button of two commits compared copies a range, and says so.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_context_menus__e2e_the_range_of_two_commits_says_it_is_one() {
+    run_isolated!(
+        "app_context_menus__e2e_the_range_of_two_commits_says_it_is_one",
+        |area| {
+            let repo = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            super::rewrite::select_rows(&mut d, &repo, &[("HEAD", "second"), ("HEAD~1", "base")]);
+            d.run_until("the comparison", |app| app.multi_commit_detail.is_some());
+            d.settle();
+            let rev = |name| super::rewrite::rev(&repo, name);
+            let (base, target) = (rev("HEAD~1"), rev("HEAD"));
+            d.click_label(&format!("{}..{}", &base[..6], &target[..6]));
+            d.settle();
+            let range = format!("{base}..{target}");
+            assert_eq!(d.copied.as_deref(), Some(range.as_str()));
+            assert_eq!(
+                status_text(&d.app),
+                format!("Copied the commit range: {range}")
+            );
+        }
+    );
+}
+
 /// Ctrl+P listed the repository's files with git on the interface's thread at its first
 /// opening (37 ms with 80 000 files here, seconds under an antivirus) and never again, so a
 /// file added later could not be found. The files are listed on a thread at every opening now.

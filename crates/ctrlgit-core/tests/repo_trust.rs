@@ -530,8 +530,9 @@ fn sec_a_working_tree_set_elsewhere_is_written_and_cleaned_without_the_question(
         ],
     );
     assert!(
-        matches!(listed(&repo).as_slice(), [(source, command)]
-            if source == "core.worktree" && command.ends_with("(set to ../../home)")),
+        listed(&repo).iter().any(|(source, command)| {
+            source == "core.worktree" && command.ends_with("(set to ../../home)")
+        }),
         "{:?}",
         listed(&repo)
     );

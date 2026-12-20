@@ -149,7 +149,8 @@ its commits and the repository's template, publishing the branch first when need
 - **Entry points**: a branch's right-click menu, **Create Pull Request…**; the drop menu of a branch dragged on
   another, **Create Pull Request ('{head}' → '{base}')…**; the **+** of the sidebar section; the palette, *Git: Create
   Pull Request…*.
-- **Commands**: `PaletteCommand::CreatePullRequest` (found by *create merge request* too, GitLab's name).
+- **Commands**: `PaletteCommand::CreatePullRequest` (found by *create merge request* and *new merge request* too,
+  GitLab's name, and by *new pull request*).
 - **Offered when**: pull requests are on, `HEAD` is on a branch, and a remote is on a hosting service; the **+** is
   disabled with *{Create X}: the repository has no commit yet* or *…: HEAD is not on a branch; check out a branch
   first*.

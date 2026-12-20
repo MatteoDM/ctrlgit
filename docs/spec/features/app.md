@@ -639,16 +639,22 @@ the length of the name: a longer entry is cut and read whole on hover.
   label longer than that is cut with "…", and the pointer on it shows its whole text in a tooltip, after the entry's
   own tooltip if it has one (the pointer elsewhere in the menu, on a separator or its margin, shows none). A
   menu taller than the window scrolls inside it, from its top each time it opens. Every menu of a file has the same two
-  copies, **Copy Relative Path** and **Copy Full Path** (`buttons::copy_path_items`), and every copy says what it
-  copied in the status bar (`buttons::copy_with_status`): *Copied the relative path: <path>*, *Copied the full path:
-  <full path>*, and *Copied the remote's URL: <url>* for a remote's *Copy Remote URL* (interface review 0.33, X13: these
-  copied in silence, and *Copy File Path* copied the relative one). Every entry that reveals a file or a folder (the
-  menus, the action bar's Folder, the palette) says *Opened in the file manager: '<path>'* (*… the repository's folder*
-  for the root), and every one that opens a system terminal says *Could not open the terminal: <error>* when it cannot
+  copies, **Copy Relative Path** and **Copy Full Path** (`buttons::copy_path_items`), and every copy of a path, a
+  name, a hash, a link, a message or a log says what it copied in the status bar (`buttons::copy_with_status`; not the
+  text selected in a diff, a blame, a file or the terminal, copied as in any editor): *Copied the relative path:
+  <path>*, *Copied the full path: <full path>*, and, for the others, *Copied the <what>: <value>* (the commit hash,
+  the commit range, the branch name, the tag name, the commit link, the pull request's URL; without the value for a
+  text: *Copied the log*, *Copied the command*, *Copied the commit message*; 0.34 plan, phase 8), as *Copied the
+  remote's URL: <url>* for a remote's *Copy Remote URL* (interface review 0.33, X13: these copied in silence, and
+  *Copy File Path* copied the relative one). Every entry that reveals a file or a folder (the menus, the action bar's
+  Folder, the palette) says *Opened in the file manager: '<path>'* (*… the repository's folder* for the root), and
+  every one that opens a system terminal says *Could not open the terminal: <error>* when it cannot
   (`reveal_path_in_folder`, `open_system_terminal` in `app.rs`; X14).
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/menus.rs::app_context_menus__a_remote_branch_and_a_long_path_keep_to_420_points_whole_on_hover`,
   `e2e_tests/branches.rs::e2e_the_menu_of_a_long_named_branch_fits_the_narrowest_window`,
-  `e2e_tests/changes.rs::app_context_menus__a_files_menu_copies_both_paths_and_says_so`.
+  `e2e_tests/changes.rs::app_context_menus__a_files_menu_copies_both_paths_and_says_so`,
+  `e2e_tests/tools.rs::app_context_menus__e2e_the_console_and_a_file_s_history_say_what_they_copied`,
+  `e2e_tests/tools.rs::app_context_menus__e2e_the_range_of_two_commits_says_it_is_one`.
 
 Acceptance:
 

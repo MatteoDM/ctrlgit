@@ -243,7 +243,11 @@ fn history_row_menu(
         crate::popup::close(ui);
     }
     if ui.button("Copy Commit Hash").clicked() {
-        ui.ctx().copy_text(entry.hash.clone());
+        crate::buttons::copy_with_status(
+            ui.ctx(),
+            entry.hash.clone(),
+            format!("Copied the commit hash: {}", entry.hash),
+        );
         crate::popup::close(ui);
     }
     action

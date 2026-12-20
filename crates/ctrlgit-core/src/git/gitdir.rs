@@ -100,6 +100,326 @@ fn resolve_git_dirs_with(root: &Path, dot_git_is_dir: Option<bool>) -> Option<Gi
     })
 }
 
+/// Whether the Git folder of the working tree at `root` is reached through `/proc`: its `.git`
+/// (a link, or the folder a `.git` file names), its `commondir` (the folder it names, or the file
+/// itself), or the `config`, `config.worktree`, `hooks`, `modules`, `branches` or `remotes` of
+/// either folder. `/proc/self/cwd` is the folder each program started in, so what CtrlGit reads
+/// there is not what the git it starts uses (the 0.34 plan, phase 8). A few `lstat` per folder on
+/// the way, and none but on Linux, where `/proc` is.
+pub(crate) fn goes_through_proc(root: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let dot_git = root.join(".git");
+    if leads_through_proc(&dot_git) {
+        return true;
+    }
+    let mut git_dir = dot_git;
+    if let Some(content) = probe(|| read_small_text(&git_dir))
+        && let Some(target) = content.strip_prefix("gitdir: ")
+    {
+        // `join` keeps an absolute target as it is.
+        git_dir = root.join(git_line(target));
+        if leads_through_proc(&git_dir) {
+            return true;
+        }
+    }
+    git_folder_goes_through_proc(&git_dir)
+}
+
+/// What [`git_folder_goes_through_proc`] looks at in a Git folder: where git reads what it runs
+/// (`branches/` and `remotes/` hold remotes, as git kept them before its settings).
+const THROUGH_PROC_LOOKED_AT: [&str; 7] = [
+    "commondir",
+    "config",
+    "config.worktree",
+    "hooks",
+    "modules",
+    "branches",
+    "remotes",
+];
+
+/// [`goes_through_proc`] for the Git folder `git_dir` itself, the way to it apart.
+pub(crate) fn git_folder_goes_through_proc(git_dir: &Path) -> bool {
+    if !cfg!(target_os = "linux") {
+        return false;
+    }
+    let common_dir = probe(|| read_small_text(&git_dir.join("commondir")))
+        .map(|content| git_dir.join(git_line(&content)));
+    std::iter::once(git_dir)
+        .chain(common_dir.as_deref())
+        .any(|folder| {
+            // The way to the folder once, then only the names that are links: there may be
+            // hundreds of submodules.
+            leads_through_proc(folder)
+                || THROUGH_PROC_LOOKED_AT
+                    .iter()
+                    .map(|name| folder.join(name))
+                    .any(|path| {
+                        probe(|| std::fs::read_link(&path)).is_ok() && leads_through_proc(&path)
+                    })
+        })
+}
+
+/// Whether the system goes through `/proc` to reach `path`: every link on the way followed one
+/// step at a time, which `canonicalize` does not tell (it gives where they lead for this
+/// program).
+pub(crate) fn leads_through_proc(path: &Path) -> bool {
+    cfg!(target_os = "linux") && goes_by(path, |at, _| at == Path::new("/proc"))
+}
+
+/// Whether the way to `path` passes a place `stop` says yes to, every link followed one step at a
+/// time: `stop` is also told whether a link leads there, or is there. Yes also past as many links
+/// as the system follows (`ELOOP` past them): the answer that asks, as git, started inside the
+/// repository, has fewer of them to follow.
+fn goes_by(path: &Path, stop: impl Fn(&Path, bool) -> bool) -> bool {
+    use std::path::Component;
+    let Ok(path) = std::path::absolute(path) else {
+        return false;
+    };
+    let parts = |path: &Path| -> Vec<std::ffi::OsString> {
+        path.components()
+            .rev()
+            .map(|part| part.as_os_str().to_os_string())
+            .collect()
+    };
+    let mut at = PathBuf::new();
+    let mut left = parts(&path);
+    const MOST_LINKS: usize = 40;
+    let mut links = MOST_LINKS;
+    while let Some(part) = left.pop() {
+        match Path::new(&part).components().next() {
+            Some(Component::ParentDir) => {
+                at.pop();
+            }
+            // A link written `./x`: from the folder it is in.
+            Some(Component::CurDir) => {}
+            Some(Component::Normal(name)) => {
+                at.push(name);
+                let target = probe(|| std::fs::read_link(&at)).ok();
+                if stop(&at, target.is_some() || links < MOST_LINKS) {
+                    return true;
+                }
+                if let Some(target) = target {
+                    if links == 0 {
+                        return true;
+                    }
+                    links -= 1;
+                    at.pop();
+                    left.extend(parts(&target));
+                }
+            }
+            // The root (and a drive, on Windows): an absolute link starts again from it.
+            Some(root) => at.push(root.as_os_str()),
+            None => {}
+        }
+    }
+    false
+}
+
+/// The working trees a checkout writes in, canonical: what git reads there in a repository's name
+/// can change after CtrlGit looked at it.
+pub(crate) struct CheckedOut {
+    /// Those of the repositories read.
+    own: Vec<PathBuf>,
+    /// The repository's Git folders, canonical.
+    git_folders: Vec<PathBuf>,
+    /// The linked worktrees, read when there is a link to look at.
+    linked: std::cell::OnceCell<Vec<PathBuf>>,
+}
+
+impl CheckedOut {
+    /// The trees `trees`, and those that share the Git folder of `dirs`: the main working tree (the
+    /// folder its common `.git` is in) and the linked worktrees.
+    pub(crate) fn new<'a>(dirs: &GitDirs, trees: impl IntoIterator<Item = &'a Path>) -> Self {
+        let common = canonical(&dirs.common_dir);
+        let main = common
+            .file_name()
+            .is_some_and(|name| name.eq_ignore_ascii_case(".git"))
+            .then(|| common.parent())
+            .flatten();
+        Self {
+            own: trees
+                .into_iter()
+                .map(canonical)
+                .chain(main.map(Path::to_path_buf))
+                .collect(),
+            git_folders: if dirs.git_dir == dirs.common_dir {
+                vec![common]
+            } else {
+                vec![common, canonical(&dirs.git_dir)]
+            },
+            linked: std::cell::OnceCell::new(),
+        }
+    }
+
+    /// The linked worktrees of the repository: the folders the `gitdir` files of `worktrees/` name.
+    fn linked(&self) -> &[PathBuf] {
+        self.linked.get_or_init(|| {
+            let Some(Ok(read)) = self
+                .git_folders
+                .first()
+                .map(|common| probe(|| std::fs::read_dir(common.join("worktrees"))))
+            else {
+                return Vec::new();
+            };
+            read.flatten()
+                .filter_map(|entry| {
+                    let dot_git = probe(|| read_small_text(&entry.path().join("gitdir")))?;
+                    // Relative with `worktree.useRelativePaths`: to the folder of that file.
+                    let dot_git = entry.path().join(git_line(&dot_git));
+                    dot_git.parent().map(canonical)
+                })
+                .collect()
+        })
+    }
+
+    /// Whether a checkout can write at `path`: in one of `trees`, but in no `.git`, a name git
+    /// never writes.
+    fn in_a_tree<'a>(mut trees: impl Iterator<Item = &'a PathBuf>, path: &Path) -> bool {
+        let path = plain(path);
+        trees.any(|tree| {
+            path.strip_prefix(plain(tree)).is_ok_and(|inside| {
+                inside.components().next().is_some()
+                    && !inside
+                        .components()
+                        .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+            })
+        })
+    }
+
+    /// Whether a checkout can write at `path`, in any of the trees.
+    fn holds(&self, path: &Path) -> bool {
+        Self::in_a_tree(self.own.iter(), path) || Self::in_a_tree(self.linked().iter(), path)
+    }
+
+    /// Whether a checkout can write in the Git folder itself: one kept in a working tree under
+    /// another name than `.git`. The linked worktrees are read only for a folder with another
+    /// name, which few repositories have.
+    pub(crate) fn writes_in_the_git_folder(&self) -> bool {
+        self.git_folders.iter().any(|folder| {
+            Self::in_a_tree(self.own.iter(), folder)
+                || (!folder
+                    .components()
+                    .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
+                    && Self::in_a_tree(self.linked().iter(), folder))
+        })
+    }
+
+    /// Whether a checkout can change what the link at `path` leads to: its way goes by one of the
+    /// trees, or there is nothing at its end now.
+    pub(crate) fn changes(&self, path: &Path) -> bool {
+        match probe(|| path.canonicalize()) {
+            Err(_) => true,
+            Ok(end) => {
+                self.holds(&end)
+                    || path
+                        .parent()
+                        .zip(path.file_name())
+                        .is_some_and(|(folder, name)| {
+                            self.changes_the_way(&canonical(folder).join(name))
+                        })
+            }
+        }
+    }
+
+    /// Whether a link on the way to `path` is in one of the trees, or leads by one.
+    fn changes_the_way(&self, path: &Path) -> bool {
+        goes_by(path, |at, linked| linked && self.holds(at))
+    }
+
+    /// Whether a checkout can change which Git folder the working tree at `root` has: its `.git`
+    /// is a link to one of the trees or goes by one, or a link in them is on the way its `.git`
+    /// file or the `commondir` of its Git folder names.
+    pub(crate) fn changes_the_way_to_git(&self, root: &Path, dirs: &GitDirs) -> bool {
+        let dot_git = root.join(".git");
+        let is_link = probe(|| std::fs::read_link(&dot_git)).is_ok();
+        if is_link && self.changes(&dot_git) {
+            return true;
+        }
+        let named = probe(|| read_small_text(&dot_git)).and_then(|content| {
+            let target = content.strip_prefix("gitdir: ")?;
+            Some(from_folder(canonical(root), git_line(target)))
+        });
+        let common = (dirs.git_dir != dirs.common_dir)
+            .then(|| probe(|| read_small_text(&dirs.git_dir.join("commondir"))))
+            .flatten()
+            .map(|content| from_folder(canonical(&dirs.git_dir), git_line(&content)));
+        named
+            .into_iter()
+            .chain(common)
+            .any(|path| !has_no_link(&path) && self.changes_the_way(&path))
+    }
+
+    /// The entries of the Git folders of `dirs` git reads what it runs from
+    /// ([`THROUGH_PROC_LOOKED_AT`]) that are links a checkout can change, or a link to another
+    /// entry of a Git folder of the repository, where git writes files of its own (`MERGE_MSG`: a
+    /// commit's message). One listing per folder.
+    pub(crate) fn links_in(&self, dirs: &GitDirs) -> Vec<String> {
+        let shared = (dirs.common_dir != dirs.git_dir).then_some(&dirs.common_dir);
+        let in_the_git_folder = |path: &Path| {
+            probe(|| path.canonicalize()).is_ok_and(|end| {
+                self.git_folders
+                    .iter()
+                    .any(|folder| plain(&end).starts_with(plain(folder)))
+            })
+        };
+        std::iter::once(&dirs.git_dir)
+            .chain(shared)
+            .filter_map(|folder| probe(|| std::fs::read_dir(folder)).ok())
+            .flat_map(|entries| entries.flatten())
+            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_symlink()))
+            .filter_map(|entry| {
+                let name = entry.file_name().into_string().ok()?;
+                (THROUGH_PROC_LOOKED_AT
+                    .iter()
+                    .any(|looked_at| name.eq_ignore_ascii_case(looked_at))
+                    && (self.changes(&entry.path()) || in_the_git_folder(&entry.path())))
+                .then_some(name)
+            })
+            .collect()
+    }
+}
+
+/// The path `target` names from `folder`, a canonical one: each `..` it starts with is a folder
+/// above, which no link changes.
+fn from_folder(mut folder: PathBuf, target: &str) -> PathBuf {
+    use std::path::Component;
+    let mut parts = Path::new(target).components();
+    let mut rest = parts.as_path();
+    while let Some(part @ (Component::CurDir | Component::ParentDir)) = parts.next() {
+        if part == Component::ParentDir {
+            folder.pop();
+        }
+        rest = parts.as_path();
+    }
+    folder.join(rest)
+}
+
+/// Whether no part of `path` is a link, asked of the system at once: one file opened, where
+/// looking at every folder on the way opens them all (600 submodules, an antivirus). Not for a
+/// path with a `..` in it, which a canonical one never has.
+fn has_no_link(path: &Path) -> bool {
+    probe(|| path.canonicalize()).is_ok_and(|end| plain(&end) == plain(path))
+}
+
+/// `path` without Windows' `\\?\` prefix: a canonical path has it, a link's target has not.
+fn plain(path: &Path) -> PathBuf {
+    if !cfg!(windows) {
+        return path.to_path_buf();
+    }
+    let text = path.to_string_lossy();
+    match text.strip_prefix(r"\\?\UNC\") {
+        Some(share) => PathBuf::from(format!(r"\\{share}")),
+        None => PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text)),
+    }
+}
+
+/// `path` canonical, or as it is when it leads nowhere.
+fn canonical(path: &Path) -> PathBuf {
+    probe(|| path.canonicalize()).unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// Whether `<git_dir>/commondir` is there but [`resolve_git_dirs`] did not read it (larger than
 /// [`SMALL_FILE_LIMIT`], not UTF-8, not a regular file), and so took `git_dir` for the common
 /// directory, which git does not: git reads `commondir` whole whatever its size

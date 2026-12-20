@@ -344,7 +344,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                             full_text.push_str(&format!("STDOUT: {}\n", entry.stdout));
                         }
                     }
-                    ui.ctx().copy_text(full_text);
+                    crate::buttons::copy_with_status(ui.ctx(), full_text, "Copied the log".to_string());
                 }
             },
             |ui| {
@@ -735,7 +735,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                         )
                                         .clicked()
                                     {
-                                        ui.ctx().copy_text(entry.command.clone());
+                                        crate::buttons::copy_with_status(ui.ctx(), entry.command.clone(), "Copied the command".to_string());
                                     }
                                 },
                                 |ui| {
@@ -893,7 +893,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                         )
                                                         .clicked()
                                                     {
-                                                        ui.ctx().copy_text(entry.stderr.clone());
+                                                        crate::buttons::copy_with_status(ui.ctx(), entry.stderr.clone(), "Copied the command's STDERR".to_string());
                                                     }
                                                 },
                                             );
@@ -943,7 +943,7 @@ fn render_console_contents(ui: &mut Ui, state: &mut ConsoleDrawerState) {
                                                         )
                                                         .clicked()
                                                     {
-                                                        ui.ctx().copy_text(entry.stdout.clone());
+                                                        crate::buttons::copy_with_status(ui.ctx(), entry.stdout.clone(), "Copied the command's STDOUT".to_string());
                                                     }
                                                 },
                                             );

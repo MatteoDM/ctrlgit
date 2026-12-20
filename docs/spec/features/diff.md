@@ -392,7 +392,8 @@ ruler, the caret moved from match to match.
   `…/diffs.rs::e2e_a_match_on_the_first_line_of_a_diff_or_a_file_is_not_under_the_find_bar`,
   `…/diffs.rs::e2e_ctrl_f_finds_in_the_file_being_edited`,
   `…/diffs.rs::e2e_inspector_find_count_follows_an_edit_made_while_the_bar_is_open`,
-  `…/diffs.rs::e2e_file_view_selects_and_searches_text`.
+  `…/diffs.rs::e2e_file_view_selects_and_searches_text`,
+  `ctrlgit-ui/src/theme.rs::diff_find__the_code_is_readable_on_a_match_in_every_preset`.
 
 Acceptance:
 
@@ -730,17 +731,14 @@ A binary file compared as 16-byte rows of hexadecimal and ASCII, with the bytes 
 - **After**: the bar shows the sizes (*old → new (+delta)*), *~N Modified B*, *+N Added B*, *-N Removed B*, or *Binary
   files identical (0 differences)*, and *Showing the first 4.00 MB* when truncated; the mode buttons pick side by side
   or unified rows. The choice of **Hex** is for that file only and holds when the file is shown again.
-- **Refuses**: the palette's *Open a file's diff first*.
+- **Refuses**: the palette's *Open a file's diff first*, and *An image has no hex view* over an image's.
 - **Uses**: `diff.hex-compare`, `diff.lfs-from-cache`, `diff.show`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_hex_and_binary_diff_viewer`,
   `…/diffs.rs::e2e_a_text_file_opens_as_text_and_hex_stays_with_the_file_it_was_chosen_for`,
+  `…/diffs.rs::diff_hex_diff__e2e_over_an_image_the_palette_says_there_is_no_hex_view`,
   `ctrlgit-ui/src/inspector/hex_diff.rs::both_versions_are_read_and_compared_on_a_thread`,
   `ctrlgit-core/src/hex_diff.rs::test_is_binary_helpers`,
   `…/hex_diff.rs::a_diff_of_lfs_pointers_is_told_apart`.
-- **Differs**: over an image's diff the palette command is available, sets the override and says *Hex diff viewer
-  enabled*, but the image diff stays: `is_hex_diff_active` returns false for every image (`app/diffs.rs:317`), and
-  neither the unavailable rule (`modals/command_palette.rs:1209`) nor the handler (`app/actions.rs:1670`) leaves images
-  out, while the bar offers no **Hex** for them.
 
 Acceptance:
 
@@ -748,7 +746,8 @@ Acceptance:
 - [ ] A text file whose own words say "names only differ" opens as text with *Switch to Hex Diff*; after it, that file
       is hex, the next file is text, and the first is hex again when shown again.
 - [ ] A diff that only changes an LFS pointer (`oid sha256:…`, `size …`) opens in the hex view.
-- [ ] *View: Toggle Hex Diff Viewer (Binary / Hex)* with no diff says *Open a file's diff first*.
+- [ ] *View: Toggle Hex Diff Viewer (Binary / Hex)* with no diff says *Open a file's diff first*, and over an image's
+      *An image has no hex view*; choosing it there changes nothing.
 
 ### `diff.hex-compare` — Compare two binaries byte by byte
 

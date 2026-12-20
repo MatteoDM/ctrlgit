@@ -315,7 +315,11 @@ pub(super) fn render_git_lfs_section(
                     if local_lfs.tracked_patterns.is_empty() {
                         ui.label(
                             egui::RichText::new(
-                                "No file patterns currently tracked by Git LFS in this repo.",
+                                if local_lfs.has_lfs_attributes {
+                                    "The patterns Git LFS tracks here are in .git/info/attributes or in the .gitattributes of folders: edit them there."
+                                } else {
+                                    "No file patterns currently tracked by Git LFS in this repo."
+                                },
                             )
                             .color(text_muted()),
                         );

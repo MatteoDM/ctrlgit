@@ -306,9 +306,9 @@ pub(super) fn render_cancelled_checkout(
                 Tone::Accent,
             ))
             .on_hover_text(if form.stash.is_some() {
-                "git restore --worktree and git clean -f, on those files only, then git stash pop"
+                "git restore --worktree and git clean -fd, on those files only, then git stash pop"
             } else {
-                "git restore --worktree and git clean -f, on those files only"
+                "git restore --worktree and git clean -fd, on those files only"
             })
             .clicked()
         {

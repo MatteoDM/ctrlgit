@@ -2552,3 +2552,60 @@ Test: `repo_trust__submodules_asked_together_give_what_each_gives_alone`,
 `repo_refresh__a_tick_with_submodules_in_deep_folders_runs_no_git` (`tests/many_submodules.rs`),
 `submodule_status__each_gitlink_is_listed_as_git_status_lists_it`,
 `submodule_status__the_position_of_a_submodule_matches_git` (`tests/inproc_vs_cli.rs`).
+
+### 65. Il commit di uno stash, il force delete, il push a metà e un `.git` attraverso `/proc` (piano della 0.34, fase 8, 19/12/2026)
+
+Quattro comportamenti decisi da Matteo il 19/12/2026 ("Si a tutte" alle proposte della fase):
+
+- **Il commit di uno stash** è un merge con l'indice come secondo genitore: `git cherry-pick` e `git revert` lo rifiutano
+  senza `-m`, e con `-m 1` applicano le modifiche senza i file non tracciati né lo stage. `git stash apply` fa la cosa
+  giusta, ed è già nel menu della riga. *Cherry-Pick* e *Revert* escono dal menu; in una selezione che contiene uno
+  stash sono spenti, con il motivo.
+- **`git branch -D`** cancella senza dire che cosa si perde. La domanda lo legge prima: se un altro branch, un branch
+  remoto o un tag ha gli stessi commit se ne va solo il nome; altrimenti dice quanti commit non hanno più un nome e il
+  `git branch <nome> <id>` che rimette il branch. Non dice più che si perdono per sempre: git li tiene finché non fa
+  pulizia.
+- **Un push rifiutato** può avere già mandato altro (`push.followTags`): git aggiorna ogni ref per conto suo. Il dialogo
+  del rifiuto nomina ciò che è partito, letto dal resoconto di git.
+- **Un `.git` che passa per `/proc`** (Linux): `/proc/self/cwd` è la cartella di chi legge, quindi CtrlGit controllava
+  una cartella e git ne usava un'altra, con i suoi `core.fsmonitor` e hook. Ogni forma (file o link `.git`, `commondir`,
+  `config`, `config.worktree`, `hooks`, `modules`) è detta non letta, e il repository chiede. La contro-revisione ha
+  riprodotto altri modi, chiusi: un link scritto `./x` (il percorso ripartiva dalla cartella di CtrlGit), un solo hook
+  o un solo file di `remotes/`, `branches/`, `remotes/`, un sottomodulo o una cartella di `modules/` che per CtrlGit non
+  c'è, la cartella di hook dell'utente (`core.hooksPath` relativo), e la risposta ricordata per un'altra cartella con lo
+  stesso nome (`check_key`). La seconda contro-revisione: il file `commondir` che è un link, e `core.worktree`
+  (CtrlGit lo trovava nella cartella aperta, git altrove). E senza `/proc`, su ogni sistema, ciò che un
+  checkout in un albero di lavoro del repository (anche di una worktree collegata) può cambiare dopo la domanda: un link
+  della cartella Git verso un albero di lavoro, o verso niente, al posto di `hooks`, di un hook (anche con il testo di
+  quello di Git LFS) o della configurazione; `.git` stesso che è un link così, o un file che passa per un link
+  dell'albero; una cartella Git tenuta nell'albero di lavoro con un nome diverso da `.git` (non un clone bare con le
+  worktree accanto). Innocui su questo ramo, dopo `git checkout` eseguivano un programma del ramo nuovo. E ogni
+  `include.path` del repository: un nome nella cartella Git può essere un file che git scrive da sé (`MERGE_MSG`, dove un
+  cherry-pick fermo mette il messaggio di un commit, letto poi come configurazione). Ora chiedono; un link verso un
+  posto che nessun checkout scrive no.
+
+Trovati dalla stessa contro-revisione (git 2.56, Git LFS 3.8.1):
+
+- **`git lfs untrack`** confronta il pattern con la prima parola della riga com'è scritta: uno tra virgolette
+  (`"a b.psd"`), uno con `\!` o la prima riga dopo un BOM resta nel file, con codice di uscita 0 e nessuna parola (e,
+  per uno tra virgolette, il file riscritto con i fine riga LF). CtrlGit ne toglie le righe da sé.
+- **`git grep --cached`** e la lettura di un blob scaricano ciò che manca in un clone parziale: cercare i
+  `.gitattributes` delle cartelle non lo fa più (`GIT_NO_LAZY_FETCH`, da git 2.44).
+- **Un branch che è un altro nome dello stesso** (`git symbolic-ref`) non tiene i commit: cancellato quello vero, non
+  porta più a niente. Il force delete non lo conta.
+- **Il resoconto di un push** chiama allo stesso modo un tag e un branch spostati con la forza o cancellati: CtrlGit
+  dice *the ref*.
+
+**Regola**: una domanda che cancella dice che cosa resta senza nome, letto da git; un percorso che cambia secondo chi lo
+legge non è mai considerato letto.
+
+Test: `graph_commit_menu__a_stash_row_offers_nothing_that_takes_its_commit_for_one_of_the_history`,
+`branch_delete__the_commits_nothing_else_names_are_counted`,
+`branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names`,
+`sync_push_refused__e2e_the_dialog_says_the_tag_the_push_sent`,
+`repo_trust__a_dot_git_that_goes_through_proc_is_asked_about`,
+`lfs_untrack__the_lines_of_a_quoted_pattern_go_and_the_others_stay`,
+`lfs_status__a_partial_clone_downloads_nothing_to_look_for_patterns`,
+`lfs_status__a_line_is_read_the_same_in_process_and_with_git`,
+`lfs_status__a_top_level_file_not_on_the_disk_is_read_from_the_index`,
+`repo_trust__a_link_a_checkout_can_change_is_asked_about`.

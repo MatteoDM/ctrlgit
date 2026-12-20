@@ -973,15 +973,120 @@ fn e2e_committing_everything_selects_the_new_commit() {
         });
         d.click_label(&crate::inspector::commit_message_hint());
         d.type_text("Everything");
-        d.click_label("Commit changes to 1 file");
+        // Read before the click: the click draws a few frames, and on a fast or loaded machine
+        // the commit and its refresh land inside it (the macOS runner, 17/12/2026).
         let before = d.app.repo_state.as_ref().and_then(|r| r.head.clone());
-        d.run_until("the new commit to be selected", |app| {
-            let head = app.repo_state.as_ref().and_then(|r| r.head.clone());
-            head != before && head.is_some_and(|head| app.selected_hashes.contains(&head))
+        d.click_label("Commit changes to 1 file");
+        d.run_until("the new commit to be read", |app| {
+            app.repo_state
+                .as_ref()
+                .is_some_and(|r| r.head != before && r.changes == 0)
         });
+        let head = super::rewrite::rev(&repo, "HEAD");
+        assert!(
+            d.app.selected_hashes.contains(&head),
+            "the selection: {:?}, HEAD {head}",
+            d.app.selected_hashes
+        );
         assert!(!d.app.selected_hashes.contains("WORKTREE"));
         assert_eq!(d.app.selected_hashes.len(), 1);
     });
+}
+
+/// A read of the working tree that lands in the middle of the commit, with the changes gone and
+/// `HEAD` not moved yet, does not lose the selection: the new commit is selected at the end.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_create__a_refresh_in_the_middle_still_selects_the_new_commit() {
+    run_isolated!(
+        "commit_create__a_refresh_in_the_middle_still_selects_the_new_commit",
+        |area| {
+            a_read_in_the_middle_of_a_commit(area, |_| {
+                let snapshot = ctrlgit_core::repo::WorkingSnapshot {
+                    working: Default::default(),
+                    changes: 0,
+                    conflict_files: Vec::new(),
+                    operation: None,
+                    operation_detail: None,
+                    stash_applied: None,
+                    submodules: None,
+                };
+                ctrlgit_core::repo::RefreshOutcome::Working(snapshot)
+            });
+        }
+    );
+}
+
+/// The same with a complete read: it selected the commit before, and stayed there.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_create__a_complete_read_in_the_middle_still_selects_the_new_commit() {
+    run_isolated!(
+        "commit_create__a_complete_read_in_the_middle_still_selects_the_new_commit",
+        |area| {
+            a_read_in_the_middle_of_a_commit(area, |app| {
+                let mut state = app.repo_state.clone().expect("the repository");
+                state.working = Default::default();
+                state.changes = 0;
+                ctrlgit_core::repo::RefreshOutcome::Full(Box::new(state))
+            });
+        }
+    );
+}
+
+/// Commits with a hook that waits, and applies `outcome` meanwhile: a read that landed between
+/// git's write of the index and of the branch.
+fn a_read_in_the_middle_of_a_commit(
+    area: &Path,
+    outcome: impl FnOnce(&CtrlGitApp) -> ctrlgit_core::repo::RefreshOutcome,
+) {
+    let repo = fixture_repo(area);
+    let go = area.join("go");
+    super::hooks::hook(
+        &repo,
+        "pre-commit",
+        &format!(
+            "i=0; while [ ! -e '{}' ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done",
+            go.to_str().expect("UTF-8 path").replace('\\', "/")
+        ),
+    );
+    let mut d = super::hooks::open(&repo);
+    d.click_label("Changes");
+    d.click_label("Stage all");
+    d.run_until("the change to be staged", |app| {
+        super::hooks::idle(app)
+            && app
+                .repo_state
+                .as_ref()
+                .is_some_and(|r| !r.working.staged.is_empty())
+    });
+    d.click_label(&crate::inspector::commit_message_hint());
+    d.type_text("Everything");
+    d.click_label("Commit changes to 1 file");
+    assert!(d.app.local_jobs_pending > 0, "the hook holds the commit");
+    let outcome = outcome(&d.app);
+    let cursor = d.app.refresh_cursor.clone().expect("a cursor");
+    d.app
+        .refresh_tx
+        .send((
+            d.app.refresh_epoch,
+            d.app.repo_root.clone(),
+            Some((outcome, cursor)),
+            false,
+            Default::default(),
+        ))
+        .expect("send the read");
+    d.settle();
+    assert_eq!(d.app.repo_state.as_ref().map(|r| r.changes), Some(0));
+    assert!(d.app.local_jobs_pending > 0, "the commit still runs");
+    fs::write(&go, "").expect("let the commit go on");
+    d.run_until("the commit", super::hooks::idle);
+    d.settle();
+    assert_eq!(
+        d.app.selected_hashes,
+        HashSet::from([super::rewrite::rev(&repo, "HEAD")])
+    );
+    assert!(!d.app.follow_from.had_changes);
 }
 
 /// A file changed in both sections is selected in one: selecting files among the unstaged

@@ -418,7 +418,7 @@ fn token_row(
         },
     );
     if show_storage {
-        secrets_storage_status(ui);
+        secrets_storage_status(ui, !account.token.trim().is_empty());
     }
     ui.add_space(4.0);
     // The cloud accounts may sign in with the browser instead: next to the token, since either
@@ -785,7 +785,8 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
         .font(font_small())
         .color(text_dim()),
     );
-    secrets_storage_status(ui);
+    let saved = |server: &ForgeAccountConfig| !server.token.trim().is_empty();
+    secrets_storage_status(ui, config.integrations.custom_hosts.iter().any(saved));
     ui.add_space(8.0);
 
     let mut remove = None;

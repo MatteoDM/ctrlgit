@@ -67,7 +67,7 @@ Copies the address of a commit's page on its service, to paste in a chat or an i
 - **Thread**: window (in memory).
 - **Danger**: None.
 - **Undo**: nothing to undo.
-- **After**: the address is on the clipboard and the status message says *Copied {url}*. Nothing leaves the computer.
+- **After**: the address is on the clipboard and the status message says *Copied the commit link: {url}*. Nothing leaves the computer.
 - **Refuses**: as `forge.open-commit`, but "Not opened".
 - **Uses**: `forge.service-of-remote`.
 - **Tested by**: `remotes.rs::e2e_a_commit_opens_on_its_service_and_its_message_links_its_references`.
@@ -75,7 +75,7 @@ Copies the address of a commit's page on its service, to paste in a chat or an i
 Acceptance:
 
 - [ ] **Copy Commit Link** on a GitHub repository copies `https://github.com/o/r/commit/<sha>` and says *Copied
-      https://github.com/o/r/commit/<sha>*.
+      the commit link: https://github.com/o/r/commit/<sha>*.
 - [ ] The palette's command copies the selected commit's link, or `HEAD`'s with nothing selected.
 - [ ] Without a hosting service remote it copies nothing and says why.
 

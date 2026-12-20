@@ -201,7 +201,7 @@ requires.
 **Goal**: the palette never offers a command that will fail for a reason it already knows, shows the state of every
 toggle, and runs the same code as the button.
 **Depends on**: [M4](#m4--every-action-in-the-palette).
-**Status**: planned
+**Status**: planned; card 10 is already *Documented* (phase 8 of the 0.34 plan, 2026-12-19).
 
 ### Features
 
