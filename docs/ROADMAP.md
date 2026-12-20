@@ -31,6 +31,10 @@ Revisione mirata della 0.32, 13/12/2026: [`reviews/REVISIONE_MIRATA_0.32.md`](re
 
 Revisione mirata della 0.33, 16/12/2026: [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md) (diff `v0.32.0..71254e73`, fase 10 di [`reviews/PIANO_0_33.md`](reviews/PIANO_0_33.md)). Nessun bloccante, 4 importanti (I1–I4) e 28 minori, più 5 punti che c'erano già nella 0.32.0. La fase 10b (16/12/2026) ha corretto i 4 importanti, 13 minori e il menu dello stash nel grafo, la 10c altri 4 minori (2, 15, 17, 19) e il test del deinit instabile su Windows; la fase 1 del piano 0.34 il 18 e la fase 8 tutto il resto, tranne il 21 (voce dei nomi B1/B2): voce *Correzioni della revisione mirata della 0.33* (*Media priorità*).
 
+Revisione mirata della 0.34, 20/12/2026: [`reviews/REVISIONE_MIRATA_0.34.md`](reviews/REVISIONE_MIRATA_0.34.md) (diff
+`v0.33.0..417e4fb1`, fase 9 di [`reviews/PIANO_0_34.md`](reviews/PIANO_0_34.md)). 2 bloccanti (B1, B2, già nella 0.33), 12
+importanti (I1–I12) e 38 minori: voce *Correzioni della revisione mirata della 0.34* (*Media priorità*).
+
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
 (filoni A–D, in `main` dal 15/11).
@@ -238,6 +242,40 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     *Continue* si ferma poi su *You have uncommitted changes*: il dialogo potrebbe dirlo (S).
 
   **Fatto quando** ognuno è corretto con il suo test, o Matteo ha deciso di lasciarlo. **S.**
+
+- [ ] **Correzioni della revisione mirata della 0.34** ([`reviews/REVISIONE_MIRATA_0.34.md`](reviews/REVISIONE_MIRATA_0.34.md),
+  20/12/2026). Nel documento ogni punto ha file, riga e correzione proposta.
+  - **Scelti da Matteo per la fase 9b** (20/12/2026, tutta la proposta), prima della release: B1, B2, I1–I4, I8, I10–I12, I9 per link e
+    sottomoduli, I5 per *Branch from Stash*, I6 e I7 per il fetch automatico, i minori 8, 9, 13, 14, 21–24, 33, 35, 36 e 37.
+    **Fatto quando** ognuno ha un test che fallisce senza la correzione, B1 e B2 sono riprovati nella finestra vera su
+    Windows e le suite dei due nodi e la CI passano.
+  - **I5, il resto**: *Check Out Pull Request* con la CLI del servizio e *Update Submodule* cancellano la cartella di un
+    repository annidato dove il commit d'arrivo ha un file. Parente della voce *Merge, pull, rebase, cherry-pick e bisect
+    sopra un gitlink*. **Fatto quando** tutti e due rifiutano come un checkout, con un test ciascuno. **M**.
+  - **I6 e I7, il resto**: ciò che il controllo di fiducia non vede, e *Fetch* e *Pull* premuti dall'utente. I casi sono
+    nel rapporto di V, fuori dal repository pubblico. **Fatto quando** i test di V passano anche senza la riga sul fetch
+    automatico; con la voce *Un repository annidato che diventa sottomodulo*. **M**.
+  - **I9, il resto**: l'Undo di un reset misto in uno sparse checkout, se il commit tocca file dentro e fuori dal cono.
+    **Fatto quando** Undo rimette ramo e indice, con un test, e un reset `--hard` non è mai preso per un misto. **M**.
+  - **Minore 23, il resto**: dopo *Retry* le schede salvate tornano nella finestra passando dalla domanda di fiducia.
+    **Fatto quando** un test apre con il file illeggibile, fa *Retry* e ritrova le schede, anche nel file. **M**.
+  - **Conflitti e rebase**: i minori 1 (strumento esterno dopo *Skip*), 2 (rename/rename senza un'uscita visibile), 3 (un
+    `exec` fallito detto conflitto), 4 (*Merge failed* con rerere), 5 (il lato B *from main*), 6 (*Continue without hooks*
+    senza hook) e 7 (selezione dopo un giro in un altro repository, **M**). **Fatto quando** ognuno ha un test sul testo o
+    sullo stato giusto. **S** gli altri.
+  - **Viste e grafo**: i minori 10 (immagine ed esadecimale non seguono il disco, **S–M**), 11, 12, 15 (numeri di riga da
+    100.000 in su), 16 (*Discard Hunk* e *Stage Hunk* più larghi del pulsante), 17 (*Combine Commits* fuori dalla
+    finestra), 18 (*Delete All N…* con `-D` non dice che cosa si perde, **S–M**), 19 (un sottomodulo diventato file in due
+    righe) e 20 (sottomoduli tutti *modules/t…*). **Fatto quando** ognuno ha un test, e 15, 16, 17 e 20 uno scatto nella
+    finestra vera. **S** gli altri.
+  - **Impostazioni e cronologia**: i minori 25 (`config.json.tmp` su disco pieno), 26 (recenti e categorie fra due
+    finestre, **S–M**), 27 (messaggio riscritto dopo *Clear History*), 28 (BOM), 29 (file di sola lettura o collegato su
+    Linux) e 30 (l'import che cambia indirizzo dell'AI ed eseguibile di git senza dirlo, **S–M**, domanda D4). **Fatto
+    quando** ognuno ha un test, o la scheda dice il limite. **S** gli altri.
+  - **Git, test e documenti**: i minori 31 (*Push Tag* e i sottomoduli, testo **S**, controllo **M**), 32 (la precedenza
+    di `.git/info/attributes` per LFS, **S–M**), 34 (un test che fallisce con git 2.39.5, **S**) e 38 (specifica e
+    architettura rimaste indietro, con 31 riferimenti `file:riga` scaduti, **S**). **Fatto quando** il 31 rifiuta o la
+    guida lo dice, il 32 dà la risposta di `git check-attr`, il 34 passa con git 2.39.5 e i testi del 38 sono corretti.
 
 - [x] **Correzioni della revisione mirata della 0.33** — fatto il 19/12/2026 (fase 8 del piano 0.34;
   [`reviews/REVISIONE_MIRATA_0.33.md`](reviews/REVISIONE_MIRATA_0.33.md), con il file, la riga e la riproduzione di
@@ -2225,6 +2263,11 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   `GIT_CONFIG_GLOBAL` lo sostituisce, non conta più come configurazione cambiata (`user_config_files`). È la pista più
   probabile per *changed while it was opened*, non una causa provata: 40 giri del binario, tre alla volta, tutti
   passati. Resta la regola delle tre suite.
+- [ ] **Test instabile `diff_file_view__e2e_a_file_closed_frees_its_text`** (`e2e_tests/file_views.rs:447`, CI Windows, run
+  `50594331314`, 20/12/2026; minore 35 di [`reviews/REVISIONE_MIRATA_0.34.md`](reviews/REVISIONE_MIRATA_0.34.md)). **Causa
+  provata**, un difetto del test: il thread che colora la sintassi (`syntax.rs`, `run_job`) tiene ancora il testo del
+  file chiuso e `Driver::settle` non lo aspetta; con quel thread rallentato di 300 ms fallisce allo stesso modo. È nella
+  fase 9b. **Fatto quando** passa anche con quel ritardo. **S.**
 - [ ] **Test instabile `e2e_pull_requests_turned_off_mid_read_ignore_the_late_answer`** (`e2e_tests/remotes.rs`, CI
   Linux, run `50316049401` tentativo 1, 18/12/2026; fase 4b del piano 0.34, **non riprodotto**). Fallisce l'ultima
   asserzione (`remotes.rs:3170`), non quella dopo lo spegnimento: riaccese le pull request, la lista arriva (`asked == 2`)
