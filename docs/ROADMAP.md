@@ -2209,10 +2209,12 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   pacchetti su 12, l'installer Windows installato e rimosso; il `.dmg` arm64 fermo su `hdiutil: create failed - No space
   left on device`, causa non accertata. `scripts/package.sh` ora dà a `hdiutil` una dimensione con margine e stampa lo
   spazio libero. Seconda prova (`50804198445`): ancora 11 su 12, 42 GB liberi e un altro errore dell'arm64, `Resource
-  busy`, noto sui runner macOS (`actions/runner-images#7522`); lo script ora riprova solo quello, fino a cinque volte: da
-  confermare con una run. Finché la release è locale, la run avviata dal push del tag va annullata:
-  ora arriva in fondo e il suo job `release` sostituirebbe i pacchetti (la skill `release` lo dice dal
-  21/12/2026).
+  busy`, noto sui runner macOS (`actions/runner-images#7522`); lo script ora riprova solo quello, fino a cinque volte.
+  Terza prova (`50899177493`, commit `7de190cb`): **12 pacchetti su 12**, i due `.dmg` creati al primo colpo e
+  verificati (`hdiutil attach`); test verdi sui tre sistemi dopo un rilancio del job Linux (il test instabile LFS, più
+  in basso). Nessun `Resource busy` in questa run: i nuovi tentativi restano non provati sul vero errore. Finché la
+  release è locale, la run avviata dal push del tag va annullata: ora arriva in fondo e il suo job `release`
+  sostituirebbe i pacchetti (la skill `release` lo dice dal 21/12/2026).
 
 - [ ] **`scripts/test-guard-with-git.sh` risolve una cartella relativa dalla radice del repository, non
   da dove lo si lancia** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minore 24, solo lettura): fa `cd "$(dirname "$0")/.."` prima di
@@ -2388,7 +2390,9 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   `inproc` decide che `config` è cambiato (ora e dimensione, o anche il contenuto quando l'ora è recente, come fa git
   con l'indice *racy*) e decidere se correggere il codice o il test.
 - [ ] **Test instabile `diffs::e2e_settings_lfs_actions_run_on_the_job_queue`** (CI su `main` a `e7f09d5e`,
-  18/12/2026: fallito su Linux e su macOS al primo tentativo, passato su tutti e due al rilancio; Windows verde). Dopo
+  18/12/2026: fallito su Linux e su macOS al primo tentativo, passato su tutti e due al rilancio; Windows verde; di
+  nuovo il 21/12/2026 su Linux nella prova manuale `50899177493`, stesso codice e stessa immagine del runner di una run
+  verde di sei ore prima, passato al rilancio). Dopo
   il clic su *Prune LFS Cache Now* `lfs_actions_pending` è 0 invece di 1 (*queued, not run in the click's frame*,
   `diffs.rs:734`): il job non risulta in coda nel frame del clic. Il test fa la sua parte vera solo dove `git-lfs` è
   installato (i runner di GitHub), quindi sul nodo Linux, senza `git-lfs`, passa sempre. **Prossimo passo**:
