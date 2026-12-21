@@ -236,12 +236,12 @@ indietro. Il passaggio a Shoal e all'SVG compatto è un lavoro a sé, da fare so
 
 **0.34.1** (rischio basso, solo `Cargo.lock`):
 
-1. il ramo minimo: 8 crate, *Dependencies* verde;
+1. il ramo minimo: 8 crate, *Dependencies* verde (deciso da Matteo il 21/12);
 2. da decidere: il test instabile su Windows, così la CI della release dice qualcosa;
 3. da decidere: `working-tree-encoding`. Basta che la lettura in process rinunci e passi a `git` quando l'attributo è
    presente; si toglie quando arriva `gix` 0.91.
 
-**0.35**, in quest'ordine, ognuno nel suo commit:
+**0.35**, in quest'ordine, ognuno nel suo commit (deciso da Matteo il 21/12):
 
 1. `gix` 0.91, con le feature delle codifiche, il nome della cartella illeggibile e i tempi su Windows e macOS;
 2. `notify` 9.0.1;
