@@ -92,8 +92,18 @@ PLIST
   # Ad-hoc signature: the app runs on Apple Silicon and is not quarantined as a broken bundle.
   codesign --force --sign - "$app"
   ln -s /Applications "$stage/dmg/Applications"
-  hdiutil create -volname "CtrlGit ${version}" -srcfolder "$stage/dmg" -ov -format UDZO \
-    "$dist/$name.dmg" >/dev/null
+  # The size is given, with room to spare: `create failed - No space left on device` stopped the
+  # arm64 image on a GitHub runner that made the x86_64 one with the same script (21/12/2026), and
+  # the size hdiutil works out by itself can be too small for what it then copies. The empty part
+  # is compressed away. The free space and hdiutil's own output are printed to tell a full disk
+  # from a small image.
+  local content_kb size_mb
+  content_kb=$(du -sk "$stage/dmg" | awk '{ print $1 }')
+  size_mb=$((content_kb / 1024 + 100))
+  echo "disk image: ${content_kb} KB of files in an image of ${size_mb} MB; free space:"
+  df -h "$stage" "$dist"
+  hdiutil create -volname "CtrlGit ${version}" -srcfolder "$stage/dmg" -size "${size_mb}m" -ov \
+    -format UDZO "$dist/$name.dmg"
   echo "packaged $dist/$name.dmg"
 }
 
