@@ -54,10 +54,20 @@ Os { code: 32, message: "The process cannot access the file because it is being 
 
 Il test cancella la cartella del repository aperto (`fs::remove_dir_all(&current)`) mentre qualcosa la tiene ancora in
 uso. Fallisce allo stesso modo sul ramo della fase 8 della 0.34 (`ff0c717f`, run `50594138667`), senza aggiornamenti di
-dipendenze. Sul nodo Windows è passato con il ramo minimo e con #18. La causa probabile, non provata, è un `git` avviato
-dall'app che ha ancora quella cartella come cartella di lavoro: nel log l'ultimo comando è un `git log` partito lì.
+dipendenze. Sul nodo Windows è passato con il ramo minimo e con #18.
 
-Finché resta così, qualsiasi PR può diventare rossa su Windows per caso.
+**Causa, provata dopo.** Il controllo delle firme delle righe del grafo è un `git log --format=%H%x1f%G?` avviato su un
+thread con la cartella del repository come cartella di lavoro, e su Windows una cartella in cui gira un processo non si
+cancella. Il test non lo aspettava. Sul nodo il controllo si legge in process e `git` non parte; con
+`CTRLGIT_NO_INPROC=1` il test fallisce 8 volte su 8 con lo stesso errore della CI.
+
+**Correzione (deciso da Matteo: nella 0.34.1).** Solo nei test: `Driver::settle` aspetta anche il controllo delle
+firme, e il test, prima di cancellare la cartella, aspetta che non giri né quello né un refresh periodico. Con
+`CTRLGIT_NO_INPROC=1` passa 12 volte su 12 sul nodo Windows (10 su 10 la prima versione, senza il refresh); suite complete verdi, Linux 3648 / 0 e Windows 3532 / 0,
+clippy pulito.
+
+Resta da capire perché sul runner di GitHub il controllo delle firme sia passato a `git` invece di leggersi in process:
+se succede anche sui Windows degli utenti, è un processo in più a ogni pagina del grafo.
 
 ## #18, gruppo *compatible* (11 aggiornamenti)
 
@@ -232,24 +242,32 @@ uguali a oggi. La seconda chiederebbe di gestire i diagrammi che falliscono e di
 nessun avviso di sicurezza riguarda `merman`, e il guadagno è stare su una versione mantenuta invece che tre minori
 indietro. Il passaggio a Shoal e all'SVG compatto è un lavoro a sé, da fare solo se i disegni ne guadagnano.
 
-## Proposta
+## Proposta e decisioni
 
-**0.34.1** (rischio basso, solo `Cargo.lock`):
+Tutto deciso da Matteo il 21/12/2026. La 0.34.1 la prepara questa sessione; push, merge e `/release` restano alla
+regia e a Matteo.
 
-1. il ramo minimo: 8 crate, *Dependencies* verde (deciso da Matteo il 21/12);
-2. da decidere: il test instabile su Windows, così la CI della release dice qualcosa;
-3. da decidere: `working-tree-encoding`. Basta che la lettura in process rinunci e passi a `git` quando l'attributo è
-   presente; si toglie quando arriva `gix` 0.91.
+**0.34.1** (rischio basso):
 
-**0.35**, in quest'ordine, ognuno nel suo commit (deciso da Matteo il 21/12):
+1. il ramo minimo: 8 crate, solo `Cargo.lock`, *Dependencies* verde;
+2. il test instabile su Windows, corretto nei test (sezione *Il test rosso su Windows*);
+3. `working-tree-encoding`: quando un file cambiato ha l'attributo, lo stato e il suo diff si leggono con `git`
+   (`WORKING_TREE_ENCODING` in `git/inproc.rs`, con due test che senza la correzione falliscono); si toglie con
+   `gix` 0.91.
 
-1. `gix` 0.91, con le feature delle codifiche, il nome della cartella illeggibile e i tempi su Windows e macOS;
+**0.35**, in quest'ordine, ognuno nel suo commit; è la voce *La 0.35* della roadmap:
+
+1. `gix` 0.91, con le feature delle codifiche, il nome della cartella illeggibile e i tempi su Windows e macOS.
+   L'1–3 % in più sullo stato su Linux è accettato, senza condizioni;
 2. `notify` 9.0.1;
 3. il resto di #18, dopo la misura del Cestino vero su Windows;
-4. `merman` 0.13.1 con `parity-svg` e `layout-dagre`, al posto di #10 (deciso da Matteo il 21/12).
+4. `merman` 0.13.1 con `parity-svg` e `layout-dagre`, al posto di #10;
+5. I6 e I7, il resto, e la release da GitHub Actions con gli installer macOS.
 
-**Da non prendere**: #10 (`merman` 0.11), superata dalla 0.13.1. In roadmap va aggiunto anche `trash` non più
-mantenuto, accanto a `chrono`.
+Poi il periodo d'uso verso la 1.0.
+
+**Da non prendere**: #10 (`merman` 0.11), superata dalla 0.13.1. In roadmap c'è anche `trash` non più mantenuto,
+accanto a `chrono`.
 
 ## Come sono state fatte le prove
 

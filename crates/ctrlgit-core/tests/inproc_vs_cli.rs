@@ -2995,3 +2995,96 @@ fn graph_show__a_commit_in_an_encoding_not_decoded_here_is_left_to_git() {
         );
     }
 }
+
+/// `text` in UTF-16 with a BOM, big-endian as Git for Windows' `iconv` writes it.
+fn utf16_big_endian_with_bom(text: &str) -> Vec<u8> {
+    std::iter::once(0xFEFF_u16)
+        .chain(text.encode_utf16())
+        .flat_map(u16::to_be_bytes)
+        .collect()
+}
+
+/// A repository whose `a.txt` is stored in `encoding` in the working tree (`before` committed,
+/// then `after` written), each read in process compared with git's: the status of the file as
+/// committed and with its time moved (its content read again), then after the edit, and its
+/// diffs. gitoxide 0.90 converted these two unlike git: the file unchanged read as changed.
+fn working_tree_encoding_reads_as_git(name: &str, encoding: &str, before: &[u8], after: &[u8]) {
+    let fx = Fixture::new(name);
+    fx.write(
+        ".gitattributes",
+        format!("*.txt text working-tree-encoding={encoding}\n"),
+    );
+    fx.write("a.txt", before);
+    fx.commit("one");
+    fs::File::options()
+        .append(true)
+        .open(fx.path().join("a.txt"))
+        .and_then(|f| {
+            f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        })
+        .expect("move the file's time");
+    let git = git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).expect("git status");
+    assert_eq!(git, "", "{encoding}: git finds the file unchanged");
+    status_matches_git(&fx, &format!("{encoding}, the file read again"));
+    fx.write("a.txt", after);
+    assert!(
+        !status_matches_git(&fx, &format!("{encoding}, the file edited")),
+        "{encoding}: a changed file with a working-tree-encoding is git's to read"
+    );
+    assert_eq!(
+        worktree_diffs_match_git(&fx, &format!("{encoding}, the file edited")),
+        0,
+        "{encoding}: its diffs are git's"
+    );
+}
+
+#[test]
+fn repo_refresh__a_file_in_utf16_written_big_endian_reads_as_git_reads_it() {
+    working_tree_encoding_reads_as_git(
+        "wte_utf16",
+        "UTF-16",
+        &utf16_big_endian_with_bom("one\ntwo\n"),
+        &utf16_big_endian_with_bom("one\nperché\n"),
+    );
+}
+
+#[test]
+fn repo_refresh__a_file_in_latin1_with_bytes_0x80_to_0x9f_reads_as_git_reads_it() {
+    working_tree_encoding_reads_as_git(
+        "wte_latin1",
+        "ISO-8859-1",
+        b"one \x80\x9f\ntwo\n",
+        b"one \x80\x9f\nperch\xe9\n",
+    );
+}
+
+/// The `.gitattributes` git reads may be one not committed yet: the status in process looks at
+/// its text on disk, and leaves the read to git when it names a `working-tree-encoding`. One
+/// that names none leaves the read in process.
+#[test]
+fn repo_refresh__a_new_gitattributes_with_an_encoding_leaves_the_status_to_git() {
+    let fx = Fixture::new("wte_new_attributes");
+    fx.write("a.txt", b"one \x80\n");
+    fx.write("sub/b.txt", b"two\n");
+    fx.commit("one");
+    fx.write("sub/b.txt", b"two, edited\n");
+    fx.write("sub/.gitattributes", "*.md text\n");
+    assert!(
+        status_matches_git(&fx, "a .gitattributes naming no encoding"),
+        "an ordinary .gitattributes keeps the status in process"
+    );
+    fx.write(
+        "sub/.gitattributes",
+        "*.txt text working-tree-encoding=ISO-8859-1\n",
+    );
+    assert!(
+        !status_matches_git(&fx, "a new .gitattributes naming an encoding"),
+        "the status is git's"
+    );
+    fx.commit("two");
+    fx.write("a.txt", b"one \x80, edited\n");
+    assert!(
+        !status_matches_git(&fx, "a committed .gitattributes naming an encoding"),
+        "the status is git's"
+    );
+}

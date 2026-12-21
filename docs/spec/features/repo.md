@@ -679,7 +679,13 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   (git's `index_name_is_other`); each file deleted from the working tree is looked at once for it, a folder already
   missing once for all the files it held. Each gitlink is compared with the HEAD of its repository from a few of its
   files, and a submodule that moved counted ahead and behind in process, on at most 8 threads; the list of changes is
-  gone over a fixed number of times whatever the submodules.
+  gone over a fixed number of times whatever the submodules. A `working-tree-encoding` sends the status to git: the
+  built-in reader (gitoxide 0.90) converts `UTF-16` written big-endian with a BOM and the bytes 0x80–0x9F of
+  `ISO-8859-1` unlike git, and read such a file unchanged as changed. Git reads it when a `.gitattributes` of the
+  index, or one changed or new on disk, names the attribute (their text, read on each refresh); with the untracked
+  files hidden, or a `.gitattributes` marked *Assume Unchanged*, the files read as changed are looked up as git does.
+  Not seen: an ignored `.gitattributes` on disk, and the attribute set only in the global attributes
+  (`info/attributes`, the user's, the system's).
 - **After**: "Repository refreshed" (unless something else waits to be said).
 - **Refuses**: "Open a repository first".
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
@@ -694,7 +700,10 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   `many_submodules.rs::repo_refresh__the_changes_are_gone_over_a_few_times_whatever_the_submodules`,
   `many_submodules.rs::repo_refresh__a_tick_with_submodules_in_deep_folders_runs_no_git`,
   `e2e_tests/diffs.rs::e2e_diffs_and_refreshes_start_no_git_process`,
-  `e2e_tests/jobs.rs::e2e_a_refresh_started_before_a_local_job_finished_is_not_shown`.
+  `e2e_tests/jobs.rs::e2e_a_refresh_started_before_a_local_job_finished_is_not_shown`,
+  `inproc_vs_cli.rs::repo_refresh__a_file_in_utf16_written_big_endian_reads_as_git_reads_it`,
+  `inproc_vs_cli.rs::repo_refresh__a_file_in_latin1_with_bytes_0x80_to_0x9f_reads_as_git_reads_it`,
+  `inproc_vs_cli.rs::repo_refresh__a_new_gitattributes_with_an_encoding_leaves_the_status_to_git`.
 
 Acceptance:
 
@@ -707,6 +716,8 @@ Acceptance:
       After `git rm --cached f` it lists `D  f` and `?? f/`, as git does.
 - [ ] A refresh with submodules in folders so deep that their `.git` file's relative path is over 260 characters starts
       no git on Windows.
+- [ ] A committed file with `working-tree-encoding=UTF-16` (big-endian, with a BOM) or `ISO-8859-1` (bytes 0x80–0x9F)
+      is not listed while unchanged, its content read again; once edited, its status and its diff are git's.
 - [ ] On 100 000 files (`bench_repos.py files`), the *Performance Report* gives the status read again within
       1.2 × `git status`, on Linux and on Windows.
 

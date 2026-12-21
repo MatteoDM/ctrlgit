@@ -714,9 +714,13 @@ impl Driver {
         // So are Git LFS's, which a menu asks for (`inspector/lfs_reads.rs`), and a commit's file,
         // read on a thread of its own before its view opens (`open_file_at`), and the details of
         // the commit selected and the diff of the file selected (`latest.rs`): on the macOS and
-        // the Windows runner a test looked before they were there.
+        // the Windows runner a test looked before they were there. So is the check of the
+        // signatures of the rows drawn: for signed commits, or when not read in process, it is a
+        // `git log` started in the repository, and on Windows a folder a process runs in cannot
+        // be deleted (the Windows runner, `e2e_a_repository_that_no_longer_exists_is_forgotten`).
         let reading = |app: &CtrlGitApp| {
             app.reads_pending > 0
+                || app.signature_in_flight
                 || app.editor_revision_read.is_some()
                 || app.detail_reader.busy() + app.diff_reader.busy() > 0
                 || crate::inspector::lfs_reads::IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst)
