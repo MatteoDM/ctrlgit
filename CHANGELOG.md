@@ -13,6 +13,8 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-21
+
 ### Added
 - **A security policy**: `SECURITY.md` says how to report a vulnerability privately (GitHub's private vulnerability
   reporting, never a public issue) and that the latest release gets the fixes; the README links it.
@@ -409,6 +411,13 @@ and stops if the section is missing.
 - **Colors that warn and colors that follow the theme**: *Git: Force Push…* is in the warning's color in the palette and
   *Deinitialize Submodule…* is red; the Reflog's badges, the *ASSUMED* and *SKIPPED* labels, the matches of a search and
   the hex view and the merge tool's notes are drawn in the theme's colors, a light or a custom one too.
+
+### Known issues
+- **Check Out Pull Request through `gh`, `glab` or `az`, and Update Submodule, do not check for a submodule's folder
+  that the incoming commit replaces with a file**: Git deletes the folder, with the work in it.
+- **In a sparse checkout, Undo of a mixed reset can be refused although there are no changes.** Stash, then Undo.
+- **Open a repository that came as an archive or a copy only if you trust where it comes from**: the question before
+  opening does not find every command that a Fetch or a Pull can run in a nested repository.
 
 ## [0.33.0] - 2026-12-16
 
@@ -5427,7 +5436,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.30.1...v0.31.0
