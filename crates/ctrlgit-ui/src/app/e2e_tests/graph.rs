@@ -2482,6 +2482,91 @@ fn e2e_dropping_the_selected_stash_selects_the_row_in_its_place_without_moving()
     );
 }
 
+/// Drops two stashes together, the one shown higher first, with `picked` of them selected in the
+/// graph, and has a refresh read the repository between the two drops: the row now where the
+/// higher one was is selected, as when no read lands there.
+fn drop_two_stashes_with_a_read_in_between(area: &Path, picked: usize) {
+    let repo = long_history_repo(area);
+    let stashes = stashes_deep_in_history(&repo);
+    git(&repo, &["stash", "drop", "-q", "stash@{1}"]);
+    let (first, last) = (stashes[0].clone(), stashes[2].clone());
+    let mut d = Driver::open(&repo);
+    d.run_until("the stashes", |app| {
+        app.repo_state
+            .as_ref()
+            .is_some_and(|r| r.stashes.len() == 2)
+    });
+    d.app.select_commit(first.clone());
+    d.settle_until_still();
+    let y = d.app.graph_state.current_scroll_y;
+    assert!(y > 100.0, "the stash is deep in the graph: {y}");
+    let top = row_of(&d, &first);
+    assert_eq!(row_of(&d, &last), top + 1);
+    let after = d.app.repo_state.as_ref().unwrap().rows[top + 2]
+        .hash
+        .clone();
+
+    let both = [first.clone(), last.clone()];
+    d.app.selected_hashes = both.into_iter().take(picked).collect();
+    // What *Drop Stashes* runs, one job that drops them in turn, the second when the test says.
+    let [higher, lower] = ["stash@{0}", "stash@{1}"].map(|shown| d.app.picked_stash(shown));
+    let (dropped, first_dropped) = std::sync::mpsc::channel();
+    let (go, wait) = std::sync::mpsc::channel::<()>();
+    d.app.queue_local_job("Drop Stashes", None, move |root| {
+        ctrlgit_core::ops::drop_picked_stash(root, &higher).map_err(|e| e.to_string())?;
+        dropped.send(()).map_err(|e| e.to_string())?;
+        // A test that failed meanwhile let go of its end: this ends too.
+        wait.recv().map_err(|e| e.to_string())?;
+        ctrlgit_core::ops::drop_picked_stash(root, &lower).map_err(|e| e.to_string())
+    });
+    first_dropped
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the first drop");
+    let listed = |app: &CtrlGitApp| app.repo_state.as_ref().map_or(0, |r| r.stashes.len());
+    // A read already in flight can be of before the drop: another is asked after it.
+    d.app.refresh_state();
+    d.run_until("a refresh in the middle", |app| {
+        !app.is_refreshing && listed(app) == 1
+    });
+    assert!(d.app.local_jobs_pending > 0, "the second drop still runs");
+    assert_eq!(d.app.selected_hashes, HashSet::from([last]));
+
+    go.send(()).expect("let the second drop go on");
+    d.run_until("the stashes dropped", |app| {
+        app.local_jobs_pending == 0 && !app.is_refreshing && listed(app) == 0
+    });
+    d.settle_until_still();
+    assert_eq!(d.app.graph_state.current_scroll_y, y, "the graph moved");
+    assert_eq!(
+        d.app.selected_hashes,
+        HashSet::from([after.clone()]),
+        "the row now where the higher stash was"
+    );
+    assert_eq!(row_of(&d, &after), top);
+}
+
+/// Both stashes selected: the read in the middle leaves the second selected, and the place of the
+/// first is still the one that counts.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_select_commit__a_refresh_between_two_stash_drops_keeps_the_place_of_the_first() {
+    run_isolated!(
+        "graph_select_commit__a_refresh_between_two_stash_drops_keeps_the_place_of_the_first",
+        |area| drop_two_stashes_with_a_read_in_between(area, 2)
+    );
+}
+
+/// Only the first selected: the read in the middle gives the selection to the second, which goes
+/// too.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_select_commit__a_stash_selected_by_a_refresh_between_two_drops_gives_its_place_on() {
+    run_isolated!(
+        "graph_select_commit__a_stash_selected_by_a_refresh_between_two_drops_gives_its_place_on",
+        |area| drop_two_stashes_with_a_read_in_between(area, 1)
+    );
+}
+
 /// A commit reworded while selected stays selected in its new version, deep in the graph or at
 /// its top, and the graph does not move (point 16 of docs/reviews/PIANO_UI_2026-11-17.md).
 #[test]

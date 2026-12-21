@@ -104,12 +104,21 @@ impl CtrlGitApp {
     /// place, as a file manager after a deletion, or to none ([`replacements`]).
     ///
     /// It is followed from the rows of before the operation that writes ([`FollowFrom`]), not
-    /// from those a refresh read in the middle of it.
+    /// from those a refresh read in the middle of it; what such a refresh already took out of the
+    /// selection keeps its place for the next one ([`Place`]).
     pub(super) fn follow_vanished_selection(&mut self, new_state: &RepoState) {
         let Some(shown) = self.repo_state.as_ref() else {
             return;
         };
         let had_changes = shown.changes > 0 || self.follow_from.had_changes;
+        // Of the selection that read left, not of one made since.
+        let earlier = match &self.follow_from.place {
+            Some((left, place)) if *left == self.selected_hashes => *place,
+            _ => {
+                self.follow_from.place = None;
+                Place::default()
+            }
+        };
         let old_state = self
             .follow_from
             .rows
@@ -173,17 +182,15 @@ impl CtrlGitApp {
         let made_since =
             !std::ptr::eq(old_state, shown) && self.selected_hashes != self.follow_from.selected;
         self.selected_hashes.retain(|hash| !gone.contains(hash));
-        let left = self.selected_hashes.len();
-        let replaced = if made_since {
-            let found = new_versions(&[(old_state, true), (shown, false)], new_state, &gone);
-            if found.is_empty() {
-                replacements(shown, new_state, &gone, left > 0)
-            } else {
-                found
-            }
+        let others = !self.selected_hashes.is_empty();
+        let both = [(old_state, true), (shown, false)];
+        let (olds, rows) = if made_since {
+            (&both[..], shown)
         } else {
-            replacements(old_state, new_state, &gone, left > 0)
+            (&[(old_state, false)][..], old_state)
         };
+        let place = Place::of(rows, &gone).or_higher(earlier);
+        let (replaced, rewritten) = replacements(olds, new_state, &gone, others, place);
         self.selected_hashes.extend(replaced);
         match self.selected_hashes.len() {
             0 => {
@@ -204,19 +211,32 @@ impl CtrlGitApp {
             // What is left of a multi-selection is shown on its own.
             _ => self.update_commit_selection_details(),
         }
+        self.follow_from.place = (!rewritten).then(|| (self.selected_hashes.clone(), place));
     }
 
     /// Whether what a refresh reads now can be the middle of an operation that writes to the
     /// repository shown: a job or a Git action of CtrlGit, or a rebase, also one of a terminal.
     fn read_in_the_middle(&self, operation: Option<&str>) -> bool {
-        operation == Some("rebase")
-            || self.git_action_running()
-            || self.repo_work.pending_in(&self.repo_root) > 0
+        operation == Some("rebase") || self.job_running()
+    }
+
+    /// Whether a job or a Git action of CtrlGit writes to the repository shown, or waits to.
+    fn job_running(&self) -> bool {
+        self.git_action_running() || self.repo_work.pending_in(&self.repo_root) > 0
+    }
+
+    /// The place kept for the selection is of one job, not of the hours a rebase can stay
+    /// stopped: two deletions made meanwhile are two actions.
+    fn forget_place_of_ended_job(&mut self) {
+        if !self.job_running() {
+            self.follow_from.place = None;
+        }
     }
 
     /// Before a working-tree read is applied over the state shown: a commit can have emptied
     /// the list of changes in a read that found `HEAD` still where it was.
     pub(super) fn note_working_read(&mut self, operation: Option<&str>) {
+        self.forget_place_of_ended_job();
         if self.read_in_the_middle(operation) {
             self.follow_from.had_changes |= self.repo_state.as_ref().is_some_and(|r| r.changes > 0);
         } else {
@@ -245,6 +265,7 @@ impl CtrlGitApp {
     /// Takes the state a complete read replaced, `before`: kept to follow the selection from
     /// while the operation that writes goes on, and let go with what was kept once it ended.
     pub(super) fn keep_or_free_replaced(&mut self, before: Option<RepoState>) {
+        self.forget_place_of_ended_job();
         let operation = self.repo_state.as_ref().and_then(|r| r.operation.clone());
         if !self.read_in_the_middle(operation.as_deref()) {
             self.forget_follow_from();
@@ -916,6 +937,48 @@ pub(super) struct FollowFrom {
     pub(super) had_changes: bool,
     /// Whether a complete read found them all saved while the operation still wrote.
     pub(super) saved: bool,
+    /// Where the rows were that a read in the middle of a job took out of the selection, and what
+    /// it left selected: stashes dropped together go one at a time, and the selection goes to the
+    /// row in the place of the first, not of the last one read.
+    place: Option<(HashSet<String>, Place)>,
+}
+
+/// Where commits gone from the selection were: the first of their rows, and for the stashes the
+/// first of their places in the list.
+#[derive(Clone, Copy, Default)]
+struct Place {
+    row: Option<usize>,
+    stash: Option<usize>,
+}
+
+impl Place {
+    fn of(old: &RepoState, gone: &[String]) -> Self {
+        let gone: HashSet<&str> = gone.iter().map(String::as_str).collect();
+        let is_gone = |hash: &str| gone.contains(hash);
+        Self {
+            row: old.rows.iter().position(|row| is_gone(&row.hash)),
+            stash: old.stashes.iter().position(|stash| is_gone(&stash.hash)),
+        }
+    }
+
+    /// The higher of the two, in the rows and in the list.
+    fn or_higher(self, other: Self) -> Self {
+        let higher = |a: Option<usize>, b: Option<usize>| a.into_iter().chain(b).min();
+        Self {
+            row: higher(self.row, other.row),
+            stash: higher(self.stash, other.stash),
+        }
+    }
+
+    /// The row now there; for stashes the graph does not show, the stash now there in the list.
+    /// `None` when there is none.
+    fn taken_by(self, new: &RepoState) -> Option<String> {
+        match (self.row, self.stash) {
+            (Some(at), _) => new.rows.get(at).map(|row| row.hash.clone()),
+            (None, Some(at)) => new.stashes.get(at).map(|stash| stash.hash.clone()),
+            (None, None) => None,
+        }
+    }
 }
 
 /// Whether the commit `hash`, a row of `old` that `new`'s rows do not list, can still be past
@@ -950,43 +1013,29 @@ fn may_be_past_the_rows(
     Some(!covered)
 }
 
-/// What the selected commits `gone` from `old`'s rows leave selected in `new`: each one
-/// rewritten (reword, amend, rebase) in its new version, a commit `old` did not list with its
+/// What the selected commits `gone` from the rows of `olds` leave selected in `new`: each one
+/// rewritten (reword, amend, rebase) in its new version, a commit they did not list with its
 /// author, email and author date, the nearest to where it was. A new commit with the subject of
 /// another commit gone from the rows is that one's new version, not this one's: after a drop of
 /// commits made in the same second, the commits above them, replayed, are not taken for the
 /// dropped ones (review 2026-11-25, B18). When none was rewritten and
-/// nothing else stays selected (`others`), the row now where the first of them was, as a file
-/// manager after a deletion, or for a stash the graph does not show the stash now in its place
-/// in the list; nothing when there is none. Runs only when the selection vanished: the scans
-/// over the rows are no per-refresh cost.
-pub(super) fn replacements(
-    old: &RepoState,
+/// nothing else stays selected (`others`), the row now in their `place`, as a file manager after
+/// a deletion, or for a stash the graph does not show the stash now in its place in the list;
+/// nothing when there is none. Also says whether one was rewritten. Runs only when the selection
+/// vanished: the scans over the rows are no per-refresh cost.
+fn replacements(
+    olds: &[(&RepoState, bool)],
     new: &RepoState,
     gone: &[String],
     others: bool,
-) -> Vec<String> {
-    let found = new_versions(&[(old, false)], new, gone);
-    if !found.is_empty() || others {
-        return found;
+    place: Place,
+) -> (Vec<String>, bool) {
+    let found = new_versions(olds, new, gone);
+    if !found.is_empty() {
+        return (found, true);
     }
-    let position = |hash: &String| old.rows.iter().position(|row| row.hash == *hash);
-    if let Some(at) = gone.iter().filter_map(position).min() {
-        return new
-            .rows
-            .get(at)
-            .map(|row| row.hash.clone())
-            .into_iter()
-            .collect();
-    }
-    let in_list = |hash: &String| old.stashes.iter().position(|stash| stash.hash == *hash);
-    gone.iter()
-        .filter_map(in_list)
-        .min()
-        .and_then(|at| new.stashes.get(at))
-        .map(|stash| stash.hash.clone())
-        .into_iter()
-        .collect()
+    let taken = if others { None } else { place.taken_by(new) };
+    (taken.into_iter().collect(), false)
 }
 
 /// The new version in `new` of each commit of `gone` that was rewritten, as [`replacements`]
@@ -1062,6 +1111,16 @@ fn new_versions(olds: &[(&RepoState, bool)], new: &RepoState, gone: &[String]) -
 mod tests {
     use super::*;
     use ctrlgit_core::types::Row;
+
+    /// What is selected when no read landed in the middle.
+    fn replacements(
+        old: &RepoState,
+        new: &RepoState,
+        gone: &[String],
+        others: bool,
+    ) -> Vec<String> {
+        super::replacements(&[(old, false)], new, gone, others, Place::of(old, gone)).0
+    }
 
     fn row(hash: &str, parents: &[&str]) -> Row {
         Row {
@@ -1255,6 +1314,43 @@ mod tests {
         assert_eq!(replacements(&old, &listed, &gone(&["t"]), false), ["u"]);
         let last = state(old.rows.clone(), vec!["s"]);
         assert!(replacements(&old, &last, &gone(&["t"]), false).is_empty());
+    }
+
+    /// Two stashes the graph does not show dropped together, a read landing between the two: the
+    /// place in the list is the one of the first, as for the rows.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn graph_select_commit__a_place_kept_from_a_read_in_the_middle_wins_when_it_is_higher() {
+        let state = |stashes: &[&str]| RepoState {
+            rows: vec![row("b", &["a"]), row("a", &[])],
+            stashes: stashes
+                .iter()
+                .map(|hash| ctrlgit_core::types::Stash {
+                    r#ref: String::new(),
+                    hash: hash.to_string(),
+                    parent_hash: None,
+                    snapshot_parents: Vec::new(),
+                    message: String::new(),
+                    date: 0,
+                })
+                .collect(),
+            ..RepoState::default()
+        };
+        let before = state(&["s", "t", "u", "v"]);
+        let after = state(&["u", "v"]);
+        let gone = |hash: &str| vec![hash.to_string()];
+        let (first, second) = (
+            Place::of(&before, &gone("s")),
+            Place::of(&before, &gone("t")),
+        );
+        let taken =
+            |place| super::replacements(&[(&before, false)], &after, &gone("t"), false, place).0;
+        assert_eq!(taken(second), ["v"], "the place of the second alone");
+        assert_eq!(taken(second.or_higher(first)), ["u"]);
+        assert_eq!(taken(first.or_higher(second)), ["u"]);
+        // A row counts before a place in the list.
+        let row = Place::of(&before, &gone("a"));
+        assert_eq!(taken(second.or_higher(row)), ["a"]);
     }
 
     /// Commits made in the same second (a script, a rebase): `e` and `c` dropped, `f` and `d`
