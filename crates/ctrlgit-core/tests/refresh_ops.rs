@@ -812,3 +812,46 @@ fn tag_details__a_tag_of_a_tag_gives_the_commit_with_every_git() {
     assert_eq!(outer.target_commit, commit, "the commit, not the inner tag");
     assert_eq!(outer.message.as_deref(), Some("outer"));
 }
+
+/// The background fetch fetches the repository's remotes, never inside its submodules, even with
+/// `submodule.recurse` or `fetch.recurseSubmodules` on: a fetch there runs with the submodule's
+/// own settings and hooks, which nobody asked for in the background. The user's Fetch still
+/// fetches them (decision of 20/12/2026).
+#[test]
+fn sync_background_fetch__never_fetches_inside_a_submodule() {
+    let area = TestArea::new("fetch_submodules");
+    git(&area.0, &["init", "-q", "--bare", "-b", "main", "lib.git"]);
+    let lib_remote = area.0.join("lib.git");
+    let seed = area.repo("seed");
+    commit_file(&seed, "lib.txt", "one\n", "one");
+    git(&seed, &["push", "-q", root(&lib_remote), "main"]);
+
+    let top = area.repo("top");
+    git(&top, &["clone", "-q", root(&lib_remote), "lib"]);
+    let lib = top.join("lib");
+    git(&top, &["add", "lib"]);
+    git(&top, &["commit", "-qm", "lib embedded"]);
+    git(&top, &["remote", "add", "origin", root(&lib_remote)]);
+    for (setting, value) in [
+        ("submodule.recurse", "true"),
+        ("fetch.recurseSubmodules", "true"),
+    ] {
+        git(&top, &["config", setting, value]);
+    }
+    commit_file(&seed, "lib.txt", "two\n", "two");
+    git(&seed, &["push", "-q", root(&lib_remote), "main"]);
+    let two = git(&seed, &["rev-parse", "HEAD"]).trim().to_string();
+    let lib_knows = || {
+        git(&lib, &["rev-parse", "refs/remotes/origin/main"])
+            .trim()
+            .to_string()
+    };
+    let before = lib_knows();
+    assert_ne!(before, two);
+
+    let _ = fetch_in_background(root(&top), false);
+    assert_eq!(lib_knows(), before, "nothing fetched inside the submodule");
+
+    ctrlgit_core::ops::fetch(root(&top), false).expect("the user's fetch");
+    assert_eq!(lib_knows(), two, "the user's Fetch fetches inside it");
+}

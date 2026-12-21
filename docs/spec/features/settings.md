@@ -24,9 +24,11 @@ there but cannot be read is never written over ([D29](../decisions.md#d29--a-set
   `retry_reading_config(&mut AppConfig)` for **Retry**; inside them `load_config_at(path)`, `read_with_retries`,
   `read_config_file(path, bytes)`, `migrate_config_object(file)`, `parse_config_checked(content)`,
   `write_dated_backup` and `AppConfig::sanitize()` (`crates/ctrlgit-core/src/config.rs`).
-- **Implemented in**: `CtrlGitApp::new` (`crates/ctrlgit-ui/src/app.rs`), which shows `config_problem_message`;
+- **Implemented in**: `CtrlGitApp::new` (`crates/ctrlgit-ui/src/app.rs`), which says `config_problem_message` through
+  `say_at_startup`;
   `CtrlGitApp::fill_pending_secrets` once the keychain answered; the banner and **Retry** in
-  `crates/ctrlgit-ui/src/app/config_file.rs`; the forge reads (`forge.rs`, `forge/create_pr.rs`) call `load_config`
+  `crates/ctrlgit-ui/src/app/config_file.rs` (`retry_reading_settings`, which gives the window the file's graph columns,
+  `graph_columns_from_config`, and sidebar sections, `SidebarState::take_saved_sections`); the forge reads (`forge.rs`, `forge/create_pr.rs`) call `load_config`
   on their own threads.
 - **Entry points**: starting CtrlGit; **Retry** in the banner *Settings are not being saved*.
 - **Commands**: `PaletteCommand::RetryReadingSettings` (*Preferences: Retry Reading the Settings File*), offered while
@@ -72,16 +74,22 @@ there but cannot be read is never written over ([D29](../decisions.md#d29--a-set
   read. A loss is said in the status message, as a failure (15 seconds): *Could not read config.json: the settings are
   back to their defaults.*, *Could not read some settings in config.json (<keys>): they are back to their defaults.*
   or *Could not read all of config.json: characters not in UTF-8 were replaced.*, each followed by *The file as it was
-  is in <path>.* when the backup was written. A clamped value writes the backup but says nothing. A file not read
+  is in <path>.* when the backup was written. These warnings, and that of `commit-messages.json`
+  (`commit.previous-messages`), are said once the repository being opened is read (after the check of its commands
+  when it is not trusted yet, or after the answer to *Trust This Repository?*), joined in one message with any
+  other warning of the start, so *Repository refreshed* does not cover them (`say_at_startup`); with no repository
+  being read, at once. A clamped value writes the backup but says nothing. A file not read
   says *Could not read config.json (<error>): CtrlGit started with the default settings and will not write over the
   file until it is read (Retry, above the graph).*, and the banner **Settings are not being saved** stays above the
   graph and the first screen, with the path, the error, **Retry** and **Show in Folder**, until a Retry reads it.
   A Retry that reads it takes the file's settings with the changes made since CtrlGit started laid over them (the
   merge of `settings.save`, the window's keys merged too: the file's tabs and layout stay unless changed meanwhile;
   the tokens typed or removed meanwhile, which the keychain did not take, as they are in the session),
-  saves them and says *Read the settings from <path>: they are saved again.*; one that cannot read it says *Could not
-  read <path> (<error>): the settings are still not saved.*, one that read it but cannot write it *Read <path>, but
-  could not write it (<error>): the settings are still not saved.*
+  gives the window the file's graph columns (widths, which are shown, the date and time formats) and the sidebar
+  sections open or closed (not the file's repository tabs: `ctrlgit.openRepoTabs` is kept, but the tabs are not
+  opened), saves them and says *Read the settings from <path>: they are saved again.*; one that cannot read it says
+  *Could not read <path> (<error>): the settings are still not saved.*, one that read it but cannot write it *Read
+  <path>, but could not write it (<error>): the settings are still not saved.*
 - **Refuses**: nothing: a damaged file never stops CtrlGit from opening.
 - **Settings**: `ctrlgit.configVersion`, `ctrlgit.appVersion`, and every key of the table below.
 - **Uses**: `settings.save`, `app.status-message`.
@@ -103,7 +111,9 @@ there but cannot be read is never written over ([D29](../decisions.md#d29--a-set
   `config.rs::settings_save__a_newer_versions_value_this_one_cannot_read_is_written_back_as_it_was`,
   `crates/ctrlgit-ui/src/app.rs::a_config_file_not_read_in_full_is_said_as_a_failure_with_its_backup`,
   `crates/ctrlgit-ui/src/app/e2e_tests/config_file.rs::settings_read__a_file_that_cannot_be_read_is_said_kept_on_exit_and_read_by_retry`,
-  `crates/ctrlgit-core/tests/secrets_pending.rs::the_first_load_does_not_wait_for_the_keychain_and_a_save_meanwhile_keeps_its_tokens`.
+  `crates/ctrlgit-core/tests/secrets_pending.rs::the_first_load_does_not_wait_for_the_keychain_and_a_save_meanwhile_keeps_its_tokens`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/config_file.rs::settings_read__retry_gives_back_the_columns_and_the_sections_of_the_file`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/commit_box.rs::commit_previous_messages__e2e_the_warning_of_a_damaged_file_outlasts_the_first_read`.
 
 Acceptance:
 
@@ -126,7 +136,12 @@ Acceptance:
       whose `enabled` is `"yes"`, or whose `provider` is one this version does not know, reads the AI off.
 - [ ] A `config.json` that cannot be read gives the defaults and the banner *Settings are not being saved*; every save,
       the one on exit too, leaves the file byte for byte as it was; **Retry**, once it can be read, gives its recent
-      repositories, tabs and panel widths with the change made meanwhile, and saves again.
+      repositories, `ctrlgit.openRepoTabs` and panel widths with the change made meanwhile, and saves again.
+- [ ] A file with the graph's *Author* column hidden, the SHA column 123 px wide and the sidebar's *Branches* closed,
+      not read at start: after **Retry** the graph has no *Author* column, the SHA column is 123 px, *Branches* is
+      closed, and the file still says so.
+- [ ] A damaged `config.json` or `commit-messages.json` at start: its warning is on the status bar once the repository
+      is read, said once, joined after any other warning of the start.
 - [ ] A read that fails twice and then gives a JSON object is read; one that always fails is tried 5 times; a missing
       file once.
 - [ ] With twelve dated backups there, a damaged file adds one and the ten latest are kept; the same damage read again
@@ -159,8 +174,9 @@ instances wrote meanwhile ([D28](../decisions.md#d28--instances-merge-their-sett
   unknown keys kept, the empty `ctrlgit.graph.hiddenRefs`, `ctrlgit.graph.firstParent` and
   `ctrlgit.ai.repositoryInstructions` left out, no token or API key); then, under the `CONFIG_FILE` mutex and the
   lock of `config.json.lock` (the system's lock, waited for at most 2 seconds, released when the file closes, a crash
-  too), the file read again (5 tries, as `settings.read`) and merged with three sides: the settings as this instance
-  last read or wrote them (`file_base`), the file now, and `mine`:
+  too), the file read again (5 tries, as `settings.read`; `normalized_file`, what depends on the keychain, the AI model
+  of an older version, settled as in `mine`, so a model typed after an update from 0.32 is not marked again) and merged
+  with three sides: the settings as this instance last read or wrote them (`file_base`), the file now, and `mine`:
   - a setting changed on one side takes that side's value, a list in its order; changed on both, `mine`; removed on
     one side and changed on the other, the change;
   - changed on both sides, item by item: `ctrlgit.recentRepos`, `ctrlgit.security.trustedRepositories`, `ctrlgit.repo.speedupNoteDismissed`,
@@ -224,7 +240,8 @@ instances wrote meanwhile ([D28](../decisions.md#d28--instances-merge-their-sett
   `config_file.rs::settings_save__a_save_that_fails_outside_settings_is_said`,
   `crates/ctrlgit-ui/src/app/e2e_tests/layout.rs::e2e_dragged_sidebar_width_is_saved`,
   `app/e2e_tests/settings.rs::e2e_settings_pick_a_theme_and_customize_its_colors`,
-  `crates/ctrlgit-core/tests/secrets_pending.rs::the_first_load_does_not_wait_for_the_keychain_and_a_save_meanwhile_keeps_its_tokens`.
+  `crates/ctrlgit-core/tests/secrets_pending.rs::the_first_load_does_not_wait_for_the_keychain_and_a_save_meanwhile_keeps_its_tokens`,
+  `config.rs::settings_save__the_ai_model_typed_after_an_update_from_0_32_is_kept`.
 
 Acceptance:
 
@@ -246,6 +263,9 @@ Acceptance:
       sharing its deletion is not written in place.
 - [ ] A sidebar toggled while the settings folder cannot be written says *Could not save the settings: …* in the
       status bar.
+- [ ] A file of 0.32 with an OpenAI model and no key, a model typed in *Settings → AI Assistant*: the model is there at
+      each of three starts after, and the file never gets the mark of an older version's model again; the same after
+      the provider is changed and changed back.
 
 ### `settings.open` — The Settings page
 
@@ -772,7 +792,7 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.diff.style` | `unified` | Diff, Blame & Merge | `unified` or `side-by-side` | `diff.show`, `compare.show` |
 | `ctrlgit.diff.wordWrap` | `false` | Diff, Blame & Merge | Wrap long lines in the diff and file views and in Compare | `diff.word-wrap`, `diff.file-view`, `diff.edit-file`, `compare.show`, `history.file-history` |
 | `ctrlgit.diffTool.command` | empty: git's `diff.tool`, else the first preset installed | External Tools | The diff tool, with `$LOCAL` and `$REMOTE` | `diff.open-in-diff-tool`, `diff.open-folders-in-diff-tool` |
-| `ctrlgit.discard.moveToTrash` | `true` | General (*Discarded Files*) | Discarded files go to the Recycle Bin / Trash first | `changes.discard`, `changes.discard-all`, `changes.discard-lines`, `changes.restore-file`, `conflict.use-side`, `conflict.keep-base`, `conflict.restart`, `reset.hard`, `stash.save`, `stash.undo-apply`, `submodule.discard`, `submodule.deinit`, `submodule.delete` |
+| `ctrlgit.discard.moveToTrash` | `true` | General (*Discarded Files*) | Discarded files go to the Recycle Bin / Trash first | `changes.discard`, `changes.discard-all`, `changes.discard-lines`, `changes.restore-file`, `conflict.save`, `conflict.use-side`, `conflict.keep-base`, `conflict.restart`, `reset.hard`, `stash.save`, `stash.undo-apply`, `submodule.discard`, `submodule.deinit`, `submodule.delete` |
 | `ctrlgit.editor.autoOpen` | `false` | External Tools | Open the external editor when a repository opens | `repo.open`, `repo.open-in-editor` |
 | `ctrlgit.editor.command` | `code` | External Tools | The external editor | `repo.open-in-editor`, `diff.open-in-editor`, `repo.open` |
 | `ctrlgit.editor.fontSize` | `14` (9–24) | Editor & Line Endings | Size of code in the diff viewer, blame and merge tool | `diff.show`, `diff.file-view`, `diff.edit-file`, `settings.interface-text` |

@@ -247,6 +247,7 @@ fn synthesizes_conflict_when_one_side_deleted_the_file() {
         working_error: None,
         whole_conflicts: None,
         symbolic_link: false,
+        marker_size: 7,
         stages: Default::default(),
     };
     let mut state = ConflictEditorState::new("file.txt".into(), versions);
@@ -276,6 +277,7 @@ fn picking_the_empty_side_of_a_whole_file_conflict_draws() {
         working_error: None,
         whole_conflicts: None,
         symbolic_link: false,
+        marker_size: 7,
         stages: Default::default(),
     };
     let mut state = ConflictEditorState::new("file.txt".into(), versions);
@@ -350,6 +352,7 @@ fn every_pick_on_every_small_conflict_draws() {
             working_error: None,
             whole_conflicts: None,
             symbolic_link: false,
+            marker_size: 7,
             stages: Default::default(),
         });
     }
@@ -464,6 +467,7 @@ fn renders_binary_conflict_without_text_markers() {
         working_error: Some("Binary file".into()),
         whole_conflicts: None,
         symbolic_link: false,
+        marker_size: 7,
         stages: Default::default(),
     };
     let mut state = ConflictEditorState::new("image.png".into(), versions);
@@ -535,6 +539,7 @@ fn conflict_use_side__a_file_added_on_one_side_says_so_with_keep_the_file() {
                 working_error: None,
                 whole_conflicts: None,
                 symbolic_link: false,
+                marker_size: 7,
                 stages: Default::default(),
             },
         );
@@ -573,6 +578,7 @@ fn conflict_use_side__a_binary_file_one_side_deleted_says_who_and_offers_delete_
                 ),
                 whole_conflicts: None,
                 symbolic_link: false,
+                marker_size: 7,
                 stages: Default::default(),
             },
         )

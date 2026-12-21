@@ -51,8 +51,9 @@ can be reordered, reworded, squashed or dropped.
   (*Cannot undo "cherry-pick" …*); `reset.to-commit` on the commit before moves the branch back.
 - **After**: **Cherry-picked N commits onto <branch>.** (the commits HEAD has that it had not before, one `git rev-list`
   on the job's thread), and the graph selects the commits made in place of those picked, if those are still what is
-  selected (a commit clicked while it ran stays selected); ended while another repository is shown, they are selected
-  on the return, on the same terms, never later. One that stopped counts and selects its commits in the same way when
+  selected (a commit clicked while it ran stays selected), and the panel compares the commits made, once the refresh
+  that brings them is read (`redo_selection_details`, `app.rs`); ended while another repository is shown, they are
+  selected on the return, on the same terms, never later. One that stopped counts and selects its commits in the same way when
   it ends by **Continue Cherry-pick** or *Skip*, from where it started (`interactive_rebase::cherry_pick_started_at`, the
   tip `CHERRY_PICK_MARKER` holds), also in a CtrlGit started since: **Cherry-picked 2 commits onto main.**, or **Skipped commit
   <hash>. Cherry-picked 1 commit onto main.** With a merge **Cherry-picked
@@ -82,7 +83,8 @@ can be reordered, reworded, squashed or dropped.
   `app/e2e_tests/diffs.rs::pick_cherry_pick__e2e_one_continued_after_a_conflict_selects_and_counts_the_commits_made`,
   `app/e2e_tests/diffs.rs::pick_cherry_pick__e2e_one_that_skips_a_commit_selects_and_counts_the_others`,
   `app/e2e_tests/diffs.rs::pick_cherry_pick__e2e_a_stop_on_a_conflict_is_called_a_cherry_pick`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::pick_cherry_pick__the_commits_made_while_another_repository_is_shown_never_replace_a_later_selection`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::pick_cherry_pick__the_commits_made_while_another_repository_is_shown_never_replace_a_later_selection`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::pick_cherry_pick__e2e_the_panel_compares_the_commits_made`.
 
 Acceptance:
 
@@ -102,6 +104,8 @@ Acceptance:
       Cherry-pick* and puts `main` back where it was.
 - [ ] A cherry-pick of A that ends while B is shown: back in A, its commits are selected; a commit clicked then stays
       selected after the next job of A ends.
+- [ ] After a cherry-pick of three commits, straight or continued after a conflict, the panel compares the three
+      commits made, not those picked nor the first one made alone.
 
 ### `pick.revert` — Revert commits
 

@@ -2010,12 +2010,21 @@ fn schema_of(file: &serde_json::Map<String, serde_json::Value>) -> u64 {
 /// The settings of a config file's text as this version writes them, the other side of the
 /// merge a save makes (`config_merge`); `None` when it is not a JSON object. A file of a newer
 /// version keeps, as they are, the values this version cannot read (decision Q5b): a key whose
-/// type that version changed.
-fn normalized_file(content: &str) -> Option<serde_json::Map<String, serde_json::Value>> {
+/// type that version changed. What depends on the keychain (the AI model of an older version)
+/// is settled as `saving`, the settings being saved, settled it: one left waiting here only
+/// would win the merge over the base and mark the model again at every save (review of the
+/// 0.34, I8).
+fn normalized_file(
+    content: &str,
+    saving: &AppConfig,
+) -> Option<serde_json::Map<String, serde_json::Value>> {
     let (mut config, parsed, file) = parse_config_plain(content);
     let file = file?;
-    // No keychain here: the AI model of an older version is left to the instance that reads it.
-    config.secrets_pending = true;
+    config.secrets_pending = saving.secrets_pending;
+    if config.ai.provider == saving.ai.provider {
+        // Never in the file: the keychain's, as the instance that saves holds it.
+        config.ai.api_key = saving.ai.api_key.clone();
+    }
     config.sanitize();
     let mut normalized = exported_object(&config);
     if schema_of(&file) > u64::from(CONFIG_SCHEMA_VERSION) {
@@ -2574,7 +2583,7 @@ pub fn save_config_at(path: &Path, config: &mut AppConfig) -> AppResult<()> {
                     crate::config_merge::WindowKeys::Mine,
                 )
             }
-            Ok(bytes) => match normalized_file(&String::from_utf8_lossy(&bytes)) {
+            Ok(bytes) => match normalized_file(&String::from_utf8_lossy(&bytes), config) {
                 Some(theirs) => crate::config_merge::merge(
                     base,
                     &theirs,
@@ -4627,6 +4636,64 @@ mod tests {
             std::time::Duration::ZERO,
         );
         assert_eq!(calls, 1, "a missing file is not waited for");
+    }
+
+    /// The targeted review of 0.34, I8: an OpenAI file of 0.32 without a key, its model typed
+    /// again in this version, keeps it at every start after; so does one typed after the
+    /// provider was changed and changed back. The merge of a save once read the file as if
+    /// the keychain had not answered, and the mark of the old model came back each time.
+    #[test]
+    #[allow(non_snake_case)] // Named after its card (R11.1).
+    fn settings_save__the_ai_model_typed_after_an_update_from_0_32_is_kept() {
+        use crate::ai::AiProvider;
+        let file = r#"{"ctrlgit.configVersion": 3, "ctrlgit.appVersion": "0.32.1",
+            "ctrlgit.ai": {"provider": "OpenAi", "model": "gpt-4o-mini", "conflict_model": "",
+            "endpoint": "https://api.openai.com/v1", "prompt_style": "Standard",
+            "max_tokens": 300, "temperature": 0.2}}"#;
+        let dir = config_folder("ai_model_after_0_32");
+        let path = dir.join("config.json");
+        fs::write(&path, file).unwrap();
+        let (mut config, _) = load_config_at(&path);
+        if !config.ai.effective_api_key().is_empty() {
+            eprintln!("OPENAI_API_KEY is set here: the model was the API's, nothing to check");
+            return;
+        }
+        assert_eq!(config.ai.model, "", "0.32's own model is forgotten");
+        // What the model's field in Settings does.
+        let typed = |config: &mut AppConfig, model: &str| {
+            config.ai.model = model.to_string();
+            config.ai.model_of_an_older_version = false;
+        };
+        typed(&mut config, "chosen-by-the-user");
+        save_config_at(&path, &mut config).unwrap();
+        for start in 1..=3 {
+            let (mut config, _) = load_config_at(&path);
+            assert_eq!(config.ai.model, "chosen-by-the-user", "start {start}");
+            assert!(!config.ai.model_of_an_older_version, "start {start}");
+            config.ui_theme = format!("theme-{start}");
+            save_config_at(&path, &mut config).unwrap();
+            assert!(
+                !fs::read_to_string(&path)
+                    .unwrap()
+                    .contains("model_of_an_older_version"),
+                "start {start}: the mark is not written again"
+            );
+        }
+
+        // To another provider and back.
+        fs::write(&path, file).unwrap();
+        let (mut config, _) = load_config_at(&path);
+        config.ai.provider = AiProvider::Claude;
+        typed(&mut config, "claude-model");
+        save_config_at(&path, &mut config).unwrap();
+        let (mut config, _) = load_config_at(&path);
+        assert_eq!(config.ai.model, "claude-model");
+        config.ai.provider = AiProvider::OpenAi;
+        typed(&mut config, "codex-model");
+        save_config_at(&path, &mut config).unwrap();
+        let (config, _) = load_config_at(&path);
+        assert_eq!(config.ai.model, "codex-model");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// M2's second exit criterion: two instances that change the same lists keep both.

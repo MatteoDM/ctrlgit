@@ -859,12 +859,25 @@ fn e2e_sidebar_picked_stashes_are_dropped_together() {
             2,
             "a run from the one clicked"
         );
+        // Picked by their commits (review of the 0.34, I3): named here by their places.
+        let places = |d: &Driver| {
+            let stashes = &d.app.repo_state.as_ref().unwrap().stashes;
+            let mut places: Vec<String> = d
+                .app
+                .sidebar_state
+                .picks
+                .names
+                .iter()
+                .filter_map(|id| stashes.iter().find(|stash| &stash.hash == id))
+                .map(|stash| stash.r#ref.clone())
+                .collect();
+            places.sort();
+            places
+        };
         d.ctrl_click(row(&d, "stash@{0}"));
-        assert_eq!(d.app.sidebar_state.picks.names, ["stash@{1}"]);
+        assert_eq!(places(&d), ["stash@{1}"]);
         d.ctrl_click(row(&d, "stash@{2}"));
-        let mut picked = d.app.sidebar_state.picks.names.clone();
-        picked.sort();
-        assert_eq!(picked, ["stash@{1}", "stash@{2}"]);
+        assert_eq!(places(&d), ["stash@{1}", "stash@{2}"]);
 
         d.context_click_label("Stash stash@{2}");
         assert!(d.has("2 stashes picked"), "{:?}", d.visible_labels());
@@ -872,8 +885,8 @@ fn e2e_sidebar_picked_stashes_are_dropped_together() {
         d.key(Key::Delete, Modifiers::NONE);
         assert!(matches!(
             &d.app.prompt_modal,
-            Some(PromptModal::DestructiveConfirm { action: DestructiveAction::DropStashes { stash_refs }, .. })
-                if stash_refs == &["stash@{1}", "stash@{2}"]
+            Some(PromptModal::DestructiveConfirm { action: DestructiveAction::DropStashes { stashes }, .. })
+                if stashes.iter().map(|stash| stash.shown.as_str()).eq(["stash@{1}", "stash@{2}"])
         ));
         d.click_label("Drop Stashes");
         d.run_until("the stashes to be dropped", |app| {
@@ -1635,6 +1648,189 @@ fn flowb_an_autostash_with_the_message_of_another_stash_is_told_apart() {
                     .any(|t| t.text.starts_with(&format!("stash@{{0}} ({autostash}): "))),
                 "the tooltip names the stash's id"
             );
+        }
+    );
+}
+
+/// Stashes `A`, `B`, `C`, `D` (A the newest, at `stash@{0}`), each with its own `a.txt`, and a
+/// change in the tree.
+fn four_stashes(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    for name in ["D", "C", "B", "A"] {
+        fs::write(repo.join("a.txt"), format!("work {name}\n")).unwrap();
+        git(&repo, &["stash", "push", "-q", "-m", name]);
+    }
+    fs::write(repo.join("dir/c.txt"), "local\n").unwrap();
+    repo
+}
+
+/// The messages' last words of the stashes listed, newest first: `"ABCD"`.
+fn stashes_left(repo: &Path) -> String {
+    git_stdout(repo, &["stash", "list", "--format=%s"])
+        .lines()
+        .map(|line| line.rsplit(' ').next().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn with_four_stashes(repo: &Path, count: usize) -> Driver {
+    let mut d = Driver::open_with(repo, |app| app.sidebar_state.stashes_open = true);
+    d.run_until("the stashes", |app| {
+        !app.is_refreshing
+            && app
+                .repo_state
+                .as_ref()
+                .is_some_and(|r| r.stashes.len() == count)
+    });
+    d.settle();
+    d
+}
+
+/// A stash pushed in a terminal while the question is open (B at `stash@{1}`): the stash the
+/// question named is dropped, not the one now at its place (review of the 0.34, I3).
+#[test]
+fn stash_drop__e2e_the_stash_asked_about_is_dropped_after_a_push_from_a_terminal() {
+    run_isolated!(
+        "stash_drop__e2e_the_stash_asked_about_is_dropped_after_a_push_from_a_terminal",
+        |area| {
+            let repo = four_stashes(area);
+            let mut d = with_four_stashes(&repo, 4);
+            d.context_click_label("Stash stash@{1}");
+            d.click_label("\u{E4A6} Drop Stash…");
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text.starts_with("Drop stash@{1} (On main: B)?")),
+                "the question names the stash's message: {:?}",
+                d.visible_labels()
+            );
+            fs::write(repo.join("a.txt"), "shell\n").unwrap();
+            git(&repo, &["stash", "push", "-q", "-m", "S", "--", "a.txt"]);
+            d.app.refresh_state();
+            d.run_until("the new list", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.stashes.len() == 5)
+            });
+            d.settle();
+            d.click_label("Drop Stash");
+            d.run_until("the drop", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.stashes.len() == 4)
+            });
+            assert_eq!(stashes_left(&repo), "SACD", "B was asked about");
+        }
+    );
+}
+
+/// The menu of B (`stash@{1}`) open, A dropped in a terminal before the list is read again:
+/// *Pop Stash* pops B, which moved to `stash@{0}`, not C, now at B's place (review of the 0.34,
+/// I3: the same as a pop queued behind a drop).
+#[test]
+fn stash_pop__e2e_the_stash_clicked_is_popped_after_a_drop_elsewhere() {
+    run_isolated!(
+        "stash_pop__e2e_the_stash_clicked_is_popped_after_a_drop_elsewhere",
+        |area| {
+            let repo = four_stashes(area);
+            let mut d = with_four_stashes(&repo, 4);
+            d.context_click_label("Stash stash@{1}");
+            assert!(d.has("On main: B"), "B's menu: {:?}", d.visible_labels());
+            git(&repo, &["stash", "drop", "-q", "stash@{0}"]);
+            d.click_label("\u{EE54} Pop Stash");
+            d.run_until("the pop", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app.git_actions.is_empty()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.stashes.len() == 2)
+            });
+            assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "work B\n");
+            assert_eq!(stashes_left(&repo), "CD");
+        }
+    );
+}
+
+/// Stashes picked together, then a stash pushed in a terminal: the picks stay on the stashes,
+/// not on their places.
+#[test]
+fn stash_drop__e2e_stashes_picked_together_stay_picked_after_a_push_from_a_terminal() {
+    run_isolated!(
+        "stash_drop__e2e_stashes_picked_together_stay_picked_after_a_push_from_a_terminal",
+        |area| {
+            let repo = four_stashes(area);
+            let mut d = with_four_stashes(&repo, 4);
+            d.click_label("Stash stash@{0}");
+            let second = d.target("Stash stash@{1}").unwrap();
+            d.shift_click(second);
+            fs::write(repo.join("a.txt"), "shell\n").unwrap();
+            git(&repo, &["stash", "push", "-q", "-m", "S", "--", "a.txt"]);
+            d.app.refresh_state();
+            d.run_until("the new list", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.stashes.len() == 5)
+            });
+            d.settle();
+            d.key(Key::Delete, Modifiers::NONE);
+            d.settle();
+            d.click_label("Drop Stashes");
+            d.run_until("the drops", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.stashes.len() == 3)
+            });
+            assert_eq!(stashes_left(&repo), "SCD", "A and B were picked");
+        }
+    );
+}
+
+/// The palette's *Drop Stash* picker open, a stash pushed in a terminal and the list read
+/// again: the stash picked (B, listed at `stash@{1}` when the picker opened) is the one asked
+/// about and dropped, not the one now at that place (counter-review of the 0.34 phase 9b).
+#[test]
+fn stash_drop__e2e_the_palettes_pick_follows_the_stash_after_a_push_from_a_terminal() {
+    run_isolated!(
+        "stash_drop__e2e_the_palettes_pick_follows_the_stash_after_a_push_from_a_terminal",
+        |area| {
+            let repo = four_stashes(area);
+            let mut d = with_four_stashes(&repo, 4);
+            super::palette::palette_with(&mut d, "Git: Drop Stash");
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            fs::write(repo.join("a.txt"), "shell\n").unwrap();
+            git(&repo, &["stash", "push", "-q", "-m", "S", "--", "a.txt"]);
+            d.app.refresh_state();
+            d.run_until("the new list", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.stashes.len() == 5)
+            });
+            d.settle();
+            // The second item, B.
+            d.key(Key::ArrowDown, Modifiers::NONE);
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            assert!(
+                d.texts.iter().any(|hit| hit.text.contains("(On main: B)?")),
+                "the question names B: {:?}",
+                d.visible_labels()
+            );
+            d.click_label("Drop Stash");
+            d.run_until("the drop", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.stashes.len() == 4)
+            });
+            assert_eq!(stashes_left(&repo), "SACD", "B was picked");
         }
     );
 }

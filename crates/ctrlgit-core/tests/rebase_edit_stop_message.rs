@@ -31,6 +31,12 @@ impl Repo {
     /// `root`, then `feature` by another author at a fixed date, then `later`; stopped to edit
     /// `feature` by CtrlGit's interactive rebase.
     fn stopped_at_feature(name: &str) -> Self {
+        Self::stopped_at(name, "feature", &[])
+    }
+
+    /// [`Repo::stopped_at_feature`] with `subject` for `feature` and `settings` given to the
+    /// repository before its commits.
+    fn stopped_at(name: &str, subject: &str, settings: &[(&str, &str)]) -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
@@ -51,6 +57,9 @@ impl Repo {
         ] {
             repo.git(&["config", key, value]);
         }
+        for (key, value) in settings {
+            repo.git(&["config", key, value]);
+        }
         repo.commit("a.txt", "root");
         fs::write(repo.0.join("b.txt"), "b\n").expect("write");
         repo.git(&["add", "b.txt"]);
@@ -61,7 +70,7 @@ impl Repo {
             "user.email=ada@example.invalid",
             "commit",
             "-qm",
-            "feature",
+            subject,
             "--date=2001-02-03T04:05:06Z",
         ]);
         let feature = repo.git(&["rev-parse", "HEAD"]);
@@ -155,6 +164,71 @@ fn operation_continue_operation__an_edit_stop_with_its_message_unchanged_keeps_t
     continue_operation(repo.root(), "rebase", Some("feature")).expect("continue");
     assert_eq!(repo.in_progress(), None);
     assert_eq!(repo.git(&["rev-parse", "HEAD~1"]), stopped);
+}
+
+/// The message left as it was, with settings that change what `git log` prints: a log in
+/// another encoding (`i18n.logOutputEncoding`) and the signature's check before the message
+/// (`log.showSignature`, a signed commit). Read as git printed it, the message differed from
+/// itself, and the commit nobody touched was written again, its id new and its signature lost
+/// (review of the 0.34, minor 8).
+#[test]
+fn operation_continue_operation__an_edit_stop_with_its_message_unchanged_keeps_the_commit_whatever_the_log_prints()
+ {
+    let latin = Repo::stopped_at(
+        "latin",
+        "fonctionnalité",
+        &[("i18n.logOutputEncoding", "ISO-8859-1")],
+    );
+    let stopped = latin.git(&["rev-parse", "HEAD"]);
+    continue_operation(latin.root(), "rebase", Some("fonctionnalité")).expect("continue");
+    assert_eq!(latin.in_progress(), None);
+    assert_eq!(
+        latin.git(&["rev-parse", "HEAD~1"]),
+        stopped,
+        "the commit kept"
+    );
+
+    let keys = std::env::temp_dir().join(format!(
+        "ctrlgit_edit_stop_key_{}_{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&keys).expect("create");
+    let key = keys.join("key");
+    if !common::make_ssh_key(&key) {
+        let _ = fs::remove_dir_all(&keys);
+        return;
+    }
+    let public = fs::read_to_string(keys.join("key.pub")).expect("the public key");
+    let allowed = keys.join("allowed");
+    fs::write(&allowed, format!("test@example.invalid {public}")).expect("write");
+    let (key, allowed) = (key.to_string_lossy(), allowed.to_string_lossy());
+    let signed = Repo::stopped_at(
+        "signed",
+        "feature",
+        &[
+            ("gpg.format", "ssh"),
+            ("user.signingkey", key.as_ref()),
+            ("gpg.ssh.allowedSignersFile", allowed.as_ref()),
+            ("commit.gpgsign", "true"),
+            ("log.showSignature", "true"),
+        ],
+    );
+    let stopped = signed.git(&["rev-parse", "HEAD"]);
+    assert!(
+        signed
+            .git(&["cat-file", "commit", "HEAD"])
+            .contains("gpgsig"),
+        "signed"
+    );
+    continue_operation(signed.root(), "rebase", Some("feature")).expect("continue");
+    assert_eq!(signed.in_progress(), None);
+    assert_eq!(
+        signed.git(&["rev-parse", "HEAD~1"]),
+        stopped,
+        "the commit kept"
+    );
+    let _ = fs::remove_dir_all(&keys);
 }
 
 /// Changes not staged at the stop: git refuses to continue. The commit used to be renamed first,

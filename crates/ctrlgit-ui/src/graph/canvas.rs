@@ -2405,11 +2405,13 @@ fn several_commits_menu(
         }
     }
     ui.separator();
+    // A stash's id is copied with the rest, as its own row's menu copies it (review of the
+    // 0.34, minor 14).
     let copy = egui::Button::new(format!("\u{E1CA} Copy {n} Commit Hashes"));
     if ui
-        .add_enabled(none_why.is_none(), copy)
+        .add_enabled(n > 0, copy)
         .on_hover_text("One per line, newest first")
-        .on_disabled_hover_text(none_why.unwrap_or_default())
+        .on_disabled_hover_text("Only the working tree row is selected")
         .clicked()
     {
         *requested_action = Some(GraphAction::CopyHashes(hashes));

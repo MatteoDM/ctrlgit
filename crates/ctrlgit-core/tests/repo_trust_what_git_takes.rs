@@ -976,8 +976,13 @@ fn a_gitlink_without_gitmodules_is_read_as_a_submodule() {
         "{found:?}"
     );
 
-    // Why: the background fetch runs it.
+    // Why: the user's Fetch runs it. The background fetch never fetches inside a submodule.
     let _ = ctrlgit_core::ops::fetch_in_background(top.to_str().unwrap(), false);
+    assert!(
+        !marker.exists(),
+        "the embedded repository's hook ran on the background fetch"
+    );
+    let _ = ctrlgit_core::ops::fetch(top.to_str().unwrap(), false);
     assert!(
         marker.exists(),
         "the embedded repository's hook ran on the fetch"

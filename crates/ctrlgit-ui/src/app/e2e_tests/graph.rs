@@ -2425,9 +2425,7 @@ fn e2e_dropping_the_selected_stash_selects_the_row_in_its_place_without_moving()
                 .hash
                 .clone();
 
-            d.app.request_destructive(DestructiveAction::DropStash {
-                stash_ref: "stash@{1}".into(),
-            });
+            d.app.drop_stash_shown("stash@{1}");
             d.settle();
             d.click_label("Drop Stash");
             d.run_until("the stash dropped", |app| {
@@ -2462,9 +2460,11 @@ fn e2e_dropping_the_selected_stash_selects_the_row_in_its_place_without_moving()
                 .hash
                 .clone();
             d.app.selected_hashes = HashSet::from([first, last]);
-            d.app.request_destructive(DestructiveAction::DropStashes {
-                stash_refs: vec!["stash@{0}".into(), "stash@{1}".into()],
-            });
+            let stashes = ["stash@{0}", "stash@{1}"]
+                .map(|shown| d.app.picked_stash(shown))
+                .to_vec();
+            d.app
+                .request_destructive(DestructiveAction::DropStashes { stashes });
             d.settle();
             d.click_label("Drop Stashes");
             d.run_until("the stashes dropped", |app| {

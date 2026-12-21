@@ -799,6 +799,7 @@ fn the_output_can_be_edited_by_hand_and_saved() {
             working_error: None,
             whole_conflicts: None,
             symbolic_link: false,
+            marker_size: 7,
             stages: Default::default(),
         },
     );
@@ -859,6 +860,7 @@ fn the_output_centres_the_active_conflict_even_far_down_a_long_file() {
             working_error: None,
             whole_conflicts: None,
             symbolic_link: false,
+            marker_size: 7,
             stages: Default::default(),
         },
     );

@@ -1156,7 +1156,7 @@ fn app_show_working_changes__keeps_the_merge_tool_while_its_picks_are_not_saved(
             );
             assert!(
                 status_text(&d.app).contains(
-                    "Your picks in the merge tool for 'conflict.txt' are not saved: save them, or close the merge tool to drop them"
+                    "Your picks for 'conflict.txt' are not saved: save them, or close the merge tool to drop them"
                 ),
                 "{}",
                 status_text(&d.app)
@@ -3659,6 +3659,420 @@ fn conflict_resolve_with_ai__e2e_another_file_is_asked_for_while_one_is_prepared
                 "{:?}",
                 d.app.status_message.as_ref().map(|(m, _)| m)
             );
+        }
+    );
+}
+
+/// `conflict.txt` of `merge_conflict_repo` resolved in another editor, its markers gone.
+const RESOLVED_BY_HAND: &str = "before\ncurrent AND incoming, by hand\nafter\n";
+
+/// The merge tool open by itself on `path`, nothing running.
+fn merge_tool_on(d: &mut Driver, path: &str) {
+    d.run_until("the merge tool", |app| {
+        jobs_and_their_refresh_done(app)
+            && app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_some_and(|editor| editor.path == path)
+    });
+    d.settle();
+}
+
+/// The merge tool shows `text`, from disk, with no side picked and nothing to lose, and says so.
+fn shows_the_disk_text(d: &Driver, path: &str, text: &str) {
+    let editor = d
+        .app
+        .inspector_state
+        .conflict_editor
+        .as_ref()
+        .expect("the merge tool");
+    assert_eq!(editor.path, path);
+    assert_eq!(
+        editor.proposal, text,
+        "the Output is the file as it is on disk"
+    );
+    assert!(editor.choices.iter().all(Vec::is_empty), "no side picked");
+    assert!(
+        !editor.has_unsaved_work(),
+        "nothing of the user's to lose yet"
+    );
+    assert!(editor.shows_disk_text());
+    let note = format!(
+        "'{path}' was changed after git wrote its conflict: the Output shows it as it is on disk. Save keeps it; tick A or B to replace it."
+    );
+    assert!(
+        d.texts.iter().any(|hit| hit.text.ends_with(&note)),
+        "the merge tool says where the Output comes from: {:?}",
+        d.visible_labels()
+    );
+    assert_eq!(
+        d.enabled("Save and mark resolved"),
+        Some(true),
+        "Save keeps it"
+    );
+}
+
+fn saved(d: &mut Driver) {
+    d.run_until("the save", |app| {
+        jobs_and_their_refresh_done(app) && app.inspector_state.conflict_editor.is_none()
+    });
+    d.settle();
+}
+
+#[test]
+fn conflict_save__e2e_a_file_resolved_on_disk_before_it_opens_is_kept() {
+    run_isolated!(
+        "conflict_save__e2e_a_file_resolved_on_disk_before_it_opens_is_kept",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            fs::write(repo.join("conflict.txt"), RESOLVED_BY_HAND).unwrap();
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            shows_the_disk_text(&d, "conflict.txt", RESOLVED_BY_HAND);
+            d.key(Key::S, Modifiers::COMMAND);
+            saved(&mut d);
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                RESOLVED_BY_HAND
+            );
+            assert_eq!(
+                git_stdout(&repo, &["show", ":conflict.txt"]),
+                RESOLVED_BY_HAND,
+                "staged as it was resolved"
+            );
+        }
+    );
+}
+
+#[test]
+fn conflict_save__e2e_the_next_file_resolved_in_another_editor_is_kept() {
+    run_isolated!(
+        "conflict_save__e2e_the_next_file_resolved_in_another_editor_is_kept",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "a.txt");
+            // Resolved elsewhere while the merge tool is on a.txt.
+            fs::write(repo.join("b.txt"), "b by hand\n").unwrap();
+            d.click_label("Take all of B");
+            d.settle();
+            d.key(Key::S, Modifiers::COMMAND);
+            merge_tool_on(&mut d, "b.txt");
+            shows_the_disk_text(&d, "b.txt", "b by hand\n");
+            d.key(Key::S, Modifiers::COMMAND);
+            saved(&mut d);
+            assert_eq!(
+                fs::read_to_string(repo.join("b.txt")).unwrap(),
+                "b by hand\n"
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).unwrap(),
+                "incoming\n"
+            );
+        }
+    );
+}
+
+#[test]
+fn conflict_save__e2e_a_resolution_rerere_wrote_is_kept() {
+    run_isolated!(
+        "conflict_save__e2e_a_resolution_rerere_wrote_is_kept",
+        |area| {
+            // Resolved by hand once with rerere on, then the merge undone: the same merge again
+            // has git write that resolution, and leave the file unmerged.
+            let repo = merge_conflict_repo(area);
+            git(&repo, &["merge", "--abort"]);
+            git(&repo, &["config", "rerere.enabled", "true"]);
+            git(&repo, &["config", "rerere.autoUpdate", "false"]);
+            assert!(!git_output_ok(&repo, &["merge", "incoming"]));
+            fs::write(repo.join("conflict.txt"), RESOLVED_BY_HAND).unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "merged by hand"]);
+            git(&repo, &["reset", "-q", "--hard", "HEAD~1"]);
+            assert!(!git_output_ok(&repo, &["merge", "incoming"]));
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                RESOLVED_BY_HAND,
+                "git wrote the recorded resolution"
+            );
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            shows_the_disk_text(&d, "conflict.txt", RESOLVED_BY_HAND);
+            d.key(Key::S, Modifiers::COMMAND);
+            saved(&mut d);
+            assert_eq!(
+                git_stdout(&repo, &["show", ":conflict.txt"]),
+                RESOLVED_BY_HAND
+            );
+        }
+    );
+}
+
+#[test]
+fn conflict_save__e2e_a_tick_replaces_the_text_from_disk_and_reset_brings_it_back() {
+    run_isolated!(
+        "conflict_save__e2e_a_tick_replaces_the_text_from_disk_and_reset_brings_it_back",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            fs::write(repo.join("conflict.txt"), RESOLVED_BY_HAND).unwrap();
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            d.click_label("Take all of B");
+            d.settle();
+            let editor = d.app.inspector_state.conflict_editor.as_ref().unwrap();
+            assert_eq!(
+                editor.proposal, "before\nincoming\nafter\n",
+                "B replaces it"
+            );
+            assert!(editor.has_unsaved_work() && !editor.shows_disk_text());
+            assert!(
+                !d.texts.iter().any(|hit| hit.text.contains("Save keeps it")),
+                "the note goes with the text from disk"
+            );
+            d.app
+                .inspector_state
+                .conflict_editor
+                .as_mut()
+                .unwrap()
+                .reset_output();
+            d.settle();
+            shows_the_disk_text(&d, "conflict.txt", RESOLVED_BY_HAND);
+        }
+    );
+}
+
+/// `-merge` in the attributes: git leaves side A on disk with no markers, and side A stays
+/// picked for the user.
+#[test]
+fn conflict_resolve__e2e_a_file_git_left_as_side_a_opens_with_a_picked() {
+    run_isolated!(
+        "conflict_resolve__e2e_a_file_git_left_as_side_a_opens_with_a_picked",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            git(&repo, &["merge", "--abort"]);
+            fs::write(repo.join(".git/info/attributes"), "conflict.txt -merge\n").unwrap();
+            assert!(!git_output_ok(&repo, &["merge", "incoming"]));
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            let editor = d.app.inspector_state.conflict_editor.as_ref().unwrap();
+            assert!(!editor.shows_disk_text());
+            assert_eq!(editor.proposal, "before\ncurrent\nafter\n");
+            assert!(
+                editor.choices[0]
+                    .iter()
+                    .all(|pick| pick.side == crate::inspector::conflict_merge::Side::Current)
+            );
+        }
+    );
+}
+
+#[test]
+fn conflict_save__e2e_a_file_changed_by_another_program_is_asked_about() {
+    run_isolated!(
+        "conflict_save__e2e_a_file_changed_by_another_program_is_asked_about",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            let changed = |d: &mut Driver| {
+                fs::write(repo.join("conflict.txt"), RESOLVED_BY_HAND).unwrap();
+                d.click_label("Take all of B");
+                d.settle();
+                d.click_label("Save and mark resolved");
+                d.run_until("the question", |app| {
+                    jobs_and_their_refresh_done(app) && app.prompt_modal.is_some()
+                });
+                d.settle();
+                assert_eq!(d.dialog_title().as_deref(), Some("File Changed on Disk"));
+                assert_eq!(
+                    fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                    RESOLVED_BY_HAND,
+                    "nothing written"
+                );
+                assert!(has_unmerged_files(&repo));
+            };
+
+            // Cancel: the picks stay, nothing written.
+            changed(&mut d);
+            d.click_label("Cancel");
+            d.settle();
+            let editor = d.app.inspector_state.conflict_editor.as_ref().unwrap();
+            assert!(editor.has_unsaved_work(), "the picks stay");
+
+            // Reload from Disk: the file opens again as it is on disk.
+            d.click_label("Save and mark resolved");
+            d.run_until("the question", |app| {
+                jobs_and_their_refresh_done(app) && app.prompt_modal.is_some()
+            });
+            d.settle();
+            d.click_label("Reload from Disk");
+            merge_tool_on(&mut d, "conflict.txt");
+            d.run_until("the file read again", |app| {
+                app.inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.shows_disk_text())
+            });
+            d.settle();
+            shows_the_disk_text(&d, "conflict.txt", RESOLVED_BY_HAND);
+
+            // Overwrite: the file changed goes to the bin, and the Output is written.
+            fs::write(repo.join("conflict.txt"), "changed again\n").unwrap();
+            d.click_label("Take all of B");
+            d.settle();
+            d.click_label("Save and mark resolved");
+            d.run_until("the question", |app| {
+                jobs_and_their_refresh_done(app) && app.prompt_modal.is_some()
+            });
+            d.settle();
+            d.click_label("Overwrite");
+            saved(&mut d);
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                "before\nincoming\nafter\n"
+            );
+            assert!(!has_unmerged_files(&repo));
+            let binned = files_left(&area.join("trash"))
+                .into_iter()
+                .find(|left| left.ends_with("conflict.txt"))
+                .expect("the file changed is in the bin");
+            assert_eq!(
+                fs::read_to_string(area.join("trash").join(binned)).unwrap(),
+                "changed again\n"
+            );
+        }
+    );
+}
+
+/// A Save whose `git add` git refused wrote the Output already: the next Save, with other
+/// picks, finds that text on disk and writes, with no *File Changed on Disk* about the merge
+/// tool's own write (counter-review of the 0.34 phase 9b).
+#[test]
+fn conflict_save__e2e_a_save_after_one_git_refused_is_not_asked_about() {
+    run_isolated!(
+        "conflict_save__e2e_a_save_after_one_git_refused_is_not_asked_about",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            d.click_label("Take all of B");
+            d.settle();
+            let lock = repo.join(".git/index.lock");
+            fs::write(&lock, "").unwrap();
+            d.click_label("Save and mark resolved");
+            d.run_until("the refusal", jobs_and_their_refresh_done);
+            d.settle();
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                "before\nincoming\nafter\n",
+                "the Output was written, its `git add` refused"
+            );
+            assert!(d.app.prompt_modal.is_none());
+            assert!(has_unmerged_files(&repo));
+            fs::remove_file(&lock).unwrap();
+
+            d.click_label("Take all of A");
+            d.settle();
+            d.click_label("Save and mark resolved");
+            saved(&mut d);
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "not asked about its own write"
+            );
+            assert!(!has_unmerged_files(&repo));
+            assert_ne!(
+                fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                "before\nincoming\nafter\n",
+                "the new picks written"
+            );
+        }
+    );
+}
+
+/// A file whose `conflict-marker-size` attribute is 10: git's markers in it are ten long, and
+/// the file is still in conflict, not resolved on disk. The merge tool never offers it as "the
+/// file as it is on disk", which a Save would stage with its markers (counter-review of the
+/// 0.34 phase 9b).
+#[test]
+fn conflict_resolve__e2e_markers_of_the_files_own_size_are_not_a_resolution() {
+    run_isolated!(
+        "conflict_resolve__e2e_markers_of_the_files_own_size_are_not_a_resolution",
+        |area| {
+            let repo = area.join("merge");
+            fs::create_dir_all(&repo).unwrap();
+            git(&repo, &["init", "-q", "-b", "main"]);
+            git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+            git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+            git(&repo, &["config", "core.autocrlf", "false"]);
+            fs::write(
+                repo.join(".gitattributes"),
+                "*.txt conflict-marker-size=10\n",
+            )
+            .unwrap();
+            fs::write(repo.join("conflict.txt"), "before\nbase\nafter\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "base"]);
+            git(&repo, &["checkout", "-q", "-b", "incoming"]);
+            fs::write(repo.join("conflict.txt"), "before\nincoming\nafter\n").unwrap();
+            git(&repo, &["commit", "-qam", "incoming change"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("conflict.txt"), "before\ncurrent\nafter\n").unwrap();
+            git(&repo, &["commit", "-qam", "current change"]);
+            let merge = Command::new("git")
+                .args(["merge", "incoming"])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert!(!merge.status.success(), "the merge stops at a conflict");
+            let written = fs::read_to_string(repo.join("conflict.txt")).unwrap();
+            assert!(written.contains("<<<<<<<<<< HEAD"), "ten long: {written}");
+            let repo = canonical_path(&repo).unwrap();
+
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            let editor = d.app.inspector_state.conflict_editor.as_ref().unwrap();
+            assert!(!editor.shows_disk_text(), "still in conflict");
+            assert!(
+                !editor.proposal.contains("<<<<<<<<<<"),
+                "the markers are never offered as the Output: {}",
+                editor.proposal
+            );
+        }
+    );
+}
+
+/// **File Changed on Disk** answered with the Reflog tab in front (the Save waited in the
+/// queue while the user went there): *Overwrite* writes and stages at once, not when the graph
+/// comes back (review of the 0.34 phase 9b).
+#[test]
+fn conflict_save__e2e_overwrite_answered_on_another_tab_writes_at_once() {
+    run_isolated!(
+        "conflict_save__e2e_overwrite_answered_on_another_tab_writes_at_once",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            fs::write(repo.join("conflict.txt"), RESOLVED_BY_HAND).unwrap();
+            d.click_label("Take all of B");
+            d.settle();
+            d.click_label("Save and mark resolved");
+            d.app.active_tab = AppTab::Reflog;
+            d.run_until("the question", |app| {
+                jobs_and_their_refresh_done(app) && app.prompt_modal.is_some()
+            });
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("File Changed on Disk"));
+            d.click_label("Overwrite");
+            d.run_until("the save", |app| {
+                jobs_and_their_refresh_done(app) && app.inspector_state.conflict_editor.is_none()
+            });
+            assert_eq!(d.app.active_tab, AppTab::Reflog, "still on the Reflog");
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                "before\nincoming\nafter\n"
+            );
+            assert!(!has_unmerged_files(&repo));
         }
     );
 }

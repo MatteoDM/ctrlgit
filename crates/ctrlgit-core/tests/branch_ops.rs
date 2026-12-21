@@ -828,10 +828,17 @@ fn branch_delete__the_commits_nothing_else_names_are_counted() {
 
     git(&me, &["tag", "half", "feature/a~1"]);
     assert_eq!((read().alone, read().also_in), (1, None));
+    // A tag with them all is not looked for (review of the 0.34, minor 33): "other branches or
+    // tags".
     git(&me, &["tag", "whole", "feature/a"]);
-    assert_eq!(
-        (read().alone, read().also_in),
-        (0, Some("tag whole".into()))
+    ctrlgit_core::clear_git_command_log();
+    assert_eq!((read().alone, read().also_in), (0, None));
+    assert!(
+        ctrlgit_core::get_git_command_log()
+            .iter()
+            .filter(|entry| entry.repo_path == root && entry.command.contains("--contains"))
+            .all(|entry| !entry.command.contains("refs/tags/")),
+        "the tags are not asked"
     );
     git(&me, &["tag", "-d", "whole"]);
     git(&me, &["push", "-q", "origin", "feature/a"]);

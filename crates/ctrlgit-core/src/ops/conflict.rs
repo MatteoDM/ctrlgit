@@ -18,6 +18,10 @@ pub struct ConflictVersions {
     /// A conflict of symbolic links, or one whose working file is now a link: resolved by
     /// keeping a side, never in a merge tool.
     pub symbolic_link: bool,
+    /// The size of the conflict markers git writes in this file, 7 unless its
+    /// `conflict-marker-size` attribute says otherwise; read only when `working` has a line
+    /// that could be a marker of another size (counter-review of the 0.34 phase 9b).
+    pub marker_size: usize,
     /// The index entries read: which conflict of the file this is ([`check_same_conflict`]).
     pub stages: ConflictStages,
 }
@@ -40,6 +44,67 @@ const ANOTHER_CONFLICT: &str =
 /// Whether `message` is the refusal of [`check_same_conflict`]: the file has to be opened again.
 pub fn is_another_conflict(message: &str) -> bool {
     message.contains(ANOTHER_CONFLICT)
+}
+
+/// Refuses when the file `path` is no longer `opened`, its text as the merge tool read it, nor
+/// one of `ours`, what the merge tool's Saves of it wrote or write (a Save whose `git add` git
+/// refused wrote it already): another program changed it since, and the Save would replace
+/// that change unseen (review of the 0.34, I1). The line endings alone do not count for
+/// `ours`, which the Save gives the file's.
+pub fn check_conflict_file_unchanged(
+    root: &str,
+    path: &str,
+    opened: Option<&str>,
+    ours: &[String],
+) -> AppResult<()> {
+    use crate::contained::{Refusal, read_regular_file_within};
+    let now = match read_regular_file_within(root, path, DIFF_SIZE_LIMIT) {
+        Ok(bytes) => Some(bytes),
+        Err(Refusal::Missing) => None,
+        // No longer a regular text file here: the write refuses it with its own words.
+        Err(_) => return Ok(()),
+    };
+    let lf = |text: &str| text.replace("\r\n", "\n");
+    let unchanged = match (&now, opened) {
+        (None, None) => true,
+        (Some(bytes), Some(opened)) => bytes.as_slice() == opened.as_bytes(),
+        _ => false,
+    };
+    let written_already = now.as_deref().is_some_and(|bytes| {
+        let now = lf(&String::from_utf8_lossy(bytes));
+        ours.iter().any(|text| lf(text) == now)
+    });
+    if unchanged || written_already {
+        return Ok(());
+    }
+    Err(AppError::Refused(format!("'{path}' {CHANGED_ON_DISK}")))
+}
+
+/// What [`check_conflict_file_unchanged`] says after the file's name.
+const CHANGED_ON_DISK: &str =
+    "was changed by another program since the merge tool opened it: nothing was written";
+
+/// Whether `message` is the refusal of [`check_conflict_file_unchanged`]: the user chooses
+/// between writing over that change and reading the file again.
+pub fn is_conflict_changed_on_disk(message: &str) -> bool {
+    message.contains(CHANGED_ON_DISK)
+}
+
+/// *Overwrite* of a conflicted file another program changed: with the bin on, the file goes
+/// there before the Save writes its path again, through the guard's bin (`move_to_bin`: the
+/// working tree git uses, git not at work, the file not held open).
+pub fn put_conflict_file_in_the_bin(root: &str, path: &str) -> AppResult<()> {
+    let full = Path::new(root).join(path);
+    let is_file = std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_file());
+    if !crate::trash::discards_go_to_trash() || !is_file {
+        return Ok(());
+    }
+    super::working_tree_guard::move_to_bin(
+        root,
+        &[path.to_string()],
+        &format!("'{path}' was not written"),
+    )
+    .map(|_| ())
 }
 
 /// Whether `path`'s conflict is one of symbolic links (ours or theirs is one, as `git
@@ -330,6 +395,7 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
             }),
             whole_conflicts: None,
             symbolic_link,
+            marker_size: 7,
         });
     }
     let working_result = if is_gitlink {
@@ -397,6 +463,18 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
         }
         _ => None,
     };
+    // Markers of another size than git's default are the file's own only with its
+    // `conflict-marker-size` attribute: one `git check-attr`, only for a text that has such a
+    // line.
+    let marker_size = match working_result.0.as_deref() {
+        Some(working)
+            if crate::mergetool::may_have_conflict_markers(working)
+                && !crate::mergetool::has_conflict_markers(working) =>
+        {
+            crate::mergetool::conflict_marker_size(root, path)
+        }
+        _ => 7,
+    };
     Ok(ConflictVersions {
         stages: stage_entries.into_iter().collect(),
         base,
@@ -406,6 +484,7 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
         working_error: working_result.1,
         whole_conflicts,
         symbolic_link,
+        marker_size,
     })
 }
 

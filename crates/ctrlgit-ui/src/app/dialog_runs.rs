@@ -142,7 +142,8 @@ impl CtrlGitApp {
                     self.config.trusted_repositories.push(key);
                     self.save_settings();
                 }
-                self.open_repository_now(path);
+                self.open_repository_after_its_check(path);
+                self.say_startup_warnings();
             }
             Some(DialogRun::DontOpen { path, at_startup }) => self.dont_open(&path, at_startup),
             Some(DialogRun::SaveOverChangedFile { path, overwrite }) => {
@@ -154,6 +155,11 @@ impl CtrlGitApp {
                         Err(error) => self.set_status(error),
                     }
                 }
+            }
+            // Run by the next frame in `root` (`answer_conflict_changed`).
+            Some(DialogRun::SaveConflictOverChangedFile { path, overwrite }) => {
+                self.conflict_changed_answer = Some((root.to_string(), path, overwrite));
+                ctx.request_repaint();
             }
             Some(DialogRun::CheckPatch { path, how }) => {
                 let tested = path.clone();

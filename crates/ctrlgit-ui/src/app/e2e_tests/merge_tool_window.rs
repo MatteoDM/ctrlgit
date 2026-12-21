@@ -1005,3 +1005,200 @@ fn conflict_resolve__e2e_the_output_header_leaves_no_empty_band() {
         },
     );
 }
+
+/// The merge tool open on its first file with every side B taken and not saved (review of the
+/// 0.34, B1).
+fn with_picks_not_saved(repo: &Path) -> Driver {
+    let mut d = Driver::open_with_config(repo, fill_window_config());
+    merge_tool_filling_the_window(&mut d);
+    d.click_label("Take all of B");
+    d.settle();
+    assert!(picks_kept(&d).is_some(), "the picks are made");
+    d
+}
+
+/// The file the merge tool shows, while it still holds picks not saved.
+fn picks_kept(d: &Driver) -> Option<String> {
+    d.app
+        .inspector_state
+        .conflict_editor
+        .as_ref()
+        .filter(|editor| editor.has_unsaved_work())
+        .map(|editor| editor.path.clone())
+}
+
+/// The gesture's work done, if it started any: a read, a refresh.
+fn after_the_gesture(d: &mut Driver) {
+    d.settle();
+    d.run_until("the reads to end", |app| {
+        !app.is_refreshing && app.reads_pending == 0
+    });
+    d.settle();
+}
+
+fn says_to_save_first(d: &Driver, path: &str) {
+    assert_eq!(
+        picks_kept(d).as_deref(),
+        Some(path),
+        "the picks stay, on the same file"
+    );
+    assert!(
+        status_text(&d.app).contains(&format!("Your picks for '{path}' are not saved")),
+        "the status says to save them first: {:?}",
+        status_text(&d.app)
+    );
+}
+
+#[test]
+fn conflict_resolve__e2e_the_arrow_keys_keep_picks_not_saved() {
+    run_isolated!(
+        "conflict_resolve__e2e_the_arrow_keys_keep_picks_not_saved",
+        |area| {
+            // One file: the "next" one is the same file, which was read again without its picks.
+            let one = merge_conflict_repo(&area.join("one"));
+            let mut d = with_picks_not_saved(&one);
+            for (key, modifiers) in [
+                (Key::ArrowDown, Modifiers::NONE),
+                (Key::ArrowUp, Modifiers::NONE),
+            ] {
+                d.key(key, modifiers);
+                after_the_gesture(&mut d);
+                says_to_save_first(&d, "conflict.txt");
+            }
+            drop(d);
+
+            let two = two_file_merge_conflict_repo(&area.join("two"));
+            let mut d = with_picks_not_saved(&two);
+            for (key, modifiers) in [
+                (Key::ArrowDown, Modifiers::NONE),
+                (Key::ArrowUp, Modifiers::NONE),
+                (Key::ArrowDown, Modifiers::ALT),
+                (Key::ArrowUp, Modifiers::ALT),
+            ] {
+                d.key(key, modifiers);
+                after_the_gesture(&mut d);
+                says_to_save_first(&d, "a.txt");
+            }
+            assert!(
+                fs::read_to_string(two.join("a.txt"))
+                    .unwrap()
+                    .contains("<<<<<<<"),
+                "nothing written"
+            );
+        }
+    );
+}
+
+#[test]
+fn conflict_resolve__e2e_clicks_elsewhere_keep_picks_not_saved() {
+    run_isolated!(
+        "conflict_resolve__e2e_clicks_elsewhere_keep_picks_not_saved",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            fs::write(repo.join("notes.txt"), "new\n").unwrap();
+            let mut d = with_picks_not_saved(&repo);
+            d.click_label("Resolve Conflicts (2)");
+            d.settle_until_still();
+            for file in ["C a.txt", "C b.txt"] {
+                d.click_label(file);
+                after_the_gesture(&mut d);
+                says_to_save_first(&d, "a.txt");
+            }
+            let changed = if d.has("? notes.txt") {
+                "? notes.txt"
+            } else {
+                "notes.txt"
+            };
+            d.click_label(changed);
+            after_the_gesture(&mut d);
+            says_to_save_first(&d, "a.txt");
+
+            // A branch in the sidebar (Ctrl+Shift+B shows it).
+            d.key(Key::B, Modifiers::COMMAND | Modifiers::SHIFT);
+            d.settle_until_still();
+            let right = d.app.config.sidebar_width.clamp(140.0, 600.0);
+            let branch = d
+                .texts
+                .iter()
+                .filter(|hit| {
+                    hit.text == "incoming" && hit.center.x < right && hit.center.y > TOOLBAR_HEIGHT
+                })
+                .map(|hit| hit.center)
+                .next_back()
+                .unwrap_or_else(|| panic!("the branch's row: {:?}", d.visible_labels()));
+            d.click(branch);
+            after_the_gesture(&mut d);
+            says_to_save_first(&d, "a.txt");
+
+            // An entry of the Reflog tab: the graph and the merge tool come back on screen.
+            d.click_label("Reflog");
+            after_the_gesture(&mut d);
+            d.settle_until_still();
+            let entry = d
+                .texts
+                .iter()
+                .find(|hit| hit.text.contains("base") && hit.center.y > 120.0)
+                .unwrap_or_else(|| panic!("a reflog entry: {:?}", d.visible_labels()))
+                .center;
+            d.click(entry);
+            after_the_gesture(&mut d);
+            says_to_save_first(&d, "a.txt");
+            assert_eq!(
+                d.app.active_tab,
+                AppTab::Graph,
+                "the merge tool is on screen"
+            );
+        }
+    );
+}
+
+/// With the graph's filter on, every refresh selects the first commit found: with picks not
+/// saved it neither takes the user back to the graph nor says to save them, a gesture of
+/// nobody's (counter-review of the 0.34 phase 9b).
+#[test]
+fn conflict_resolve__e2e_a_refresh_with_the_graph_filter_on_leaves_the_picks_alone() {
+    run_isolated!(
+        "conflict_resolve__e2e_a_refresh_with_the_graph_filter_on_leaves_the_picks_alone",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            let mut d = with_picks_not_saved(&repo);
+            d.app.graph_search_filter = true;
+            d.app.search_query = "incoming".to_string();
+            d.app.active_tab = AppTab::Reflog;
+            d.app.set_status("Something else");
+            d.app.refresh_state();
+            after_the_gesture(&mut d);
+            assert_eq!(
+                d.app.active_tab,
+                AppTab::Reflog,
+                "not taken back to the graph"
+            );
+            assert_eq!(picks_kept(&d).as_deref(), Some("a.txt"));
+            assert!(
+                !status_text(&d.app).contains("are not saved"),
+                "{}",
+                status_text(&d.app)
+            );
+        }
+    );
+}
+
+/// The pencil of a file (or *Edit File* of a menu) with picks not saved: nothing opens, and no
+/// editor is read or turned on behind the merge tool for a file not shown (counter-review of
+/// the 0.34 phase 9b).
+#[test]
+fn conflict_resolve__e2e_an_editor_asked_for_with_picks_not_saved_is_not_opened() {
+    run_isolated!(
+        "conflict_resolve__e2e_an_editor_asked_for_with_picks_not_saved_is_not_opened",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            fs::write(repo.join("notes.txt"), "new\n").unwrap();
+            let mut d = with_picks_not_saved(&repo);
+            d.app.open_file_in_editor("notes.txt".into());
+            after_the_gesture(&mut d);
+            says_to_save_first(&d, "a.txt");
+            assert!(!d.app.editor_edit_mode);
+            assert!(!d.app.editors.contains_key("notes.txt"));
+        }
+    );
+}

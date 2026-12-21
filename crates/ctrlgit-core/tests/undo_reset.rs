@@ -29,6 +29,11 @@ struct Repo {
 
 impl Repo {
     fn new(name: &str) -> Self {
+        Self::with_object_format(name, "sha1")
+    }
+
+    /// A repository whose objects are named with `format` (`sha1`, `sha256`).
+    fn with_object_format(name: &str, format: &str) -> Self {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .expect("clock")
@@ -39,7 +44,8 @@ impl Repo {
             NEXT.fetch_add(1, Ordering::Relaxed)
         ));
         fs::create_dir_all(&path).expect("create the repository");
-        git(&path, &["init", "-q", "-b", "main"]);
+        let format = format!("--object-format={format}");
+        git(&path, &["init", "-q", "-b", "main", &format]);
         for (key, value) in [
             ("user.name", "CtrlGit Test"),
             ("user.email", "ctrlgit-test@example.invalid"),
@@ -406,5 +412,102 @@ fn undo_undo__a_mixed_reset_over_a_moved_submodule_commit_puts_it_back_whatever_
         repo.git(&["status", "--porcelain", "--ignore-submodules=none"]),
         "",
         "nothing left to commit"
+    );
+}
+
+/// A mixed reset over a commit that added a link (and a file): the reset left both untracked,
+/// as they were, and Undo puts the branch and their index entries back. A link was counted as
+/// changed, the reset was taken for a hard one and `reset --keep` refused it, saying changes
+/// were in the way (review of 0.34, I9). A hard reset over the same commit is still one: Undo
+/// puts the link back.
+#[cfg(unix)]
+#[test]
+fn undo_undo__a_mixed_reset_over_a_commit_that_added_a_link_is_undone() {
+    // A repository of SHA-256 as well: its link's id is worked out by git (counter-review of
+    // the 0.34 phase 9b).
+    for (mode, format) in [("mixed", "sha1"), ("hard", "sha1"), ("mixed", "sha256")] {
+        let repo = Repo::with_object_format(&format!("link_{mode}_{format}"), format);
+        std::os::unix::fs::symlink("a.txt", repo.path.join("to-a")).expect("link");
+        repo.write("c.txt", "c\n");
+        let third = repo.commit("a link");
+        repo.git(&["reset", "-q", &format!("--{mode}"), "HEAD~1"]);
+
+        assert_eq!(undo(repo.root()).expect(mode), "Undid the reset", "{mode}");
+        assert_eq!(repo.head(), third, "{mode}");
+        assert!(repo.status().is_empty(), "{mode}: {:?}", repo.status());
+        assert_eq!(
+            fs::read_link(repo.path.join("to-a")).expect("the link"),
+            Path::new("a.txt"),
+            "{mode}"
+        );
+    }
+}
+
+/// A mixed reset over a commit that added an embedded repository (and a file): its folder stays
+/// at the commit recorded, and Undo puts the branch and the gitlink back (review of 0.34, I9).
+/// After a hard reset the file is put back as well.
+#[test]
+fn undo_undo__a_mixed_reset_over_a_commit_that_added_a_submodule_is_undone() {
+    for mode in ["mixed", "hard"] {
+        let repo = Repo::new(&format!("added_sub_{mode}"));
+        let sub = repo.path.join("sub");
+        fs::create_dir_all(&sub).expect("sub");
+        let in_sub = |args: &[&str]| {
+            let mut all = vec![
+                "-c",
+                "user.name=Sub",
+                "-c",
+                "user.email=sub@example.invalid",
+                "-c",
+                "commit.gpgsign=false",
+            ];
+            all.extend_from_slice(args);
+            git(&sub, &all)
+        };
+        in_sub(&["init", "-q", "-b", "main"]);
+        fs::write(sub.join("s.txt"), "one\n").expect("write");
+        in_sub(&["add", "s.txt"]);
+        in_sub(&["commit", "-qm", "one"]);
+        let one = in_sub(&["rev-parse", "HEAD"]);
+        repo.write("a.txt", "a3\n");
+        let added = repo.commit("a submodule");
+        repo.git(&["reset", "-q", &format!("--{mode}"), "HEAD~1"]);
+
+        assert_eq!(undo(repo.root()).expect(mode), "Undid the reset", "{mode}");
+        assert_eq!(repo.head(), added, "{mode}");
+        assert!(
+            repo.git(&["ls-files", "-s", "sub"]).contains(&one),
+            "{mode}: the index records the submodule's commit"
+        );
+        assert_eq!(repo.read("a.txt").as_deref(), Some("a3\n"), "{mode}");
+        assert_eq!(
+            repo.git(&["status", "--porcelain", "--ignore-submodules=none"]),
+            "",
+            "{mode}: nothing left to commit"
+        );
+    }
+}
+
+/// A mixed reset over a commit that added a link, the link pointed elsewhere since: not as the
+/// commit had it, so Undo refuses as for a file changed since, and nothing moves.
+#[cfg(unix)]
+#[test]
+fn undo_undo__a_mixed_reset_with_a_link_changed_since_is_refused() {
+    let repo = Repo::new("link_changed");
+    std::os::unix::fs::symlink("a.txt", repo.path.join("to-a")).expect("link");
+    repo.write("c.txt", "c\n");
+    repo.commit("a link");
+    let second = repo.second.clone();
+    repo.git(&["reset", "-q", "HEAD~1"]);
+    fs::remove_file(repo.path.join("to-a")).expect("remove the link");
+    std::os::unix::fs::symlink("b.txt", repo.path.join("to-a")).expect("link again");
+    let before = repo.status();
+
+    undo(repo.root()).expect_err("refused");
+    assert_eq!(repo.head(), second);
+    assert_eq!(repo.status(), before);
+    assert_eq!(
+        fs::read_link(repo.path.join("to-a")).unwrap(),
+        Path::new("b.txt")
     );
 }

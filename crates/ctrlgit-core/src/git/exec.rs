@@ -1242,6 +1242,7 @@ fn git_command(
     let config = command == Some("config");
     if !config {
         ignore_fsmonitor(&mut cmd);
+        no_signatures_in_logs(&mut cmd);
     }
     refuse_hidden_bare_repositories(&mut cmd, repo_path, str_args, !config);
     let mut without_hooks = false;
@@ -1396,7 +1397,10 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
     } else if stderr.trim().is_empty() {
         Err(AppError::GitError(format!(
             "git {} exited with status {}",
-            str_args.first().unwrap_or(&""),
+            // The command, not a `-c` before it (counter-review of the 0.34 phase 9b).
+            git_subcommand(&str_args)
+                .or(str_args.first().copied())
+                .unwrap_or(""),
             code.unwrap_or(-1)
         )))
     } else {
@@ -1712,7 +1716,10 @@ fn git_exec_raw<S: AsRef<str>>(
         } else {
             format!(
                 "git {} exited with status {}",
-                str_args.first().unwrap_or(&""),
+                // The command, not a `-c` before it (counter-review of the 0.34 phase 9b).
+                git_subcommand(&str_args)
+                    .or(str_args.first().copied())
+                    .unwrap_or(""),
                 output.status.code().unwrap_or(-1)
             )
         };
@@ -2090,6 +2097,16 @@ fn replays_commits(cmd: &str) -> bool {
 /// `-c` as the setting's value, and *Repository Health* would read the monitor as off.
 pub(crate) fn ignore_fsmonitor(cmd: &mut Command) {
     cmd.arg("-c").arg("core.fsmonitor=false");
+}
+
+/// `log.showSignature=false` for a git CtrlGit starts, after [`ignore_fsmonitor`] and for the
+/// same commands: with the setting on, `git log` and `git show` print the check of each
+/// signature before the format CtrlGit asked for, which read as the commit's message (an *Amend*
+/// opened on *Good "git" signature for …*, and the line went into the commit), and *Drop* and a
+/// rebase said the branch had changed (review of the 0.34, I10). A signature is read with `%G?`,
+/// which the setting does not change. Not `git config`, which would list it as the setting.
+pub(crate) fn no_signatures_in_logs(cmd: &mut Command) {
+    cmd.arg("-c").arg("log.showSignature=false");
 }
 
 /// `-c safe.bareRepository=explicit` for a git that runs in a folder with no `.git` of its own
@@ -2639,6 +2656,35 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         git_exec(&dir, &["init", "-q"]).unwrap();
         Scratch(dir)
+    }
+
+    /// A command that fails saying nothing is named in the error, not the `-c` before it: the
+    /// background fetch's failure read *git -c exited with status 1* (counter-review of the
+    /// 0.34 phase 9b).
+    #[test]
+    fn app_git_console__a_silent_failure_names_the_command_after_its_options() {
+        let repo = scratch_repo("silent");
+        let args = [
+            "-c",
+            "core.abbrev=12",
+            "rev-parse",
+            "--verify",
+            "-q",
+            "no-such-ref",
+        ];
+        let error = git_exec(&repo.0, &args).unwrap_err().to_string();
+        assert!(
+            error.contains("git rev-parse exited with status 1"),
+            "{error}"
+        );
+        let cancel = AtomicBool::new(false);
+        let error = git_exec_stream(&repo.0, &args, &[], &cancel, &mut |_| {})
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("git rev-parse exited with status 1"),
+            "{error}"
+        );
     }
 
     #[test]

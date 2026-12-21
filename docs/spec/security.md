@@ -56,7 +56,7 @@ without asking), and the **content** of the user's repositories (it leaves the m
 | T11 | R | What CtrlGit ran cannot be seen afterwards: `gh`, `glab` and `az` run outside `git/exec.rs` and never reach the Git Console. | `pr.list`, `pr.checkout` | None yet (RS10 of the [risks](risks.md), Q2). | Open |
 | T12 | T | Several CtrlGit processes write `config.json`; an unreadable file is replaced by defaults. | `settings.read`, `settings.save` | A lock between processes and a three-way merge at each save (D28); a file that cannot be read is never written (D29). | Mitigated |
 | T13 | D | A repository built to be slow (millions of refs, huge files) stops the window. | `graph.show`, `diff.file-view`, `history.blame` | Virtualized lists, background reads (D5), a file over 50 MB read only when asked. | Mitigated |
-| T14 | E | A network call is made without the user or a setting asking for it. | `sync.background-fetch`, `app.update-check`, `forge.avatars`, `ci.status` | Each one has its setting, off or on as Settings shows (R14.9). | Mitigated |
+| T14 | E | A network call is made without the user or a setting asking for it. | `sync.background-fetch`, `app.update-check`, `forge.avatars`, `ci.status` | Each one has its setting, off or on as Settings shows (R14.9). The background fetch never fetches inside submodules, so a submodule's own settings and hooks never run unasked. | Mitigated |
 
 ## What we do about it
 

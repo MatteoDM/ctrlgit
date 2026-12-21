@@ -409,6 +409,16 @@ impl CtrlGitApp {
                     {
                         Some(format!("{message} (in {})", repo_display_name(&root)))
                     }
+                    // The bar still says it is being done there ("Staging… (in views)", said as
+                    // that repository was left): how it ended, named (review of the 0.34, minor
+                    // 21).
+                    Ok(message)
+                        if self.status_message.as_ref().is_some_and(|(shown, _)| {
+                            *shown == format!("{label}… (in {})", repo_display_name(&root))
+                        }) && !message.trim().is_empty() =>
+                    {
+                        Some(format!("{message} (in {})", repo_display_name(&root)))
+                    }
                     Ok(_) => None,
                 };
                 if let Some(said) = said {
@@ -471,11 +481,17 @@ impl CtrlGitApp {
                         self.offer_stale_lock_removal();
                     }
                     let another_conflict = ctrlgit_core::ops::is_another_conflict(&message);
+                    let changed_on_disk = ctrlgit_core::ops::is_conflict_changed_on_disk(&message);
                     self.set_status(message);
-                    if let JobFollowUp::ConflictKept { path } = follow_up
-                        && another_conflict
-                    {
-                        self.reopen_conflict(path);
+                    if let JobFollowUp::ConflictKept { path } = follow_up {
+                        if another_conflict {
+                            self.reopen_conflict(path);
+                        } else if changed_on_disk {
+                            self.offer_modal(
+                                root.clone(),
+                                PromptModal::SaveConflictOverChangedFile { path },
+                            );
+                        }
                     }
                 }
                 // Some files could not be staged: said, and those with markers left are asked
@@ -1072,6 +1088,7 @@ impl CtrlGitApp {
                 let replaced = self.repo_state.replace(natural_order(new_state));
                 self.keep_or_free_replaced(replaced);
                 self.settle_restored_selection();
+                self.redo_selection_details();
                 // The remotes just read and the settings in memory: what the pull requests
                 // miss without an account.
                 self.sidebar_state.pull_requests_account_note = self.pull_requests_account_note();
@@ -1105,7 +1122,7 @@ impl CtrlGitApp {
                     self.set_status_named("Repository refreshed");
                 }
                 if let Some(h) = first_match {
-                    self.select_commit(h);
+                    self.select_commit_quietly(h);
                 }
             } else {
                 // Nothing read to check against.

@@ -821,7 +821,11 @@ endings and byte order mark.
   `write_editor_file_in`), `app/graph_tab.rs` (the pencil), `app.rs` (`open_file_in_editor`), `app/dialog_runs.rs`.
 - **Entry points**: the diff bar's pencil *Edit File (Ctrl+S saves)* for a working-tree change; *Edit in CtrlGit* in
   the menu of a file (working changes, a commit's files, **Files**, conflicts, Compare); *File: Edit File Shown in
-  CtrlGit*; in the editor `Ctrl+S` or **Save (Ctrl+S)** beside *Editing ●*.
+  CtrlGit*; in the editor `Ctrl+S` or **Save (Ctrl+S)** beside *Editing ●*. Back on a file being edited (a click on
+  it, `Alt+Down` / `Alt+Up`), the editor takes the keyboard as the pencil gives it (`CodeEditor::take_keyboard`):
+  `Ctrl+S` saves it, also when a click in a list took the keyboard (`app/shortcuts.rs`), and `Space` never stages a
+  file while its editor is on screen. An image clicked after the pencil of another file shows as an image, with the
+  pencil off.
 - **Commands**: `PaletteCommand::EditFileShown`
 - **Offered when**: a file of the working tree is shown (its own view, or the diff of a change still on disk); not for
   a hex diff, a submodule or a repository of its own.
@@ -853,7 +857,10 @@ endings and byte order mark.
   `ctrlgit-ui/src/inspector/code_editor.rs::a_save_keeps_mixed_line_endings_and_the_byte_order_mark`,
   `…/code_editor.rs::a_file_too_large_to_edit_is_not_read`,
   `…/code_editor.rs::save_writes_through_the_file_it_opened`,
-  `ctrlgit-ui/src/app/e2e_tests/diffs.rs::diff_edit_file__a_save_keeps_the_file_s_line_endings_whatever_the_setting`.
+  `ctrlgit-ui/src/app/e2e_tests/diffs.rs::diff_edit_file__a_save_keeps_the_file_s_line_endings_whatever_the_setting`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::diff_edit_file__e2e_a_file_come_back_to_takes_the_keyboard_and_ctrl_s_saves`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::diff_edit_file__e2e_typing_on_a_file_come_back_to_never_stages_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::diff_edit_file__e2e_an_image_clicked_after_the_pencil_shows_as_one`.
 
 Acceptance:
 
@@ -864,6 +871,11 @@ Acceptance:
       editing** writes nothing, **Reload from Disk** drops the edits and says *Read '<path>' again from disk*.
 - [ ] *File: Edit File Shown in CtrlGit* with a commit's file shown says *Open a file of the working tree first*.
 - [ ] With *Line Endings of Saved Files* on CRLF, an LF file saved stays LF; on LF, a CRLF file stays CRLF.
+- [ ] A file edited, another file shown, then the first clicked again (or reached with `Alt+Down` / `Alt+Up`):
+      `Ctrl+S` saves the edits, also after a click outside the text; `Space` typed there goes into the text, and
+      with the keyboard out of the text it stages nothing either.
+- [ ] An image clicked after the pencil of a text file shows as an image with the pencil off, not *This file is not
+      UTF-8 text.*
 
 ### `diff.save-version-as` — Save the version shown as a file
 

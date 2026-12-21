@@ -1163,7 +1163,13 @@ fn amend_message_at_an_edit_stop(
     {
         return Ok(());
     }
-    let own = git_exec(root, &["log", "-1", "--format=%B", "HEAD"])?;
+    // In UTF-8 whatever `i18n.logOutputEncoding` says, as `message` is: in another encoding the
+    // two differed, and a commit nobody touched was written again, its id new (review of the
+    // 0.34, minor 8).
+    let own = git_exec(
+        root,
+        &["log", "-1", "--encoding=UTF-8", "--format=%B", "HEAD"],
+    )?;
     if own.trim() == message.trim() {
         return Ok(());
     }

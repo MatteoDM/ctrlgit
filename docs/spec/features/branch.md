@@ -33,7 +33,9 @@ Switches the working tree to another local branch from the graph, the sidebar or
   git deletes the repository with its `.git` and its uncommitted work and says only *Switched to*: CtrlGit refuses
   before git runs (`working_tree_guard::refuse_repositories_a_move_deletes`, one `git diff-tree HEAD <branch>`), as
   `reset.hard` does. The same check guards every checkout of a branch or commit, `git reset --keep` (a drop, Undo and
-  Redo) and the fast-forward of `branch.track-remote`.
+  Redo), the fast-forward of `branch.track-remote` and `git stash branch` (`stash.branch`, against the stash's
+  parent). *Check Out Pull Request* (`pr.checkout`, the forge's CLI checks out) and *Update Submodule*
+  (`submodule.update`, a checkout inside the submodule) are not guarded yet.
 - **Undo**: `undo.undo` checks the previous branch out again (the reflog's `checkout: moving from A to B`).
 - **After**: the status message *Checked out '<branch>'*; the label shows *Checking out '<branch>'…* while it runs.
 - **Refuses**: palette: "Open a repository first", "The repository has no commit yet", "Finish or abort the operation
@@ -100,8 +102,11 @@ them back on the new branch, as other git clients do.
   saves: a broken or bare repository in an untracked folder, a file marked *Assume Unchanged* with local changes; and
   when a file marked *Skip Worktree* has local changes the target changes, named by git's refusal or not (git names
   one kind of refusal only: a checkout the untracked files in the way first, `git reset --keep` of
-  `branch.reset-local-to-remote` the first file it stops at). Read on the refusal only: `git ls-files -v`, `git diff
-  --name-only HEAD <target>` of the marked files, `git ls-files -s` and `git hash-object` of those it changes. The
+  `branch.reset-local-to-remote` the first file it stops at). Read on the refusal only
+  (`marked_changes_the_target_changes`): `git ls-files -v`, one `git diff --name-only -z --no-renames --no-ext-diff
+  HEAD <target>` met in memory with the marked files (a sparse checkout marks every file outside its cone: one diff,
+  whatever their number), then `git ls-files -s` and `git hash-object` of the marked files it changes that are on
+  disk. The
   stash does not take such a change, so git would refuse again after it: *'<file>' is marked Skip Worktree and has local changes that '<target>' changes: … Turn Skip
   Worktree off for it (Locally Ignored Files), then check out again; or commit or stash your changes yourself.* A
   stash saved but not cleaned is said with *'<target>' was not checked out.* A checkout that fails after the stash
@@ -117,7 +122,8 @@ them back on the new branch, as other git clients do.
   `discard_protections.rs::branch_checkout_with_changes__a_skip_worktree_change_the_branch_changes_is_refused_before_the_stash`,
   `discard_protections.rs::branch_reset_local_to_remote__a_skip_worktree_change_is_refused_before_the_stash`,
   `discard_protections.rs::branch_reset_local_to_remote__a_skip_worktree_change_git_does_not_name_is_refused_too`,
-  `crates/ctrlgit-core/tests/discard_invariants_generated.rs::the_seeds_of_the_classes_fixed_stay_fixed` (class 5).
+  `crates/ctrlgit-core/tests/discard_invariants_generated.rs::the_seeds_of_the_classes_fixed_stay_fixed` (class 5),
+  `discard_protections.rs::branch_checkout_with_changes__a_large_sparse_checkout_reads_the_branch_in_one_diff`.
 
 Acceptance:
 
@@ -127,6 +133,8 @@ Acceptance:
       before checking out 'other'* in the list.
 - [ ] With a bare repository in an untracked folder nothing is stashed and the checkout's refusal says why.
 - [ ] With `ctrlgit.checkout.autostash` off the checkout fails with git's *would be overwritten by checkout*.
+- [ ] In a sparse checkout with thousands of files outside its cone, a checkout refused for a change reads the
+      branch's changed files with a single `git diff --name-only`.
 
 ### `branch.track-remote` — Check out a remote branch as its local branch
 
@@ -403,16 +411,18 @@ Deletes a branch; a branch with commits found nowhere else is deleted only after
   you are asked again before Force Delete.*, **Delete branch** or **Cancel** (`request_destructive`, unless
   `ctrlgit.confirm.deleteBranch` is off). When git says *not fully merged*, or from **Force Delete (-D)...**: **Confirm
   Force Delete Branch**, which reads what goes first (*Looking for the commits of '<b>' in the other branches and
-  tags…*, the button off meanwhile): *The commits of '<b>' are also in '<other>': only the branch's name goes.* (*the
-  tag '<t>'* for a tag), or *'<b>' has N commit(s) in no other branch or tag.* and *Deleting it leaves them with no
-  name. Until git cleans them up, this brings the branch back: git branch <b> <id>* (the name quoted when a shell
-  needs it); **Force Delete (-D)** or *Cancel (Esc)*. A read that fails says so and leaves the button on. The button
+  tags…*, the button off meanwhile): *The commits of '<b>' are also in '<other>': only the branch's name goes.*, or,
+  when no branch or remote branch has them all (a tag alone, or several together), *The commits of '<b>' are also in
+  other branches or tags: only the branch's name goes.*, or *'<b>' has N commit(s) in no other branch or tag.* and
+  *Deleting it leaves them with no name. Until git cleans them up, this brings the branch back: git branch <b> <id>*
+  (the name quoted when a shell needs it); **Force Delete (-D)** or *Cancel (Esc)*. A read that fails says so and leaves the button on. The button
   is where it stays from the frame it turns on (as in every dialog of fixed width that changes height: it is laid out
   again before it is shown).
 - **Reads**: for the forced question, on a thread stopped when the dialog closes: `git rev-list --count` of the branch
   without every other branch, remote branch and tag (a detached `HEAD` holds them only until the next checkout), and,
-  when there are none, `git for-each-ref --contains`. A branch that is only another name of this one (`git
-  symbolic-ref refs/heads/main refs/heads/master`) does not count.
+  when there are none, `git for-each-ref --contains=<tip> --format=%(refname) refs/heads/ refs/remotes/` to name a
+  branch that has them (never the tags, which on a large history without a commit-graph took minutes). A branch that
+  is only another name of this one (`git symbolic-ref refs/heads/main refs/heads/master`) does not count.
 - **Plan**: `git branch -d <name>`; after the confirmation `git branch -D <name>`.
 - **Thread**: background, queued.
 - **Danger**: Confirm (the setting turns off only the first question): for an unmerged branch the second question is
@@ -444,6 +454,8 @@ Acceptance:
 - [ ] That dialog says *only the branch's name goes* for a branch whose commits another one has, and how many commits
       it alone names, with the `git branch` command that brings it back, otherwise.
 - [ ] *Cancel (Esc)* there leaves the branch.
+- [ ] A branch whose commits only a tag has: the dialog says *The commits of '<b>' are also in other branches or tags:
+      only the branch's name goes.*, and no tag is looked through.
 - [ ] With only one local branch the palette shows "No branch to delete but the current one".
 
 ### `branch.delete-several` — Delete several local branches together

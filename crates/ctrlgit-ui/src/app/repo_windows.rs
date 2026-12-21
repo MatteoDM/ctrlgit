@@ -228,6 +228,9 @@ impl CtrlGitApp {
             // were said not saved when leaving (`unsaved_work`), and it would save the file of
             // the same path here (the release review of 2026-12-07, minor 21).
             merge_save_queued,
+            // The answer to *File Changed on Disk* of the repository left: it would write or read
+            // again the file of the same path here.
+            conflict_changed_answer,
             // What the repository left said, waiting for its read: said now, naming it.
             status_after_refresh,
             // The status bar's sentence about the repository left, still on screen: said again
@@ -292,6 +295,7 @@ impl CtrlGitApp {
             restored_selection_pending: _,
             commit_detail: _,
             multi_commit_detail: _,
+            multi_detail_rows: _,
             graph_search_hits: _,
             graph_search_current: _,
             graph_search_key: _,
@@ -467,6 +471,8 @@ impl CtrlGitApp {
             tab_to_replace: _,
             trust_check: _,
             trust_at_startup: _,
+            trust_unsaved_asked: _,
+            startup_warnings: _,
             asked_at_startup: _,
             terminal_state: _,
             // About what is open, read only while it is (the file, the diff, the dialog the switch
@@ -568,6 +574,7 @@ impl CtrlGitApp {
         sidebar_state.keys = Default::default();
         *bisect_view = None;
         *merge_save_queued = None;
+        *conflict_changed_answer = None;
         said.waiting =
             status_after_refresh.take_if(|waiting| !left.is_empty() && waiting.root == left);
         said.shown = status_message

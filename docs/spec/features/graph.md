@@ -732,7 +732,9 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   commit(s)...*, *Revert N commit(s)*, *Squash N Commits...* (the interactive rebase editor with the newer ones set to
   Squash into the oldest; greyed unless they follow each other on the branch checked out) and, after the rewrites
   (*Edit messages of N commits...*, *Drop N Commits...*) and *Compare these two commits* for two, *Copy N Commit
-  Hashes* (one per line, newest first; *Copied N commit hashes*); no entry that acts on one commit. *Copy Commit
+  Hashes* (one per line, newest first, a stash selected copied by its id too, as its own row's menu copies it;
+  *Copied N commit hashes*; off when only the working tree row is selected, saying *Only the working tree row is
+  selected*); no entry that acts on one commit. *Copy Commit
   Message* copies the whole message, read once (*Copied the commit message*); *Copy Subject* its first line (*Copied the
   commit subject*).
 - **Thread**: whether a commit is on the current branch is answered from the loaded rows, else asked once on a thread
@@ -745,7 +747,8 @@ The menu of a commit's row: the actions of the other areas on that commit, or on
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::graph_commit_menu__deletions_are_last_in_submenus_of_their_own`,
   `branches.rs::graph_commit_menu__has_only_what_acts_on_the_commit`,
   `branches.rs::graph_commit_menu__a_stash_row_offers_nothing_that_takes_its_commit_for_one_of_the_history`,
-  `e2e_tests/menus.rs::graph_commit_menu__the_branches_and_tags_submenus_keep_to_420_points`.
+  `e2e_tests/menus.rs::graph_commit_menu__the_branches_and_tags_submenus_keep_to_420_points`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::graph_commit_menu__copy_hashes_with_a_stash_selected_copies_its_id_too`.
 
 Acceptance:
 
@@ -763,6 +766,8 @@ Acceptance:
 - [ ] *Squash 3 Commits...* on three commits in a row opens the rebase editor with the newer two set to Squash; on two
       commits apart it is greyed with *Select commits next to each other on the branch to squash them*.
 - [ ] *Copy Commit Message* on a commit with a body copies subject and body.
+- [ ] With a commit and a stash selected, *Copy 2 Commit Hashes* copies both ids, one per line, newest first; with
+      only the working tree row selected it is greyed and says *Only the working tree row is selected*.
 - [ ] On a merge commit, *Drop Commit...* is greyed with *A merge commit can't be dropped: revert it instead*.
 - [ ] *Search Code at This Commit…* opens Search Code on that commit.
 - [ ] On a stash row, the menu starts with *Stash: stash@{0}* and its stash entries, and ends with *Hide Stash

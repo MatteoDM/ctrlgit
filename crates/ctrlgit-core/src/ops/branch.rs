@@ -669,28 +669,29 @@ fn skip_worktree_in_the_refusal(root: &str, said: &str, target: &str) -> AppResu
 /// that `target` changes against `HEAD`, for a refusal of git, which may not name them (`git
 /// reset --keep` names only the first file it stops at, a checkout only the untracked files in
 /// the way when there are some). Read only on that refusal: one `git ls-files -v` of the index, and with
-/// marked files one `git diff --name-only` of them, one `git ls-files -s` and one `git
-/// hash-object` of those the target changes. A read that fails names nothing.
+/// marked files one `git diff --name-only` of the two commits, one `git ls-files -s` and one `git
+/// hash-object` of the marked files it changes that are on disk. A read that fails names nothing.
 fn marked_changes_the_target_changes(root: &str, target: &str) -> Vec<String> {
     let Ok(listed) = git_exec(root, &["ls-files", "-v", "-z"]) else {
         return Vec::new();
     };
-    let marked: Vec<String> = listed
+    let marked: std::collections::HashSet<&str> = listed
         .split('\0')
         .filter_map(|entry| {
             entry
                 .strip_prefix("S ")
                 .or_else(|| entry.strip_prefix("s "))
         })
-        .map(str::to_string)
         .collect();
     if marked.is_empty() {
         return Vec::new();
     }
-    let pathspecs = super::index::literal_pathspecs(&marked);
-    let mut changed = Vec::new();
-    for batch in super::index::command_line_batches(&pathspecs) {
-        let mut args = vec![
+    // The whole diff of the two commits, met with the marked files here: a sparse checkout
+    // marks every file outside its cone, and one `git diff` per batch of their names started
+    // hundreds of processes (review of the 0.34, I11).
+    let Ok(out) = git_exec(
+        root,
+        &[
             "diff",
             "--name-only",
             "-z",
@@ -698,18 +699,17 @@ fn marked_changes_the_target_changes(root: &str, target: &str) -> Vec<String> {
             "--no-ext-diff",
             "HEAD",
             target,
+            // A branch named as a folder (`docs`) is a revision here, never a path.
             "--",
-        ];
-        args.extend(batch.iter().map(String::as_str));
-        let Ok(out) = git_exec(root, &args) else {
-            return Vec::new();
-        };
-        changed.extend(
-            out.split('\0')
-                .filter(|path| !path.is_empty())
-                .map(str::to_string),
-        );
-    }
+        ],
+    ) else {
+        return Vec::new();
+    };
+    let changed: Vec<String> = out
+        .split('\0')
+        .filter(|path| !path.is_empty() && marked.contains(path))
+        .map(str::to_string)
+        .collect();
     let on_disk: Vec<String> = changed
         .into_iter()
         .filter(|path| {
@@ -1064,14 +1064,16 @@ pub struct BranchCommits {
     /// the branch is gone (a detached `HEAD` holds them until the next checkout), and git deletes
     /// them when it cleans up.
     pub alone: usize,
-    /// With none of those, a branch, a remote branch (`main`, `origin/main`) or a tag (`tag v1`:
-    /// it may have the branch's name) that has them all, when one does.
+    /// With none of those, a branch or a remote branch (`main`, `origin/main`) that has them all,
+    /// when one does. Tags are not looked in: a tag with them is said as "other branches or tags".
     pub also_in: Option<String>,
 }
 
 /// Where the commits of local branch `name` are besides it, for the question of a forced
 /// deletion (`git branch -D`, which says nothing of it): `git rev-list --count` of the branch
-/// without every other ref, then `git for-each-ref --contains` when none is left out. A branch
+/// without every other ref, then `git for-each-ref --contains` of the branches and remote
+/// branches when none is left out: never of the tags, which in a large history with no
+/// commit-graph kept the question's button off for minutes (review of the 0.34, minor 33). A branch
 /// that is only another name of this one (`git symbolic-ref refs/heads/main refs/heads/master`)
 /// leads nowhere once it is gone, and does not count. Three or four git processes that may walk
 /// the history: on a thread.
@@ -1117,19 +1119,17 @@ pub fn commits_of_a_branch(root: &str, name: &str) -> AppResult<BranchCommits> {
                 "--format=%(refname)",
                 "refs/heads/",
                 "refs/remotes/",
-                "refs/tags/",
             ],
         )?;
         also_in = refs
             .lines()
             .filter(|r| *r != full && !(r.starts_with("refs/remotes/") && r.ends_with("/HEAD")))
             .filter(|r| !aliases.iter().any(|alias| alias == r))
-            .find_map(|r| match r.strip_prefix("refs/tags/") {
-                Some(tag) => Some(format!("tag {tag}")),
-                None => ["refs/heads/", "refs/remotes/"]
+            .find_map(|r| {
+                ["refs/heads/", "refs/remotes/"]
                     .iter()
                     .find_map(|kind| r.strip_prefix(kind))
-                    .map(str::to_string),
+                    .map(str::to_string)
             });
     }
     Ok(BranchCommits {

@@ -340,7 +340,10 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
   repository runs with `core.fsmonitor=false` (`exec::ignore_fsmonitor` in `git_command`, and the clone; not `git
   config`, which would read it back as the user's value), `status` and `commit` included: git looks at the files, as the
   in-process read does, so a change the monitor missed is never invisible to an action, and the
-  monitor plays no part in choosing the status reader (`tests/fsmonitor_missed_change.rs`).
+  monitor plays no part in choosing the status reader (`tests/fsmonitor_missed_change.rs`). The same commands get
+  `log.showSignature=false` (`exec::no_signatures_in_logs`): with it on, `git log` and `git show` print the check of
+  each signature before the format asked for, which would read as the commit's message
+  (`tests/log_show_signature.rs`).
   A git run in a folder with no `.git` of its own (or its `-C` folder) also gets
   `safe.bareRepository=explicit` (`exec::refuse_hidden_bare_repositories`, one probe per git
   started; everywhere inside `exec::refusing_bare_repositories`), so a bare repository's files
@@ -776,7 +779,7 @@ All tests use the real `git` binary on temporary repositories and never touch th
 - `crates/ctrlgit-ui/tests/`: public-API UI tests, the merge tool's, and tests that read the sources of `ctrlgit-ui`
   (action names, where dialogs open, the root a dialog's action runs in, a reason on every control turned off).
 
-CI (`.github/workflows/release.yml`) runs `cargo test --workspace --locked --no-fail-fast` on Linux, Windows and macOS before any release build. GitHub Actions is blocked by billing for now: the suite runs on the Linux node and, through `scripts/win.sh test`, on the Windows node, and releases are built there (`release` skill, *Release without Actions*).
+CI (`.github/workflows/release.yml`) runs `cargo test --workspace --locked --no-fail-fast` on Linux, Windows and macOS for every push to `main` and every pull request, and before any release build. For now the releases are built without it: the suite runs on the Linux node and, through `scripts/win.sh test`, on the Windows node, and the packages are built there (`release` skill, *Release without Actions*).
 
 ---
 
@@ -942,7 +945,8 @@ palette or *Discard* in the Unstaged list:
    `repo_work::run_caught` (a panic becomes an error that still answers) and `exec::cancellable` (the repository's
    cancel flag), and calls `ctrlgit_core::ops::<area>::<verb>(root, …)`.
 6. **git.** The core function builds the command line and runs it through `git/exec.rs` (`git_exec`, `git_command`):
-   no terminal prompts, CtrlGit as askpass and last credential helper, `core.fsmonitor=false`, the SSH mode of
+   no terminal prompts, CtrlGit as askpass and last credential helper, `core.fsmonitor=false`,
+   `log.showSignature=false`, the SSH mode of
    Settings. Each command is recorded in the Git Console's log (the last 120: command line, time, duration, exit
    status, the start of stdout and stderr). A question git or ssh asks comes back to the window through the askpass
    server and its dialog (`askpass_dialog.rs`).

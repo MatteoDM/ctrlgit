@@ -185,6 +185,7 @@ pub enum SidebarAction {
     OpenFileExternally(String),
     FilterGraphByPath(String),
     // Rows picked together (Ctrl/Shift+click), from their menu or the Delete key.
+    /// The stashes by their commits.
     DropStashes(Vec<String>),
     DeleteBranches(Vec<String>),
     /// *Clean Up Branches…*: the merged and gone ones, listed to tick and delete together.
@@ -339,7 +340,7 @@ impl Picks {
     fn retain_existing(&mut self, repo: &RepoState) {
         let Some(kind) = self.kind else { return };
         self.names.retain(|name| match kind {
-            PickKind::Stash => repo.stashes.iter().any(|s| &s.r#ref == name),
+            PickKind::Stash => repo.stashes.iter().any(|s| &s.hash == name),
             PickKind::Local => repo.branches.iter().any(|b| &b.name == name),
             PickKind::Remote => repo.remote_branches.iter().any(|b| &b.name == name),
             PickKind::Tag => repo.tags.iter().any(|t| &t.name == name),
@@ -510,6 +511,10 @@ pub struct SidebarState {
     pub submodules_open: bool,
     pub stashes_open: bool,
     pub pull_requests_open: bool,
+    /// The sections (in the order of `SECTION_KEYS`) whose header takes its open state from
+    /// the field above when it is next drawn, over what egui remembers of it: set when
+    /// `config.json` is read again (*Retry*).
+    pub sections_from_config: [bool; 7],
     pub pull_requests: Vec<ctrlgit_core::forge::PullRequestItem>,
     pub pull_requests_loading: bool,
     pub pull_requests_loaded: bool,
@@ -603,6 +608,7 @@ impl Default for SidebarState {
             submodules_open: true,
             stashes_open: false,
             pull_requests_open: true,
+            sections_from_config: [false; 7],
             pull_requests: Vec::new(),
             pull_requests_loading: false,
             pull_requests_loaded: false,
@@ -673,6 +679,15 @@ impl SidebarState {
                 *open = *saved;
             }
         }
+    }
+
+    /// The sections as `config` has them, once it is read again (*Retry*): each header is
+    /// opened or closed as the file says when it is next drawn. Without it the headers kept
+    /// the state of the defaults, and the next frame wrote it over the file's (review of the
+    /// 0.34, minor 23).
+    pub(crate) fn take_saved_sections(&mut self, config: &CtrlGitConfig) {
+        self.apply_saved_sections(config);
+        self.sections_from_config = [true; 7];
     }
 
     fn sections_mut(&mut self) -> [&mut bool; 7] {
@@ -2483,6 +2498,9 @@ pub fn render_sidebar(
         if let Some(open) = toggle_all {
             branches_collapsing.set_open(open);
         }
+        if std::mem::take(&mut state.sections_from_config[0]) {
+            branches_collapsing.set_open(state.branches_open);
+        }
         let mut branches_title_clicked = false;
         let all_local_muted = !repo.branches.is_empty()
             && repo.branches.iter().all(|b| state.muted_branches.contains(&b.name));
@@ -2747,6 +2765,9 @@ pub fn render_sidebar(
             let mut remotes_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), remotes_id, state.remotes_open);
             if let Some(open) = toggle_all {
                 remotes_collapsing.set_open(open);
+            }
+            if std::mem::take(&mut state.sections_from_config[1]) {
+                remotes_collapsing.set_open(state.remotes_open);
             }
             let mut remotes_title_clicked = false;
             let mut remotes_header = remotes_collapsing.show_header(ui, |ui| {
@@ -3196,6 +3217,9 @@ Push:  {push}"));
             if let Some(open) = toggle_all {
                 prs_collapsing.set_open(open);
             }
+            if std::mem::take(&mut state.sections_from_config[2]) {
+                prs_collapsing.set_open(state.pull_requests_open);
+            }
             let mut prs_title_clicked = false;
             let is_gitlab = state.forge_provider == ctrlgit_core::forge::ForgeProvider::GitLab;
             let section_title = if is_gitlab { "MERGE REQUESTS" } else { "PULL REQUESTS" };
@@ -3594,6 +3618,9 @@ Right-click for options",
             if let Some(open) = toggle_all {
                 submodules_collapsing.set_open(open);
             }
+            if std::mem::take(&mut state.sections_from_config[3]) {
+                submodules_collapsing.set_open(state.submodules_open);
+            }
             let mut submodules_title_clicked = false;
             let mut submodules_header = submodules_collapsing.show_header(ui, |ui| {
                 let header = render_collapsing_section_header(ui, Codicon::Stack, "SUBMODULES", Some(repo.submodules.len()), &[HeaderButton::add("Add submodule...")], None);
@@ -3737,6 +3764,9 @@ Right-click for options",
             let mut tags_collapsing = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), tags_id, state.tags_open);
             if let Some(open) = toggle_all {
                 tags_collapsing.set_open(open);
+            }
+            if std::mem::take(&mut state.sections_from_config[4]) {
+                tags_collapsing.set_open(state.tags_open);
             }
             let mut tags_title_clicked = false;
             let any_tag_muted = state.hide_tags || !state.muted_tags.is_empty();
@@ -4069,6 +4099,9 @@ Right-click for options",
             if let Some(open) = toggle_all {
                 worktrees_collapsing.set_open(open);
             }
+            if std::mem::take(&mut state.sections_from_config[5]) {
+                worktrees_collapsing.set_open(state.worktrees_open);
+            }
             let mut worktrees_title_clicked = false;
             let mut worktrees_header = worktrees_collapsing.show_header(ui, |ui| {
                 // A list git could not read has no count: it is not empty.
@@ -4259,6 +4292,9 @@ Right-click for options",
         if let Some(open) = toggle_all {
             stashes_collapsing.set_open(open);
         }
+        if std::mem::take(&mut state.sections_from_config[6]) {
+            stashes_collapsing.set_open(state.stashes_open);
+        }
         let mut add_stash_clicked = false;
         let mut stashes_title_clicked = false;
         let any_stash_muted = state.hide_stashes || !state.muted_stashes.is_empty();
@@ -4316,8 +4352,8 @@ Right-click for options",
                         requested_action = Some(SidebarAction::ToggleMuteStash(s.hash.clone()));
                     }
 
-                    state.picks.drawn(PickKind::Stash, &s.r#ref);
-                    if state.picks.contains(PickKind::Stash, &s.r#ref) {
+                    state.picks.drawn(PickKind::Stash, &s.hash);
+                    if state.picks.contains(PickKind::Stash, &s.hash) {
                         paint_picked(ui, row_rect);
                     } else {
                         // The stash open in the inspector stays marked under the pointer.
@@ -4335,7 +4371,7 @@ Right-click for options",
                     if resp.clicked()
                         && !eye_resp.clicked()
                         && !eye_resp.hovered()
-                        && !state.picks.click(ui, PickKind::Stash, &s.r#ref)
+                        && !state.picks.click(ui, PickKind::Stash, &s.hash)
                     {
                         requested_action = Some(SidebarAction::SelectCommit(s.hash.clone()));
                     }
@@ -4402,7 +4438,7 @@ Right-click for options",
                         crate::keys::Shortcut::Delete.label()
                     ));
                     crate::popup::window_sized_context_menu(&resp, ("stash", &s.hash), |ui| {
-                        if let Some(action) = state.picks.menu(ui, PickKind::Stash, &s.r#ref, None) {
+                        if let Some(action) = state.picks.menu(ui, PickKind::Stash, &s.hash, None) {
                             if action.is_some() {
                                 requested_action = action;
                             }

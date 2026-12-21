@@ -493,3 +493,64 @@ fn commit_previous_messages__e2e_a_damaged_file_is_said_with_its_copy() {
         }
     );
 }
+
+/// The warning of a damaged `commit-messages.json` is on screen once the repository is read,
+/// not covered by *Repository refreshed* within a second; with another warning of the start it
+/// is said joined to it, once each (review of the 0.34, minor 24).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_previous_messages__e2e_the_warning_of_a_damaged_file_outlasts_the_first_read() {
+    run_isolated!(
+        "commit_previous_messages__e2e_the_warning_of_a_damaged_file_outlasts_the_first_read",
+        |area| {
+            let repo = fixture_repo(area);
+            let file = ctrlgit_core::commit_message::MessageHistory::default_path();
+            fs::create_dir_all(file.parent().expect("config folder")).expect("config folder");
+            let damaged = "Could not read commit-messages.json";
+            let no_longer = area.join("no-longer-a-repo");
+            fs::create_dir_all(&no_longer).expect("a folder");
+            let key = ctrlgit_core::trust::trust_key(repo.to_str().expect("UTF-8 path"))
+                .expect("a repository");
+            // Not trusted yet: its commands are looked at first, and its read comes after that
+            // (counter-review of the 0.34 phase 9b).
+            for (tabs, joined, trusted) in [
+                (vec![], None, true),
+                (
+                    vec![no_longer.display().to_string()],
+                    Some("Not reopened"),
+                    true,
+                ),
+                (vec![], None, false),
+            ] {
+                fs::write(&file, "{\"repositories\": [").expect("damage the history");
+                let config = CtrlGitConfig {
+                    trusted_repositories: if trusted {
+                        vec![key.clone()]
+                    } else {
+                        Vec::new()
+                    },
+                    open_repo_tabs: tabs,
+                    ..test_config()
+                };
+                let mut d = Driver::open_with_config(&repo, config);
+                d.run_until("the read", |app| {
+                    !app.is_refreshing && jobs_and_their_refresh_done(app)
+                });
+                d.settle();
+                let shown = status_text(&d.app);
+                assert!(shown.contains(damaged), "{shown}");
+                if let Some(first) = joined {
+                    assert!(shown.starts_with(first), "joined: {shown}");
+                }
+                let said = d
+                    .app
+                    .console_state
+                    .messages
+                    .iter()
+                    .filter(|note| note.text.contains(damaged))
+                    .count();
+                assert_eq!(said, 1, "said once");
+            }
+        }
+    );
+}

@@ -16,6 +16,10 @@ pub(crate) const PICK_CONTINUE: &str = "Continue the cherry-pick";
 /// a rebase's skip for git: "Skipping commit abc1234 of the commits picked".
 pub(crate) const PICK_SKIP_END: &str = " of the commits picked";
 
+/// The Outputs of a file's Saves the merge tool remembers as its own writes
+/// (`ConflictEditorState::saved_outputs`).
+const MAX_SAVED_OUTPUTS: usize = 4;
+
 impl CtrlGitApp {
     /// Asks before anything leaves the machine (unless Settings → AI Assistant → Ask before
     /// sending is off and nothing in it may be a secret), for this file alone. What the
@@ -726,8 +730,15 @@ impl CtrlGitApp {
     /// Writes the Output of the merge tool over `path` and stages it: in the repository's
     /// queue, as the versions kept (`keep_conflict_version`). Nothing can be picked or typed
     /// meanwhile; then the next conflict opens. Refused by git, the file stays open with its
-    /// picks.
+    /// picks; changed by another program since it was opened, nothing is written and the user
+    /// is asked (`PromptModal::SaveConflictOverChangedFile`).
     pub(super) fn save_conflict_output(&mut self, path: String) {
+        self.save_conflict_output_over(path, false);
+    }
+
+    /// [`Self::save_conflict_output`]; with `overwrite`, the answer *Overwrite* to a file
+    /// changed on disk: it goes to the bin, when the bin is on, and the Output is written.
+    pub(super) fn save_conflict_output_over(&mut self, path: String, overwrite: bool) {
         let root = self.repo_root.clone();
         if self.conflict_locked_says_to_wait(&path, "Save") {
             return;
@@ -735,13 +746,17 @@ impl CtrlGitApp {
         let Some(editor) = self
             .inspector_state
             .conflict_editor
-            .as_ref()
+            .as_mut()
             .filter(|editor| editor.path == path)
         else {
             return;
         };
         let output = editor.proposal.clone();
         let opened = editor.versions.stages.clone();
+        let opened_text = editor.versions.working.clone();
+        let mut ours = editor.saved_outputs.clone();
+        ours.push(output.clone());
+        let written_now = output.clone();
         let line_ending = LineEnding::from_setting(&self.config.editor_line_ending);
         let label = saving_label(&path);
         let written = vec![path.clone()];
@@ -752,11 +767,32 @@ impl CtrlGitApp {
             ctrlgit_core::git::exec::past_cancelling_unless_cancelled()
                 .map_err(|error| error.to_string())?;
             ctrlgit_core::ops::check_same_conflict(root, &path, &opened)
+                .and_then(|()| {
+                    if overwrite {
+                        ctrlgit_core::ops::put_conflict_file_in_the_bin(root, &path)
+                    } else {
+                        ctrlgit_core::ops::check_conflict_file_unchanged(
+                            root,
+                            &path,
+                            opened_text.as_deref(),
+                            &ours,
+                        )
+                    }
+                })
                 .and_then(|()| save_conflict_resolution_with(root, &path, &output, line_ending))
                 .map_err(|error| failed("Could not save conflict resolution", error))?;
             Ok(format!("Resolved '{path}'"))
         });
         if queued {
+            // Only a Save that runs may write its Output; the last few are enough, each one up
+            // to a diff's size (second review of the 0.34 phase 9b).
+            if let Some(editor) = self.inspector_state.conflict_editor.as_mut() {
+                let saved = &mut editor.saved_outputs;
+                saved.retain(|text| *text != written_now);
+                saved.push(written_now);
+                let over = saved.len().saturating_sub(MAX_SAVED_OUTPUTS);
+                saved.drain(..over);
+            }
             let paths = Some(written);
             self.conflict_jobs
                 .insert(root, ConflictJob { label, paths });

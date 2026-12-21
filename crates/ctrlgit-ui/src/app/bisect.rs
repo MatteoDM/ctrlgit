@@ -93,7 +93,7 @@ impl CtrlGitApp {
                     if let Some(hash) = next.clone()
                         && focus(self.bisect_view.as_ref()) != next
                     {
-                        self.select_commit(hash);
+                        self.select_commit_quietly(hash);
                     }
                     self.bisect_view = view;
                 }
