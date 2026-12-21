@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut a CtrlGit release — bump the workspace version, verify, commit, tag vX.Y.Z and push so the CI and Release workflow builds the Linux/Windows/macOS installers and publishes the GitHub release; while Actions cannot run, build the Windows and Linux packages on the Windows node from the Linux node (scripts/win.sh) and publish them with gh; also covers fixing a failed release run. Use when asked to release, publish, tag, bump the version, or package binaries.
+description: Cut a CtrlGit release — bump the workspace version, verify, commit, tag vX.Y.Z and push so the CI and Release workflow builds the Linux/Windows/macOS installers and publishes the GitHub release; while Actions cannot build every package, build the Windows and Linux packages on the Windows node from the Linux node (scripts/win.sh) and publish them with gh; also covers fixing a failed release run. Use when asked to release, publish, tag, bump the version, or package binaries.
 disable-model-invocation: true
 model: sonnet
 ---
@@ -51,10 +51,12 @@ publishing.
    cargo test --workspace --locked
    ```
 4. Commit: `chore: release vX.Y.Z` with `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`.
-5. **Check that Actions can run**: `gh run list --workflow release.yml --limit 3`. Runs that fail
-   within seconds, or jobs "not started" with a billing annotation, mean GitHub refuses to start
-   jobs (the case since November 2026): skip steps 5–7 and follow
-   [Release without Actions](#release-without-actions) after step 4.
+5. **Check that Actions can publish**: read the last manual run of the workflow
+   (`gh run list --workflow release.yml --event workflow_dispatch --limit 1`). Runs `50782036004` and `50804198445`
+   (21/12/2026) built 11 packages of 12: the macOS arm64 `.dmg` failed (`docs/ROADMAP.md`, *CI e release di nuovo
+   su GitHub Actions*). While the last manual run has a failed `build` job, skip steps 5–7 and follow
+   [Release without Actions](#release-without-actions) after step 4; a manual run on `main` is also how a packaging
+   fix is tested.
    Otherwise push `main` and **dry-run the build**: *Actions → CI and Release → Run workflow* on `main`
    (or `gh workflow run release.yml --ref main`). It runs tests, `prepare` and all five `build`
    jobs but not `release`. Only a fully green dry run means the tag will publish; the build
@@ -112,8 +114,9 @@ scratchpad, `$S` below.
    names and commands follow the README's *First launch warnings* and the guide's *Installing and First Launch*:
    change the three together. Read `notes.md` before publishing: no `{version}` may be left in it.
 7. **Ask before publishing.** With the OK: push `main` and the tag (`git push origin main vX.Y.Z`; the tag push starts
-   a CI run that fails at once: expected), then (`gh` is authenticated on the Linux node; the project settings make
-   both prompt)
+   a CI run that now reaches its end, and its `release` job would replace the packages built here: cancel it at once
+   with `gh run list --workflow release.yml --limit 1` and `gh run cancel <id>`), then (`gh` is authenticated on the
+   Linux node; the project settings make both prompt)
    `gh release create vX.Y.Z --verify-tag --title "CtrlGit vX.Y.Z" --notes-file "$S/notes.md" "$S"/publish/*`,
    adding `--prerelease` for a version with a `-` (as the CI does), then `gh release view vX.Y.Z`.
 8. Matteo installs the Arch package (`…-linux-x86_64.pkg.tar.zst`) on his laptop himself; Claude installs nothing.

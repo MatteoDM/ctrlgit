@@ -2209,8 +2209,8 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   pacchetti su 12, l'installer Windows installato e rimosso; il `.dmg` arm64 fermo su `hdiutil: create failed - No space
   left on device`, causa non accertata. `scripts/package.sh` ora dà a `hdiutil` una dimensione con margine e stampa lo
   spazio libero: da confermare con una run. Finché la release è locale, la run avviata dal push del tag va annullata:
-  ora arriva in fondo e il suo job `release` sostituirebbe i pacchetti (la skill `release` dice ancora che fallisce
-  subito).
+  ora arriva in fondo e il suo job `release` sostituirebbe i pacchetti (la skill `release` lo dice dal
+  21/12/2026).
 
 - [ ] **`scripts/test-guard-with-git.sh` risolve una cartella relativa dalla radice del repository, non
   da dove lo si lancia** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minore 24, solo lettura): fa `cd "$(dirname "$0")/.."` prima di
