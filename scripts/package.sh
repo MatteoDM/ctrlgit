@@ -102,8 +102,27 @@ PLIST
   size_mb=$((content_kb / 1024 + 100))
   echo "disk image: ${content_kb} KB of files in an image of ${size_mb} MB; free space:"
   df -h "$stage" "$dist"
-  hdiutil create -volname "CtrlGit ${version}" -srcfolder "$stage/dmg" -size "${size_mb}m" -ov \
-    -format UDZO "$dist/$name.dmg"
+  # On GitHub's runners something can hold the new image for a moment, and hdiutil then fails
+  # with `Resource busy` (actions/runner-images#7522; what holds it is not established). Only
+  # that is tried again, five times in all; any other error stops here. A failed try can leave
+  # its image attached: `hdiutil info` shows it in the log.
+  local try output
+  for try in 1 2 3 4 5; do
+    if output=$(hdiutil create -volname "CtrlGit ${version}" -srcfolder "$stage/dmg" \
+      -size "${size_mb}m" -ov -format UDZO "$dist/$name.dmg" 2>&1); then
+      echo "$output"
+      break
+    fi
+    echo "$output" >&2
+    if [[ "$output" != *"Resource busy"* || $try -eq 5 ]]; then
+      echo "hdiutil could not make the disk image (attempt $try)" >&2
+      exit 1
+    fi
+    echo "the disk image was busy (attempt $try): trying again in $((try * 5)) s" >&2
+    hdiutil info >&2 || true
+    rm -f "$dist/$name.dmg"
+    sleep $((try * 5))
+  done
   echo "packaged $dist/$name.dmg"
 }
 

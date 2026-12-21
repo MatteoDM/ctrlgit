@@ -2208,7 +2208,9 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   **Prova del 21/12/2026** (la 0.34.0 è uscita in locale; run manuale `50782036004` sul suo commit): test e Lint verdi, 11
   pacchetti su 12, l'installer Windows installato e rimosso; il `.dmg` arm64 fermo su `hdiutil: create failed - No space
   left on device`, causa non accertata. `scripts/package.sh` ora dà a `hdiutil` una dimensione con margine e stampa lo
-  spazio libero: da confermare con una run. Finché la release è locale, la run avviata dal push del tag va annullata:
+  spazio libero. Seconda prova (`50804198445`): ancora 11 su 12, 42 GB liberi e un altro errore dell'arm64, `Resource
+  busy`, noto sui runner macOS (`actions/runner-images#7522`); lo script ora riprova solo quello, fino a cinque volte: da
+  confermare con una run. Finché la release è locale, la run avviata dal push del tag va annullata:
   ora arriva in fondo e il suo job `release` sostituirebbe i pacchetti (la skill `release` lo dice dal
   21/12/2026).
 
