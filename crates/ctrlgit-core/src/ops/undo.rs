@@ -105,18 +105,41 @@ fn keep_reset(root: &str, to: &str, env: &[(&str, &str)]) -> AppResult<()> {
     Ok(())
 }
 
-/// Whether each of `paths` is a file on disk with the content `commit` has for it, through the
-/// attributes' filters as git stores it: one `git cat-file --batch-check` of `<commit>:<path>`
-/// and one `git hash-object --stdin-paths`. A name these cannot read as written (a line break, a
-/// leading quote), a link or a folder counts as not the same.
+/// Whether each of `paths` is on disk as `commit` has it: a file with its content, through the
+/// attributes' filters as git stores it; a link to its target; a submodule's folder checked out
+/// at its commit (review of the 0.34, I9: a mixed reset leaves the link and the submodule a
+/// commit added untracked, as it leaves files). One `git cat-file --batch-check` of
+/// `<commit>:<path>`, one `git hash-object --stdin-paths` of the files, and for each submodule
+/// folder one `git rev-parse HEAD` in it (a reset that added many is rare). A name these cannot
+/// read as written (a line break, a leading quote), a folder that is no submodule, or anything
+/// else counts as not the same.
 fn files_have_their_content_at(root: &str, commit: &str, paths: &[String]) -> AppResult<bool> {
-    if paths.iter().any(|path| {
-        path.contains(['\n', '\r'])
-            || path.starts_with('"')
-            || !std::fs::symlink_metadata(Path::new(root).join(path))
-                .is_ok_and(|meta| meta.is_file())
-    }) {
-        return Ok(false);
+    enum OnDisk {
+        File,
+        Link(Vec<u8>),
+        Folder,
+    }
+    let mut on_disk = Vec::with_capacity(paths.len());
+    for path in paths {
+        if path.contains(['\n', '\r']) || path.starts_with('"') {
+            return Ok(false);
+        }
+        let full = Path::new(root).join(path);
+        let Ok(meta) = std::fs::symlink_metadata(&full) else {
+            return Ok(false);
+        };
+        on_disk.push(if meta.is_file() {
+            OnDisk::File
+        } else if meta.file_type().is_symlink() {
+            match std::fs::read_link(&full) {
+                Ok(target) => OnDisk::Link(link_target_as_git_stores_it(target)),
+                Err(_) => return Ok(false),
+            }
+        } else if meta.is_dir() {
+            OnDisk::Folder
+        } else {
+            return Ok(false);
+        });
     }
     let mut wanted = String::new();
     for path in paths {
@@ -127,18 +150,92 @@ fn files_have_their_content_at(root: &str, commit: &str, paths: &[String]) -> Ap
         &["cat-file", "--batch-check=%(objectname) %(objecttype)"],
         &wanted,
     )?;
-    let mut on_disk = paths.join("\n");
-    on_disk.push('\n');
-    let hashed = git_exec_stdin(root, &["hash-object", "--stdin-paths"], &on_disk)?;
-    let recorded: Vec<&str> = recorded.lines().collect();
-    let hashed: Vec<&str> = hashed.lines().collect();
-    Ok(recorded.len() == paths.len()
-        && hashed.len() == paths.len()
-        && recorded.iter().zip(&hashed).all(|(recorded, hashed)| {
-            recorded
-                .split_once(' ')
-                .is_some_and(|(id, kind)| kind == "blob" && id == hashed.trim())
-        }))
+    let recorded: Vec<(&str, &str)> = recorded
+        .lines()
+        // `<id> <type>`, or `<name asked> missing`, the name maybe with spaces.
+        .map(|line| line.rsplit_once(' ').unwrap_or((line, "")))
+        .collect();
+    if recorded.len() != paths.len() {
+        return Ok(false);
+    }
+    let files: Vec<&str> = paths
+        .iter()
+        .zip(&on_disk)
+        .filter(|(_, disk)| matches!(disk, OnDisk::File))
+        .map(|(path, _)| path.as_str())
+        .collect();
+    let mut hashed = Vec::new();
+    if !files.is_empty() {
+        let mut names = files.join("\n");
+        names.push('\n');
+        hashed = git_exec_stdin(root, &["hash-object", "--stdin-paths"], &names)?
+            .lines()
+            .map(|line| line.trim().to_string())
+            .collect();
+        if hashed.len() != files.len() {
+            return Ok(false);
+        }
+    }
+    let mut hashed = hashed.into_iter();
+    for ((path, disk), (id, kind)) in paths.iter().zip(&on_disk).zip(&recorded) {
+        let same = match disk {
+            OnDisk::File => kind == &"blob" && hashed.next().is_some_and(|hash| hash == *id),
+            OnDisk::Link(target) => {
+                kind == &"blob" && blob_id_of(root, id, target).as_deref() == Some(*id)
+            }
+            // A gitlink: git 2.4x and later name its type, older ones say `missing`; the id
+            // is then asked of `rev-parse`, which does not look for the object.
+            OnDisk::Folder => {
+                let id = match *kind {
+                    "submodule" => id.to_string(),
+                    "missing" => match git_exec(
+                        root,
+                        &["rev-parse", "--verify", "-q", &format!("{commit}:{path}")],
+                    ) {
+                        Ok(id) => id.trim().to_string(),
+                        Err(_) => return Ok(false),
+                    },
+                    _ => return Ok(false),
+                };
+                let folder = Path::new(root).join(path);
+                std::fs::symlink_metadata(folder.join(".git")).is_ok()
+                    && git_exec(&folder, &["rev-parse", "--verify", "-q", "HEAD"])
+                        .is_ok_and(|head| head.trim() == id)
+            }
+        };
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// A link's target as git stores it in the blob: its bytes, with `/` between the names.
+fn link_target_as_git_stores_it(target: std::path::PathBuf) -> Vec<u8> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStringExt;
+        target.into_os_string().into_vec()
+    }
+    #[cfg(not(unix))]
+    {
+        target.to_string_lossy().replace('\\', "/").into_bytes()
+    }
+}
+
+/// The id git gives a blob of `data`, in the hash of `like` (an id of the same repository):
+/// SHA-1 here, any other hash by `git hash-object` (one process per link, in a repository of
+/// SHA-256 only: counter-review of the 0.34 phase 9b); `None` when it cannot be worked out.
+fn blob_id_of(root: &str, like: &str, data: &[u8]) -> Option<String> {
+    if like.len() == 40 {
+        return gix::objs::compute_hash(gix::hash::Kind::Sha1, gix::objs::Kind::Blob, data)
+            .ok()
+            .map(|id| id.to_string());
+    }
+    let text = std::str::from_utf8(data).ok()?;
+    git_exec_stdin(root, &["hash-object", "--stdin"], text)
+        .ok()
+        .map(|id| id.trim().to_string())
 }
 
 /// Where the branch checked out was before the drop that is its last reflog entry

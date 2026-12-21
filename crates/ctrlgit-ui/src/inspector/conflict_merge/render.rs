@@ -158,7 +158,7 @@ pub fn render_conflict_merge(
 
         let mut events = PaneEvents::default();
         // Conflicts typed in by hand keep that text: their lines cannot be picked.
-        let locked = state.layout.edited.clone();
+        let locked = state.locked_conflicts();
         render_panes(ui, state, &rows, panes_height, &locked, &mut events);
         if let Some((conflict, line)) = events.toggle_line {
             state.active_conflict = conflict;
@@ -176,7 +176,7 @@ pub fn render_conflict_merge(
 
         render_divider(ui, state, panes_top, room);
         state.refresh_layout();
-        let active_locked = state.layout.edited.get(state.active_conflict).copied().unwrap_or(false);
+        let active_locked = state.is_locked(state.active_conflict);
         render_output_toolbar(ui, state, !active_locked && !state.being_written, &mut action);
         render_ai_summary(ui, state, &mut action);
         render_ai_note(ui, state, &mut action);
@@ -184,7 +184,15 @@ pub fn render_conflict_merge(
             let layout = state.current_layout();
             (layout.typed, layout.ai_review.contains(&state.active_conflict))
         };
-        if typed {
+        if state.shows_disk_text() {
+            ui.colored_label(
+                incoming_color(),
+                format!(
+                    "\u{E3B4} '{}' was changed after git wrote its conflict: the Output shows it as it is on disk. Save keeps it; tick A or B to replace it.",
+                    state.path
+                ),
+            );
+        } else if typed {
             ui.horizontal(|ui| {
                 ui.colored_label(
                     incoming_color(),

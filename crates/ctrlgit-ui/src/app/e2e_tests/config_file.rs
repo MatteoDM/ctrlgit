@@ -236,3 +236,48 @@ fn settings_save__a_save_that_fails_outside_settings_is_said() {
         }
     );
 }
+
+/// **Retry** reads the graph's columns and the sidebar's sections too: the window had taken
+/// them from the defaults at its start, and the next frame wrote those over the file's (review
+/// of the 0.34, minor 23).
+#[test]
+fn settings_read__retry_gives_back_the_columns_and_the_sections_of_the_file() {
+    run_isolated!(
+        "settings_read__retry_gives_back_the_columns_and_the_sections_of_the_file",
+        |area| {
+            let repo = fixture_repo(area);
+            let path = ctrlgit_core::config::get_config_path();
+            let mut saved = CtrlGitConfig {
+                show_author: false,
+                sha_width: 123.0,
+                ..test_config()
+            };
+            saved
+                .sidebar_open_sections
+                .insert("local".to_string(), false);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            let text = ctrlgit_core::config::export_config_to_string(&saved).unwrap();
+            fs::write(&path, &text).unwrap();
+
+            let held = Unreadable::new(&path);
+            let (config, _) = ctrlgit_core::config::load_config_checked();
+            let mut d = Driver::open_with_config(&repo, config);
+            assert!(d.has(SETTINGS_NOT_SAVED));
+            assert!(d.app.graph_state.show_author && d.app.sidebar_state.branches_open);
+            drop(held);
+            d.click_label("Retry");
+            // The section closes as a click closes it: once its animation ends.
+            d.run_until("the file's sections", |app| {
+                !app.sidebar_state.branches_open
+            });
+            d.settle();
+            assert!(!d.has(SETTINGS_NOT_SAVED), "read");
+            assert!(!d.app.graph_state.show_author, "the file's columns");
+            assert!((d.app.graph_state.sha_width - 123.0).abs() < 0.5);
+            let read = ctrlgit_core::config::load_config();
+            assert!(!read.show_author, "not written over");
+            assert!((read.sha_width - 123.0).abs() < 0.5);
+            assert_eq!(read.sidebar_open_sections.get("local"), Some(&false));
+        }
+    );
+}

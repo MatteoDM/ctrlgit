@@ -286,10 +286,10 @@ Download the file for your system from the [latest release](https://github.com/M
 
 Linux packages are built for `x86_64` and `aarch64`, and install `ctrlgit` in `/usr/bin` with a menu entry and icon.
 
-**macOS.** There are no macOS builds: the releases are built without a Mac and have no `.dmg`. CtrlGit's
-libraries pass a clippy check for Apple Silicon, but the app is not built or tried on a Mac for now, so
-building it from source there is untested ([Building & Running](#-building--running); the Xcode Command
-Line Tools give the compiler, `xcode-select --install`).
+**macOS.** There are no macOS packages yet: the releases are built without a Mac and have no `.dmg`. The
+CI builds CtrlGit and runs its tests on macOS for every push to `main` and every pull request, but nobody
+has tried the app's window on a Mac, so building it from source there is up to you ([Building &
+Running](#-building--running); the Xcode Command Line Tools give the compiler, `xcode-select --install`).
 
 **First launch warnings.** The Windows installer is not signed with a paid certificate yet, so Microsoft
 Defender SmartScreen may stop it with *Windows protected your PC* and only a **Don't run** button: click **More
@@ -351,9 +351,9 @@ The `CI and Release` workflow (`.github/workflows/release.yml`) runs on every pu
 read); the `Specification` workflow (`.github/workflows/spec.yml`) runs `docs/spec/check.sh` on every push to `main`
 and every pull request. Binaries are built only when the tests pass on Linux, Windows and macOS.
 
-GitHub Actions is unavailable for now: releases are built locally (`scripts/release_linux.sh` for the Linux
-packages, `scripts/package.ps1` on Windows) after the suite passes on Linux and Windows; the steps below are
-the workflow used when Actions is available.
+For now the tests run on Actions but the releases are built locally (`scripts/release_linux.sh` for the Linux
+packages, `scripts/package.ps1` on Windows) after the suite passes on Linux and Windows, with no macOS package;
+the steps below are the workflow the releases will go back to.
 
 To publish a release:
 1. Bump `version` in the workspace `Cargo.toml` (the version shown in Settings follows it) and rename the `[Unreleased]` section of [`CHANGELOG.md`](CHANGELOG.md) to `## [X.Y.Z] - YYYY-MM-DD`; that section, followed by [`packaging/release-notes.md`](packaging/release-notes.md) (SmartScreen and `SHA256SUMS.txt`), becomes the release notes, and the release stops if it is missing.

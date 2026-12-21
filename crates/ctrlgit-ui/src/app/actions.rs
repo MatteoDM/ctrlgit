@@ -6,6 +6,49 @@ use super::*;
 use ctrlgit_core::ops::AutostashSetting;
 
 impl CtrlGitApp {
+    /// The stash the list on screen shows as `shown`, pinned by its commit: the action finds it
+    /// again where it is when it runs (review of the 0.34, I3).
+    pub(super) fn picked_stash(&self, shown: &str) -> ctrlgit_core::ops::PickedStash {
+        let listed = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| repo.stashes.iter().find(|stash| stash.r#ref == shown));
+        ctrlgit_core::ops::PickedStash {
+            shown: shown.to_string(),
+            id: listed.map(|stash| stash.hash.clone()).unwrap_or_default(),
+            message: listed
+                .map(|stash| stash.message.clone())
+                .unwrap_or_default(),
+        }
+    }
+
+    /// *Apply* or *Pop* of the stash shown as `shown`.
+    pub(super) fn apply_stash_shown(&mut self, shown: &str, pop: bool) {
+        let stash = self.picked_stash(shown);
+        let label = if pop { "Pop stash" } else { "Apply stash" };
+        self.run_git_action_async(label, move |root| {
+            ctrlgit_core::ops::apply_picked_stash(&root, &stash, pop).map_err(|e| e.to_string())
+        });
+    }
+
+    /// *Drop* of the stash shown as `shown`: asked first, naming its message.
+    pub(super) fn drop_stash_shown(&mut self, shown: &str) {
+        let stash = self.picked_stash(shown);
+        self.request_destructive(DestructiveAction::DropStash { stash });
+    }
+
+    /// *Branch from Stash* of the stash shown as `shown`: its name asked first.
+    pub(super) fn branch_from_stash_shown(&mut self, shown: &str) {
+        let stash = self.picked_stash(shown);
+        self.open_dialog(
+            self.repo_root.clone(),
+            PromptModal::BranchFromStash {
+                stash,
+                branch_name: String::new(),
+            },
+        );
+    }
+
     /// Whether the Repositories view is on screen: chosen, in a sidebar shown.
     pub(super) fn repositories_view_shown(&self) -> bool {
         self.sidebar_state.show_repo_manager && self.is_sidebar_visible()
@@ -45,6 +88,9 @@ impl CtrlGitApp {
     ) {
         match action {
             SidebarAction::SelectCommit(hash) => {
+                if self.merge_picks_stay() {
+                    return;
+                }
                 self.inspector_state.selected_file = None;
                 self.inspector_state.diff_content = None;
                 self.select_commit(hash);
@@ -243,8 +289,20 @@ impl CtrlGitApp {
             SidebarAction::DeleteRemoteBranches(names) => {
                 self.request_destructive(DestructiveAction::DeleteRemoteBranches { names });
             }
-            SidebarAction::DropStashes(stash_refs) => {
-                self.request_destructive(DestructiveAction::DropStashes { stash_refs });
+            SidebarAction::DropStashes(ids) => {
+                // Picked by their commits: a stash pushed meanwhile moves the places, not the
+                // picks (review of the 0.34, I3).
+                let listed = self.repo_state.as_ref().map(|repo| repo.stashes.as_slice());
+                let stashes = ids
+                    .iter()
+                    .filter_map(|id| listed?.iter().find(|stash| stash.hash == *id))
+                    .map(|stash| ctrlgit_core::ops::PickedStash {
+                        shown: stash.r#ref.clone(),
+                        id: stash.hash.clone(),
+                        message: stash.message.clone(),
+                    })
+                    .collect();
+                self.request_destructive(DestructiveAction::DropStashes { stashes });
             }
             SidebarAction::DeleteBranches(names) => {
                 self.request_destructive(DestructiveAction::DeleteBranches { names });
@@ -404,20 +462,10 @@ impl CtrlGitApp {
                 ctx.copy_text(name.clone());
                 self.set_status(format!("Copied the tag name: {name}"));
             }
-            SidebarAction::ApplyStash(r) => {
-                self.run_git_action_async("Apply stash", move |root| {
-                    stash_apply(&root, &r).map_err(|e| e.to_string())
-                });
-            }
+            SidebarAction::ApplyStash(r) => self.apply_stash_shown(&r, false),
             SidebarAction::UndoStashApply => self.request_undo_stash_apply(),
-            SidebarAction::PopStash(r) => {
-                self.run_git_action_async("Pop stash", move |root| {
-                    stash_pop(&root, &r).map_err(|e| e.to_string())
-                });
-            }
-            SidebarAction::DropStash(r) => {
-                self.request_destructive(DestructiveAction::DropStash { stash_ref: r });
-            }
+            SidebarAction::PopStash(r) => self.apply_stash_shown(&r, true),
+            SidebarAction::DropStash(r) => self.drop_stash_shown(&r),
             SidebarAction::FindLostCommits => self.find_lost_commits(),
             SidebarAction::ClearStashes => {
                 self.request_destructive(DestructiveAction::ClearStashes);
@@ -431,15 +479,7 @@ impl CtrlGitApp {
                     .unwrap_or_else(|| "stash".to_string());
                 self.open_export_commit_patch_prompt(&hash, &message);
             }
-            SidebarAction::BranchFromStashPrompt(r) => {
-                self.open_dialog(
-                    self.repo_root.clone(),
-                    PromptModal::BranchFromStash {
-                        stash_ref: r,
-                        branch_name: String::new(),
-                    },
-                );
-            }
+            SidebarAction::BranchFromStashPrompt(r) => self.branch_from_stash_shown(&r),
             SidebarAction::StashPrompt => {
                 self.open_dialog(
                     self.repo_root.clone(),
@@ -519,8 +559,9 @@ impl CtrlGitApp {
                 });
             }
             SidebarAction::OpenFile(path) => {
-                self.open_editor_file(path);
-                self.editor_from_files = true;
+                if self.open_editor_file(path) {
+                    self.editor_from_files = true;
+                }
             }
             SidebarAction::PreviewMarkdown(path) => {
                 self.open_markdown_preview(path, None);
@@ -1410,7 +1451,13 @@ impl CtrlGitApp {
             }
             PickKind::DeleteBranch => self.delete_local_branch(value),
             PickKind::DropStash => {
-                self.request_destructive(DestructiveAction::DropStash { stash_ref: value });
+                let mut parts = value.splitn(3, ' ');
+                let stash = ctrlgit_core::ops::PickedStash {
+                    id: parts.next().unwrap_or_default().to_string(),
+                    shown: parts.next().unwrap_or_default().to_string(),
+                    message: parts.next().unwrap_or_default().to_string(),
+                };
+                self.request_destructive(DestructiveAction::DropStash { stash });
             }
             PickKind::DeleteTag => self.request_destructive(self.delete_tags(vec![value])),
             PickKind::EditRemoteUrl => self.open_edit_remote_url(&value),
@@ -1519,7 +1566,10 @@ impl CtrlGitApp {
                             .map(|stash| PickItem {
                                 label: stash.message.clone(),
                                 detail: stash.r#ref.clone(),
-                                value: stash.r#ref.clone(),
+                                // The stash as listed when the picker opened: a refresh while
+                                // it is open moves the places (counter-review of the 0.34
+                                // phase 9b).
+                                value: format!("{} {} {}", stash.hash, stash.r#ref, stash.message),
                             })
                             .collect()
                     })

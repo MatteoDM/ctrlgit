@@ -9,6 +9,13 @@ pub(super) fn mouse_back_pressed(input: &egui::InputState) -> bool {
     input.pointer.button_pressed(egui::PointerButton::Extra1)
 }
 
+/// The end of the warning that the merge tool holds picks not saved (`merge_tool_picks_not_saved`).
+pub(crate) const PICKS_NOT_SAVED: &str =
+    "are not saved: save them, or close the merge tool to drop them";
+/// The end of the warning that the merge tool's file is still being saved.
+pub(crate) const STILL_BEING_SAVED: &str =
+    "is still being saved: wait until it ends, or close the merge tool";
+
 impl CtrlGitApp {
     /// An Escape that closed something else (the console, the rows picked in the sidebar) while
     /// the rebase editor is shown: taken, so the editor drawn after it does not cancel its plan
@@ -82,7 +89,8 @@ impl CtrlGitApp {
     }
 
     /// Whether the merge tool is open with picks not saved yet; if so the status says how to
-    /// keep or drop them. What would close the merge tool asks this first and does nothing then.
+    /// keep or drop them, a warning the status bar has the room to show whole. What would close
+    /// the merge tool asks this first and does nothing then.
     pub(super) fn merge_tool_picks_not_saved(&mut self) -> bool {
         let Some(editor) = self.inspector_state.conflict_editor.as_ref() else {
             return false;
@@ -92,13 +100,29 @@ impl CtrlGitApp {
         }
         let path = editor.path.clone();
         self.set_status(if self.conflict_being_saved(&path) {
-            format!("'{path}' is still being saved: wait until it ends, or close the merge tool")
+            format!("'{path}' {STILL_BEING_SAVED}")
         } else {
-            format!(
-                "Your picks in the merge tool for '{path}' are not saved: save them, or close the merge tool to drop them"
-            )
+            format!("Your picks for '{path}' {PICKS_NOT_SAVED}")
         });
         true
+    }
+
+    /// A click or a key of the user's that would show something else in the merge tool's place
+    /// (another file, the same one again, a commit, a branch): with picks not saved, the graph
+    /// and the merge tool come back on screen, the status says how to keep or drop them, and
+    /// nothing else moves, as the header's arrows. Openings the app makes itself (the next
+    /// conflict after a save, a new step's) do not ask this.
+    pub(super) fn merge_picks_stay(&mut self) -> bool {
+        let unsaved = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| editor.has_unsaved_work());
+        if !unsaved {
+            return false;
+        }
+        self.active_tab = AppTab::Graph;
+        self.merge_tool_picks_not_saved()
     }
 
     /// The mouse's back button or Alt+← with the merge tool on screen: it closes, as a diff
@@ -147,6 +171,20 @@ impl CtrlGitApp {
                 .merge_tool_on_screen()
                 .is_some_and(|editor| !ctx.text_edit_focused() || editor.has_text_focus(&ctx))
             && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S));
+        // Ctrl+S with a file's editor on the Graph tab and the keyboard in no text box (a click
+        // in a list): the editor's Save, which its button names (review of the 0.34, I4).
+        if nothing_on_top
+            && self.active_tab == AppTab::Graph
+            && !ctx.text_edit_focused()
+            && let Some(path) = self.shown_editor.clone().filter(|path| {
+                self.editors
+                    .get(path)
+                    .is_some_and(|editor| editor.is_dirty())
+            })
+            && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::S))
+        {
+            self.save_editor_file(&path);
+        }
         // A changed file being edited (a diff's File mode) opens with the keyboard in it:
         // Alt+↑/↓ still step through the changed files there, as in Compare. Its arrows and
         // other keys stay the text's.
@@ -232,6 +270,8 @@ impl CtrlGitApp {
                     // The file view over a row only marked (a diff's Markdown preview) is not
                     // that row's diff: Space there staged a file not on screen.
                     && !self.file_view_on_screen()
+                    // Nor with a file's editor on screen: what it holds is not on disk yet.
+                    && self.shown_editor.is_none()
                     && ui.input(|i| i.modifiers.is_none() && i.key_pressed(egui::Key::Space))
                     && self.stage_selection_and_move_on()
                 {

@@ -125,10 +125,9 @@ what changed.
 
 No test touches your repositories: each one creates temporary repositories and deletes them
 afterwards. CI runs **Test everything** on Linux, Windows and macOS for every pull request and
-every push to `main`, and the release workflow builds nothing unless it passes on all three. While
-GitHub Actions is unavailable, releases are built by the maintainer without the workflow, with
-Windows and Linux packages only and no macOS build or macOS test run (see section 4). Tests run on
-the debug profile.
+every push to `main`, and the release workflow builds nothing unless it passes on all three. For
+now the releases are built by the maintainer without the workflow, with Windows and Linux packages
+only and no macOS package (see section 4). Tests run on the debug profile.
 
 Writing new tests is covered by the [`write-tests`](../.claude/skills/write-tests/SKILL.md) skill.
 
@@ -319,8 +318,8 @@ release workflow (next section).
    `Cargo.toml`, rename `[Unreleased]` in `CHANGELOG.md` to the version, push a `vX.Y.Z` tag. The workflow builds,
    installs and checks every package, then attaches them to a GitHub release.
 
-While GitHub Actions is unavailable, releases are built by the maintainer without the workflow:
-Windows and Linux packages only, tested on Linux and Windows, with no macOS build or macOS test run.
+For now the releases are built by the maintainer without the workflow: Windows and Linux packages only,
+tested on Linux and Windows (the CI runs the tests on macOS too), with no macOS package.
 
 The maintainer's own setup has two machines: a Linux node where development happens, and a Windows node driven from
 it over SSH by [`scripts/win.sh`](../scripts/win.sh), which syncs the working tree without GitHub and runs the

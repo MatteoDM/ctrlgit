@@ -20,7 +20,8 @@ trusting the new one need.
   `repository_of_folder(path) -> Result<String, FolderRefused>` → `CtrlGitApp::open_repository(path)` →
   `open_repository_now(path)`.
 - **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs` (`open_repository_dialog`, `open_picked_folder`,
-  `open_repository_as`, `unsaved_work`, `open_repository_now`, `repository_of_folder`); `crates/ctrlgit-ui/src/dialog.rs`
+  `open_repository_as`, `unsaved_work`, `open_repository_after_its_check`, `open_repository_now`,
+  `repository_of_folder`); `crates/ctrlgit-ui/src/dialog.rs`
   (`spawn_safe_folder_dialog`, title *Open Git Repository*); `crates/ctrlgit-core/src/git/discover.rs`
   (`find_repo_root`, `is_bare_repository`).
 - **Entry points**: *File → Open Repository…*, `Ctrl+O` (`Shortcut::OpenRepository`), **Open a Repository…** on the
@@ -31,7 +32,9 @@ trusting the new one need.
 - **Asks**: the system's folder dialog, starting in the folder that holds the open repository (else the clone folder);
   then *Leave This Repository?* when leaving loses work not saved (picks in the merge tool, an interactive rebase plan
   being edited, files edited in CtrlGit), with **Stay (Esc)** and **Leave anyway**; then `repo.trust` when the
-  repository runs commands of its own.
+  repository runs commands of its own. Work not saved begun while the repository was looked at before it opens (the
+  check of `repo.trust`), with none before the click, is asked about the same way once the check ends, also after
+  **Trust and Open**.
 - **Reads**: on the pick, a few probes of the folder (no git): the working tree it is in, whether it is bare, whether it
   has a `.git`.
 - **Plan**: none to open; the trust check (`repo.trust`) and the first read (`repo.refresh`) follow.
@@ -47,7 +50,10 @@ trusting the new one need.
   reopen), and the settings are saved then, while the one it reopens by itself moves nothing. With *Auto-open in
   editor* on, it opens in the external editor too. What the repository left was asking (its dialogs, its windows, a
   palette pick) closes and the status bar names it.
-- **Refuses**: a folder in no repository: "Not opened: <name> is not a Git repository (<folder>)"; a bare repository:
+- **Refuses**: the repository shown, asked for again (its row in the Repositories view, its folder dropped or picked)
+  while it has work not saved: "Already open: <name>; nothing was reloaded, to keep your unsaved work", and the work
+  stays (with none, it is read again); a folder in no repository: "Not opened: <name> is not a Git repository
+  (<folder>)"; a bare repository:
   "Not opened: a bare repository, with no working tree to show (<folder>). To work on it, clone it (File > Clone
   Repository) and open the clone."; a repository deleted or moved since it was listed: "<path> is no longer a Git
   repository; removed from the list".
@@ -64,7 +70,9 @@ trusting the new one need.
   `e2e_tests/repos.rs::repo_open__e2e_a_repository_given_at_start_enters_the_recent_ones`,
   `e2e_tests/window_thread.rs::repo_open__e2e_switching_tabs_reads_no_git_setting_on_the_window_thread`,
   `e2e_tests/budgets.rs::repo_open__e2e_the_git_processes_do_not_grow_with_the_submodules`,
-  `crates/ctrlgit-core/tests/many_submodules.rs::repo_open__the_git_processes_of_the_first_read_do_not_grow_with_the_submodules`.
+  `crates/ctrlgit-core/tests/many_submodules.rs::repo_open__the_git_processes_of_the_first_read_do_not_grow_with_the_submodules`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/repos.rs::repo_open__e2e_the_repository_shown_asked_again_keeps_unsaved_work`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/repos.rs::repo_open__e2e_work_begun_during_the_trust_check_is_asked_about`.
 
 Acceptance:
 
@@ -75,6 +83,11 @@ Acceptance:
       nothing.
 - [ ] With picks not saved in the merge tool, opening another repository asks *Leave This Repository?*; **Stay (Esc)**
       keeps the merge tool as it was.
+- [ ] With picks not saved in the merge tool, an editor's text or a rebase plan not saved, a click on the row of the
+      repository shown, or its folder dropped on the window, says "Already open: <name>; nothing was reloaded, to keep
+      your unsaved work" and the work stays.
+- [ ] Text typed in an editor while the repository clicked is looked at asks *Leave This Repository?* before it opens;
+      **Stay (Esc)** keeps the text; the same after **Trust and Open** of a repository that asks to be trusted.
 - [ ] A recent repository deleted since is removed from the list with "<path> is no longer a Git repository; removed
       from the list".
 - [ ] After opening, `ctrlgit.recentRepos` has it, first when it was not there, and holds at most 15 entries,
@@ -167,7 +180,8 @@ Folders dragged from the file manager onto the window open the repositories they
 - **Undo**: close the tabs.
 - **After**: each repository becomes a tab, the first one shown; the others are read when their tab is clicked.
 - **Refuses**: "Close the dialog first, then drop the folder again"; "Not opened: <paths> (drop the folder of a Git
-  repository)"; a bare repository as `repo.open` says it; a `.git` that leads nowhere asks `repo.trust`.
+  repository)"; a bare repository as `repo.open` says it; a `.git` that leads nowhere asks `repo.trust`; the folder of
+  the repository shown, with work not saved, as `repo.open` says it ("Already open: <name>; …").
 - **Uses**: `repo.open`, `repo.trust`.
 - **Tested by**: `e2e_tests/repos.rs::e2e_a_folder_dropped_on_the_window_opens_its_repository`,
   `e2e_tests/repos.rs::e2e_a_dropped_or_picked_folder_follows_one_rule_and_runs_no_failing_git`.
@@ -949,7 +963,8 @@ them and asks.
 - **Danger**: Confirm, because the repository's programs then run at every read.
 - **Undo**: **Forget** in *Settings → Git & Identity → Trusted Repositories* asks again next time.
 - **After**: **Trust and Open** adds the repository's shared Git folder to `ctrlgit.security.trustedRepositories` (one
-  answer for all its worktrees, unless a worktree has settings of its own) and opens it. **Don't Open** says "Not opened:
+  answer for all its worktrees, unless a worktree has settings of its own) and opens it, after *Leave This Repository?*
+  when work not saved was begun while it was checked (`repo.open`). **Don't Open** says "Not opened:
   <name> (<folder>)"; refused at startup, the repository also leaves the tabs and stops being the last repository.
 - **Settings**: `ctrlgit.security.trustedRepositories`.
 - **Uses**: `repo.open`, `settings.open`.

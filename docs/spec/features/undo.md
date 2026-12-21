@@ -35,7 +35,9 @@ entry that action left, and refuses anything it cannot put back exactly.
     `diff.ignoreSubmodules` says), since the entry does not say the mode: the index has them as `HEAD@{n+1}`
     has them (a `--soft` reset) → `git reset --soft HEAD@{n+1}`; else the working tree has them so (a `--mixed`
     reset whose files nobody changed since; a file the reset took out of the index is compared on disk with `git
-    cat-file --batch-check` and `git hash-object --stdin-paths`) → `git --literal-pathspecs reset -q HEAD@{n+1}
+    cat-file --batch-check` and `git hash-object --stdin-paths`, a symbolic link by its target (hashed in memory, by
+    `git hash-object --stdin` in a repository of SHA-256), a submodule's folder by
+    `git rev-parse --verify -q HEAD` in it: `files_have_their_content_at`) → `git --literal-pathspecs reset -q HEAD@{n+1}
     --pathspec-from-file=- --pathspec-file-nul` with those files as `git diff -z` gives them (one command: a failure
     leaves the index as it was), then `git reset --soft HEAD@{n+1}`; else (the reset wrote the files) → `git reset
     --keep HEAD@{n+1}`, never `--mixed` after it. Before any of them, files in conflict (`git ls-files -u`) refuse it.
@@ -64,7 +66,8 @@ entry that action left, and refuses anything it cannot put back exactly.
   was.*, *Some files are in conflict: resolve them (or discard them) first, then Undo.*, *Your uncommitted changes
   touch files the branch would change back: commit or stash them first. (<git's message>)*; a reset whose files were
   changed since (a hard reset, a mixed one CtrlGit cannot tell from it, or a soft one whose files were staged again
-  with other content, read as a hard one): the same sentence, with git's message, which names a file in the way, and
+  with other content, read as a hard one; a link pointed elsewhere since counts as a file changed since): the same
+  sentence, with git's message, which names a file in the way, and
   nothing moves; a commit or reset with files in conflict (a stash applied in conflict, no operation in progress):
   *Some files are in conflict: resolve them (or discard them) first, then Undo.*, before anything moves; a checkout
   whose file git could not replace names it; a checkout or `reset --keep` back to a commit with a file where a
@@ -85,7 +88,10 @@ entry that action left, and refuses anything it cannot put back exactly.
   `tests/undo_reset.rs::undo_undo__a_reset_run_in_a_terminal_is_undone_by_the_same_rule`,
   `tests/undo_reset.rs::undo_undo__files_in_conflict_refuse_it_before_anything_moves`,
   `tests/undo_reset.rs::undo_undo__a_mixed_reset_over_a_moved_submodule_commit_puts_it_back_whatever_the_configuration`,
-  `tests/checkout_over_a_gitlink.rs::undo_undo__refuses_to_check_out_back_where_a_repository_is_in_the_way`.
+  `tests/checkout_over_a_gitlink.rs::undo_undo__refuses_to_check_out_back_where_a_repository_is_in_the_way`,
+  `crates/ctrlgit-core/tests/undo_reset.rs::undo_undo__a_mixed_reset_over_a_commit_that_added_a_link_is_undone`,
+  `crates/ctrlgit-core/tests/undo_reset.rs::undo_undo__a_mixed_reset_over_a_commit_that_added_a_submodule_is_undone`,
+  `crates/ctrlgit-core/tests/undo_reset.rs::undo_undo__a_mixed_reset_with_a_link_changed_since_is_refused`.
 
 Acceptance:
 
@@ -103,6 +109,11 @@ Acceptance:
       not change.
 - [ ] After `git reset HEAD~1` (mixed) and a part of another file staged, **Undo** puts the branch back, the reset's
       files as they are and clean, and that part still staged.
+- [ ] After a mixed reset over a commit that added a symbolic link, or a submodule (its folder still at the commit
+      recorded), **Undo** says *Undid the reset*, the branch and the index entries are back and the status is clean;
+      after a hard reset over the same commit, the link and the files are put back too.
+- [ ] After a mixed reset over a commit that added a link, the link pointed elsewhere: **Undo** is refused, `HEAD`,
+      the status and the link do not change.
 - [ ] After a pushed commit, the status message ends with *pushing again needs a force push)*.
 - [ ] `Ctrl+Z` in the commit message undoes the typing and never runs `git reset`; behind an open dialog it does
       nothing.

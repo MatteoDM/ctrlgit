@@ -171,7 +171,9 @@ message typed in the panel.
 - **Plan**: a merge: `git commit --cleanup=whitespace -F -` with the typed message on standard input, or `git commit
   --no-edit` (git's `MERGE_MSG`) without one. A rebase or drop: the typed message written to `rebase-merge/message`,
   then `git rebase --continue` (`GIT_EDITOR=true`); at an `edit` stop with nothing staged, where git's continue reads
-  no message, a message other than the commit's is first amended into it (`git commit --amend --only -n --allow-empty
+  no message, a message other than the commit's (read with `git log -1 --encoding=UTF-8 --format=%B HEAD`, and without
+  the signature's check, so `i18n.logOutputEncoding` or `log.showSignature` never make an unchanged message look
+  changed) is first amended into it (`git commit --amend --only -n --allow-empty
   <the rebase's signing option> --cleanup=whitespace -F rebase-merge/message`, only while HEAD is the commit the `edit`
   made and nothing is changed and not staged, which git's continue refuses; `-n` leaves `prepare-commit-msg` alone, the
   hook of a rebase continued and of CtrlGit's rewords, none with the hooks off; a refusal is told as git's continue
@@ -225,7 +227,8 @@ message typed in the panel.
   `tests/rebase_edit_stop_message.rs::operation_continue_operation__a_message_changed_at_an_edit_stop_with_nothing_staged_is_kept`,
   `tests/rebase_edit_stop_message.rs::operation_continue_operation__an_edit_stop_with_its_message_unchanged_keeps_the_commit`,
   `tests/rebase_edit_stop_message.rs::operation_continue_operation__changes_not_staged_at_an_edit_stop_leave_the_commit_until_git_goes_on`,
-  `tests/rebase_edit_stop_message.rs::operation_continue_operation__a_hook_that_refuses_a_message_changed_at_an_edit_stop_leaves_the_stop`.
+  `tests/rebase_edit_stop_message.rs::operation_continue_operation__a_hook_that_refuses_a_message_changed_at_an_edit_stop_leaves_the_stop`,
+  `crates/ctrlgit-core/tests/rebase_edit_stop_message.rs::operation_continue_operation__an_edit_stop_with_its_message_unchanged_keeps_the_commit_whatever_the_log_prints`.
 
 Acceptance:
 
@@ -233,6 +236,9 @@ Acceptance:
       says **Commit merge completed**; the merge commit's message is *Merge feature*.
 - [ ] A rebase stopped at a commit whose message was edited in the panel ends with the edited message on that commit,
       at an `edit` stop with nothing staged too.
+- [ ] At an `edit` stop with the message unchanged and nothing staged, with `i18n.logOutputEncoding` set to another
+      encoding or `log.showSignature` on, **Continue Rebase** keeps the commit: same id, a signed commit keeps its
+      signature.
 - [ ] A rebase whose next commit conflicts too says *Rebase paused at conflicts in the next commit; resolve them and
       continue*.
 - [ ] The palette shows *Git: Commit and Merge* during a merge, *Git: Continue Rebase* during a rebase, and is

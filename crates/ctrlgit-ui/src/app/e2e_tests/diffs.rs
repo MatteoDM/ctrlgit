@@ -4347,3 +4347,282 @@ fn pick_cherry_pick__e2e_a_stop_on_a_conflict_is_called_a_cherry_pick() {
         },
     );
 }
+
+/// Edited (`NEW` typed in a.txt), then another file shown and a.txt again: by clicks, or with
+/// `keys`, Alt+↓ and Alt+↑ (review of the 0.34, I4).
+fn edited_then_back(area: &Path, keys: bool) -> (PathBuf, Driver) {
+    let repo = fixture_repo(area);
+    fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+    let mut d = Driver::open(&repo);
+    let settled = |d: &mut Driver| {
+        d.run_until("the reads", |app| {
+            !app.is_refreshing && app.reads_pending == 0 && jobs_and_their_refresh_done(app)
+        });
+        d.settle();
+    };
+    d.click_label("a.txt");
+    settled(&mut d);
+    d.click_label(&crate::toolbar::edit_file_label());
+    settled(&mut d);
+    d.type_text("NEW");
+    assert!(d.app.editors["a.txt"].is_dirty());
+    if keys {
+        d.key(Key::ArrowDown, Modifiers::ALT);
+        settled(&mut d);
+        d.key(Key::ArrowUp, Modifiers::ALT);
+    } else {
+        d.click_label("b.txt");
+        settled(&mut d);
+        d.click_label("a.txt");
+    }
+    settled(&mut d);
+    assert_eq!(
+        d.app
+            .inspector_state
+            .selected_file
+            .as_ref()
+            .map(|file| file.path.as_str()),
+        Some("a.txt")
+    );
+    (repo, d)
+}
+
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+#[test]
+fn diff_edit_file__e2e_a_file_come_back_to_takes_the_keyboard_and_ctrl_s_saves() {
+    run_isolated!(
+        "diff_edit_file__e2e_a_file_come_back_to_takes_the_keyboard_and_ctrl_s_saves",
+        |area| {
+            let (repo, mut d) = edited_then_back(area, false);
+            assert!(
+                d.app.editors["a.txt"].has_focus(&d.ctx),
+                "the keyboard is back in the editor"
+            );
+            d.key(Key::S, Modifiers::COMMAND);
+            d.run_until("the save", |app| !app.editors["a.txt"].is_dirty());
+            assert!(
+                fs::read_to_string(repo.join("a.txt"))
+                    .unwrap()
+                    .contains("NEW")
+            );
+
+            // The keyboard taken out of the text (a click on the toolbar): Ctrl+S still saves.
+            d.type_text("MORE");
+            if let Some(id) = d.ctx.memory(|m| m.focused()) {
+                d.ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            d.settle();
+            assert!(!d.ctx.text_edit_focused());
+            d.key(Key::S, Modifiers::COMMAND);
+            d.run_until("the save", |app| !app.editors["a.txt"].is_dirty());
+            assert!(
+                fs::read_to_string(repo.join("a.txt"))
+                    .unwrap()
+                    .contains("MORE")
+            );
+        }
+    );
+}
+
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+#[test]
+fn diff_edit_file__e2e_typing_on_a_file_come_back_to_never_stages_it() {
+    run_isolated!(
+        "diff_edit_file__e2e_typing_on_a_file_come_back_to_never_stages_it",
+        |area| {
+            let (repo, mut d) = edited_then_back(area, true);
+            d.type_text("more");
+            d.key(Key::Space, Modifiers::NONE);
+            d.run_until("the jobs", jobs_and_their_refresh_done);
+            d.settle();
+            assert!(
+                d.app.editors["a.txt"].text.contains("more"),
+                "typed in the text: {:?}",
+                d.app.editors["a.txt"].text
+            );
+            assert_eq!(
+                git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+                "",
+                "nothing staged"
+            );
+
+            // Space with the keyboard out of the text: still not the stage of the file.
+            if let Some(id) = d.ctx.memory(|m| m.focused()) {
+                d.ctx.memory_mut(|m| m.surrender_focus(id));
+            }
+            d.settle();
+            d.key(Key::Space, Modifiers::NONE);
+            d.run_until("the jobs", jobs_and_their_refresh_done);
+            d.settle();
+            assert_eq!(
+                git_stdout(&repo, &["diff", "--cached", "--name-only"]).trim(),
+                "",
+                "nothing staged"
+            );
+        }
+    );
+}
+
+/// `topic` from `HEAD~1` with one, x, two, y, three (a file each); `clash` makes "topic two"
+/// conflict with `main`.
+fn topic_of_five(area: &Path, clash: bool) -> PathBuf {
+    let repo = fixture_repo(area);
+    git(&repo, &["stash", "-q"]);
+    git(&repo, &["checkout", "-qb", "topic", "HEAD~1"]);
+    for n in ["one", "x", "two", "y", "three"] {
+        fs::write(repo.join(format!("{n}.txt")), n).unwrap();
+        if clash && n == "two" {
+            fs::write(repo.join("a.txt"), "one\ntopic\n").unwrap();
+        }
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", &format!("topic {n}")]);
+    }
+    git(&repo, &["checkout", "-q", "main"]);
+    git(&repo, &["stash", "pop", "-q"]);
+    repo
+}
+
+/// One, two and three of `topic` selected with clicks and cherry-picked from the menu.
+fn pick_three(d: &mut Driver, repo: &Path) {
+    super::rewrite::select_rows(
+        d,
+        repo,
+        &[
+            ("topic~4", "topic one"),
+            ("topic~2", "topic two"),
+            ("topic", "topic three"),
+        ],
+    );
+    d.context_click_label("topic three");
+    d.click_label("\u{E830} Cherry-Pick 3 commit(s)...");
+    d.target("Start Cherry-Pick").expect("the editor is shown");
+    d.click_label("Start Cherry-Pick");
+}
+
+/// The panel compares the three commits made, from the parent of the oldest to the newest,
+/// with their files (and the resolution of a conflict), and one more refresh leaves it so.
+fn compares_the_three_made(d: &mut Driver, repo: &Path) {
+    let rev = |revision: &str| super::rewrite::rev(repo, revision);
+    let made: HashSet<String> = ["main", "main~1", "main~2"]
+        .iter()
+        .map(|r| rev(r))
+        .collect();
+    for when in ["at the end", "after one more refresh"] {
+        d.settle_until_still();
+        assert_eq!(d.app.selected_hashes, made, "{when}");
+        let detail = d
+            .app
+            .multi_commit_detail
+            .as_ref()
+            .expect("the details of the three");
+        assert_eq!(
+            (detail.count, detail.base.clone(), detail.target.clone()),
+            (3, rev("main~3"), rev("main")),
+            "{when}"
+        );
+        let files: Vec<&str> = detail.files.iter().map(|file| file.path.as_str()).collect();
+        assert!(
+            ["one.txt", "two.txt", "three.txt"]
+                .iter()
+                .all(|file| files.contains(file)),
+            "{when}: {files:?}"
+        );
+        d.app.refresh_state();
+        d.run_until("a refresh", |app| !app.is_refreshing);
+    }
+}
+
+/// After a cherry-pick of three commits, straight or stopped by a conflict and continued, the
+/// panel compares the commits it made, which are selected, and not those it picked or only the
+/// first made (review of the 0.34, I12).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn pick_cherry_pick__e2e_the_panel_compares_the_commits_made() {
+    run_isolated!(
+        "pick_cherry_pick__e2e_the_panel_compares_the_commits_made",
+        |area| {
+            let repo = topic_of_five(&area.join("straight"), false);
+            let mut d = Driver::open(&repo);
+            pick_three(&mut d, &repo);
+            d.run_until("the cherry-pick to finish", |app| {
+                app.rebase_editor.is_none()
+                    && !app.git_action_running()
+                    && jobs_and_their_refresh_done(app)
+            });
+            compares_the_three_made(&mut d, &repo);
+            drop(d);
+
+            let repo = topic_of_five(&area.join("stopped"), true);
+            let mut d = Driver::open(&repo);
+            pick_three(&mut d, &repo);
+            d.run_until("the stop", |app| {
+                app.rebase_editor.is_none()
+                    && jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_some() && !r.working.conflicts.is_empty())
+            });
+            d.settle();
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            fs::write(repo.join("a.txt"), "both\n").unwrap();
+            git(&repo, &["add", "a.txt"]);
+            d.app.refresh_state();
+            d.run_until("the conflict resolved", |app| {
+                !app.is_refreshing
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.conflicts.is_empty())
+            });
+            d.settle();
+            d.click_label("Continue Cherry-pick");
+            d.run_until("the cherry-pick to finish", |app| {
+                !app.git_action_running()
+                    && jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            compares_the_three_made(&mut d, &repo);
+        }
+    );
+}
+
+/// The pencil on for a text file, then an image clicked in the list: the image shows, not
+/// *This file is not UTF-8 text.* with no pencil to leave it by (review of the 0.34, minor 9).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn diff_edit_file__e2e_an_image_clicked_after_the_pencil_shows_as_one() {
+    run_isolated!(
+        "diff_edit_file__e2e_an_image_clicked_after_the_pencil_shows_as_one",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::write(repo.join("pic.png"), png((40, 20), [200, 30, 30])).expect("write pic.png");
+            fs::write(repo.join("a.txt"), "a text\n").expect("write a.txt");
+            let mut d = Driver::open(&repo);
+            let settled = |d: &mut Driver| {
+                d.run_until("the reads", |app| {
+                    !app.is_refreshing && app.reads_pending == 0 && jobs_and_their_refresh_done(app)
+                });
+                d.settle();
+            };
+            d.click_label("a.txt");
+            settled(&mut d);
+            d.click_label(&crate::toolbar::edit_file_label());
+            settled(&mut d);
+            assert!(d.app.diff_file_mode, "the pencil on");
+            d.click_label("pic.png");
+            d.run_until("the image", |app| image_widths(app).1 == Some(40));
+            d.settle();
+            assert!(!d.app.diff_file_mode);
+            assert!(
+                !d.has("This file is not UTF-8 text."),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
+}

@@ -24,6 +24,11 @@ and stops if the section is missing.
   and says why when there is none to show.
 
 ### Changed
+- **The background fetch no longer fetches inside submodules**: it runs with `-c fetch.recurseSubmodules=false`, over
+  `submodule.recurse` and `fetch.recurseSubmodules`, because a fetch inside a submodule runs with that submodule's own
+  settings and hooks, which nobody asked for in the background. Its commits come with *Update Submodule*, or with your
+  own Fetch or Pull when that one brings the commits that record them (a fetch that brings nothing new does not go
+  inside).
 - **Importing settings asks first and keeps what belongs to this machine**: after the file is chosen, Settings asks
   before anything changes; the import then takes the file's preferences and themes, keeps your repositories,
   categories, trusted repositories, what each repository hides and your forge accounts with their tokens (adding the
@@ -36,7 +41,7 @@ and stops if the section is missing.
   guide, the architecture and development guides and the release notes was checked against the code, and about 200
   that were wrong, out of date or unmeasured were corrected or removed. Among them: a branch or tag label checks out
   on a double-click, not a click; *Merge Tool Fills the
-  Window* was described backwards; a panic's backtrace is written only with `RUST_BACKTRACE=1`; there are no macOS
+  Window* was described backwards; there are no macOS
   builds; and no speed or memory figure is given that a measure does not back (the old "60 FPS" is gone).
 - ***Enable inline file blame* in Settings is now *Show the blame button***: there never was an inline blame; the
   setting (the same one in `config.json`) shows or hides **Toggle Git Blame**.
@@ -45,11 +50,75 @@ and stops if the section is missing.
 - **Undo of a reset puts back exactly what the reset changed, or refuses**: it reads from the index and the files
   whether the reset was soft, mixed or hard, and undoes it the same way (a soft reset moves the branch only; a mixed
   one the branch and the staging of its files, keeping what you staged since; a hard one writes its files back). A
-  hard reset whose files you changed since is refused with git's reason, and nothing moves, where Undo used to move the
-  branch, leave the files and say *Undid the reset*. A reset run in a terminal is undone by the same rule. Redo does
+  hard or mixed reset whose files you changed since is refused with git's reason, and nothing moves, where Undo used to
+  move the branch, leave the files and say *Undid the reset*. A reset run in a terminal is undone by the same rule. Redo does
   the undone reset again the same way: a mixed reset redone no longer writes over the files.
 
 ### Fixed
+- **The merge tool keeps picks not saved**: with sides ticked and not saved, ↓ or ↑, a click on another file, on the
+  same one, on a commit or a branch, dropped them and read the file again. CtrlGit now stays on the merge tool and the
+  status bar says *Your picks for '<file>' are not saved: save them, or close the merge tool to drop
+  them*, as the header's arrows already did. What CtrlGit selects by itself (the first commit found by the graph's
+  filter after a refresh, a bisect step) waits and says nothing; *Edit File* opens no editor behind the merge tool.
+- **A conflicted file already resolved on disk opens as it is**: resolved in another editor, or by rerere, it opened
+  with side A ticked and **Save** on, and `Ctrl+S` wrote side A over the resolution. The Output now shows the file as
+  it is on disk, with no side ticked and a line that says so (*… was changed after git wrote its conflict*); **Save**
+  keeps it, a tick on A or B replaces it, **Reset** brings it back. A file git left as side A (a `-merge` attribute)
+  still opens with A ticked, and so does a file whose markers are of its own `conflict-marker-size`: still in
+  conflict.
+- **Save in the merge tool no longer writes over a file another program changed**: if the file changed on disk since
+  the merge tool opened it, nothing is written and **File Changed on Disk** asks: *Cancel*, *Overwrite* (the change
+  goes to the bin first when the bin is on) or *Reload from Disk*. A Save after one whose `git add` git refused
+  finds the merge tool's own text on disk and writes, without asking.
+- **The status bar keeps its room during a merge, a rebase or `git am`**: it kept 210 px for a button it no longer has,
+  and a message was cut short with that room empty beside it.
+- **Opening the repository already shown keeps unsaved work**: its row in Repositories, or its folder dropped on the
+  window, read it again and dropped the merge tool's picks, an editor's text and a rebase plan not saved. CtrlGit now
+  says *Already open: <name>; nothing was reloaded, to keep your unsaved work*.
+- **Work begun while a repository is looked at before it opens is asked about**: text typed in an editor while the
+  check before *Trust This Repository?* ran was dropped when the repository opened; CtrlGit now asks first, as it does
+  for a click on another repository, also after *Trust and Open*.
+- ***Drop Stash*, *Apply*, *Pop* and *Branch from Stash* act on the stash you picked**: a stash pushed or dropped in a
+  terminal moves every `stash@{N}`, and CtrlGit could drop or pop the stash that had taken its place. The stash is now
+  found again by its commit; one no longer listed is refused (*The stash '…' is no longer in the list: nothing was
+  dropped.*). Stashes picked together, and the stash picked in the palette's *Drop Stash*, stay picked after such a
+  change.
+- **Coming back to a file being edited, `Ctrl+S` saves it and Space no longer stages it**: back on the file by a click
+  or with Alt+↓ / Alt+↑, the keyboard was in no editor, so `Ctrl+S` did nothing and Space staged the file as it was on
+  disk.
+- ***Branch from Stash* no longer deletes a repository where the stash's commit has a file**: it is refused before git
+  runs, naming the repository, as every checkout is.
+- **The AI model is kept after an update from 0.32**: a model typed in *Settings → AI Assistant* was cleared at each
+  start.
+- **Undo of a mixed reset over a commit that added a link or a submodule** works: the reset was taken for a hard one
+  and Undo was refused, saying changes were in the way, also in a repository of SHA-256. A link changed since is
+  refused, as a file changed since is.
+- **A checkout with local changes in a large sparse checkout starts a few git processes**: the files outside the cone
+  were read a few hundred names per `git diff`, hundreds of processes on a large repository; they are now read in one.
+- **After a cherry-pick of several commits the panel compares the commits made**: it showed the files of the commits
+  picked, or of the first one made.
+- **With `log.showSignature` set, reword, *Amend*, drops and rebases read the commit's message only**: the signature's
+  check went into the message, and a drop or a rebase was refused.
+- **A rebase stopped at `edit` with the message unchanged keeps the commit**: with `i18n.logOutputEncoding` or
+  `log.showSignature` set, *Continue Rebase* wrote the commit again with a new id, and a signed commit lost its
+  signature.
+- ***Copy N Commit Hashes* with a stash selected copies the stash's id too**, as the stash row's own menu does; with
+  only the working tree row selected it is off and says why.
+- **A job of a repository no longer shown says how it ended**: the status bar stayed on *Staging… (in <name>)*; it now
+  says the outcome, named (*… (in <name>)*).
+- ***Confirm Force Delete Branch* no longer waits minutes before its button turns on**: to name another branch that
+  holds the commits, it looked through the tags too, which on a very large history without a commit-graph took
+  minutes. It now looks through the local and remote branches only; commits held by a tag alone are said as *also in
+  other branches or tags*.
+- **An image clicked after a file's pencil shows as an image**: it said *This file is not UTF-8 text.*, with no pencil
+  to leave it by.
+- ***Retry* on a settings file that could not be read gives back its graph columns and sidebar sections**: the window
+  kept the defaults it started with and wrote them over the file's.
+- **The warning of a damaged `config.json` or `commit-messages.json` stays on screen**: *Repository refreshed* covered
+  it within a second; it is now said once the repository is read (after the check of a repository not trusted yet),
+  joined with any other warning of the start.
+- **A git command that fails without a message is named in the error**: the background fetch's read *git -c exited
+  with status 1*; it now names `fetch`.
 - **A repository with hundreds of submodules opens without the wait**: opening started three git processes for each
   submodule (the check before *Trust This Repository?*, then where it is and how far ahead or behind): about 1,800 with
   600 submodules, and *Loading* for about 29 seconds on our Windows machine. It now starts the same few whatever the
@@ -62,9 +131,9 @@ and stops if the section is missing.
   its settings are now read, and the question comes only if they run something or its folder was outside the repository.
 - **The check before *Trust This Repository?* no longer waits for good** on a submodule whose `.gitmodules` is a link to
   Git's own output: Git is stopped there after 10 seconds, the submodule is said not read, and the question comes.
-- **The blame of a long file scrolls**: every frame laid out every line of the file, so the blame of 100 000 lines drew
-  about one frame a second and held 1.6 GB; it now lays out the rows on screen (frames of about 1 ms, 63 MB).
-- **The blame is of the file on screen**: changing *Ignore whitespace and moved lines* over a commit's file showed the
+- **The blame of a long file scrolls**: every frame laid out every line of the file, so the blame of a file of many
+  thousand lines hardly moved and held a great deal of memory; it now lays out only the rows on screen.
+- **The blame is of the file on screen**: changing *Ignore whitespace and moves in blame (-w -M)* over a commit's file showed the
   working tree's blame; stepping to another file could leave *Loading Git Blame annotations...* for ever; a file
   changed on disk, or a new commit, left the old blame. The blame is now read again for what is shown, also after a
   refresh, and only when the file or `HEAD` changed. A file with no blame says why in its place (*This file is not
@@ -93,7 +162,7 @@ and stops if the section is missing.
 - **The Linux kernel's graph scrolls to its last commit**: a commit written in ISO-8859-1 (an `encoding` header, as
   191 of the kernel's from 2011) stopped the history read in the background, which then read every later page with
   `git log --skip`, slower and slower, never reaching the end. Such commits are now decoded as `git log` decodes them
-  (a byte per character), in the graph, a commit's details, a pull request's proposal and *Replace the Remote Branch*;
+  (a byte per character), in the graph, a commit's details, a pull request's proposal and *Force Push*;
   a commit in any other encoding (the kernel's 21 in ISO-8859-2) is converted by git, that commit alone, and the
   history goes on loading. The `encoding` header is found wherever it is among the headers, as git finds it.
 - **Commits read with git are UTF-8 whatever `i18n.logOutputEncoding` says**: with it set to another encoding, the
@@ -207,7 +276,9 @@ and stops if the section is missing.
   deleted the repository, its `.git` and its uncommitted work, and CtrlGit said only *Checked out*. The checkout is
   now refused before git runs, naming the repository (*Deinitialize it first if it is a submodule, or move it out*),
   as a Hard Reset is; so are *Create Branch Here…* with a checkout, Undo and Redo of a checkout or a reset, a drop of
-  commits, *Reset Local to Here* and the fast-forward after checking out a remote branch.
+  commits, *Reset Local to Here*, the fast-forward after checking out a remote branch and *Branch from Stash*. Not yet
+  *Check Out Pull Request* (its checkout is the forge's command line) nor *Update Submodule* inside a submodule: git
+  still deletes such a repository there.
 - ***Deinitialize Submodule…* and *Delete This Submodule…* name a repository in a folder the submodule tracks**: a
   repository there (a clone added with `git add -A`, a `git init` with commits of its own, sound or with a broken
   `.git`) or recorded with no `.gitmodules` entry went with the folder, history and all, unnamed and not in the bin.
@@ -274,7 +345,7 @@ and stops if the section is missing.
 - **A branch, never a tag or the stash of its name**: where a branch and a tag (or the stash) share a name, git takes
   the tag first, and these took the tag: *Pull From…* (which merged the tag and said it had pulled the branch),
   *Create Branch Here* and *Create Tag* on a branch, *Export Archive*, *Take File from Branch…*, *Range-Diff* and
-  *Add Worktree* from a branch. They now take the branch, and *Checkout Tag*, *Export Archive* and *Compare* on a tag
+  *Add Worktree* from a branch. They now take the branch, and *Check Out Tag (Detached HEAD)*, *Export Archive* and *Compare* on a tag
   take the tag beside a branch of its name.
 - **A branch a rebase in another worktree will move stays where it is**: a rebase started with `--update-refs` in
   another worktree moves the branches stacked on it when it ends, and git refuses to move or delete them meanwhile.

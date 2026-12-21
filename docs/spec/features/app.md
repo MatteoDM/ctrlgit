@@ -369,6 +369,7 @@ bar said.
   `exec.rs::a_token_given_as_the_user_of_a_url_is_not_shown_in_the_console`,
   `exec.rs::only_warnings_of_commands_that_worked_need_attention`, `exec.rs::a_stop_on_conflicts_is_not_an_error`,
   `exec.rs::app_git_console__entries_are_kept_in_the_order_of_their_ids`,
+  `exec.rs::app_git_console__a_silent_failure_names_the_command_after_its_options`,
   `console.rs::messages_are_kept_once_when_repeated_and_the_oldest_go_first`,
   `e2e_tests/tools.rs::e2e_console_resize_handle_stays_reachable_at_minimum_height`.
 
@@ -380,6 +381,8 @@ Acceptance:
       `ghp_…` is shown as `***`.
 - [ ] A command that failed is counted in *Errors & Warnings* and in the `⚠` of the status bar; a merge that stopped on
       conflicts is not.
+- [ ] A command that fails without a message is named in the error by its command, never by a `-c` before it:
+      *git rev-parse exited with status 1*.
 - [ ] After 121 commands the oldest is gone: the log keeps 120. Stdout is kept up to 8 000 bytes, stderr up to 4 000.
 - [ ] *Messages* lists what the status bar said, with its time; "Repository refreshed" said twice in a row is one row.
 
@@ -444,17 +447,25 @@ Console.
 - **Thread**: window; the classification looks at the first line only.
 - **After**: an ordinary message shows 5 seconds; a failure (first line starting `Could not `, `Failed `, `Error `,
   `Error:`, `Cannot `, `Unable `, or containing ` failed:`, ending ` failed`, starting `Push stopped`, …) in red and a
-  warning (a `post-checkout` hook that failed after a checkout) in yellow show 15 seconds, and as long as the pointer is
+  warning (a `post-checkout` hook that failed after a checkout, the merge tool's picks not saved) in yellow show 15
+  seconds, and as long as the pointer is
   on them. Its tooltip is the whole message, plus *Click to open the Git Console* for a failure or warning. Every
   message is also kept in the Git Console's *Messages* tab. Still on screen when another repository is shown, a message
   about the repository left is said again naming it (*Staged 3 files (in alpha)*), never as the next one's; one that
   names its repository already, one about no repository (the settings, the update check) and *Repository refreshed*
-  are not named. A message named so is still a failure or a warning as it was.
+  are not named. A message named so is still a failure or a warning as it was. A job of the repository left whose
+  *<job>… (in <name>)* is still on screen says how it ended, named the same way (*Staged 1 file (in <name>)*). The
+  message has the room between the left of the bar and its tools, the same during a merge, a rebase or `git am`; the
+  merge tool's *Your picks for '<file>' are not saved: …* takes up to three quarters of it, so what to do, at its end,
+  is read.
 - **Uses**: `app.git-console`.
 - **Tested by**: `e2e_tests/tools.rs::e2e_a_failure_in_the_status_bar_opens_the_git_console`,
   `e2e_tests/layout.rs::e2e_the_status_bar_shows_whole_what_the_bin_took`,
   `console.rs::messages_are_kept_once_when_repeated_and_the_oldest_go_first`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::app_status_message__the_last_sentence_of_the_repository_left_names_it`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::app_status_message__the_last_sentence_of_the_repository_left_names_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::app_status_message__a_job_of_the_repository_left_says_how_it_ended`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/layout.rs::app_status_message__e2e_a_failure_during_a_merge_has_the_bars_room`,
+  `layout.rs::app_status_message__e2e_the_warning_of_picks_not_saved_is_shown_whole`.
 
 Acceptance:
 
@@ -463,6 +474,10 @@ Acceptance:
 - [ ] A message of several lines is shown on one line, joined with ` · `.
 - [ ] *Staged 3 files* in A, then B shown from the cache: B's bar says *Staged 3 files (in alpha)*; C shown next, it
       still says *(in alpha)*, never *(in beta)*.
+- [ ] A job of A still running when B is shown, the bar saying *Staging… (in alpha)*: once it ends, the bar says its
+      outcome, *… (in alpha)*.
+- [ ] With a merge stopped in conflict, at 1100 px wide, *Could not discard 'reports/q4-summary.xlsx': it is in use*
+      shows whole on the bar.
 
 ### `app.startup-animation` — Startup animation
 

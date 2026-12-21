@@ -26,7 +26,9 @@ impl CtrlGitApp {
             ui.ctx().request_repaint();
         }
 
-        if let Some(hash) = self.blame_jump_commit.take() {
+        if let Some(hash) = self.blame_jump_commit.take()
+            && !self.merge_picks_stay()
+        {
             self.leave_file_view();
             self.editor_blame = file_reads::BlameView::default();
             self.editor_blame_active = false;
@@ -216,6 +218,18 @@ impl CtrlGitApp {
                         if std::mem::take(&mut self.inspector_state.message_height_changed) {
                             self.save_settings();
                         }
+                        // A file or a commit clicked in the panel shows instead of the merge tool.
+                        let shows_other = matches!(
+                            action,
+                            Some(
+                                InspectorAction::SelectFile(_)
+                                    | InspectorAction::OpenFileAsCommitted(_)
+                                    | InspectorAction::SelectWorkingFile { .. }
+                                    | InspectorAction::SelectConflictFile(_)
+                                    | InspectorAction::SelectCommit(_)
+                            )
+                        );
+                        let action = action.filter(|_| !(shows_other && self.merge_picks_stay()));
                         if let Some(action) = action {
                             match action {
                                 InspectorAction::SetFileView { tree } => self.set_file_view(tree),
@@ -443,21 +457,10 @@ impl CtrlGitApp {
                                 InspectorAction::TakeFileFromBranch(path) => {
                                     self.take_file_from_branch(path)
                                 }
-                                InspectorAction::ApplyStash(r) => {
-                                    self.run_git_action_async("Apply stash", move |root| stash_apply(&root, &r).map_err(|e| e.to_string()));
-                                }
-                                InspectorAction::PopStash(r) => {
-                                    self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &r).map_err(|e| e.to_string()));
-                                }
-                                InspectorAction::DropStash(r) => {
-                                    self.request_destructive(DestructiveAction::DropStash { stash_ref: r });
-                                }
-                                InspectorAction::BranchFromStash(r) => {
-                                    self.open_dialog(self.repo_root.clone(), PromptModal::BranchFromStash {
-                                        stash_ref: r,
-                                        branch_name: String::new(),
-                                    });
-                                }
+                                InspectorAction::ApplyStash(r) => self.apply_stash_shown(&r, false),
+                                InspectorAction::PopStash(r) => self.apply_stash_shown(&r, true),
+                                InspectorAction::DropStash(r) => self.drop_stash_shown(&r),
+                                InspectorAction::BranchFromStash(r) => self.branch_from_stash_shown(&r),
                                 InspectorAction::CopyHash(hash) => {
                                     ui.ctx().copy_text(hash.clone());
                                     let what = if hash.contains("..") {
@@ -714,9 +717,12 @@ impl CtrlGitApp {
                     let is_hex = self.is_hex_diff_active(diff, &file.path);
                     let sel_count = self.inspector_state.diff_selection.selected_changes;
                     let is_image = is_image_path(&file.path);
-                    // Nothing to blame, and no lit button to turn the blame off with.
+                    // Nothing to blame, and no lit button to turn the blame off with; nor the
+                    // pencil of the file before: an image showed as "not UTF-8 text" (review of
+                    // the 0.34, minor 9).
                     if is_hex || is_image {
                         self.diff_blame_active = false;
+                        self.diff_file_mode = false;
                     }
                     // A gitlink's lines are commits, not text: no line of them is staged or
                     // discarded (`git apply` of one changes nothing in the working tree, M24).
@@ -1567,21 +1573,10 @@ impl CtrlGitApp {
                                 paths: None,
                             });
                         }
-                        GraphAction::ApplyStash(ref_name) => {
-                            self.run_git_action_async("Apply stash", move |root| stash_apply(&root, &ref_name).map_err(|e| e.to_string()));
-                        }
-                        GraphAction::PopStash(ref_name) => {
-                            self.run_git_action_async("Pop stash", move |root| stash_pop(&root, &ref_name).map_err(|e| e.to_string()));
-                        }
-                        GraphAction::DropStash(ref_name) => {
-                            self.request_destructive(DestructiveAction::DropStash { stash_ref: ref_name });
-                        }
-                        GraphAction::BranchFromStashPrompt(ref_name) => {
-                            self.open_dialog(self.repo_root.clone(), PromptModal::BranchFromStash {
-                                stash_ref: ref_name,
-                                branch_name: String::new(),
-                            });
-                        }
+                        GraphAction::ApplyStash(ref_name) => self.apply_stash_shown(&ref_name, false),
+                        GraphAction::PopStash(ref_name) => self.apply_stash_shown(&ref_name, true),
+                        GraphAction::DropStash(ref_name) => self.drop_stash_shown(&ref_name),
+                        GraphAction::BranchFromStashPrompt(ref_name) => self.branch_from_stash_shown(&ref_name),
                         GraphAction::DeleteBranch(name) => {
                             self.delete_local_branch(name);
                         }

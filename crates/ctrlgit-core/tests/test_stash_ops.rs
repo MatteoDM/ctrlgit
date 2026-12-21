@@ -1,7 +1,10 @@
 #![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod common;
 
-use ctrlgit_core::ops::{stash_apply_file, stash_pop, stash_push};
+use ctrlgit_core::ops::{
+    PickedStash, apply_picked_stash, branch_from_picked_stash, drop_picked_stash, stash_apply_file,
+    stash_pop, stash_push,
+};
 use ctrlgit_core::types::FileChange;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -1534,4 +1537,129 @@ fn a_stash_of_1500_selected_files_is_one_stash_with_a_short_command_line() {
     assert_eq!(stashed.lines().count(), 1500);
     let left = git(repo.path(), &["diff", "--name-only"]);
     assert_eq!(left.lines().collect::<Vec<_>>(), names[1500..].to_vec());
+}
+
+/// Stashes A, B, C (A the newest), each with its own `a.txt`.
+fn three_stashes() -> TestRepo {
+    let repo = initialized_repo();
+    std::fs::write(repo.path().join("a.txt"), "base\n").unwrap();
+    git(repo.path(), &["add", "a.txt"]);
+    git(repo.path(), &["commit", "-qm", "a"]);
+    for name in ["C", "B", "A"] {
+        std::fs::write(repo.path().join("a.txt"), format!("work {name}\n")).unwrap();
+        git(repo.path(), &["stash", "push", "-q", "-m", name]);
+    }
+    repo
+}
+
+fn stashes_left(repo: &TestRepo) -> String {
+    git(repo.path(), &["stash", "list", "--format=%s"])
+        .lines()
+        .map(|line| line.rsplit(' ').next().unwrap_or_default().to_string())
+        .collect()
+}
+
+fn picked(repo: &TestRepo, shown: &str, message: &str) -> PickedStash {
+    PickedStash {
+        shown: shown.to_string(),
+        id: git(repo.path(), &["rev-parse", shown]).trim().to_string(),
+        message: message.to_string(),
+    }
+}
+
+/// `stash@{N}` moves with every push: the stash picked is found again where it is now
+/// (review of the 0.34, I3).
+#[test]
+fn stash_drop__the_stash_picked_is_dropped_where_it_is_now() {
+    let repo = three_stashes();
+    let root = repo.path().to_str().unwrap();
+    let b = picked(&repo, "stash@{1}", "On main: B");
+    std::fs::write(repo.path().join("a.txt"), "shell\n").unwrap();
+    git(repo.path(), &["stash", "push", "-q", "-m", "S"]);
+    assert_eq!(drop_picked_stash(root, &b).unwrap(), "stash@{2}");
+    assert_eq!(stashes_left(&repo), "SAC");
+}
+
+#[test]
+fn stash_drop__a_stash_no_longer_listed_is_refused() {
+    let repo = three_stashes();
+    let root = repo.path().to_str().unwrap();
+    let b = picked(&repo, "stash@{1}", "On main: B");
+    git(repo.path(), &["stash", "drop", "-q", "stash@{1}"]);
+    let refused = drop_picked_stash(root, &b).unwrap_err();
+    assert_eq!(
+        refused.to_string(),
+        "The stash 'On main: B' is no longer in the list: nothing was dropped."
+    );
+    assert_eq!(stashes_left(&repo), "AC");
+}
+
+#[test]
+fn stash_apply__the_stash_picked_is_applied_or_popped_where_it_is_now() {
+    let repo = three_stashes();
+    let root = repo.path().to_str().unwrap();
+    let c = picked(&repo, "stash@{2}", "On main: C");
+    git(repo.path(), &["stash", "drop", "-q", "stash@{0}"]);
+    apply_picked_stash(root, &c, true).unwrap();
+    assert_eq!(
+        std::fs::read_to_string(repo.path().join("a.txt")).unwrap(),
+        "work C\n"
+    );
+    assert_eq!(stashes_left(&repo), "B");
+}
+
+/// *Branch from Stash* where `HEAD` has a repository at a path the stash's commit has a file:
+/// git's checkout would delete the folder with the repository, its `.git` and its work, saying
+/// nothing. Refused before git runs, as every checkout is; no branch is made, the stash stays
+/// (review of the 0.34, I5).
+#[test]
+fn stash_branch__a_branch_whose_checkout_deletes_a_repository_is_refused() {
+    let repo = initialized_repo();
+    let root = repo.path().to_str().expect("UTF-8");
+    std::fs::write(repo.path().join("lib"), "a file\n").expect("write");
+    git(repo.path(), &["add", "lib"]);
+    git(repo.path(), &["commit", "-qm", "lib is a file"]);
+    std::fs::write(repo.path().join("tracked.txt"), "stashed\n").expect("write");
+    git(repo.path(), &["stash", "push", "-q", "-m", "work"]);
+    // `lib` becomes an embedded repository with work of its own.
+    git(repo.path(), &["rm", "-q", "lib"]);
+    let lib = repo.path().join("lib");
+    std::fs::create_dir_all(&lib).expect("lib");
+    git(&lib, &["init", "-q"]);
+    git(
+        &lib,
+        &[
+            "-c",
+            "user.name=Lib",
+            "-c",
+            "user.email=lib@example.invalid",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "lib",
+        ],
+    );
+    git(repo.path(), &["add", "lib"]);
+    git(repo.path(), &["commit", "-qm", "lib is a repository"]);
+    std::fs::write(lib.join("notes.txt"), "not committed\n").expect("write");
+    let stash = PickedStash {
+        shown: "stash@{0}".to_string(),
+        id: git(repo.path(), &["rev-parse", "stash@{0}"])
+            .trim()
+            .to_string(),
+        message: "On master: work".to_string(),
+    };
+
+    let refused = branch_from_picked_stash(root, "from-stash", &stash)
+        .expect_err("refused")
+        .to_string();
+    assert!(refused.contains("lib/"), "names it: {refused}");
+    assert!(lib.join(".git").exists(), "the repository stays");
+    assert_eq!(
+        std::fs::read_to_string(lib.join("notes.txt")).expect("its work"),
+        "not committed\n"
+    );
+    assert_eq!(git(repo.path(), &["branch", "--list", "from-stash"]), "");
+    assert_eq!(git(repo.path(), &["stash", "list"]).lines().count(), 1);
 }

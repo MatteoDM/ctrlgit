@@ -114,6 +114,9 @@ pub struct ConflictEditorState {
     pub versions: ConflictVersions,
     pub confirm_abort: bool,
     pub synthetic_conflict: bool,
+    /// The file on disk had no conflict marker and was not side A when opened: resolved since
+    /// git wrote it. The Output started from that text, with no side picked.
+    disk_text: bool,
     pub delete_on_resolution: Option<bool>,
     pub current_label: String,
     pub incoming_label: String,
@@ -130,6 +133,10 @@ pub struct ConflictEditorState {
     /// its picks and its Output stay as they are, since nothing done to them now would be
     /// written. Set by the app before each frame.
     pub being_written: bool,
+    /// What this file's Saves wrote or write, the newest last: a Save after one whose `git add`
+    /// git refused finds its own text on disk, never "another program's" (counter-review of
+    /// the 0.34 phase 9b).
+    pub saved_outputs: Vec<String>,
     /// Settings → AI Assistant turned Auto-resolve with AI off (or all of the AI): no button
     /// asks the AI. Set by the app before each frame.
     pub ai_off: bool,

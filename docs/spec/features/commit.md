@@ -202,7 +202,9 @@ the palette.
 - **Reads**: `commit-messages.json` beside `config.json` (version 2, `docs/spec/data.md`), read once at start. A
   file that cannot be read is copied aside (`commit-messages.<YYYYMMDD-HHMMSS>.json.bak`, the 10 latest kept) and the
   history starts empty; one over 4 MB or over its limits is copied aside, then trimmed; one over 64 MB is moved aside
-  unread: the status bar says these three, with the copy's path. One of a newer CtrlGit is copied aside, then read,
+  unread: the status bar says these three, with the copy's path, once the repository being opened is read (joined
+  with any other warning of the start, so *Repository refreshed* does not cover it). One of a newer CtrlGit is copied
+  aside, then read,
   without a word; one that is there but cannot be read (permissions, a lock) starts empty, is logged, and is not
   written over.
 - **Thread**: *window* in memory; the file is written on a thread of its own (`commit-message-history`), the newest
@@ -223,7 +225,8 @@ the palette.
   `src/commit_message/history.rs::commit_previous_messages__a_file_over_4_mb_loses_nothing`,
   `src/commit_message/history.rs::commit_previous_messages__a_file_too_large_to_read_is_moved_aside`,
   `src/commit_message/history.rs::commit_previous_messages__a_newer_versions_file_is_kept_aside_then_read`,
-  `src/commit_message/history.rs::commit_previous_messages__two_instances_keep_each_others_messages`.
+  `src/commit_message/history.rs::commit_previous_messages__two_instances_keep_each_others_messages`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/commit_box.rs::commit_previous_messages__e2e_the_warning_of_a_damaged_file_outlasts_the_first_read`.
 
 Acceptance:
 
@@ -234,7 +237,8 @@ Acceptance:
 - [ ] With no message in this repository the palette command is dimmed with *No commit message written in this
       repository yet*.
 - [ ] The messages of one repository never show in another.
-- [ ] A `commit-messages.json` that cannot be read leaves a dated copy beside it, and the status bar names it.
+- [ ] A `commit-messages.json` that cannot be read leaves a dated copy beside it, and the status bar names it; the
+      warning is still on the bar once the repository opened at start is read, also when it was not trusted yet.
 - [ ] A file over 4 MB is copied aside before its oldest messages are left out.
 - [ ] Two CtrlGit windows that each commit keep both messages in the file.
 
@@ -357,10 +361,11 @@ after it are written again with the same files, author and date.
   drops it with the rest."*; for an older commit *"This rewrites the commit and the N commits after it with new ids; their
   files do not change, and neither do your uncommitted changes."* and, when pushed, *"Already pushed: the branch will
   need a force push afterwards."* The button (*Save Message* / *Rewrite Commit*) waits for that read.
-- **Reads**: `git log -1 --format=%B <hash>`, and with an operation in progress whether the commit is the last one
-  and the rebase stopped at its `edit` (`ops::last_commit_reword`: `rebase-merge/amend` against `git rev-parse HEAD`,
-  and when they differ, after an amend at the stop, `git show -s --format='p %P' HEAD <amend>`: the same parents), on
-  the thread of the click; for an older commit, on a thread, `git rev-list --count <hash>..HEAD` and
+- **Reads**: `git log -1 --format=%B <hash>` (as every git CtrlGit starts, with `-c log.showSignature=false`: a
+  signed commit gives its message only, whatever the user's `log.showSignature`), and with an operation in progress
+  whether the commit is the last one and the rebase stopped at its `edit` (`ops::last_commit_reword`:
+  `rebase-merge/amend` against `git rev-parse HEAD`, and when they differ, after an amend at the stop, `git show -s
+  --format='p %P' HEAD <amend>`: the same parents), on the thread of the click; for an older commit, on a thread, `git rev-list --count <hash>..HEAD` and
   `git branch -r --contains <hash>`.
 - **Plan**: last commit: `git commit --amend --only --cleanup=whitespace -F -` (the message on standard input; what
   is staged stays staged). Older: `git rev-list --topo-order --reverse --ancestry-path <hash>..HEAD`, `git cat-file
@@ -402,7 +407,8 @@ after it are written again with the same files, author and date.
   `app/e2e_tests/rewrite.rs::commit_reword__e2e_the_last_commit_is_named_at_an_edit_stop_and_refused_during_a_merge`,
   `tests/reword_encodings.rs::commit_reword__latin1_commits_are_written_again_in_utf8_as_git_rebase_writes_them`,
   `tests/reword_encodings.rs::commit_reword__a_commit_in_another_encoding_or_another_commit_encoding_is_refused`,
-  `src/ops/tests.rs::commit_reword__a_commit_is_written_again_in_utf8_as_git_writes_it`.
+  `src/ops/tests.rs::commit_reword__a_commit_is_written_again_in_utf8_as_git_writes_it`,
+  `crates/ctrlgit-core/tests/log_show_signature.rs::commit_reword__a_signed_commit_with_log_show_signature_reads_its_own_message`.
 - **Differs**: no palette command edits the last commit's message, though it has a target without the mouse
   (`HEAD`): the feature-completeness skill (section 1) wants one; the entries are only the graph's menu
   (`graph/canvas.rs:3563`) and the inspector's commit (`inspector/mod.rs:1066`). *Git: Amend Last Commit…* also commits
@@ -423,6 +429,8 @@ Acceptance:
       staged, the status bar refuses it and HEAD does not move.
 - [ ] Rewording the oldest of three ISO-8859-1 commits writes the three as `git rebase -i` does, byte for byte but the
       committer: UTF-8, no `encoding` header.
+- [ ] With `log.showSignature=true` in the repository and signed commits, the message read for the dialog is the
+      commit's own (`third`), with no line of the signature's check; a drop of a signed commit there finishes.
 
 ### `commit.operation-message` — Message of a commit an operation stopped at
 

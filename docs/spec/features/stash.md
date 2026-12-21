@@ -260,10 +260,13 @@ Acceptance:
 Brings a stash's changes back into the working tree and keeps it in the list.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::stash_apply(root, ref_name) -> AppResult<()>`, through `applying_stash`, which
-  remembers an apply left in conflict for `stash.undo-apply`.
-- **Implemented in**: the `SidebarAction::ApplyStash`, `GraphAction::ApplyStash` and `InspectorAction::ApplyStash`
-  arms, and `PaletteCommand::StashApplyLatest` (`app/actions.rs`).
+- **Function**: `ctrlgit_core::ops::apply_picked_stash(root, stash: &PickedStash, pop: false) -> AppResult<()>` for a
+  stash picked on screen (`PickedStash::now` finds its place in the list now by its commit), then
+  `ctrlgit_core::ops::stash_apply(root, ref_name) -> AppResult<()>`, through `applying_stash`, which remembers an
+  apply left in conflict for `stash.undo-apply`; the palette's latest stash goes to `stash_apply` directly.
+- **Implemented in**: `CtrlGitApp::apply_stash_shown` and `picked_stash` (`app/actions.rs`), from the
+  `SidebarAction::ApplyStash`, `GraphAction::ApplyStash` and `InspectorAction::ApplyStash` arms;
+  `PaletteCommand::StashApplyLatest` (`app/actions.rs`).
 - **Entry points**: the sidebar row's *Apply Stash*; the graph stash row's *Apply Stash*; the inspector's **Apply
   Stash**; the WIP row's *Apply Latest Stash* and *Stashes (N)* → the stash → *Apply Stash*; the command palette (the
   latest stash).
@@ -273,7 +276,9 @@ Brings a stash's changes back into the working tree and keeps it in the list.
   --format=%H%x00%P%x00%s <stash> --`, the stash's files, and `git status --porcelain=v1 -z --untracked-files=all
   --ignored=matching --ignore-submodules=all -- <its files>` (in batches); nothing is remembered for a stash of more
   than 2,000 files, or when one of its files already differs from `HEAD`.
-- **Plan**: `git stash apply stash@{N}`.
+- **Plan**: for a stash picked on screen, `git stash list --format=%H` to find it by its commit, then `git stash apply
+  stash@{N}` at its place now (a stash pushed or dropped in a terminal meanwhile moves the places, not the pick); for
+  the latest stash, `git stash apply stash@{0}`.
 - **Thread**: background (`run_git_action_async`, cancellable).
 - **Danger**: None: git refuses to overwrite local changes of the stash's files.
 - **Undo**: when git left conflicts, `stash.undo-apply`; otherwise not by `undo.undo` (no `HEAD` move): discard the
@@ -283,15 +288,17 @@ Brings a stash's changes back into the working tree and keeps it in the list.
   the stash with N conflicted file(s): resolve it (them) (Resolve Conflicts); the stash stays in the list*: nothing is
   in progress to continue or abort. Applied in conflict in a repository not shown: *'<repo>': the stash was applied
   with N conflicted file(s): switch to it to resolve it (them)*.
-- **Refuses**: palette: "No stashes"; git's refusal of local changes in the way, as "Apply stash failed: …"; "A Git
-  operation is already running".
+- **Refuses**: palette: "No stashes"; a stash picked that is no longer listed: "Apply stash failed: The stash
+  '<message>' is no longer in the list: nothing was applied."; git's refusal of local changes in the way, as "Apply
+  stash failed: …"; "A Git operation is already running".
 - **Uses**: `conflict.list`, `conflict.resolve`, `stash.undo-apply`.
 - **Tested by**: `ctrlgit-core/src/ops/tests.rs::test_live_stash_operations`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_applied_onto_conflicts_shows_the_working_changes`,
   `ctrlgit-core/tests/test_stash_ops.rs::a_stash_applied_in_conflict_is_undone_and_kept`,
   `ctrlgit-core/tests/test_stash_ops.rs::a_stash_apply_is_not_remembered_over_the_users_own_files`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_apply__a_conflict_says_the_stash_stays_and_nothing_to_continue_or_abort`,
-  `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_apply__a_conflict_in_another_repository_names_it_without_continue_or_abort`.
+  `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_apply__a_conflict_in_another_repository_names_it_without_continue_or_abort`,
+  `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_apply__the_stash_picked_is_applied_or_popped_where_it_is_now`.
 
 Acceptance:
 
@@ -304,6 +311,9 @@ Acceptance:
       conflicted file: switch to it to resolve it*.
 - [ ] An apply over a file of the stash the user had changed before is not remembered: *Undo Stash Apply…* is not
       offered afterwards.
+- [ ] *Apply Stash* on B at `stash@{1}`, after a stash pushed in a terminal moved B to `stash@{2}`: B is applied, not
+      the stash now at `stash@{1}`; B dropped in a terminal instead, nothing is applied and the status bar says *The
+      stash '<message>' is no longer in the list: nothing was applied.*
 - [ ] With no stash, the command is listed dimmed with "No stashes".
 
 ### `stash.pop` — Pop a stash
@@ -312,10 +322,12 @@ Brings a stash's changes back and removes it from the list, as `git stash pop` d
 conflicts).
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::stash_pop(root, ref_name) -> AppResult<()>`, through `applying_stash` as
-  `stash.apply`.
-- **Implemented in**: the action bar's **Pop** (`app.rs`), the `SidebarAction::PopStash`, `GraphAction::PopStash` and
-  `InspectorAction::PopStash` arms, and `PaletteCommand::StashPop` (`app/actions.rs`).
+- **Function**: `ctrlgit_core::ops::apply_picked_stash(root, stash: &PickedStash, pop: true) -> AppResult<()>` for a
+  stash picked on screen, then `ctrlgit_core::ops::stash_pop(root, ref_name) -> AppResult<()>`, through
+  `applying_stash` as `stash.apply`; the latest stash goes to `stash_pop` directly.
+- **Implemented in**: the action bar's **Pop** (`app.rs`), `CtrlGitApp::apply_stash_shown` (`app/actions.rs`) from its
+  *Pop specific stash:* menu and the `SidebarAction::PopStash`, `GraphAction::PopStash` and `InspectorAction::PopStash`
+  arms, and `PaletteCommand::StashPop` (`app/actions.rs`).
 - **Entry points**: the action bar's **Pop** (the latest stash; right-click: *Pop specific stash:* with *Pop
   'stash@{N}' (message)* for each); the sidebar row's *Pop Stash*; the graph stash row's *Pop Stash*; the
   inspector's **Pop Stash**; the WIP row's *Pop Latest Stash* and *Stashes (N)* → the stash → *Pop Stash*; the command
@@ -323,7 +335,8 @@ conflicts).
 - **Commands**: `PaletteCommand::StashPop`
 - **Offered when**: there is a stash; the **Pop** button is disabled with *No stashes saved* otherwise.
 - **Reads**: as `stash.apply`.
-- **Plan**: `git stash pop stash@{N}`.
+- **Plan**: for a stash picked on screen, `git stash list --format=%H` to find it by its commit, then `git stash pop
+  stash@{N}` at its place now; for the latest stash (**Pop**, the palette), `git stash pop stash@{0}`.
 - **Thread**: background (`run_git_action_async`, cancellable).
 - **Danger**: None: the stash is removed only once applied without conflict.
 - **Undo**: not by `undo.undo`; a popped stash is found again with *Find dropped stashes* (`reflog.lost-commits`,
@@ -331,11 +344,15 @@ conflicts).
 - **After**: *Pop stash completed*; the working changes it brought are selected. Left in conflict, git keeps the
   stash, and the status says *Applied the stash with N conflicted file(s) and kept it, as git does: resolve it (them)
   (Resolve Conflicts), then drop the stash*; the rest as `stash.apply`.
-- **Refuses**: palette: "No stashes"; git's refusals as "Pop stash failed: …"; "A Git operation is already running".
+- **Refuses**: palette: "No stashes"; a stash picked that is no longer listed: "Pop stash failed: The stash '<message>'
+  is no longer in the list: nothing was popped."; git's refusals as "Pop stash failed: …"; "A Git operation is already
+  running".
 - **Uses**: `stash.apply`, `stash.undo-apply`, `reflog.lost-commits`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_toolbar_stash_then_pop_restores_the_change`,
   `ctrlgit-core/tests/test_stash_ops.rs::an_autostash_never_pops_a_stash_of_the_user`,
-  `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_pop__a_conflict_says_the_stash_is_kept_and_to_drop_it_once_resolved`.
+  `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_pop__a_conflict_says_the_stash_is_kept_and_to_drop_it_once_resolved`,
+  `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_apply__the_stash_picked_is_applied_or_popped_where_it_is_now`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_pop__e2e_the_stash_clicked_is_popped_after_a_drop_elsewhere`.
 
 Acceptance:
 
@@ -346,6 +363,8 @@ Acceptance:
 - [ ] A pop that conflicts leaves the stash in `git stash list` and says *Applied the stash with 2 conflicted files and
       kept it, as git does: resolve them (Resolve Conflicts), then drop the stash*.
 - [ ] With no stash, **Pop** is disabled and *Git: Pop Latest Stash* is dimmed with "No stashes".
+- [ ] B's menu open at `stash@{1}`, `stash@{0}` dropped in a terminal, then *Pop Stash*: B is popped, now at
+      `stash@{0}`, and the stash after it stays.
 
 ### `stash.apply-file` — Apply one file from a stash
 
@@ -393,43 +412,61 @@ Acceptance:
 Removes a stash from the list, or several picked together, after asking.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::stash_drop(root, ref_name) -> AppResult<()>`, once per stash for several.
-- **Implemented in**: `CtrlGitApp::request_destructive` with `DestructiveAction::DropStash` and
-  `DestructiveAction::DropStashes` (`app.rs`), run by `run_destructive` (`app/prompt_modal.rs`).
+- **Function**: `ctrlgit_core::ops::drop_picked_stash(root, stash: &PickedStash) -> AppResult<String>` (the place it
+  had), which finds the stash by its commit (`PickedStash::now`) and runs `stash_drop(root, ref_name)`; once per stash
+  for several.
+- **Implemented in**: `CtrlGitApp::drop_stash_shown` and `picked_stash` (`app/actions.rs`),
+  `CtrlGitApp::request_destructive` with `DestructiveAction::DropStash` and `DestructiveAction::DropStashes` (`app.rs`;
+  several stashes are picked by their commits, `SidebarAction::DropStashes`), run by `run_destructive`
+  (`app/prompt_modal.rs`).
 - **Entry points**: the sidebar row's *Drop Stash…*; the graph stash row's *Drop Stash…*; the inspector's *Drop
   Stash…*; the WIP row's *Stashes (N)* → the stash → *Drop Stash…*; several stashes picked in the sidebar (`Ctrl+Click`,
   `Shift+Click`): right-click one for *Drop N Stashes…*, or press `Delete`; the command palette (*Git: Drop Stash…*,
   then the stash, by its message and ref).
 - **Commands**: `PaletteCommand::DropStash`
-- **Asks**: **Drop Stash**: "Drop stash@{N}? Its changes will be permanently removed from the stash list." with **Drop
-  stash**; **Drop Stashes**: "Drop N stashes (stash@{1}, stash@{2})? Their changes will be permanently removed from
-  the stash list." with **Drop stashes**.
-- **Plan**: `git stash drop stash@{N}`; for several, one per stash, from the highest index down (each drop renumbers
-  the stashes after it).
+- **Asks**: **Drop Stash**: "Drop stash@{N} (<message>)? Its changes will be permanently removed from the stash
+  list." with **Drop stash**; **Drop Stashes**: "Drop N stashes (stash@{1} (<message>), stash@{2} (<message>))? Their
+  changes will be permanently removed from the stash list." with **Drop stashes**.
+- **Plan**: `git stash list --format=%H` to find the stash asked about by its commit, then `git stash drop stash@{N}`
+  at its place now; for several, the same for each in turn, each found again just before its drop (the drops before
+  it renumber the others). A stash pushed or dropped in a terminal while the question is open moves the places, not
+  the stashes dropped.
 - **Thread**: background, a queued job.
 - **Danger**: Destructive, because the stash's changes leave the list: confirmed unless `ctrlgit.confirm.dropStash` is
   off (*Drop Stash* in Settings → Confirmations).
 - **Undo**: not by `undo.undo`; the dropped stash is found again with *Find dropped stashes*
   (`reflog.lost-commits`) and *Restore to Stash List* (`git stash store`).
-- **After**: *Dropped stash@{N}*; for several *Dropped stashes: N* (or *Dropped stashes: K of N; not done: …*); the
-  picks are cleared and the row now in the dropped one's place is selected.
-- **Refuses**: git's own refusal, as "Drop stash failed: …".
+- **After**: *Dropped stash@{N} (<message>)*; for several *Dropped stashes: N* (or *Dropped stashes: K of N; not done:
+  …*); the picks are cleared and the row now in the dropped one's place is selected. Stashes picked together stay
+  picked when a stash pushed or dropped in a terminal moves them in the list.
+- **Refuses**: a stash no longer listed: "Drop stash failed: The stash '<message>' is no longer in the list: nothing
+  was dropped."; git's own refusal, as "Drop stash failed: …".
 - **Settings**: `ctrlgit.confirm.dropStash`.
 - **Uses**: `stash.list`, `reflog.lost-commits`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_sidebar_drop_stash_is_confirmed_before_it_runs`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_sidebar_picked_stashes_are_dropped_together`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_dropped_stash_is_found_and_put_back_in_the_list`,
-  `ctrlgit-ui/src/app/e2e_tests/palette.rs::stash_drop__e2e_the_palette_drops_a_stash_and_deletes_a_tag_asking_first`.
+  `ctrlgit-ui/src/app/e2e_tests/palette.rs::stash_drop__e2e_the_palette_drops_a_stash_and_deletes_a_tag_asking_first`,
+  `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_drop__the_stash_picked_is_dropped_where_it_is_now`,
+  `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_drop__a_stash_no_longer_listed_is_refused`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_drop__e2e_the_stash_asked_about_is_dropped_after_a_push_from_a_terminal`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_drop__e2e_stashes_picked_together_stay_picked_after_a_push_from_a_terminal`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_drop__e2e_the_palettes_pick_follows_the_stash_after_a_push_from_a_terminal`.
 
 Acceptance:
 
-- [ ] *Drop Stash* on `stash@{0}` opens **Drop Stash** with "Drop stash@{0}? Its changes will be permanently removed
-      from the stash list."; **Drop stash** runs `git stash drop stash@{0}` and the list is empty.
-- [ ] Picking `stash@{1}` and `stash@{2}` and pressing `Delete` asks once, then runs `git stash drop stash@{2}` before
-      `git stash drop stash@{1}`.
+- [ ] *Drop Stash* on `stash@{0}` opens **Drop Stash** with "Drop stash@{0} (<message>)? Its changes will be
+      permanently removed from the stash list."; **Drop stash** runs `git stash drop stash@{0}` and the list is empty.
+- [ ] Picking `stash@{1}` and `stash@{2}` and pressing `Delete` asks once, then drops those two stashes and no other.
+- [ ] *Drop Stash…* on B at `stash@{1}`, then a stash pushed in a terminal while the question is open: **Drop stash**
+      drops B, now at `stash@{2}`; the stash now at `stash@{1}` stays.
+- [ ] Two stashes picked together, then a stash pushed in a terminal: the same two stay picked, and *Drop Stashes*
+      drops them.
+- [ ] A stash dropped in a terminal while its question is open: **Drop stash** drops nothing and says *Drop stash
+      failed: The stash '<message>' is no longer in the list: nothing was dropped.*
 - [ ] With `ctrlgit.confirm.dropStash` off, *Drop Stash* drops at once.
 - [ ] *Git: Drop Stash…* lists the stashes; picking one asks **Drop Stash** first. With no stash it says *No
-      stashes*.
+      stashes*. A stash pushed in a terminal while the list is open: the stash picked is the one asked about.
 - [ ] A dropped stash is listed by *Find dropped stashes* and *Restore to Stash List* puts it back at `stash@{0}` with
       its message.
 
@@ -471,24 +508,33 @@ Creates a branch at the commit a stash was saved on, checks it out and applies t
 does (the stash is dropped when it applies).
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::stash_branch(root, branch_name, ref_name) -> AppResult<()>`.
-- **Implemented in**: `PromptModal::BranchFromStash` (`app/prompt_modal.rs`), a queued job with
-  `JobFollowUp::Checkout`.
+- **Function**: `ctrlgit_core::ops::branch_from_picked_stash(root, branch_name, stash: &PickedStash) -> AppResult<()>`,
+  which finds the stash by its commit (`PickedStash::now`) and runs `stash_branch(root, branch_name, ref_name)`.
+- **Implemented in**: `CtrlGitApp::branch_from_stash_shown` and `picked_stash` (`app/actions.rs`);
+  `PromptModal::BranchFromStash` (`app/prompt_modal.rs`), a queued job with `JobFollowUp::Checkout`.
 - **Entry points**: the sidebar row's *Branch from Stash...*; the graph stash row's *Branch from 'stash@{N}'...*; the
   inspector's *Branch from stash*; the WIP row's *Stashes (N)* → *Branch from stash...*.
-- **Asks**: **Branch from Stash**: "Create and checkout a new branch starting from stash@{N}", *New Branch Name:*
-  (empty, checked as a branch name as it is typed); **Create Branch**, enabled once the name is valid, or `Enter`.
-- **Plan**: `git stash branch <name> stash@{N}`.
+- **Asks**: **Branch from Stash**: "Create and checkout a new branch starting from stash@{N} (<message>)", *New Branch
+  Name:* (empty, checked as a branch name as it is typed); **Create Branch**, enabled once the name is valid, or
+  `Enter`.
+- **Plan**: `git stash list --format=%H` to find the stash by its commit; the check that the checkout deletes no
+  repository (`working_tree_guard::refuse_repositories_a_move_deletes`, one `git diff-tree HEAD stash@{N}^1`, as
+  `branch.checkout`); then `git stash branch <name> stash@{N}` at the stash's place now.
 - **Thread**: background, a queued job.
 - **Danger**: None.
 - **Undo**: not as one action: the checkout is a checkout, and the stash dropped is found again with *Find dropped
   stashes* (`reflog.lost-commits`).
-- **After**: *Created and checked out '<name>' from stash@{N}*.
-- **Refuses**: an invalid or taken name keeps **Create Branch** disabled with the reason under the field; git's
-  refusal as "Branch from stash failed: …".
+- **After**: *Created and checked out '<name>' from stash@{N} (<message>)*.
+- **Refuses**: an invalid or taken name keeps **Create Branch** disabled with the reason under the field; a stash no
+  longer listed: "Could not create a branch from the stash: The stash '<message>' is no longer in the list: no branch
+  was created."; a repository where the stash's commit has a file, and `HEAD` a gitlink whose folder holds a
+  repository: "Could not create a branch from the stash: '<path>/' is a Git repository where 'stash@{N}^1' has a file:
+  git would delete it with its uncommitted work …", before git runs, no branch made and the stash kept; git's refusal
+  as "Could not create a branch from the stash: …".
 - **Uses**: `branch.create`, `branch.checkout`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_branch_from_a_stash_takes_its_changes_and_drops_it`,
-  `ctrlgit-core/src/ops/tests.rs::test_live_stash_operations`.
+  `ctrlgit-core/src/ops/tests.rs::test_live_stash_operations`,
+  `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_branch__a_branch_whose_checkout_deletes_a_repository_is_refused`.
 - **Differs**: no palette command for the latest stash (`feature-completeness` rule 1),
   `crates/ctrlgit-ui/src/modals/command_palette.rs:472-477`.
 
@@ -498,6 +544,8 @@ Acceptance:
 - [ ] The name `from-stash` and **Create Branch** run `git stash branch from-stash stash@{0}`: `from-stash` is checked
       out with the stash's changes and `git stash list` is empty.
 - [ ] A name already taken by a branch keeps **Create Branch** disabled.
+- [ ] `HEAD` with a repository at `lib/` and the stash's commit with a file `lib`: *Branch from Stash* is refused before
+      git runs; no branch is made, the repository and the stash stay.
 
 ### `stash.export-patch` — Export a stash as a patch
 

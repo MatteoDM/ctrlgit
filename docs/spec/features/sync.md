@@ -62,7 +62,10 @@ current; it never asks anything.
   in the repository, no Performance Report measures (the fetch runs when it ends), and it has a remote. Only the
   repository shown is fetched.
 - **Reads**: an `Instant` per frame, no git and no file.
-- **Plan**: `git fetch --all --no-write-fetch-head --quiet [--prune]`, with git's prompts off; then `git ls-remote
+- **Plan**: `git -c fetch.recurseSubmodules=false fetch --all --no-write-fetch-head --quiet [--prune]`, with git's
+  prompts off: the background fetch never fetches inside submodules (over `submodule.recurse` and
+  `fetch.recurseSubmodules`), so a submodule's own settings and hooks never run unasked; its commits come with *Update
+  Submodule* (`submodule.update`) or the user's own Fetch or Pull (`sync.fetch`, `sync.pull`); then `git ls-remote
   --tags <remote>` for each remote (`tag.remote-tags`), also when the fetch failed for one of them, as `sync.fetch`
   does (the remote that failed is not asked again).
 - **Thread**: background, on a thread of its own, after the writes queued in the repository and never beside one;
@@ -86,7 +89,8 @@ current; it never asks anything.
   `e2e_tests/perf_report.rs::e2e_the_performance_report_holds_the_background_fetch_until_it_ends`,
   `refresh_ops.rs::tag_remote_tags__a_background_fetch_failing_for_one_remote_still_lists_the_others`,
   `e2e_tests/remote_tags.rs::tag_delete__a_tag_deleted_from_the_graph_stays_as_the_remotes_after_a_failed_background_fetch`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::sync_background_fetch__a_fetch_of_the_repository_left_keeps_it_busy_and_not_the_one_shown`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::sync_background_fetch__a_fetch_of_the_repository_left_keeps_it_busy_and_not_the_one_shown`,
+  `crates/ctrlgit-core/tests/refresh_ops.rs::sync_background_fetch__never_fetches_inside_a_submodule`.
 
 Acceptance:
 
@@ -97,6 +101,8 @@ Acceptance:
 - [ ] A force push with lease after a background fetch still refuses the commits the branch never had.
 - [ ] With A's background fetch running and B shown, B is not busy and its bar has no *Background fetch*; A is busy
       until the fetch ends.
+- [ ] With `submodule.recurse=true` and `fetch.recurseSubmodules=true` in the repository, a background fetch leaves the
+      remote branches of a submodule as they were; the user's Fetch then updates them.
 
 ### `sync.fetch-button` — The Fetch button and its arrow
 

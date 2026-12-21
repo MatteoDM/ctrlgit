@@ -228,8 +228,9 @@ commands.
 - **R9.1** Every git CtrlGit starts goes through `ctrlgit_core::git::exec` (`git_exec`, `git_exec_stdin`,
   `git_exec_without_prompts`, …), which logs it to the Git Console, sets `GIT_TERMINAL_PROMPT=0`, lets git and ssh ask
   in CtrlGit's dialog or forbids them to ask (`askpass`), applies the SSH mode (`ssh::apply`), forces English messages,
-  hides the console window on Windows, turns the file system monitor off (`-c core.fsmonitor=false`, decision D13) and
-  gives read-only commands `GIT_OPTIONAL_LOCKS=0` (`is_read_only`). A
+  hides the console window on Windows, turns the file system monitor off (`-c core.fsmonitor=false`, decision D13),
+  keeps the check of signatures out of what `git log` and `git show` print (`-c log.showSignature=false`; both but
+  for `git config`) and gives read-only commands `GIT_OPTIONAL_LOCKS=0` (`is_read_only`). A
   `Command::new(git)` built elsewhere (the clone) calls the same functions. *Source: the `add-git-operation` and
   `git-semantics` skills.* *Followed; tests: `every_mode_reaches_the_commands_the_user_runs_and_the_background_ones`
   (`tests/ssh_mode.rs`), `apps/ctrlgit/tests/askpass.rs`.*

@@ -275,6 +275,7 @@ fn uses_index_versions_for_conflicts_without_text_markers() {
         working_error: None,
         whole_conflicts: None,
         symbolic_link: false,
+        marker_size: 7,
         stages: Default::default(),
     };
     let state = ConflictEditorState::new("file.txt".into(), versions);

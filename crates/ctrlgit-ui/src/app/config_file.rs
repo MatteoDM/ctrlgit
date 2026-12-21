@@ -34,6 +34,11 @@ impl CtrlGitApp {
         match ctrlgit_core::config::retry_reading_config(&mut self.config) {
             Ok(problem) => {
                 self.settings_state.sync_inputs_from_config(&self.config);
+                // What the window took from the defaults at its start, as the file has it now:
+                // left as they were, the next frame wrote them over the file's (review of the
+                // 0.34, minor 23). The repository tabs are not given back (`docs/ROADMAP.md`).
+                self.graph_columns_from_config();
+                self.sidebar_state.take_saved_sections(&self.config);
                 self.settings_state.save_error = None;
                 let read = format!(
                     "Read the settings from {}: they are saved again.",

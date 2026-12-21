@@ -16,6 +16,7 @@ fn versions(working: &str) -> ConflictVersions {
         working_error: None,
         whole_conflicts: None,
         symbolic_link: false,
+        marker_size: 7,
         stages: Default::default(),
     }
 }

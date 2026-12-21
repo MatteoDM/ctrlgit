@@ -179,6 +179,75 @@ pub fn stash_asked(
     super::working_tree_guard::stash_asked(root, include_untracked, shown, nothing_done)
 }
 
+/// A stash as the user picked it on screen. `stash@{N}` is a place in the list, which every
+/// push, pop or drop moves; the stash's commit does not: the action finds it again just before
+/// it runs (review of the 0.34, I3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedStash {
+    /// `stash@{N}` as the list showed it.
+    pub shown: String,
+    /// The stash's commit; empty when the list did not have it (then `shown` is used as is).
+    pub id: String,
+    /// Its message, as the list showed it.
+    pub message: String,
+}
+
+impl PickedStash {
+    /// `stash@{N}` with the stash picked's place in the list now. Refused when it is no longer
+    /// listed: `nothing_done` says what did not happen ("nothing was dropped").
+    pub fn now(&self, root: &str, nothing_done: &str) -> AppResult<String> {
+        if self.id.is_empty() {
+            return Ok(self.shown.clone());
+        }
+        let listed = git_exec(root, &["stash", "list", "--format=%H"])?;
+        match listed.lines().position(|id| id.trim() == self.id) {
+            Some(at) => Ok(format!("stash@{{{at}}}")),
+            None => Err(AppError::Refused(format!(
+                "The stash '{}' is no longer in the list: {nothing_done}.",
+                self.message
+            ))),
+        }
+    }
+
+    /// How the questions name it: `stash@{1} (On main: work in progress)`.
+    pub fn named(&self) -> String {
+        if self.message.is_empty() {
+            self.shown.clone()
+        } else {
+            format!("{} ({})", self.shown, self.message)
+        }
+    }
+}
+
+/// Applies (or with `pop`, pops) the stash picked, where it is listed now.
+pub fn apply_picked_stash(root: &str, stash: &PickedStash, pop: bool) -> AppResult<()> {
+    if pop {
+        stash_pop(root, &stash.now(root, "nothing was popped")?)
+    } else {
+        stash_apply(root, &stash.now(root, "nothing was applied")?)
+    }
+}
+
+/// Drops the stash picked, where it is listed now; returns the place it had.
+pub fn drop_picked_stash(root: &str, stash: &PickedStash) -> AppResult<String> {
+    let at = stash.now(root, "nothing was dropped")?;
+    stash_drop(root, &at)?;
+    Ok(at)
+}
+
+/// `git stash branch` of the stash picked, where it is listed now.
+pub fn branch_from_picked_stash(
+    root: &str,
+    branch_name: &str,
+    stash: &PickedStash,
+) -> AppResult<()> {
+    stash_branch(
+        root,
+        branch_name,
+        &stash.now(root, "no branch was created")?,
+    )
+}
+
 pub fn stash_apply(root: &str, ref_name: &str) -> AppResult<()> {
     not_an_option(ref_name, "stash")?;
     applying_stash(root, ref_name, || {
@@ -1240,9 +1309,18 @@ pub fn stash_store(root: &str, commit: &str, message: &str) -> AppResult<()> {
     Ok(())
 }
 
+/// `git stash branch <branch> <stash>`: a branch at the commit the stash was made on, checked
+/// out, and the stash popped there. Not over a repository the checkout would delete (where
+/// `HEAD` has a submodule and that commit a file at its path), refused first as every checkout
+/// of CtrlGit's is (review of the 0.34, I5).
 pub fn stash_branch(root: &str, branch_name: &str, ref_name: &str) -> AppResult<()> {
     not_an_option(branch_name, "branch name")?;
     not_an_option(ref_name, "stash")?;
+    super::working_tree_guard::refuse_repositories_a_move_deletes(
+        root,
+        &format!("{ref_name}^1"),
+        false,
+    )?;
     git_exec(root, &["stash", "branch", branch_name, ref_name])?;
     Ok(())
 }

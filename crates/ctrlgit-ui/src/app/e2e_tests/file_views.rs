@@ -444,7 +444,10 @@ fn diff_file_view__e2e_a_file_closed_frees_its_text() {
         assert!(text.upgrade().is_some_and(|text| text.contains("one")));
         d.app.close_file_view();
         d.settle();
-        assert_eq!(text.strong_count(), 0);
+        // The syntax colouring's thread holds the text while its job waits or runs, and lets it
+        // go when it sees no view wants it (`syntax::run_job`): on a loaded runner after the
+        // frames of `settle` (review of the 0.34, minor 35).
+        d.run_until("the text freed", |_| text.strong_count() == 0);
 
         // The other ways out: the graph, the working changes, the reflog, its own tab.
         for way in ["Graph", "Changes", "reflog", "a.txt"] {
@@ -463,7 +466,9 @@ fn diff_file_view__e2e_a_file_closed_frees_its_text() {
             }
             d.settle();
             assert_eq!(d.app.editor_file_path, None, "{way}");
-            assert_eq!(text.strong_count(), 0, "{way}");
+            d.run_until(&format!("the text freed by {way}"), |_| {
+                text.strong_count() == 0
+            });
             d.app.active_tab = AppTab::Graph;
         }
     });

@@ -764,7 +764,11 @@ fn e2e_the_same_question_is_asked_once_and_focused_each_time() {
             // its Cancel focused, so Enter cancels both.
             let drop = |stash: &str| PromptModal::DestructiveConfirm {
                 action: DestructiveAction::DropStash {
-                    stash_ref: stash.to_string(),
+                    stash: ctrlgit_core::ops::PickedStash {
+                        shown: stash.to_string(),
+                        id: String::new(),
+                        message: String::new(),
+                    },
                 },
                 read: GuardRead::NotAsked,
             };

@@ -35,8 +35,23 @@ impl ConflictEditorState {
             .iter()
             .filter(|piece| matches!(piece, ConflictPiece::Conflict { .. }))
             .count();
+        // Resolved on disk since git wrote it (in another editor, or by rerere), with no marker
+        // left, of the size git writes in this file either: the Output starts from that text,
+        // no side picked. Side A is picked for the user
+        // only when the file is side A, as git leaves it for a path marked `-merge` (review of
+        // the 0.34, B2; decision of Matteo of 20/12/2026).
+        let disk_text = synthetic_conflict
+            && versions.current.is_some()
+            && versions.incoming.is_some()
+            && versions.working.as_deref().is_some_and(|working| {
+                !same_text(working, versions.current.as_deref().unwrap_or_default())
+                    && !ctrlgit_core::mergetool::has_conflict_markers_of_size(
+                        working,
+                        versions.marker_size,
+                    )
+            });
         let mut choices = vec![Vec::new(); conflict_count];
-        if let (true, Some(first)) = (synthetic_conflict, choices.first_mut()) {
+        if let (true, false, Some(first)) = (synthetic_conflict, disk_text, choices.first_mut()) {
             let count = split_lines(versions.current.as_deref()).len();
             *first = (0..count)
                 .map(|index| LineRef {
@@ -61,6 +76,7 @@ impl ConflictEditorState {
             versions,
             confirm_abort: false,
             synthetic_conflict,
+            disk_text,
             delete_on_resolution: None,
             current_label: "Current (ours)".to_string(),
             incoming_label: "Incoming (theirs)".to_string(),
@@ -68,6 +84,7 @@ impl ConflictEditorState {
             external_running: false,
             version_running: false,
             being_written: false,
+            saved_outputs: Vec::new(),
             ai_off: false,
             file_position: None,
             pending_pane_y: None,
@@ -139,8 +156,35 @@ impl ConflictEditorState {
         ];
         state.rows = Arc::from(rows);
         state.rebuild_proposal();
+        if disk_text && let Some(working) = state.versions.working.clone() {
+            state.proposal = working;
+        }
         state.remember_as_opened();
         state
+    }
+
+    /// Whether the Output is still the file as it was on disk when opened, resolved there
+    /// ([`Self::disk_text`]): *Save* keeps it, and a tick of A or B replaces it.
+    pub fn shows_disk_text(&self) -> bool {
+        self.disk_text
+            && self.proposal == self.opened_proposal
+            && self.choices == self.opened_picks.0
+    }
+
+    /// Before a pick: the text from disk leaves the Output, which the picks build again.
+    fn leave_disk_text(&mut self) {
+        if self.shows_disk_text() {
+            self.rebuild_proposal();
+        }
+    }
+
+    /// Per conflict, whether text typed in it locks its A/B lines: none while the Output is the
+    /// text from disk, which a tick replaces.
+    pub(super) fn locked_conflicts(&self) -> Vec<bool> {
+        if self.shows_disk_text() {
+            return vec![false; self.conflict_count()];
+        }
+        self.current_layout().edited.clone()
     }
 
     /// The Output and the picks as they are now are the file as opened: no work of the user's.
@@ -176,6 +220,10 @@ impl ConflictEditorState {
         self.delete_on_resolution = None;
         self.ai = AiMerge::default();
         self.rebuild_proposal();
+        if self.disk_text {
+            // The file as it was on disk when opened, which the picks do not make.
+            self.proposal.clone_from(&self.opened_proposal);
+        }
         self.fresh_output = true;
         self.focus_request = true;
     }
@@ -334,11 +382,13 @@ impl ConflictEditorState {
     /// Whether text typed in the output changed this conflict's lines. Its A/B selections are
     /// then locked, so they do not overwrite what was typed; the other conflicts stay pickable.
     pub fn is_locked(&self, conflict: usize) -> bool {
-        self.current_layout()
-            .edited
-            .get(conflict)
-            .copied()
-            .unwrap_or(false)
+        !self.shows_disk_text()
+            && self
+                .current_layout()
+                .edited
+                .get(conflict)
+                .copied()
+                .unwrap_or(false)
     }
 
     /// Saving needs every conflict resolved and no conflict marker typed by hand. An unresolved
@@ -475,6 +525,7 @@ impl ConflictEditorState {
         if self.being_written || conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
+        self.leave_disk_text();
         self.choices[conflict] = self.combined_lines(conflict);
         self.completed[conflict] = true;
         self.delete_on_resolution = None;
@@ -510,6 +561,7 @@ impl ConflictEditorState {
         if self.being_written || conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
+        self.leave_disk_text();
         self.set_side(conflict, side, self.taken(conflict, side) != Taken::All);
         self.apply_selections();
     }
@@ -520,7 +572,8 @@ impl ConflictEditorState {
         if self.being_written {
             return;
         }
-        let locked = self.current_layout().edited.clone();
+        let locked = self.locked_conflicts();
+        self.leave_disk_text();
         let take = self.taken_everywhere(side, &locked) != Taken::All;
         for conflict in unlocked(self.conflict_count(), &locked) {
             if !take || self.taken(conflict, side) != Taken::All {
@@ -553,6 +606,7 @@ impl ConflictEditorState {
         if self.being_written || conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
+        self.leave_disk_text();
         let choices = &mut self.choices[conflict];
         if let Some(position) = choices.iter().position(|choice| *choice == line) {
             choices.remove(position);
@@ -568,6 +622,7 @@ impl ConflictEditorState {
         if self.being_written || conflict >= self.conflict_count() || self.is_locked(conflict) {
             return;
         }
+        self.leave_disk_text();
         self.choices[conflict].clear();
         self.completed[conflict] = false;
         self.delete_on_resolution = None;
@@ -727,6 +782,11 @@ pub(super) fn has_conflict_markers(text: &str) -> bool {
         let line = line.trim_start();
         line.starts_with("<<<<<<<") || line.starts_with(">>>>>>>") || line == "======="
     })
+}
+
+/// Whether two texts are the same but for their line endings.
+fn same_text(a: &str, b: &str) -> bool {
+    a == b || a.replace("\r\n", "\n") == b.replace("\r\n", "\n")
 }
 
 pub(super) fn split_lines(text: Option<&str>) -> Vec<String> {

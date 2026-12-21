@@ -355,6 +355,18 @@ impl CtrlGitApp {
         self.tab_to_replace = (here && !self.repo_root.is_empty() && target != self.repo_root)
             .then(|| (target.clone(), self.repo_root.clone()));
         let reasons = self.unsaved_work(false);
+        // The repository shown, asked for again (its row in the list, its folder dropped or
+        // picked): reading it again would drop that work, and nothing is left to go to (review
+        // of the 0.34, I2; decision of Matteo of 20/12/2026). With no such work it is read
+        // again, as a refresh.
+        if target == self.repo_root && !reasons.is_empty() {
+            self.tab_to_replace = None;
+            self.set_status(format!(
+                "Already open: {}; nothing was reloaded, to keep your unsaved work",
+                repo_display_name(&target)
+            ));
+            return;
+        }
         if target != self.repo_root && !reasons.is_empty() {
             self.show_dialog_over(
                 self.repo_root.clone(),
@@ -523,6 +535,28 @@ impl CtrlGitApp {
         Some((key, known))
     }
 
+    /// Opens `path`, looked at (or trusted) since it was asked for; work not saved begun
+    /// meanwhile, typed or picked while it was looked at, is asked about first, as before the
+    /// click (review of the 0.34, minor 13). Work there before the click was asked about then.
+    pub(super) fn open_repository_after_its_check(&mut self, path: String) {
+        if !std::mem::replace(&mut self.trust_unsaved_asked, true)
+            && path != self.repo_root
+            && let reasons = self.unsaved_work(false)
+            && !reasons.is_empty()
+        {
+            self.show_dialog_over(
+                self.repo_root.clone(),
+                PromptModal::LeaveConfirm {
+                    target: LeaveTarget::OpenRepository(path),
+                    reasons,
+                    running: false,
+                },
+            );
+            return;
+        }
+        self.open_repository_now(path);
+    }
+
     /// Looks, on a thread, at what the repository at `path` would run: a `git config` per
     /// repository, submodule included, slow to start under an antivirus (440 ms with 20
     /// submodules here), so never on the UI thread. What was open stays open meanwhile; the
@@ -538,6 +572,9 @@ impl CtrlGitApp {
         if self.trust_check.take().is_some() {
             self.reads_pending = self.reads_pending.saturating_sub(1);
         }
+        // Work not saved now was asked about before (the question to leave the repository came
+        // first); work none had is asked about when the check ends.
+        self.trust_unsaved_asked = !self.unsaved_work(false).is_empty();
         let (tx, rx) = crossbeam_channel::bounded(1);
         let (root, repaint) = (path.clone(), self.repaint.clone());
         let spawned = std::thread::Builder::new()
@@ -596,8 +633,9 @@ impl CtrlGitApp {
             if at_startup && self.repo_root.is_empty() {
                 self.open_at_startup(path);
             } else {
-                self.open_repository_now(path);
+                self.open_repository_after_its_check(path);
             }
+            self.say_startup_warnings();
         } else {
             self.offer_modal(
                 self.repo_root.clone(),
@@ -625,6 +663,7 @@ impl CtrlGitApp {
             self.save_settings();
         }
         self.set_status_named(format!("Not opened: {} ({path})", repo_display_name(path)));
+        self.say_startup_warnings();
     }
 
     /// Folders dropped on the window open as repositories: the
@@ -750,6 +789,7 @@ impl CtrlGitApp {
             self.trust_check = None;
             self.trust_at_startup = false;
             self.reads_pending = self.reads_pending.saturating_sub(1);
+            self.say_startup_warnings();
         }
         // The new tab (`NEW_TAB`): the first screen, with nothing to read, trust or watch.
         let blank = path == NEW_TAB;

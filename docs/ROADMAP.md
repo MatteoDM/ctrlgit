@@ -245,10 +245,34 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
 
 - [ ] **Correzioni della revisione mirata della 0.34** ([`reviews/REVISIONE_MIRATA_0.34.md`](reviews/REVISIONE_MIRATA_0.34.md),
   20/12/2026). Nel documento ogni punto ha file, riga e correzione proposta.
-  - **Scelti da Matteo per la fase 9b** (20/12/2026, tutta la proposta), prima della release: B1, B2, I1–I4, I8, I10–I12, I9 per link e
-    sottomoduli, I5 per *Branch from Stash*, I6 e I7 per il fetch automatico, i minori 8, 9, 13, 14, 21–24, 33, 35, 36 e 37.
-    **Fatto quando** ognuno ha un test che fallisce senza la correzione, B1 e B2 sono riprovati nella finestra vera su
-    Windows e le suite dei due nodi e la CI passano.
+  - [x] **Scelti da Matteo per la fase 9b** (20/12/2026, tutta la proposta) — fatto il 21/12/2026: B1, B2, I1–I4, I8,
+    I10–I12, I9 per link e sottomoduli, I5 per *Branch from Stash*, I6 e I7 per il fetch automatico, i minori 8, 9, 13,
+    14, 21–24, 33, 35, 36 e 37, ognuno con un test che fallisce senza la correzione; B1 e B2 riprovati nella finestra
+    vera su Windows (`reviews/REVISIONE_MIRATA_0.34_schermate/9b-*`). La CI si vede dopo il push.
+  - **Note minori delle due contro-revisioni della 9b** (21/12/2026), lasciate qui:
+    - I8: il modello di una 0.32 quando il fornitore cambia prima del primo salvataggio; da provare, confidenza bassa.
+    - B1: *Show Commit* del range-diff e *Finish* del bisect con il commit mostrato buttano le scelte non salvate senza
+      dirlo; con il merge tool aperto e nessuna scelta, un refresh con il filtro del grafo lo chiude (c'era già).
+    - B1: il Markdown aperto dalla scheda Files, rifiutato per le scelte non salvate, segna comunque l'anteprima come
+      scelta e lascia una voce di *indietro* (`markdown_view.rs`, `open_file_at`); nessun dato perso.
+    - I4: Space non mette in stage con un editor sullo schermo anche quando l'editor non ha modifiche, e non lo dice.
+    - Minore 13: dopo *Leave anyway* parte un secondo controllo di fiducia per un repository già controllato (un thread
+      in più, fino a circa 440 ms con molti sottomoduli).
+    - I9: il percorso dei link su Windows non ha un test (i link lì chiedono privilegi); in un repository SHA-256 un link
+      con una destinazione non UTF-8 fa rifiutare l'Undo, per prudenza.
+    - Minore 24: *Trust* e *Don't Open* della domanda di fiducia all'avvio dicono gli avvisi, ma senza un test.
+    - B2: un file con marcatori della sua `conflict-marker-size` si apre come conflitto unico con A scelto, non hunk per
+      hunk (c'era già).
+    - I1: *Overwrite* con il Cestino acceso passa dal cestino della guardia (`move_to_bin`), le cui frasi sono scritte per
+      gli scarti (al plurale, "git did not run"); con un `index.lock` rimasto dice che CtrlGit offre di toglierlo, ma
+      l'offerta non arriva (`is_lock_file_error` non riconosce il testo della guardia; forse anche negli scarti).
+    - I1: la risposta a **File Changed on Disk** non è legata all'editor la cui Save fu rifiutata: un conflitto riaperto
+      sullo stesso percorso nel frattempo prenderebbe *Overwrite* senza il controllo; e durante il salvataggio di una
+      versione *Overwrite* dice di aspettare e va ridato.
+    - I1: *Reload from Disk* non fa nulla, senza dirlo, se una lettura di conflitto è già in corso (`reopen_conflict`,
+      c'era già); con il merge tool su un altro file la barra dice *nothing was written* anche per *Reload*, dove
+      *nothing was done* direbbe meglio. Senza test: *Reload* risposto da un'altra scheda e il ramo *no longer shows it*.
+    **Fatto quando** ognuna ha un test o la scheda dice il limite. **S** ciascuna.
   - **I5, il resto**: *Check Out Pull Request* con la CLI del servizio e *Update Submodule* cancellano la cartella di un
     repository annidato dove il commit d'arrivo ha un file. Parente della voce *Merge, pull, rebase, cherry-pick e bisect
     sopra un gitlink*. **Fatto quando** tutti e due rifiutano come un checkout, con un test ciascuno. **M**.
@@ -2263,7 +2287,8 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   `GIT_CONFIG_GLOBAL` lo sostituisce, non conta più come configurazione cambiata (`user_config_files`). È la pista più
   probabile per *changed while it was opened*, non una causa provata: 40 giri del binario, tre alla volta, tutti
   passati. Resta la regola delle tre suite.
-- [ ] **Test instabile `diff_file_view__e2e_a_file_closed_frees_its_text`** (`e2e_tests/file_views.rs:447`, CI Windows, run
+- [x] **Test instabile `diff_file_view__e2e_a_file_closed_frees_its_text`** — fatto il 21/12/2026 (fase 9b): il test
+  aspetta il thread della sintassi con `run_until`; con quel thread rallentato di 300 ms passa, prima falliva. (`e2e_tests/file_views.rs:447`, CI Windows, run
   `50594331314`, 20/12/2026; minore 35 di [`reviews/REVISIONE_MIRATA_0.34.md`](reviews/REVISIONE_MIRATA_0.34.md)). **Causa
   provata**, un difetto del test: il thread che colora la sintassi (`syntax.rs`, `run_job`) tiene ancora il testo del
   file chiuso e `Driver::settle` non lo aspetta; con quel thread rallentato di 300 ms fallisce allo stesso modo. È nella

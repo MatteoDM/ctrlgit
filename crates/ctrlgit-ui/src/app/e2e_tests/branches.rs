@@ -3731,6 +3731,49 @@ fn graph_commit_menu__a_stash_row_offers_nothing_that_takes_its_commit_for_one_o
     );
 }
 
+/// A stash among the commits selected: *Copy 2 Commit Hashes* copies its id with the commit's,
+/// newest first, as the menu of its own row copies it; only Cherry-Pick and Revert are off
+/// (review of the 0.34, minor 14).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_commit_menu__copy_hashes_with_a_stash_selected_copies_its_id_too() {
+    run_isolated!(
+        "graph_commit_menu__copy_hashes_with_a_stash_selected_copies_its_id_too",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["stash", "push", "-q", "-m", "parked work"]);
+            fs::write(repo.join("scratch.txt"), "scratch\n").expect("write scratch.txt");
+            let rev = |name: &str| git_stdout(&repo, &["rev-parse", name]).trim().to_string();
+            let mut d = Driver::open(&repo);
+            d.run_until("the stash in the graph", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| !r.stashes.is_empty())
+            });
+            d.settle();
+            d.click_label("second");
+            d.settle();
+            let stash = text_rect(&d, "parked work").center();
+            d.ctrl_click(stash);
+            d.settle();
+            d.context_click_label("second");
+            d.settle();
+            let copy = "\u{E1CA} Copy 2 Commit Hashes";
+            assert_eq!(d.enabled(copy), Some(true), "{:?}", d.visible_labels());
+            assert_eq!(
+                d.enabled("\u{E830} Cherry-Pick 2 commit(s)..."),
+                Some(false)
+            );
+            d.click_label(copy);
+            d.settle();
+            assert_eq!(
+                d.copied.as_deref(),
+                Some(format!("{}\n{}", rev("stash@{0}"), rev("HEAD")).as_str())
+            );
+        }
+    );
+}
+
 /// The targeted review of 0.33, minor 22: a branch's menu names the branch to hide, show or solo
 /// in the graph (*Hide Branch 'topic' in Graph*, as tags and stashes are named), in Title Case;
 /// a remote branch's menu too.

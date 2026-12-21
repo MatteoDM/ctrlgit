@@ -117,8 +117,20 @@ fn pull_remote(root: &str) -> String {
 /// that needs an answer fails instead, and the user's next fetch or pull asks. `FETCH_HEAD` is not written, so a fetch that brings nothing new leaves the
 /// repository untouched and does not trigger a refresh.
 /// `prune` as for [`fetch`].
+///
+/// Never inside the submodules (`-c fetch.recurseSubmodules=false`, over `submodule.recurse`
+/// too): a fetch there runs with the submodule's own settings and hooks, which nobody asked
+/// for in the background. Their commits come with the user's own Fetch or Pull (review of the
+/// 0.34, decision of 20/12/2026).
 pub fn fetch_in_background(root: &str, prune: bool) -> AppResult<()> {
-    let mut args = vec!["fetch", "--all", "--no-write-fetch-head", "--quiet"];
+    let mut args = vec![
+        "-c",
+        "fetch.recurseSubmodules=false",
+        "fetch",
+        "--all",
+        "--no-write-fetch-head",
+        "--quiet",
+    ];
     if prune {
         args.push("--prune");
     }

@@ -480,7 +480,8 @@ finestra di tempo molto breve. "Regressione" è detto solo dove lo è.
 
 ## Nota per la release: *Known issues* della 0.34.0
 
-Con la 9b proposta ne restano tre:
+**Dopo la 9b (21/12/2026)**: tutta la proposta è entrata, B1 e B2 compresi; restano questi tre, il testo da mettere nelle
+note così com'è:
 - *Check Out Pull Request through `gh`, `glab` or `az`, and Update Submodule, do not check for a submodule's folder that the
   incoming commit replaces with a file: Git deletes the folder, with the work in it.*
 - *In a sparse checkout, Undo of a mixed reset can be refused although there are no changes. Stash, then Undo.*

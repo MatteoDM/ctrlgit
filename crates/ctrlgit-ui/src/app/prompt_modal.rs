@@ -38,11 +38,11 @@ pub enum DestructiveAction {
         hash: String,
     },
     DropStash {
-        stash_ref: String,
+        stash: ctrlgit_core::ops::PickedStash,
     },
     /// Several stashes picked together in the sidebar.
     DropStashes {
-        stash_refs: Vec<String>,
+        stashes: Vec<ctrlgit_core::ops::PickedStash>,
     },
     ClearStashes,
     /// One local branch: `git branch -d`, which refuses one not merged and then offers `-D`.
@@ -786,6 +786,11 @@ pub enum PromptModal {
     SaveOverChangedFile {
         path: String,
     },
+    /// The merge tool's Save of a file another program changed since it was opened: nothing
+    /// was written (review of the 0.34, I1).
+    SaveConflictOverChangedFile {
+        path: String,
+    },
     SaveLowConfidence {
         path: String,
         answers: usize,
@@ -837,7 +842,7 @@ pub enum PromptModal {
         paths: Option<Vec<String>>,
     },
     BranchFromStash {
-        stash_ref: String,
+        stash: ctrlgit_core::ops::PickedStash,
         branch_name: String,
     },
     /// **Force Delete (-D)** of a local branch: `commits` says what nothing else would name.
@@ -968,6 +973,13 @@ pub(super) enum DialogRun {
     /// Write the editor's text over the file changed on disk, or (`overwrite` false) read the
     /// file again and drop the edits.
     SaveOverChangedFile {
+        path: String,
+        overwrite: bool,
+    },
+    /// Write the merge tool's Output over the file changed on disk (the file goes to the bin
+    /// first, with the bin on), or (`overwrite` false) open the file again as it is on disk,
+    /// the picks dropped.
+    SaveConflictOverChangedFile {
         path: String,
         overwrite: bool,
     },
@@ -1766,10 +1778,10 @@ fn destructive_question_counting(
             ),
             "Discard hunk",
         ),
-        DestructiveAction::DropStash { stash_ref } => (
+        DestructiveAction::DropStash { stash } => (
             format!(
                 "Drop {}? Its changes will be permanently removed from the stash list.",
-                stash_ref
+                stash.named()
             ),
             "Drop Stash",
         ),
@@ -1777,11 +1789,16 @@ fn destructive_question_counting(
             "Remove every stash entry? All stashed changes will be permanently lost.".to_string(),
             "Clear All Stashes",
         ),
-        DestructiveAction::DropStashes { stash_refs } => (
+        DestructiveAction::DropStashes { stashes } => (
             format!(
                 "Drop {} stashes ({})? Their changes will be permanently removed from the stash list.",
-                stash_refs.len(),
-                listed_names(stash_refs)
+                stashes.len(),
+                listed_names(
+                    &stashes
+                        .iter()
+                        .map(|stash| stash.named())
+                        .collect::<Vec<_>>()
+                )
             ),
             "Drop Stashes",
         ),
@@ -2240,16 +2257,6 @@ pub(super) fn listed_names(names: &[String]) -> String {
     }
 }
 
-/// The `n` of `stash@{n}`, to drop several stashes from the last one (each drop renumbers the
-/// stashes after it).
-fn stash_index(stash_ref: &str) -> usize {
-    stash_ref
-        .strip_prefix("stash@{")
-        .and_then(|rest| rest.strip_suffix('}'))
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0)
-}
-
 /// What a restore's question says of a file marked *Skip Worktree* or *Assume Unchanged*: its
 /// changes show nowhere, and its version on disk goes all the same. Whether the mark stays is
 /// git's (`git restore --staged --worktree` takes it off with a version other than the index's,
@@ -2395,19 +2402,27 @@ pub(super) fn run_destructive(
                 Err(e) => format!("Discard hunk failed: {}", e),
             }
         }
-        DestructiveAction::DropStash { stash_ref } => match stash_drop(repo_root, stash_ref) {
-            Ok(()) => format!("Dropped {}", stash_ref),
-            Err(e) => format!("Drop stash failed: {}", e),
-        },
+        DestructiveAction::DropStash { stash } => {
+            match ctrlgit_core::ops::drop_picked_stash(repo_root, stash) {
+                Ok(_) => format!("Dropped {}", stash.named()),
+                Err(e) => format!("Drop stash failed: {}", e),
+            }
+        }
         DestructiveAction::ClearStashes => match stash_clear(repo_root) {
             Ok(()) => "Cleared all stashes".to_string(),
             Err(e) => format!("Clear stashes failed: {}", e),
         },
-        DestructiveAction::DropStashes { stash_refs } => {
-            let mut refs = stash_refs.clone();
-            refs.sort_by_key(|r| std::cmp::Reverse(stash_index(r)));
-            run_each(&refs, "Dropped stashes:", |r| {
-                stash_drop(repo_root, r).map_err(|e| e.to_string())
+        DestructiveAction::DropStashes { stashes } => {
+            // Each found again just before its drop: the ones before it moved the others up.
+            let named: Vec<String> = stashes.iter().map(|stash| stash.named()).collect();
+            run_each(&named, "Dropped stashes:", |name| {
+                let stash = stashes
+                    .iter()
+                    .find(|stash| stash.named() == *name)
+                    .expect("one of the stashes asked about");
+                ctrlgit_core::ops::drop_picked_stash(repo_root, stash)
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
             })
         }
         // Run as its own job, which offers `-D` when git refuses (`queue_destructive_in`).
@@ -2777,7 +2792,8 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         PromptModal::ResolveWithAi { .. } => "Resolve with AI",
         PromptModal::SendCommitToAi { .. } => "AI Commit Message",
         PromptModal::SaveLowConfidence { .. } => "Answers Not Reviewed",
-        PromptModal::SaveOverChangedFile { .. } => "File Changed on Disk",
+        PromptModal::SaveOverChangedFile { .. }
+        | PromptModal::SaveConflictOverChangedFile { .. } => "File Changed on Disk",
         PromptModal::ReplayMerge { revert: true, .. } => "Revert Merge Commit",
         PromptModal::ReplayMerge { revert: false, .. } => "Cherry-Pick Merge Commit",
         PromptModal::RemoveStaleLock { .. } => "Remove Git Lock File",
@@ -3661,6 +3677,35 @@ pub(super) fn render_prompt_modal(
                                 }
                                 if ui.button("Reload from Disk").clicked() {
                                     *run = Some(DialogRun::SaveOverChangedFile { path: path.clone(), overwrite: false });
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
+                    PromptModal::SaveConflictOverChangedFile { path } => {
+                        let bin = if ctrlgit_core::trash::discards_go_to_trash() {
+                            format!(" (the file goes to the {} first)", ctrlgit_core::trash::bin_name())
+                        } else {
+                            String::new()
+                        };
+                        ui.label(
+                            egui::RichText::new(format!(
+                                "'{path}' was changed by another program since the merge tool opened it, and nothing was written. Overwrite writes the Output over that change{bin}; reloading opens the file again as it is on disk and drops your picks."
+                            ))
+                            .color(text_secondary()),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Cancel", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Overwrite", Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::SaveConflictOverChangedFile { path: path.clone(), overwrite: true });
+                                    close = true;
+                                }
+                                if ui.button("Reload from Disk").clicked() {
+                                    *run = Some(DialogRun::SaveConflictOverChangedFile { path: path.clone(), overwrite: false });
                                     close = true;
                                 }
                             });
@@ -5092,8 +5137,8 @@ Commits on your local branches will not be affected."
                             });
                         });
                     }
-                    PromptModal::BranchFromStash { stash_ref, branch_name } => {
-                        ui.add(egui::Label::new(egui::RichText::new(format!("Create and checkout a new branch starting from {}", stash_ref)).color(text_secondary())).wrap());
+                    PromptModal::BranchFromStash { stash, branch_name } => {
+                        ui.add(egui::Label::new(egui::RichText::new(format!("Create and checkout a new branch starting from {}", stash.named())).color(text_secondary())).wrap());
                         ui.add_space(6.0);
                         ui.label("New Branch Name:");
                         let text_resp = ui.add(egui::TextEdit::singleline(branch_name).desired_width(f32::INFINITY));
@@ -5104,11 +5149,11 @@ Commits on your local branches will not be affected."
                         let valid = name_is_valid(ui, branch_name, NameOf::Branch, repo, None);
                         stay_in_field(ui, &text_resp, valid);
                         if enter_submits(ui) && valid {
-                            let (branch, stash) = (branch_name.trim().to_string(), stash_ref.clone());
+                            let (branch, stash) = (branch_name.trim().to_string(), stash.clone());
                             let follow_up = Some(JobFollowUp::Checkout { target: branch.clone() });
                             *run = DialogRun::job(queue(format!("Creating '{branch}'"), follow_up, move |root| {
-                                stash_branch(root, &branch, &stash)
-                                    .map(|_| format!("Created and checked out '{branch}' from {stash}"))
+                                branch_from_picked_stash(root, &branch, &stash)
+                                    .map(|_| format!("Created and checked out '{branch}' from {}", stash.named()))
                                     .map_err(|e| format!("Could not create a branch from the stash: {e}"))
                             }));
                             close = true;
@@ -5120,11 +5165,11 @@ Commits on your local branches will not be affected."
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add_enabled(valid, solid_button("Create Branch", Tone::Accent)).clicked() {
-                                    let (branch, stash) = (branch_name.trim().to_string(), stash_ref.clone());
+                                    let (branch, stash) = (branch_name.trim().to_string(), stash.clone());
                                     let follow_up = Some(JobFollowUp::Checkout { target: branch.clone() });
                                     *run = DialogRun::job(queue(format!("Creating '{branch}'"), follow_up, move |root| {
-                                        stash_branch(root, &branch, &stash)
-                                            .map(|_| format!("Created and checked out '{branch}' from {stash}"))
+                                        branch_from_picked_stash(root, &branch, &stash)
+                                            .map(|_| format!("Created and checked out '{branch}' from {}", stash.named()))
                                             .map_err(|e| format!("Could not create a branch from the stash: {e}"))
                                     }));
                                     close = true;
@@ -5138,13 +5183,7 @@ Commits on your local branches will not be affected."
                         let question = match read {
                             None => format!("Looking for the commits of '{name}' in the other branches and tags…"),
                             Some(Ok(read)) if read.alone == 0 => match &read.also_in {
-                                Some(other) => {
-                                    let other = match other.strip_prefix("tag ") {
-                                        Some(tag) => format!("the tag '{tag}'"),
-                                        None => format!("'{other}'"),
-                                    };
-                                    format!("The commits of '{name}' are also in {other}: only the branch's name goes.")
-                                }
+                                Some(other) => format!("The commits of '{name}' are also in '{other}': only the branch's name goes."),
                                 None => format!("The commits of '{name}' are also in other branches or tags: only the branch's name goes."),
                             },
                             Some(Ok(read)) => format!(

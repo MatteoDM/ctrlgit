@@ -150,10 +150,18 @@ fn assumed_with_changes(parent: &Path) {
 
 /// The checkout of `other` that git refuses for `f.txt`, through the autostash.
 fn checkout_with_autostash(parent: &Path) -> Result<((), Option<String>), AppError> {
+    checkout_branch_with_autostash(parent, "other")
+}
+
+/// [`checkout_with_autostash`] of `branch`.
+fn checkout_branch_with_autostash(
+    parent: &Path,
+    branch: &str,
+) -> Result<((), Option<String>), AppError> {
     let root = s(parent).to_string();
-    ctrlgit_core::ops::checkout_with_autostash(s(parent), "other", || {
+    ctrlgit_core::ops::checkout_with_autostash(s(parent), branch, || {
         let out = common::git()
-            .args(["checkout", "-q", "other"])
+            .args(["checkout", "-q", branch, "--"])
             .current_dir(&root)
             .output()
             .map_err(|e| AppError::General(e.to_string()))?;
@@ -1570,4 +1578,54 @@ fn branch_reset_local_to_remote__a_skip_worktree_change_git_does_not_name_is_ref
     assert_eq!(git(&parent, &["stash", "list"]), stashes, "no stash made");
     assert_eq!(fs::read_to_string(parent.join("a.txt")).unwrap(), "mine\n");
     assert_eq!(fs::read_to_string(parent.join("b.txt")).unwrap(), "mine\n");
+}
+
+/// A checkout with a local change the branch changes, in a sparse checkout with thousands of
+/// files outside its cone (each marked Skip Worktree): the files git's refusal does not name are
+/// read in one `git diff` of the two commits, not one per few hundred names, which started
+/// hundreds of processes in a large repository (review of the 0.34, I11). The checkout goes
+/// through, the change kept.
+#[test]
+fn branch_checkout_with_changes__a_large_sparse_checkout_reads_the_branch_in_one_diff() {
+    // `in` too: a branch named as a folder of the tree, which git took for a path without `--`.
+    for branch in ["other", "in"] {
+        let area = Area::new("autostash_large_sparse", false);
+        let parent = area.parent();
+        write(&parent, "in/f.txt", "1\n2\n3\n4\n5\n");
+        for n in 0..2000 {
+            write(&parent, &format!("out/file-{n:04}.txt"), "out\n");
+        }
+        git(&parent, &["add", "-A"]);
+        git(&parent, &["commit", "-qm", "base"]);
+        git(&parent, &["checkout", "-q", "-b", branch]);
+        write(&parent, "in/f.txt", "one\n2\n3\n4\n5\n");
+        write(&parent, "out/file-0007.txt", "other\n");
+        git(&parent, &["commit", "-qam", "other"]);
+        git(&parent, &["checkout", "-q", "main"]);
+        git(&parent, &["sparse-checkout", "set", "--cone", "in"]);
+        assert!(!parent.join("out").exists(), "outside the cone");
+        write(&parent, "in/f.txt", "1\n2\n3\n4\nfive\n");
+        ctrlgit_core::clear_git_command_log();
+
+        let result = checkout_branch_with_autostash(&parent, branch);
+
+        let root = s(&parent).to_string();
+        let diffs: Vec<_> = ctrlgit_core::get_git_command_log()
+            .into_iter()
+            .filter(|entry| {
+                entry.repo_path == root
+                    && entry.command.contains("diff --name-only")
+                    && entry.command.contains(&format!("HEAD {branch}"))
+            })
+            .collect();
+        assert!(result.is_ok(), "{branch}: {result:?}");
+        assert_eq!(diffs.len(), 1, "{branch}: one diff of the two commits");
+        assert!(diffs[0].success, "{branch}: {}", diffs[0].stderr);
+        assert_eq!(head_branch(&parent), branch);
+        assert_eq!(
+            fs::read_to_string(parent.join("in/f.txt")).unwrap(),
+            "one\n2\n3\n4\nfive\n",
+            "{branch}: the change put back"
+        );
+    }
 }

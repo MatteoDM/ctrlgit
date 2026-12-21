@@ -705,6 +705,49 @@ fn app_status_message__the_last_sentence_of_the_repository_left_names_it() {
     );
 }
 
+/// A job of A still running as B is shown: the bar says so, named (*Staging… (in alpha)*), and
+/// says how it ended once it has, named, instead of staying on *Staging…* (review of the 0.34,
+/// minor 21). Never over what was said since.
+#[test]
+fn app_status_message__a_job_of_the_repository_left_says_how_it_ended() {
+    run_isolated!(
+        "app_status_message__a_job_of_the_repository_left_says_how_it_ended",
+        |area| {
+            let a = named_fixture(area, "alpha");
+            let b = named_fixture(area, "beta");
+            let a_root = a.to_string_lossy().into_owned();
+            let mut d = Driver::open(&a);
+            show(&mut d, &b);
+            show(&mut d, &a);
+            for said_since in [false, true] {
+                let release = hold_writes(d.app.repo_work.locks.of(&a_root));
+                assert!(
+                    d.app
+                        .queue_local_job("Staging", None, |_| Ok("Staged 3 file(s)".into()))
+                );
+                assert_eq!(status_text(&d.app), "Staging…");
+                show(&mut d, &b);
+                assert_eq!(status_text(&d.app), "Staging… (in alpha)");
+                if said_since {
+                    d.app.set_status("Copied the path");
+                }
+                release.send(()).unwrap();
+                d.run_until("A's job", |app| app.local_jobs_pending == 0);
+                d.settle();
+                assert_eq!(
+                    status_text(&d.app),
+                    if said_since {
+                        "Copied the path"
+                    } else {
+                        "Staged 3 file(s) (in alpha)"
+                    }
+                );
+                show(&mut d, &a);
+            }
+        },
+    );
+}
+
 /// A repository whose `topic` has two commits to cherry-pick onto `main`, as `fixture_repo`
 /// in the folder `name` of `area`: the hashes of those two.
 fn repo_to_cherry_pick(area: &Path, name: &str) -> (PathBuf, HashSet<String>) {

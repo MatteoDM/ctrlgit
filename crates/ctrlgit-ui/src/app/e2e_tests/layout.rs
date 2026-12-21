@@ -249,11 +249,12 @@ fn branch_delete__e2e_the_forced_question_says_which_commits_nothing_else_names(
             );
             d.click_label("Cancel (Esc)");
             d.settle();
-            // A tag, said as one: it may have the branch's own name.
+            // A tag is not looked for (a large history with no commit-graph took minutes):
+            // said with the others.
             git(&repo, &["tag", "topic", "topic"]);
             ask(&mut d, "topic");
             assert!(
-                d.has("The commits of 'topic' are also in the tag 'topic': only the branch's name goes."),
+                d.has("The commits of 'topic' are also in other branches or tags: only the branch's name goes."),
                 "{:?}",
                 d.visible_labels()
             );
@@ -1595,6 +1596,69 @@ fn app_menu_bar__e2e_the_window_keys_wait_under_a_dialog() {
             );
             d.key(Key::B, ctrl);
             assert_ne!(d.app.is_inspector_visible(), inspector, "Ctrl+B too");
+        }
+    );
+}
+
+/// During a merge the bar kept 210 px for a button it no longer has: a failure was cut short
+/// with the room beside it empty (review of the 0.34, minor 22).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_status_message__e2e_a_failure_during_a_merge_has_the_bars_room() {
+    run_isolated!(
+        "app_status_message__e2e_a_failure_during_a_merge_has_the_bars_room",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository to load", |app| !app.is_refreshing);
+            let said = "Could not discard 'reports/q4-summary.xlsx': it is in use";
+            d.viewport = vec2(1100.0, 800.0);
+            d.app.set_status(said.to_string());
+            d.settle();
+            let shown = d
+                .texts
+                .iter()
+                .find(|hit| hit.text == said)
+                .unwrap_or_else(|| panic!("not on the bar: {:?}", d.visible_labels()));
+            assert_eq!(
+                shown.rows.iter().sum::<usize>(),
+                said.chars().count(),
+                "cut short on the bar"
+            );
+            d.viewport = VIEWPORT;
+        }
+    );
+}
+
+/// The merge tool's warning of picks not saved is read whole on the bar: as a passing note it
+/// had 260 px, and in the real window it read *Your picks in the merge tool for 'a…* (the retry
+/// of B1 on Windows, phase 9b of the 0.34).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn app_status_message__e2e_the_warning_of_picks_not_saved_is_shown_whole() {
+    run_isolated!(
+        "app_status_message__e2e_the_warning_of_picks_not_saved_is_shown_whole",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the repository to load", |app| !app.is_refreshing);
+            let said = format!(
+                "Your picks for 'src/conflict.txt' {}",
+                crate::app::shortcuts::PICKS_NOT_SAVED
+            );
+            d.app.set_status(said.clone());
+            d.settle();
+            assert!(crate::app::is_warning_status(&said));
+            let shown = d
+                .texts
+                .iter()
+                .find(|hit| hit.text == said)
+                .unwrap_or_else(|| panic!("not on the bar: {:?}", d.visible_labels()));
+            assert_eq!(
+                shown.rows.iter().sum::<usize>(),
+                said.chars().count(),
+                "cut short on the bar"
+            );
         }
     );
 }

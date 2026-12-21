@@ -44,9 +44,16 @@ impl CtrlGitApp {
                 }
             }
         }
+        // Back on screen (another file was shown, or none), the editor takes the keyboard as
+        // *Edit* gives it: else Ctrl+S saved nothing and Space staged the file as it is on disk
+        // (review of the 0.34, I4).
+        let back = self.shown_editor.as_deref() != Some(file_path);
         let Some(editor) = self.editors.get_mut(file_path) else {
             return;
         };
+        if back {
+            editor.take_keyboard();
+        }
         if render_code_editor(ui, editor, self.config.diff_word_wrap) == Some(EditorAction::Save) {
             self.save_editor_file(file_path);
         }
@@ -199,9 +206,14 @@ impl CtrlGitApp {
                     }
                 }
             }
+            // Back on screen, the keyboard goes in, as above.
+            let back = self.shown_editor.as_deref() != Some(file.path.as_str());
             let Some(editor) = self.editors.get_mut(&file.path) else {
                 return;
             };
+            if back {
+                editor.take_keyboard();
+            }
             if render_code_editor(ui, editor, self.config.diff_word_wrap)
                 == Some(EditorAction::Save)
             {

@@ -49,6 +49,11 @@ const STOPS: &[(&str, &str)] = &[
         "opens the repository at a path (*Open This Submodule* once it is checked out): a switch",
     ),
     (
+        "open_repository_after_its_check",
+        "opens the repository at a path once trusted (*Trust This Repository?*), first asking \
+         about work not saved in the repository shown, the one it leaves: a switch",
+    ),
+    (
         "close_repo_tab_confirmed",
         "closes a tab by its index, confirmed (*Leave*): the switch that may follow closes the rest",
     ),

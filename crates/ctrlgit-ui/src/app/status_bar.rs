@@ -65,12 +65,6 @@ impl CtrlGitApp {
                         console_label.push_str(&format!(" \u{E4E0} {}", err_count));
                     }
 
-                    let active_operation = self
-                        .repo_state
-                        .as_ref()
-                        .and_then(|repo| repo.operation.as_deref())
-                        .filter(|operation| matches!(*operation, "merge" | "rebase" | "am"))
-                        .map(str::to_string);
                     let has_status_msg = self.status_message.as_ref().is_some_and(still_shown);
 
                     // 1. Calculate space for Right Tools (Console, Terminal). The external
@@ -83,9 +77,6 @@ impl CtrlGitApp {
                     } else {
                         crate::fit::text_width(ui, "Terminal", font_body()) + 26.0 + 16.0
                     } + 8.0;
-                    if active_operation.is_some() {
-                        tools_w += 210.0;
-                    }
                     // A newer CtrlGit: its version, linked to its page (an icon alone when narrow).
                     let update = self
                         .update_notice()
@@ -123,6 +114,13 @@ impl CtrlGitApp {
                         );
                         let room = if is_narrow {
                             (rem_w * 0.40).clamp(60.0, 180.0)
+                        } else if self.status_message.as_ref().is_some_and(|(msg, _)| {
+                            msg.ends_with(super::shortcuts::PICKS_NOT_SAVED)
+                        }) {
+                            // The merge tool's picks not saved: what to do is at its end, and
+                            // in the real window it was cut after its first words (phase 9b of
+                            // the 0.34).
+                            (rem_w * 0.75).clamp(80.0, 900.0)
                         } else if failed {
                             (rem_w * 0.60).clamp(80.0, 520.0)
                         } else if binned {
@@ -276,7 +274,9 @@ impl CtrlGitApp {
                         // A warning came from a command too (the hook's whole output is there).
                         let opens_console = failure
                             || (is_warning_status(msg)
-                                && !msg.starts_with(crate::app::PERF_REPORT_STOPPED));
+                                && !msg.starts_with(crate::app::PERF_REPORT_STOPPED)
+                                && !msg.ends_with(super::shortcuts::PICKS_NOT_SAVED)
+                                && !msg.ends_with(super::shortcuts::STILL_BEING_SAVED));
                         let tip = if opens_console {
                             format!("{msg}\n\nClick to open the Git Console")
                         } else {

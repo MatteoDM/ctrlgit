@@ -3698,3 +3698,203 @@ fn repo_categories__e2e_deleting_a_category_with_repositories_asks_where_they_go
         }
     );
 }
+
+/// The row of `name` in the Repositories view, opened by a click on the name in the title bar.
+fn click_the_row_of_the_repository_shown(d: &mut Driver, name: &str) {
+    let title = d
+        .texts
+        .iter()
+        .filter(|hit| hit.text == name)
+        .map(|hit| hit.rect.center())
+        .min_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("the name in the title bar");
+    d.click(title);
+    d.settle_until_still();
+    assert!(d.app.repositories_view_shown(), "the list is shown");
+    let right = d.app.config.sidebar_width.clamp(140.0, 600.0);
+    let row = d
+        .texts
+        .iter()
+        .filter(|hit| hit.text == name && hit.center.x < right && hit.center.y > TOOLBAR_HEIGHT)
+        .map(|hit| hit.center)
+        .next_back()
+        .unwrap_or_else(|| panic!("no row {name}: {:?}", d.visible_labels()));
+    d.click(row);
+    d.settle();
+    d.run_until("the reads to end", |app| {
+        !app.is_refreshing && app.reads_pending == 0
+    });
+    d.settle();
+}
+
+fn says_already_open(d: &Driver, repo: &Path) {
+    let name = repo.file_name().unwrap().to_string_lossy().into_owned();
+    assert!(
+        status_text(&d.app).contains(&format!(
+            "Already open: {name}; nothing was reloaded, to keep your unsaved work"
+        )),
+        "{:?}",
+        status_text(&d.app)
+    );
+    assert!(d.app.prompt_modal.is_none(), "nothing asked");
+}
+
+/// Asked again for the repository shown (its row in the Repositories view, its folder dropped
+/// on the window), CtrlGit stays: picks of the merge tool, an editor's text and a rebase plan
+/// not saved are kept (review of the 0.34, I2).
+#[test]
+fn repo_open__e2e_the_repository_shown_asked_again_keeps_unsaved_work() {
+    run_isolated!(
+        "repo_open__e2e_the_repository_shown_asked_again_keeps_unsaved_work",
+        |area| {
+            // Picks in the merge tool, and the list closed on the click.
+            let repo = merge_conflict_repo(&area.join("picks"));
+            let name = repo.file_name().unwrap().to_string_lossy().into_owned();
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            d.run_until("the merge tool", |app| {
+                app.inspector_state.conflict_editor.is_some() && !app.is_refreshing
+            });
+            d.settle();
+            d.click_label("Take all of B");
+            d.settle();
+            click_the_row_of_the_repository_shown(&mut d, &name);
+            says_already_open(&d, &repo);
+            assert!(!d.app.repositories_view_shown(), "the list closes");
+            let editor = d
+                .app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .expect("the tool");
+            assert!(editor.has_unsaved_work(), "the picks stay");
+            // The same, its folder dropped on the window.
+            d.drop_paths(std::slice::from_ref(&repo));
+            d.settle();
+            says_already_open(&d, &repo);
+            assert!(
+                d.app
+                    .inspector_state
+                    .conflict_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.has_unsaved_work())
+            );
+            drop(d);
+
+            // A rebase plan being edited.
+            let repo = fixture_repo(&area.join("plan"));
+            let name = repo.file_name().unwrap().to_string_lossy().into_owned();
+            let mut d = Driver::open(&repo);
+            d.context_click_label("second");
+            d.click_label("\u{E026} Interactive rebase from here...");
+            d.target("Start Rebase")
+                .expect("the plan's editor is shown");
+            d.key(Key::E, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.rebase_editor.as_ref().unwrap().is_modified());
+            click_the_row_of_the_repository_shown(&mut d, &name);
+            says_already_open(&d, &repo);
+            assert!(
+                d.app
+                    .rebase_editor
+                    .as_ref()
+                    .is_some_and(|editor| editor.is_modified()),
+                "the plan stays"
+            );
+        }
+    );
+}
+
+/// Work begun while the repository clicked is looked at (text typed in an editor before the
+/// check answers) is asked about before that repository opens over it, as it is before a
+/// click; so it is when the repository is trusted from its question (review of the 0.34,
+/// minor 13).
+#[test]
+fn repo_open__e2e_work_begun_during_the_trust_check_is_asked_about() {
+    run_isolated!(
+        "repo_open__e2e_work_begun_during_the_trust_check_is_asked_about",
+        |area| {
+            let first = fixture_repo(&area.join("first"));
+            let second = fixture_repo(&area.join("second"));
+            let third = fixture_repo(&area.join("third"));
+            fs::write(third.join(".gitattributes"), "*.txt filter=mine\n").expect("attributes");
+            git(&third, &["config", "filter.mine.clean", "cat"]);
+            let shown = |path: &Path| path.display().to_string();
+            let asks_to_leave_for = |d: &Driver, target: &Path| {
+                assert!(
+                    matches!(
+                        &d.app.prompt_modal,
+                        Some(PromptModal::LeaveConfirm {
+                            target: LeaveTarget::OpenRepository(path),
+                            ..
+                        }) if Path::new(path) == target
+                    ),
+                    "asked first: {:?}",
+                    d.app.prompt_modal.is_some()
+                );
+            };
+            let typed_meanwhile = |d: &mut Driver| {
+                d.app.open_file_in_editor("a.txt".into());
+                d.settle();
+                assert!(!d.app.editors["a.txt"].is_dirty());
+                (
+                    d.app.unsaved_work(false).is_empty(),
+                    d.app.trust_check.is_none(),
+                )
+            };
+
+            // A repository looked at, with nothing to trust.
+            let mut d = Driver::open(&first);
+            assert_eq!(typed_meanwhile(&mut d), (true, true));
+            d.app.open_repository(shown(&second));
+            assert!(d.app.trust_check.is_some(), "looked at on a thread");
+            d.app
+                .editors
+                .get_mut("a.txt")
+                .expect("the editor")
+                .text
+                .push_str("typed meanwhile\n");
+            d.run_until("the question, or the repository", |app| {
+                app.prompt_modal.is_some() || app.repo_root == shown(&second)
+            });
+            asks_to_leave_for(&d, &second);
+            d.settle();
+            assert!(d.has("Leave This Repository?"), "{:?}", d.visible_labels());
+            d.click_label("Stay (Esc)");
+            assert_eq!(d.app.repo_root, shown(&first));
+            assert!(
+                d.app.editors["a.txt"].text.ends_with("typed meanwhile\n"),
+                "the text stays"
+            );
+            d.app.open_repository(shown(&second));
+            asks_to_leave_for(&d, &second);
+            d.settle();
+            d.click_label("Leave anyway");
+            d.run_until("the second repository", |app| {
+                app.repo_root == shown(&second) && app.repo_state.is_some()
+            });
+
+            // A repository trusted from its question.
+            assert_eq!(typed_meanwhile(&mut d), (true, true));
+            d.app.open_repository(shown(&third));
+            assert!(d.app.trust_check.is_some(), "looked at on a thread");
+            d.app
+                .editors
+                .get_mut("a.txt")
+                .expect("the editor")
+                .text
+                .push_str("typed meanwhile\n");
+            d.run_until("the trust question", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::TrustRepository { .. }))
+            });
+            d.settle();
+            d.click_label("Trust and Open");
+            asks_to_leave_for(&d, &third);
+            assert_eq!(d.app.repo_root, shown(&second));
+            d.settle();
+            d.click_label("Leave anyway");
+            d.run_until("the third repository", |app| {
+                app.repo_root == shown(&third) && app.repo_state.is_some()
+            });
+        }
+    );
+}

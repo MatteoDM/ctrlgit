@@ -704,6 +704,9 @@ pub struct CtrlGitApp {
     pub(crate) restored_selection_pending: bool,
     pub commit_detail: Option<CommitDetail>,
     pub multi_commit_detail: Option<MultiCommitDetail>,
+    /// How many of the commits selected were among the rows when `multi_commit_detail` was
+    /// made: a refresh that brings more of them makes it again ([`Self::redo_selection_details`]).
+    multi_detail_rows: usize,
 
     // Tab Navigation & Filtering
     pub active_tab: AppTab,
@@ -1216,6 +1219,14 @@ pub struct CtrlGitApp {
     )>,
     /// The repository being looked at is the one CtrlGit started with: it opens as at startup.
     trust_at_startup: bool,
+    /// Work not saved was already asked about (or there was none) when the trust check began:
+    /// work begun during the check is asked about before the repository opens over it (review
+    /// of the 0.34, minor 13).
+    trust_unsaved_asked: bool,
+    /// The warnings of the start that wait for the trust check of the repository CtrlGit
+    /// started with: said once it opens, or once the user chose not to open it
+    /// ([`Self::say_startup_warnings`]).
+    startup_warnings: Vec<String>,
     /// The repository CtrlGit starts with was asked for, by a path or by the folder it was
     /// started in, not reopened as the last one: it enters *Recent* as it opens.
     asked_at_startup: bool,
@@ -1349,6 +1360,10 @@ pub struct CtrlGitApp {
     /// agreed (*Save anyway*) while a conflict's version was being kept there. Only there: the
     /// switch to another repository drops it (`close_what_is_about_the_repository_left`).
     merge_save_queued: Option<(String, String)>,
+    /// The answer to **File Changed on Disk** (repository, file, `true` for *Overwrite*, `false`
+    /// for *Reload from Disk*), run on the next frame in that repository
+    /// ([`Self::answer_conflict_changed`]); the switch to another repository drops it.
+    conflict_changed_answer: Option<(String, String, bool)>,
     /// `Ctrl+S` pressed this frame with the merge tool open, for the merge tool drawn after it.
     merge_save_keyed: bool,
     /// Signatures of the graph's rows on screen, checked on a thread (`ops::signature_statuses`):
@@ -1401,7 +1416,7 @@ impl CtrlGitApp {
             app.window_state.seed(saved.normal_geometry);
         }
         if let Some(problem) = problem {
-            app.set_status(config_problem_message(&problem));
+            app.say_at_startup(config_problem_message(&problem));
         }
         // git and ssh ask their questions by running this executable (apps/ctrlgit/src/main.rs).
         // Only here: in tests the executable is the test binary.
@@ -1631,6 +1646,7 @@ impl CtrlGitApp {
             restored_selection_pending: false,
             commit_detail: None,
             multi_commit_detail: None,
+            multi_detail_rows: 0,
 
             active_tab: AppTab::Graph,
             reflog_state: reflog_view::ReflogState::default(),
@@ -1876,6 +1892,8 @@ impl CtrlGitApp {
             nested_answers: Default::default(),
             trust_check: None,
             trust_at_startup: false,
+            startup_warnings: Vec::new(),
+            trust_unsaved_asked: false,
             asked_at_startup,
             last_auto_opened_conflict_key: None,
             conflict_stop_left: None,
@@ -1934,6 +1952,7 @@ impl CtrlGitApp {
             ai_conflicts_rx,
             ai_conflicts_request: 0,
             merge_save_queued: None,
+            conflict_changed_answer: None,
             merge_save_keyed: false,
             signature_tx,
             signature_rx,
@@ -1953,9 +1972,6 @@ impl CtrlGitApp {
             splash: None,
         };
         app.inspector_state.push_after_commit = app.config.commit_push_after;
-        if let Some(problem) = history_problem {
-            app.set_status_named(message_history::problem_message(&problem));
-        }
         if let Some(message) = not_reopened {
             // Shown once the repository has loaded, instead of "Repository refreshed".
             app.status_after_refresh = Some(AfterRead {
@@ -1991,8 +2007,76 @@ impl CtrlGitApp {
                 }
             }
         }
+        if let Some(problem) = history_problem {
+            app.say_at_startup(message_history::problem_message(&problem));
+        }
 
         app
+    }
+
+    /// A warning of the start (a `config.json` or a history of commit messages that could not
+    /// be read as it was): said once the repository being opened is read, joined with what
+    /// waits to be said then, where said at once *Repository refreshed* covered it within a
+    /// second (review of the 0.34, minor 24). With no read under way, said now.
+    pub(super) fn say_at_startup(&mut self, warning: String) {
+        // The repository's commands are being looked at: its read comes only after that, and
+        // what is said now would be covered by it (counter-review of the 0.34 phase 9b).
+        if self.trust_at_startup {
+            self.startup_warnings.push(warning);
+            return;
+        }
+        let join = |said: &str| format!("{}. {warning}", said.trim_end_matches('.'));
+        if let Some(waiting) = self.status_after_refresh.as_mut() {
+            waiting.message = join(&waiting.message);
+        } else if self.is_refreshing {
+            // About no repository: said by the read that comes.
+            self.status_after_refresh = Some(AfterRead {
+                message: warning,
+                root: String::new(),
+                named: true,
+            });
+        } else {
+            let message = match &self.status_message {
+                Some((said, _)) => join(said),
+                None => warning,
+            };
+            self.set_status_named(message);
+        }
+    }
+
+    /// The answer to **File Changed on Disk** (`conflict_changed_answer`), on the frame after
+    /// it, whatever tab is shown: *Overwrite* saves the merge tool's Output over the change,
+    /// *Reload from Disk* reads the file again. With the merge tool on another file since, or
+    /// closed, nothing is done, and the status bar says so.
+    fn answer_conflict_changed(&mut self) {
+        let Some((_, path, overwrite)) = self
+            .conflict_changed_answer
+            .take()
+            .filter(|(root, ..)| *root == self.repo_root)
+        else {
+            return;
+        };
+        let shown = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| editor.path == path);
+        if !shown {
+            self.set_status(format!(
+                "'{path}': nothing was written, the merge tool no longer shows it"
+            ));
+        } else if overwrite {
+            self.save_conflict_output_over(path, true);
+        } else {
+            self.reopen_conflict(path);
+        }
+    }
+
+    /// The warnings of the start that waited for the trust check ([`Self::say_at_startup`]).
+    pub(super) fn say_startup_warnings(&mut self) {
+        for warning in std::mem::take(&mut self.startup_warnings) {
+            self.say_at_startup(warning);
+        }
     }
 
     /// Opens the repository CtrlGit started with, as it starts: once its commands were looked
@@ -3520,10 +3604,7 @@ impl CtrlGitApp {
                         );
                         for (stash_ref, message) in &stashes {
                             if ui.button(format!("\u{EE54} Pop '{}' ({})", stash_ref, message)).clicked() {
-                                let stash_ref = stash_ref.clone();
-                                self.run_git_action_async("Pop stash", move |root| {
-                                    stash_pop(&root, &stash_ref).map_err(|error| error.to_string())
-                                });
+                                self.apply_stash_shown(stash_ref, true);
                                 crate::popup::close(ui);
                             }
                         }
@@ -5016,9 +5097,15 @@ impl CtrlGitApp {
         });
     }
 
-    pub fn open_editor_file(&mut self, path: String) {
+    /// Shows the file view of `path`; `false` when the merge tool's picks not saved keep it on
+    /// screen (nothing opened then).
+    pub fn open_editor_file(&mut self, path: String) -> bool {
+        if self.merge_picks_stay() {
+            return false;
+        }
         self.show_editor_file(path.clone());
         self.load_editor_file(&path);
+        true
     }
 
     /// The file view made ready for `path`, its text not read yet.
@@ -5067,8 +5154,9 @@ impl CtrlGitApp {
         } else {
             (None, None)
         };
-        self.open_editor_file(path.clone());
-        if is_raster_image_path(&path) {
+        // Kept from opening: no editor is read or turned on for a file not shown (counter-review
+        // of the 0.34 phase 9b).
+        if !self.open_editor_file(path.clone()) || is_raster_image_path(&path) {
             return;
         }
         self.editor_edit_mode = true;
@@ -5350,6 +5438,11 @@ impl CtrlGitApp {
     /// Steps through the list of changed files in the inspector (commit, multi-commit, or working directory),
     /// selecting the file, opening it in the editor or requesting its diff, and scrolling the inspector row into view.
     pub fn step_inspector_file(&mut self, forward: bool) {
+        // ↓, ↑, Alt+↓ and Alt+↑ too: with one file in conflict the "next" one is the same file,
+        // opened again without its picks.
+        if self.merge_picks_stay() {
+            return;
+        }
         // In the order the lists show them, tree or flat: folders first at each level.
         let as_shown = |mut files: Vec<FileChange>| {
             ctrlgit_core::types::sort_files_naturally(&mut files);
@@ -5567,8 +5660,28 @@ impl CtrlGitApp {
         }
     }
 
+    /// A commit selected by the user (a branch, a search, the reflog, bisect): not while the
+    /// merge tool holds picks not saved (`merge_picks_stay`).
     fn select_commit(&mut self, hash: String) {
+        if self.merge_picks_stay() {
+            return;
+        }
         self.select_commit_internal(hash, true);
+    }
+
+    /// [`Self::select_commit`] made by the app itself (a refresh with the graph's filter on, a
+    /// bisect step): with the merge tool's picks not saved it selects nothing and says nothing,
+    /// so a refresh never takes the user back to the graph or covers the bar (counter-review
+    /// of the 0.34 phase 9b).
+    pub(super) fn select_commit_quietly(&mut self, hash: String) {
+        let picks_not_saved = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| editor.has_unsaved_work());
+        if !picks_not_saved {
+            self.select_commit_internal(hash, true);
+        }
     }
 
     fn select_commit_in_graph(&mut self, hash: String) {
@@ -5651,6 +5764,48 @@ impl CtrlGitApp {
         self.graph_state.scroll_to_hash = Some(hash);
     }
 
+    /// The graph's columns (widths, which are shown, the date's format) as the settings have
+    /// them: on the Settings page, and once `config.json` is read again (*Retry*).
+    pub(super) fn graph_columns_from_config(&mut self) {
+        self.graph_state.custom_graph_width = self.config.graph_width;
+        self.graph_state.refs_width = self.config.refs_width;
+        self.graph_state.show_refs = self.config.show_refs;
+        self.graph_state.author_width = self.config.author_width;
+        self.graph_state.date_width = self.config.date_width;
+        self.graph_state.sha_width = self.config.sha_width;
+        self.graph_state.show_author = self.config.show_author;
+        self.graph_state.show_date = self.config.show_date;
+        self.graph_state.show_sha = self.config.show_sha;
+        self.graph_state
+            .date_format
+            .clone_from(&self.config.graph_date_format);
+        self.graph_state
+            .time_format
+            .clone_from(&self.config.graph_time_format);
+    }
+
+    /// The details of a selection of several commits made again when the rows just read have
+    /// more of them than those it was made from: the commits a cherry-pick made are selected as
+    /// its job ends, before the refresh that brings them, and the details compared the commits
+    /// it picked, or the first one made only (review of the 0.34, I12). Counted once a refresh,
+    /// never a frame.
+    pub(super) fn redo_selection_details(&mut self) {
+        if self.selected_hashes.len() < 2 {
+            return;
+        }
+        let Some(repo) = self.repo_state.as_ref() else {
+            return;
+        };
+        let found = repo
+            .rows
+            .iter()
+            .filter(|row| self.selected_hashes.contains(&row.hash))
+            .count();
+        if found > self.multi_detail_rows {
+            self.update_commit_selection_details();
+        }
+    }
+
     fn update_commit_selection_details(&mut self) {
         self.inspector_state.selected_file = None;
         self.inspector_state.diff_content = None;
@@ -5658,6 +5813,7 @@ impl CtrlGitApp {
         self.inspector_state.is_working_tree = false;
         self.inspector_state.is_staged = false;
 
+        self.multi_detail_rows = 0;
         if self.selected_hashes.is_empty() {
             self.commit_detail = None;
             self.multi_commit_detail = None;
@@ -5676,6 +5832,7 @@ impl CtrlGitApp {
                     .map(|(idx, _)| idx)
                     .collect();
                 selected_indices.sort_unstable();
+                self.multi_detail_rows = selected_indices.len();
 
                 if !selected_indices.is_empty() {
                     let newest_idx = selected_indices[0];
@@ -5709,6 +5866,9 @@ impl CtrlGitApp {
                         loading: true,
                     });
                     self.request_multi_files(base, oldest, target);
+                } else {
+                    // None of them read yet: no details of other commits meanwhile.
+                    self.multi_commit_detail = None;
                 }
             }
         }
@@ -6187,6 +6347,8 @@ impl eframe::App for CtrlGitApp {
             );
         }
 
+        self.answer_conflict_changed();
+
         // Main Center Content based on Active Tab
         match self.active_tab {
             AppTab::Settings => {
@@ -6564,21 +6726,7 @@ impl eframe::App for CtrlGitApp {
 
         // Sync and persist graph column dimensions & visibility
         if self.active_tab == AppTab::Settings {
-            self.graph_state.custom_graph_width = self.config.graph_width;
-            self.graph_state.refs_width = self.config.refs_width;
-            self.graph_state.show_refs = self.config.show_refs;
-            self.graph_state.author_width = self.config.author_width;
-            self.graph_state.date_width = self.config.date_width;
-            self.graph_state.sha_width = self.config.sha_width;
-            self.graph_state.show_author = self.config.show_author;
-            self.graph_state.show_date = self.config.show_date;
-            self.graph_state.show_sha = self.config.show_sha;
-            self.graph_state
-                .date_format
-                .clone_from(&self.config.graph_date_format);
-            self.graph_state
-                .time_format
-                .clone_from(&self.config.graph_time_format);
+            self.graph_columns_from_config();
         } else if self.config.graph_width != self.graph_state.custom_graph_width
             || (self.config.refs_width - self.graph_state.refs_width).abs() > 0.5
             || self.config.show_refs != self.graph_state.show_refs
@@ -6897,6 +7045,10 @@ pub(crate) fn is_warning_status(message: &str) -> bool {
 
 fn warning_line(first: &str) -> bool {
     first.starts_with(PERF_REPORT_STOPPED)
+        // The merge tool's picks not saved: read whole, never taken for a passing note (review
+        // of the 0.34: on the bar it was cut after its first words).
+        || first.ends_with(shortcuts::PICKS_NOT_SAVED)
+        || first.ends_with(shortcuts::STILL_BEING_SAVED)
         || ctrlgit_core::ops::only_post_checkout_hook_failed(first)
         // A rebase done, with untracked files it set aside kept in the Git directory (a failed
         // restore said with it stays a failure).
