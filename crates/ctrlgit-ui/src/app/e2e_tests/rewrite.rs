@@ -2456,6 +2456,83 @@ fn rebase_drop_commits__a_refresh_in_the_middle_keeps_the_selection_in_its_place
     );
 }
 
+/// A branch `name` with a commit of its own on `main~3`, committed `minutes` from now: above the
+/// other commits in the rows, which are by date.
+fn branch_dated(repo: &Path, name: &str, minutes: u64) {
+    let at = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("a clock")
+        .as_secs()
+        + minutes * 60;
+    let made = std::process::Command::new("git")
+        .args(["commit-tree", "-p", "main~3", "-m", name, "main~3^{tree}"])
+        .env("GIT_COMMITTER_DATE", format!("@{at} +0000"))
+        .current_dir(repo)
+        .output()
+        .expect("commit-tree");
+    assert!(made.status.success(), "{made:?}");
+    let id = String::from_utf8_lossy(&made.stdout).trim().to_string();
+    git(repo, &["branch", name, &id]);
+}
+
+/// `main` with the branches `dated` ([`branch_dated`]), its rebase onto another branch stopped at
+/// a conflict and read by the app.
+fn rebase_stopped_with_branches(area: &Path, dated: &[(&str, u64)]) -> (PathBuf, Driver) {
+    let repo = drop_fixture(area);
+    git(&repo, &["checkout", "-q", "--", "."]);
+    let commit = |file: &str, text: &str, subject: &str| {
+        fs::write(repo.join(file), text).expect("write");
+        git(&repo, &["add", file]);
+        git(&repo, &["commit", "-qm", subject]);
+    };
+    for (name, minutes) in dated {
+        branch_dated(&repo, name, *minutes);
+    }
+    git(&repo, &["checkout", "-q", "-b", "onto", "main~3"]);
+    commit("clash.txt", "theirs\n", "onto work");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit("clash.txt", "ours\n", "clash");
+    // A change of the working tree, for `Driver::open`.
+    fs::write(repo.join("new.txt"), "new\n").expect("write");
+    let mut d = super::hooks::open(&repo);
+    let rebase = std::process::Command::new("git")
+        .args(["rebase", "onto"])
+        .current_dir(&repo)
+        .output()
+        .expect("rebase");
+    assert!(!rebase.status.success(), "it stops at the conflict");
+    d.app.refresh_state();
+    d.run_until("the rebase stopped", |app| {
+        !app.is_refreshing
+            && app
+                .repo_state
+                .as_ref()
+                .is_some_and(|r| r.operation.as_deref() == Some("rebase"))
+    });
+    d.settle();
+    (repo, d)
+}
+
+/// The hashes of the graph's rows.
+fn rows_shown(d: &Driver) -> Vec<String> {
+    d.app.repo_state.as_ref().map_or_else(Vec::new, |r| {
+        r.rows.iter().map(|row| row.hash.clone()).collect()
+    })
+}
+
+/// Deletes the branch `name` as a terminal does, and has the app read it.
+fn delete_branch_and_read(d: &mut Driver, repo: &Path, name: &str) {
+    git(repo, &["branch", "-qD", name]);
+    d.app.refresh_state();
+    d.run_until("the branch gone", |app| {
+        !app.is_refreshing
+            && app
+                .repo_state
+                .as_ref()
+                .is_some_and(|r| !r.branches.iter().any(|b| b.name == name))
+    });
+}
+
 /// While a rebase is stopped, a selection made since is followed from the rows it was made in,
 /// not from those of before the rebase.
 #[test]
@@ -2464,55 +2541,9 @@ fn graph_select_commit__a_selection_made_while_a_rebase_is_stopped_goes_to_the_n
     run_isolated!(
         "graph_select_commit__a_selection_made_while_a_rebase_is_stopped_goes_to_the_next_row",
         |area| {
-            let repo = drop_fixture(area);
-            git(&repo, &["checkout", "-q", "--", "."]);
-            let commit = |file: &str, text: &str, subject: &str| {
-                fs::write(repo.join(file), text).expect("write");
-                git(&repo, &["add", file]);
-                git(&repo, &["commit", "-qm", subject]);
-            };
-            // A branch with a commit of its own, dated after the others': rows by date.
-            let dated = |name: &str, minutes: u64| {
-                let at = SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .expect("a clock")
-                    .as_secs()
-                    + minutes * 60;
-                let made = std::process::Command::new("git")
-                    .args(["commit-tree", "-p", "main~3", "-m", name, "main~3^{tree}"])
-                    .env("GIT_COMMITTER_DATE", format!("@{at} +0000"))
-                    .current_dir(&repo)
-                    .output()
-                    .expect("commit-tree");
-                assert!(made.status.success(), "{made:?}");
-                let id = String::from_utf8_lossy(&made.stdout).trim().to_string();
-                git(&repo, &["branch", name, &id]);
-            };
-            dated("side", 40);
-            git(&repo, &["checkout", "-q", "-b", "onto", "main~3"]);
-            commit("clash.txt", "theirs\n", "onto work");
-            git(&repo, &["checkout", "-q", "main"]);
-            commit("clash.txt", "ours\n", "clash");
-            // A change of the working tree, for `Driver::open`.
-            fs::write(repo.join("new.txt"), "new\n").expect("write");
-            let mut d = super::hooks::open(&repo);
-            let rebase = std::process::Command::new("git")
-                .args(["rebase", "onto"])
-                .current_dir(&repo)
-                .output()
-                .expect("rebase");
-            assert!(!rebase.status.success(), "it stops at the conflict");
-            d.app.refresh_state();
-            d.run_until("the rebase stopped", |app| {
-                !app.is_refreshing
-                    && app
-                        .repo_state
-                        .as_ref()
-                        .is_some_and(|r| r.operation.as_deref() == Some("rebase"))
-            });
-            d.settle();
+            let (repo, mut d) = rebase_stopped_with_branches(area, &[("side", 40)]);
             // A commit that came since, above it: its row is one lower than before the rebase.
-            dated("newer", 60);
+            branch_dated(&repo, "newer", 60);
             d.app.refresh_state();
             d.run_until("the new branch", |app| {
                 !app.is_refreshing
@@ -2522,25 +2553,42 @@ fn graph_select_commit__a_selection_made_while_a_rebase_is_stopped_goes_to_the_n
                         .is_some_and(|r| r.branches.iter().any(|b| b.name == "newer"))
             });
             let side = rev(&repo, "side");
-            let rows: Vec<String> = d.app.repo_state.as_ref().map_or_else(Vec::new, |r| {
-                r.rows.iter().map(|row| row.hash.clone()).collect()
-            });
+            let rows = rows_shown(&d);
             let at = rows.iter().position(|hash| *hash == side).expect("its row");
             assert_eq!(rows[at - 1], rev(&repo, "newer"), "{rows:?}");
             d.app.selected_hashes = HashSet::from([side]);
-            git(&repo, &["branch", "-qD", "side"]);
-            d.app.refresh_state();
-            d.run_until("the branch gone", |app| {
-                !app.is_refreshing
-                    && app
-                        .repo_state
-                        .as_ref()
-                        .is_some_and(|r| !r.branches.iter().any(|b| b.name == "side"))
-            });
+            delete_branch_and_read(&mut d, &repo, "side");
             assert_eq!(
                 d.app.selected_hashes,
                 HashSet::from([rows[at + 1].clone()]),
                 "the row after it: {rows:?}"
+            );
+        }
+    );
+}
+
+/// While a rebase is stopped, two selected commits go one after the other, each with an action of
+/// its own: the second gives the selection to its own row, not to the first one's.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn graph_select_commit__two_deletions_apart_while_a_rebase_is_stopped_keep_no_place() {
+    run_isolated!(
+        "graph_select_commit__two_deletions_apart_while_a_rebase_is_stopped_keep_no_place",
+        |area| {
+            let branches = [("high", 60), ("middle", 50), ("low", 40)];
+            let (repo, mut d) = rebase_stopped_with_branches(area, &branches);
+            let [high, middle, low] = branches.map(|(name, _)| rev(&repo, name));
+            let rows = rows_shown(&d);
+            let at = rows.iter().position(|hash| *hash == low).expect("its row");
+            assert_eq!(rows[at - 2..at], [high.clone(), middle], "{rows:?}");
+            d.app.selected_hashes = HashSet::from([high, low.clone()]);
+            delete_branch_and_read(&mut d, &repo, "high");
+            assert_eq!(d.app.selected_hashes, HashSet::from([low]));
+            delete_branch_and_read(&mut d, &repo, "low");
+            assert_eq!(
+                d.app.selected_hashes,
+                HashSet::from([rows[at + 1].clone()]),
+                "the row after the second: {rows:?}"
             );
         }
     );

@@ -13,6 +13,11 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+### Fixed
+- **Dropping several selected stashes together selects the row in the place of the first one**, also when a refresh
+  reads the repository between one drop and the next (an antivirus or a loaded machine makes it likely): the
+  selection could land a row or more lower.
+
 ## [0.34.0] - 2026-12-21
 
 ### Added

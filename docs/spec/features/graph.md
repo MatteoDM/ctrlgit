@@ -234,7 +234,9 @@ Selects one commit to see it in the inspector, several to see what they bring to
   newest. A range keeps only the commits in the history of the newer of the two; when the older is not in it, only
   the two. Row 0 with a WIP row opens the working changes. When the selected row goes away: a reworded, amended or
   rebased commit stays selected in its new version (same date, author and email); a dropped commit or stash gives
-  the selection to the row now in its place; otherwise nothing is selected. The graph does not scroll.
+  the selection to the row now in its place, for several selected and dropped together the place of the first, also when
+  a refresh reads the repository between one drop and the next; otherwise nothing is selected. The graph does not
+  scroll.
 - **Uses**: `diff.show`, `compare.two-commits`, `graph.load-more` (a commit not loaded yet), `graph.lane-scroll`.
 - **Tested by**: `crates/ctrlgit-ui/src/graph/canvas.rs::a_shift_click_range_keeps_only_the_history_of_the_newer_commit`,
   `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_shift_click_selects_the_history_and_ctrl_click_compares_any_two_commits`,
@@ -243,8 +245,13 @@ Selects one commit to see it in the inspector, several to see what they bring to
   `e2e_tests/graph.rs::e2e_a_reworded_commit_stays_selected_in_its_new_version`,
   `crates/ctrlgit-ui/src/app/refresh.rs::tests::a_vanished_selection_goes_to_the_new_version_or_to_the_row_in_its_place`,
   `crates/ctrlgit-ui/src/app/e2e_tests/rewrite.rs::graph_select_commit__a_selection_made_while_a_rebase_is_stopped_goes_to_the_next_row`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/rewrite.rs::graph_select_commit__two_deletions_apart_while_a_rebase_is_stopped_keep_no_place`,
   `crates/ctrlgit-ui/src/app/e2e_tests/rewrite.rs::graph_select_commit__one_selected_while_a_rebase_is_stopped_is_followed_to_its_new_version`,
   `crates/ctrlgit-ui/src/app/refresh.rs::graph_select_commit__two_commits_alike_are_followed_each_to_its_own_version`,
+  `crates/ctrlgit-ui/src/app/refresh.rs::graph_select_commit__a_place_kept_from_a_read_in_the_middle_wins_when_it_is_higher`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_dropping_the_selected_stash_selects_the_row_in_its_place_without_moving`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::graph_select_commit__a_refresh_between_two_stash_drops_keeps_the_place_of_the_first`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::graph_select_commit__a_stash_selected_by_a_refresh_between_two_drops_gives_its_place_on`,
   `crates/ctrlgit-core/tests/inproc_vs_cli.rs::graph_select_commit__the_detail_of_a_latin1_commit_is_what_git_show_gives`.
 
 Acceptance:
@@ -258,6 +265,8 @@ Acceptance:
 - [ ] `Shift+↓` twice from a commit selects three; `Enter` with one commit selected opens its first file.
 - [ ] Rewording the selected commit leaves its new version selected; dropping the selected stash selects the row now
       in its place, without scrolling.
+- [ ] Two selected stashes dropped together, with a refresh between the two drops, leave selected the row now where the
+      higher one was.
 
 ### `graph.columns` — Columns and splitters
 
