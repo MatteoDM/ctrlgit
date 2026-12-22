@@ -673,22 +673,22 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   The built-in reader looks for untracked files on several threads (`git::untracked_walk`), beside its comparison of
   the tracked files, when the index has a folder of 64 tracked files or more to share out (else, as in a small
   submodule, on one thread it starts no other for); with a sparse index `git::status_choice` may use `git status`
-  instead. A walk that fails sends the status to git, and the log names what failed (an unreadable folder). A tracked
-  file where a repository now stands (a clone made where a file was, ignored or not) reads as git's ` T` when that
-  repository's `HEAD` resolves, else ` D`, and its folder is never listed untracked while the index has its name
-  (git's `index_name_is_other`); each file deleted from the working tree is looked at once for it, a folder already
-  missing once for all the files it held. Each gitlink is compared with the HEAD of its repository from a few of its
-  files, and a submodule that moved counted ahead and behind in process, on at most 8 threads; the list of changes is
-  gone over a fixed number of times whatever the submodules. A `working-tree-encoding` sends the status to git: the
-  built-in reader (gitoxide 0.90) converts `UTF-16` written big-endian with a BOM and the bytes 0x80–0x9F of
-  `ISO-8859-1` unlike git, read such a file unchanged as changed, and `UTF-16` without a BOM as little-endian. Git
-  reads the status when a line of a `.gitattributes` that is not a comment gives the attribute a value: one of the
-  index (its text in memory, looked at before the status), one marked *Assume Unchanged* or *skip-worktree* or one
-  changed or new on disk (read from the disk); with the untracked files hidden, the folders of the files read again are
-  looked at for a new one. Not seen: an ignored `.gitattributes` on disk while the untracked files are listed, and the
-  attribute set only in the global attributes
-  (`info/attributes`, the user's, the system's). A submodule with the attribute is not read by the periodic tick,
-  which reads submodules in process only, as any submodule the built-in reader leaves to git: it shows what the last
+  instead. A walk that fails sends the status to git, and the log names what failed. A folder that cannot be read
+  among the untracked files is passed over, as git passes over it (with a warning on its error output) and lists the
+  rest: the walk (gix-dir 0.33) counts it, and the log says how many. A folder holding tracked files that cannot be
+  looked into still sends the status to git. A tracked file where a repository now stands (a clone made where a file
+  was, ignored or not) reads as git's ` T` when that repository's `HEAD` resolves, else ` D`, and its folder is never
+  listed untracked while the index has its name (git's `index_name_is_other`); each file deleted from the working tree
+  is looked at once for it, a folder already missing once for all the files it held. Each gitlink is compared with
+  the HEAD of its repository from a few of its files, and a submodule that moved counted ahead and behind in process,
+  on at most 8 threads; the list of changes is gone over a fixed number of times whatever the submodules. A file with
+  a `working-tree-encoding` is converted as git converts it (gitoxide 0.91): `UTF-16` with a BOM and `ISO-8859-1`
+  everywhere; on Linux also `windows-1252`, `ISO-8859-15`, `Shift_JIS`, `GBK`, … (its `encoding-western`,
+  `encoding-legacy` and `encoding-asian` tables, glibc's, as git's there). What gitoxide cannot convert as git does
+  fails the read, and the status goes to git: those tables on Windows and macOS, whose git converts with another
+  iconv (Git for Windows' refuses GBK's 0x80, which glibc reads as €), a name it does not know, and `UTF-16` without
+  a BOM, which git compares unconverted (`BOM is required`). A submodule
+  with such a file is not read by the periodic tick, which reads submodules in process only: it shows what the last
   full refresh found.
 - **After**: "Repository refreshed" (unless something else waits to be said).
 - **Refuses**: "Open a repository first".
@@ -698,7 +698,8 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   `inproc_vs_cli.rs::repo_refresh__untracked_files_walked_on_several_threads_are_the_ones_git_lists`,
   `inproc_vs_cli.rs::working_tree_status_matches_git`, `inproc_vs_cli.rs::status_follows_show_untracked_files_in_process_and_with_git`,
   `git/untracked_walk.rs::repo_refresh__a_small_index_starts_no_thread_to_walk_for_untracked_files`,
-  `git/untracked_walk.rs::repo_refresh__an_unreadable_folder_is_named_by_the_walk`,
+  `git/untracked_walk.rs::repo_refresh__an_unreadable_folder_is_passed_over_as_git_passes_it`,
+  `inproc_vs_cli.rs::repo_refresh__an_unreadable_folder_lists_what_git_lists`,
   `git/untracked_walk.rs::repo_refresh__the_walk_says_the_failure_it_stopped_for`,
   `refresh_ops.rs::idle_refresh_runs_no_git_and_stashes_need_no_rev_list`,
   `many_submodules.rs::repo_refresh__the_changes_are_gone_over_a_few_times_whatever_the_submodules`,
@@ -707,11 +708,12 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   `e2e_tests/jobs.rs::e2e_a_refresh_started_before_a_local_job_finished_is_not_shown`,
   `inproc_vs_cli.rs::repo_refresh__a_file_in_utf16_written_big_endian_reads_as_git_reads_it`,
   `inproc_vs_cli.rs::repo_refresh__a_file_in_latin1_with_bytes_0x80_to_0x9f_reads_as_git_reads_it`,
-  `inproc_vs_cli.rs::repo_refresh__a_new_gitattributes_with_an_encoding_leaves_the_status_to_git`,
-  `inproc_vs_cli.rs::repo_refresh__a_new_gitattributes_with_the_untracked_files_hidden_leaves_the_status_to_git`,
-  `inproc_vs_cli.rs::repo_refresh__an_assume_unchanged_gitattributes_with_an_encoding_leaves_the_status_to_git`,
-  `inproc_vs_cli.rs::repo_refresh__a_skip_worktree_gitattributes_with_an_encoding_leaves_the_status_to_git`,
-  `inproc_vs_cli.rs::repo_refresh__a_gitattributes_mentioning_the_encoding_in_a_comment_keeps_the_status_in_process`.
+  `inproc_vs_cli.rs::repo_refresh__a_file_in_another_encoding_reads_as_git_reads_it`,
+  `inproc_vs_cli.rs::repo_refresh__a_file_in_utf16_without_a_bom_is_read_by_git`,
+  `inproc_vs_cli.rs::repo_refresh__a_file_in_an_encoding_not_known_here_is_read_by_git`,
+  `inproc_vs_cli.rs::repo_refresh__a_gitattributes_on_disk_with_an_encoding_reads_as_git_reads_it`,
+  `inproc_vs_cli.rs::repo_refresh__a_submodule_replaced_by_a_file_reads_as_git_reads_it`,
+  `inproc_vs_cli.rs::repo_refresh__an_executable_replaced_by_a_symbolic_link_reads_as_git_reads_it`.
 
 Acceptance:
 
@@ -725,7 +727,14 @@ Acceptance:
 - [ ] A refresh with submodules in folders so deep that their `.git` file's relative path is over 260 characters starts
       no git on Windows.
 - [ ] A committed file with `working-tree-encoding=UTF-16` (big-endian, with a BOM) or `ISO-8859-1` (bytes 0x80–0x9F)
-      is not listed while unchanged, its content read again; once edited, its status and its diff are git's.
+      is not listed while unchanged, its content read again; once edited, its status and its diff are git's, read by
+      the built-in reader. The same on Linux for `windows-1252`, `ISO-8859-15`, `Shift_JIS` and `GBK`; on Windows and
+      macOS those are read by git.
+- [ ] A submodule whose folder became a file is listed ` T sub` alone, and an executable replaced by a symbolic link
+      ` T`, as `git status --porcelain` lists them.
+- [ ] With folders the user cannot read among untracked files, the built-in reader lists what `git status
+      --porcelain --untracked-files=all` lists, and starts no git; a folder of tracked files it cannot look into sends
+      the status to git.
 - [ ] On 100 000 files (`bench_repos.py files`), the *Performance Report* gives the status read again within
       1.2 × `git status`, on Linux and on Windows.
 

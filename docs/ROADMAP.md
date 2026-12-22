@@ -94,11 +94,33 @@ Tra parentesi, i client che ce l'hanno.
   [`reviews/VALUTAZIONE_DIPENDENZE_2026-12.md`](reviews/VALUTAZIONE_DIPENDENZE_2026-12.md), i rami `eval/*` e
   `~/.cache/ctrlgit-eval` restano finché la 0.35 non li ha usati). Dopo, il periodo d'uso verso la 1.0. In quest'ordine,
   ognuno nel suo commit:
-  1. `gix` 0.91 (PR #11, ramo `eval/gix091`): le feature delle codifiche in `Cargo.toml`, il nome della cartella
-     illeggibile nel log della lettura dello stato, i tempi su Windows e macOS. Matteo ha accettato l'1–3 % in più sullo
-     stato su Linux, senza condizioni. Con lei si toglie il rinvio a git della 0.34.1 per i file con
-     `working-tree-encoding` (`WORKING_TREE_ENCODING` in `git/inproc.rs`, i due test `repo_refresh__a_file_in_…` di
-     `inproc_vs_cli.rs` restano e devono leggere in process).
+  1. ✅ `gix` 0.91 (PR #11, ramo `eval/gix091`), fatto il 22/12/2026. Il rinvio a git della 0.34.1 per i file con
+     `working-tree-encoding` è tolto: `UTF-16` con BOM e `ISO-8859-1` si leggono in process ovunque, uguali a git
+     (anche su Windows). Le feature `encoding-western`, `encoding-legacy` e `encoding-asian` sono attive **solo su
+     Linux** (`crates/ctrlgit-core/Cargo.toml`): le tabelle di gitoxide sono quelle di glibc, che git usa lì; Git per
+     Windows usa GNU libiconv, che rifiuta lo 0x80 di GBK dove glibc legge €, e l'iconv di macOS non è verificabile qui.
+     Decisione di Matteo del 22/12: su Windows e macOS quei file vanno a git, come nella 0.34.1. Restano a git
+     ovunque, con un test ciascuno, `UTF-16` senza BOM (git non lo converte: *BOM is required*) e un nome di codifica
+     che gitoxide non conosce. **Cartella illeggibile**: `git status` la salta con un avviso e elenca il resto; gix-dir
+     0.33 fa lo stesso, con risultato identico. Matteo ha deciso il 22/12 di restare in process (prima si passava a
+     git); il log dice quante cartelle sono state saltate. Il test `…an_unreadable_folder_is_named_by_the_walk` è
+     diventato `…is_passed_over_as_git_passes_it`, con il confronto con git in `inproc_vs_cli.rs`; una cartella di file
+     tracciati che non si apre manda ancora lo stato a git. Due status corretti (submodule sostituito da un file,
+     eseguibile sostituito da un link simbolico), con test che falliscono sulla 0.34.1. **Misure** (`bench_status`,
+     mediane):
+
+     | | Linux, funzioni allineate, 9 giri alternati | Windows, 6 giri alternati |
+     | :--- | :--- | :--- |
+     | `files100k` | 53,1 → 53,2 ms | 135,1 → 137,0 ms (+1,4 %, intervalli sovrapposti) |
+     | `big-sparse` | 25,9 → 26,6 ms (+2,7 %) | 50,7 → 52,2 ms (+3,0 %, in tutti i giri) |
+     | `big-history` | 20,6 → 20,6 ms (3 giri) | 45,7 → 46,9 ms (+2,7 %, in tutti i giri) |
+
+     Stessi processi git prima e dopo. Matteo ha accettato il +1–3 % anche su Windows (22/12). Le misure di Windows
+     sono state prese con le tabelle attive, prima che diventassero solo Linux: lo status di quei repository non legge
+     file con `working-tree-encoding`, quindi non cambiano. Binario release Linux: 102,33 → 103,60 MB (79,13 → 80,28 MB
+     senza simboli), di cui 0,84 MB le tabelle; senza tabelle, come su Windows e macOS, 102,76 MB (79,44). **Non
+     misurato**: macOS, dove la 0.91 limita lo status a tre thread; da misurare sul runner macOS di GitHub con la
+     release da Actions (punto 6). Lì la CI esegue anche i test delle codifiche per la prima volta.
   2. `notify` 9.0.1 (PR #12), con la suite completa rifatta sui tre sistemi.
   3. Il resto di #18 (gruppo *compatible*), dopo la misura del Cestino vero su Windows con `trash` 5.4.2.
   4. `merman` 0.13.1 con le feature `parity-svg` e `layout-dagre` (ramo `eval/merman013`), al posto di #10.

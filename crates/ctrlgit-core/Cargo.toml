@@ -37,6 +37,11 @@ trash = { workspace = true }
 # Only the Linux terminal fallback (ops/tools.rs) opens a folder with it.
 [target.'cfg(target_os = "linux")'.dependencies]
 open = { workspace = true }
+# The `working-tree-encoding` conversions beyond UTF-8/16/32 and ISO-8859-1 (windows-1252,
+# ISO-8859-15, Shift_JIS, GBK, ...), on Linux only: gitoxide's tables are glibc's, which git uses
+# there. Git for Windows' and macOS' iconv convert some bytes otherwise (GBK 0x80): there, and
+# without these features, such a file is read by `git` (Matteo, 22/12/2026).
+gix = { workspace = true, features = ["encoding-western", "encoding-legacy", "encoding-asian"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }

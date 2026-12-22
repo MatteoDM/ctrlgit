@@ -958,6 +958,112 @@ fn submodule_status_matches_git() {
     assert!(status_matches_git(&fx, "a staged submodule bump"));
 }
 
+/// Folders the user cannot read, among untracked files at several depths and in folders big
+/// enough to be walked on several threads: git passes over them with a warning and lists the
+/// rest, and so does the status in process (gitoxide 0.90 failed the walk, and the status went
+/// to git).
+#[cfg(unix)]
+#[test]
+fn repo_refresh__an_unreadable_folder_lists_what_git_lists() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new("unreadable_folders");
+    for d in 0..16 {
+        for f in 0..80 {
+            fx.write(&format!("d{d}/f{f}.txt"), "x\n");
+        }
+    }
+    fx.commit("one");
+    let locked = ["d7/locked", "top", "d3/new/locked"];
+    for dir in locked {
+        fx.write(&format!("{dir}/inner/hidden.txt"), "y\n");
+        let parent = Path::new(dir)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string());
+        let seen = match parent.as_deref() {
+            Some("") | None => "seen.txt".to_string(),
+            Some(parent) => format!("{parent}/seen.txt"),
+        };
+        fx.write(&seen, "z\n");
+    }
+    fx.write("d2/f1.txt", "changed\n");
+    for dir in locked {
+        fs::set_permissions(fx.path().join(dir), fs::Permissions::from_mode(0o000)).unwrap();
+    }
+    let readable = fs::read_dir(fx.path().join("top")).is_ok();
+    let git = git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS);
+    let ours = inproc::status_porcelain(fx.root());
+    for dir in locked {
+        fs::set_permissions(fx.path().join(dir), fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    if readable {
+        // Run as root: every folder can be read.
+        return;
+    }
+    let git = git.expect("git status passes over them");
+    assert!(git.contains("?? d7/seen.txt\0"), "{git:?}");
+    assert!(!git.contains("hidden"), "{git:?}");
+    assert_eq!(
+        ours.expect("read in process"),
+        git,
+        "in process (left) vs git (right)"
+    );
+    // A folder of tracked files that cannot be looked into: its files can't be compared, and
+    // the status is git's.
+    fs::set_permissions(fx.path().join("d5"), fs::Permissions::from_mode(0o000)).unwrap();
+    let ours = inproc::status_porcelain(fx.root());
+    fs::set_permissions(fx.path().join("d5"), fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        ours.is_err(),
+        "the tracked files of d5 are git's to read: {ours:?}"
+    );
+}
+
+/// A submodule whose folder is replaced by a file: git lists it as a type change alone (gitoxide
+/// 0.90 also listed the file as untracked).
+#[test]
+fn repo_refresh__a_submodule_replaced_by_a_file_reads_as_git_reads_it() {
+    let sub = Fixture::new("replaced_sub_origin");
+    sub.write("s.txt", "one\n");
+    sub.commit("one");
+    let fx = Fixture::new("replaced_sub");
+    fx.write("top.txt", "top\n");
+    fx.commit("top");
+    fx.git(&[
+        "-c",
+        "protocol.file.allow=always",
+        "submodule",
+        "add",
+        "-q",
+        sub.root(),
+        "sub",
+    ]);
+    fx.commit("add submodule");
+    fs::remove_dir_all(fx.path().join("sub")).unwrap();
+    fx.write("sub", "a file now\n");
+    assert!(status_matches_git(&fx, "a submodule replaced by a file"));
+}
+
+/// An executable file replaced by a symbolic link: git lists a type change, ` T` (gitoxide 0.90
+/// said ` M`).
+#[cfg(unix)]
+#[test]
+fn repo_refresh__an_executable_replaced_by_a_symbolic_link_reads_as_git_reads_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new("replaced_executable");
+    fx.write("a.txt", "a\n");
+    fx.write("run.sh", "#!/bin/sh\n");
+    fs::set_permissions(fx.path().join("run.sh"), fs::Permissions::from_mode(0o755)).unwrap();
+    fx.commit("one");
+    fs::remove_file(fx.path().join("run.sh")).unwrap();
+    std::os::unix::fs::symlink("a.txt", fx.path().join("run.sh")).unwrap();
+    assert!(status_matches_git(
+        &fx,
+        "an executable replaced by a symbolic link"
+    ));
+    fx.git(&["add", "-A"]);
+    assert!(status_matches_git(&fx, "the type change staged"));
+}
+
 /// The repository `sub` of `fx` with a history to be measured against: `base`, then `ahead` (two
 /// commits after it), `side` (one after it) and `merged` (both). Their ids, in that order.
 fn a_history_in(fx: &Fixture, sub: &str) -> [String; 4] {
@@ -3005,11 +3111,20 @@ fn utf16_big_endian_with_bom(text: &str) -> Vec<u8> {
 }
 
 /// A repository whose `a.txt` is stored in `encoding` in the working tree (`before` committed,
-/// then `after` written), each read in process compared with git's: the status of the file as
-/// committed and with its time moved (its content read again), then after the edit, and its
-/// diffs. gitoxide 0.90 converted these two unlike git: the file unchanged read as changed. The
-/// status is git's whenever a `.gitattributes` names the attribute.
-fn working_tree_encoding_reads_as_git(name: &str, encoding: &str, before: &[u8], after: &[u8]) {
+/// then `after` written), each read compared with git's: the status of the file as committed and
+/// with its time moved (its content read again), then after the edit, and its diffs. With
+/// `in_process` they are read in process; without, the status and the diffs are left to git, and
+/// the status the app reads is git's. gitoxide 0.90 converted UTF-16 big-endian with a BOM and
+/// the bytes 0x80-0x9F of ISO-8859-1 unlike git (the file unchanged read as changed), and 0.34.1
+/// left these reads to git; gitoxide 0.91 converts them as git does, and the encodings past
+/// ISO-8859-1 with gix's `encoding-*` features, turned on for Linux only.
+fn working_tree_encoding_reads_as_git(
+    name: &str,
+    encoding: &str,
+    before: &[u8],
+    after: &[u8],
+    in_process: bool,
+) {
     let fx = Fixture::new(name);
     fx.write(
         ".gitattributes",
@@ -3017,28 +3132,43 @@ fn working_tree_encoding_reads_as_git(name: &str, encoding: &str, before: &[u8],
     );
     fx.write("a.txt", before);
     fx.commit("one");
-    fs::File::options()
-        .append(true)
-        .open(fx.path().join("a.txt"))
-        .and_then(|f| {
-            f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
-        })
-        .expect("move the file's time");
+    move_the_time_of(&fx, "a.txt");
     let git = git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).expect("git status");
     assert_eq!(git, "", "{encoding}: git finds the file unchanged");
-    assert!(
-        !status_matches_git(&fx, &format!("{encoding}, the file read again")),
-        "{encoding}: the status is git's"
-    );
+    // Without `in_process`, a file whose content must be converted leaves the status to git; one
+    // whose size changed is changed by its stat data alone, for git and gitoxide alike, and the
+    // status in process may answer, as git does.
+    let status_read = |what: &str, converted: bool| {
+        if in_process {
+            assert!(
+                status_matches_git(&fx, &format!("{encoding}, {what}")),
+                "{encoding}, {what}: the status is read in process"
+            );
+        } else {
+            let in_process = status_matches_git(&fx, &format!("{encoding}, {what}"));
+            assert!(
+                !(converted && in_process),
+                "{encoding}, {what}: the status is left to git"
+            );
+            assert_eq!(
+                ctrlgit_core::repo::working_status(fx.root()).expect("the status"),
+                git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).expect("git status"),
+                "{encoding}, {what}: the status the app reads is git's"
+            );
+        }
+    };
+    status_read("the file read again", true);
     fx.write("a.txt", after);
-    assert!(
-        !status_matches_git(&fx, &format!("{encoding}, the file edited")),
-        "{encoding}: a changed file with a working-tree-encoding is git's to read"
+    assert_ne!(
+        before.len(),
+        after.len(),
+        "{encoding}: the edit changes the size"
     );
+    status_read("the file edited", false);
     assert_eq!(
         worktree_diffs_match_git(&fx, &format!("{encoding}, the file edited")),
-        0,
-        "{encoding}: its diffs are git's"
+        if in_process { 2 } else { 0 },
+        "{encoding}: its diffs against the index and HEAD, read in process: {in_process}"
     );
 }
 
@@ -3049,6 +3179,7 @@ fn repo_refresh__a_file_in_utf16_written_big_endian_reads_as_git_reads_it() {
         "UTF-16",
         &utf16_big_endian_with_bom("one\ntwo\n"),
         &utf16_big_endian_with_bom("one\nperché\n"),
+        true,
     );
 }
 
@@ -3059,113 +3190,178 @@ fn repo_refresh__a_file_in_latin1_with_bytes_0x80_to_0x9f_reads_as_git_reads_it(
         "ISO-8859-1",
         b"one \x80\x9f\ntwo\n",
         b"one \x80\x9f\nperch\xe9\n",
+        true,
     );
 }
 
-/// The `.gitattributes` git reads may be one not committed yet: the status in process looks at
-/// its text on disk, and leaves the read to git when it names a `working-tree-encoding`. One
-/// that names none leaves the read in process.
+/// The other encodings a project names: UTF-16 little-endian with its BOM, read in process
+/// everywhere, and those behind gix's `encoding-western`, `encoding-legacy` and `encoding-asian`
+/// features, read in process on Linux, where git converts with glibc as gix does, and left to git
+/// on Windows and macOS, whose iconv converts some bytes otherwise (Git for Windows' GBK refuses
+/// 0x80, which glibc reads as €).
 #[test]
-fn repo_refresh__a_new_gitattributes_with_an_encoding_leaves_the_status_to_git() {
-    let fx = Fixture::new("wte_new_attributes");
-    fx.write("a.txt", b"one \x80\n");
-    fx.write("sub/b.txt", b"two\n");
-    fx.commit("one");
-    fx.write("sub/b.txt", b"two, edited\n");
-    fx.write("sub/.gitattributes", "*.md text\n");
-    assert!(
-        status_matches_git(&fx, "a .gitattributes naming no encoding"),
-        "an ordinary .gitattributes keeps the status in process"
+fn repo_refresh__a_file_in_another_encoding_reads_as_git_reads_it() {
+    let utf16_little_endian_with_bom = |text: &str| -> Vec<u8> {
+        std::iter::once(0xFEFF_u16)
+            .chain(text.encode_utf16())
+            .flat_map(u16::to_le_bytes)
+            .collect()
+    };
+    working_tree_encoding_reads_as_git(
+        "wte_utf16le",
+        "UTF-16",
+        &utf16_little_endian_with_bom("one\ntwo\n"),
+        &utf16_little_endian_with_bom("one\nperché\n"),
+        true,
     );
+    let mut cases: Vec<(&str, &str, &[u8], &[u8])> = vec![
+        (
+            "wte_cp1252",
+            "windows-1252",
+            b"caf\xe9 \x80\ntwo\n",
+            b"caf\xe9 \x80\n\x93two\x94\n",
+        ),
+        (
+            "wte_latin9",
+            "ISO-8859-15",
+            b"\xa4 \xbd\ntwo\n",
+            b"\xa4 \xbd\ntwo \xbe\n",
+        ),
+        (
+            "wte_cp1250",
+            "windows-1250",
+            b"\x8a\x9a\ntwo\n",
+            b"\x8a\x9a\ntwo \xe8\n",
+        ),
+        (
+            "wte_sjis",
+            "Shift_JIS",
+            b"\x93\xfa\x96\x7b C:\x5cdir~\ntwo\n",
+            b"\x93\xfa\x96\x7b C:\x5cdir~\ntwo \x8c\xea\n",
+        ),
+        (
+            "wte_gbk",
+            "GBK",
+            b"\xd6\xd0\xce\xc4\ntwo\n",
+            b"\xd6\xd0\xce\xc4\ntwo \xd6\xd0\n",
+        ),
+    ];
+    // glibc's GBK reads 0x80 as €; Git for Windows' refuses it (`failed to encode`).
+    if cfg!(target_os = "linux") {
+        cases.push((
+            "wte_gbk_euro",
+            "GBK",
+            b"\xd6\xd0 \x80\ntwo\n",
+            b"\xd6\xd0 \x80\ntwo \xd6\xd0\n",
+        ));
+    }
+    for (name, encoding, before, after) in cases {
+        working_tree_encoding_reads_as_git(
+            name,
+            encoding,
+            before,
+            after,
+            cfg!(target_os = "linux"),
+        );
+    }
+}
+
+/// Moves the time of `path` in `fx` five seconds ahead, its size and content kept: git and the
+/// status in process alike read its content again, the stat data no longer matching the index's.
+fn move_the_time_of(fx: &Fixture, path: &str) {
+    fs::File::options()
+        .append(true)
+        .open(fx.path().join(path))
+        .and_then(|f| {
+            f.set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(5))
+        })
+        .expect("move the file's time");
+}
+
+/// The `.gitattributes` git reads may be one not committed yet, or one the status does not
+/// compare with the disk (*Assume Unchanged*, *skip-worktree*): the status in process reads
+/// the same one, on disk. The file it names keeps its size, so only a conversion that reads
+/// that `.gitattributes` finds it changed.
+#[test]
+fn repo_refresh__a_gitattributes_on_disk_with_an_encoding_reads_as_git_reads_it() {
+    let fx = Fixture::new("wte_new_attributes");
+    fx.write("sub/a.txt", b"one \x80\n");
+    fx.commit("one");
     fx.write(
         "sub/.gitattributes",
-        "*.txt text working-tree-encoding=ISO-8859-1\n",
+        "*.txt working-tree-encoding=ISO-8859-1\n",
     );
+    move_the_time_of(&fx, "sub/a.txt");
+    let git = git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).expect("git status");
+    assert!(git.contains(" M sub/a.txt\0"), "git converts it: {git:?}");
     assert!(
-        !status_matches_git(&fx, "a new .gitattributes naming an encoding"),
-        "the status is git's"
+        status_matches_git(&fx, "a new .gitattributes naming an encoding"),
+        "the status is read in process"
     );
-    fx.commit("two");
-    assert!(
-        !status_matches_git(&fx, "a committed .gitattributes naming an encoding"),
-        "the status is git's, also with nothing changed"
-    );
+    for flag in ["--assume-unchanged", "--skip-worktree"] {
+        let fx = Fixture::new(&format!("wte_unseen_attributes{flag}"));
+        fx.write(".gitattributes", "*.md text\n");
+        fx.write("a.txt", b"one \x80\n");
+        fx.commit("one");
+        fx.git(&["update-index", flag, ".gitattributes"]);
+        fx.write(".gitattributes", "*.txt working-tree-encoding=ISO-8859-1\n");
+        move_the_time_of(&fx, "a.txt");
+        let git = git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).expect("git status");
+        assert!(
+            git.contains(" M a.txt\0"),
+            "{flag}: git converts it: {git:?}"
+        );
+        assert!(
+            status_matches_git(&fx, &format!("{flag}, a .gitattributes edited")),
+            "{flag}: the status is read in process"
+        );
+    }
 }
 
-/// With the untracked files hidden a new `.gitattributes` is not listed: it is found in the
-/// folder of a file read again. gitoxide read `UTF-16` without a BOM as little-endian, where git
-/// reads it big-endian: the file unchanged for gitoxide is changed for git.
-#[test]
-fn repo_refresh__a_new_gitattributes_with_the_untracked_files_hidden_leaves_the_status_to_git() {
-    let fx = Fixture::new("wte_hidden_attributes");
-    fx.git(&["config", "status.showUntrackedFiles", "no"]);
-    fx.write("sub/a.txt", "one\n");
-    fx.write("b.txt", "two\n");
-    fx.commit("one");
-    fx.write("b.txt", "two, edited\n");
-    assert!(
-        status_matches_git(&fx, "a change, the untracked files hidden"),
-        "with no .gitattributes the status stays in process"
-    );
-    fx.write("sub/.gitattributes", "*.txt working-tree-encoding=UTF-16\n");
-    let little_endian: Vec<u8> = "one\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
-    fx.write("sub/a.txt", little_endian);
-    assert!(
-        !status_matches_git(&fx, "a new .gitattributes, the untracked files hidden"),
-        "the status is git's"
-    );
-}
-
-/// A `.gitattributes` the status does not compare with the disk (`flag`: *Assume Unchanged*,
-/// *skip-worktree*) is read on disk, where git reads it.
-fn unseen_gitattributes_with_an_encoding_leaves_the_status_to_git(name: &str, flag: &str) {
+/// A file whose `working-tree-encoding` the status in process cannot convert as git does: its
+/// status and its diff are left to git, and the status the app reads is git's.
+fn the_encoding_is_left_to_git(name: &str, encoding: &str, content: &[u8]) {
+    use ctrlgit_core::git::inproc::WorktreeDiff;
     let fx = Fixture::new(name);
-    fx.write(".gitattributes", "*.md text\n");
-    fx.write("a.txt", b"one \x80\n");
-    fx.commit("one");
-    fx.git(&["update-index", flag, ".gitattributes"]);
-    fx.write("a.txt", b"one \x80, edited\n");
-    assert!(
-        status_matches_git(&fx, &format!("{flag}, a .gitattributes")),
-        "one naming no encoding keeps the status in process"
-    );
-    fx.write(".gitattributes", "*.txt working-tree-encoding=ISO-8859-1\n");
-    assert!(
-        !status_matches_git(&fx, &format!("{flag}, a .gitattributes edited")),
-        "the status is git's"
-    );
-}
-
-#[test]
-fn repo_refresh__an_assume_unchanged_gitattributes_with_an_encoding_leaves_the_status_to_git() {
-    unseen_gitattributes_with_an_encoding_leaves_the_status_to_git(
-        "wte_assumed_attributes",
-        "--assume-unchanged",
-    );
-}
-
-#[test]
-fn repo_refresh__a_skip_worktree_gitattributes_with_an_encoding_leaves_the_status_to_git() {
-    unseen_gitattributes_with_an_encoding_leaves_the_status_to_git(
-        "wte_skipped_attributes",
-        "--skip-worktree",
-    );
-}
-
-/// The attribute in a comment leaves the status in process.
-#[test]
-fn repo_refresh__a_gitattributes_mentioning_the_encoding_in_a_comment_keeps_the_status_in_process()
-{
-    let fx = Fixture::new("wte_comment");
-    fx.write(
-        ".gitattributes",
-        "# working-tree-encoding=UTF-16 is for later\n*.md text\n",
-    );
     fx.write("a.txt", "one\n");
     fx.commit("one");
-    fx.write("a.txt", "one, edited\n");
-    assert!(
-        status_matches_git(&fx, "the encoding in a comment"),
-        "the status stays in process"
+    fx.write(
+        ".gitattributes",
+        format!("*.txt working-tree-encoding={encoding}\n"),
     );
+    assert_eq!(
+        content.len(),
+        4,
+        "the committed size, so that git reads the content"
+    );
+    fx.write("a.txt", content);
+    move_the_time_of(&fx, "a.txt");
+    assert!(
+        inproc::status_porcelain(fx.root()).is_err(),
+        "{encoding}: the status is git's"
+    );
+    assert!(
+        inproc::worktree_file_diff(fx.root(), WorktreeDiff::Unstaged, "a.txt").is_err(),
+        "{encoding}: the diff is git's"
+    );
+    let git = git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).expect("git status");
+    assert_eq!(
+        ctrlgit_core::repo::working_status(fx.root()).expect("the status"),
+        git,
+        "{encoding}: the status the app reads is git's"
+    );
+}
+
+/// UTF-16 without a BOM: git does not convert it (`BOM is required`) and compares the bytes as
+/// they are; gitoxide refuses it.
+#[test]
+fn repo_refresh__a_file_in_utf16_without_a_bom_is_read_by_git() {
+    let little_endian: Vec<u8> = "on".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    the_encoding_is_left_to_git("wte_utf16_no_bom", "UTF-16", &little_endian);
+}
+
+/// An encoding gitoxide does not know.
+#[test]
+fn repo_refresh__a_file_in_an_encoding_not_known_here_is_read_by_git() {
+    the_encoding_is_left_to_git("wte_unknown", "X-NOT-AN-ENCODING", b"one\n");
 }

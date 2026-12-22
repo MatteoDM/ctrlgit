@@ -110,9 +110,10 @@ cannot.
 - **Refuses**: a diff larger than `DIFF_SIZE_LIMIT` (50 MB, `50 * 1024 * 1024`) is not read until asked; a folder that
   is a repository of its own is not diffed (its panel says what it is); a git failure is an error, not an empty diff.
 - **Settings**: `ctrlgit.flowDiff.collapseUnchanged`, `ctrlgit.git.inProcessReads`.
-- **Uses**: `diff.encoding` (a file read in another encoding always goes through `git diff`; so does the working-tree
-  side of a file whose `.gitattributes` give it a `working-tree-encoding`, which the built-in reader converts unlike
-  git for some encodings).
+- **Uses**: `diff.encoding` (a file read in another encoding always goes through `git diff`). The working-tree side of
+  a file whose `.gitattributes` give it a `working-tree-encoding` is converted as git converts it; an encoding the
+  built-in reader does not know, `UTF-16` without a BOM, and on Windows and macOS any encoding past `UTF-16` and
+  `ISO-8859-1`, send the diff to git.
 - **Tested by**: `ctrlgit-core/tests/inproc_vs_cli.rs::worktree_diffs_match_git_test`,
   `…/inproc_vs_cli.rs::compare_files_and_diffs_between_fixed_commits_match_git`,
   `…/inproc_vs_cli.rs::diffs_and_details_between_fixed_commits_are_cached_until_the_config_changes`,
@@ -120,7 +121,10 @@ cannot.
   `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_clicking_a_changed_file_loads_its_diff_in_the_background`,
   `…/diffs.rs::e2e_diffs_and_refreshes_start_no_git_process`,
   `ctrlgit-core/tests/inproc_vs_cli.rs::repo_refresh__a_file_in_utf16_written_big_endian_reads_as_git_reads_it`,
-  `…/inproc_vs_cli.rs::repo_refresh__a_file_in_latin1_with_bytes_0x80_to_0x9f_reads_as_git_reads_it`.
+  `…/inproc_vs_cli.rs::repo_refresh__a_file_in_latin1_with_bytes_0x80_to_0x9f_reads_as_git_reads_it`,
+  `…/inproc_vs_cli.rs::repo_refresh__a_file_in_another_encoding_reads_as_git_reads_it`,
+  `…/inproc_vs_cli.rs::repo_refresh__a_file_in_utf16_without_a_bom_is_read_by_git`,
+  `…/inproc_vs_cli.rs::repo_refresh__a_file_in_an_encoding_not_known_here_is_read_by_git`.
 
 Acceptance:
 
