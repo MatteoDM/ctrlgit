@@ -339,6 +339,15 @@ reads `CTRLGIT_BENCH_REPO`):
 cargo test --release -p ctrlgit-core --test bench_worktrees -- --ignored --nocapture
 ```
 
+What watching a repository costs: how long the watch takes to start with thousands of loose refs, and
+how many refreshes and git processes the same bursts of changes cause (it builds its own repository,
+500 folders of ten branches, `CTRLGIT_BENCH_REF_FOLDERS` to change it). Reference: 6.7 ms on Linux
+(12.5 with `notify` 8), 0.6 ms on Windows; one refresh a burst, two on Windows, no git process:
+
+```bash
+cargo test --release -p ctrlgit-core --test bench_watcher -- --ignored --nocapture
+```
+
 The points of criterion 3 of the 1.0 (`docs/reviews/MISURA_BASE_0.31.md`, the numbers of both nodes):
 the Hard Reset's guard (question and reset, git processes), the *Interactive Rebase onto* plan
 with hundreds of commits already in the other branch (the Windows command-line limit), the diff tool
