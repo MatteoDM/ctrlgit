@@ -47,10 +47,7 @@ fn e2e_a_lock_file_left_by_an_interrupted_command_can_be_removed() {
             let repo = fixture_repo(area);
             let mut d = Driver::open(&repo);
             let lock = repo.join(".git/index.lock");
-            let file = fs::File::create(&lock).expect("leave a lock file");
-            file.set_modified(SystemTime::now() - Duration::from_secs(600))
-                .expect("age it");
-            drop(file);
+            leave_old_lock(&lock);
 
             d.click_label("Stage all");
             d.run_until("staging to fail on the lock", |app| {

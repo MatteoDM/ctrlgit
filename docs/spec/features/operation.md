@@ -396,27 +396,38 @@ Acceptance:
 
 ### `operation.stale-lock-file` — Remove a stale Git lock file
 
-When a git command fails because `index.lock` or `HEAD.lock` is in the way and no git of CtrlGit runs there, offers to
-remove the lock file a stopped command left behind.
+When a git command fails because `index.lock` or `HEAD.lock` is in the way, in the repository or in a submodule of it,
+and no git of CtrlGit runs there, offers to remove the lock file a stopped command left behind.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::stale_lock_file(root) -> Option<(PathBuf, Duration)>` and
-  `ctrlgit_core::ops::remove_stale_lock_file(root) -> AppResult<String>` (`crates/ctrlgit-core/src/ops/operation.rs`).
-- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs` (`offer_stale_lock_removal`),
+- **Function**: `ctrlgit_core::ops::stale_lock_file(root, error) -> Option<(PathBuf, Duration)>` and
+  `ctrlgit_core::ops::remove_stale_lock_file(root, lock) -> AppResult<String>`
+  (`crates/ctrlgit-core/src/ops/operation.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/repo_tabs.rs` (`offer_stale_lock_removal`), `may_hold_lock` in
+  `crates/ctrlgit-ui/src/app.rs`,
   `PromptModal::RemoveStaleLock` in `crates/ctrlgit-ui/src/app/prompt_modal.rs`,
   `crates/ctrlgit-ui/src/app/dialog_runs.rs` (`DialogRun::RemoveLockFile`).
 - **Entry points**: offered by itself after a git command fails with a lock file error (*Unable to create
-  '…/index.lock': File exists*, *Another git process*).
-- **Offered when**: no git command of CtrlGit runs in that repository and the lock file is at least 30 seconds old
-  (`STALE_LOCK_AGE`).
+  '…/index.lock': File exists*, *Another git process*), or after CtrlGit refused a discard because of one (*another git
+  command is at work in this repository ('…/index.lock' is there)*).
+- **Offered when**: the lock file is at least 30 seconds old (`STALE_LOCK_AGE`) and no git command of CtrlGit runs in
+  that repository, nor in another one open that may hold it (the submodule in a tab of its own, or the repository that
+  has it). The lock file is the one the error names, when it is the repository's own or of a submodule of it
+  (`.git/modules/<name>`, nested ones too, or a `.git` folder in the submodule); else the repository's own. One of
+  another worktree, of a repository that is no submodule, or a tool's file of that name is never offered. With the
+  reads in process off (*Read backend*, `ctrlgit.git.inProcessReads`), that of a submodule with a `.git` folder of its
+  own is offered only with the submodule open: its parent's `.gitmodules` is not read with git on the window's thread.
 - **Asks**: **Remove Git Lock File**: *A Git lock file has been in this repository since <N min ago|less than a
   minute ago>: a Git command stopped midway left it behind (CtrlGit or a terminal closed while it ran), or a Git
   program outside CtrlGit is still working here. Until it is gone, every change to this repository fails.*, the path,
-  *Remove it only if no other Git program is working on this repository right now.*; **Keep it** and **Remove lock
-  file**.
-- **Reads**: the modification time of `index.lock` and `HEAD.lock` in the Git directory, after the failure only.
+  *Remove it only if no other Git program is working on this repository right now.* (for a submodule's: *in a submodule
+  of this repository*, *every change to that submodule fails*, *working on that submodule*); **Keep it** and **Remove
+  lock file**.
+- **Reads**: the modification time of the lock file the error names, or of `index.lock` and `HEAD.lock` in the Git
+  directory, after the failure only; the submodules are not searched.
 - **Plan**: the file is deleted (no git command).
-- **Thread**: *window*: two file stats after a failure and one delete on the click.
+- **Thread**: *window*: a few looks at the disk after a failure, however many submodules there are, and one delete on
+  the click.
 - **Danger**: Confirm, because removing the lock while another git program works can corrupt its result: asked each
   time.
 - **Undo**: none (a lock file holds nothing to restore).
@@ -425,6 +436,12 @@ remove the lock file a stopped command left behind.
 - **Refuses**: *Could not remove the lock file: No stale Git lock file to remove.* (gone or fresh again) or the error.
 - **Uses**: `app.status-message`.
 - **Tested by**: `tests/interrupted_ops.rs::a_lock_file_is_stale_only_once_old_and_is_removed_on_request`,
+  `interrupted_ops.rs::operation_stale_lock_file__a_submodules_lock_is_the_one_the_error_names`,
+  `interrupted_ops.rs::operation_stale_lock_file__nested_submodules_and_ones_with_their_own_git_folder_count`,
+  `interrupted_ops.rs::operation_stale_lock_file__a_lock_of_another_repository_or_worktree_is_never_offered`,
+  `crates/ctrlgit-core/src/ops/tests.rs::operation_stale_lock_file__an_error_that_repeats_a_lock_names_it_once`,
+  `app/e2e_tests/submodules.rs::operation_stale_lock_file__e2e_a_submodules_lock_is_offered_for_removal`,
+  `submodules.rs::operation_stale_lock_file__e2e_nothing_is_offered_while_the_parent_repository_is_at_work`,
   `app/e2e_tests/jobs.rs::e2e_a_lock_file_left_by_an_interrupted_command_can_be_removed`.
 
 Acceptance:
@@ -434,3 +451,5 @@ Acceptance:
 - [ ] A lock file younger than 30 seconds is not offered for removal.
 - [ ] **Remove lock file** deletes it and says *Removed <path>; try again*; **Keep it** leaves it.
 - [ ] While a git command of CtrlGit runs in the repository, nothing is offered.
+- [ ] *Update Submodule* and *Discard Submodule Changes* stopped by an old `.git/modules/<name>/index.lock` offer to
+      remove that file; once it is removed, both work.

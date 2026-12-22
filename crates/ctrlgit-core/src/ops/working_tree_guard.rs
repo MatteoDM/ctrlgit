@@ -3599,9 +3599,10 @@ fn refuse_while_git_is_at_work(root: &str, nothing_done: &str) -> AppResult<()> 
         return Ok(());
     };
     Err(AppError::Refused(format!(
-        "{nothing_done}: another git command is at work in this repository ('{}' is there), and \
+        "{nothing_done}: {} ('{}' is there), and \
          git would fail once the {} took the files. Wait for it to finish, then try again; if no \
          git is running, the lock was left by one that stopped, and CtrlGit offers to remove it.",
+        super::operation::GIT_AT_WORK,
         lock.display(),
         crate::trash::bin_name()
     )))

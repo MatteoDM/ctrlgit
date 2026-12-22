@@ -142,34 +142,28 @@ Tra parentesi, i client che ce l'hanno.
      entro 2 secondi (riga **Differs** di `repo.auto-refresh`; in `docs/spec/roadmap.md`, *Not planned*, senza
      milestone: da decidere). Il test del submodule fallito nella valutazione è un difetto di *Cancel* che c'era già:
      punto 2b.
-  2b. **Un *Cancel* su Linux e macOS può lasciare l'`index.lock` di un git nipote** (trovato il 22/12/2026 cercando
-     perché `e2e_a_cancelled_submodule_update_is_put_right_from_the_app` è fallito una volta con `notify` 9.0.0; c'era
-     già prima. Matteo, 22/12: si corregge nella 0.35, subito dopo `notify` 9, in una sessione sua, dopo il merge del
-     punto 2).
-     **Che cosa succede**: `exec::stop_process_tree` (`crates/ctrlgit-core/src/git/exec.rs`) manda `SIGTERM` al
-     gruppo, aspetta solo il processo capofila e appena esce manda `SIGKILL` a tutto il gruppo. In `git submodule
-     update` chi tiene il lock è il `git checkout` avviato dal capofila: se non ha ancora tolto il suo `index.lock`,
-     `SIGKILL` glielo impedisce. Su Unix `left_locks::remove_left` non toglie mai un lock, perché conta su git, e
-     *Discard Submodule Changes* rifiuta finché il lock c'è. Il messaggio dice che CtrlGit offre di toglierlo, ma
-     `stale_lock_file` guarda solo la cartella git del repository aperto, non `.git/modules/<nome>`: l'offerta arriva
-     solo aprendo il submodule in una scheda sua. Niente va perso.
-     **Sistemi**: riprodotto su Linux; macOS esegue lo stesso codice (`cfg(unix)`), non provato. Windows non passa di
-     lì: *Cancel* ferma sempre git di forza e `remove_left` toglie i lock rimasti.
-     **Prove**: rallentando di 60 ms la sola rimozione di `index.lock`, il test fallisce 8 volte su 8 con `notify`
-     8.2.2 e 8 su 8 con la 9.0.1, con lo stesso errore; se `SIGKILL` aspetta che il gruppo sia vuoto passa 8 su 8. A
-     macchina carica, senza ritardi, è fallito 5 volte su 458 con la 9.0.1 e 0 su 458 con la 8.2.2: può essere il
-     caso, o tempi un po' diversi; non è stabilito. Con il solo git, senza CtrlGit, stesso ordine di segnali e
-     l'attesa di 20 ms dell'app, il lock resta in 3 giri su 300. Finché non è corretto quel test può fallire anche
-     sulla CI.
-     **Come riprodurlo** (Linux): una libreria in C che ridefinisce `unlink`, dorme 60 ms se il percorso finisce in
-     `index.lock` e poi chiama `syscall(SYS_unlinkat, AT_FDCWD, percorso, 0)`, compilata con `cc -shared -fPIC`; poi
-     il binario dei test di `ctrlgit-ui`, dalla cartella `crates/ctrlgit-ui`, con `LD_PRELOAD=<libreria>` e `--exact
-     app::e2e_tests::submodules::e2e_a_cancelled_submodule_update_is_put_right_from_the_app`. Con 0 e 15 ms passa.
-     Senza libreria: lo stesso test molte volte, quattro alla volta, con altri processi che tengono occupati i core.
-     **Fatto quando** `SIGKILL` arriva solo dopo che il gruppo è vuoto (`kill(-gruppo, 0)`) o dopo i 2 s; un test con
-     un nipote lento a uscire fallisce senza la correzione e passa con essa; la prova con la rimozione rallentata
-     passa 8 su 8; e l'offerta di togliere il lock trova anche quello di un submodule, o il messaggio non la promette.
-     **S.**
+  2b. ✅ *Cancel* su Linux e macOS poteva lasciare l'`index.lock` di un git nipote, fatto il 22/12/2026.
+     **Causa**: `exec::stop_process_tree` mandava `SIGTERM` al gruppo, aspettava solo il capofila e appena usciva
+     mandava `SIGKILL` a tutti. In `git submodule update` il lock lo tiene il `git checkout` avviato dal capofila, che
+     poteva non averlo ancora tolto. C'era già prima di `notify` 9. **Correzione**: `SIGKILL` arriva solo se dopo 2 s
+     nel gruppo c'è ancora qualcuno (`exec::stop_group`); a un gruppo visto vuoto non si mandano più segnali. L'offerta
+     *Remove Git Lock File* trova anche il lock di un submodule, quello che l'errore nomina, senza cercare in tutti i
+     submodule, e arriva anche dopo il rifiuto di uno scarto, il cui messaggio la prometteva già. Resta la regola di
+     prima: su Unix CtrlGit non toglie da solo un lock. All'uscita, un clone annullato ha 3 s invece di 2.
+     **Misure** (Linux, dal primo segnale all'ultimo, mediane di 12 giri):
+
+     | | prima | dopo |
+     | :--- | :--- | :--- |
+     | *Cancel* di un checkout | 20,1 ms | 1,2 ms |
+     | *Cancel* di un `git submodule update` | 20,1 ms | 1,1 ms |
+     | un nipote che ignora `SIGTERM` (hook, helper) | 23 ms | 2,01 s, su un thread suo |
+     | il test del submodule con la rimozione del lock rallentata di 60 ms | 0 su 8 | 8 su 8 |
+     | lo stesso test a macchina carica, senza ritardi | 457 su 458 (453 su 458 nella sessione che l'ha trovato) | 458 su 458 |
+
+     **Non misurato**: macOS, dove il codice è lo stesso e la suite gira sulla CI dopo il push. **Limite noto**: in un
+     contenitore il cui primo processo non raccoglie i processi finiti, un *Cancel* può durare tutti i 2 s. Con le letture
+     in processo spente (`ctrlgit.git.inProcessReads`), il lock di un submodule che ha una cartella `.git` sua si offre solo
+     aprendo il submodule: leggere `.gitmodules` con git fermerebbe la finestra.
   3. Il resto di #18 (gruppo *compatible*), dopo la misura del Cestino vero su Windows con `trash` 5.4.2.
   4. `merman` 0.13.1 con le feature `parity-svg` e `layout-dagre` (ramo `eval/merman013`), al posto di #10.
   5. I6 e I7, il resto (voce *Correzioni della revisione mirata della 0.34*, *Media priorità*).

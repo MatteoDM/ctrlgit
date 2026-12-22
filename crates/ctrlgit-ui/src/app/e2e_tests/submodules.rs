@@ -3222,3 +3222,113 @@ fn submodule_status__e2e_the_menu_starts_with_open_and_ends_with_delete() {
         }
     );
 }
+
+/// The lock file a stopped git left in a submodule's Git directory (`.git/modules/<name>`) is
+/// offered for removal from the parent, as the messages say: after an update git could not run,
+/// and after a discard refused before the bin took anything. Not while CtrlGit works in that
+/// submodule, open in a tab of its own.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn operation_stale_lock_file__e2e_a_submodules_lock_is_offered_for_removal() {
+    run_isolated!(
+        "operation_stale_lock_file__e2e_a_submodules_lock_is_offered_for_removal",
+        |area| {
+            let f = fixture(area);
+            let sub = f.parent.join("deps/lib");
+            git(&sub, &["checkout", "-q", &f.second]);
+            fs::write(sub.join("lib.txt"), "my edit\n").unwrap();
+            let lock = f.parent.join(".git/modules/deps/lib/index.lock");
+            leave_old_lock(&lock);
+            let mut d = Driver::open(&f.parent);
+            d.run_until("the submodule", |app| submodule(app, "deps/lib").is_some());
+            d.settle();
+            let offered = |app: &CtrlGitApp| {
+                matches!(app.prompt_modal, Some(PromptModal::RemoveStaleLock { .. }))
+            };
+
+            // Git stopped by it.
+            let ctx = d.ctx.clone();
+            let update = SidebarAction::UpdateSubmodule {
+                path: "deps/lib".to_string(),
+                recursive: false,
+            };
+            d.app.handle_sidebar_action(&ctx, update);
+            d.run_until("the offer after the update", offered);
+            d.settle();
+            assert!(
+                shows(&d, "in a submodule of this repository") && shows(&d, "modules"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Keep it");
+            d.run_until("the update's refresh", jobs_and_their_refresh_done);
+            d.settle();
+            assert!(lock.exists(), "kept");
+
+            // A git of CtrlGit's at work in the submodule may be the one that holds it.
+            let error = format!("fatal: Unable to create '{}': File exists.", lock.display());
+            let busy = sub.to_str().unwrap().to_string();
+            d.app.git_actions.insert(busy.clone(), "Pull".to_string());
+            assert!(!d.app.offer_stale_lock_removal(&error));
+            d.app.git_actions.remove(&busy);
+
+            // CtrlGit's own refusal, before the bin takes the file.
+            let discard = |d: &mut Driver| {
+                d.app.open_discard_submodule("deps/lib");
+                d.run_until("the preview", |app| {
+                    matches!(&app.prompt_modal,
+                        Some(PromptModal::DiscardSubmodule(form)) if form.preview.is_some())
+                });
+                d.settle();
+                d.settle();
+                d.click_label("Discard Submodule Changes");
+            };
+            discard(&mut d);
+            d.run_until("the offer after the discard", offered);
+            d.settle();
+            assert_eq!(
+                fs::read_to_string(sub.join("lib.txt")).unwrap(),
+                "my edit\n"
+            );
+            d.click_label("Remove lock file");
+            d.run_until("the lock gone", jobs_and_their_refresh_done);
+            d.settle();
+            assert!(!lock.exists(), "{}", status_text(&d.app));
+            discard(&mut d);
+            d.run_until("the discard and its refresh", jobs_and_their_refresh_done);
+            d.settle();
+            let status = status_text(&d.app);
+            assert_eq!(head_hash(&sub), f.first, "{status}");
+            assert_eq!(fs::read_to_string(sub.join("lib.txt")).unwrap(), "v1\n");
+        }
+    );
+}
+
+/// A git at work in the parent may hold the lock of a submodule open in a tab of its own, also of
+/// one its `.gitmodules` no longer names: nothing is offered until it has ended.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn operation_stale_lock_file__e2e_nothing_is_offered_while_the_parent_repository_is_at_work() {
+    run_isolated!(
+        "operation_stale_lock_file__e2e_nothing_is_offered_while_the_parent_repository_is_at_work",
+        |area| {
+            let f = fixture(area);
+            let inside = f.parent.join("inside");
+            git(
+                &f.parent,
+                &["clone", "-q", f.parent.to_str().unwrap(), "inside"],
+            );
+            let lock = inside.join(".git/index.lock");
+            leave_old_lock(&lock);
+            fs::write(inside.join("new.txt"), "new\n").unwrap(); // `open` waits for a change
+            let mut d = Driver::open(&inside);
+            d.settle();
+            let error = format!("fatal: Unable to create '{}': File exists.", lock.display());
+            let busy = f.parent.to_str().unwrap().to_string();
+            d.app.git_actions.insert(busy.clone(), "Pull".to_string());
+            assert!(!d.app.offer_stale_lock_removal(&error));
+            d.app.git_actions.remove(&busy);
+            assert!(d.app.offer_stale_lock_removal(&error));
+        }
+    );
+}

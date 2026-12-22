@@ -3381,6 +3381,7 @@ fn e2e_wide_dialogs_keep_their_title_bar_over_their_content() {
                     "Remove Git Lock File",
                     PromptModal::RemoveStaleLock {
                         path: ".git/index.lock".into(),
+                        in_submodule: false,
                         minutes: 12,
                     },
                 ),

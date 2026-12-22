@@ -11,9 +11,10 @@
 //! Not being there before is not enough (code review 2026-11-21, 2): a pull spends most of its
 //! time fetching without the lock, and a git in a terminal or an editor can take it then. So a
 //! lock is removed only when CtrlGit's git could not remove it itself, and nobody holds it:
-//! - on Unix git answers the `SIGTERM` of a cancel by removing its locks, so after a git that
-//!   ended by itself, any lock is another program's. After a `SIGKILL` (git had not ended two
-//!   seconds after the `SIGTERM`: stuck on a slow disk) nothing is removed either: Unix cannot
+//! - on Unix git answers the `SIGTERM` of a cancel by removing its locks, and the cancel waits
+//!   for the gits it started too (the `git checkout` of a `git submodule update`), so once all of
+//!   them ended by themselves any lock is another program's. After a `SIGKILL` (one had not ended
+//!   two seconds after the `SIGTERM`: stuck on a slow disk) nothing is removed either: Unix cannot
 //!   tell whether a git in a terminal took the lock meanwhile and is still writing, so the lock
 //!   is left to the offer 30 s later, which says another program may be using it (code review
 //!   2026-11-25, B25; Matteo's choice over a check of the lock's age);
@@ -118,8 +119,8 @@ pub(crate) fn before(repo_path: &Path, args: &[&str]) -> Option<LocksBefore> {
 
 /// Removes the locks the stopped command left: those of its Git directory that were not there
 /// before it, and, for a command that updates submodules, those of its submodules' Git
-/// directories written since it started. `stopped_by_force`: git was stopped without the chance
-/// to remove them itself (always on Windows); otherwise nothing is removed. On Unix nothing is
+/// directories written since it started. `stopped_by_force`: git, or one it started, was stopped
+/// without the chance to remove them itself (always on Windows); otherwise nothing is removed. On Unix nothing is
 /// removed either way (see the module). A lock a process holds open is waited for up to a
 /// second (Windows, a process that has not finished exiting), then left. Returns the paths
 /// removed.

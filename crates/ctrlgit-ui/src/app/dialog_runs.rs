@@ -103,8 +103,8 @@ impl CtrlGitApp {
                 self.open_range_diff_in(root, old, new, base);
             }
             Some(DialogRun::RefreshPullRequests) => self.load_pull_requests_in(root),
-            Some(DialogRun::RemoveLockFile) => {
-                self.set_status(match remove_stale_lock_file(root) {
+            Some(DialogRun::RemoveLockFile(lock)) => {
+                self.set_status(match remove_stale_lock_file(root, lock.as_ref()) {
                     Ok(path) => format!("Removed {path}; try again"),
                     Err(error) => format!("Could not remove the lock file: {error}"),
                 });

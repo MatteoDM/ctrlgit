@@ -121,6 +121,11 @@ impl RepoWork {
         true
     }
 
+    /// The repositories with a job queued or running, one time for each job.
+    pub(super) fn busy_roots(&self) -> impl Iterator<Item = &str> {
+        self.queued.iter().map(|(root, _)| root.as_str())
+    }
+
     fn start_worker(&self, root: &str) -> Option<Sender<Job>> {
         let (tx, rx) = crossbeam_channel::unbounded::<Job>();
         let (root, lock, results, repaint) = (

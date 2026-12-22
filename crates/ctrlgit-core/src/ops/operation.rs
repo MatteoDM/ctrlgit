@@ -1,6 +1,7 @@
 //! The operation in progress (merge, rebase, cherry-pick, revert): what it is, its steps, continue,
 //! abort, skip, and the lock files a dead git leaves.
 
+use super::submodule::is_git_directory;
 use super::*;
 
 /// The short id git gives `rev` (`core.abbrev`), or `None` when `rev` names nothing.
@@ -1303,37 +1304,177 @@ pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
 /// runs in the repository, and says that another program may still be at work.
 pub const STALE_LOCK_AGE: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// A lock file in the worktree's Git directory (`index.lock`, `HEAD.lock`) left by a Git command
-/// that was stopped midway, such as when CtrlGit was closed during a rebase: every later
-/// command that writes the index fails until it is removed. Returns its path and age, or `None`
-/// when there is none or it is recent enough to belong to a command still running.
-pub fn stale_lock_file(root: &str) -> Option<(std::path::PathBuf, std::time::Duration)> {
+/// The lock files a command that writes the index or `HEAD` takes in a Git directory.
+const LOCK_FILES: [&str; 2] = ["index.lock", "HEAD.lock"];
+
+/// The lock file left by a Git command that was stopped midway, such as when CtrlGit was closed
+/// during a rebase: every later command that writes the index fails until it is removed. The one
+/// `error` names when it is of the repository at `root` or of a submodule of it (*Update
+/// Submodule* or *Discard Submodule Changes* stopped by `.git/modules/<name>/index.lock`), else
+/// one in the worktree's own Git directory. Returns its path and age, or `None` when there is
+/// none or it is recent enough to belong to a command still running.
+pub fn stale_lock_file(root: &str, error: &str) -> Option<(PathBuf, std::time::Duration)> {
     let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
-    ["index.lock", "HEAD.lock"].into_iter().find_map(|name| {
-        let path = git_dir.join(name);
-        let age = std::fs::metadata(&path)
-            .ok()?
-            .modified()
-            .ok()?
-            .elapsed()
-            .unwrap_or_default();
-        (age >= STALE_LOCK_AGE).then_some((path, age))
-    })
+    let named: Vec<PathBuf> = locks_named(error)
+        .into_iter()
+        .filter(|lock| is_lock_of(root, lock))
+        .collect();
+    if named.is_empty() {
+        return LOCK_FILES
+            .into_iter()
+            .find_map(|name| stale(git_dir.join(name)));
+    }
+    // More than one when a hook or an alias ran several: one may be a running git's.
+    named.into_iter().find_map(stale)
 }
 
-/// Removes the lock file [`stale_lock_file`] found, if it is still there and still stale.
-pub fn remove_stale_lock_file(root: &str) -> AppResult<String> {
-    let (path, _) = stale_lock_file(root)
+/// `lock` with its age, when it is there and old enough ([`STALE_LOCK_AGE`]).
+fn stale(lock: PathBuf) -> Option<(PathBuf, std::time::Duration)> {
+    let age = std::fs::metadata(&lock)
+        .ok()?
+        .modified()
+        .ok()?
+        .elapsed()
+        .unwrap_or_default();
+    (age >= STALE_LOCK_AGE).then_some((lock, age))
+}
+
+/// The lock files an error names, as git ("Unable to create '/r/.git/index.lock': File exists")
+/// and CtrlGit's own refusal ([`GIT_AT_WORK`]) quote them: whole paths. A folder of the path may
+/// hold a `'`, so every quote before the name may be the one that opens it, the first one first.
+/// Each once, and eight at most: a hook that tries again in a loop repeats the line, and
+/// each is looked for on the disk by the window.
+pub(super) fn locks_named(error: &str) -> Vec<PathBuf> {
+    const LOCKS_READ: usize = 8;
+    let mut named: Vec<PathBuf> = Vec::new();
+    for line in error.lines() {
+        for name in LOCK_FILES {
+            for (end, _) in line.match_indices(&format!("{name}'")) {
+                for (quote, _) in line[..end].match_indices('\'') {
+                    let path = Path::new(&line[quote + 1..end + name.len()]);
+                    if !path.is_absolute() {
+                        continue;
+                    }
+                    // git writes `/` on Windows too: the separators of the system.
+                    let path =
+                        crate::git::discover::simplify_verbatim_path(path.components().collect());
+                    if !named.contains(&path) {
+                        named.push(path);
+                    }
+                    if named.len() == LOCKS_READ {
+                        return named;
+                    }
+                }
+            }
+        }
+    }
+    named
+}
+
+/// Whether `lock` is one a git command run in the repository at `root` may take: `index.lock` or
+/// `HEAD.lock` of the worktree's own Git directory, or of a submodule's, nested ones too, whether
+/// its clone is under `modules/` or in a `.git` folder of its own. Never one of another worktree,
+/// of a repository that is no submodule, nor a file of that name that is not git's (a tool's
+/// `cache/index.lock`). A few looks at the disk, no git process: the window asks.
+pub fn is_lock_of(root: &str, lock: &Path) -> bool {
+    if !lock
+        .file_name()
+        .is_some_and(|name| LOCK_FILES.iter().any(|lock| name == *lock))
+    {
+        return false;
+    }
+    let real = |path: &Path| std::fs::canonicalize(path).ok();
+    let (Some(folder), Some(git_dir), Some(root)) = (
+        lock.parent().and_then(real),
+        crate::git::gitdir::resolve_git_dirs(Path::new(root)).and_then(|dirs| real(&dirs.git_dir)),
+        real(Path::new(root)),
+    ) else {
+        return false;
+    };
+    folder == git_dir
+        || is_clone_under(&git_dir, &folder)
+        || is_in_a_submodules_own_git_folder(root, &folder)
+}
+
+/// Whether `folder` is the Git directory of a submodule cloned under `git_dir`
+/// (`modules/<name>`, and `modules/<name>` of that one for a nested one). A name may hold `/`.
+fn is_clone_under(git_dir: &Path, folder: &Path) -> bool {
+    let Ok(inside) = folder.strip_prefix(git_dir) else {
+        return false;
+    };
+    let mut at = git_dir.to_path_buf();
+    let mut in_a_git_directory = true;
+    for part in inside {
+        // From a Git directory only into its `modules/`: `worktrees/<wt>` is another worktree.
+        if in_a_git_directory && part != "modules" {
+            return false;
+        }
+        at.push(part);
+        in_a_git_directory = !in_a_git_directory && is_git_directory(&at);
+    }
+    in_a_git_directory && folder != git_dir
+}
+
+/// Whether `folder` is the Git directory of a submodule that keeps it in its own folder
+/// (`<submodule>/.git`, as one added where a repository already was), or of one cloned under
+/// that. A submodule is what the `.gitmodules` of `root`, or of a submodule on the way, says.
+fn is_in_a_submodules_own_git_folder(root: PathBuf, folder: &Path) -> bool {
+    let Ok(inside) = folder.strip_prefix(&root) else {
+        return false;
+    };
+    let way: PathBuf = inside.iter().take_while(|part| *part != ".git").collect();
+    if way == inside || way.as_os_str().is_empty() {
+        return false;
+    }
+    let git_dir = root.join(&way).join(".git");
+    if !(folder == git_dir && is_git_directory(folder) || is_clone_under(&git_dir, folder)) {
+        return false;
+    }
+    let (mut parent, mut rest) = (root, way.as_path());
+    while !rest.as_os_str().is_empty() {
+        let declared = crate::git::parse::declared_paths_in_process(&parent.to_string_lossy());
+        let Some(path) = declared.iter().find(|path| rest.starts_with(path)) else {
+            return false;
+        };
+        parent.push(path);
+        rest = rest.strip_prefix(path).expect("it starts with it");
+    }
+    true
+}
+
+/// Whether `lock` ([`is_lock_of`] `root`) is a submodule's rather than the repository's own.
+pub fn is_submodule_lock(root: &str, lock: &Path) -> bool {
+    let own = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .and_then(|dirs| std::fs::canonicalize(dirs.git_dir).ok());
+    let folder = lock
+        .parent()
+        .and_then(|folder| std::fs::canonicalize(folder).ok());
+    folder.is_some() && folder != own
+}
+
+/// Removes `lock`, the one [`stale_lock_file`] found for the repository at `root`, if it is
+/// still there and still stale.
+pub fn remove_stale_lock_file(root: &str, lock: &Path) -> AppResult<String> {
+    let (path, _) = Some(lock.to_path_buf())
+        .filter(|lock| is_lock_of(root, lock))
+        .and_then(stale)
         .ok_or_else(|| AppError::General("No stale Git lock file to remove.".to_string()))?;
     std::fs::remove_file(&path)?;
     Ok(path.display().to_string())
 }
 
-/// Whether a git error says a lock file is in the way ("Unable to create '.../index.lock':
-/// File exists").
+/// What a discard refused because another git's lock file is there says (the guard of the
+/// working tree), before it names the file.
+pub(crate) const GIT_AT_WORK: &str = "another git command is at work in this repository";
+
+/// Whether an error says a lock file is in the way: git's ("Unable to create '.../index.lock':
+/// File exists"), or CtrlGit's refusal before git runs ([`GIT_AT_WORK`]), which says that the
+/// file is offered for removal too.
 pub fn is_lock_file_error(error: &str) -> bool {
     error.contains(".lock")
-        && (error.contains("File exists") || error.contains("Another git process"))
+        && (error.contains("File exists")
+            || error.contains("Another git process")
+            || error.contains(GIT_AT_WORK))
 }
 
 /// Skips the commit a rebase, cherry-pick or revert stopped at, dropping its changes (and any

@@ -2780,7 +2780,7 @@ fn git_folder_inside(sub: &Path) -> bool {
 
 /// Whether `dir` is a Git directory, as git's `is_git_directory` decides it: a `HEAD` file, an
 /// `objects` and a `refs` folder.
-fn is_git_directory(dir: &Path) -> bool {
+pub(super) fn is_git_directory(dir: &Path) -> bool {
     dir.join("HEAD").is_file() && dir.join("objects").is_dir() && dir.join("refs").is_dir()
 }
 

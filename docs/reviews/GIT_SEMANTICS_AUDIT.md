@@ -2609,3 +2609,24 @@ Test: `graph_commit_menu__a_stash_row_offers_nothing_that_takes_its_commit_for_o
 `lfs_status__a_line_is_read_the_same_in_process_and_with_git`,
 `lfs_status__a_top_level_file_not_on_the_disk_is_read_from_the_index`,
 `repo_trust__a_link_a_checkout_can_change_is_asked_about`.
+
+### 66. Il lock che un *Cancel* lasciava in un submodule, e l'offerta che non lo trovava (roadmap della 0.35, 2b, 22/12/2026)
+
+**git**: a `SIGTERM` git toglie i suoi file di lock e poi esce. In `git submodule update` l'`index.lock` del submodule
+(`.git/modules/<nome>/index.lock`) lo tiene un `git checkout` nipote, che può uscire dopo il capofila.
+
+**CtrlGit, prima**: mandava `SIGTERM` al gruppo, aspettava il solo capofila e poi mandava `SIGKILL` a tutti: il lock
+poteva restare. *Discard Submodule Changes* allora rifiutava dicendo che CtrlGit offre di toglierlo, ma l'offerta
+guardava solo la cartella Git del repository aperto.
+
+**Ora**: `SIGKILL` arriva solo a chi è ancora nel gruppo dopo 2 s (`exec::stop_group`). L'offerta segue il lock che
+l'errore nomina, se è del repository o di un suo submodule (sotto `modules/`, annidati compresi, o in una cartella
+`.git` sua). Mai quello di un'altra worktree, di un repository che non è un submodule, o un file con quel nome che non è
+di git (`ops::is_lock_of`).
+
+**Regola**: su Unix CtrlGit non toglie da solo un lock, che può essere di un altro programma; un messaggio promette
+un'offerta solo dove l'offerta c'è.
+
+Test: `sync_cancel__what_git_started_gets_the_time_to_remove_its_lock` e i due vicini in `git/exec.rs`,
+`operation_stale_lock_file__*` in `tests/interrupted_ops.rs`,
+`operation_stale_lock_file__e2e_a_submodules_lock_is_offered_for_removal`.

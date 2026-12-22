@@ -4449,6 +4449,29 @@ impl CtrlGitApp {
             || self.auto_fetch_running.as_deref() == Some(root)
     }
 
+    /// Whether a git CtrlGit runs, or will, may hold `lock`, one of the repository shown or of a
+    /// submodule of it: a git at work in that submodule open in a tab of its own, or in a
+    /// repository whose folder has the one shown in it. That one counts whatever its `.gitmodules`
+    /// says: here a wrong "no" would offer to remove the lock of a git at work.
+    fn may_hold_lock(&self, lock: &std::path::Path) -> bool {
+        let busy: std::collections::BTreeSet<&str> = self
+            .git_actions
+            .keys()
+            .map(String::as_str)
+            .chain(self.repo_work.busy_roots())
+            .chain(self.auto_fetch_running.as_deref())
+            .collect();
+        let real = |root: &str| std::fs::canonicalize(root).ok();
+        let shown = real(&self.repo_root);
+        busy.into_iter().any(|root| {
+            ctrlgit_core::ops::is_lock_of(root, lock)
+                || shown
+                    .as_ref()
+                    .zip(real(root))
+                    .is_some_and(|(shown, root)| shown.starts_with(root))
+        })
+    }
+
     /// What runs in the repository shown, for the toolbar: the action's or local job's label.
     fn running_here(&self) -> Option<String> {
         self.running_in(&self.repo_root)
@@ -6789,12 +6812,12 @@ impl eframe::App for CtrlGitApp {
         // The folder with no hooks a rebase got, if one did (Windows).
         ctrlgit_core::git::exec::remove_no_hooks_dir();
         // A clone left running would go on without CtrlGit: stop it, and give it a moment
-        // to remove what it downloaded.
+        // to remove what it downloaded: up to two seconds go to what does not end when asked.
         if self.clone_repo_modal.is_cloning {
             self.clone_repo_modal
                 .cancel
                 .store(true, std::sync::atomic::Ordering::Relaxed);
-            let _ = self.clone_res_rx.recv_timeout(Duration::from_secs(2));
+            let _ = self.clone_res_rx.recv_timeout(Duration::from_secs(3));
         }
     }
 }

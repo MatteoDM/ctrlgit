@@ -477,9 +477,7 @@ impl CtrlGitApp {
                         | JobFollowUp::ConflictsRestarted { .. }),
                     ),
                 ) => {
-                    if is_lock_file_error(&message) {
-                        self.offer_stale_lock_removal();
-                    }
+                    self.offer_stale_lock_removal(&message);
                     let another_conflict = ctrlgit_core::ops::is_another_conflict(&message);
                     let changed_on_disk = ctrlgit_core::ops::is_conflict_changed_on_disk(&message);
                     self.set_status(message);
@@ -497,9 +495,7 @@ impl CtrlGitApp {
                 // Some files could not be staged: said, and those with markers left are asked
                 // about as when the others were.
                 (Err(message), Some(JobFollowUp::ConflictsMarked { paths, outcome, .. })) => {
-                    if is_lock_file_error(&message) {
-                        self.offer_stale_lock_removal();
-                    }
+                    self.offer_stale_lock_removal(&message);
                     self.set_status(message);
                     self.after_conflicts_marked(paths, outcome.get());
                 }
@@ -535,6 +531,8 @@ impl CtrlGitApp {
                 // are, never a conflict stop or a hook's refusal.
                 (Err(message), _) if ctrlgit_core::ops::is_partly_done(&message) => {
                     self.note_post_checkout_failure(&root, &message);
+                    // A checkout done whose submodules' update then stopped at a lock file.
+                    self.offer_stale_lock_removal(&message);
                     if super::conflicts::is_edit_stop(&message) {
                         self.show_stop_at_once();
                     }
@@ -579,21 +577,15 @@ impl CtrlGitApp {
                 // A Restore stops on no conflict either: refused on a file in conflict, it says so
                 // (code review 2026-11-26, counter-review of the merge of phase 9).
                 (Err(message), None) if label == "Restore file" || label == "Restore files" => {
-                    if is_lock_file_error(&message) {
-                        self.offer_stale_lock_removal();
-                    }
+                    self.offer_stale_lock_removal(&message);
                     self.set_status(message)
                 }
                 (Err(message), Some(JobFollowUp::Expect { .. })) => {
-                    if is_lock_file_error(&message) {
-                        self.offer_stale_lock_removal();
-                    }
+                    self.offer_stale_lock_removal(&message);
                     self.set_status(message)
                 }
                 (Err(message), _) => {
-                    if is_lock_file_error(&message) {
-                        self.offer_stale_lock_removal();
-                    }
+                    self.offer_stale_lock_removal(&message);
                     let stopped = self.conflict_stop_for(&label, &message, conflicts.as_deref());
                     if stopped.is_some() {
                         self.open_first_conflict_now(conflicts.as_deref().unwrap_or_default());
@@ -1333,7 +1325,7 @@ impl CtrlGitApp {
                         "{what} paused at conflicts in the next commit; resolve them and continue"
                     ))
                 }
-                Err(error) if is_lock_file_error(&error) && self.offer_stale_lock_removal() => {
+                Err(error) if self.offer_stale_lock_removal(&error) => {
                     Some(format!("{} failed: a Git lock file is in the way", said_as(&label)))
                 }
                 Err(error) if label.starts_with("Continue") && error.contains("is now empty") => Some(
