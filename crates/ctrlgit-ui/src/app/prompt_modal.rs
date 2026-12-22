@@ -730,9 +730,10 @@ pub enum PromptModal {
         /// and the last repository too.
         at_startup: bool,
     },
-    /// A lock file left by an interrupted Git command blocks the repository.
+    /// A lock file left by an interrupted Git command blocks the repository, or a submodule of it.
     RemoveStaleLock {
         path: String,
+        in_submodule: bool,
         minutes: u64,
     },
     /// Revert or cherry-pick of a selection with merge commits: which parent's side is kept
@@ -994,8 +995,8 @@ pub(super) enum DialogRun {
     },
     /// Read the pull requests again (*Pull Requests*' *Refresh*).
     RefreshPullRequests,
-    /// Remove the lock file a Git program left behind (*Remove lock file*).
-    RemoveLockFile,
+    /// Remove the lock file at this path, which a Git program left behind (*Remove lock file*).
+    RemoveLockFile(String),
     /// Trust the repository at `path` (under `key`) and open it.
     TrustRepository {
         path: String,
@@ -3124,11 +3125,16 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::RemoveStaleLock { path, minutes } => {
+                    PromptModal::RemoveStaleLock { path, in_submodule, minutes } => {
+                        let (place, blocked, here) = if *in_submodule {
+                            ("a submodule of this repository", "that submodule", "there")
+                        } else {
+                            ("this repository", "this repository", "here")
+                        };
                         ui.add(
                             egui::Label::new(
                                 egui::RichText::new(format!(
-                                    "A Git lock file has been in this repository since {}: a Git command stopped midway left it behind (CtrlGit or a terminal closed while it ran), or a Git program outside CtrlGit is still working here. Until it is gone, every change to this repository fails.",
+                                    "A Git lock file has been in {place} since {}: a Git command stopped midway left it behind (CtrlGit or a terminal closed while it ran), or a Git program outside CtrlGit is still working {here}. Until it is gone, every change to {blocked} fails.",
                                     if *minutes == 0 { "less than a minute ago".to_string() } else { format!("{minutes} min ago") }
                                 ))
                                 .color(text_primary()),
@@ -3139,7 +3145,7 @@ pub(super) fn render_prompt_modal(
                         ui.add(egui::Label::new(egui::RichText::new(path.as_str()).font(font_code()).color(text_secondary())).wrap());
                         ui.add_space(6.0);
                         ui.label(
-                            egui::RichText::new("Remove it only if no other Git program is working on this repository right now.")
+                            egui::RichText::new(format!("Remove it only if no other Git program is working on {blocked} right now."))
                                 .font(font_small())
                                 .color(text_muted()),
                         );
@@ -3150,7 +3156,7 @@ pub(super) fn render_prompt_modal(
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add(solid_button("Remove lock file", Tone::Warning)).clicked() {
-                                    *run = Some(DialogRun::RemoveLockFile);
+                                    *run = Some(DialogRun::RemoveLockFile(path.clone()));
                                     close = true;
                                 }
                             });

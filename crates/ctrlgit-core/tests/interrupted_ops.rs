@@ -10,8 +10,9 @@ use ctrlgit_core::interactive_rebase::{
     PlanStep, RebaseAction, RebaseTarget, run_interactive_rebase,
 };
 use ctrlgit_core::ops::{
-    abort_operation, cherry_pick_multiple, continue_operation, is_lock_file_error, rebase,
-    remove_stale_lock_file, skip_operation, stage_all, stale_lock_file,
+    abort_operation, cherry_pick_multiple, continue_operation, is_lock_file_error,
+    is_submodule_lock, rebase, remove_stale_lock_file, skip_operation, stage_all, stale_lock_file,
+    update_submodules,
 };
 use ctrlgit_core::repo::assemble_repo_state;
 use std::fs;
@@ -146,7 +147,7 @@ fn a_lock_file_is_stale_only_once_old_and_is_removed_on_request() {
     let lock = repo.join(".git/index.lock");
     let file = fs::File::create(&lock).expect("leave a lock file");
     assert!(
-        stale_lock_file(root(&repo)).is_none(),
+        stale_lock_file(root(&repo), "").is_none(),
         "a fresh lock may belong to a running git"
     );
     let error = stage_all(root(&repo))
@@ -157,18 +158,192 @@ fn a_lock_file_is_stale_only_once_old_and_is_removed_on_request() {
     file.set_modified(SystemTime::now() - Duration::from_secs(120))
         .expect("age the lock");
     drop(file);
-    let (found, age) = stale_lock_file(root(&repo)).expect("an old lock is stale");
+    let (found, age) = stale_lock_file(root(&repo), &error).expect("an old lock is stale");
     assert_eq!(found.file_name().unwrap(), "index.lock");
     assert!(age >= Duration::from_secs(60), "{age:?}");
 
-    remove_stale_lock_file(root(&repo)).expect("remove the lock");
+    remove_stale_lock_file(root(&repo), &found).expect("remove the lock");
     assert!(!lock.exists());
     stage_all(root(&repo)).expect("staging works again");
     assert!(
-        remove_stale_lock_file(root(&repo)).is_err(),
+        remove_stale_lock_file(root(&repo), &found).is_err(),
         "nothing left to remove"
     );
     assert!(!is_lock_file_error("fatal: not a git repository"));
+}
+
+/// A lock file a git stopped `age` ago left at `lock`.
+fn leave_lock(lock: &Path, age: Duration) {
+    let file = fs::File::create(lock).expect("leave a lock file");
+    file.set_modified(SystemTime::now() - age)
+        .expect("age the lock");
+}
+
+/// Adds the repository `library` as the submodule at `path` of `repo`, and commits it.
+fn add_submodule(repo: &Path, library: &Path, path: &str) {
+    git(
+        repo,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            root(library),
+            path,
+        ],
+    );
+    git(repo, &["commit", "-qm", "a submodule"]);
+}
+
+/// A `git submodule update` stopped by force can leave the `index.lock` of the submodule's
+/// clone, where only the repository's own Git directory was looked at: the offer the message
+/// promised came only with the submodule open in a tab of its own (roadmap of the 0.35, 2b).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn operation_stale_lock_file__a_submodules_lock_is_the_one_the_error_names() {
+    // A `'` in the path, as git's message quotes it.
+    let area = TestArea::new("stale_lock_o'brien");
+    let library = area.repo("library");
+    let first = commit_file(&library, "f.txt", "one\n", "one");
+    commit_file(&library, "f.txt", "two\n", "two");
+    let repo = area.repo("repo");
+    commit_file(&repo, "f.txt", "base\n", "base");
+    add_submodule(&repo, &library, "deps/lib");
+    git(&repo.join("deps/lib"), &["checkout", "-q", &first]);
+    let lock = repo.join(".git/modules/deps/lib/index.lock");
+    leave_lock(&lock, Duration::from_secs(1));
+
+    let update = || update_submodules(root(&repo), Some(&["deps/lib".to_string()]), false);
+    let error = update().expect_err("the lock stops it").to_string();
+    assert!(is_lock_file_error(&error), "{error}");
+    assert!(
+        stale_lock_file(root(&repo), &error).is_none(),
+        "a fresh one may be a running git's"
+    );
+    leave_lock(&lock, Duration::from_secs(120));
+    let (found, _) = stale_lock_file(root(&repo), &error).expect("the submodule's lock");
+    assert_eq!(
+        found.canonicalize().unwrap(),
+        lock.canonicalize().unwrap(),
+        "{error}"
+    );
+    assert!(is_submodule_lock(root(&repo), &found));
+    assert!(!is_submodule_lock(
+        root(&repo),
+        &repo.join(".git/index.lock")
+    ));
+
+    remove_stale_lock_file(root(&repo), &found).expect("remove it");
+    assert!(!lock.exists());
+    update().expect("the update runs again");
+}
+
+/// Nested submodules, one that keeps its Git directory in its folder (added where a repository
+/// already was), and an update of all of them stopped by two locks, one of them fresh.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn operation_stale_lock_file__nested_submodules_and_ones_with_their_own_git_folder_count() {
+    let area = TestArea::new("stale_lock_nested");
+    let library = area.repo("library");
+    commit_file(&library, "f.txt", "one\n", "one");
+    let repo = area.repo("repo");
+    commit_file(&repo, "f.txt", "base\n", "base");
+    // Its own `.git` folder, with a submodule of its own cloned in it.
+    let own = area.repo("repo/deps/own");
+    commit_file(&own, "f.txt", "own\n", "own");
+    add_submodule(&own, &library, "inner");
+    git(&own, &["remote", "add", "origin", root(&library)]);
+    add_submodule(&repo, &library, "deps/own");
+    // A clone under `modules/`, with one under it.
+    let middle = area.repo("middle");
+    commit_file(&middle, "f.txt", "middle\n", "middle");
+    add_submodule(&middle, &library, "inner");
+    add_submodule(&repo, &middle, "mid/dle");
+    git(
+        &repo.join("mid/dle"),
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "update",
+            "-q",
+            "--init",
+        ],
+    );
+
+    let said = |lock: &Path| {
+        format!(
+            "fatal: Unable to create '{}': File exists.\n",
+            lock.display()
+        )
+    };
+    for lock in [
+        "deps/own/.git/index.lock",
+        "deps/own/.git/modules/inner/index.lock",
+        ".git/modules/mid/dle/HEAD.lock",
+        ".git/modules/mid/dle/modules/inner/index.lock",
+    ] {
+        let lock = repo.join(lock);
+        leave_lock(&lock, Duration::from_secs(120));
+        let (found, _) = stale_lock_file(root(&repo), &said(&lock))
+            .unwrap_or_else(|| panic!("{} not found", lock.display()));
+        assert_eq!(found.canonicalize().unwrap(), lock.canonicalize().unwrap());
+    }
+    let (fresh, old) = (
+        repo.join("deps/own/.git/index.lock"),
+        repo.join(".git/modules/mid/dle/HEAD.lock"),
+    );
+    leave_lock(&fresh, Duration::from_secs(1));
+    let (found, _) = stale_lock_file(root(&repo), &(said(&fresh) + &said(&old))).unwrap();
+    assert_eq!(found.canonicalize().unwrap(), old.canonicalize().unwrap());
+}
+
+/// Only a lock a command in the repository may take: an error can name another one (a hook that
+/// runs git elsewhere), and removing it would be removing another program's.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn operation_stale_lock_file__a_lock_of_another_repository_or_worktree_is_never_offered() {
+    let area = TestArea::new("stale_lock_elsewhere");
+    let repo = area.repo("repo");
+    commit_file(&repo, "f.txt", "base\n", "base");
+    let other = area.repo("other");
+    commit_file(&other, "o.txt", "other\n", "other");
+    // One in the repository's folder too, where a worktree's Git directory is under `.git`.
+    git(&repo, &["worktree", "add", "-q", "inside", "-b", "inside"]);
+    add_submodule(&repo, &other, "lib");
+    git(
+        &repo.join("lib"),
+        &["worktree", "add", "-q", "../../lib-wt", "-b", "wt"],
+    );
+    // A clone in the folder that is no submodule, and a tool's own file.
+    git(&repo, &["clone", "-q", root(&other), "nested"]);
+    fs::create_dir_all(repo.join("cache")).unwrap();
+    fs::create_dir_all(repo.join(".git/modules/lib/refs/heads/feature")).unwrap();
+    let old = Duration::from_secs(120);
+    for lock in [
+        other.join(".git/index.lock"),
+        repo.join(".git/worktrees/inside/index.lock"),
+        repo.join(".git/config.lock"),
+        repo.join(".git/modules/lib/worktrees/lib-wt/index.lock"),
+        repo.join(".git/modules/lib/refs/heads/feature/index.lock"),
+        repo.join("nested/.git/index.lock"),
+        repo.join("cache/index.lock"),
+    ] {
+        leave_lock(&lock, old);
+        let error = format!("fatal: Unable to create '{}': File exists.", lock.display());
+        assert!(
+            stale_lock_file(root(&repo), &error).is_none(),
+            "{}",
+            lock.display()
+        );
+        assert!(remove_stale_lock_file(root(&repo), &lock).is_err());
+        assert!(lock.exists());
+    }
+    // From the worktree it is its own.
+    let inside = repo.join("inside");
+    let (found, _) = stale_lock_file(root(&inside), "").expect("the worktree's own lock");
+    assert!(!is_submodule_lock(root(&inside), &found));
 }
 
 fn reword(hash: &str) -> PlanStep {

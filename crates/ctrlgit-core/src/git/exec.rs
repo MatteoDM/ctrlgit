@@ -507,9 +507,8 @@ pub(crate) fn run_stoppable_in(
     let (stdout, stderr) = (read_aside(stdout), read_aside(stderr));
 
     let deadline = Instant::now() + timeout;
-    let mut status = None;
     let mut pause = PollPause::default();
-    loop {
+    let status = loop {
         if cancel.load(Ordering::Relaxed) {
             stop_process_tree(&mut child, &tree);
             return Err(RunStop::Cancelled);
@@ -518,16 +517,19 @@ pub(crate) fn run_stoppable_in(
             stop_process_tree(&mut child, &tree);
             return Err(RunStop::TimedOut);
         }
-        if status.is_none() {
-            status = child.try_wait().map_err(RunStop::Failed)?;
-        }
-        if status.is_some() && stdout.is_finished() && stderr.is_finished() {
-            break;
+        // Collected last: until then its number stays its group's. A program that left the group
+        // may hold the pipes long after the process ended, and a stop would signal whatever
+        // group had that number meanwhile.
+        if stdout.is_finished()
+            && stderr.is_finished()
+            && let Some(status) = child.try_wait().map_err(RunStop::Failed)?
+        {
+            break status;
         }
         pause.sleep();
-    }
+    };
     Ok(std::process::Output {
-        status: status.expect("the loop ends once the process has"),
+        status,
         stdout: stdout.join().unwrap_or_default(),
         stderr: stderr.join().unwrap_or_default(),
     })
@@ -786,29 +788,21 @@ impl Drop for Job {
 /// Stops a process started in a group of its own ([`run_stoppable`], a [`cancellable`] git) and
 /// whatever it started: a CLI is often a shim that hands over to another program, git starts ssh
 /// and git-lfs. On Unix the group first gets `SIGTERM`, which git answers by removing its lock
-/// files (`index.lock`, a ref's lock) before it exits; what is still there after a moment gets
-/// `SIGKILL`. On Windows the processes of the job ([`Job`]) are stopped, but for the daemons git
-/// leaves running on purpose ([`GIT_DAEMONS`]), then `taskkill /T` for what started before the
-/// process joined it.
+/// files (`index.lock`, a ref's lock) before it exits; what is still there after [`STOP_GRACE`]
+/// gets `SIGKILL` ([`stop_group`]). On Windows the processes of the job ([`Job`]) are stopped,
+/// but for the daemons git leaves running on purpose ([`GIT_DAEMONS`]), then `taskkill /T` for
+/// what started before the process joined it.
 ///
-/// Returns whether the process was stopped by force, without the chance to remove its lock
-/// files: always on Windows; on Unix when it had not ended on `SIGTERM` by itself.
+/// Returns whether anything was stopped by force, without the chance to remove its lock files:
+/// always on Windows; on Unix when the process, or something it started, had not ended on
+/// `SIGTERM` by itself. It can take [`STOP_GRACE`]: never on the window's thread.
 #[cfg_attr(not(windows), allow(unused_variables))]
 pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) -> bool {
     #[cfg_attr(windows, allow(unused_mut))]
     let mut forced = true;
     #[cfg(unix)]
     if let (StopScope::Everything, Ok(group)) = (tree.scope, i32::try_from(child.id())) {
-        // SAFETY: `kill` only reads its two integers. `process_group(0)` or `setsid` made the
-        // group.
-        unsafe { libc::kill(-group, libc::SIGTERM) };
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while Instant::now() < deadline && matches!(child.try_wait(), Ok(None)) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        forced = matches!(child.try_wait(), Ok(None));
-        // SAFETY: as above.
-        unsafe { libc::kill(-group, libc::SIGKILL) };
+        forced = stop_group(child, group);
     }
     #[cfg(windows)]
     {
@@ -829,6 +823,41 @@ pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessT
     let _ = child.kill();
     let _ = child.wait();
     forced
+}
+
+/// How long the processes of a stopped group get to end on `SIGTERM` before `SIGKILL`.
+#[cfg(unix)]
+const STOP_GRACE: Duration = Duration::from_secs(2);
+
+/// Stops the process group `group`, led by `child`: `SIGTERM`, then `SIGKILL` for what is still
+/// there after [`STOP_GRACE`]. The whole group is waited for, not `child` alone: in `git submodule
+/// update` it is a `git checkout` that `child` started that holds the submodule's `index.lock`,
+/// and it may still be removing it when `child` has gone. Returns whether `SIGKILL` was needed.
+///
+/// `SIGKILL` goes only to a group just seen with a process in it: once empty its number can be
+/// another group's. A process that has ended stays in the group until its parent collects it:
+/// `child` is collected here, one whose parent has gone by the system's first process (`init`),
+/// at once.
+#[cfg(unix)]
+fn stop_group(child: &mut std::process::Child, group: i32) -> bool {
+    // SAFETY: `kill` only reads its two integers. `process_group(0)` or `setsid` made the group.
+    let signal = |signal| unsafe { libc::kill(-group, signal) } == 0;
+    signal(libc::SIGTERM);
+    let deadline = Instant::now() + STOP_GRACE;
+    let mut pause = PollPause::default();
+    loop {
+        let _ = child.try_wait();
+        // Signal 0 only asks. An error is nobody left (macOS answers `EPERM` for a group of ended
+        // processes), or nobody CtrlGit may signal: nothing to wait for either way.
+        if !signal(0) {
+            return false;
+        }
+        if Instant::now() >= deadline {
+            signal(libc::SIGKILL);
+            return true;
+        }
+        pause.sleep();
+    }
 }
 
 /// Stops a console program started from the GUI from opening its own console window on
@@ -2774,6 +2803,126 @@ mod tests {
             "waited for the orphan: {:?}",
             started.elapsed()
         );
+    }
+
+    /// Runs the script `grandchild` in the background of a git alias, in a repository of its own,
+    /// cancels that git once the script has made the file `ready`, and gives back the repository
+    /// and how long the cancel took.
+    #[cfg(unix)]
+    fn cancel_once_ready(name: &str, grandchild: &str) -> (Scratch, Duration) {
+        let repo = scratch_repo(name);
+        std::fs::write(repo.0.join("grandchild.sh"), grandchild).unwrap();
+        let ready = repo.0.join("ready");
+        let cancel = std::sync::Arc::new(AtomicBool::new(false));
+        let set = cancel.clone();
+        let waiting = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !ready.exists() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            set.store(true, Ordering::Relaxed);
+            Instant::now()
+        });
+        let alias = "alias.wait=!sh grandchild.sh & sleep 30";
+        let result = cancellable(cancel, || git_exec(&repo.0, &["-c", alias, "wait"]));
+        let took = waiting.join().unwrap().elapsed();
+        assert!(repo.0.join("ready").exists(), "the script never started");
+        assert!(
+            matches!(&result, Err(AppError::GitError(e)) if is_cancelled(e)),
+            "{result:?}"
+        );
+        eprintln!("{name}: the cancel took {took:?}");
+        (repo, took)
+    }
+
+    /// `git submodule update` runs a `git checkout` that holds the submodule's `index.lock`: the
+    /// stop waited only for the first of the two, and `SIGKILL` came before the second had
+    /// removed its lock (roadmap of the 0.35, 2b).
+    #[cfg(unix)]
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn sync_cancel__what_git_started_gets_the_time_to_remove_its_lock() {
+        let (repo, _) = cancel_once_ready(
+            "cancel_slow_grandchild",
+            "trap 'sleep 0.4; rm index.lock; exit' TERM\n\
+             touch index.lock ready\n\
+             while :; do sleep 0.02; done\n",
+        );
+        assert!(
+            !repo.0.join("index.lock").exists(),
+            "stopped by force before it could remove its lock"
+        );
+    }
+
+    /// What ignores `SIGTERM` (a hook, a credential helper) is stopped by force once the two
+    /// seconds are over, and the cancel ends then.
+    #[cfg(unix)]
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn sync_cancel__what_ignores_sigterm_is_stopped_by_force_after_two_seconds() {
+        let (repo, took) = cancel_once_ready(
+            "cancel_deaf_grandchild",
+            "trap '' TERM\n\
+             echo $$ >pid\n\
+             touch ready\n\
+             while :; do sleep 0.02; done\n",
+        );
+        assert!(
+            took >= Duration::from_millis(1900) && took < Duration::from_secs(10),
+            "{took:?}"
+        );
+        let pid: i32 = std::fs::read_to_string(repo.0.join("pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        // SAFETY: `kill` with signal 0 only asks whether the process is there.
+        while unsafe { libc::kill(pid, 0) } == 0 {
+            assert!(Instant::now() < deadline, "{pid} still runs");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+
+    /// The end of what git started is seen as it comes, also of a process whose parent has gone,
+    /// which another one collects: a cancel does not take the whole two seconds each time.
+    #[cfg(unix)]
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn sync_cancel__the_wait_ends_with_the_last_process_not_with_the_two_seconds() {
+        for (script, by_force) in [
+            ("touch ready; sleep 30", false),
+            (
+                "sleep 30 & (sh -c 'touch ready; exec sleep 30' &); sleep 30",
+                false,
+            ),
+            (
+                "sh -c 'trap \"\" TERM; touch ready; sleep 30' & sleep 30",
+                true,
+            ),
+        ] {
+            use std::os::unix::process::CommandExt;
+            let folder = scratch_repo("stop_group");
+            let mut child = shell(script)
+                .current_dir(&folder.0)
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !folder.0.join("ready").exists() {
+                assert!(Instant::now() < deadline, "{script}: never started");
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            let started = Instant::now();
+            let tree = ProcessTree::of(&child, StopScope::Everything);
+            assert_eq!(
+                stop_process_tree(&mut child, &tree),
+                by_force,
+                "{script}: {:?}",
+                started.elapsed()
+            );
+            eprintln!("{script}: stopped in {:?}", started.elapsed());
+        }
     }
 
     #[test]

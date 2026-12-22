@@ -1161,10 +1161,15 @@ fn e2e_a_local_job_waits_for_the_write_running_in_its_repository() {
             }
             assert!(!is_staged(&repo, "dir/b.txt"), "the job waits");
             assert_eq!(d.app.local_jobs_pending, 1);
+            // An old lock there: a git of CtrlGit's may be the one that holds it.
+            let lock = repo.join(".git/index.lock");
+            leave_old_lock(&lock);
+            let error = format!("fatal: Unable to create '{}': File exists.", lock.display());
             assert!(
-                !d.app.offer_stale_lock_removal(),
+                !d.app.offer_stale_lock_removal(&error),
                 "no lock is offered for removal while CtrlGit writes"
             );
+            fs::remove_file(&lock).unwrap();
 
             release_tx.send(()).unwrap();
             holder.join().unwrap();

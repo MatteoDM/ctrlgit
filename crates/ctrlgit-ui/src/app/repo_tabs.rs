@@ -496,21 +496,28 @@ impl CtrlGitApp {
         }
     }
 
-    /// Asks to remove a lock file an interrupted Git command left in the repository, if there is
-    /// one. Returns whether it asked.
-    pub(super) fn offer_stale_lock_removal(&mut self) -> bool {
+    /// Asks to remove the lock file an interrupted Git command left in the repository, or in a
+    /// submodule of it, when that is what `error` says is in the way. Returns whether it asked.
+    pub(super) fn offer_stale_lock_removal(&mut self, error: &str) -> bool {
+        if !is_lock_file_error(error) {
+            return false;
+        }
         // A lock of a git CtrlGit runs is alive, however old (a long checkout, an LFS download):
         // the next write waits for it, nothing is to be removed.
         if self.repo_busy(&self.repo_root) {
             return false;
         }
-        let Some((path, age)) = stale_lock_file(&self.repo_root) else {
+        let Some((path, age)) = stale_lock_file(&self.repo_root, error) else {
             return false;
         };
+        if self.may_hold_lock(&path) {
+            return false;
+        }
         // Asked after a git command failed: it waits for a dialog opened meanwhile.
         self.offer_modal(
             self.repo_root.clone(),
             PromptModal::RemoveStaleLock {
+                in_submodule: ctrlgit_core::ops::is_submodule_lock(&self.repo_root, &path),
                 path: path.display().to_string(),
                 minutes: age.as_secs() / 60,
             },

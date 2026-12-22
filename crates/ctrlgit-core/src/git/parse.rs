@@ -1195,6 +1195,15 @@ pub(crate) fn declared_names_and_paths(root: &str) -> Vec<(String, String)> {
     names_and_paths(&gitmodules_listing(root, false).unwrap_or_default())
 }
 
+/// The paths of [`declared_names_and_paths`], never with a git process (for the window's thread):
+/// empty when `.gitmodules` can't be read in process.
+pub(crate) fn declared_paths_in_process(root: &str) -> Vec<String> {
+    names_and_paths(&gitmodules_listing(root, true).unwrap_or_default())
+        .into_iter()
+        .map(|(_, path)| path)
+        .collect()
+}
+
 /// The submodules the `.gitmodules` of the commit `reference` (a full name, `refs/heads/<b>`)
 /// declares inside it ([`is_path_inside`]), `(name, path)`, as git reads them for a push
 /// (`submodule_from_path` at that commit); empty when that commit has no `.gitmodules` or it

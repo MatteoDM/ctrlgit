@@ -27,6 +27,13 @@ and stops if the section is missing.
   some of its notifications, that now counts as a change of the repository, as the notifications that arrive do.
 
 ### Fixed
+- **Cancel on Linux and macOS waits for every git it stops, not only the first**: an *Update Submodule* cancelled
+  while git wrote the submodule's files could leave that submodule's `index.lock`, because the git that held it was
+  stopped by force before it could remove it. What was started now has the whole two seconds to end by itself, so a
+  Cancel takes up to two seconds when a program git started (a hook, a credential helper) ignores the request.
+- **The lock file a stopped git left in a submodule is offered for removal from the repository that has the
+  submodule** (**Remove Git Lock File**), and so is one that stops a discard before it starts, as its message said:
+  before, only a lock of the repository itself was found, and only after git had failed on it.
 - **A submodule whose folder was replaced by a file** is listed once, as a type change, as git lists it: the file was
   also listed as untracked.
 - **An executable file replaced by a symbolic link** is listed as a type change (`T`), as git lists it, not as

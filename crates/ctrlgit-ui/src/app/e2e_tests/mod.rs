@@ -1957,6 +1957,13 @@ fn status_text(app: &CtrlGitApp) -> String {
         .unwrap_or_default()
 }
 
+/// A lock file a git stopped ten minutes ago left at `lock`.
+fn leave_old_lock(lock: &Path) {
+    let file = fs::File::create(lock).expect("leave a lock file");
+    file.set_modified(SystemTime::now() - Duration::from_secs(600))
+        .expect("age it");
+}
+
 /// The local jobs queued are done and the refresh after them has been read: the status says
 /// how they went, after the check of what they left (`action_check`).
 fn jobs_and_their_refresh_done(app: &CtrlGitApp) -> bool {

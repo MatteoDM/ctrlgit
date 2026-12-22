@@ -1577,3 +1577,19 @@ fn operation_panel__a_conflict_resolved_keeping_the_current_side_is_not_an_edit(
         "its conflict was resolved: not a stop with nothing to resolve"
     );
 }
+
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn operation_stale_lock_file__an_error_that_repeats_a_lock_names_it_once() {
+    let root = if cfg!(windows) { "C:/it's" } else { "/it's" };
+    let line =
+        |n: usize| format!("fatal: Unable to create '{root}/{n}/.git/index.lock': File exists.\n");
+    // The quote in the folder's name could open the path too, but what follows it is no whole path.
+    let named = super::operation::locks_named(&line(1).repeat(500));
+    let lock: std::path::PathBuf = Path::new(&format!("{root}/1/.git/index.lock"))
+        .components()
+        .collect();
+    assert_eq!(named, [lock]);
+    let many: String = (0..500).map(line).collect();
+    assert_eq!(super::operation::locks_named(&many).len(), 8);
+}

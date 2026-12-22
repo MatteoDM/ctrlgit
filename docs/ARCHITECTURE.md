@@ -1020,7 +1020,8 @@ per `LatestReader`, a fixed number of Compare readers, one Git action per reposi
 ## 13. Long work and cancellation
 
 - **Cancel** in the action bar sets the cancel flag of the repository shown. The git running stops with what it
-  started: on Unix its process group gets `SIGTERM` (git removes its lock files), then `SIGKILL`; on Windows the
+  started: on Unix its process group gets `SIGTERM` (git removes its lock files), then `SIGKILL` when
+  some process of it is still there two seconds later; on Windows the
   processes of the job object git was started in are stopped, then `taskkill /T /F` stops git's process tree. Every
   write queued after it
   fails at once (`exec::cancellable`).
@@ -1029,7 +1030,7 @@ per `LatestReader`, a fixed number of Compare readers, one Git action per reposi
   own (`git/left_locks.rs`), otherwise *Remove Git Lock File* is offered once nothing of CtrlGit's runs there. A `git
   diff` stopped while it refreshes the index can leave `index.lock` on Windows (measured in `bench_cancel_diff_lock`).
 - **A clone** cancelled removes what it downloaded and returns at once even when the transport hangs; on exit a clone
-  still running is cancelled and given 2 seconds.
+  still running is cancelled and given 3 seconds: the two its processes may take to stop, and one for its files.
 - **Reads that can be outrun** are never cancelled one by one: a `LatestReader` reads only the newest request, Compare's
   `DiffQueue` is rewritten every frame, and an answer whose epoch, request id or rows are no longer current is dropped.
 - **Long reads come in parts**: history in pages (`repo::load_more_history`), Search Code streamed with a limit, line

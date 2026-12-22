@@ -502,20 +502,24 @@ left.
 - **Entry points**: **Cancel** at the end of the status bar while a command runs (tooltip *Stop the Git command running
   in this repository, and the ones waiting to run after it*).
 - **Offered when**: a fetch, pull, push, queued job or the background fetch runs in the repository shown.
-- **Plan**: git is asked to stop (SIGTERM on Linux and macOS, stopped at once on Windows), with the ssh or Git LFS it
-  started; after 2 seconds it is stopped by force. Then only `index.lock` and `HEAD.lock` git left are removed: not one
-  there before the command, not one another program holds, not one found after a forced stop on Unix; a submodule's
-  only after a command that updates submodules.
+- **Plan**: git is asked to stop (SIGTERM on Linux and macOS, stopped at once on Windows), with what it started (ssh,
+  Git LFS, the git that writes a submodule's files); what has not ended after 2 seconds is stopped by force. Then only
+  `index.lock` and `HEAD.lock` git left are removed: not one there before the command, not one another program holds,
+  not one found after a forced stop on Unix; a submodule's only after a command that updates submodules.
 - **Thread**: background; the window keeps drawing.
 - **Danger**: None. A checkout stopped while writing is `branch.cancelled-checkout`.
 - **Undo**: nothing to undo.
-- **After**: *Cancelling…*, then *<what> cancelled* (*Checkout cancelled*), or *Cancelled*. A lock left is offered for
+- **After**: *Cancelling…*, then *<what> cancelled* (*Checkout cancelled*), or *Cancelled*, once all of it has ended: up
+  to 2 seconds on Linux and macOS when something ignores the request. A lock left is offered for
   removal 30 seconds later.
 - **Uses**: `branch.cancelled-checkout`, `operation.*`.
 - **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/jobs.rs::e2e_cancel_stops_the_git_action_running`,
   `jobs.rs::e2e_a_lock_file_left_by_an_interrupted_command_can_be_removed`,
   `crates/ctrlgit-core/tests/cancelled_checkout.rs::a_cancelled_checkout_leaves_head_and_no_lock_and_says_it_stopped_while_writing`,
-  `cancelled_checkout.rs::a_lock_another_program_took_while_a_command_that_does_not_write_ran_is_left_alone`.
+  `cancelled_checkout.rs::a_lock_another_program_took_while_a_command_that_does_not_write_ran_is_left_alone`,
+  `crates/ctrlgit-core/src/git/exec.rs` (`sync_cancel__what_git_started_gets_the_time_to_remove_its_lock`,
+  `sync_cancel__what_ignores_sigterm_is_stopped_by_force_after_two_seconds`,
+  `sync_cancel__the_wait_ends_with_the_last_process_not_with_the_two_seconds`).
 - **Differs**: **Cancel** has no palette command, while the feature-completeness skill wants every action of the
   status bar reachable there (`crates/ctrlgit-ui/src/modals/command_palette.rs`, no `PaletteCommand` for it).
 
@@ -525,3 +529,5 @@ Acceptance:
 - [ ] A job queued after the cancelled command does not run.
 - [ ] An `index.lock` that existed before the command is still there afterwards.
 - [ ] A cancelled checkout leaves HEAD on the old branch and no `index.lock`.
+- [ ] A cancelled *Update Submodule* leaves no `index.lock` in `.git/modules/<name>` on Linux and macOS, also when git
+      is slow to remove it (less than 2 seconds).
