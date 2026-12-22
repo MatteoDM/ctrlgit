@@ -2252,43 +2252,40 @@ fn expand_sparse_index(repo: &Repo, index: &gix::index::File) -> InprocResult<gi
 /// with it (the roadmap's 0.35).
 const WORKING_TREE_ENCODING: &str = "working-tree-encoding";
 
-/// Whether `path` is a `.gitattributes`, at the root or in a folder. Asked of every entry of the
-/// index on each status: its end only.
+/// Whether `path` is a `.gitattributes`, at the root or in a folder, its name in any case (with
+/// `core.ignoreCase` git opens `.gitattributes` and reaches a `.GitAttributes`; elsewhere such a
+/// file costs a needless look at its text). Asked of every entry of the index on each status:
+/// its end only.
 fn is_gitattributes(path: &[u8]) -> bool {
-    path.strip_suffix(b".gitattributes")
-        .is_some_and(|folder| folder.is_empty() || folder.ends_with(b"/"))
+    const NAME: &[u8] = b".gitattributes";
+    path.len() >= NAME.len()
+        && path[path.len() - NAME.len()..].eq_ignore_ascii_case(NAME)
+        && (path.len() == NAME.len() || path[path.len() - NAME.len() - 1] == b'/')
 }
 
-/// Whether one of `paths` (from the root, as the index has them) has a `working-tree-encoding`
-/// set, as git looks it up: the `.gitattributes` of the working tree, else of the index, and the
-/// global attributes. Each folder's `.gitattributes` is a file opened (an antivirus looks at
-/// each one): only where the text of the index's cannot tell.
-fn any_has_working_tree_encoding(
-    repo: &gix::Repository,
-    index: &gix::index::State,
-    paths: &[&[u8]],
-) -> InprocResult<bool> {
-    if paths.is_empty() {
-        return Ok(false);
+/// Whether the text of a `.gitattributes` gives a value to `working-tree-encoding` (directly, or
+/// in a macro it defines): a line that is not a comment with `working-tree-encoding=` in it. One
+/// that names the attribute without a value fails gitoxide's conversion, so the status is git's
+/// already.
+fn names_working_tree_encoding(text: &[u8]) -> bool {
+    text.lines().any(|line| {
+        // git's blanks only, as it reads the line.
+        let start = line
+            .iter()
+            .position(|b| !matches!(b, b' ' | b'\t' | b'\r'))
+            .unwrap_or(line.len());
+        let line = &line[start..];
+        !line.starts_with(b"#") && line.find(b"working-tree-encoding=").is_some()
+    })
+}
+
+/// Whether a `.gitattributes` on disk names a `working-tree-encoding`. One that is gone is the
+/// index's, already read; one that cannot be read leaves the answer to git.
+fn file_names_working_tree_encoding(file: &std::path::Path) -> bool {
+    match std::fs::read(file) {
+        Ok(text) => names_working_tree_encoding(&text),
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
     }
-    let mut stack = repo
-        .attributes_only(
-            index,
-            gix::worktree::stack::state::attributes::Source::WorktreeThenIdMapping,
-        )
-        .map_err(err)?;
-    let mut found = stack.selected_attribute_matches([WORKING_TREE_ENCODING]);
-    for path in paths {
-        let entry = stack.at_entry(path.as_bstr(), None).map_err(err)?;
-        if entry.matching_attributes(&mut found)
-            && found
-                .iter_selected()
-                .any(|m| matches!(m.assignment.state, gix::attrs::StateRef::Value(_)))
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 /// Same output as `git` with [`crate::git::parse::STATUS_ARGS`]: `git status --porcelain=v1 -z
@@ -2343,17 +2340,23 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     // then).
     let mut gitlinks: Vec<(gix::bstr::BString, gix::ObjectId)> = Vec::new();
     let (mut any_skipped, mut any_assumed) = (false, false);
-    // The `.gitattributes` of the index, looked at for a `working-tree-encoding`, and whether one
-    // is `assume-unchanged` (its text on disk may differ, unseen).
+    // The `.gitattributes` of the index, looked at for a `working-tree-encoding`
+    // (`WORKING_TREE_ENCODING`), and those marked `assume-unchanged` or `skip-worktree`, whose
+    // text on disk, the one git reads, may differ unseen by the status.
     let mut attribute_files: Vec<gix::ObjectId> = Vec::new();
-    let mut assumed_attributes = false;
+    let mut unseen_attributes: Vec<gix::bstr::BString> = Vec::new();
     for entry in index.entries() {
         if entry.flags.contains(Flags::INTENT_TO_ADD) {
             return Err("intent-to-add entries".into());
         }
-        if entry.stage_raw() == 0 && is_gitattributes(entry.path(&index)) {
+        if is_gitattributes(entry.path(&index)) {
             attribute_files.push(entry.id);
-            assumed_attributes |= entry.flags.contains(Flags::ASSUME_VALID);
+            if entry
+                .flags
+                .intersects(Flags::ASSUME_VALID | Flags::SKIP_WORKTREE)
+            {
+                unseen_attributes.push(entry.path(&index).to_owned());
+            }
         }
         any_skipped |= entry.flags.contains(Flags::SKIP_WORKTREE);
         any_assumed |= entry.flags.contains(Flags::ASSUME_VALID);
@@ -2365,6 +2368,25 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
             )
         {
             gitlinks.push((entry.path(&index).to_owned(), entry.id));
+        }
+    }
+    // gitoxide 0.90 converts some encodings unlike git (`WORKING_TREE_ENCODING`): a
+    // `.gitattributes` that names one sends the whole status to git, found before the status is
+    // read where it can be: the index's, from memory, and those the status does not compare
+    // with the disk, from the disk. The others on disk that differ are read after the status.
+    for id in &attribute_files {
+        let blob = repo.find_blob(*id).map_err(err)?;
+        if names_working_tree_encoding(&blob.data) {
+            return Err("a .gitattributes names a working-tree-encoding".into());
+        }
+    }
+    let workdir = repo.workdir().ok_or("no working tree")?;
+    for path in &unseen_attributes {
+        let file = workdir.join(gix::path::from_bstr(path.as_bstr()).map_err(err)?);
+        if file_names_working_tree_encoding(&file) {
+            return Err(
+                "a .gitattributes not compared with the disk names a working-tree-encoding".into(),
+            );
         }
     }
     // `skip-worktree` and `assume-unchanged` entries are not compared with the disk, by git and
@@ -2449,6 +2471,8 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     let mut tracked: std::collections::BTreeMap<Vec<u8>, [u8; 2]> = Default::default();
     let mut untracked: Vec<Vec<u8>> = Vec::new();
     let (mut staged_additions, mut staged_deletions, mut stale) = (false, false, 0);
+    // With the untracked files hidden: the files read unchanged by their stat data alone.
+    let mut stale_paths: Vec<Vec<u8>> = Vec::new();
     let (items, walked_entries) = std::thread::scope(|scope| {
         let walk = walked.then(|| {
             let repo = (*repo).clone().into_sync();
@@ -2552,7 +2576,12 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
                         };
                         tracked.entry(path).or_insert(*b"  ")[1] = code;
                     }
-                    EntryStatus::NeedsUpdate(_) => stale += 1,
+                    EntryStatus::NeedsUpdate(_) => {
+                        stale += 1;
+                        if !walked && stale <= STALE_STAT_LIMIT {
+                            stale_paths.push(path);
+                        }
+                    }
                     EntryStatus::IntentToAdd => return Err("intent-to-add entry".into()),
                 }
             }
@@ -2567,18 +2596,7 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
     if staged_additions && staged_deletions && renames.as_deref() != Some(b"false".as_slice()) {
         return Err("a staged deletion and addition may be a rename".into());
     }
-    // gitoxide 0.90 converts some encodings unlike git (`WORKING_TREE_ENCODING`).
-    // A `.gitattributes` that names the attribute sends the whole status to git: gitoxide may
-    // read a file changed that git reads unchanged, and one written little-endian without a BOM
-    // under `UTF-16` unchanged where git reads it changed. The index's are read from memory; one
-    // on disk that is changed or new, from the disk.
-    for id in &attribute_files {
-        let blob = repo.find_blob(*id).map_err(err)?;
-        if blob.data.find(WORKING_TREE_ENCODING).is_some() {
-            return Err("a .gitattributes names a working-tree-encoding".into());
-        }
-    }
-    let workdir = repo.workdir().ok_or("no working tree")?;
+    // A `.gitattributes` on disk that differs from the index's, or is not in it (see above).
     let on_disk = tracked
         .iter()
         .filter(|(path, [_, worktree])| *worktree != b' ' && is_gitattributes(path))
@@ -2586,30 +2604,44 @@ pub fn status_porcelain(root: &str) -> InprocResult<String> {
         .chain(untracked.iter().filter(|path| is_gitattributes(path)));
     for path in on_disk {
         let file = workdir.join(gix::path::from_byte_slice(path).map_err(err)?);
-        match std::fs::read(&file) {
-            Ok(data) if data.find(WORKING_TREE_ENCODING).is_none() => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            _ => return Err("a .gitattributes on disk names a working-tree-encoding".into()),
-        }
-    }
-    // What those cannot see on disk: a new `.gitattributes` with the untracked files hidden, an
-    // `assume-unchanged` one edited. There the files read as changed are looked up as git looks
-    // them up, the global attributes included. Not seen: an ignored `.gitattributes` on disk, and
-    // elsewhere the global attributes (`info/attributes`, the user's, the system's), which a
-    // project's encoding is rarely set in: looking up each changed file there cost 1.5 ms of a
-    // 21 ms status with 5 000 changes.
-    if !walked || assumed_attributes {
-        let changed: Vec<&[u8]> = tracked
-            .iter()
-            .filter(|(_, [_, worktree])| *worktree == b'M')
-            .map(|(path, _)| path.as_slice())
-            .collect();
-        if any_has_working_tree_encoding(&repo, &index, &changed)? {
-            return Err("a changed file has a working-tree-encoding".into());
+        if file_names_working_tree_encoding(&file) {
+            return Err("a .gitattributes on disk names a working-tree-encoding".into());
         }
     }
     if stale > STALE_STAT_LIMIT {
         return Err(format!("{stale} index entries have stale stat data"));
+    }
+    // With the untracked files hidden the status does not list a new `.gitattributes`: the
+    // folders of the files read as changed, or unchanged by their stat data alone, are looked at
+    // for one, as git looks them up (a file opened per folder, only in this case). Not seen: an
+    // ignored `.gitattributes` on disk, and the attribute set only in the global attributes
+    // (`info/attributes`, the user's, the system's), which a project's encoding is rarely set in:
+    // looking up each changed file there cost 1.5 ms of a 21 ms status with 5 000 changes.
+    if !walked {
+        let read = tracked
+            .iter()
+            .filter(|(_, [_, worktree])| *worktree == b'M')
+            .map(|(path, _)| path.as_slice())
+            .chain(stale_paths.iter().map(Vec::as_slice));
+        let mut seen = std::collections::HashSet::new();
+        for path in read {
+            let mut folder: Option<&[u8]> = Some(path);
+            while let Some(at) = folder {
+                // The root's is the last looked at (`None` after it).
+                let parent = at.iter().rposition(|b| *b == b'/').map(|end| &at[..end]);
+                let key = parent.unwrap_or(b"");
+                if !seen.insert(key) {
+                    break;
+                }
+                let file = workdir
+                    .join(gix::path::from_byte_slice(key).map_err(err)?)
+                    .join(".gitattributes");
+                if file_names_working_tree_encoding(&file) {
+                    return Err("a .gitattributes on disk names a working-tree-encoding".into());
+                }
+                folder = parent;
+            }
+        }
     }
     if !gitlinks.is_empty() {
         for path in gitlinks_moved(&repo, &gitlinks, &tracked)? {

@@ -681,11 +681,15 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   files, and a submodule that moved counted ahead and behind in process, on at most 8 threads; the list of changes is
   gone over a fixed number of times whatever the submodules. A `working-tree-encoding` sends the status to git: the
   built-in reader (gitoxide 0.90) converts `UTF-16` written big-endian with a BOM and the bytes 0x80–0x9F of
-  `ISO-8859-1` unlike git, and read such a file unchanged as changed. Git reads it when a `.gitattributes` of the
-  index, or one changed or new on disk, names the attribute (their text, read on each refresh); with the untracked
-  files hidden, or a `.gitattributes` marked *Assume Unchanged*, the files read as changed are looked up as git does.
-  Not seen: an ignored `.gitattributes` on disk, and the attribute set only in the global attributes
-  (`info/attributes`, the user's, the system's).
+  `ISO-8859-1` unlike git, read such a file unchanged as changed, and `UTF-16` without a BOM as little-endian. Git
+  reads the status when a line of a `.gitattributes` that is not a comment gives the attribute a value: one of the
+  index (its text in memory, looked at before the status), one marked *Assume Unchanged* or *skip-worktree* or one
+  changed or new on disk (read from the disk); with the untracked files hidden, the folders of the files read again are
+  looked at for a new one. Not seen: an ignored `.gitattributes` on disk while the untracked files are listed, and the
+  attribute set only in the global attributes
+  (`info/attributes`, the user's, the system's). A submodule with the attribute is not read by the periodic tick,
+  which reads submodules in process only, as any submodule the built-in reader leaves to git: it shows what the last
+  full refresh found.
 - **After**: "Repository refreshed" (unless something else waits to be said).
 - **Refuses**: "Open a repository first".
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
@@ -703,7 +707,11 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   `e2e_tests/jobs.rs::e2e_a_refresh_started_before_a_local_job_finished_is_not_shown`,
   `inproc_vs_cli.rs::repo_refresh__a_file_in_utf16_written_big_endian_reads_as_git_reads_it`,
   `inproc_vs_cli.rs::repo_refresh__a_file_in_latin1_with_bytes_0x80_to_0x9f_reads_as_git_reads_it`,
-  `inproc_vs_cli.rs::repo_refresh__a_new_gitattributes_with_an_encoding_leaves_the_status_to_git`.
+  `inproc_vs_cli.rs::repo_refresh__a_new_gitattributes_with_an_encoding_leaves_the_status_to_git`,
+  `inproc_vs_cli.rs::repo_refresh__a_new_gitattributes_with_the_untracked_files_hidden_leaves_the_status_to_git`,
+  `inproc_vs_cli.rs::repo_refresh__an_assume_unchanged_gitattributes_with_an_encoding_leaves_the_status_to_git`,
+  `inproc_vs_cli.rs::repo_refresh__a_skip_worktree_gitattributes_with_an_encoding_leaves_the_status_to_git`,
+  `inproc_vs_cli.rs::repo_refresh__a_gitattributes_mentioning_the_encoding_in_a_comment_keeps_the_status_in_process`.
 
 Acceptance:
 

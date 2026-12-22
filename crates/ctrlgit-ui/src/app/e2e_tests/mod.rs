@@ -463,6 +463,16 @@ struct Driver {
     cursor: egui::CursorIcon,
 }
 
+/// Whether a read the app started on a thread is still running: those `Driver::settle` waits
+/// for.
+fn reading_in_background(app: &CtrlGitApp) -> bool {
+    app.reads_pending > 0
+        || app.signature_in_flight
+        || app.editor_revision_read.is_some()
+        || app.detail_reader.busy() + app.diff_reader.busy() > 0
+        || crate::inspector::lfs_reads::IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst) > 0
+}
+
 impl Driver {
     fn open(repo: &Path) -> Self {
         Self::open_with(repo, |_| {})
@@ -718,14 +728,7 @@ impl Driver {
         // signatures of the rows drawn: for signed commits, or when not read in process, it is a
         // `git log` started in the repository, and on Windows a folder a process runs in cannot
         // be deleted (the Windows runner, `e2e_a_repository_that_no_longer_exists_is_forgotten`).
-        let reading = |app: &CtrlGitApp| {
-            app.reads_pending > 0
-                || app.signature_in_flight
-                || app.editor_revision_read.is_some()
-                || app.detail_reader.busy() + app.diff_reader.busy() > 0
-                || crate::inspector::lfs_reads::IN_FLIGHT.load(std::sync::atomic::Ordering::SeqCst)
-                    > 0
-        };
+        let reading = reading_in_background;
         loop {
             while reading(&self.app) && std::time::Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(2));

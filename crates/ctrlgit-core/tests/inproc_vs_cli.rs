@@ -3007,7 +3007,8 @@ fn utf16_big_endian_with_bom(text: &str) -> Vec<u8> {
 /// A repository whose `a.txt` is stored in `encoding` in the working tree (`before` committed,
 /// then `after` written), each read in process compared with git's: the status of the file as
 /// committed and with its time moved (its content read again), then after the edit, and its
-/// diffs. gitoxide 0.90 converted these two unlike git: the file unchanged read as changed.
+/// diffs. gitoxide 0.90 converted these two unlike git: the file unchanged read as changed. The
+/// status is git's whenever a `.gitattributes` names the attribute.
 fn working_tree_encoding_reads_as_git(name: &str, encoding: &str, before: &[u8], after: &[u8]) {
     let fx = Fixture::new(name);
     fx.write(
@@ -3025,7 +3026,10 @@ fn working_tree_encoding_reads_as_git(name: &str, encoding: &str, before: &[u8],
         .expect("move the file's time");
     let git = git_exec(fx.root(), ctrlgit_core::git::parse::STATUS_ARGS).expect("git status");
     assert_eq!(git, "", "{encoding}: git finds the file unchanged");
-    status_matches_git(&fx, &format!("{encoding}, the file read again"));
+    assert!(
+        !status_matches_git(&fx, &format!("{encoding}, the file read again")),
+        "{encoding}: the status is git's"
+    );
     fx.write("a.txt", after);
     assert!(
         !status_matches_git(&fx, &format!("{encoding}, the file edited")),
@@ -3082,9 +3086,86 @@ fn repo_refresh__a_new_gitattributes_with_an_encoding_leaves_the_status_to_git()
         "the status is git's"
     );
     fx.commit("two");
-    fx.write("a.txt", b"one \x80, edited\n");
     assert!(
         !status_matches_git(&fx, "a committed .gitattributes naming an encoding"),
+        "the status is git's, also with nothing changed"
+    );
+}
+
+/// With the untracked files hidden a new `.gitattributes` is not listed: it is found in the
+/// folder of a file read again. gitoxide read `UTF-16` without a BOM as little-endian, where git
+/// reads it big-endian: the file unchanged for gitoxide is changed for git.
+#[test]
+fn repo_refresh__a_new_gitattributes_with_the_untracked_files_hidden_leaves_the_status_to_git() {
+    let fx = Fixture::new("wte_hidden_attributes");
+    fx.git(&["config", "status.showUntrackedFiles", "no"]);
+    fx.write("sub/a.txt", "one\n");
+    fx.write("b.txt", "two\n");
+    fx.commit("one");
+    fx.write("b.txt", "two, edited\n");
+    assert!(
+        status_matches_git(&fx, "a change, the untracked files hidden"),
+        "with no .gitattributes the status stays in process"
+    );
+    fx.write("sub/.gitattributes", "*.txt working-tree-encoding=UTF-16\n");
+    let little_endian: Vec<u8> = "one\n".encode_utf16().flat_map(u16::to_le_bytes).collect();
+    fx.write("sub/a.txt", little_endian);
+    assert!(
+        !status_matches_git(&fx, "a new .gitattributes, the untracked files hidden"),
         "the status is git's"
+    );
+}
+
+/// A `.gitattributes` the status does not compare with the disk (`flag`: *Assume Unchanged*,
+/// *skip-worktree*) is read on disk, where git reads it.
+fn unseen_gitattributes_with_an_encoding_leaves_the_status_to_git(name: &str, flag: &str) {
+    let fx = Fixture::new(name);
+    fx.write(".gitattributes", "*.md text\n");
+    fx.write("a.txt", b"one \x80\n");
+    fx.commit("one");
+    fx.git(&["update-index", flag, ".gitattributes"]);
+    fx.write("a.txt", b"one \x80, edited\n");
+    assert!(
+        status_matches_git(&fx, &format!("{flag}, a .gitattributes")),
+        "one naming no encoding keeps the status in process"
+    );
+    fx.write(".gitattributes", "*.txt working-tree-encoding=ISO-8859-1\n");
+    assert!(
+        !status_matches_git(&fx, &format!("{flag}, a .gitattributes edited")),
+        "the status is git's"
+    );
+}
+
+#[test]
+fn repo_refresh__an_assume_unchanged_gitattributes_with_an_encoding_leaves_the_status_to_git() {
+    unseen_gitattributes_with_an_encoding_leaves_the_status_to_git(
+        "wte_assumed_attributes",
+        "--assume-unchanged",
+    );
+}
+
+#[test]
+fn repo_refresh__a_skip_worktree_gitattributes_with_an_encoding_leaves_the_status_to_git() {
+    unseen_gitattributes_with_an_encoding_leaves_the_status_to_git(
+        "wte_skipped_attributes",
+        "--skip-worktree",
+    );
+}
+
+/// The attribute in a comment leaves the status in process.
+#[test]
+fn repo_refresh__a_gitattributes_mentioning_the_encoding_in_a_comment_keeps_the_status_in_process()
+{
+    let fx = Fixture::new("wte_comment");
+    fx.write(
+        ".gitattributes",
+        "# working-tree-encoding=UTF-16 is for later\n*.md text\n",
+    );
+    fx.write("a.txt", "one\n");
+    fx.commit("one");
+    fx.write("a.txt", "one, edited\n");
+    assert!(
+        status_matches_git(&fx, "the encoding in a comment"),
+        "the status stays in process"
     );
 }
