@@ -2239,6 +2239,14 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   in basso). Nessun `Resource busy` in questa run: i nuovi tentativi restano non provati sul vero errore. Finché la
   release è locale, la run avviata dal push del tag va annullata: ora arriva in fondo e il suo job `release`
   sostituirebbe i pacchetti (la skill `release` lo dice dal 21/12/2026).
+  **La 0.34.1 (22/12/2026)**: Matteo ha scelto Actions e di saltare la prova manuale; nella run del tag
+  (`51006396589`) test Linux, Windows e Lint verdi, ma il test macOS annullato da GitHub senza partire (*The job was not
+  acquired by Runner of type hosted even after multiple attempts*, runner macOS arm64 esauriti), quindi build e
+  `release` saltati. La release è uscita in locale (10 pacchetti, senza macOS). Rilancio delle 09:07 UTC (tentativo 2):
+  stesso errore dopo 15 minuti in coda. **Resta**: `gh run rerun 51006396589
+  --failed` quando ci sono runner macOS; il job `release` trova la release e fa solo `gh release upload --clobber`
+  (aggiunge i due `.dmg`, sostituisce gli altri 10 file e `SHA256SUMS.txt` con quelli di Actions), poi
+  `gh release edit v0.34.1 --notes-file …` per togliere la riga *macOS builds are not included*.
 
 - [ ] **`scripts/test-guard-with-git.sh` risolve una cartella relativa dalla radice del repository, non
   da dove lo si lancia** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minore 24, solo lettura): fa `cd "$(dirname "$0")/.."` prima di
