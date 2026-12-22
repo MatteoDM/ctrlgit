@@ -358,9 +358,25 @@ pub(crate) fn untracked_entries(
                 &mut collect,
             );
             entries = collect.entries;
+            // Since gix-dir 0.33 a folder that can't be read is passed over and counted, as git
+            // passes over it (with a warning on its error output) and lists the rest: the list
+            // is git's (Matteo, 22/12/2026: no longer sent to git, as it was with gix-dir 0.32).
+            let walked = match walked {
+                Ok((outcome, _)) => {
+                    if outcome.read_dir_errors > 0 {
+                        log::debug!(
+                            "the walk for untracked files passed over {} folders under {:?} it could not read, as git does",
+                            outcome.read_dir_errors,
+                            root.display()
+                        );
+                    }
+                    Ok(())
+                }
+                Err(e) => Err(err(e)),
+            };
             if let Err(e) = walked {
-                work.fail_with(err(&e));
-                return Err(err(e));
+                work.fail_with(e.clone());
+                return Err(e);
             }
         }
         Ok(entries)
@@ -397,9 +413,8 @@ pub(crate) fn untracked_entries(
                 Err(_) => failure = Some(PANICKED.into()),
             }
         }
-        // The failure that stopped the walk, named in the log of the fallback to git (an
-        // unreadable folder), rather than the "Interrupted" of a thread it stopped (the targeted
-        // review of 0.32, minor 17).
+        // The failure that stopped the walk, named in the log of the fallback to git, rather than
+        // the "Interrupted" of a thread it stopped (the targeted review of 0.32, minor 17).
         match work.cause().or(failure) {
             Some(e) => Err(e),
             None => Ok(all),
@@ -485,24 +500,27 @@ mod tests {
             failed: AtomicBool::new(false),
             cause: Mutex::new(None),
         };
-        work.fail_with("Failed to read the directory at \"big/locked\"".to_string());
+        work.fail_with("Failed to open the file at \"big/.gitignore\"".to_string());
         work.fail_with("Interrupted".to_string());
         assert_eq!(
             work.cause().as_deref(),
-            Some("Failed to read the directory at \"big/locked\"")
+            Some("Failed to open the file at \"big/.gitignore\"")
         );
     }
 
-    /// The same with the real walk: a folder that can't be read, among folders big enough to
-    /// be walked on several threads, is the one the error names, each time.
+    /// The real walk with a folder that can't be read, among folders big enough to be walked on
+    /// several threads: it is passed over, as git passes over it, and the walk lists the rest,
+    /// the same each time.
     #[cfg(unix)]
     #[test]
-    fn repo_refresh__an_unreadable_folder_is_named_by_the_walk() {
+    fn repo_refresh__an_unreadable_folder_is_passed_over_as_git_passes_it() {
         use std::os::unix::fs::PermissionsExt;
         let files: Vec<String> = (0..16).flat_map(|n| names(&format!("d{n}/"), 80)).collect();
         let (dir, repo) = repo_with("unreadable", &files);
         let locked = dir.join("d7/locked");
         std::fs::create_dir_all(locked.join("inner")).expect("the folder");
+        std::fs::write(locked.join("inner/hidden.txt"), "x").expect("a file in it");
+        std::fs::write(dir.join("d7/seen.txt"), "x").expect("a file beside it");
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000))
             .expect("unreadable");
         let readable = std::fs::read_dir(&locked).is_ok();
@@ -512,7 +530,14 @@ mod tests {
             .expect("the options")
             .emit_untracked(gix::dir::walk::EmissionMode::Matching);
         let outcomes: Vec<_> = (0..20)
-            .map(|_| untracked_entries(&repo, &index, options).map(|e| e.len()))
+            .map(|_| {
+                untracked_entries(&repo, &index, options).map(|entries| {
+                    let mut paths: Vec<String> =
+                        entries.iter().map(|e| e.rela_path.to_string()).collect();
+                    paths.sort();
+                    paths
+                })
+            })
             .collect();
         std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755))
             .expect("readable again");
@@ -522,8 +547,8 @@ mod tests {
             return;
         }
         for outcome in outcomes {
-            let error = outcome.expect_err("an unreadable folder fails the walk");
-            assert!(error.contains("locked"), "{error}");
+            let paths = outcome.expect("an unreadable folder is passed over");
+            assert_eq!(paths, ["d7/seen.txt"]);
         }
     }
 

@@ -13,6 +13,23 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+### Changed
+- **The built-in reader is gitoxide 0.91, and no longer leaves to git the files with a `working-tree-encoding`** in
+  `.gitattributes`, as 0.34.1 did: it now converts `UTF-16` with a byte-order mark (big-endian, as Git for Windows
+  writes it on checkout, or little-endian) and `ISO-8859-1` (its bytes 0x80–0x9F too) as git does, and on Linux also
+  `windows-1252`, `windows-1250`, `ISO-8859-15`, `Shift_JIS` and `GBK`, so a repository that names one of these is no
+  longer refreshed with `git`. On Windows and macOS those last ones are still read with `git`, whose conversion of
+  some bytes differs from Linux's there, and so is, everywhere, a file the built-in reader cannot convert as git does
+  (`UTF-16` without a byte-order mark, an encoding name it does not know).
+- **A folder you cannot read among the untracked files no longer sends the refresh to `git`**: the built-in reader
+  passes over it as git does, and lists the same files.
+
+### Fixed
+- **A submodule whose folder was replaced by a file** is listed once, as a type change, as git lists it: the file was
+  also listed as untracked.
+- **An executable file replaced by a symbolic link** is listed as a type change (`T`), as git lists it, not as
+  modified.
+
 ## [0.34.1] - 2026-12-22
 
 ### Fixed
