@@ -90,6 +90,30 @@ Tra parentesi, i client che ce l'hanno.
 
 ### Alta priorità
 
+- [ ] **La 0.35: dipendenze, I6 e I7, release da GitHub Actions** (decisa da Matteo il 21/12/2026; le prove sono in
+  [`reviews/VALUTAZIONE_DIPENDENZE_2026-12.md`](reviews/VALUTAZIONE_DIPENDENZE_2026-12.md), i rami `eval/*` e
+  `~/.cache/ctrlgit-eval` restano finché la 0.35 non li ha usati). Dopo, il periodo d'uso verso la 1.0. In quest'ordine,
+  ognuno nel suo commit:
+  1. `gix` 0.91 (PR #11, ramo `eval/gix091`): le feature delle codifiche in `Cargo.toml`, il nome della cartella
+     illeggibile nel log della lettura dello stato, i tempi su Windows e macOS. Matteo ha accettato l'1–3 % in più sullo
+     stato su Linux, senza condizioni. Con lei si toglie il rinvio a git della 0.34.1 per i file con
+     `working-tree-encoding` (`WORKING_TREE_ENCODING` in `git/inproc.rs`, i due test `repo_refresh__a_file_in_…` di
+     `inproc_vs_cli.rs` restano e devono leggere in process).
+  2. `notify` 9.0.1 (PR #12), con la suite completa rifatta sui tre sistemi.
+  3. Il resto di #18 (gruppo *compatible*), dopo la misura del Cestino vero su Windows con `trash` 5.4.2.
+  4. `merman` 0.13.1 con le feature `parity-svg` e `layout-dagre` (ramo `eval/merman013`), al posto di #10.
+  5. I6 e I7, il resto (voce *Correzioni della revisione mirata della 0.34*, *Media priorità*).
+  6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
+
+  **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
+
+- [ ] **Le firme del grafo lette con `git` sul runner Windows di GitHub** (21/12/2026, trovato correggendo il test
+  instabile `e2e_a_repository_that_no_longer_exists_is_forgotten` per la 0.34.1): lì `inproc::signed_commits` ha
+  rinunciato e `ops::signature_statuses` ha avviato `git log --no-walk --stdin --format=%H%x1f%G?` per commit non
+  firmati (run `50594138667`); sul nodo Windows e su Linux si leggono in process. Se succede anche sui Windows degli
+  utenti, è un processo git in più a ogni pagina del grafo. **Fatto quando** la causa è nota e corretta, o scritta qui
+  con il perché non serve. **S–M**.
+
 - [x] **Rendere pubblico il repository** — fatto il 16/12/2026 (Matteo, 16/12/2026: dopo la 0.33.0, nella stessa fase dei documenti per
   l'utente allineati al codice, che è fatta: regola R2.9, `docs/spec/user_docs.py` in `check.sh`, `CHANGELOG.md`).
   Oggi è privato. Nella storia non ci sono segreti veri (16/12/2026: token GitHub, GitLab, OpenAI, AWS e chiavi private
@@ -2282,6 +2306,9 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   ignorato in `deny.toml` con il motivo. Passare a `jiff`, già nell'albero delle dipendenze
   con `gix-date` (37 riferimenti in 14 file: date dei commit, reflog, blame, bisect, grafo,
   Bitbucket) e togliere l'eccezione.
+- [ ] **`trash` non più mantenuto** (21/12/2026): la 5.4.2, nel gruppo *compatible* di Dependabot, dice che il crate
+  non è più mantenuto; nessun avviso RUSTSEC per ora. Lo usano gli scarti nel Cestino (`ctrlgit_core::trash`). **Fatto
+  quando** c'è un sostituto o la decisione di tenerlo, presa dopo la misura del Cestino vero su Windows (0.35). **S–M**.
 - [ ] **Test instabile `inproc_setting`**: in un giro su tre, sotto carico, la lista dei ref
   passa a `git for-each-ref`. Il test ora dice il motivo nel messaggio; non riprodotto nella
   fase 3 del piano delle correzioni piccole (60 giri del binario sotto carico, 21/11/2026) e

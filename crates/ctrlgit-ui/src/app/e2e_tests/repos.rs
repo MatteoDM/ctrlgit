@@ -455,6 +455,14 @@ fn e2e_a_repository_that_no_longer_exists_is_forgotten() {
             // When the open repository is gone too, the first listed one that exists opens.
             d.app.config.ensure_repo_in_group(&gone, None);
             d.app.config.remove_repo(&current);
+            // No git the app started still runs in the folder, or on Windows it cannot be deleted:
+            // the reads `settle` waits for (the signatures' check of the rows drawn, …), and a
+            // periodic refresh that the frames stepped meanwhile may have started. No frame runs
+            // after the wait, so nothing new starts before the deletion.
+            d.settle();
+            d.run_until("no git to run in the folder", |app| {
+                !app.is_refreshing && !reading_in_background(app)
+            });
             fs::remove_dir_all(&current).unwrap();
             d.app.open_repository(gone.clone());
             // What the fallback runs is looked at first, on a thread.

@@ -14,9 +14,19 @@ and stops if the section is missing.
 ## [Unreleased]
 
 ### Fixed
+- **A file with a `working-tree-encoding` in `.gitattributes` no longer shows as changed when it is not**: the
+  built-in reader converted `UTF-16` written big-endian with a byte-order mark (as Git for Windows writes it on
+  checkout) and the bytes 0x80–0x9F of `ISO-8859-1` unlike git, so such a file could be listed as changed, or with
+  another diff than git's. Where `.gitattributes` name the attribute, the status and the diffs of those files are now
+  read with git.
 - **Dropping several selected stashes together selects the row in the place of the first one**, also when a refresh
   reads the repository between one drop and the next (an antivirus or a loaded machine makes it likely): the
   selection could land a row or more lower.
+
+### Security
+- **Dependencies updated for the RustSec advisories** of `serde_json` and `curve25519-dalek`, and away from versions
+  withdrawn from crates.io (`serde`, `owned_ttf_parser`, `pin-project-lite`). CtrlGit does not use the code the
+  advisories are about.
 
 ## [0.34.0] - 2026-12-21
 
