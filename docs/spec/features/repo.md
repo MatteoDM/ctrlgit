@@ -757,14 +757,22 @@ the focus back.
   while the window is in the background; getting the focus back refreshes at once and reads the submodules. The watcher
   looks at the Git folder (not its subfolders), the common Git folder and `refs/` (recursive), counts only `HEAD`,
   `packed-refs`, `MERGE_HEAD`, `CHERRY_PICK_HEAD`, `REVERT_HEAD` and files under `refs`, never `*.lock`, `FETCH_HEAD`,
-  `ORIG_HEAD` or `index`; it says a change 500 ms after the last one, at most every 1.5 s. Nothing runs while the
-  Performance Report measures.
+  `ORIG_HEAD` or `index`; it says a change 500 ms after the last one, at most every 1.5 s. When the system lost
+  notifications (its queue was full) that counts as a change too. Nothing runs while the Performance Report measures.
 - **Settings**: `ctrlgit.repository.refreshIntervalSeconds`.
 - **Uses**: `repo.refresh`.
 - **Tested by**: `watcher.rs::a_change_is_said_once_and_the_thread_ends_with_its_handle`,
   `watcher.rs::only_history_files_trigger_a_refresh`,
+  `watcher.rs::repo_auto_refresh__lost_notifications_count_as_a_change`,
+  `watcher.rs::repo_auto_refresh__follows_folders_of_refs_made_removed_and_made_again`,
+  `watcher.rs::repo_auto_refresh__sees_the_changes_of_a_linked_worktree`,
+  `watcher.rs::repo_auto_refresh__sees_a_merge_that_waits_for_its_commit`,
+  `watcher.rs::repo_auto_refresh__a_git_folder_that_goes_stops_nothing`,
   `refresh_ops.rs::idle_refresh_runs_no_git_and_stashes_need_no_rev_list`,
   `e2e_tests/graph.rs::e2e_incremental_refresh_picks_up_external_edits_and_commits`.
+- **Differs**: the watcher's message is read only when a frame is drawn (`crates/ctrlgit-ui/src/app/messages.rs:133`)
+  and does not ask for one: in a window that is still, a commit made in a terminal shows at the next timed refresh,
+  not within about 2 seconds.
 
 Acceptance:
 

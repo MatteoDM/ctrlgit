@@ -23,6 +23,8 @@ and stops if the section is missing.
   (`UTF-16` without a byte-order mark, an encoding name it does not know).
 - **A folder you cannot read among the untracked files no longer sends the refresh to `git`**: the built-in reader
   passes over it as git does, and lists the same files.
+- **The library that watches the Git folder is `notify` 9.** When a burst of changes is so long that the system drops
+  some of its notifications, that now counts as a change of the repository, as the notifications that arrive do.
 
 ### Fixed
 - **A submodule whose folder was replaced by a file** is listed once, as a type change, as git lists it: the file was

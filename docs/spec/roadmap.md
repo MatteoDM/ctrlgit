@@ -275,6 +275,9 @@ kept each file's line endings as the guide says. The three patch cards were done
 
 ## Not planned
 
+- [`repo.auto-refresh`](features/repo.md#repoauto-refresh--refresh-by-itself-and-the-watcher) — the watcher's message
+  does not wake a window that is still: found on 2026-12-22 with `notify` 9, there before it, and in no milestone yet.
+  Done when the message asks for a frame, with no more frames while nothing changes, and a test checks it.
 - RS15 — macOS run and tested: not before 1.0 (D19).
 - R2.8 — moving existing features to the Outcome shape: only the code changed anyway (D1, Q8).
 - R11.1 — a test named after every card: the cards of each milestone above get theirs; the others when their area is

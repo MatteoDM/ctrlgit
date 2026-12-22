@@ -417,7 +417,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`repo.categories`](repo.md#repocategories--add-rename-and-delete-categories) | Add, rename and delete categories | Operation | — | Documented |
 | [`repo.remove-from-list`](repo.md#reporemove-from-list--remove-a-repository-from-ctrlgit) | Remove a repository from CtrlGit | Operation | — | Documented |
 | [`repo.refresh`](repo.md#reporefresh--refresh-the-repository) | Refresh the repository | Read | — | Documented |
-| [`repo.auto-refresh`](repo.md#repoauto-refresh--refresh-by-itself-and-the-watcher) | Refresh by itself and the watcher | Read | — | Documented |
+| [`repo.auto-refresh`](repo.md#repoauto-refresh--refresh-by-itself-and-the-watcher) | Refresh by itself and the watcher | Read | not planned | Differs |
 | [`repo.reveal-in-file-manager`](repo.md#reporeveal-in-file-manager--reveal-the-repository-in-the-file-manager) | Reveal the repository in the file manager | Operation | M5 | Differs |
 | [`repo.open-in-terminal`](repo.md#repoopen-in-terminal--open-the-repository-in-a-system-terminal) | Open the repository in a system terminal | Operation | M5 | Differs |
 | [`repo.open-in-editor`](repo.md#repoopen-in-editor--open-the-repository-in-the-external-editor) | Open the repository in the external editor | Operation | — | Documented |
