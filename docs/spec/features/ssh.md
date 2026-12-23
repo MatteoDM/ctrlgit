@@ -100,11 +100,13 @@ Makes a new ed25519 key pair in process (no `ssh-keygen` needed) and switches gi
 - **Tested by**: `crates/ctrlgit-core/src/ssh/keys.rs::a_generated_pair_reads_back_as_a_pair_without_its_passphrase`,
   `ssh/keys.rs::a_key_is_never_replaced`, `ssh/keys.rs::the_private_key_is_readable_by_its_owner_only`,
   `crates/ctrlgit-core/tests/ssh_keys_interop.rs::ssh_keygen_reads_a_generated_key_with_its_passphrase_only`,
+  `crates/ctrlgit-core/tests/ssh_keys_interop.rs::ssh_generate_key__a_key_made_by_an_earlier_version_still_opens`,
   `ssh.rs::e2e_the_ssh_page_generates_a_key_and_git_connects_with_it`.
 
 Acceptance:
 
 - [ ] **Generate** with a passphrase makes a pair `ssh-keygen` opens with that passphrase only.
+- [ ] A key made by CtrlGit 0.34 still opens with its passphrase.
 - [ ] A name already taken in `~/.ssh` is never overwritten.
 - [ ] The private key file has mode `0600` (Unix).
 - [ ] After generating, `ctrlgit.ssh.mode` is `ctrlgitKey` and git connects with the new key.

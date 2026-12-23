@@ -240,6 +240,7 @@ theme.
   `…/syntax.rs::highlighting_in_parts_on_several_threads_gives_the_colours_of_one_reading`,
   `…/syntax.rs::the_first_lines_shown_early_are_those_of_the_whole`,
   `…/syntax.rs::highlighting_no_longer_wanted_stops_soon`,
+  `…/syntax.rs::diff_syntax_highlighting__a_comment_after_an_expression_does_not_stop_the_colours`,
   `ctrlgit-ui/src/inspector/diff_view.rs::the_code_of_a_diff_takes_its_syntax_colours_once_highlighted`.
 
 Acceptance:
@@ -248,6 +249,7 @@ Acceptance:
 - [ ] A comment opened in the hunk above does not colour the next hunk.
 - [ ] Colouring a long file in parts on several threads gives the same colours as one reading.
 - [ ] A line of 4,001 bytes is drawn plain.
+- [ ] A `.js` file with the line `a /* x */` is coloured, and so is the next file shown.
 
 ### `diff.overview-ruler` — Overview ruler
 

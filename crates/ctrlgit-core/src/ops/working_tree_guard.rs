@@ -455,7 +455,7 @@ impl<'r> Guard<'r> {
     ///   folders given; a file given exactly is named as it is), the files added, what stands in
     ///   the way and goes, and the untracked files and folders the clean deletes
     ///   ([`untracked_listing`]: not an ignored one, nothing of a repository); with the bin on all
-    ///   of it is what the bin takes first, in one operation ([`Guard::bin_planned`]).
+    ///   of it is what the bin takes first, in one call ([`Guard::bin_planned`]).
     pub(crate) fn plan_discarding(
         &mut self,
         tracked: Option<Tracked<'_>>,
@@ -896,7 +896,7 @@ impl<'r> Guard<'r> {
         Ok(())
     }
 
-    /// Moves to the bin, in one operation, what [`Guard::plan_discarding`] or
+    /// Moves to the bin, in one call, what [`Guard::plan_discarding`] or
     /// [`Guard::plan_a_restore`] found the action throws away: only with *Move discarded files to
     /// the bin* on, as it was when they read. When the bin refuses them git does not run; the
     /// error names what it took before it refused ([`bin_refused`]).
@@ -3486,7 +3486,7 @@ fn untracked_listing(
     Ok(listing)
 }
 
-/// Moves `files` (paths from `root`) to the system's bin, in one operation; whether there was
+/// Moves `files` (paths from `root`) to the system's bin, in one call; whether there was
 /// anything to move. When the bin refuses them the error starts with `nothing_done` and names
 /// what it took before it refused ([`bin_refused`]).
 pub(crate) fn move_to_bin(root: &str, files: &[String], nothing_done: &str) -> AppResult<bool> {

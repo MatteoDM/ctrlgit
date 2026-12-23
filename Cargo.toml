@@ -44,9 +44,10 @@ encoding_rs = "0.8"
 chardetng = "1.0"
 open = { version = "5", features = ["shellexecute-on-windows"] }
 # Syntax highlighting: Sublime Text grammars (syntect) and bat's extra ones (two-face), with the
-# pure Rust regex engine so no C library is built on any platform
+# pure Rust regex engine so no C library is built on any platform. two-face not below 0.5.3: before
+# it, a JavaScript line with a comment after an expression never ended
 syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy"] }
-two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+two-face = { version = "0.5.3", default-features = false, features = ["syntect-fancy"] }
 directories = "6"
 which = "8"
 # The Markdown preview (markdown/): CommonMark and GitHub's extensions, drawn by our own code
@@ -67,10 +68,10 @@ getrandom = "0.4"
 # The SHA-256 of an email, the name Gravatar knows its picture by (avatars.rs)
 sha2 = "0.11"
 # SSH keys made and read inside CtrlGit (ssh/): ed25519 pairs with a passphrase, their
-# fingerprints, with no ssh-keygen and no passphrase on a command line. The release candidate of
-# 0.7, pinned: 0.6 is on the older RustCrypto crates (sha2 0.10, aes 0.8), which would be built
-# a second time next to the ones above.
-ssh-key = { version = "=0.7.0-rc.12", default-features = false, features = ["std", "ecdsa", "ed25519", "encryption", "getrandom"] }
+# fingerprints, with no ssh-keygen and no passphrase on a command line. 0.7, not 0.6: that is on
+# the older RustCrypto crates (sha2 0.10, aes 0.8), which would be built a second time next to
+# the ones above.
+ssh-key = { version = "0.7.1", default-features = false, features = ["std", "ecdsa", "ed25519", "encryption", "getrandom"] }
 # Hashed known_hosts entries (`|1|salt|hash`): HMAC-SHA1 of the host name (ssh/known_hosts.rs)
 hmac = "0.13"
 sha1 = "0.11"
@@ -81,10 +82,13 @@ base64ct = { version = "1", features = ["alloc"] }
 # PNG. BMP, ICO and TIFF add about 0.7 MB to the binary (0.34 plan, decision D-A); the decoders
 # run on a worker, with the crate's allocation limit and the panic caught.
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp", "ico", "tiff"] }
-# Discarded files go to the system's bin, in process and in one operation (trash.rs): Windows'
-# IFileOperation (on the `windows` 0.62 already built for wgpu), macOS' NSFileManager, the
-# freedesktop.org trash on Linux. Without `chrono`, only needed to list the bin.
-trash = { version = "5.3", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
+# Discarded files go to the system's bin, in process (trash.rs): Windows' shell, which only
+# recycles (on the `windows` 0.62 already built for wgpu), macOS' NSFileManager, the
+# freedesktop.org trash on Linux. Without `chrono`, only needed to list the bin. Not below 5.4.2:
+# before it, a link to a folder on another file system than the Trash filled the Trash without
+# end, and a folder with paths past 260 characters got no answer on Windows. It is the
+# crate's last release, unmaintained since (docs/ROADMAP.md).
+trash = { version = "5.4.2", default-features = false, features = ["coinit_apartmentthreaded", "freedesktop"] }
 # setsid for git commands that must not reach the terminal (askpass.rs)
 libc = "0.2"
 # In-process reads of commits, trees and blobs: no git process per click (see git/inproc.rs)

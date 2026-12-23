@@ -1,9 +1,10 @@
 //! Moving files to the system's Recycle Bin (Trash on macOS and Linux), where a discard puts
 //! the files it would delete, so they can be taken back.
 //!
-//! All the files of one discard go in one operation of the system, in process: on Windows one
-//! `IFileOperation` (no process, no dialog), on macOS `NSFileManager`, on Linux the
-//! freedesktop.org trash (`~/.local/share/Trash`, or the `.Trash-<uid>` of another drive).
+//! All the files of one discard go in one call, in process: on Windows the shell's
+//! `ITransferSource::RecycleItem`, file by file (no process, no dialog; it only recycles: what it
+//! cannot recycle stays where it is), on macOS `NSFileManager`, on Linux the freedesktop.org
+//! trash (`~/.local/share/Trash`, or the `.Trash-<uid>` of another drive).
 //! Only the app's window uses the system's bin ([`use_system_trash`], called by `main`): tests
 //! get a folder of their own under the temp directory, never the user's bin.
 
@@ -68,8 +69,11 @@ pub fn bin_name() -> &'static str {
     }
 }
 
-/// Moves `paths` (absolute: files, links or folders) to the bin, in one operation. An error
-/// is a sentence; then the files that were not moved are where they were.
+/// Moves `paths` (absolute: files, links or folders) to the bin, in one call. An error is a
+/// sentence; then the files that were not moved are where they were. Nothing is moved when, on
+/// Windows, one of them has a name the shell could take for another file (`aux.txt`). On Linux a
+/// symbolic link does not go to a Trash on another file system: links go first, so nothing is
+/// moved then either.
 pub fn move_to_trash(paths: &[PathBuf]) -> Result<(), String> {
     if paths.is_empty() {
         return Ok(());
@@ -148,10 +152,27 @@ fn delete_all(paths: &[PathBuf]) -> Result<(), trash::Error> {
         context.set_delete_method(DeleteMethod::NsFileManager);
         context.delete_all(paths)
     }
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
     {
         trash::delete_all(paths)
     }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        trash::delete_all(links_first(paths))
+    }
+}
+
+/// `paths` with the symbolic links before the others, each group in its order. A link does not go
+/// to a Trash on another file system, and the crate stops at the first file refused: first, the
+/// link stops the move before any other file is in the Trash.
+#[cfg(not(any(windows, target_os = "macos")))]
+fn links_first(paths: &[PathBuf]) -> Vec<&PathBuf> {
+    let (mut ordered, others): (Vec<_>, Vec<_>) = paths.iter().partition(|path| {
+        path.symlink_metadata()
+            .is_ok_and(|meta| meta.file_type().is_symlink())
+    });
+    ordered.extend(others);
+    ordered
 }
 
 /// Whether `path` is on a network drive (a share's `\\server\share` path, or a drive letter
@@ -576,6 +597,68 @@ mod tests {
                 started.elapsed()
             );
         }
+    }
+
+    /// A name Windows' shell could take for another file (`aux.txt`, one ending with a dot or a
+    /// space) refuses the whole move before any file goes: the files before it stay too. The one
+    /// test of the normal suite that hands files to the system's bin itself: refused, they never get there. Were it to
+    /// fail, two small files of its own would be in the bin.
+    #[cfg(windows)]
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn changes_discard__a_name_the_shell_could_mistake_moves_nothing() {
+        let folder = std::env::temp_dir().join(format!(
+            "ctrlgit_trash_names_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&folder).expect("folder");
+        // `\\?\`: the names as they are, which the ordinary form changes.
+        let verbatim = folder.canonicalize().expect("canonical");
+        let first = verbatim.join("first.txt");
+        std::fs::write(&first, "first\n").expect("write");
+        for name in ["aux.txt", "odd.", "odd "] {
+            let odd = std::path::PathBuf::from(format!(r"{}\{name}", verbatim.display()));
+            std::fs::write(&odd, "odd\n").expect("write");
+            let said = super::delete_all(&[first.clone(), odd.clone()])
+                .map_err(|error| super::describe(&error))
+                .expect_err("refused");
+            assert!(said.contains(name), "{name:?}: {said}");
+            assert!(
+                first.symlink_metadata().is_ok() && odd.symlink_metadata().is_ok(),
+                "{name:?}: both files stay"
+            );
+        }
+        std::fs::remove_dir_all(&verbatim).expect("clean up");
+    }
+
+    /// A link goes to the Trash before the files: refused there (a Trash on another file system),
+    /// it leaves every file where it is. A broken link and one to a folder are links too.
+    #[cfg(not(any(windows, target_os = "macos")))]
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn changes_discard__links_go_to_the_trash_before_the_files() {
+        let folder = std::env::temp_dir().join(format!(
+            "ctrlgit_trash_links_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(folder.join("folder")).expect("folder");
+        std::fs::write(folder.join("a.txt"), "a\n").expect("write");
+        std::fs::write(folder.join("z.txt"), "z\n").expect("write");
+        std::os::unix::fs::symlink("folder", folder.join("to_folder")).expect("link");
+        std::os::unix::fs::symlink("nowhere", folder.join("broken")).expect("link");
+        let paths = ["a.txt", "to_folder", "folder", "broken", "z.txt"].map(|n| folder.join(n));
+        let ordered = super::links_first(&paths);
+        let expected = ["to_folder", "broken", "a.txt", "folder", "z.txt"].map(|n| folder.join(n));
+        assert!(ordered.into_iter().eq(&expected));
+        std::fs::remove_dir_all(&folder).expect("clean up");
     }
 
     const MB: u64 = 1024 * 1024;

@@ -71,7 +71,7 @@ Tests: `discard_all_of_the_unstaged_list_keeps_what_is_staged` and its neighbour
 throw away, and nothing else: the files that differ from what they go back to (`git diff
 --name-only --diff-filter=d --ignore-submodules=all`, against `HEAD` or the index) and the
 untracked files `git clean -fd` deletes (`ls-files --others --exclude-standard`, no ignored file,
-no nested repository). In one operation of the system (`ctrlgit_core::trash`), never a process
+no nested repository). In one call, in process (`ctrlgit_core::trash`), never a process
 per file; if the bin refuses, git does not run. On Windows a file of them another program holds open without
 sharing its deletion refuses the discard before the bin takes anything, naming it (`refuse_held_open`: one open per
 file asking only `DELETE`, sharing all, `ERROR_SHARING_VIOLATION`; never inside a folder holding a `.git`; ~34 µs a file on the node; 0.34 plan, phase 1c;

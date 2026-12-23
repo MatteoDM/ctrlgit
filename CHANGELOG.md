@@ -25,8 +25,27 @@ and stops if the section is missing.
   passes over it as git does, and lists the same files.
 - **The library that watches the Git folder is `notify` 9.** When a burst of changes is so long that the system drops
   some of its notifications, that now counts as a change of the repository, as the notifications that arrive do.
+- **A discard to the Recycle Bin on Windows takes less time**: 6.2 s instead of 8.0 for 1,000 changed files and 200 new
+  ones, 28 s instead of 33 for 5,000 and 1,000 (without git's own commands, measured with the antivirus off). A discard
+  that holds a file named as a Windows device (`aux.txt`) is now refused before any file is moved, with the file's
+  name; the files stay.
+- **On Linux, a discard whose Trash is on another file system no longer puts there a copy of the file a symbolic link
+  points to**, in place of the link: the discard is refused before any file is moved, with the link's name. It happens,
+  for example, on a drive where you cannot create the drive's own Trash.
+- **SSH keys made in Settings are harder to guess the passphrase of**: the passphrase is stretched with 32 rounds
+  instead of 16. Keys made before open as they did.
+- **Syntax colours** come from newer grammars: `async` and `await` are coloured in Rust, Kotlin's types, functions and
+  variables are, quoted values in CSV files take the colour of their column, and Caddyfile, CUE and COBOL files have
+  colours.
 
 ### Fixed
+- **A JavaScript, HTML or Svelte file with a comment right after an expression (`a /* note */`) no longer stops the
+  syntax colours**: opening one kept a processor core busy and left every file opened afterwards without colours,
+  until CtrlGit was restarted.
+- **A discard of a new folder with paths longer than 260 characters goes to the Recycle Bin on Windows**: the
+  discard got no answer from Windows.
+- **On Linux, a discard of a link to a folder no longer fills the Trash without end** when the Trash is on another
+  file system.
 - **Cancel on Linux and macOS waits for every git it stops, not only the first**: an *Update Submodule* cancelled
   while git wrote the submodule's files could leave that submodule's `index.lock`, because the git that held it was
   stopped by force before it could remove it. What was started now has the whole two seconds to end by itself, so a
