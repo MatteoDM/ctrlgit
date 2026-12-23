@@ -10,13 +10,22 @@ const THREADS: usize = 8;
 /// `read` of each of `items`, in their order, on at most [`THREADS`] threads (on the caller's
 /// alone for one item). A panic of `read` is the caller's.
 pub(crate) fn map<T: Sync, R: Send>(items: &[T], read: impl Fn(&T) -> R + Sync) -> Vec<R> {
-    if items.len() <= 1 {
+    map_on(THREADS, items, read)
+}
+
+/// [`map`] on at most `threads` threads.
+pub(crate) fn map_on<T: Sync, R: Send>(
+    threads: usize,
+    items: &[T],
+    read: impl Fn(&T) -> R + Sync,
+) -> Vec<R> {
+    if items.len() <= 1 || threads <= 1 {
         return items.iter().map(read).collect();
     }
     let next = AtomicUsize::new(0);
     let done: Mutex<Vec<(usize, R)>> = Mutex::new(Vec::with_capacity(items.len()));
     std::thread::scope(|scope| {
-        for _ in 0..THREADS.min(items.len()) {
+        for _ in 0..threads.min(items.len()) {
             scope.spawn(|| {
                 while let Some((at, item)) = {
                     let at = next.fetch_add(1, Ordering::Relaxed);

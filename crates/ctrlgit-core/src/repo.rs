@@ -90,6 +90,10 @@ pub enum RefreshOutcome {
     Working(WorkingSnapshot),
     /// Nothing changed since the cursor was taken.
     Unchanged,
+    /// A submodule that came since the repository was looked at would have git run these commands
+    /// of its own: it was not read, and *Trust This Repository?* is to be asked
+    /// ([`crate::trust_nested`]).
+    NotTrusted(Vec<crate::trust::RepoCommand>),
 }
 
 impl RepoState {
@@ -132,6 +136,26 @@ pub fn refresh_repo_state(
 }
 
 fn refresh(
+    root: &str,
+    limit: usize,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+    config: &CtrlGitConfig,
+    cursor: Option<&RefreshCursor>,
+) -> AppResult<(RefreshOutcome, RefreshCursor)> {
+    // Before anything reads a submodule that came since the repository was looked at.
+    let commands = crate::trust_nested::commands_in_the_index(root)?;
+    if !commands.is_empty() {
+        return Ok((
+            RefreshOutcome::NotTrusted(commands),
+            cursor.cloned().unwrap_or_default(),
+        ));
+    }
+    read(root, limit, filter, scope, config, cursor)
+}
+
+/// [`refresh`], its submodules looked at.
+fn read(
     root: &str,
     limit: usize,
     filter: Option<&Filter>,

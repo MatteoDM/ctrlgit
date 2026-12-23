@@ -260,7 +260,9 @@ Checks out a pull request's branch locally, from the sidebar or from the dialog 
   `mr-<n>`; Bitbucket Data Center `refs/pull-requests/<n>/from` → `pr-<n>`; Azure DevOps and Bitbucket Cloud `git
   fetch <remote> +refs/heads/<b>:refs/remotes/<remote>/<b>` then a checkout of the tracking branch; a Bitbucket fork
   is fetched from its own URL into `pr-<n>`. Already on that branch: `git fetch` then `git merge --ff-only
-  FETCH_HEAD`.
+  FETCH_HEAD`. The submodules are fetched after, as `sync.fetch` says. With a
+  nested repository that runs commands of its own (`repo.trust`), git and not the CLI: what the CLI runs cannot be looked
+  at first.
 - **Thread**: background (*Checking out PR #n*, *MR !n* on GitLab), through the job runner.
 - **Danger**: None: uncommitted changes go through the autostash question.
 - **Undo**: `undo.undo` takes the checkout back; the `pr-<n>` branch stays.

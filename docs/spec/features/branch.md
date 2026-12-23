@@ -26,6 +26,9 @@ Switches the working tree to another local branch from the graph, the sidebar or
 - **Offered when**: the branch is not the one checked out (a double-click on the current branch's chip does nothing).
 - **Plan**: `git checkout <branch>`; a remote branch goes through `branch.track-remote`, a tag through
   `tag.checkout`. With `ctrlgit.submodules.updateAfterCheckout`, the submodule update of `submodule.update` follows.
+  With a repository in a folder that runs commands of its own, and that a commit has as a submodule, the checkout is
+  refused before anything moves (*Nothing was changed: the submodule '<path>' has settings or hooks of its own that run commands (trust
+  this repository first)*), and *Trust This Repository?* follows (`repo.trust`).
 - **Thread**: background, on the repository's queue of local jobs (`queue_local_job_in`), after the writes queued
   before it; cancellable (`sync.cancel`).
 - **Danger**: None. Uncommitted changes git would overwrite make it refuse, or go through `branch.checkout-with-changes`.

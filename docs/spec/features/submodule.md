@@ -166,7 +166,8 @@ submodule, for all of them, or after a checkout.
   the index and, with `--recursive`, those of the commit each submodule moves to.
 - **Plan**: one submodule: `git submodule update --init [--recursive] -- :(literal)<path>`; **Update all**:
   `git submodule update --init --recursive`; after a checkout: `git submodule update [--recursive]` (no `--init`, only
-  the submodules git takes for active).
+  the submodules git takes for active). With a nested repository that runs commands of its own (`repo.trust`),
+  `--recursive` is one command for each repository that has submodules, each looked at first.
 - **Thread**: background (the repository's job queue; **Cancel** stops it).
 - **Danger**: None: git's checkout inside a checked-out submodule refuses to write over its changed or untracked
   files, and a folder of a submodule not checked out that holds anything is refused before git runs.
@@ -178,7 +179,8 @@ submodule, for all of them, or after a checkout.
   same name. Move them elsewhere first (Delete This Submodule… names them too)*; from the job: *Nothing was updated:
   submodule '<path>' is not checked out, and its folder holds files of yours (…), which git would write over where the
   submodule has a file of the same name. Move it elsewhere first, then try again (Delete This Submodule… names them
-  too).*; git's failure as *Update of submodule '<path>' failed: <error>* or *Submodule update failed: <error>*.
+  too).*; a nested repository that runs commands of its own and is a submodule: *The submodules were not updated: the submodule '<path>'
+  has settings or hooks of its own that run commands (trust this repository first)*; git's failure as *Update of submodule '<path>' failed: <error>* or *Submodule update failed: <error>*.
 - **Settings**: `ctrlgit.submodules.recurse` (default on: `--recursive` for one submodule and after a checkout; **Update
   all** is always recursive), `ctrlgit.submodules.updateAfterCheckout` (default off).
 - **Uses**: `branch.checkout`, `submodule.open`.

@@ -2311,7 +2311,29 @@ pub fn list_pull_requests(
 /// instead, tracking the remote one, as `az repos pr checkout` does. Bitbucket goes through git
 /// alone ([`checkout_pull_request_with_git`]); `source_repo` is the fork a Bitbucket Cloud pull
 /// request comes from ([`PullRequestItem::head_repo`]).
+///
+/// The submodules are fetched after, as with every fetch (`ops::with_submodules`). With a nested
+/// repository that runs commands of its own the CLI is not used: what it runs cannot be looked at
+/// first ([`crate::trust_nested`]).
 pub fn checkout_pull_request(
+    root: &str,
+    provider: ForgeProvider,
+    number_or_id: u64,
+    source_branch: Option<&str>,
+    source_repo: Option<&str>,
+) -> Result<String, String> {
+    let (done, left) = crate::ops::with_submodules(root, &[], || {
+        check_out_pull_request(root, provider, number_or_id, source_branch, source_repo)
+            .map_err(crate::error::AppError::PartlyDone)
+    });
+    done.map(|done| left.after(done)).map_err(|e| match e {
+        crate::error::AppError::GitError(error) => error,
+        e => e.to_string(),
+    })
+}
+
+/// [`checkout_pull_request`], of the repository alone.
+fn check_out_pull_request(
     root: &str,
     provider: ForgeProvider,
     number_or_id: u64,
@@ -2327,7 +2349,7 @@ pub fn checkout_pull_request(
         ForgeProvider::None => return Err("No supported forge provider".to_string()),
     };
 
-    if let Some(bin) = cli_bin {
+    if let Some(bin) = cli_bin.filter(|_| !crate::trust_nested::has_nested(Path::new(root))) {
         let mut cmd = Command::new(bin);
         cmd.current_dir(root);
         cmd.stdin(Stdio::null());
@@ -2353,6 +2375,9 @@ pub fn checkout_pull_request(
         // CtrlGit's does.
         crate::git::exec::english_messages(&mut cmd);
         crate::git::exec::ignore_fsmonitor_in_environment(&mut cmd);
+        if !crate::trust_nested::is_free(Path::new(root)) {
+            crate::askpass::add_config_entry(&mut cmd, "fetch.recurseSubmodules", "false");
+        }
         if let Ok(output) = cmd.output()
             && output.status.success()
         {

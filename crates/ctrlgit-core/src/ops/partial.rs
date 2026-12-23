@@ -238,8 +238,13 @@ pub fn is_partly_done(message: &str) -> bool {
         || message.contains(STASH_SAVED)
         || message.contains(AUTOSTASH_CONFLICTED)
         || message.contains(POST_CHECKOUT_FAILED)
+        || message.contains(SUBMODULES_NOT_UPDATED)
         || set_aside_note(message)
 }
+
+/// A pull done, whose submodules are left as they were: one that came with it runs commands of its
+/// own, and nobody trusts it yet.
+pub(crate) const SUBMODULES_NOT_UPDATED: &str = "The submodules were not updated: ";
 
 /// Whether the first line of `message` says a rebase ended but left files it set aside in the
 /// Git directory: an error of git's with such a note after it is still an error.

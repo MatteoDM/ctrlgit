@@ -36,10 +36,120 @@ pub fn pushed_gitlinks(
         Walked::Commits(commits) => commits,
         Walked::MoreThan(_) => return Ok(None),
     };
+    let mut out = gitlinks_of(&repo, pushed)?;
+    let tip_tree = repo.find_commit(tip_id).map_err(err)?.tree().map_err(err)?;
+    for gitlink in out.changed.keys() {
+        if let Some(id) = gitlink_at(&tip_tree, &gitlink.path)? {
+            out.at_tip.insert(gitlink.path.clone(), id);
+        }
+    }
+    Ok(Some(out))
+}
+
+/// The gitlinks that the commits the references `new` reach and none of `before` does change, as
+/// [`pushed_gitlinks`] gives them for a push (without [`PushedGitlinks::at_tip`]): what a fetch
+/// brought, from the ids of the references it moved and of all those there before it. `None` past
+/// [`MAX_WALKED`] commits.
+pub fn fetched_gitlinks(
+    root: &str,
+    new: &[String],
+    before: &[String],
+) -> InprocResult<Option<PushedGitlinks>> {
+    let repo = open(root)?;
+    walk_supported(&repo)?;
+    let commits = |ids: &[String]| -> InprocResult<Vec<gix::ObjectId>> {
+        let mut commits = Vec::new();
+        for id in ids {
+            let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
+            let object = repo.find_object(id).map_err(err)?;
+            let object = object.peel_tags_to_end().map_err(err)?;
+            if object.kind == gix::object::Kind::Commit {
+                commits.push(object.id);
+            }
+        }
+        Ok(commits)
+    };
+    match rev_list(&repo, &commits(new)?, &commits(before)?, Some(MAX_WALKED))? {
+        Walked::Commits(fetched) => gitlinks_of(&repo, fetched).map(Some),
+        Walked::MoreThan(_) => Ok(None),
+    }
+}
+
+/// The ids the references of the repository at `root` have, each once, as `git for-each-ref`
+/// lists them; symbolic ones name another. No object is read.
+pub fn reference_ids(root: &str) -> InprocResult<Vec<String>> {
+    super::inproc::require_enabled()?;
+    let repo = open(root)?;
+    let mut ids = BTreeSet::new();
+    for reference in repo.references().map_err(err)?.all().map_err(err)? {
+        if let Some(id) = reference.map_err(err)?.try_id() {
+            ids.insert(id.detach());
+        }
+    }
+    Ok(ids.into_iter().map(|id| id.to_string()).collect())
+}
+
+/// Whether the repository at `root` (a submodule) has each of `commits` in the history of a
+/// reference: `git rev-list <commits> --not --all` gives none.
+pub fn references_reach(root: &str, commits: &[String]) -> InprocResult<bool> {
+    super::inproc::require_enabled()?;
+    let repo = open(root)?;
+    let mut tips = Vec::new();
+    for commit in commits {
+        let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
+        if !repo.has_object(id) {
+            return Ok(false);
+        }
+        tips.push(id);
+    }
+    walk_supported(&repo)?;
+    let hidden = commit_tips(&repo, "refs/")?;
+    Ok(match rev_list(&repo, &tips, &hidden, Some(1))? {
+        Walked::Commits(only_here) => only_here.is_empty(),
+        Walked::MoreThan(_) => false,
+    })
+}
+
+/// The last value git reads of `fetch.recurseSubmodules` and `submodule.recurse`, whichever comes
+/// last, with the key it has (in lower case); a key without a value is `true`.
+pub fn fetch_recursion(root: &str) -> InprocResult<Option<(String, String)>> {
+    super::inproc::require_enabled()?;
+    let repo = open(root)?;
+    let config = repo.config_snapshot();
+    let mut last = None;
+    for section in config.plumbing().sections() {
+        let header = section.header();
+        if header.subsection_name().is_some() {
+            continue;
+        }
+        let key = if header.name().eq_ignore_ascii_case(b"fetch") {
+            "recurseSubmodules"
+        } else if header.name().eq_ignore_ascii_case(b"submodule") {
+            "recurse"
+        } else {
+            continue;
+        };
+        if let Some(value) = section.value_implicit(key) {
+            last = Some((
+                format!("{}.{key}", header.name().to_str_lossy()).to_ascii_lowercase(),
+                value.map_or("true".to_string(), |value| {
+                    value.to_str_lossy().into_owned()
+                }),
+            ));
+        }
+    }
+    Ok(last)
+}
+
+/// The gitlinks each of `commits` changes against its parents.
+fn gitlinks_of(
+    repo: &gix::Repository,
+    commits: Vec<gix::ObjectId>,
+) -> InprocResult<PushedGitlinks> {
     let mut out = PushedGitlinks::default();
     // The `.gitmodules` of the commits that change a gitlink, by blob: mostly one or two.
     let mut declared: HashMap<gix::ObjectId, Vec<(String, String)>> = HashMap::new();
-    for id in pushed {
+    for id in commits {
         let commit = repo.find_commit(id).map_err(err)?;
         let tree = commit.tree().map_err(err)?;
         let parents = commit
@@ -47,7 +157,7 @@ pub fn pushed_gitlinks(
             .map(|id| repo.find_commit(id).map_err(err)?.tree().map_err(err))
             .collect::<InprocResult<Vec<_>>>()?;
         let mut changed = Vec::new();
-        gitlinks_changed(&repo, &tree, &parents, "", &mut changed)?;
+        gitlinks_changed(repo, &tree, &parents, "", &mut changed)?;
         for (path, id) in changed {
             let gitmodules = tree
                 .lookup_entry_by_path(".gitmodules")
@@ -59,7 +169,7 @@ pub fn pushed_gitlinks(
                 Some(blob) => match declared.entry(blob) {
                     Entry::Occupied(known) => known.into_mut(),
                     Entry::Vacant(new) => {
-                        let listing = super::inproc_state::gitmodules_of_blob(&repo, blob)?;
+                        let listing = super::inproc_state::gitmodules_of_blob(repo, blob)?;
                         new.insert(super::parse::names_and_paths(&listing))
                     }
                 },
@@ -67,13 +177,7 @@ pub fn pushed_gitlinks(
             out.add(path, id, names);
         }
     }
-    let tip_tree = repo.find_commit(tip_id).map_err(err)?.tree().map_err(err)?;
-    for gitlink in out.changed.keys() {
-        if let Some(id) = gitlink_at(&tip_tree, &gitlink.path)? {
-            out.at_tip.insert(gitlink.path.clone(), id);
-        }
-    }
-    Ok(Some(out))
+    Ok(out)
 }
 
 /// The gitlinks under `tree` (at `prefix`, `""` or a folder and its `/`) that none of `before`,

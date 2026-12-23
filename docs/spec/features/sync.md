@@ -12,7 +12,7 @@ host asked during any of them is `account.credential-prompt`, `ssh.passphrase-pr
 Brings every remote's branches and tags up to date without touching the local branches.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::fetch(root, prune) -> AppResult<()>`
+- **Function**: `ctrlgit_core::ops::fetch(root, prune) -> AppResult<NotEntered>`
 - **Implemented in**: `CtrlGitApp::run_toolbar_fetch(ToolbarFetchMode::FetchAll)` (`crates/ctrlgit-ui/src/app.rs`).
 - **Entry points**: the action bar's **Fetch** (when its arrow is set to *Fetch All*); *Repository → Fetch All
   Remotes*; the palette.
@@ -20,12 +20,21 @@ Brings every remote's branches and tags up to date without touching the local br
 - **Plan**: `git fetch --all [--prune]` (`--prune` while `ctrlgit.fetch.autoPrune` is on), then `git ls-remote --tags
   <remote>` for each remote, for `tag.remote-tags`: also when the fetch failed for one remote (*could not fetch
   <remote>*, or *could not fetch '<remote>' (exit code: <n>)* with `fetch.parallel`: the others' lists are read, that one keeps its last list and is not asked again); none when the fetch
-  failed without naming a remote (the only one could not be reached), or was cancelled.
+  failed without naming a remote (the only one could not be reached), or was cancelled. Then **the submodules** whose
+  commits the new commits change, as git's own fetch does (`fetch.recurseSubmodules`, `submodule.recurse`,
+  `submodule.<name>.fetchRecurseSubmodules`, `submodule.<name>.active`, `submodule.fetchJobs`; one not checked out in
+  its clone, a commit on no branch by its id, those inside a submodule too): git fetches the repository alone (`-c
+  fetch.recurseSubmodules=false`, given to every fetch of CtrlGit and not shown in the Git Console), then CtrlGit runs
+  `git fetch [--prune]` in each of them, unless `repo.trust` found that it runs commands (`ops::submodule_fetch`). In a repository
+  the user trusts, git does it all by itself.
 - **Thread**: background, as a git action (*Fetch all remotes*); cancellable (`sync.cancel`).
 - **Danger**: None: only remote branches and tags move; with prune, the remote branches the remote no longer has go.
 - **Undo**: nothing to undo.
 - **After**: *Fetch all remotes completed*; the ahead/behind counts and the remote tags are read again
-  (not those of a remote with `skipFetchAll`, which git skips too). Failure *Fetch
+  (not those of a remote with `skipFetchAll`, which git skips too). A submodule whose folder was a repository with commands
+  of its own already is left out, and said: *Fetch all remotes completed. The submodule '<path>' has settings or hooks of its own
+  that run commands: it was not fetched (open it and trust it first)*; the same after every action that fetches
+  (`sync.pull`, `sync.pull-from`, `remote.fetch`, `large-repo.fetch-full-history`, `tag.restore`, `pr.checkout`). Failure *Fetch
   all remotes failed: <message>*.
 - **Refuses**: palette: "Open a repository first", "This repository has no remote". Handler: "A Git operation is
   already running".
@@ -37,7 +46,8 @@ Brings every remote's branches and tags up to date without touching the local br
   `crates/ctrlgit-core/tests/refresh_ops.rs::tags_deleted_locally_stay_visible_as_remote_tags_until_restored`,
   `refresh_ops.rs::tag_remote_tags__a_fetch_failing_for_one_remote_still_lists_the_others`,
   `refresh_ops.rs::tag_remote_tags__a_parallel_fetch_failing_for_one_remote_still_lists_the_others`,
-  `refresh_ops.rs::tag_remote_tags__a_fetch_of_an_unreachable_only_remote_lists_nothing`.
+  `refresh_ops.rs::tag_remote_tags__a_fetch_of_an_unreachable_only_remote_lists_nothing`,
+  `ordinary_submodules.rs::sync_fetch__brings_what_git_brings_of_ordinary_submodules`.
 
 Acceptance:
 
@@ -46,6 +56,7 @@ Acceptance:
 - [ ] With auto-prune off a branch deleted on the remote keeps its `refs/remotes/origin/<b>`.
 - [ ] No local branch moves.
 - [ ] Without a remote the command is dimmed with "This repository has no remote".
+- [ ] After a fetch that brings a commit recording a new commit of the submodule `lib`, `lib` has that commit.
 
 ### `sync.background-fetch` — Background fetch
 
@@ -138,7 +149,7 @@ Acceptance:
 Brings the upstream's commits into the branch checked out, by merge, rebase or fast-forward only.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::pull(root, mode, options) -> AppResult<()>` (`PullMode::GitConfig`, `Merge`,
+- **Function**: `ctrlgit_core::ops::pull(root, mode, options) -> AppResult<NotEntered>` (`PullMode::GitConfig`, `Merge`,
   `Rebase`, `FastForwardOnly`; `PullOptions { autostash, prune }`).
 - **Implemented in**: `CtrlGitApp::start_pull` (`crates/ctrlgit-ui/src/app/hooks.rs`), with `GitAutostashRun::pull`
   (`app/git_autostash.rs`); `pull_with`, `configured_pull` (`crates/ctrlgit-ui/src/app.rs`).
@@ -156,7 +167,13 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   merges), `--ff-only`; then `--autostash` with `ctrlgit.pull.autostash`, `--prune` with `ctrlgit.fetch.autoPrune`.
   When the pull fetched (`FETCH_HEAD` written, even if a conflict or a hook stopped it after), `git ls-remote --tags
   <remote>` of the remote it fetched from (`branch.<b>.remote`, else `origin`; `tag.remote-tags`), on the pull's
-  thread; the other remotes' lists stay as the last fetch read them.
+  thread; the other remotes' lists stay as the last fetch read them. Then the submodules, fetched as `sync.fetch` says.
+  With a nested repository that runs commands of its own (`repo.trust`), the pull runs as the steps `git pull` takes
+  itself (`ops::pull_steps`): `git merge-base --fork-point` (a rebase), `git fetch --update-head-ok [--prune]`, then, once
+  the commit fetched was looked at, `git merge [--ff-only | --ff | --no-ff] [--autostash] FETCH_HEAD` or `git rebase
+  [--rebase-merges] [--autostash] --onto <fetched> <fork point>`: the same commits, files, stash and reflog. A commit
+  that has it as a submodule stops it there (*Fetched, and nothing was pulled into the branch: …*), and the question
+  follows. With `submodule.recurse` on the submodules are updated after it, as git does.
 - **Thread**: background, as a git action labelled *Pull*, *Pull (merge)*, *Pull (rebase)*, *Pull (fast-forward only)*;
   cancellable.
 - **Danger**: None: nothing is thrown away; a conflict stops it as git does.
@@ -166,7 +183,8 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   rebase in progress (`operation.*`). Failure *<label> failed: <message>*, with `hooks.retry-without-hooks` when a hook
   stopped it.
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: "A Git operation is
-  already running".
+  already running". Core, for a pull in steps, as git: *Nothing was pulled: commits not pushed yet record submodule
+  commits, and git does not rebase them with submodule.recurse on. Pull with a merge, or push them first.*
 - **Settings**: `ctrlgit.pull.mode` (`gitConfig`, `merge`, `rebase`, `ffOnly`), `ctrlgit.pull.autostash`,
   `ctrlgit.fetch.autoPrune`.
 - **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`.
@@ -175,7 +193,9 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   `crates/ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_pull_whose_autostash_would_delete_an_ignored_file_asks_first`,
   `autostash.rs::e2e_a_pull_reads_with_git_only_when_the_list_may_be_old`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
-  `crates/ctrlgit-core/tests/refresh_ops.rs::tag_remote_tags__a_pull_lists_the_remotes_tags`.
+  `crates/ctrlgit-core/tests/refresh_ops.rs::tag_remote_tags__a_pull_lists_the_remotes_tags`,
+  `crates/ctrlgit-core/tests/ordinary_submodules.rs::sync_pull__a_rebase_of_recorded_submodules_is_refused_as_git_does`,
+  `pull_steps_as_git.rs::sync_pull__the_steps_of_a_pull_leave_what_git_pull_leaves`.
 
 Acceptance:
 
@@ -192,7 +212,7 @@ Acceptance:
 Pulls a branch of a remote that is not the upstream, leaving the upstream as it is.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::pull_from(root, mode, options, remote, branch) -> AppResult<()>`
+- **Function**: `ctrlgit_core::ops::pull_from(root, mode, options, remote, branch) -> AppResult<NotEntered>`
 - **Implemented in**: `CtrlGitApp::open_pull_from` (`crates/ctrlgit-ui/src/app.rs`), `PromptModal::PullFrom`
   (`app/prompt_modal.rs`).
 - **Entry points**: *Repository → Pull From…*; the palette.
@@ -200,7 +220,7 @@ Pulls a branch of a remote that is not the upstream, leaving the upstream as it 
 - **Asks**: **Pull From**: *<mode> from a branch of a remote; the upstream stays as it is.*, the remote and the branch,
   **Pull from <remote>/<branch>** or *Cancel*.
 - **Plan**: `git pull <flags of sync.pull> <remote> refs/heads/<branch>` (the branch, never a tag of its name; a
-  name given in full, `refs/…`, as it is); then the tag list of `<remote>`, as `sync.pull`.
+  name given in full, `refs/…`, as it is); then the tag list of `<remote>` and the submodules, as `sync.pull`.
 - **Thread**: background; cancellable.
 - **Danger**: None.
 - **Undo**: not undone, as `sync.pull`.

@@ -729,6 +729,9 @@ pub enum PromptModal {
         /// Asked of the repository CtrlGit started with: *Don't Open* takes it out of the tabs
         /// and the last repository too.
         at_startup: bool,
+        /// The repository is open: these are the commands of a submodule that came to it since
+        /// (`trust_nested`). *Don't Open* closes it.
+        arrived: bool,
     },
     /// A lock file left by an interrupted Git command blocks the repository, or a submodule of it.
     RemoveStaleLock {
@@ -1122,6 +1125,8 @@ pub enum LeaveTarget {
     CloseTab(usize),
     /// Remove the repository from CtrlGit's list, closing its tab.
     RemoveRepository(String),
+    /// Close the repository shown, which the user does not trust any more.
+    NotTrusted(String),
     Quit,
 }
 
@@ -2227,6 +2232,17 @@ fn trust_question(name: &str, commands: &[ctrlgit_core::trust::RepoCommand]) -> 
     }
 }
 
+/// The question about a repository already open, where a submodule came whose folder was already
+/// a repository with commands of its own.
+fn trust_question_arrived(name: &str) -> String {
+    format!(
+        "'{name}' gets a submodule whose folder was already a repository. Its own settings or \
+         hooks run these commands, and Git runs them while CtrlGit only reads the repository. \
+         Nothing of it was read yet; Don't Open closes '{name}' and leaves its files and its \
+         branch as they are:"
+    )
+}
+
 /// A discard's error as the status bar says it: one git did in part (the files discarded, a
 /// submodule left at its commit, `ops::put_back_discarded_submodules_in`) as it is, since it says
 /// both; any other through [`super::failed`], after "<what> failed: ", as every refusal of the
@@ -3070,13 +3086,13 @@ pub(super) fn render_prompt_modal(
                             );
                         });
                     }
-                    PromptModal::TrustRepository { path, key, commands, at_startup } => {
+                    PromptModal::TrustRepository { path, key, commands, at_startup, arrived } => {
                         let name = std::path::Path::new(path.as_str())
                             .file_name()
                             .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
                         ui.add(
                             egui::Label::new(
-                                egui::RichText::new(trust_question(&one_line(&name), commands))
+                                egui::RichText::new(if *arrived { trust_question_arrived(&one_line(&name)) } else { trust_question(&one_line(&name), commands) })
                                 .color(text_primary()),
                             )
                             .wrap(),
@@ -4993,7 +5009,7 @@ Commits on your local branches will not be affected."
                                     let (remote, branch, mode, options) = (remote.clone(), branch.trim().to_string(), *pull_mode, *options);
                                     let job = move |root: &str| {
                                         pull_from(root, mode, options, &remote, &branch)
-                                            .map(|()| format!("Pulled {remote}/{branch}"))
+                                            .map(|left| left.after(format!("Pulled {remote}/{branch}")))
                                             .map_err(|e| format!("Pull from {remote}/{branch} failed: {e}"))
                                     };
                                     *run = Some(DialogRun::GitAutostash(super::git_autostash::GitAutostashRun::pull(
@@ -6140,7 +6156,8 @@ Commits on your local branches will not be affected."
                                     LeaveTarget::Quit => "Quit anyway",
                                     LeaveTarget::OpenRepository(_)
                                     | LeaveTarget::CloseTab(_)
-                                    | LeaveTarget::RemoveRepository(_) => "Leave anyway",
+                                    | LeaveTarget::RemoveRepository(_)
+                                    | LeaveTarget::NotTrusted(_) => "Leave anyway",
                                 };
                                 if ui.add(solid_button(leave_label, Tone::Danger)).clicked() {
                                     *run = Some(DialogRun::Leave { target: target.clone(), wait: false });

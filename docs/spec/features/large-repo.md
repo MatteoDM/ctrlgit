@@ -135,14 +135,14 @@ Acceptance:
 Downloads the commits a shallow clone left out, so the history is whole.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::fetch_full_history(root) -> AppResult<…>`
+- **Function**: `ctrlgit_core::ops::fetch_full_history(root) -> AppResult<NotEntered>`
 - **Implemented in**: `CtrlGitApp::fetch_full_history` (`crates/ctrlgit-ui/src/app/large_repo.rs`).
 - **Entry points**: *Repository → Fetch Full History* (only in a shallow clone); *Settings → General → Large
   Repositories*, **Fetch Full History**; the command palette.
 - **Commands**: `PaletteCommand::FetchFullHistory`
 - **Offered when**: the repository is a shallow clone with a remote (palette: *This repository has its whole
   history*, *This repository has no remote*).
-- **Plan**: `git fetch --unshallow`.
+- **Plan**: `git fetch --unshallow`; then the submodules, as `sync.fetch`.
 - **Thread**: background (a network action, cancellable, as `sync.fetch`).
 - **Danger**: None.
 - **Undo**: not by Undo.

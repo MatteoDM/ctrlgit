@@ -261,12 +261,14 @@ pub fn push_tag(root: &str, name: &str) -> AppResult<String> {
 }
 
 /// Recreates a local tag from a remote, e.g. one that was deleted only locally.
-pub fn fetch_remote_tag(root: &str, remote: &str, tag: &str) -> AppResult<()> {
+pub fn fetch_remote_tag(root: &str, remote: &str, tag: &str) -> AppResult<NotEntered> {
     not_an_option(remote, "remote")?;
     not_an_option(tag, "tag name")?;
     let refspec = format!("refs/tags/{tag}:refs/tags/{tag}");
-    git_exec(root, &["fetch", "--no-write-fetch-head", remote, &refspec])?;
-    Ok(())
+    let (fetched, left) = with_submodules(root, &[], || {
+        git_exec(root, &["fetch", "--no-write-fetch-head", remote, &refspec])
+    });
+    fetched.map(|_| left)
 }
 
 /// Deletes tag `tag_name` from `remote`, or from [`tag_remote`] when `remote` is empty.

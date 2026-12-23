@@ -59,7 +59,7 @@ pub(crate) struct Answer {
     /// Its settings, in every scope, as `git --git-dir=<folder> config --list` gives them.
     pub settings: Option<Vec<Entry>>,
     /// The paths its `.gitmodules` lists.
-    pub submodules: Option<Vec<String>>,
+    pub submodules: Option<Vec<PathBuf>>,
 }
 
 /// The user's settings among `entries`, what git lists for the repository whose Git folder is
@@ -427,10 +427,13 @@ fn depends_on_the_repository(key: &str, value: &str, bare: bool) -> bool {
 
 /// The paths the `.gitmodules` at `file` lists, as `git config --file .gitmodules --get-regexp
 /// '^submodule\..*\.path$'` gives them. `None` when an entry does not come from it, or when git
-/// listed nothing of a file that has something.
-fn submodules(listed: Vec<Listed<'_>>, file: &str) -> Option<Vec<String>> {
+/// listed nothing of a file that has something; nor when a path is not UTF-8, which only the answer
+/// of a git of its own gives byte for byte.
+fn submodules(listed: Vec<Listed<'_>>, file: &str) -> Option<Vec<PathBuf>> {
     let origin = format!("file:{file}");
-    if listed.iter().any(|(from, ..)| *from != origin)
+    if listed
+        .iter()
+        .any(|(from, _, value, _)| *from != origin || value.contains(char::REPLACEMENT_CHARACTER))
         || (listed.is_empty() && has_settings(Path::new(file)))
     {
         return None;
@@ -445,7 +448,7 @@ fn submodules(listed: Vec<Listed<'_>>, file: &str) -> Option<Vec<String>> {
                         .strip_prefix("submodule.")
                         .is_some_and(|rest| rest.ends_with(".path"))
             })
-            .map(|(_, _, value, _)| value.to_string())
+            .map(|(_, _, value, _)| PathBuf::from(value))
             .collect(),
     )
 }

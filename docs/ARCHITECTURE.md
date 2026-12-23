@@ -130,6 +130,7 @@ ctrlgit/
     │   │   ├── trash.rs          # The system's Recycle Bin / Trash for discards (a folder of their own for tests)
     │   │   ├── trust.rs          # Which repositories may run their own commands (config, hooks)
     │   │   ├── trust_batch.rs    # The settings of many submodules read with one git, each file's kept apart
+    │   │   ├── trust_nested.rs   # The nested repositories that run commands of their own, kept out of git's way
     │   │   ├── trust_keys.rs     # Every git, Git LFS and GCM setting, with whether it runs a command
     │   │   ├── types.rs          # Domain data models
     │   │   ├── update_check.rs   # The latest CtrlGit release on GitHub, once a day
@@ -1062,7 +1063,7 @@ per `LatestReader`, a fixed number of Compare readers, one Git action per reposi
 | Tokens, keys and credentials | `secrets.rs`, `credential_cache.rs`, `account_credentials.rs` |
 | A question git or ssh asks | `askpass.rs`, `askpass_dialog.rs`, `apps/ctrlgit/src/main.rs` |
 | A request to a hosting service | `hosting/`, `forge.rs`, `forge/create_pr.rs`, `ci_status.rs` |
-| Which repositories must be trusted | `trust.rs`, `trust_keys.rs`, `app/repo_tabs.rs` |
+| Which repositories must be trusted | `trust.rs`, `trust_keys.rs`, `trust_nested.rs`, `app/repo_tabs.rs` |
 | SSH modes, keys, `known_hosts` | `ssh/` |
 | The AI assistant | `ai.rs`, `inspector/conflict_merge/ai.rs` |
 | The graph's lanes, and their drawing | `graph/lanes.rs`, `graph/lane_store.rs`, `graph/full_layout.rs`; `graph/canvas.rs` |

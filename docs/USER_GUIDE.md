@@ -743,7 +743,7 @@ that its own settings do not show:
 - **Submodules not checked out, or with no `.gitmodules` entry**: the Git folders under `.git/modules/` (a submodule not checked
   out, or one whose working tree is gone) and a repository embedded with `git add` that has no
   `.gitmodules` entry (a gitlink): a fetch goes into both and runs their hooks and settings, which
-  are listed.
+  are listed. So are those of a submodule outside a sparse checkout, when its folder is on disk.
 - **A `.git` that Git does not take** (an empty folder, a link that leads nowhere, a FIFO, a
   `HEAD` Git refuses, or, on Linux and macOS, an `objects` or `refs` folder Git may not enter):
   Git would skip it and use the folder itself as a bare repository, or the repository above it.
@@ -811,6 +811,16 @@ itself a bare repository, given at start or picked in *File > Open Repository*, 
 it has no working tree to show, and the status bar says so (*Not opened: a bare repository…*) and
 to clone it, then open the clone. Working trees, submodules, linked worktrees and pushes to a bare repository on disk
 work as before; Git older than 2.38 ignores the setting.
+**A repository inside it that becomes a submodule.** Another branch, or the commits you fetch, can have as a submodule a
+folder that is already a repository here. So once a repository is open CtrlGit also looks, in the background, at what
+the repositories in its folders would run, the ignored folders included. Usually nothing, and nothing changes. When one
+runs commands of its own and a commit has its folder as a submodule, a checkout, a merge or any other command where Git
+may enter it is refused before anything moves, and **Trust This Repository?** comes back for the repository open: **Trust
+and Open** goes on, and you do it again; **Don't Open** closes the repository and leaves its files and its branch as they
+are. *Fetch* and *Pull* bring the commits of your submodules as Git does; that one is left out, and the status bar names
+it (*it was not fetched (open it and trust it first)*). In a repository you trust Git does all this by itself, as in a
+terminal. A repository you clone or unpack in one of its folders while it is open is looked at the next time it opens.
+
 A repository inside the one open that is not a submodule (a folder with its own `.git`) is a
 repository of its own: its panel in *Changes* reads its changes only once reading them runs no
 such command (a filter, `core.fsmonitor`, a `post-index-change` hook) or you trusted it (*Open

@@ -15,6 +15,7 @@ impl CtrlGitApp {
         ctrlgit_core::git::exec::set_skip_hooks_when_replaying(
             self.config.git_skip_hooks_when_replaying,
         );
+        ctrlgit_core::trust_nested::set_trusted(&self.config.trusted_repositories);
         ctrlgit_core::askpass::set_save_credentials(self.config.git_save_credentials);
         // The tokens of the accounts answer git over HTTPS: given again when Settings change them
         // (a comparison of a few strings a frame, no copy unless they changed).
@@ -992,6 +993,11 @@ impl CtrlGitApp {
                     ctx.request_repaint();
                     continue;
                 }
+                Some((RefreshOutcome::NotTrusted(commands), _)) => {
+                    self.ask_about_a_submodule_that_came(commands);
+                    ctx.request_repaint();
+                    continue;
+                }
                 Some((RefreshOutcome::Unchanged, cursor)) => {
                     self.refresh_cursor = Some(cursor);
                     // Nothing changed since the list shown was read: it is the disk as found now.
@@ -1182,9 +1188,10 @@ impl CtrlGitApp {
                     self.keep_hook_stop_unread(&root, &label, error, conflicts.as_deref());
                 }
                 match result {
-                    Ok(()) => {
-                        self.say_from_elsewhere(format!("{} completed in {name}", said_as(&label)))
-                    }
+                    Ok(more) => self.say_from_elsewhere(with_more(
+                        format!("{} completed in {name}", said_as(&label)),
+                        more,
+                    )),
                     Err(error)
                         if let Some(stop) = self.conflict_stop_elsewhere(
                             &root,
@@ -1229,7 +1236,7 @@ impl CtrlGitApp {
             // Discard any repository snapshot started while the Git action was
             // in progress, then start a fresh one from the completed state.
             let status = match result {
-                Ok(()) => {
+                Ok(more) => {
                     if label.starts_with("Pull") || label.starts_with("Fetch") {
                         self.lfs_auto_prune();
                     }
@@ -1242,7 +1249,7 @@ impl CtrlGitApp {
                         .filter(|_| label == super::conflicts::PICK_CONTINUE)
                         .unwrap_or_else(|| format!("{} completed", said_as(&label)));
                     self.select_picked_commits(&root);
-                    Some(said)
+                    Some(with_more(said, more))
                 }
                 // Submodule commits no remote has: nothing was pushed, the question says why.
                 // The pull request window says it itself, and is on top.

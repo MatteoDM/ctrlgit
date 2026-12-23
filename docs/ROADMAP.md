@@ -246,7 +246,35 @@ Tra parentesi, i client che ce l'hanno.
      (35 s per un `gitGraph` da 64 KB, uguale con le due versioni); un tipo non supportato, più di 500 archi e una
      formula `$$…$$` sono rifiutati con le parole della libreria (*enable the … Cargo feature*); cinese, giapponese,
      coreano, arabo ed emoji sono quadratini vuoti.
-  5. I6 e I7, il resto (voce *Correzioni della revisione mirata della 0.34*, *Media priorità*).
+  5. ✅ I6 e I7, il resto, fatto il 23/12/2026. Il controllo di fiducia legge i sottomoduli come git, in ogni caso, e non
+     scarica niente. Un repository annidato con comandi suoi si conosce dall'apertura (`trust_nested.rs`: ogni cartella
+     elencata una volta, su un thread) e nessun git ci entra come sottomodulo prima della domanda. Deciso da Matteo il
+     23/12: *Fetch* lo salta e lo dice nella barra di stato; per il resto torna *Trust This Repository?*, e *Don't Open*
+     chiude il repository lasciando il ramo dov'è. *Fetch* e *Pull* sono in due tempi in ogni repository non fidato (prima
+     il repository, poi i suoi sottomoduli) e portano gli stessi commit di git (`ordinary_submodules.rs`); con
+     un annidato che esegue comandi il pull va a passi, confrontato con `git pull` su 616 casi (`pull_steps_as_git.rs`).
+     Coperti: *Fetch All*, *Pull* in ogni modo, *Pull From*, il fetch di un remoto, di un tag e della storia intera, le pull
+     request. **Misure** (`bench_fetch_submodules`, nuovo, mediane prima → dopo; stessi processi git ovunque):
+
+     | | Linux, release | Windows, debug |
+     | :--- | :--- | :--- |
+     | *Fetch* senza novità, 20 sottomoduli | 13,0 → 13,1 ms | 451 → 450 ms |
+     | *Fetch* con 5 sottomoduli cambiati su 20 | 84,2 → 83,3 ms | 2,13 → 2,23 s (+5 %) |
+     | *Fetch* con 20 cambiati su 100 | 281 → 276 ms | non misurato |
+     | Checkout, 20 sottomoduli | 48,0 → 48,0 ms | 1 131 → 1 134 ms |
+     | Refresh con l'indice cambiato, 100 000 file | 72 → 73 ms | non misurato |
+
+     La ricerca degli annidati costa un elenco per cartella, una volta per apertura: con 200 000 cartelle un'azione
+     premuta subito dopo l'apertura aspetta 0,4 s su Linux e 4 s su Windows, poi niente. Due contro-revisioni: la prima
+     ha trovato altre tredici strade (il controllo prevedeva dagli argomenti dei comandi), la seconda, sul controllo
+     rifatto, nessuna. **Non provato**: macOS (CI dopo il push).
+
+     **Completato lo stesso giorno**, dopo il controllo della regia: ciò che la ricerca e il controllo non riescono a
+     guardare per intero non vale più come vuoto, su Windows si seguono le giunzioni, e una cartella di un altro utente
+     non fa domande. Tre giri di contro-revisione sulla parte cambiata, tutto corretto. Sapere se un repository è fidato
+     costa 0,03 ms su Linux e 0,17 ms su Windows per comando git: con un repository fidato *Fetch*, refresh e checkout
+     restano nella variazione delle misure. 10 000 giunzioni aggiungono alla prima azione dopo l'apertura 0,7 s, 1,6 s se
+     portano fuori dal repository.
   5b. I5, il resto (stessa voce), in un commit suo: *Check Out Pull Request* con la CLI del servizio e *Update Submodule*
      non cancellano più la cartella di un repository annidato dove il commit d'arrivo ha un file. Deciso da Matteo il
      23/12/2026: è una perdita di dati nota, e il criterio 1 della 1.0 non ne ammette. **Fatto quando** tutti e due
@@ -387,11 +415,10 @@ Tra parentesi, i client che ce l'hanno.
   utenti, è un processo git in più a ogni pagina del grafo. **Fatto quando** la causa è nota e corretta, o scritta qui
   con il perché non serve. **S–M**.
 
-- [ ] **Il test instabile `an_editor_opens_a_file_from_its_folder`** (23/12/2026, fallito una volta su due suite complete
-  su Linux durante il passaggio a `merman` 0.13.1, che non lo tocca): in `crates/ctrlgit-core/src/ops/platform_tests.rs`
-  aspetta che il file `ran` esista, ma la shell lo crea vuoto un istante prima di scriverci, e se la lettura cade in
-  mezzo il test non trova il testo. **Fatto quando** aspetta il contenuto (o lo script scrive altrove e rinomina), come
-  gli altri test di `platform_tests.rs` che aspettano un file, controllati insieme. **S**.
+- [x] **Il test instabile `an_editor_opens_a_file_from_its_folder`** — fatto il 23/12/2026 (fallito una volta su due
+  suite complete su Linux durante il passaggio a `merman` 0.13.1, che non lo tocca). Aspettava che il file `ran` esistesse,
+  ma la shell lo crea vuoto un istante prima di scriverci. Ora lo script scrive altrove e rinomina; lo stesso difetto era
+  in `an_editor_with_spaces_in_its_path_and_arguments_starts`, l'altro test di `platform_tests.rs` che aspetta un file.
 
 - [x] **Rendere pubblico il repository** — fatto il 16/12/2026 (Matteo, 16/12/2026: dopo la 0.33.0, nella stessa fase dei documenti per
   l'utente allineati al codice, che è fatta: regola R2.9, `docs/spec/user_docs.py` in `check.sh`, `CHANGELOG.md`).
@@ -580,9 +607,8 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
     repository annidato dove il commit d'arrivo ha un file. Parente della voce *Merge, pull, rebase, cherry-pick e bisect
     sopra un gitlink*. **Fatto quando** tutti e due rifiutano come un checkout, con un test ciascuno. **M**.
     Entra nella 0.35 (Matteo, 23/12/2026): voce *La 0.35*, punto 5b.
-  - **I6 e I7, il resto**: ciò che il controllo di fiducia non vede, e *Fetch* e *Pull* premuti dall'utente. I casi sono
-    nel rapporto di V, fuori dal repository pubblico. **Fatto quando** i test di V passano anche senza la riga sul fetch
-    automatico; con la voce *Un repository annidato che diventa sottomodulo*. **M**.
+  - [x] **I6 e I7, il resto** — fatto il 23/12/2026 (*La 0.35*, punto 5), con la voce *Un repository annidato che diventa
+    sottomodulo*. I casi del rapporto di V sono chiusi anche senza la riga sul fetch automatico.
   - **I9, il resto**: l'Undo di un reset misto in uno sparse checkout, se il commit tocca file dentro e fuori dal cono.
     **Fatto quando** Undo rimette ramo e indice, con un test, e un reset `--hard` non è mai preso per un misto. **M**.
   - **Minore 23, il resto**: dopo *Retry* le schede salvate tornano nella finestra passando dalla domanda di fiducia.
@@ -618,14 +644,25 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   dialogo, e non offrire il trascinamento per uno stash, né come sorgente né come arrivo. **Fatto quando** un test
   trascina il punto di uno stash e non si apre niente. **S.**
 
-- [ ] **Un repository annidato che diventa sottomodulo su un altro ramo non passa dal controllo di fiducia** (fase 8 del
-  piano 0.34, 19/12/2026, contro-revisione; c'era già): un repository arrivato da fuori (un archivio) può avere `sub/`
-  con un `.git` suo, non tracciato su questo ramo; un altro ramo ha il gitlink `sub`. Dopo `git checkout` di quel ramo
-  un `git status` del repository esegue i comandi della configurazione di `sub` (provato con git da terminale e
-  `core.fsmonitor`, che CtrlGit spegne da sé; i suoi filtri no). Il controllo guarda i sottomoduli quando il repository
-  si apre, non i gitlink che arrivano dopo. **Da fare**: rifare il controllo quando l'indice ha un gitlink nuovo la cui
-  cartella ha già un `.git`. **Fatto quando** un test fa il checkout di quel ramo e CtrlGit chiede prima di leggere
-  `sub`. **M.**
+- [x] **Un repository annidato che diventa sottomodulo su un altro ramo non passa dal controllo di fiducia** — fatto il
+  23/12/2026 (*La 0.35*, punto 5): si conosce dall'apertura, e CtrlGit chiede prima che git ci entri.
+- [ ] **I test di I6 e I7 da rimettere dopo la 0.35** (Matteo, 23/12/2026): i test che provano il controllo di fiducia sui
+  sottomoduli e sui repository annidati restano fuori dal repository pubblico finché la versione installata ha ancora i
+  difetti; qui ci sono quelli sui sottomoduli normali (`ordinary_submodules.rs`) e il confronto con `git pull`. Sono sul
+  nodo Linux in `~/.cache/ctrlgit-review/i6i7`, con un `LEGGIMI.md` che dice dove vanno; hanno girato su Linux e Windows,
+  non su macOS. **Fatto quando**, uscita la 0.35, sono nel repository, le schede li nominano e la CI li passa sui tre
+  sistemi. **S.**
+- [ ] **La storia intera letta a pezzi nel controllo degli annidati** (23/12/2026, contro-revisione del passo 5 della
+  0.35): quando la ricerca non può restringere la storia a una cartella, il primo comando che può entrare in un
+  sottomodulo legge tutto il `git log --raw` e lo tiene in memoria (sul kernel 81 s e 457 MB, una volta per apertura).
+  Succede solo in casi rari, mai in un repository che la ricerca legge per intero. **Da fare**: leggerlo mentre arriva e
+  tenere solo i sottomoduli. **Fatto quando** la memoria non cresce con la storia, con la misura prima e dopo. **S.**
+- [ ] **I commit dei sottomoduli dopo un fetch automatico** (23/12/2026, visto nel passo 5 della 0.35; c'era già dalla
+  0.34): il fetch automatico aggiorna i rami remoti del repository e non entra nei sottomoduli, quindi il *Fetch* premuto
+  dopo non vede niente di nuovo e non porta i loro commit; arrivano con *Update Submodule*, o con il prossimo commit che
+  li sposta. È ciò che fa git dopo un `git fetch --no-recurse-submodules`. **Da fare**: ricordare i riferimenti di prima
+  del fetch automatico e darli al *Fetch* dell'utente come punto di partenza. **Fatto quando** un test fa il fetch
+  automatico, poi *Fetch*, e il sottomodulo ha il commit nuovo. **S.**
 - [ ] **I pattern di Git LFS dati da una macro** (fase 8 del piano 0.34, 19/12/2026, contro-revisione): con
   `[attr]grande filter=lfs` e `*.psd grande` nel `.gitattributes`, git manda i file a LFS e CtrlGit dice che il
   repository non usa Git LFS (`lfs_patterns` guarda solo `filter=lfs` sulla riga). `git lfs track` non scrive mai una

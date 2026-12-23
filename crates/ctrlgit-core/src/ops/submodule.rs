@@ -204,7 +204,7 @@ fn files_where_git_checks_out(
 
 /// Every gitlink of the index at `root` at stage 0, `(path, commit)`: in process, else one `git
 /// ls-files -s`; empty when neither can read it.
-fn index_gitlinks_with_ids(root: &str) -> Vec<(String, String)> {
+pub(super) fn index_gitlinks_with_ids(root: &str) -> Vec<(String, String)> {
     if crate::git::inproc::enabled()
         && let Ok(links) = crate::git::inproc_state::index_gitlinks_with_ids(root)
     {
@@ -335,6 +335,7 @@ pub fn add_submodule(
     args.push("--");
     args.push(url);
     args.push(path);
+    crate::trust_nested::staged_by_the_user(Path::new(root), &lexically_normal(path.trim()));
     git_exec(root, &args)?;
     Ok(())
 }
@@ -423,7 +424,7 @@ pub fn update_submodule_from_remote(root: &str, path: &str, recursive: bool) -> 
             init: true,
             remote: true,
             recursive,
-            after: None,
+            ..Default::default()
         },
     )?;
     Ok(())

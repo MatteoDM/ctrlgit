@@ -110,6 +110,7 @@ impl Pair {
                 prune: false,
             },
         )
+        .map(drop)
     }
 
     fn pulled(&self) -> bool {

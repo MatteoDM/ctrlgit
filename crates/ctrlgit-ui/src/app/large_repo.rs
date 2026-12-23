@@ -307,9 +307,7 @@ impl CtrlGitApp {
     /// Fetches the rest of a shallow clone's history, as a fetch does (network, cancellable).
     pub(crate) fn fetch_full_history(&mut self) {
         self.run_git_action_async("Fetch full history", |root| {
-            ctrlgit_core::ops::fetch_full_history(&root)
-                .map(|_| ())
-                .map_err(|e| e.to_string())
+            ctrlgit_core::ops::fetch_full_history(&root).map_err(|e| e.to_string())
         });
     }
 

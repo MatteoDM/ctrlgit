@@ -1243,6 +1243,11 @@ fn git_exec_internal<S: AsRef<str>>(
     })
 }
 
+/// Keeps a fetch out of the submodules, over `submodule.recurse` and
+/// `submodule.<name>.fetchRecurseSubmodules` too, with every git (`--no-recurse-submodules` is not
+/// passed on by the `fetch --all` of an old one).
+const NOT_IN_THE_SUBMODULES: &str = "fetch.recurseSubmodules=false";
+
 /// The `git` process for `args`, with everything each run of git gets. Prints it to the trace.
 fn git_command(
     git_bin: &Path,
@@ -1288,6 +1293,18 @@ fn git_command(
     // A command built by hand to run without hooks ([`no_hooks_args`]).
     let without_hooks =
         without_hooks || (command != Some("config") && has_no_hooks_folder(str_args));
+    // Never inside the submodules by itself, whatever the settings say: CtrlGit looks at what
+    // each one runs before it fetches there (`ops::submodule_fetch`).
+    if matches!(command, Some("fetch" | "pull" | "remote" | "submodule"))
+        && !crate::trust_nested::is_free(repo_path)
+    {
+        cmd.arg("-c").arg(NOT_IN_THE_SUBMODULES);
+    }
+    if !config {
+        for setting in crate::trust_nested::settings_to_stay_out(repo_path, str_args) {
+            cmd.arg("-c").arg(setting);
+        }
+    }
     if command == Some("push") && only_as_on_demand_on_this_thread() {
         cmd.arg("-c").arg("push.recurseSubmodules=on-demand");
     }
@@ -1611,6 +1628,9 @@ fn git_exec_raw<S: AsRef<str>>(
     let start_time = Instant::now();
     let git_bin = find_git()?;
     let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
+    if let Some(at) = subcommand_at(&str_args) {
+        crate::trust_nested::before(repo_path, &str_args, at)?;
+    }
     let mut cmd = git_command(&git_bin, repo_path, &str_args, envs, prompts);
 
     if stdin_data.is_some() {
@@ -2090,7 +2110,7 @@ fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
 }
 
 /// Where [`git_subcommand`] is in `args`.
-fn subcommand_at(args: &[&str]) -> Option<usize> {
+pub(crate) fn subcommand_at(args: &[&str]) -> Option<usize> {
     let mut at = 0;
     while let Some(&arg) = args.get(at) {
         match arg {

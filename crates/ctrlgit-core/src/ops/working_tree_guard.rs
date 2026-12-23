@@ -5886,6 +5886,8 @@ pub(crate) struct SubmoduleUpdate<'a> {
     pub(crate) remote: bool,
     /// `--recursive`: the submodules inside them too.
     pub(crate) recursive: bool,
+    /// `--rebase`: the branch checked out in each one is rebased onto the commit recorded.
+    pub(crate) rebase: bool,
     /// Added to the message when git could not update some files ([`submodule_update_step`]).
     ///
     /// [`submodule_update_step`]: super::partial::submodule_update_step
@@ -5903,9 +5905,25 @@ pub(crate) struct SubmoduleUpdate<'a> {
 /// (`would be overwritten`) and says the files it could not update
 /// ([`super::partial::submodule_update_step`]); like any checkout it writes over an ignored file
 /// where the commit has one, as git does (the plan's question 7).
+///
+/// With a nested repository that runs commands of its own ([`crate::trust_nested`]), one level at a
+/// time: the commit a submodule moves to may have it as a submodule.
 pub(crate) fn update_submodules(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<String> {
     super::submodule::refuse_files_where_git_checks_out(root, how.paths, how.init, how.recursive)?;
     run_submodule_update(root, how)
+}
+
+/// The update `git pull` does with `submodule.recurse` on: `git submodule update --recursive`,
+/// with `--rebase` when the pull rebased.
+pub(crate) fn update_submodules_pulled(root: &str, rebase: bool) -> AppResult<String> {
+    update_submodules(
+        root,
+        SubmoduleUpdate {
+            recursive: true,
+            rebase,
+            ..Default::default()
+        },
+    )
 }
 
 /// The commit `object_id` kept for the submodule in conflict at `path` (its side or its base):
@@ -5951,6 +5969,67 @@ pub(crate) fn keep_a_conflict_commit(root: &str, path: &str, object_id: &str) ->
 
 /// The command of [`update_submodules`], its check done.
 fn run_submodule_update(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<String> {
+    if !crate::trust_nested::has_nested(Path::new(root)) {
+        return submodule_update_command(root, how);
+    }
+    update_submodules_level(root, how, 0)
+}
+
+/// [`run_submodule_update`] a level at a time: the submodules of `root`, then those inside each
+/// one updated.
+fn update_submodules_level(
+    root: &str,
+    how: SubmoduleUpdate<'_>,
+    depth: usize,
+) -> AppResult<String> {
+    crate::trust_nested::before_commits(Path::new(root), &[], "The submodules were not updated")?;
+    let updated = submodule_update_command(
+        root,
+        SubmoduleUpdate {
+            recursive: false,
+            ..how
+        },
+    );
+    if !how.recursive || depth >= crate::git::parse::NESTED_SUBMODULE_DEPTH {
+        return updated;
+    }
+    let paths: Vec<String> = match how.paths {
+        Some(paths) => paths.to_vec(),
+        None => super::submodule::index_gitlinks_with_ids(root)
+            .into_iter()
+            .map(|(path, _)| path)
+            .collect(),
+    };
+    // As git, one that fails does not stop the others: the first error is said at the end.
+    let mut result = updated;
+    for path in paths {
+        let sub = Path::new(root).join(&path);
+        if !crate::git::parse::is_path_inside(&path)
+            || !sub.join(".gitmodules").is_file()
+            || !sub.join(".git").exists()
+        {
+            continue;
+        }
+        let inside = update_submodules_level(
+            &sub.to_string_lossy(),
+            SubmoduleUpdate {
+                paths: None,
+                remote: how.remote,
+                ..how
+            },
+            depth + 1,
+        );
+        result = match (result, inside) {
+            (Ok(said), Ok(more)) => Ok(said + &more),
+            (Ok(_), Err(error)) => Err(error),
+            (Err(error), _) => Err(error),
+        };
+    }
+    result
+}
+
+/// `git submodule update` as `how` says.
+fn submodule_update_command(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<String> {
     let literal = how.paths.map(literal_pathspecs).unwrap_or_default();
     let mut args = vec!["submodule", "update"];
     if how.init {
@@ -5961,6 +6040,9 @@ fn run_submodule_update(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<Strin
     }
     if how.recursive {
         args.push("--recursive");
+    }
+    if how.rebase {
+        args.push("--rebase");
     }
     if how.paths.is_some() {
         args.push("--");

@@ -24,7 +24,8 @@ use ctrlgit_core::hooks::{HookStop, HookedOperation};
 use std::sync::Arc;
 
 /// An action run on the git-action thread that can run again without hooks.
-pub(crate) type AsyncAction = Arc<dyn Fn(String) -> Result<(), String> + Send + Sync>;
+pub(crate) type AsyncAction =
+    Arc<dyn Fn(String) -> Result<ctrlgit_core::ops::NotEntered, String> + Send + Sync>;
 /// A job of the repository's queue that can run again without hooks.
 pub(crate) type JobAction = Arc<dyn Fn(&str) -> Result<String, String> + Send + Sync>;
 /// What was checked out when the action failed, written on its thread: the retry runs only
@@ -499,7 +500,7 @@ impl CtrlGitApp {
     pub(crate) fn run_git_action_retryable(
         &mut self,
         label: &'static str,
-        action: impl Fn(String) -> Result<(), String> + Send + Sync + 'static,
+        action: impl Fn(String) -> Result<ctrlgit_core::ops::NotEntered, String> + Send + Sync + 'static,
     ) {
         if self.git_action_running() {
             // Refused by `run_git_action_async`: nothing to keep.
@@ -563,7 +564,7 @@ impl CtrlGitApp {
         let run =
             super::git_autostash::GitAutostashRun::pull(label, mode, options, true, move |root| {
                 pull(root, mode, options)
-                    .map(|()| format!("{label} completed"))
+                    .map(|left| left.after(format!("{label} completed")))
                     .map_err(|e| failed(&format!("{label} failed"), e))
             })
             .same_as_alike();

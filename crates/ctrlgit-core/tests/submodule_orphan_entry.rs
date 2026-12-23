@@ -303,7 +303,7 @@ fn a_gitlink_staged_again_is_seen_by_the_next_tick() {
         let submodules = match outcome {
             RefreshOutcome::Full(state) => Some(state.submodules),
             RefreshOutcome::Working(snapshot) => snapshot.submodules,
-            RefreshOutcome::Unchanged => None,
+            RefreshOutcome::Unchanged | RefreshOutcome::NotTrusted(_) => None,
         };
         let paths: Option<Vec<String>> =
             submodules.map(|list| list.into_iter().map(|s| s.path).collect());

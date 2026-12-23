@@ -282,7 +282,40 @@ pub type AiConflictsAnswer = (
 
 /// A Git action of `run_git_action_async` that ended: the repository it ran in, its label, its
 /// outcome and, after a failure, the files left in conflict ([`conflicts_after`]).
-pub type GitActionDone = (String, String, Result<(), String>, Option<Vec<String>>);
+///
+/// Done, it may have more to say after "<label> completed" ([`ActionSaid`]).
+pub type GitActionDone = (
+    String,
+    String,
+    Result<Option<String>, String>,
+    Option<Vec<String>>,
+);
+
+/// What an action of `run_git_action_async` gives back when it is done.
+pub(crate) trait ActionSaid {
+    /// What the status bar adds to "<label> completed".
+    fn said(self) -> Option<String>;
+}
+
+impl ActionSaid for () {
+    fn said(self) -> Option<String> {
+        None
+    }
+}
+
+impl ActionSaid for ctrlgit_core::ops::NotEntered {
+    fn said(self) -> Option<String> {
+        ctrlgit_core::ops::NotEntered::said(&self)
+    }
+}
+
+/// `said`, and what an action has to add.
+fn with_more(said: String, more: Option<String>) -> String {
+    match more {
+        Some(more) => format!("{said}. {more}"),
+        None => said,
+    }
+}
 
 /// What the thread of a commit message gives back, for its repository.
 #[derive(Debug)]
@@ -1465,6 +1498,7 @@ impl CtrlGitApp {
         ctrlgit_core::git::exec::set_skip_hooks_when_replaying(
             config.git_skip_hooks_when_replaying,
         );
+        ctrlgit_core::trust_nested::set_trusted(&config.trusted_repositories);
         ctrlgit_core::askpass::set_save_credentials(config.git_save_credentials);
         ctrlgit_core::ssh::set_ssh(
             &config.ssh_mode,
@@ -2786,7 +2820,7 @@ impl CtrlGitApp {
         let name = remote_name.to_string();
         self.queue_local_job(&format!("Fetching remote '{name}'"), None, move |root| {
             ctrlgit_core::ops::fetch_remote_named(root, &name, prune)
-                .map(|_| format!("Fetched remote '{name}'"))
+                .map(|left| left.after(format!("Fetched remote '{name}'")))
                 .map_err(|e| format!("Error fetching remote '{name}': {e}"))
         });
     }
@@ -4497,9 +4531,9 @@ impl CtrlGitApp {
         self.set_status("Cancelling…");
     }
 
-    fn run_git_action_async<F>(&mut self, label: &'static str, action: F)
+    fn run_git_action_async<F, T: ActionSaid>(&mut self, label: &'static str, action: F)
     where
-        F: FnOnce(String) -> Result<(), String> + Send + 'static,
+        F: FnOnce(String) -> Result<T, String> + Send + 'static,
     {
         let root = self.repo_root.clone();
         self.run_git_action_async_in(&root, label, action);
@@ -4507,9 +4541,13 @@ impl CtrlGitApp {
 
     /// [`Self::run_git_action_async`] in the repository at `root`: the one a dialog is about
     /// (`app/dialog_runs.rs`), which is shown.
-    fn run_git_action_async_in<F>(&mut self, root: &str, label: &'static str, action: F)
-    where
-        F: FnOnce(String) -> Result<(), String> + Send + 'static,
+    fn run_git_action_async_in<F, T: ActionSaid>(
+        &mut self,
+        root: &str,
+        label: &'static str,
+        action: F,
+    ) where
+        F: FnOnce(String) -> Result<T, String> + Send + 'static,
     {
         if self.git_actions.contains_key(root) {
             self.set_status("A Git operation is already running");
@@ -4534,7 +4572,7 @@ impl CtrlGitApp {
                     repo_work::run_caught(|| {
                         ctrlgit_core::git::exec::cancellable(cancel, || action(root.clone()))
                     })
-                    .and_then(|result| result)
+                    .and_then(|result| result.map(ActionSaid::said))
                 };
                 // A failure may be a stop at conflicts: what the UI does next depends on it.
                 let conflicts = conflicts_after(&root, &result);

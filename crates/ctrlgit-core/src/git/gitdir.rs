@@ -23,6 +23,39 @@ pub(crate) fn probes_on_this_thread() -> u64 {
     PROBES.with(std::cell::Cell::get)
 }
 
+/// Gives `each` the entries of `folder`, with their kind. `true` when they are all git can find
+/// there: a folder that is not there has none, nor has one git cannot go into either (another
+/// user's). `false` when there may be more. One listing; one `lstat` more when it fails.
+pub(crate) fn list_folder(
+    folder: &Path,
+    mut each: impl FnMut(&fs::DirEntry, fs::FileType),
+) -> bool {
+    use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
+    let gone = |error: &std::io::Error| matches!(error.kind(), NotFound | NotADirectory);
+    let mut whole = true;
+    match probe(|| fs::read_dir(folder)) {
+        Ok(entries) => {
+            for entry in entries {
+                let Ok(entry) = entry else {
+                    // The next one may be the same error, for good.
+                    whole = false;
+                    break;
+                };
+                match entry.file_type() {
+                    Ok(kind) => each(&entry, kind),
+                    Err(error) => whole &= gone(&error),
+                }
+            }
+        }
+        Err(error) => whole = gone(&error),
+    }
+    // Windows lets a program through a folder it may not list.
+    whole
+        || (cfg!(unix)
+            && probe(|| fs::symlink_metadata(folder.join(".git")))
+                .is_err_and(|error| error.kind() == PermissionDenied))
+}
+
 /// The directories Git uses for one working tree.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GitDirs {
@@ -224,8 +257,9 @@ pub(crate) struct CheckedOut {
     own: Vec<PathBuf>,
     /// The repository's Git folders, canonical.
     git_folders: Vec<PathBuf>,
-    /// The linked worktrees, read when there is a link to look at.
-    linked: std::cell::OnceCell<Vec<PathBuf>>,
+    /// The linked worktrees, read when there is a link to look at; `None` when there may be more
+    /// than the ones listed.
+    linked: std::cell::OnceCell<Option<Vec<PathBuf>>>,
 }
 
 impl CheckedOut {
@@ -253,25 +287,29 @@ impl CheckedOut {
         }
     }
 
-    /// The linked worktrees of the repository: the folders the `gitdir` files of `worktrees/` name.
-    fn linked(&self) -> &[PathBuf] {
-        self.linked.get_or_init(|| {
-            let Some(Ok(read)) = self
-                .git_folders
-                .first()
-                .map(|common| probe(|| std::fs::read_dir(common.join("worktrees"))))
-            else {
-                return Vec::new();
-            };
-            read.flatten()
-                .filter_map(|entry| {
-                    let dot_git = probe(|| read_small_text(&entry.path().join("gitdir")))?;
+    /// The linked worktrees of the repository: the folders the `gitdir` files of `worktrees/` name;
+    /// `None` when `worktrees/` cannot be listed.
+    fn linked(&self) -> Option<&[PathBuf]> {
+        self.linked
+            .get_or_init(|| {
+                let mut linked = Vec::new();
+                let common = self.git_folders.first()?;
+                let whole = list_folder(&common.join("worktrees"), |entry, _| {
+                    let gitdir = probe(|| read_small_text(&entry.path().join("gitdir")));
                     // Relative with `worktree.useRelativePaths`: to the folder of that file.
-                    let dot_git = entry.path().join(git_line(&dot_git));
-                    dot_git.parent().map(canonical)
-                })
-                .collect()
-        })
+                    let dot_git = gitdir.map(|dot_git| entry.path().join(git_line(&dot_git)));
+                    linked.extend(dot_git.and_then(|dot_git| dot_git.parent().map(canonical)));
+                });
+                whole.then_some(linked)
+            })
+            .as_deref()
+    }
+
+    /// Whether `path` is in a linked worktree, as [`Self::in_a_tree`] tells it; every path may be
+    /// when they are not all known.
+    fn in_a_linked_tree(&self, path: &Path) -> bool {
+        self.linked()
+            .is_none_or(|linked| Self::in_a_tree(linked.iter(), path))
     }
 
     /// Whether a checkout can write at `path`: in one of `trees`, but in no `.git`, a name git
@@ -290,7 +328,7 @@ impl CheckedOut {
 
     /// Whether a checkout can write at `path`, in any of the trees.
     fn holds(&self, path: &Path) -> bool {
-        Self::in_a_tree(self.own.iter(), path) || Self::in_a_tree(self.linked().iter(), path)
+        Self::in_a_tree(self.own.iter(), path) || self.in_a_linked_tree(path)
     }
 
     /// Whether a checkout can write in the Git folder itself: one kept in a working tree under
@@ -302,7 +340,7 @@ impl CheckedOut {
                 || (!folder
                     .components()
                     .any(|part| part.as_os_str().eq_ignore_ascii_case(".git"))
-                    && Self::in_a_tree(self.linked().iter(), folder))
+                    && self.in_a_linked_tree(folder))
         })
     }
 
@@ -364,20 +402,33 @@ impl CheckedOut {
                     .any(|folder| plain(&end).starts_with(plain(folder)))
             })
         };
-        std::iter::once(&dirs.git_dir)
-            .chain(shared)
-            .filter_map(|folder| probe(|| std::fs::read_dir(folder)).ok())
-            .flat_map(|entries| entries.flatten())
-            .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_symlink()))
-            .filter_map(|entry| {
-                let name = entry.file_name().into_string().ok()?;
-                (THROUGH_PROC_LOOKED_AT
+        let mut found = Vec::new();
+        for folder in std::iter::once(&dirs.git_dir).chain(shared) {
+            let mut look_at = |name: String| {
+                let path = folder.join(&name);
+                if self.changes(&path) || in_the_git_folder(&path) {
+                    found.push(name);
+                }
+            };
+            let whole = list_folder(folder, |entry, kind| {
+                if kind.is_symlink()
+                    && let Ok(name) = entry.file_name().into_string()
+                    && THROUGH_PROC_LOOKED_AT
+                        .iter()
+                        .any(|looked_at| name.eq_ignore_ascii_case(looked_at))
+                {
+                    look_at(name);
+                }
+            });
+            if !whole {
+                // By name, then.
+                THROUGH_PROC_LOOKED_AT
                     .iter()
-                    .any(|looked_at| name.eq_ignore_ascii_case(looked_at))
-                    && (self.changes(&entry.path()) || in_the_git_folder(&entry.path())))
-                .then_some(name)
-            })
-            .collect()
+                    .filter(|name| probe(|| std::fs::read_link(folder.join(name))).is_ok())
+                    .for_each(|name| look_at((*name).to_string()));
+            }
+        }
+        found
     }
 }
 

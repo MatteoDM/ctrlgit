@@ -267,7 +267,7 @@ pub(super) fn pull_into(
         ));
     }
     ctrlgit_core::ops::pull(root, mode, options)
-        .map(|_| "Pulled: push again to publish your commits".to_string())
+        .map(|left| left.after("Pulled: push again to publish your commits".to_string()))
         .map_err(|e| format!("Pull failed: {e}"))
 }
 

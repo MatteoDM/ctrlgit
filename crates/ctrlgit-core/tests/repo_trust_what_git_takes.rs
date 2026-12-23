@@ -976,13 +976,19 @@ fn a_gitlink_without_gitmodules_is_read_as_a_submodule() {
         "{found:?}"
     );
 
-    // Why: the user's Fetch runs it. The background fetch never fetches inside a submodule.
+    // Why: git's fetch runs it. The background fetch never fetches inside a submodule, and the
+    // user's only once the repository is trusted.
     let _ = ctrlgit_core::ops::fetch_in_background(top.to_str().unwrap(), false);
     assert!(
         !marker.exists(),
         "the embedded repository's hook ran on the background fetch"
     );
+    let left = ctrlgit_core::ops::fetch(top.to_str().unwrap(), false).expect("fetch");
+    assert_eq!(left.submodules, ["vendor"]);
+    assert!(!marker.exists(), "it ran on the fetch, not trusted");
+    ctrlgit_core::trust_nested::set_trusted(&[trust_key(top.to_str().unwrap()).unwrap()]);
     let _ = ctrlgit_core::ops::fetch(top.to_str().unwrap(), false);
+    ctrlgit_core::trust_nested::set_trusted(&[]);
     assert!(
         marker.exists(),
         "the embedded repository's hook ran on the fetch"

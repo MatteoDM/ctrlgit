@@ -959,13 +959,15 @@ them and asks.
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::trust::commands_run_by(root) -> Vec<RepoCommand>`, `trust_key(root) -> Option<String>`,
-  `is_trusted(trusted, key) -> bool`; `CtrlGitApp::start_trust_check`, `take_trust_check`, `dont_open`.
-- **Implemented in**: `crates/ctrlgit-core/src/trust.rs`; `crates/ctrlgit-ui/src/app/repo_tabs.rs`;
+  `is_trusted(trusted, key) -> bool`; `trust_nested::commands_in_the_index(root) -> AppResult<Vec<RepoCommand>>`;
+  `CtrlGitApp::start_trust_check`, `take_trust_check`, `ask_about_a_submodule_that_came`, `dont_open`.
+- **Implemented in**: `crates/ctrlgit-core/src/trust.rs`, `trust_nested.rs`; `crates/ctrlgit-ui/src/app/repo_tabs.rs`;
   `app/prompt_modal.rs` (`PromptModal::TrustRepository`, `trust_question`, `trust_lines`); `app/dialog_runs.rs`
   (`DialogRun::TrustRepository`, `DialogRun::DontOpen`); the list in *Settings → Git & Identity → Trusted
   Repositories*.
 - **Entry points**: any opening of a repository not trusted and not yet found to run nothing this session (`repo.open`,
-  `repo.open-recent`, a switch of tab restored at startup, a drop, the start).
+  `repo.open-recent`, a switch of tab restored at startup, a drop, the start); a submodule that comes to a repository
+  already open, or that a commit would bring to it, and whose folder is already a repository.
 - **Offered when**: the repository's `.git/config` (or what it includes, or a worktree's `config.worktree`), its hooks,
   its submodules' at any depth, or the cases the guide lists, would run a command; ordinary repositories open directly.
 - **Asks**: **Trust This Repository?**: "The settings or hooks of '<name>' itself run these commands, and Git runs them
@@ -973,15 +975,21 @@ them and asks.
   invisible characters escaped; a remote's address, `remote.<name>.url`, `pushurl` or an `insteadOf`, ends with why it
   is there: *(a path or an unknown scheme can make git run a program)*, or *(read as an option, it makes git run a
   program)* for one that starts with `-`; `url_runs_why`, interface review 0.33, E3), the folder, and "Open it only if
-  you know where it comes from: …"; **Don't Open** (focused, also `Esc`) and **Trust and Open**.
+  you know where it comes from: …"; **Don't Open** (focused, also `Esc`) and **Trust and Open**. For a repository
+  already open: "'<name>' gets a submodule whose folder was already a repository. Its own settings or hooks run these
+  commands, … Nothing of it was read yet; Don't Open closes '<name>' and leaves its files and its branch as they are:".
 - **Plan**: `git --git-dir=<git dir> config --list --show-scope --includes -z` for the repository,
-  `git --git-dir=<git dir> ls-files --stage -z` for the gitlinks, `git config --file .gitmodules -z --get-regexp
+  the gitlinks of the index, in process (`git -c sparse.expectFilesOutsideOfPatterns=true --git-dir=<git dir> ls-files
+  --stage -z --sparse` for an index CtrlGit cannot read), `git config --file .gitmodules -z --get-regexp
   ^submodule\..*\.path$`; then, for all the submodules of a level together, one `git --git-dir=<git dir> config --file -
   --list --includes --show-origin -z` that includes the settings and `.gitmodules` of each (`trust_batch.rs`); and a
-  look at the hooks folders. A submodule whose files include others or whose `.git` is a link, or whose settings git may read in another way on its
+  look at the hooks folders. The submodules are those git takes for one: every gitlink by its type, paths byte for
+  byte, those in a folder outside a sparse checkout's cone too when it is on disk. The check never downloads: a tree a
+  partial clone lacks is not asked for, the folders on disk are looked at instead. A submodule whose files include others or whose `.git` is a link, or whose settings git may read in another way on its
   own (a format or an extension that changes the read, settings per worktree, a file git cannot parse), is asked with a
-  git of its own, and nothing is taken from a git that failed. A read that fails counts as running something, and so
-  does, on Linux, a `.git` that leads through `/proc` (the file or link itself, or the `commondir`, `config`,
+  git of its own, and nothing is taken from a git that failed. A read that fails, in whole or in part, counts as
+  running something, and so does, on Linux, a `.git` that leads through `/proc` (the file or link itself, or the
+  `commondir`, `config`,
   `config.worktree`, `hooks`, `modules`, `branches` or `remotes` in it, one hook, one file of `branches/` or
   `remotes/`, a `core.worktree`, a submodule's `.git` or Git folder: `gitdir::leads_through_proc`): `/proc/self/cwd`
   is another folder for each program, so what CtrlGit reads there is not what git runs, and an answer is never kept
@@ -994,14 +1002,38 @@ them and asks.
   a `.git` file names; a Git folder kept in its own working tree under another name than `.git` (not a bare one with
   its worktrees beside it). Any `include.path` of its own counts. A link to a place no checkout writes is followed and
   read.
-- **Thread**: background (`ctrlgit-trust-check`); the repository shown stays meanwhile; the question waits for any
+  **A nested repository that becomes a submodule** (`trust_nested.rs`): once a repository opened without the question,
+  a thread lists every folder of its working tree, the ignored ones too, and reads what each nested repository that is
+  not a submodule would run, as the check reads a submodule. On Windows junctions are followed, as git does (at most
+  20 000 folders outside the working tree). With all of it known and none that runs anything git is left alone. Else,
+  until the repository is trusted: a git command that may enter a submodule is refused before it starts when the index,
+  or a commit that `HEAD`, a reference, their reflogs or the command itself lead to, has a submodule at that folder (one
+  `git log --raw` of the folder, then only of the commits not looked at before): *Nothing was changed: the submodule
+  '<path>' has settings or hooks of its own that run commands (trust this repository first)*, and the question follows;
+  a refresh whose index has one reads nothing and asks; a pull runs in steps (`sync.pull`), a pull request is checked
+  out with git and not with its CLI (`pr.checkout`), the submodules are updated level by level (`submodule.update`), and
+  every git gets `submodule.recurse=false`, `merge.directoryRenames=false` and `diff.submodule=short`. What the search
+  cannot look at whole is not taken for empty: when the index or a commit has a submodule there, what that one runs is
+  read before git enters it, and nothing is asked otherwise; of the settings, only `merge.directoryRenames` changes, for
+  a merge of commits that add a submodule. In a partial clone without the trees of its history (`--filter=tree:0`) the
+  commits cannot tell, so there the command is refused and the question asked: *'<folder>' cannot be looked into, and
+  this partial clone does not have what tells whether a submodule is in it*. A repository the user embeds, or adds as a
+  submodule, in CtrlGit is not asked about: it was looked at then. One that comes to the working tree while the
+  repository is open is looked for at the next opening. No git of CtrlGit fetches inside the submodules by itself (`-c
+  fetch.recurseSubmodules=false`): `sync.fetch` says how they are fetched. In a repository the user trusts nothing of
+  this runs.
+- **Thread**: background (`ctrlgit-trust-check`, then `ctrlgit-trust-nested` for the nested repositories, waited for only
+  by a git command that may enter one); the repository shown stays meanwhile; the question waits for any
   dialog on screen.
 - **Danger**: Confirm, because the repository's programs then run at every read.
 - **Undo**: **Forget** in *Settings → Git & Identity → Trusted Repositories* asks again next time.
 - **After**: **Trust and Open** adds the repository's shared Git folder to `ctrlgit.security.trustedRepositories` (one
   answer for all its worktrees, unless a worktree has settings of its own) and opens it, after *Leave This Repository?*
   when work not saved was begun while it was checked (`repo.open`). **Don't Open** says "Not opened:
-  <name> (<folder>)"; refused at startup, the repository also leaves the tabs and stops being the last repository.
+  <name> (<folder>)"; refused at startup, the repository also leaves the tabs and stops being the last repository. For
+  a repository already open, **Trust and Open** reads it again, and **Don't Open** closes its tab (*Leave This
+  Repository?* first for work not saved), says "Closed, not trusted: <name> (<folder>)" and stops it being the last
+  repository; until the answer it is not read.
 - **Settings**: `ctrlgit.security.trustedRepositories`.
 - **Uses**: `repo.open`, `settings.open`.
 - **Tested by**: `e2e_tests/repos.rs::e2e_a_repository_that_runs_commands_opens_only_once_trusted`,
@@ -1024,7 +1056,12 @@ them and asks.
   `repo_trust_what_git_takes.rs::repo_trust__a_link_is_asked_about_only_by_the_trees_a_checkout_writes`,
   `repo_trust_what_git_takes.rs::repo_trust__a_dot_git_a_checkout_can_lead_elsewhere_is_asked_about`,
   `repo_trust_what_git_takes.rs::repo_trust__a_bare_git_folder_of_a_submodule_in_the_tree_is_asked_about`,
-  `many_submodules.rs::repo_trust__a_git_folder_left_whose_working_tree_is_elsewhere_is_said_not_read`.
+  `many_submodules.rs::repo_trust__a_git_folder_left_whose_working_tree_is_elsewhere_is_said_not_read`,
+  `ordinary_submodules.rs::repo_trust__a_folder_of_another_user_asks_nothing`,
+  `crates/ctrlgit-core/src/trust_nested.rs::repo_trust__a_search_that_stops_leaves_every_submodule_to_be_read`,
+  `crates/ctrlgit-core/src/trust_nested.rs::repo_trust__many_folders_fit_a_command_line`,
+  `ordinary_submodules.rs::repo_trust__an_ordinary_sparse_checkout_with_submodules_asks_nothing`,
+  `ordinary_submodules.rs::repo_trust__ordinary_submodules_come_and_go_with_a_checkout`.
 
 Acceptance:
 
@@ -1033,6 +1070,9 @@ Acceptance:
 - [ ] **Don't Open** (or `Esc`) opens nothing and says "Not opened: <name> (<folder>)".
 - [ ] **Trust and Open** opens it and saves its Git folder in `ctrlgit.security.trustedRepositories`; the next opening
       asks nothing.
+- [ ] A checkout of a branch with the submodule `vendor`, where `vendor/` is already a repository with a filter of its
+      own, moves nothing and asks *Trust This Repository?*; **Don't Open** closes the repository on the branch it was on.
+- [ ] The same with a `vendor/` that runs nothing asks nothing.
 - [ ] An ordinary repository, and one with only the hooks `git lfs install` writes, opens with no question.
 - [ ] A linked worktree of a trusted repository opens with no question.
 - [ ] The check starts as many git processes for 600 ordinary submodules as for two, and lists what asking each alone
