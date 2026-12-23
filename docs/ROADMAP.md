@@ -164,9 +164,52 @@ Tra parentesi, i client che ce l'hanno.
      contenitore il cui primo processo non raccoglie i processi finiti, un *Cancel* può durare tutti i 2 s. Con le letture
      in processo spente (`ctrlgit.git.inProcessReads`), il lock di un submodule che ha una cartella `.git` sua si offre solo
      aprendo il submodule: leggere `.gitmodules` con git fermerebbe la finestra.
-  3. Il resto di #18 (gruppo *compatible*), dopo la misura del Cestino vero su Windows con `trash` 5.4.2.
+  3. ✅ Il resto del gruppo *compatible* (PR #20, che ha sostituito la #18), fatto il 23/12/2026: `chrono` 0.4.46,
+     `env_logger` 0.11.13, `two-face` 0.5.3 (bat 0.27), `which` 8.0.7, `getrandom` 0.4.4, `sha2` 0.11.3, `trash` 5.4.2 e
+     `ssh-key` **0.7.1** invece della 0.7.0 della PR: è l'ultima, e la sua correzione di sicurezza (i permessi di
+     `write_openssh_file`) riguarda una funzione che CtrlGit non usa. Nel lock cambiano solo questi crate e ciò che
+     richiedono.
+     **`trash` 5.4.2, sì** (Matteo, 23/12). Sposta i file uno alla volta, ma è più veloce. `bench_discard_all` con il
+     Cestino vero di Windows, `files100k`, Defender spento, giri alternati (5, 5, 5 e 3), mediane; tempo di CtrlGit e del
+     Cestino, senza i comandi git:
+
+     | file cambiati + nuovi | 5.4.0 | 5.4.2 |
+     | :--- | :--- | :--- |
+     | 10 + 5 | 0,29 s | 0,22 s |
+     | 100 + 20 | 1,05 s | 0,77 s |
+     | 1 000 + 200 | 8,0 s | 6,2 s |
+     | 5 000 + 1 000 | 33,1 s | 28,1 s |
+
+     Corregge due blocchi della 5.4.0, riprodotti: su Windows lo scarto di una cartella nuova con percorsi oltre 260
+     caratteri non aveva risposto dopo 20 s; su Linux, con il Cestino su un altro filesystem, un collegamento a una
+     cartella riempiva il Cestino senza fine (6,4 milioni di file vuoti in 7 minuti). Che cosa fa CtrlGit negli altri casi:
+
+     | caso | con la 5.4.0 | con la 5.4.2 |
+     | :--- | :--- | :--- |
+     | Windows, un file `aux.txt` | nel Cestino | rifiutato prima di spostare qualcosa, con il nome |
+     | Windows, nome che finisce con punto o spazio | git non lo tocca: gli altri vanno nel Cestino, poi `git clean` fallisce e CtrlGit lo dice | uguale |
+     | Windows, disco di rete o un file più grande del Cestino | CtrlGit rifiuta prima (per la misura, se Windows ne ha una impostata) | uguale; il crate ora rifiuta anche da sé: prima, sul disco di rete cancellava per sempre, e per un file troppo grande lo chiedeva Windows |
+     | Linux, collegamento simbolico, Cestino su un altro filesystem | nel Cestino una copia del file puntato | lo scarto è rifiutato prima di spostare qualcosa: CtrlGit passa i collegamenti per primi (`links_first`) |
+
+     In nessuno di questi casi un file è cancellato per sempre senza dirlo. Resta com'era: molti file che insieme superano
+     il Cestino di Windows li ferma solo il controllo di CtrlGit, che legge la misura dal registro; dove manca (misura
+     predefinita, o un disco montato in una cartella) Windows può fare posto togliendo i più vecchi.
+     **`two-face`**: corregge un blocco che c'era nella 0.34.1. Una riga JavaScript come `a /* nota */` (anche in HTML e
+     Svelte; un file di npm fra i 1 350 file provati) non finiva mai: un core al 100 % e nessun colore in nessun file fino al
+     riavvio, visto nella finestra vera. I colori cambiano solo in Rust (`async`, `await`), Kotlin e CSV fra virgolette;
+     nuovi Caddyfile, CUE, COBOL; tutte le altre lingue provate, circa 140, sono identiche;
+     `every_grammar_runs_with_the_pure_rust_regex_engine` passa. Caricamento delle grammatiche 1,74 → 1,81 ms.
+     **`ssh-key`**: 32 giri di bcrypt invece di 16 per le chiavi nuove. Crearne una o aprirla: 113 → 227 ms su Linux,
+     126 → 252 ms su Windows, sempre fuori dal thread della finestra. Le chiavi fatte prima si aprono ancora (test con una
+     chiave della 0.34.1) e quelle nuove le legge `ssh-keygen`. Binario release Linux: 103,83 → 103,91 MB (80,43 → 80,51
+     senza simboli).
+     **Non misurato**: il Cestino di Windows con un antivirus acceso; macOS, dove la suite gira sulla CI dopo il push.
   4. `merman` 0.13.1 con le feature `parity-svg` e `layout-dagre` (ramo `eval/merman013`), al posto di #10.
   5. I6 e I7, il resto (voce *Correzioni della revisione mirata della 0.34*, *Media priorità*).
+  5b. I5, il resto (stessa voce), in un commit suo: *Check Out Pull Request* con la CLI del servizio e *Update Submodule*
+     non cancellano più la cartella di un repository annidato dove il commit d'arrivo ha un file. Deciso da Matteo il
+     23/12/2026: è una perdita di dati nota, e il criterio 1 della 1.0 non ne ammette. **Fatto quando** tutti e due
+     rifiutano come un checkout, con un test ciascuno.
   6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
 
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
@@ -364,6 +407,7 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   - **I5, il resto**: *Check Out Pull Request* con la CLI del servizio e *Update Submodule* cancellano la cartella di un
     repository annidato dove il commit d'arrivo ha un file. Parente della voce *Merge, pull, rebase, cherry-pick e bisect
     sopra un gitlink*. **Fatto quando** tutti e due rifiutano come un checkout, con un test ciascuno. **M**.
+    Entra nella 0.35 (Matteo, 23/12/2026): voce *La 0.35*, punto 5b.
   - **I6 e I7, il resto**: ciò che il controllo di fiducia non vede, e *Fetch* e *Pull* premuti dall'utente. I casi sono
     nel rapporto di V, fuori dal repository pubblico. **Fatto quando** i test di V passano anche senza la riga sul fetch
     automatico; con la voce *Un repository annidato che diventa sottomodulo*. **M**.
@@ -2378,9 +2422,24 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   ignorato in `deny.toml` con il motivo. Passare a `jiff`, già nell'albero delle dipendenze
   con `gix-date` (37 riferimenti in 14 file: date dei commit, reflog, blame, bisect, grafo,
   Bitbucket) e togliere l'eccezione.
-- [ ] **`trash` non più mantenuto** (21/12/2026): la 5.4.2, nel gruppo *compatible* di Dependabot, dice che il crate
-  non è più mantenuto; nessun avviso RUSTSEC per ora. Lo usano gli scarti nel Cestino (`ctrlgit_core::trash`). **Fatto
-  quando** c'è un sostituto o la decisione di tenerlo, presa dopo la misura del Cestino vero su Windows (0.35). **S–M**.
+- [ ] **`trash` non più mantenuto** (21/12/2026): la 5.4.2 del 13/12/2026 è l'ultima versione e il repository su GitHub
+  è archiviato; nessun avviso RUSTSEC per ora. **Presa nella 0.35** (deciso da Matteo il 23/12/2026, misure alla voce *La
+  0.35*, punto 3): è più veloce della 5.4.0 e ne corregge due blocchi; restare indietro non toglieva il problema. Se arriva
+  un avviso, *Dependencies* diventa rossa. A CtrlGit serve solo *sposta questi file nel Cestino*. Le strade, viste il
+  23/12/2026:
+  - `dua-trash` 0.1.0 (MIT, dello stesso autore, uscito lo stesso giorno per il suo `dua-cli`): piccolo, un elemento per
+    chiamata, con l'esito di ognuno e il percorso nel Cestino. Il candidato migliore. Da verificare: su Linux accetta solo
+    un Cestino sullo stesso filesystem (niente ripiego su quello della home), i percorsi lunghi e i nomi ambigui su
+    Windows, il tempo;
+  - codice nostro: poche righe su Windows (`RecycleItem`) e macOS (`NSFileManager`), di più su Linux;
+  - una copia della 5.4.2, solo come ripiego. Gli altri crate trovati sono solo per Linux o quasi senza utenti.
+
+  Con il sostituto va deciso anche: un file di nome `aux.txt` su Windows, e su Linux un collegamento simbolico con il
+  Cestino su un altro filesystem, oggi fermano tutto lo scarto; l'esito per elemento permetterebbe di scartare gli altri
+  file, e di controllare che ognuno sia nel Cestino prima che git parta. Il messaggio per un file tenuto aperto (*would
+  take the files before it and stop there*) è inesatto su Windows, dove il Cestino prende anche i successivi. Il testo
+  del rifiuto è ancora grezzo (minore 23 di *Conflitti in coda, Cestino e commenti*). **Fatto quando** gli scarti passano
+  dal sostituto, con `bench_discard` prima e dopo su Windows. **S–M**.
 - [ ] **Test instabile `inproc_setting`**: in un giro su tre, sotto carico, la lista dei ref
   passa a `git for-each-ref`. Il test ora dice il motivo nel messaggio; non riprodotto nella
   fase 3 del piano delle correzioni piccole (60 giri del binario sotto carico, 21/11/2026) e

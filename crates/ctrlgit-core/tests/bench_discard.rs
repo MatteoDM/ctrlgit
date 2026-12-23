@@ -3,8 +3,8 @@
 //! new files in new folders (default 5 000), then `discard_all`, timed, and the git processes it
 //! started. The bin is the tests' stand-in (a rename into a folder of the temp directory), so
 //! this measures what runs before and after the system's bin, not the bin itself; with
-//! `CTRLGIT_BENCH_SYSTEM_BIN=1` it is the system's bin (on Windows the Recycle Bin, one
-//! `IFileOperation` for all the files), which keeps what it is given: empty it afterwards. Then
+//! `CTRLGIT_BENCH_SYSTEM_BIN=1` it is the system's bin (on Windows the Recycle Bin, file by
+//! file), which keeps what it is given: take it out afterwards. Then
 //! run `bench_discard_all` alone: the other benchmarks of this file refuse to run.
 //!
 //! The repository is changed and then cleaned: use a clone you can lose, never a repository

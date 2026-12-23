@@ -122,17 +122,17 @@ adds about 0.2 s per read on 100 000 files, and 32 s the first time on a tree wh
 
 ## D7 — Discarded files go to the system's Recycle Bin first, by default
 
-Before git throws files away, exactly the files it is about to throw away move to the system's bin, in one operation
-of the system (the `trash` crate: `IFileOperation`, `NSFileManager`, the freedesktop.org trash). If the bin refuses, git
+Before git throws files away, exactly the files it is about to throw away move to the system's bin, in one call
+in process (the `trash` crate: the Windows shell's `RecycleItem`, `NSFileManager`, the freedesktop.org trash). If the bin refuses, git
 does not run. `ctrlgit.discard.moveToTrash` (on by default) turns it off.
 
 Why: "As Client F does"; a discard cannot be undone with git.
 
-Rejected: a call to the bin per file, and binning a discard of lines or hunks (Client F does not either).
+Rejected: a process per file, and binning a discard of lines or hunks (Client F does not either).
 
-Cost: at most two more git commands per discard and a thread of its own for COM; the bin is slow (10 to 25 ms a file
-on Windows, roadmap) and can stop halfway (a *Hard Reset* with a file held open on Windows), which the message must
-say. Discards of lines and hunks are still lost for good.
+Cost: at most two more git commands per discard and a thread of its own for COM; the bin is slow (10 to 25 ms a file on
+Windows with an antivirus, measured with `trash` 5.4.0; 6 to 8 ms without; roadmap) and can stop halfway (a *Hard
+Reset* with a file held open on Windows), which the message must say. Discards of lines and hunks are still lost for good.
 
 *Reconstructed from `6bef9017` (2026-11-15) and the `git-semantics` skill.*
 
@@ -387,7 +387,8 @@ Why: no `ssh-keygen` needed and no passphrase visible on a command line.
 
 Rejected: running `ssh-keygen`.
 
-Cost: `ssh-key` is pinned to a release candidate (`=0.7.0-rc.12`) to avoid a second RustCrypto stack.
+Cost: a crate to keep up to date (`ssh-key` 0.7, stable since 0.35; its release candidate was pinned before, to avoid a
+second RustCrypto stack).
 
 *Reconstructed from `7b97bbb1` (2026-11-11) and `Cargo.toml`.*
 

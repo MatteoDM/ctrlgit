@@ -196,7 +196,7 @@ staged stays staged.
   <untracked>…`; *Discard all*: `git rm --cached -q -- <files added with -N>`, `git restore --no-recurse-submodules
   --worktree --ignore-unmerged -- .`, `git clean -fd` only when the list shows untracked files, `git clean -f` of the
   `-N` files; then `git submodule update --checkout -- <paths>` for submodules at another commit. With the bin on, the
-  files git throws away are moved to the system's bin first, in one operation. A folder whose files of the index are all
+  files git throws away are moved to the system's bin first, in one call. A folder whose files of the index are all
   marked Skip Worktree, where git writes nothing (none of them with a staged change but one the index adds, no file
   deleted from the index),
   is left out of `git restore`, its files named kept by the question (git refuses a pathspec its marked files leave
@@ -216,8 +216,9 @@ staged stays staged.
   UTF-8 stops it before any file is touched; on Windows, a file the bin would take that another program holds open
   without sharing its deletion: *"Nothing was discarded: '<file>' is open in another program, which keeps Windows
   from moving, deleting or replacing it, and the <bin> would take the files before it and stop there. Close it (or
-  the program), then try again."*, before the bin takes anything; a bin that refuses stops git from running; a list
-  holding only
+  the program), then try again."*, before the bin takes anything; a bin that refuses stops git from running (on Windows
+  a file named as a device, `aux.txt`, before any file goes; on Linux a symbolic link when the Trash is on another
+  file system, before any file goes too); a list holding only
   submodules with work inside: *"Nothing was discarded: the changes listed are inside submodules. Discard Submodule
   Changes (a submodule's row, or its menu in the sidebar) shows and discards them"*.
 - **Settings**: `ctrlgit.confirm.discardFiles`, `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
@@ -233,7 +234,9 @@ staged stays staged.
   `tests/discard_invariants.rs::changes_discard__a_folder_of_skip_worktree_files_is_left_as_the_question_said`,
   `tests/discard_invariants.rs::changes_discard__a_folder_of_skip_worktree_files_where_git_writes_stays_in_the_restore`,
   `tests/discard_invariants_generated.rs::the_seeds_of_the_classes_fixed_stay_fixed`,
-  `tests/discard_to_trash.rs::changes_discard__a_file_held_open_refuses_before_the_bin_takes_anything` (Windows).
+  `tests/discard_to_trash.rs::changes_discard__a_file_held_open_refuses_before_the_bin_takes_anything` (Windows),
+  `ctrlgit-core/src/trash.rs::changes_discard__a_name_the_shell_could_mistake_moves_nothing` (Windows),
+  `ctrlgit-core/src/trash.rs::changes_discard__links_go_to_the_trash_before_the_files` (Linux).
 
 Acceptance:
 

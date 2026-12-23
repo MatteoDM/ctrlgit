@@ -3,10 +3,14 @@
 //! Windows refuses a key other users can read). Every `ssh-keygen` found is tried: the one on
 //! PATH, Git for Windows' and the system's on Windows. With none, the test says so and passes.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 mod common;
 
 use ctrlgit_core::git::exec::find_system_git;
-use ctrlgit_core::ssh::keys::{generate_ed25519, public_path_for};
+use ctrlgit_core::ssh::keys::{
+    generate_ed25519, passphrase_opens, public_path_for, read_public_key,
+};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -134,5 +138,57 @@ fn ssh_keygen_reads_a_generated_key_with_its_passphrase_only() {
             public_half(keygen, &plain, "").unwrap_or_else(|e| panic!("{}: {e}", keygen.display()));
         assert_eq!(key_of(&read), key_of(&made_plain.public_line));
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A key made by CtrlGit 0.34.1 for this test (`ssh-key` 0.7.0-rc.12, 16 rounds of bcrypt); it
+/// opens nothing.
+const MADE_BY_0_34: &str = "\
+-----BEGIN OPENSSH PRIVATE KEY-----\n\
+b3BlbnNzaC1rZXktdjEAAAAACmFlczI1Ni1jdHIAAAAGYmNyeXB0AAAAGAAAABCzMLD/IV\n\
+e1D0M3AGeimKdXAAAAEAAAAAEAAAAzAAAAC3NzaC1lZDI1NTE5AAAAINrI7Yqq+ShJd2Sd\n\
+fSygw5zTWV/ElK0fkq/Y/Juyx5c6AAAAoHwdzO870rT2cKrbeelKXmV1tP2kHfOdSQcPQS\n\
+JLvMQtLBlvs3j5wTTaKCMcYvC9EM6ZtHsPdEP/2w5nepyqT8QneW9J9jLjXhGSaVEWH+DX\n\
+I0D2OtwMQdZyjpapdc58//oLGU7Z4sW376NWN/b5gBFg8sOsiSCX/dtGyGQNRTBNFjeeNi\n\
+zZHIb27zY1mMIOvknc0VDrim7Re7XOHdlzBdU=\n\
+-----END OPENSSH PRIVATE KEY-----\n";
+
+/// Keys made before the default of 32 rounds (`ssh-key` 0.7.0) keep their 16 and still open, with
+/// their passphrase only, and read as the same key; a new one has 32.
+#[test]
+fn ssh_generate_key__a_key_made_by_an_earlier_version_still_opens() {
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_nanos();
+    let dir = std::env::temp_dir().join(format!(
+        "ctrlgit_ssh_keys_earlier_{}_{nanos}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let key = dir.join("made_by_0_34");
+    std::fs::write(&key, MADE_BY_0_34).unwrap();
+    assert!(passphrase_opens(&key, "an old passphrase"));
+    assert!(!passphrase_opens(&key, "another passphrase"));
+    let rounds = |text: &str| match ssh_key::PrivateKey::from_openssh(text)
+        .expect("a private key")
+        .kdf()
+    {
+        ssh_key::Kdf::Bcrypt { rounds, .. } => *rounds,
+        other => panic!("not encrypted with bcrypt: {other:?}"),
+    };
+    assert_eq!(rounds(MADE_BY_0_34), 16);
+    let new = dir.join("new");
+    generate_ed25519(&new, "", "a new passphrase").expect("a new key");
+    assert_eq!(rounds(&std::fs::read_to_string(&new).unwrap()), 32);
+    let read = read_public_key(&key).expect("its public half");
+    assert_eq!(read.encrypted, Some(true));
+    assert!(
+        read.public_line.starts_with(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINrI7Yqq+ShJd2SdfSygw5zTWV/ElK0fkq/Y/Juyx5c6"
+        ),
+        "{}",
+        read.public_line
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

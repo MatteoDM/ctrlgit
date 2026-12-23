@@ -1204,6 +1204,41 @@ mod tests {
         assert!(syntax_for(syntaxes(), "notes.unknownext", "hello").is_none());
     }
 
+    /// A line of JavaScript with a comment after an expression (`a /* x */`) kept the grammar
+    /// matching at one place for ever (bat 0.26, in two-face 0.5.2): the one worker thread never
+    /// came back, so no file was coloured any more until a restart.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn diff_syntax_highlighting__a_comment_after_an_expression_does_not_stop_the_colours() {
+        let (done, answer) = std::sync::mpsc::channel();
+        // On a thread of its own: were it to come back, the test fails instead of hanging.
+        std::thread::spawn(move || {
+            for (path, code) in [
+                ("a.js", "a /* one */\nlet b = 2;\n"),
+                ("a.js", "x = a /* one\n two */ + 1;\nlet b = 2;\n"),
+                ("a.html", "<script>\na /* one */\nlet b = 2;\n</script>\n"),
+                ("a.svelte", "{a /* one */}\n<script>let b = 2;</script>\n"),
+            ] {
+                let _ = done.send((path, kinds(path, code)));
+            }
+        });
+        for _ in 0..4 {
+            let (path, found) = answer
+                .recv_timeout(Duration::from_secs(60))
+                .expect("the grammar comes back");
+            assert!(
+                found
+                    .iter()
+                    .any(|(text, kind)| text.contains("one") && *kind == Token::Comment),
+                "{path}: {found:?}"
+            );
+            assert!(
+                found.contains(&("let".into(), Token::Keyword)),
+                "{path}: {found:?}"
+            );
+        }
+    }
+
     #[test]
     #[ignore = "compiles every grammar, 18 s in a debug build: run with --ignored after updating two-face"]
     fn every_grammar_runs_with_the_pure_rust_regex_engine() {
