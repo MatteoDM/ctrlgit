@@ -505,7 +505,8 @@ Client O mostra un ordine provvisorio e poi riordina. Si riprendono le idee, non
 
 ## 10. Righe proposte per la roadmap
 
-`docs/ROADMAP.md` non è stata toccata. Proposte:
+Portate in `docs/ROADMAP.md` il 23/12/2026 (voci *La 0.36*, *Storia molto lunga*, *Una scheda dove si è scorso
+resta pronta* e *Difetti trovati leggendo il codice del grafo*), che da allora fa fede. Le proposte erano:
 
 - **Il blocco alla prima modifica**, fra i difetti: `graph/canvas.rs` (`update_cache`) rifà tutte le linee sulla finestra quando la
   riga delle modifiche compare o sparisce in un aggiornamento leggero.
