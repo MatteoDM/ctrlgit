@@ -655,8 +655,10 @@ port of Mermaid (no browser, Node or `mmdc`), or shown as code.
   Diagrams*); *View: Toggle Mermaid Diagrams in the Markdown Preview*; *Copy* over a diagram copies its source.
 - **Commands**: `PaletteCommand::ToggleMermaidDiagrams`
 - **Offered when**: a repository is open (the palette shows *On* / *Off*).
-- **Thread**: drawn on workers, at most 2 at a time, each within 4 seconds (`TIME_LIMIT`); up to 32 diagrams (128 MB)
-  kept.
+- **Reads**: the source as Mermaid 12 does. A diagram that asks for the `elk` layout (`layout: elk`, `flowchart-elk`)
+  or `tidy-tree` is laid out as the others are, and one with `look: handDrawn` is drawn in that style.
+- **Thread**: drawn on workers, at most 2 at a time, each laid out within 4 seconds (`TIME_LIMIT`); up to 32 diagrams
+  (128 MB) kept.
 - **After**: the status message says *Mermaid diagrams drawn in the Markdown preview* or *Mermaid diagrams shown as
   code in the Markdown preview*; the switch holds for the session, the setting stays the default.
 - **Refuses**: while a diagram is drawn, and when it cannot be (a syntax error, a kind not supported, a source over
@@ -664,7 +666,12 @@ port of Mermaid (no browser, Node or `mmdc`), or shown as code.
   draw*).
 - **Settings**: `ctrlgit.markdown.mermaidDiagrams` (on by default).
 - **Uses**: `diff.markdown-preview`.
+- **Differs**: turning the laid out diagram into pixels has no time limit (35 s for a `gitGraph` of 64 KB); a kind not
+  supported, a flowchart of more than 500 edges and a formula (`$$…$$`) are refused with the library's words (*enable
+  the `diagram-c4` … Cargo feature*, *Flowchart edge limit exceeded: …*); Chinese, Japanese, Korean, Arabic
+  and emoji labels are empty boxes, as the interface's font has none of them.
 - **Tested by**: `ctrlgit-ui/src/markdown/mermaid.rs::common_diagrams_are_drawn_and_a_broken_one_says_why`,
+  `…/mermaid.rs::diff_mermaid_diagrams__a_layout_not_built_in_and_a_hand_drawn_look_are_drawn`,
   `…/mermaid.rs::labels_are_measured_with_the_interface_font`,
   `ctrlgit-ui/src/app/e2e_tests/markdown.rs::e2e_markdown_preview_shows_repository_images_and_never_fetches_remote_ones`,
   `…/markdown.rs::e2e_the_copy_button_of_a_code_block_and_a_diagram_holds_its_label`.
@@ -675,6 +682,7 @@ Acceptance:
 - [ ] *Show Mermaid Diagrams as Code* shows `flowchart TD` as code and leaves `ctrlgit.markdown.mermaidDiagrams` true.
 - [ ] Turning the setting off then on draws diagrams again.
 - [ ] A block with a syntax error shows its code and the reason.
+- [ ] A flowchart with `layout: elk` in its front matter is drawn, and so is one with `look: handDrawn`.
 
 ### `diff.image-diff` — Image diff
 

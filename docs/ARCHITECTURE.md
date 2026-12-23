@@ -241,7 +241,7 @@ ctrlgit/
         │   │                     # (only the blocks in view laid out, the top block kept in place), links.rs (where a link
         │   │                     # leads, schemes refused), html.rs (the README's presentational HTML read into tags and
         │   │                     # text), images.rs (the repository's images at the revision), mermaid.rs
-        │   │                     # (merman → SVG → resvg texture, on a worker with a time limit)
+        │   │                     # (merman → SVG → resvg texture, on a worker, its layout with a time limit)
         │   ├── modals/           # Add Worktree, the Repositories window (clone_repo.rs, hosting_browser.rs, init_repo.rs), command palette, Search Code, Range-Diff, Create Pull Request and Sparse Checkout windows
         │   │                     # (prompt/confirmation dialogs live in app/prompt_modal.rs)
         │   ├── rebase_editor.rs  # Interactive cherry-pick / rebase editor (replaces the graph while open)
@@ -1034,7 +1034,7 @@ per `LatestReader`, a fixed number of Compare readers, one Git action per reposi
 - **Reads that can be outrun** are never cancelled one by one: a `LatestReader` reads only the newest request, Compare's
   `DiffQueue` is rewritten every frame, and an answer whose epoch, request id or rows are no longer current is dropped.
 - **Long reads come in parts**: history in pages (`repo::load_more_history`), Search Code streamed with a limit, line
-  history streamed until cancelled, syntax colours published every 150 ms (`PUBLISH_EVERY`), a Markdown file parsed on a worker, Mermaid with a time limit.
+  history streamed until cancelled, syntax colours published every 150 ms (`PUBLISH_EVERY`), a Markdown file parsed on a worker, Mermaid with a time limit on its layout.
 - **Requests to services** (`curl`) can be stopped (`forge::curl_request_stoppable`, the AI requests); the background
   fetch runs with prompts forbidden, so it never waits for an answer.
 - **On exit** (`on_exit`): the settings are saved, a passphrase and the secrets get up to 2 seconds each to reach the

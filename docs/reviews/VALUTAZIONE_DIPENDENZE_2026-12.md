@@ -240,7 +240,8 @@ uguali a oggi. La seconda chiederebbe di gestire i diagrammi che falliscono e di
 
 **Deciso da Matteo il 21/12: 0.35, in fondo**, dopo gli altri aggiornamenti, con `parity-svg` e `layout-dagre`. Non è urgente:
 nessun avviso di sicurezza riguarda `merman`, e il guadagno è stare su una versione mantenuta invece che tre minori
-indietro. Il passaggio a Shoal e all'SVG compatto è un lavoro a sé, da fare solo se i disegni ne guadagnano.
+indietro. **Preso il 23/12** con una terza feature, `rough-svg`, e la lettura come Mermaid 12: con le due sole feature
+alcuni diagrammi validi non si disegnavano più (roadmap, *La 0.35*, punto 4). Il passaggio a Shoal e all'SVG compatto è un lavoro a sé, da fare solo se i disegni ne guadagnano.
 
 ## Proposta e decisioni
 

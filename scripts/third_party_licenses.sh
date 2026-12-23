@@ -25,30 +25,56 @@ mkdir -p "$(dirname "$out")"
 (cd "$root" && cargo about generate --frozen --fail --workspace \
   -c packaging/about.toml -o "$out" packaging/about.hbs)
 
-# merman-render (the Markdown preview's Mermaid diagrams) carries code translated from Mermaid,
-# D3, fmin and others: its THIRD_PARTY_NOTICES.md and the license files it lists ship too, which
-# cargo-about, reading only the crate's own license, leaves out.
-merman_version=$(awk '/^name = "merman-render"$/ { getline; gsub(/"/, "", $3); print $3 }' "$root/Cargo.lock")
-merman_dir=""
-for dir in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/merman-render-"$merman_version"; do
-  [ -f "$dir/THIRD_PARTY_NOTICES.md" ] && merman_dir=$dir
+# The merman and dugong crates (the Markdown preview's Mermaid diagrams) carry code translated from
+# Mermaid, Dagre, D3, DOMPurify and others: the THIRD_PARTY_NOTICES.md of each one built into
+# CtrlGit and the license files it lists ship too, which cargo-about, reading only the crate's own
+# license, leaves out. The same license file in several crates is written once.
+crates=$(cd "$root" && cargo tree --frozen -p ctrlgit -e normal --target all --prefix none -f '{p}' \
+  | awk '$1 ~ /^(merman|dugong)/ { sub(/^v/, "", $2); print $1 "-" $2 }' | LC_ALL=C sort -u)
+noticed=""
+license_files=()
+for crate in $crates; do
+  crate_dir=""
+  for dir in "${CARGO_HOME:-$HOME/.cargo}"/registry/src/*/"$crate"; do
+    [ -d "$dir" ] && crate_dir=$dir
+  done
+  if [ -z "$crate_dir" ]; then
+    echo "$crate sources not found: run cargo fetch --locked" >&2
+    exit 1
+  fi
+  [ -f "$crate_dir/THIRD_PARTY_NOTICES.md" ] || continue
+  noticed="$noticed $crate"
+  {
+    printf '\n================================================================================\n'
+    printf '%s: components it carries\n' "$crate"
+    printf '================================================================================\n'
+    cat "$crate_dir/THIRD_PARTY_NOTICES.md"
+  } >> "$out"
+  files=$(find "$crate_dir/THIRD_PARTY_LICENSES" -type f | LC_ALL=C sort)
+  while read -r file; do
+    license_files+=("$file")
+  done <<< "$files"
 done
-if [ -z "$merman_version" ] || [ -z "$merman_dir" ]; then
-  echo "merman-render $merman_version sources not found: run cargo fetch --locked" >&2
-  exit 1
-fi
-{
-  printf '\n================================================================================\n'
-  printf 'merman-render %s: components it carries\n' "$merman_version"
-  printf '================================================================================\n'
-  cat "$merman_dir/THIRD_PARTY_NOTICES.md"
-  find "$merman_dir/THIRD_PARTY_LICENSES" -type f | LC_ALL=C sort | while read -r file; do
+case "$noticed" in
+  *" merman-render-"*) ;;
+  *)
+    echo "merman-render carries no THIRD_PARTY_NOTICES.md: look where its notices are now" >&2
+    exit 1
+    ;;
+esac
+written=""
+for file in "${license_files[@]}"; do
+  name=${file##*/THIRD_PARTY_LICENSES/}
+  key="$name:$(cksum < "$file" | tr ' ' '-')"
+  case " $written " in *" $key "*) continue ;; esac
+  written="$written $key"
+  {
     printf '\n--------------------------------------------------------------------------------\n'
-    printf '%s\n' "${file#"$merman_dir"/}"
+    printf 'THIRD_PARTY_LICENSES/%s\n' "$name"
     printf -- '--------------------------------------------------------------------------------\n'
     cat "$file"
-  done
-} >> "$out"
+  } >> "$out"
+done
 
 # The file and folder icons (crates/ctrlgit-ui/assets/material-icons) are SVGs of Material Icon
 # Theme, copied by scripts/material_icons.py: data, not a crate, so cargo-about does not see them.

@@ -37,6 +37,11 @@ and stops if the section is missing.
 - **Syntax colours** come from newer grammars: `async` and `await` are coloured in Rust, Kotlin's types, functions and
   variables are, quoted values in CSV files take the colour of their column, and Caddyfile, CUE and COBOL files have
   colours.
+- **The Mermaid diagrams of the Markdown preview are drawn by `merman` 0.13**, and look as they did but for small
+  details, such as the circle of *zero* in an ER diagram, now hollow. A few sources with a syntax error that were drawn
+  all the same (a subgraph's title with parentheses and no quotes, `::` in the text of a state's transition,
+  `&lt;&lt;interface&gt;&gt;` for `<<interface>>` in a class diagram), and that Mermaid itself refuses, now show their
+  code with the reason.
 
 ### Fixed
 - **A JavaScript, HTML or Svelte file with a comment right after an expression (`a /* note */`) no longer stops the
@@ -57,6 +62,10 @@ and stops if the section is missing.
   also listed as untracked.
 - **An executable file replaced by a symbolic link** is listed as a type change (`T`), as git lists it, not as
   modified.
+- **Flowcharts whose names hold `/`, `:` or `*`** (`api/server --> core`, `app:build --> test`) are drawn in the
+  Markdown preview instead of showing a syntax error; the cylinders and the framed boxes of a diagram with
+  `look: handDrawn` are no longer white blocks, and a class with nested generics (`List~List~Person~~`) shows its whole
+  name.
 
 ## [0.34.1] - 2026-12-22
 
