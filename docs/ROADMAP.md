@@ -204,7 +204,48 @@ Tra parentesi, i client che ce l'hanno.
      chiave della 0.34.1) e quelle nuove le legge `ssh-keygen`. Binario release Linux: 103,83 → 103,91 MB (80,43 → 80,51
      senza simboli).
      **Non misurato**: il Cestino di Windows con un antivirus acceso; macOS, dove la suite gira sulla CI dopo il push.
-  4. `merman` 0.13.1 con le feature `parity-svg` e `layout-dagre` (ramo `eval/merman013`), al posto di #10.
+  4. ✅ `merman` 0.13.1 (al posto della PR #10), fatto il 23/12/2026, con le feature `parity-svg`, `layout-dagre` e, in
+     più rispetto alla valutazione, `rough-svg`; i sorgenti si leggono come Mermaid 12
+     (`CompatibilityPolicy::Mermaid12`). Con le sole due feature e la lettura di Mermaid 13, che è la predefinita,
+     diagrammi validi che oggi si disegnano erano rifiutati (`look: handDrawn`, `layout: elk`, `flowchart-elk`, le
+     ancore YAML nel front matter) e i bordi delle classi si schiarivano. Il motore ELK (EPL-2.0) resta fuori: chi lo
+     chiede ha Dagre, come prima. **Confronto** con la 0.10 su 4 431 diagrammi dei dieci tipi (2 378 da README pubblici,
+     gli altri dalla documentazione e dai test di Mermaid), pixel per pixel, tema scuro; gli undici della valutazione e
+     48 casi realistici anche col chiaro:
+
+     | | README pubblici | Mermaid |
+     | :--- | :--- | :--- |
+     | si disegnavano e non più | 7, tutti rifiutati anche dal parser di Mermaid 12.4.1 | 57, idem (`&lt;&lt;interface&gt;&gt;` nelle classi) |
+     | non si disegnavano e ora sì | 21, tutti validi (nomi con `/`, `:`, `*`) | 1 |
+     | disegnati da tutte e due, identici | 2 059 su 2 268 | 1 552 su 1 940 |
+
+     Dei 209 pubblici diversi, 127 sono ER: il pallino dello *zero* ora è vuoto invece che del colore dei nodi, scelta
+     della libreria. Gli altri 82 differiscono di poco: 79 flowchart di frazioni di pixel alle frecce, due sequenze e
+     una classe. Fra i test di Mermaid si vedono correzioni: cilindri `handDrawn` che erano blocchi bianchi, classi con
+     generici annidati, ER con relazioni dentro un gruppo, i colori dei temi scritti nel sorgente. **Tempi** (Linux,
+     release, mediane di 3 giri alternati, dal sorgente ai pixel):
+
+     | | 0.10 | 0.13.1 |
+     | :--- | :--- | :--- |
+     | gli undici diagrammi piccoli | 4,0–10,2 ms | 3,7–9,3 ms |
+     | flowchart di 100 nodi e 140 archi; albero di 200 nodi | 262; 290 ms | 159; 110 ms |
+     | 40 classi; 40 tabelle ER; 50 stati | 157; 597; 176 ms | 117; 225; 112 ms |
+     | classi, stati e journey da 64 KB | fermati a 4 s | disegnati in 1,1; 0,9; 1,7 s |
+
+     66 casi ostili (errori di sintassi, tipi non supportati, annidamenti di migliaia di livelli, 64 KB per tipo):
+     nessun panic, nessun processo caduto, il motivo sotto il codice; dove il limite di 4 s scatta, il disegno si ferma
+     entro 30 ms (visto in debug a macchina carica: in release nessuno dei casi ci arriva più). **Binario** release
+     Linux: 103,93 → 105,97 MB (80,53 → 82,03 senza simboli), di cui 0,68 MB (0,60) `rough-svg`. Compilazione dei test
+     da zero: 15 e 14 minuti, con altro lavoro sulla macchina. `scripts/third_party_licenses.sh` raccoglie ora le note
+     di tutti i crate `merman-*` e `dugong*`: la libreria si è divisa e quelle di `merman-render` non bastavano più
+     (quelle di Dagre, graphlib, DOMPurify e sanitize-url mancavano già prima). **Suite**: Windows 3 554
+     superati, 0 falliti; Linux 3 674 e 1 fallito, il test instabile dell'editor (voce sua, sotto), passato nel giro
+     prima. **Non misurato**: macOS, dove la suite gira sulla CI dopo il push; i tempi di disegno su Windows. **Trovato,
+     c'era già** (riga **Differs** di `diff.mermaid-diagrams`;
+     `docs/spec/roadmap.md`, *Not planned*, con il suo «Done when»): passare dal disegno ai pixel non ha limite di tempo
+     (35 s per un `gitGraph` da 64 KB, uguale con le due versioni); un tipo non supportato, più di 500 archi e una
+     formula `$$…$$` sono rifiutati con le parole della libreria (*enable the … Cargo feature*); cinese, giapponese,
+     coreano, arabo ed emoji sono quadratini vuoti.
   5. I6 e I7, il resto (voce *Correzioni della revisione mirata della 0.34*, *Media priorità*).
   5b. I5, il resto (stessa voce), in un commit suo: *Check Out Pull Request* con la CLI del servizio e *Update Submodule*
      non cancellano più la cartella di un repository annidato dove il commit d'arrivo ha un file. Deciso da Matteo il
@@ -345,6 +386,12 @@ Tra parentesi, i client che ce l'hanno.
   firmati (run `50594138667`); sul nodo Windows e su Linux si leggono in process. Se succede anche sui Windows degli
   utenti, è un processo git in più a ogni pagina del grafo. **Fatto quando** la causa è nota e corretta, o scritta qui
   con il perché non serve. **S–M**.
+
+- [ ] **Il test instabile `an_editor_opens_a_file_from_its_folder`** (23/12/2026, fallito una volta su due suite complete
+  su Linux durante il passaggio a `merman` 0.13.1, che non lo tocca): in `crates/ctrlgit-core/src/ops/platform_tests.rs`
+  aspetta che il file `ran` esista, ma la shell lo crea vuoto un istante prima di scriverci, e se la lettura cade in
+  mezzo il test non trova il testo. **Fatto quando** aspetta il contenuto (o lo script scrive altrove e rinomina), come
+  gli altri test di `platform_tests.rs` che aspettano un file, controllati insieme. **S**.
 
 - [x] **Rendere pubblico il repository** — fatto il 16/12/2026 (Matteo, 16/12/2026: dopo la 0.33.0, nella stessa fase dei documenti per
   l'utente allineati al codice, che è fatta: regola R2.9, `docs/spec/user_docs.py` in `check.sh`, `CHANGELOG.md`).

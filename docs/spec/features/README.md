@@ -215,7 +215,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`diff.file-view`](diff.md#difffile-view--show-a-file) | Show a file | View | M3 | Documented |
 | [`diff.markdown-preview`](diff.md#diffmarkdown-preview--markdown-preview) | Markdown preview | View | — | Documented |
 | [`diff.markdown-link`](diff.md#diffmarkdown-link--follow-a-link-of-the-markdown-preview) | Follow a link of the Markdown preview | View | — | Documented |
-| [`diff.mermaid-diagrams`](diff.md#diffmermaid-diagrams--mermaid-diagrams-in-the-markdown-preview) | Mermaid diagrams in the Markdown preview | View | — | Documented |
+| [`diff.mermaid-diagrams`](diff.md#diffmermaid-diagrams--mermaid-diagrams-in-the-markdown-preview) | Mermaid diagrams in the Markdown preview | View | not planned | Differs |
 | [`diff.image-diff`](diff.md#diffimage-diff--image-diff) | Image diff | View | — | Documented |
 | [`diff.hex-diff`](diff.md#diffhex-diff--hex-diff) | Hex diff | View | M5 | Documented |
 | [`diff.hex-compare`](diff.md#diffhex-compare--compare-two-binaries-byte-by-byte) | Compare two binaries byte by byte | Derivation | — | Documented |

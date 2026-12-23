@@ -1,6 +1,6 @@
 //! Mermaid diagrams in the preview, drawn by `merman` (a pure Rust port: no browser, no
 //! JavaScript, no `mmdc`) into SVG, then by `resvg` into a texture, on a worker thread with a
-//! time limit and a size limit. The diagram takes the theme's colours and the interface's font;
+//! time limit on the layout and a size limit. The diagram takes the theme's colours and the interface's font;
 //! one that can't be drawn stays the code it is, with the reason.
 
 use super::render::PreviewAction;
@@ -336,8 +336,8 @@ fn svg_of(source: &str, colors: &Colors) -> Result<String, String> {
         TextMeasurementPolicy, TextMeasurementProfile, TextMeasurementProfileIdentity,
     };
     use merman::{
-        MermaidEngine, OperationControl, RenderError, RenderOutput, RenderRequest, Renderer,
-        SourcePresentationConfig, SvgEnvironment, SvgRequest,
+        CompatibilityPolicy, MermaidEngine, OperationControl, RenderError, RenderOutput,
+        RenderRequest, Renderer, SourcePresentationConfig, SvgEnvironment, SvgRequest,
     };
     let measurer = DeterministicTextMeasurer::default().with_width_callback(|text, style| {
         let bold = style
@@ -409,9 +409,12 @@ fn svg_of(source: &str, colors: &Colors) -> Result<String, String> {
         "fontFamily": "sans-serif",
         "themeVariables": variables,
     }));
+    // Read as Mermaid 12: as Mermaid 13, a diagram that asks for a layout not built in (`elk`) is
+    // refused instead of laid out with Dagre, and so is a front matter with YAML anchors.
     let renderer = Renderer::new()
         .with_presentation_engine(MermaidEngine::new().with_site_config(config))
-        .with_parse_options(merman::ParseOptions::strict());
+        .with_parse_options(merman::ParseOptions::strict())
+        .with_compatibility_policy(CompatibilityPolicy::Mermaid12);
     let request = SvgRequest {
         environment: SvgEnvironment::deterministic()
             .with_resource_policy(RenderResourcePolicy::interactive())
@@ -488,6 +491,7 @@ pub fn paint(
 }
 
 #[cfg(test)]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 mod tests {
     use super::*;
 
@@ -504,6 +508,7 @@ mod tests {
             "stateDiagram-v2\n    [*] --> Clean\n    Clean --> Dirty: edit\n",
             "erDiagram\n    REPO ||--o{ BRANCH : has\n",
             "gantt\n    dateFormat YYYY-MM-DD\n    section A\n    Task :a1, 2026-11-01, 3d\n",
+            "flowchart LR\n    api/server --> core\n    app:build --> api/server\n",
         ] {
             let (image, size) = draw_now(source).unwrap_or_else(|e| panic!("{source}: {e}"));
             assert!(size.x > 20.0 && size.y > 20.0, "{source}: {size:?}");
@@ -518,6 +523,36 @@ mod tests {
             draw_now("zzzDiagram\n  x\n").unwrap_err(),
             "Not a diagram kind this preview draws"
         );
+    }
+
+    // merman 0.13 refuses these unless it reads them as Mermaid 12 and is built with `rough-svg`.
+    #[test]
+    fn diff_mermaid_diagrams__a_layout_not_built_in_and_a_hand_drawn_look_are_drawn() {
+        const FLOW: &str = "flowchart TD\n    A[Open] --> B{Repo?}\n    B -->|Yes| C[Read]\n";
+        let (_, plain) = draw_now(FLOW).expect("drawn");
+        for front in [
+            "config:\n  layout: elk",
+            "config:\n  layout: tidy-tree",
+            "config:\n  look: handDrawn",
+            "config:\n  themeVariables: &v\n    lineColor: '#ff0000'\n  other: *v",
+        ] {
+            let source = format!("---\n{front}\n---\n{FLOW}");
+            let (image, size) = draw_now(&source).unwrap_or_else(|e| panic!("{front}: {e}"));
+            assert!(image.pixels.iter().any(|p| p.a() > 0), "{front}");
+            assert!(
+                (size - plain).abs().max_elem() < 20.0,
+                "{front}: laid out as without it, {size:?} and {plain:?}"
+            );
+        }
+        draw_now("flowchart-elk TD\n    A --> B\n").expect("the older way to ask for elk");
+        for source in [
+            "classDiagram\n    Repo <|-- Bare\n",
+            "stateDiagram-v2\n    [*] --> Clean\n",
+            "erDiagram\n    REPO ||--o{ BRANCH : has\n",
+        ] {
+            let source = format!("---\nconfig:\n  look: handDrawn\n---\n{source}");
+            draw_now(&source).unwrap_or_else(|e| panic!("{source}: {e}"));
+        }
     }
 
     #[test]

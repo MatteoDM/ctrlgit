@@ -54,8 +54,9 @@ which = "8"
 pulldown-cmark = { version = "0.13", default-features = false }
 # Mermaid diagrams in the Markdown preview (markdown/mermaid.rs): a pure Rust port, the common
 # diagram kinds only, without its ELK layout (EPL-2.0); drawn with resvg, its text with the
-# interface's font, measured with ab_glyph (egui's own font reader)
-merman = { version = "0.10.0", default-features = false, features = ["svg", "diagram-flowchart", "diagram-sequence", "diagram-class", "diagram-state", "diagram-er", "diagram-gantt", "diagram-pie", "diagram-git-graph", "diagram-journey", "diagram-timeline"] }
+# interface's font, measured with ab_glyph (egui's own font reader). `parity-svg` is the SVG resvg
+# reads, `layout-dagre` its layout, `rough-svg` the class borders and `look: handDrawn`
+merman = { version = "0.13.1", default-features = false, features = ["svg", "parity-svg", "rough-svg", "layout-dagre", "diagram-flowchart", "diagram-sequence", "diagram-class", "diagram-state", "diagram-er", "diagram-gantt", "diagram-pie", "diagram-git-graph", "diagram-journey", "diagram-timeline"] }
 resvg = { version = "0.50.0", default-features = false, features = ["text"] }
 ab_glyph = "0.2"
 epaint_default_fonts = "0.37.0"
