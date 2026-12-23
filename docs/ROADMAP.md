@@ -387,11 +387,10 @@ Tra parentesi, i client che ce l'hanno.
   utenti, è un processo git in più a ogni pagina del grafo. **Fatto quando** la causa è nota e corretta, o scritta qui
   con il perché non serve. **S–M**.
 
-- [ ] **Il test instabile `an_editor_opens_a_file_from_its_folder`** (23/12/2026, fallito una volta su due suite complete
-  su Linux durante il passaggio a `merman` 0.13.1, che non lo tocca): in `crates/ctrlgit-core/src/ops/platform_tests.rs`
-  aspetta che il file `ran` esista, ma la shell lo crea vuoto un istante prima di scriverci, e se la lettura cade in
-  mezzo il test non trova il testo. **Fatto quando** aspetta il contenuto (o lo script scrive altrove e rinomina), come
-  gli altri test di `platform_tests.rs` che aspettano un file, controllati insieme. **S**.
+- [x] **Il test instabile `an_editor_opens_a_file_from_its_folder`** — fatto il 23/12/2026 (fallito una volta su due
+  suite complete su Linux durante il passaggio a `merman` 0.13.1, che non lo tocca). Aspettava che il file `ran` esistesse,
+  ma la shell lo crea vuoto un istante prima di scriverci. Ora lo script scrive altrove e rinomina; lo stesso difetto era
+  in `an_editor_with_spaces_in_its_path_and_arguments_starts`, l'altro test di `platform_tests.rs` che aspetta un file.
 
 - [x] **Rendere pubblico il repository** — fatto il 16/12/2026 (Matteo, 16/12/2026: dopo la 0.33.0, nella stessa fase dei documenti per
   l'utente allineati al codice, che è fatta: regola R2.9, `docs/spec/user_docs.py` in `check.sh`, `CHANGELOG.md`).

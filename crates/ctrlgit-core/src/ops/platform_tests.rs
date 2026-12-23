@@ -129,6 +129,25 @@ fn an_editor_command_is_split_as_a_shell_would() {
     std::fs::remove_dir_all(&dir).expect("remove scratch folder");
 }
 
+/// An editor for a test: it writes `print` (a `printf` and its arguments) to `marker`, under
+/// another name first and then renamed. The shell makes a file it redirects to before it writes in
+/// it: a test that waited for `marker` to be there could read it still empty.
+#[cfg(unix)]
+fn editor_that_says(print: &str, marker: &std::path::Path) -> String {
+    let marker = marker.display();
+    format!("#!/bin/sh\n{print} > '{marker}.part' && mv '{marker}.part' '{marker}'\n")
+}
+
+/// What the editor of [`editor_that_says`] wrote, once it did.
+#[cfg(unix)]
+fn said_by_the_editor(marker: &std::path::Path) -> String {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while !marker.is_file() && std::time::Instant::now() < deadline {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+    std::fs::read_to_string(marker).expect("the editor ran")
+}
+
 /// The editor with spaces in its path and an argument starts, and gets the argument.
 #[cfg(unix)]
 #[test]
@@ -137,17 +156,10 @@ fn an_editor_with_spaces_in_its_path_and_arguments_starts() {
     std::fs::create_dir_all(dir.join("My Editor")).expect("folder");
     let program = dir.join("My Editor").join("edit");
     let marker = dir.join("ran");
-    write_executable(
-        &program,
-        format!("#!/bin/sh\nprintf '%s ' \"$@\" > '{}'\n", marker.display()),
-    );
+    write_executable(&program, editor_that_says("printf '%s ' \"$@\"", &marker));
     let command = format!("'{}' --flag", program.display());
     open_in_editor(dir.to_str().expect("UTF-8"), &command).expect("the editor starts");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !marker.is_file() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let given = std::fs::read_to_string(&marker).expect("the editor ran");
+    let given = said_by_the_editor(&marker);
     assert!(given.starts_with("--flag "), "{given}");
     std::fs::remove_dir_all(&dir).expect("remove scratch folder");
 }
@@ -261,21 +273,14 @@ fn an_editor_opens_a_file_from_its_folder() {
     let marker = dir.join("ran");
     write_executable(
         &program,
-        format!(
-            "#!/bin/sh\nprintf '%s|%s' \"$PWD\" \"$*\" > '{}'\n",
-            marker.display()
-        ),
+        editor_that_says("printf '%s|%s' \"$PWD\" \"$*\"", &marker),
     );
     open_in_editor(
         file.to_str().expect("UTF-8"),
         program.to_str().expect("UTF-8"),
     )
     .expect("the editor starts");
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-    while !marker.is_file() && std::time::Instant::now() < deadline {
-        std::thread::sleep(std::time::Duration::from_millis(20));
-    }
-    let given = std::fs::read_to_string(&marker).expect("the editor ran");
+    let given = said_by_the_editor(&marker);
     let (cwd, args) = given.split_once('|').expect("cwd and arguments");
     assert!(cwd.ends_with("dir"), "started in {cwd}");
     assert!(args.ends_with("b.txt"), "{args}");
