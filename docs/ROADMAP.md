@@ -92,8 +92,8 @@ Tra parentesi, i client che ce l'hanno.
 
 - [ ] **La 0.35: dipendenze, I6 e I7, release da GitHub Actions** (decisa da Matteo il 21/12/2026; le prove sono in
   [`reviews/VALUTAZIONE_DIPENDENZE_2026-12.md`](reviews/VALUTAZIONE_DIPENDENZE_2026-12.md), i rami `eval/*` e
-  `~/.cache/ctrlgit-eval` restano finché la 0.35 non li ha usati). Dopo, il periodo d'uso verso la 1.0. In quest'ordine,
-  ognuno nel suo commit:
+  `~/.cache/ctrlgit-eval` restano finché la 0.35 non li ha usati). Dopo, la 0.36 (voce sotto), poi il periodo d'uso verso la
+  1.0. In quest'ordine, ognuno nel suo commit:
   1. ✅ `gix` 0.91 (PR #11, ramo `eval/gix091`), fatto il 22/12/2026. Il rinvio a git della 0.34.1 per i file con
      `working-tree-encoding` è tolto: `UTF-16` con BOM e `ISO-8859-1` si leggono in process ovunque, uguali a git
      (anche su Windows). Le feature `encoding-western`, `encoding-legacy` e `encoding-asian` sono attive **solo su
@@ -213,6 +213,131 @@ Tra parentesi, i client che ce l'hanno.
   6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
 
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
+
+- [ ] **La 0.36: la ricerca, il salto a un commit lontano e il grafo con molte righe caricate** (decisa da Matteo il
+  23/12/2026; misure, rischi e prove in [`reviews/ANALISI_F1_F6.md`](reviews/ANALISI_F1_F6.md), sezioni 2.4, 3 e 8). Sei
+  passi, in quest'ordine; ognuno sta in piedi da solo, e si tolgono dall'ultimo. Se il tempo non basta, si rimanda per primo
+  il 6. I codici D1–D33 sono i difetti dell'[inventario](reviews/ANALISI_F1_F6_dati/inventario.md), parte (e). Le soglie le
+  propone questa voce, con un margine sulle misure dell'analisi; il limite di 50 ms per fotogramma è quello dell'analisi.
+  Prototipi e benchmark sono in `~/.cache/ctrlgit-review/storia-f1f6/`: restano finché il passo 6 non è fatto.
+  1. **La ricerca corretta** (S–M; non dipende da niente). *Find* e l'imbuto seguono una regola sola: tutte le parole in
+     qualunque ordine, la frase esatta fra virgolette (Matteo, 23/12/2026), autore ed email, il codice del commit solo
+     dall'inizio e da 4 caratteri, `since:` e `until:` sulla data d'autore, quella della colonna. *Find* guarda oggetto,
+     autore ed email delle righe caricate e **lo dice** (non nel corpo, non nei nomi di ref, non oltre le righe caricate), e
+     offre l'imbuto, che cerca anche nel corpo e nei nomi di ref. L'imbuto legge git a flusso: il tetto conta i commit
+     **trovati**, non quelli letti, così `author:rossi login` e `regex:` guardano tutta la storia. Un filtro non capito
+     (`since:20260101`, una regex rotta) è detto, non ignorato; `regex:` tiene le maiuscole (`\S`); `author:` trova il nome
+     grezzo e quello del `.mailmap`. Difetti: D13 e la parte *Find* di D14. **Rischi**: chi usava l'imbuto con due parole
+     vede più risultati (va nella guida e nel `CHANGELOG.md`); 7 punti su 9 possono sbagliare senza dare errore; leggere
+     tutto in un colpo invece che a flusso occupa centinaia di MB (stimato). **Fatto quando** ogni riga della tabella 1.2 di
+     [`opzione2-ricerca.md`](reviews/ANALISI_F1_F6_dati/opzione2-ricerca.md) la cui ultima colonna non dice «nessuno» ha un
+     test che fallisce sul codice di oggi e passa, oppure, se resta così (accento composto, `perche` per `perché`, hash di
+     un file), una frase nella guida; *Find* e imbuto danno gli stessi commit, fra quelli caricati, tolti quelli che
+     l'imbuto trova solo nel corpo o per un nome di ref; le schede `graph.find` e `graph.filter-search`, la guida e il
+     `CHANGELOG.md` dicono la regola; e, con un test ciascuno:
+     - un aggiornamento con l'imbuto acceso tiene il commit scelto (D13), e chiuderlo resta su quel commit;
+     - Invio va al trovato dopo; il contatore dice che sta cercando finché le righe non sono della domanda;
+     - git che fallisce è detto e non dà *0*; Esc durante una ricerca riporta la storia intera.
+  2. **La ricerca in tutta la storia e il grafo a partire da un commit** (M; dopo il passo 1, di cui usa la regola).
+     L'imbuto legge in process camminando la storia, dà i trovati a mano a mano, conta tutto e si ferma a una lettera nuova,
+     alla chiusura o al cambio di scheda; git resta per *shallow*, grafts, replace, SHA-256, *reftable* e letture in process
+     spente, con lo **stesso** confronto. Da un trovato, da un ramo, dal reflog o da un hash si apre il grafo **da quel
+     commit in giù**, con un avviso e il modo di tornare alla vista intera: mostra ciò che viene prima, non ciò che è venuto
+     dopo. Prototipo: 0,8 s a 300 000 commit e 12 s sul kernel (5 con il commit-graph); il grafo da un commit 1,3 s sul
+     kernel, ovunque sia. **Se la ricerca usa il commit-graph**, valgono le regole della sezione 6 dell'analisi: i controlli di
+     `walk_supported` prima, `core.commitGraph=false` rispettato, un file solo per lettura, aperto, copiato e chiuso, rovinato
+     come assente, i commit che non contiene letti dagli oggetti.
+     Difetti: i salti che non arrivano o caricano troppo (D1–D7, D19, D28, D29, D30) e il tetto dell'imbuto (D22). Tocca lo
+     stesso codice della nota B1 della 9b (*Show Commit* e *Finish* buttano le scelte non salvate): da guardare insieme; la
+     nota resta aperta finché non ha la sua correzione.
+     **Rischi**: due motori che danno risposte diverse; il corpo tagliato a 200 byte nelle righe, dove una parola in fondo non
+     si trova; una ricerca che non si ferma; un commit-graph rovinato che nasconde commit senza errore; 12 punti su 17 in
+     silenzio. **Fatto quando**, con un test per ogni punto tranne le due misure:
+     - una prova a coppie dà gli stessi trovati in process e con git, su storie generate, con più parole, codifiche
+       diverse, *solo*, rami nascosti, *First-Parent* e stash (oggi provato con una parola sola, fuori dall'app);
+     - se la ricerca usa il commit-graph, con il controllo d'integrità del file (circa 0,1 s sul kernel, stimato): un file
+       troncato e uno con un genitore cambiato danno gli stessi trovati di git senza il file;
+     - una parola che trova più di 2 000 commit li conta tutti e ne elenca una pagina, con altre pagine scorrendo (D22);
+     - *Show in Graph* dalla storia di un file e da *Range-Diff*, il genitore nei dettagli, *Finish and Show in Graph*, una
+       voce del reflog, uno stash senza riga e un commit di un ramo nascosto o perso portano tutti il grafo a quel commit,
+       o dicono perché no; un salto non riuscito non resta acceso (D1–D4, D6, D19, D30);
+     - un salto non carica pagine che non portano al commit: con *solo*, rami nascosti o *First-Parent* il conto è della vista
+       mostrata (D5), un commit perso non carica niente (D7), un conteggio mancato è detto o ripiega sul grafo da quel
+       commit (D28);
+     - tenere premuta la freccia nel reflog non avvia un `git rev-list` per voce (D29);
+     - *misura*: una ricerca fermata risponde entro 50 ms senza commit-graph; con il commit-graph, sul kernel, entro 200 ms
+       (obiettivo: nel prototipo 692);
+     - *misura*: un commit della v3.4 del kernel si apre dal risultato in meno di 2 s sul nodo Linux, senza caricare le righe
+       sopra.
+  3. **La prova sul grafo mostrato** (S–M; condizione obbligatoria, decisa da Matteo il 23/12/2026: i passi 4, 5 e 6 non si
+     uniscono se trova anche un solo grafo sbagliato, su Linux o su Windows, e ognuno mostra che la prova si accorge del suo
+     guasto tipico). Azioni a caso su storie generate, e il grafo mostrato confrontato con uno riletto da git e ridisegnato da
+     capo, più un controllo che segue le linee da ogni commit ai genitori. Il codice di partenza è in
+     [`prova_grafo.rs`](reviews/ANALISI_F1_F6_dati/prova_grafo.rs) e [`storie.py`](reviews/ANALISI_F1_F6_dati/storie.py), da
+     adattare; copre in parte la voce *Storia a pagine, casi non provati* (sezione 4). **Rischio**: una prova che passa senza
+     guardare. **Fatto quando** una versione ridotta, con semi fissi, gira nella suite su Linux e Windows, e quella intera
+     (almeno 120 storie da 60 azioni, circa 3 minuti in release) si lancia con un comando scritto in `docs/DEVELOPMENT.md`;
+     passano sul codice di allora; coprono anche worktree collegati, cloni *shallow* poi completati, filtro per cartella e una
+     storia di almeno 5 000 commit; e falliscono con i guasti che si possono fare su quel codice: una pagina arrivata tardi
+     aggiunta lo stesso, una riga tolta, un genitore cambiato, le linee di prima tenute. I guasti del riuso si provano nel
+     passo 4.
+  4. **L'aggiornamento che riusa le righe** (M + M; dopo il passo 3; in più commit: il tipo delle righe, la storia ferma, il
+     riuso). Un aggiornamento completo non rilegge i commit che ha già e non ne tiene due copie; quando la storia non si è
+     mossa tiene righe e linee come sono. Nel prototipo, a 300 000 righe: dopo un commit e alla prima azione dopo aver
+     scorso 3,1 → 1,5 s, dal secondo stage in poi 3,1 → 0,06 s, memoria 560–610 → 283–332 MB. Difetti: D21 (l'impronta non
+     vede `shallow`) e D26 (un commit datato prima del 1970 è fuori posto: provato). **Rischi**: si riusano righe date da
+     git, che ne riscrive i genitori, e mancano commit (senza la protezione la prova dà 456 grafi sbagliati su 1 084); dopo
+     uno stage la selezione salta; 25 punti in silenzio. **Fatto quando** la prova intera non trova grafi sbagliati su Linux
+     e su Windows, e fallisce se si riusano le righe di git o se si tengono linee vecchie; e, con un test ciascuno:
+     - uno stage, anche durante un rebase fermo, tiene la selezione, e dopo *Continue* la selezione segue il commit;
+     - **F5** (*Refresh Repository*) rilegge tutto anche a storia ferma;
+     - un **worktree staccato** che cambia commit sposta la sua etichetta;
+     - in un repository ***reftable*** un commit fatto da CtrlGit e uno fatto nel terminale compaiono senza F5 (l'impronta di
+       oggi non guarda `reftable/`);
+     - il ***Performance Report*** misura un'apertura letta davvero, non le righe tenute;
+     - **lasciata una scheda** oltre la prima pagina, anche con una lettura in corso, le sue righe non restano in memoria
+       (quella ferma alla prima pagina resta pronta, come oggi), e il tetto di ciò che si tiene conta i testi e non solo i
+       puntatori;
+     - dopo un `git fetch --unshallow` nel terminale la storia si completa senza F5 (D21);
+     - le storie generate hanno anche date prima del 1970: quei commit stanno dove li mette `git log`, in cima, e per il resto
+       l'ordine è quello di oggi (D26);
+     - *File precedente / seguente* non copia più tutte le righe sul thread della finestra (`app.rs` clona tutto `RepoState`:
+       basta `working`);
+     - *misura*, con 300 359 commit caricati: dal secondo stage entro 0,15 s su Linux e 0,25 su Windows; la prima azione dopo
+       aver scorso e un commit entro 1,8 e 2,1 s; memoria dopo un commit entro 350 MB. Con la sola prima pagina uno stage e un
+       commit non superano di oltre il 20 % i tempi di oggi (8 e 11–23 ms).
+  5. **La finestra ferma alla prima modifica** (S; dopo il passo 4). Oggi, quando la riga delle modifiche compare o sparisce
+     in un aggiornamento leggero, `update_cache` (`graph/canvas.rs`) rifà tutte le linee sul thread della finestra: 64 ms a
+     50 000 righe, **1,1 s a 300 000, 15 s sul kernel** (misurato). Le linee si rifanno sul thread dell'aggiornamento. Da
+     provare prima l'alternativa: i file subito, le linee dopo.
+     Difetto: D18 (il menu di un commit cerca un merge fra tutte le righe a ogni fotogramma).
+     **Rischi**: nel prototipo la modifica appare dopo 1,2 s, e con lei l'elenco dei file; da solo, senza il passo 4,
+     costerebbe un aggiornamento intero (3,1 s). **Fatto quando**:
+     - la prova intera non trova grafi sbagliati su Linux e su Windows, e fallisce se le linee di prima restano quando la riga
+       delle modifiche compare o sparisce (nel prototipo questo guasto non si vedeva, perché il disegno le rifaceva sul thread
+       della finestra: va tolto anche quel secondo controllo);
+     - a 300 359 righe nessun fotogramma della prima modifica supera 50 ms sui due nodi, e l'elenco dei file arriva entro
+       1,4 s su Linux e 1,6 su Windows (oggi 1,1 e 1,2–1,3, a finestra bloccata), subito se l'alternativa regge;
+     - un test controlla che le linee non si rifacciano sul thread della finestra, e uno che il menu di un commit guardi solo i
+       suoi genitori (D18).
+  6. **Le pagine che crescono** (S; dopo il passo 4; **la prima da rimandare**). Una pagina raddoppia, da 500 a 16 000
+     righe, solo mentre si scorre di continuo, e chi la legge sveglia la finestra. *Fine* premuto a 300 000 commit: 21,6 →
+     3,6–3,9 s su Linux, 25,8–26,0 → 4,5 su Windows. Difetto: D23, le riletture intere per le date invertite: con pagine più
+     grandi sono meno, a toglierle è l'ordine calcolato, dopo la 1.0. **Rischi**: più righe caricate, e da lì ogni commit
+     costa di più; 12 punti in silenzio; il fotogramma di una pagina su Windows passa da 32 a 38 ms, 43 con *Find* aperto;
+     una pagina dura di più di oggi, e un clic nel mezzo aspetta. **Fatto quando**:
+     - la prova intera non trova grafi sbagliati su Linux e su Windows, e fallisce se si aggiunge una pagina arrivata tardi;
+     - *Fine* premuto a 300 359 commit arriva in fondo entro 5 s su Linux e 6 su Windows, e nessun fotogramma supera 50 ms sui
+       due nodi, anche con *Find* aperto;
+     - la rotella è provata nella finestra vera, 10 000 righe di seguito: la somma delle soste non è più lunga di oggi e
+       nessuna supera 0,5 s;
+     - con un test ciascuno: una pagina e un aggiornamento che si incrociano non tolgono righe; un clic su un commit lontano
+       con una pagina in arrivo non rilegge tutto; un commit fra le righe caricate e il limite si carica (il conto parte dalle
+       righe, non da `commit_limit`); tornando su una scheda la pagina è di 500 righe; una rilettura lunga non azzera la
+       crescita; entrando in un filtro per cartella il limite torna quello iniziale, e uscendo si ritrova quello di prima.
+
+  **Non misurato** in tutta la 0.36: Windows con un antivirus acceso, macOS, Chromium. **Fatto quando** i passi 1–5 sono uniti
+  con i loro «Fatto quando», il 6 è unito o rimandato qui con il motivo, e la 0.36 è uscita. **L**.
 
 - [ ] **Le firme del grafo lette con `git` sul runner Windows di GitHub** (21/12/2026, trovato correggendo il test
   instabile `e2e_a_repository_that_no_longer_exists_is_forgotten` per la 0.34.1): lì `inproc::signed_commits` ha
@@ -1147,62 +1272,76 @@ Sicurezza e flusso:
   senza avviso.
 
 Repository enormi (dal piano Bitbucket, PR e repository enormi):
-- [ ] **Storia molto lunga** (piano [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md)):
-  il caricamento fino in fondo al kernel è passato da 261 s a 54 s (nel `CHANGELOG.md`).
-  **La milestone dopo la 0.34** (analisi del 17/12/2026 di Client N e Client O, due client che aprono il kernel e
-  arrivano al primo commit in pochi istanti; scelta di Matteo lo stesso giorno; numeri, fonti e codice letto in
-  [`reviews/ANALISI_STORIA_GRANDE_0.34.md`](reviews/ANALISI_STORIA_GRANDE_0.34.md)). I passi 1 e 2 dell'analisi sono nella
-  fase 6a del piano 0.34 (i commit ISO-8859-1 letti in-process, le righe più leggere). Misure sul kernel (1 510 630
-  commit al clone, nodo Linux): oggi un milione di righe in 85–87 s e 1,58 GB, poi ci si ferma a 1,25 milioni.
-  - **F1, l'ordine dal commit-graph** (M, rischio medio). Le date prese dal commit-graph non fanno guadagnare niente
-    (12,3 µs per commit la camminata di oggi, 12,2 con le date del commit-graph: il testo va decompresso comunque,
-    9,5 µs). Il guadagno vero è un altro: nel kernel 7
-    coppie figlio/genitore hanno le date invertite a più di 10 000 righe (`MAX_LOOKAHEAD`), e ognuna fa scattare
-    `misplaced` e una rilettura completa (`Reload`) delle righe già caricate (righe 30 377, 672 814, 784 815, 792 719,
-    1 041 390, 1 087 015, 1 436 180): dalla seconda in poi, oltre le 600 000 righe, sono **pause di 13–30 s** a chi
-    scorre (misurate) e picchi di memoria (due copie delle righe insieme: 4,5–5 GB, stima); la prima costa circa 0,4 s
-    (stima). Il commit-graph c'è spesso senza che l'utente l'abbia chiesto: la manutenzione automatica di git lo
-    scrive dopo una fetch (comparso sul clone del kernel durante la prova, non verificato). L'ordine «figli prima dei genitori» calcolato dal commit-graph
-    (0,71 s per tutto il kernel, una ventina di MB) le toglie, dà subito il totale dei commit e la posizione di
-    un commit non ancora caricato (il `rev-list --count --all ^<hash>` sparisce del tutto, nemmeno in background:
-    la fase 6a della 0.34 lo toglie già dal thread della finestra) e le prime righe con la camminata limitata dalle
-    generazioni. L'ordine diventa quello di `git log --date-order` dove le date sono
-    invertite (oggi è un riordino nostro che non corrisponde a nessun comando): QA11 cambia riferimento per l'ordine del
-    grafo (`git rev-list --date-order`; ahead/behind e i commit del push no), i test di QA12 sul `Reload` per
-    `misplaced` perdono l'oggetto. Il
-    percorso con git resta com'è (`--date-order` costa 1,06 s per 1 000 righe con commit-graph, 11,5 s senza). Senza
-    commit-graph, shallow, grafts, replace refs, in-process spento: il modello di oggi. Su Windows il file si apre a
-    ogni lettura e non si tiene mappato (git gc non potrebbe cancellarlo); `core.commitGraph=false` si rispetta.
-    **Fatto quando** sul kernel con il commit-graph le prime righe arrivano sotto circa mezzo secondo e lo scorrimento
-    fino in fondo non ha più pause di rilettura; senza commit-graph resta il modello a pagine di oggi (il criterio
-    "sotto mezzo secondo anche senza commit-graph" della voce di prima si lascia: senza il file serve leggere gli
-    oggetti, circa 18 s per un indice).
-  - **F2, le pagine in catena** (S–M): oggi il thread della storia lavora il 55% del tempo, perché la pagina dopo parte
-    solo quando la finestra ha preso quella prima; lettura in anticipo, corsie in parallelo al testo, testo su 2–3
-    thread. Vale anche nel modello a pagine.
-  - Stima con i passi 1 e 2 e F1+F2: il kernel fino all'ultima riga in 25–35 s, **1,8–2,1 GB** (stime dalle misure:
-    oggi circa 1 570 byte vivi a riga, di cui testo 440, struttura `Row` 330, corsie 240, `hash_to_idx` 100 e circa
-    460 non attribuiti; la parte sicura del passo 2 toglie circa 136 byte, gli hash compatti 250–330, F1 circa 50).
-    Basta a chi scorre (già oggi si caricano circa 20 000 righe al secondo, misurato fino a 500 000: più di quanto scorra
-    una persona), non a chi cerca: arrivare al 2015 (riga 1 014 000 circa) resterebbe sui 20 s (stima).
-  - **Da decidere dopo aver misurato F1+F2: F3–F6, il modello a indice** come Client N e Client O (indice compatto di
-    tutta la storia, testo solo per le righe in vista): *Fine* in meno di 1 s e 0,1–0,15 GB a qualsiasi profondità
-    (stime). F3, la storia intera a blocchi (L, rischio alto: circa 60 punti del codice usano le righe; scorrimento
-    tenuto come riga più scostamento oltre circa 600 000 righe; *Load more* e `initialLoadCommits` spariscono); F4,
-    *Find in Graph* su tutta la storia (M); F5, un indice per vista (M); F6, il refresh (S–M). Le quattro scelte, con
-    il consiglio dell'analisi: la ricerca come scansione in-process in background, annullabile, con la stessa
-    `CommitSearchQuery::matches` (3,45 s sul kernel con 6 thread); segnaposto per autore, messaggio e data finché il
-    blocco arriva (2–4 ms per 256 righe), con lettura in anticipo; un indice ricostruito a ogni cambio di vista (0,7 s
-    nel caso peggiore, ordine identico a git); senza commit-graph il modello a pagine più il riquadro *Speed Up*
-    (scriverlo noi toccherebbe il repository dell'utente). F3 vale se resta l'obiettivo «il kernel fino in fondo in un
-    attimo su un portatile da 8 GB». Con F3 si decide anche il resto delle righe compatte: hash e genitori come tipo
-    compatto (L, rischio medio: SHA-256, hash abbreviati, percorsi a ogni fotogramma); prima si misurano i circa 460
-    byte a riga non attribuiti, estendendo la riga CHECK di `e2e_tests/bench.rs`, perché pesano più degli hash.
+- [ ] **Storia molto lunga** (piano [`reviews/PIANO_CARICAMENTO_STORIA.md`](reviews/PIANO_CARICAMENTO_STORIA.md); analisi
+  del 17/12/2026 in [`reviews/ANALISI_STORIA_GRANDE_0.34.md`](reviews/ANALISI_STORIA_GRANDE_0.34.md), **ricontrollata e
+  corretta** il 23/12/2026 in [`reviews/ANALISI_F1_F6.md`](reviews/ANALISI_F1_F6.md)). Caricare il kernel fino all'ultima
+  riga (1 510 633) prende 279 s nella misura della 0.34 (QA12) e 302 s il 23/12, differenza non spiegata; i 54 s scritti qui
+  prima sono di 700 000 righe, non di tutto il kernel.
+  - **F1 e F2 da sole non si fanno** (consiglio dell'analisi; Matteo ha scelto al loro posto i sei passi, voce
+    *La 0.36*).
+    Insieme fanno il kernel in 46 s nel benchmark, non nei 25–35 stimati, ma a 300 000 commit nella finestra vera si sentono
+    poco (dal 6 al 21 % secondo il gesto).
+  - **Dopo la 1.0, il modello a indice: F1 e F3–F6 insieme, al posto del modello di oggi e non accanto.** In memoria resta
+    l'ossatura della storia (codice, genitori, data) e il testo si legge per le righe in vista. Stime dai pezzi misurati, sul
+    kernel: *Fine* in circa 2 s e circa 0,2 GB; senza il commit-graph 18–19 s in più a ogni apertura. Costo: 138 punti del
+    codice su 152 (F3 da sola 117, non i circa 60 di prima), 97 dei quali possono sbagliare senza dare errore. L'ordine delle
+    righe resta quello di oggi, calcolato dal commit-graph o dagli oggetti (provato identico): QA11 non cambia. Le regole per
+    il file (*shallow*, grafts, file rovinato, commit che non contiene) sono nella sezione 6 dell'analisi. Dell'analisi del
+    17/12 restano validi lo scorrimento a riga più scostamento oltre circa 600 000 righe, i segnaposto e i circa 460 byte a
+    riga non attribuiti.
+    **Rischio più grave**: agire sul commit sbagliato (la selezione passa a un altro, un cherry-pick ne salta). I commit si
+    riconoscono sempre dal codice, mai dal numero di riga. Della 0.36 sopravvivono la ricerca e, in parte, le righe condivise;
+    le pagine e il rimedio al blocco no.
+    **Prima di tutto** si prova, in un ramo, se un elenco leggero solo regge tutte le viste, anche quelle lette da git
+    (filtro per cartella, *shallow*, SHA-256): se no, i modelli restano due e i vincoli raddoppiano. **Fatto quando** la prova
+    sul grafo mostrato (passo 3 della 0.36) passa sul modello nuovo, il codice delle pagine non c'è più, e sul kernel *Fine*
+    e il salto a un commit stanno sotto 3 s con il commit-graph. **L**, rischio alto.
 
   Restano anche: decidere se chiedere le firme di più schermate in un solo `git log --no-walk %G?`
   (oggi uno per schermata con un commit firmato: 516 in una corsa di 700 000 righe; `graph/canvas.rs` mette in
   `signatures_wanted` le righe in vista, `app/messages.rs` le chiede a blocchi di 128); e il percorso
   con git, dove ogni pagina è `git log --skip=N` (566 ms a N = 1 000 000).
+
+- [ ] **Una scheda dove si è scorso resta pronta** (analisi F1–F6, 23/12/2026; dopo il passo 4 della 0.36). Oggi
+  `app/repo_tabs.rs` tiene solo le schede ferme alla prima pagina: al ritorno sulle altre si rilegge tutto, 3,1 s a 300 000
+  righe (letto; tempo misurato sull'aggiornamento). Matteo scende spesso molto in basso. **Fatto quando** tornare su una scheda
+  dove si è scorso non rilegge la storia, e 16 schede grandi stanno sotto un tetto di memoria deciso con la misura.
+  Cambia il criterio del passo 4 sulla scheda lasciata: il suo test va aggiornato qui. **S–M**.
+- [ ] **Difetti trovati leggendo il codice del grafo** (23/12/2026, [inventario](reviews/ANALISI_F1_F6_dati/inventario.md),
+  parte (e), con file e riga; letti, non riprodotti nell'app salvo dove è scritto). Qui quelli che nessun passo della 0.36
+  tocca, dal più utile; gli altri sono nei passi della voce *La 0.36*. **S** ciascuno. Eccezione alla regola delle schede
+  (un difetto con una scheda vive nella sua riga **Differs**): `branch.fast-forward`, `large-repo.write-commit-graph`, la
+  scheda di *Search Code* e, per D1, `graph.load-more` dicono il contrario del codice e non hanno ancora la riga. Da
+  decidere (Matteo o la regia, prima del passo 1 della 0.36) se aggiungerla, con la milestone che richiede, o correggere
+  prima il difetto.
+  1. **D27, impostazioni, guida e scheda dicono che il grafo usa il commit-graph**, e in process non lo apre mai
+     (`settings/large_repos.rs`, `docs/USER_GUIDE.md`, `large-repo.write-commit-graph`; regola R2.9). **Fatto quando** i tre
+     testi parlano di `git log` e della storia di un file, non del grafo.
+  2. **D12, *Search Code* su un commit scelto ma non caricato cerca in HEAD** (`code_search_target`). **Fatto quando** cerca
+     nel commit scelto, con un test.
+  3. **D8, D9, D15, la selezione con commit fuori dalle righe caricate**: con tre scelti e due caricati i dettagli mostrano
+     il confronto fra i due; *Cherry-pick*, *Revert* e *Copy* saltano i non caricati, che il titolo conta; frecce e
+     *Shift*+clic ripartono dalla prima riga o prendono solo il cliccato. **Fatto quando** il confronto (D8) e
+     *Cherry-pick*, *Revert* e *Copy* (D9) agiscono su tutti i commit scelti o dicono quali lasciano fuori, e frecce e
+     *Shift*+clic partono dal commit scelto, caricandolo, o dicono perché no (D15): un test ciascuno.
+  4. **D14 (la parte di *Compare*), D31, D33, la scelta della revisione in *Compare***: guarda solo le righe caricate senza
+     dirlo, prende i primi 60 trovati e solo dopo li ordina, e passa 7 caratteri del codice, che su milioni di oggetti possono
+     essere ambigui (quest'ultimo da riprodurre; vale anche per *Compare with HEAD* del menu di un
+     commit). **Fatto quando** ordina prima di tagliare, dice dove ha guardato e passa il
+     codice intero, con un test.
+  5. **D32, modifiche scelte più un commit: il pannello direbbe *2 Commits Selected*** (da riprodurre). **Fatto quando** un
+     test lo riproduce ed è corretto, o è scritto qui che non succede.
+  6. **D20, *Export Commit As Patch* di un merge non caricato non avvisa** che è un merge (solo dal reflog). **Fatto
+     quando** la nota c'è, con un test.
+  7. **D17, i commit che arrivano in cima fanno scendere le righe sotto gli occhi**, senza compensazione. **Fatto quando**
+     Matteo decide se la vista deve restare ferma, e in quel caso un test lo prova.
+  8. **D11 (la scheda), `branch.fast-forward` dice «hidden otherwise»**, ma quando la parentela non è nota la voce c'è.
+     **Fatto quando** la scheda lo dice.
+
+  **Scelte volute, non difetti**: D10 e D11, riscrittura, *Fast-forward*, *Merge* e *Rebase* offerti quando dalle righe
+  caricate non si sa (git rifiuta se non si può, e nasconderli toglierebbe azioni valide); D16, al ritorno su una scheda un
+  commit che potrebbe essere più in basso resta selezionato. **Smentiti**: D24, uno stash nascosto per nome (l'app passa solo
+  il codice); D25, l'ordine di un cherry-pick di più commit preso dalle righe (lo decide git).
 
 Pull request e CI (dallo stesso piano):
 - [ ] PR da un fork su Azure DevOps (serve `forkSource` con l'id del repository); oggi rimanda a
