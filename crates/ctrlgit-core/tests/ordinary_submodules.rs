@@ -466,3 +466,42 @@ fn repo_trust__an_ordinary_sparse_checkout_with_submodules_asks_nothing() {
     assert_eq!(left, NotEntered::default());
     assert!(matches!(refresh(&repo), RefreshOutcome::Full(_)));
 }
+
+/// A folder the user may not read (the data of a container, another user's) asks nothing, while
+/// submodules come, are fetched and go beside it.
+#[cfg(unix)]
+#[test]
+fn repo_trust__a_folder_of_another_user_asks_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let area = area("not_ours");
+    let dir = &area.dir;
+    let (lib, lib_bare) = with_remote(dir, "lib");
+    let (up, up_bare) = with_remote(dir, "up");
+    let repo = dir.join("repo");
+    git(dir, &["clone", "-q", &url(&up_bare), s(&repo)]);
+    let data = repo.join("data/db");
+    std::fs::create_dir_all(data.join("base")).unwrap();
+    std::fs::write(repo.join(".git/info/exclude"), "/data/\n").unwrap();
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o000)).unwrap();
+    git(
+        &up,
+        &["submodule", "--quiet", "add", &url(&lib_bare), "lib"],
+    );
+    git(&up, &["commit", "-qm", "lib"]);
+    git(&up, &["push", "-q", "origin", "main"]);
+    assert!(commands_run_by(s(&repo)).is_empty());
+    ops::pull(s(&repo), PullMode::Merge, MERGE).expect("pull");
+    ops::update_submodules(s(&repo), None, true).expect("cloned");
+    assert!(matches!(refresh(&repo), RefreshOutcome::Full(_)));
+    let two = commit(&lib, "lib.txt", "two");
+    git(&lib, &["push", "-q", "origin", "main"]);
+    git(&up.join("lib"), &["fetch", "-q"]);
+    git(&up.join("lib"), &["checkout", "-q", &two]);
+    git(&up, &["commit", "-qam", "lib two"]);
+    git(&up, &["push", "-q", "origin", "main"]);
+    let left = ops::fetch(s(&repo), false).expect("fetch");
+    assert_eq!(left, NotEntered::default());
+    git(&repo.join("lib"), &["cat-file", "-e", &two]);
+    assert!(commands_run_by(s(&repo)).is_empty(), "opened again");
+    std::fs::set_permissions(&data, std::fs::Permissions::from_mode(0o755)).unwrap();
+}

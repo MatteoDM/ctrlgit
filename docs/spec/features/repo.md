@@ -987,8 +987,9 @@ them and asks.
   byte, those in a folder outside a sparse checkout's cone too when it is on disk. The check never downloads: a tree a
   partial clone lacks is not asked for, the folders on disk are looked at instead. A submodule whose files include others or whose `.git` is a link, or whose settings git may read in another way on its
   own (a format or an extension that changes the read, settings per worktree, a file git cannot parse), is asked with a
-  git of its own, and nothing is taken from a git that failed. A read that fails counts as running something, and so
-  does, on Linux, a `.git` that leads through `/proc` (the file or link itself, or the `commondir`, `config`,
+  git of its own, and nothing is taken from a git that failed. A read that fails, in whole or in part, counts as
+  running something, and so does, on Linux, a `.git` that leads through `/proc` (the file or link itself, or the
+  `commondir`, `config`,
   `config.worktree`, `hooks`, `modules`, `branches` or `remotes` in it, one hook, one file of `branches/` or
   `remotes/`, a `core.worktree`, a submodule's `.git` or Git folder: `gitdir::leads_through_proc`): `/proc/self/cwd`
   is another folder for each program, so what CtrlGit reads there is not what git runs, and an answer is never kept
@@ -1003,18 +1004,24 @@ them and asks.
   read.
   **A nested repository that becomes a submodule** (`trust_nested.rs`): once a repository opened without the question,
   a thread lists every folder of its working tree, the ignored ones too, and reads what each nested repository that is
-  not a submodule would run, as the check reads a submodule. With none that runs anything git is left alone. With one,
+  not a submodule would run, as the check reads a submodule. On Windows junctions are followed, as git does (at most
+  20 000 folders outside the working tree). With all of it known and none that runs anything git is left alone. Else,
   until the repository is trusted: a git command that may enter a submodule is refused before it starts when the index,
   or a commit that `HEAD`, a reference, their reflogs or the command itself lead to, has a submodule at that folder (one
-  `git log --all --reflog --raw` of the folder, again only when a reference moved): *Nothing was changed: the submodule
+  `git log --raw` of the folder, then only of the commits not looked at before): *Nothing was changed: the submodule
   '<path>' has settings or hooks of its own that run commands (trust this repository first)*, and the question follows;
   a refresh whose index has one reads nothing and asks; a pull runs in steps (`sync.pull`), a pull request is checked
   out with git and not with its CLI (`pr.checkout`), the submodules are updated level by level (`submodule.update`), and
-  every git gets `submodule.recurse=false`, `merge.directoryRenames=false` and `diff.submodule=short`. A repository the
-  user embeds, or adds as a submodule, in CtrlGit is not asked about: it was looked at then. One that comes to the
-  working tree while the repository is open is looked for at the next opening. No git of CtrlGit fetches inside the
-  submodules by itself (`-c fetch.recurseSubmodules=false`): `sync.fetch` says how they are fetched. In a repository the
-  user trusts nothing of this runs.
+  every git gets `submodule.recurse=false`, `merge.directoryRenames=false` and `diff.submodule=short`. What the search
+  cannot look at whole is not taken for empty: when the index or a commit has a submodule there, what that one runs is
+  read before git enters it, and nothing is asked otherwise; of the settings, only `merge.directoryRenames` changes, for
+  a merge of commits that add a submodule. In a partial clone without the trees of its history (`--filter=tree:0`) the
+  commits cannot tell, so there the command is refused and the question asked: *'<folder>' cannot be looked into, and
+  this partial clone does not have what tells whether a submodule is in it*. A repository the user embeds, or adds as a
+  submodule, in CtrlGit is not asked about: it was looked at then. One that comes to the working tree while the
+  repository is open is looked for at the next opening. No git of CtrlGit fetches inside the submodules by itself (`-c
+  fetch.recurseSubmodules=false`): `sync.fetch` says how they are fetched. In a repository the user trusts nothing of
+  this runs.
 - **Thread**: background (`ctrlgit-trust-check`, then `ctrlgit-trust-nested` for the nested repositories, waited for only
   by a git command that may enter one); the repository shown stays meanwhile; the question waits for any
   dialog on screen.
@@ -1050,6 +1057,9 @@ them and asks.
   `repo_trust_what_git_takes.rs::repo_trust__a_dot_git_a_checkout_can_lead_elsewhere_is_asked_about`,
   `repo_trust_what_git_takes.rs::repo_trust__a_bare_git_folder_of_a_submodule_in_the_tree_is_asked_about`,
   `many_submodules.rs::repo_trust__a_git_folder_left_whose_working_tree_is_elsewhere_is_said_not_read`,
+  `ordinary_submodules.rs::repo_trust__a_folder_of_another_user_asks_nothing`,
+  `crates/ctrlgit-core/src/trust_nested.rs::repo_trust__a_search_that_stops_leaves_every_submodule_to_be_read`,
+  `crates/ctrlgit-core/src/trust_nested.rs::repo_trust__many_folders_fit_a_command_line`,
   `ordinary_submodules.rs::repo_trust__an_ordinary_sparse_checkout_with_submodules_asks_nothing`,
   `ordinary_submodules.rs::repo_trust__ordinary_submodules_come_and_go_with_a_checkout`.
 

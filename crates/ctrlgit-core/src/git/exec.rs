@@ -1301,7 +1301,7 @@ fn git_command(
         cmd.arg("-c").arg(NOT_IN_THE_SUBMODULES);
     }
     if !config {
-        for setting in crate::trust_nested::settings_to_stay_out(repo_path) {
+        for setting in crate::trust_nested::settings_to_stay_out(repo_path, str_args) {
             cmd.arg("-c").arg(setting);
         }
     }
@@ -2110,7 +2110,7 @@ fn git_subcommand<'a>(args: &[&'a str]) -> Option<&'a str> {
 }
 
 /// Where [`git_subcommand`] is in `args`.
-fn subcommand_at(args: &[&str]) -> Option<usize> {
+pub(crate) fn subcommand_at(args: &[&str]) -> Option<usize> {
     let mut at = 0;
     while let Some(&arg) = args.get(at) {
         match arg {

@@ -1,7 +1,8 @@
 //! What a repository with submodules costs to look at, to fetch and to refresh: a parent with
 //! `CTRLGIT_BENCH_SUBMODULES` submodules (20 by default), of which `CTRLGIT_BENCH_CHANGED` (5) have
 //! a new commit, and `CTRLGIT_BENCH_FILES` files (1 000). The remotes are folders, so the times
-//! are the processes' and the disk's; every git process counts, those git starts included.
+//! are the processes' and the disk's; every git process counts, those git starts included. With
+//! `CTRLGIT_BENCH_TRUSTED=other` the user trusts another repository, with `this` the parent.
 //!
 //! `cargo test --release -p ctrlgit-core --test bench_fetch_submodules -- --ignored --nocapture`
 
@@ -150,7 +151,25 @@ fn bench_fetch_submodules() {
     let root = repo.to_str().unwrap();
     let trace = area.join("trace");
     let config = AppConfig::default();
-    println!("{subs} submodules, {changed} changed, {files} files, {runs} runs");
+    let trusted = std::env::var("CTRLGIT_BENCH_TRUSTED").unwrap_or_else(|_| "none".to_string());
+    let key = |repo: &Path| ctrlgit_core::trust::trust_key(repo.to_str().unwrap()).unwrap();
+    match trusted.as_str() {
+        "none" => {}
+        "this" => ctrlgit_core::trust_nested::set_trusted(&[key(&repo)]),
+        _ => ctrlgit_core::trust_nested::set_trusted(&[key(&up)]),
+    }
+    println!(
+        "{subs} submodules, {changed} changed, {files} files, {runs} runs, trusted: {trusted}"
+    );
+    let looks = 1_000;
+    let started = Instant::now();
+    for _ in 0..looks {
+        std::hint::black_box(ctrlgit_core::trust_nested::is_free(&repo));
+    }
+    println!(
+        "whether the repository is trusted: {:.1} us",
+        started.elapsed().as_secs_f64() * 1e6 / f64::from(looks)
+    );
 
     let mut check = Vec::new();
     for _ in 0..runs {

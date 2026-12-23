@@ -268,6 +268,13 @@ Tra parentesi, i client che ce l'hanno.
      premuta subito dopo l'apertura aspetta 0,4 s su Linux e 4 s su Windows, poi niente. Due contro-revisioni: la prima
      ha trovato altre tredici strade (il controllo prevedeva dagli argomenti dei comandi), la seconda, sul controllo
      rifatto, nessuna. **Non provato**: macOS (CI dopo il push).
+
+     **Completato lo stesso giorno**, dopo il controllo della regia: ciò che la ricerca e il controllo non riescono a
+     guardare per intero non vale più come vuoto, su Windows si seguono le giunzioni, e una cartella di un altro utente
+     non fa domande. Tre giri di contro-revisione sulla parte cambiata, tutto corretto. Sapere se un repository è fidato
+     costa 0,03 ms su Linux e 0,17 ms su Windows per comando git: con un repository fidato *Fetch*, refresh e checkout
+     restano nella variazione delle misure. 10 000 giunzioni aggiungono alla prima azione dopo l'apertura 0,7 s, 1,6 s se
+     portano fuori dal repository.
   5b. I5, il resto (stessa voce), in un commit suo: *Check Out Pull Request* con la CLI del servizio e *Update Submodule*
      non cancellano più la cartella di un repository annidato dove il commit d'arrivo ha un file. Deciso da Matteo il
      23/12/2026: è una perdita di dati nota, e il criterio 1 della 1.0 non ne ammette. **Fatto quando** tutti e due
@@ -645,6 +652,11 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   nodo Linux in `~/.cache/ctrlgit-review/i6i7`, con un `LEGGIMI.md` che dice dove vanno; hanno girato su Linux e Windows,
   non su macOS. **Fatto quando**, uscita la 0.35, sono nel repository, le schede li nominano e la CI li passa sui tre
   sistemi. **S.**
+- [ ] **La storia intera letta a pezzi nel controllo degli annidati** (23/12/2026, contro-revisione del passo 5 della
+  0.35): quando la ricerca non può restringere la storia a una cartella, il primo comando che può entrare in un
+  sottomodulo legge tutto il `git log --raw` e lo tiene in memoria (sul kernel 81 s e 457 MB, una volta per apertura).
+  Succede solo in casi rari, mai in un repository che la ricerca legge per intero. **Da fare**: leggerlo mentre arriva e
+  tenere solo i sottomoduli. **Fatto quando** la memoria non cresce con la storia, con la misura prima e dopo. **S.**
 - [ ] **I commit dei sottomoduli dopo un fetch automatico** (23/12/2026, visto nel passo 5 della 0.35; c'era già dalla
   0.34): il fetch automatico aggiorna i rami remoti del repository e non entra nei sottomoduli, quindi il *Fetch* premuto
   dopo non vede niente di nuovo e non porta i loro commit; arrivano con *Update Submodule*, o con il prossimo commit che
