@@ -58,6 +58,15 @@ const STOPS: &[(&str, &str)] = &[
         "closes a tab by its index, confirmed (*Leave*): the switch that may follow closes the rest",
     ),
     (
+        "close_tab_of",
+        "closes the tab of the repository at a path (*Don't Open* about the one shown): the last \
+         tab closed leaves the first screen, else the switch closes the rest",
+    ),
+    (
+        "refuse_repository_shown",
+        "asks about work not saved in the repository shown, the one *Don't Open* is about and closes",
+    ),
+    (
         "remove_repository_confirmed",
         "forgets the repository at a path, confirmed (*Leave*)",
     ),

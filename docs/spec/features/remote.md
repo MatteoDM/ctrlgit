@@ -164,10 +164,11 @@ Acceptance:
 Fetches one remote only.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::fetch_remote_named(root, name, prune) -> AppResult<()>`
+- **Function**: `ctrlgit_core::ops::fetch_remote_named(root, name, prune) -> AppResult<NotEntered>`
 - **Implemented in**: `CtrlGitApp::fetch_remote_named` (`crates/ctrlgit-ui/src/app.rs`).
 - **Entry points**: **Fetch '<name>'** in a remote's menu in REMOTE.
-- **Plan**: `git fetch [--prune] <name>`, `--prune` while `ctrlgit.fetch.autoPrune` is on.
+- **Plan**: `git fetch [--prune] <name>`, `--prune` while `ctrlgit.fetch.autoPrune` is on; then the submodules, as
+  `sync.fetch`.
 - **Thread**: background, queued (*Fetching remote '<name>'*); cancellable.
 - **Danger**: None.
 - **Undo**: nothing to undo.

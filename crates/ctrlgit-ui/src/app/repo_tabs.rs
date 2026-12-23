@@ -153,19 +153,21 @@ impl CtrlGitApp {
         self.remove_repository_confirmed(path);
     }
 
-    pub(super) fn remove_repository_confirmed(&mut self, path: String) {
+    /// Closes the tab of the repository at `path`, its only one too: the window then goes back to
+    /// the first screen. Returns the dialogs about it that closed, to say.
+    fn close_tab_of(&mut self, path: &str) -> Option<String> {
         let mut closed = None;
-        if let Some(index) = self.open_repo_tabs.iter().position(|tab| *tab == path) {
+        if let Some(index) = self.open_repo_tabs.iter().position(|tab| tab == path) {
             if self.open_repo_tabs.len() > 1 {
                 self.close_repo_tab_confirmed(index);
             } else {
                 // Its only tab: the window goes back to the first screen.
                 self.open_repo_tabs.clear();
                 self.repo_cache.retain(|c| c.root != path);
-                self.repo_work.forget(&path);
-                ctrlgit_core::git::inproc::forget_repository(&path);
-                self.repo_views.remove(&path);
-                crate::view_state::forget(&self.repaint, &path);
+                self.repo_work.forget(path);
+                ctrlgit_core::git::inproc::forget_repository(path);
+                self.repo_views.remove(path);
+                crate::view_state::forget(&self.repaint, path);
                 if self.repo_root == path {
                     // Said with the removal: no read follows to say it later.
                     closed = self.close_what_is_about_the_repository_left("");
@@ -175,6 +177,11 @@ impl CtrlGitApp {
                 }
             }
         }
+        closed
+    }
+
+    pub(super) fn remove_repository_confirmed(&mut self, path: String) {
+        let closed = self.close_tab_of(&path);
         self.config.remove_repo(&path);
         self.remember_open_tabs();
         self.save_settings();
@@ -651,9 +658,93 @@ impl CtrlGitApp {
                     key,
                     commands,
                     at_startup,
+                    arrived: false,
                 },
             );
         }
+    }
+
+    /// A refresh found, before reading it, a submodule that came to the repository shown (with a
+    /// checkout, a pull, a `git add`) and runs `commands` of its own: *Trust This Repository?* is
+    /// asked, and the repository is not read until it is answered ([`Self::waits_for_trust`]).
+    pub(super) fn ask_about_a_submodule_that_came(
+        &mut self,
+        commands: Vec<ctrlgit_core::trust::RepoCommand>,
+    ) {
+        let root = self.repo_root.clone();
+        let Some(key) = ctrlgit_core::trust::trust_key(&root) else {
+            return;
+        };
+        // Read whole once trusted.
+        self.refresh_cursor = None;
+        if self.waits_for_trust() {
+            return;
+        }
+        self.offer_modal(
+            root.clone(),
+            PromptModal::TrustRepository {
+                path: root,
+                key,
+                commands,
+                at_startup: false,
+                arrived: true,
+            },
+        );
+    }
+
+    /// Whether the question of [`Self::ask_about_a_submodule_that_came`] about the repository
+    /// shown is on screen, or waits for another dialog to close. In memory.
+    pub(super) fn waits_for_trust(&self) -> bool {
+        let asks = |modal: &PromptModal| {
+            matches!(modal, PromptModal::TrustRepository { path, arrived: true, .. }
+                if *path == self.repo_root)
+        };
+        self.prompt_modal.as_ref().is_some_and(asks)
+            || self
+                .answer_under_dialog
+                .as_ref()
+                .is_some_and(|(shown, ..)| asks(shown))
+            || self
+                .pending_modal
+                .iter()
+                .any(|(_, _, waiting)| asks(waiting))
+    }
+
+    /// *Don't Open* about the repository shown: it closes, once the work not saved in it is
+    /// asked about (*Stay* asks to trust it again with the next refresh).
+    fn refuse_repository_shown(&mut self, path: &str) {
+        let reasons = self.unsaved_work(false);
+        if reasons.is_empty() {
+            self.close_not_trusted(path);
+        } else {
+            self.show_dialog_over(
+                path.to_string(),
+                PromptModal::LeaveConfirm {
+                    target: LeaveTarget::NotTrusted(path.to_string()),
+                    reasons,
+                    running: false,
+                },
+            );
+        }
+    }
+
+    /// Closes the tab of the repository at `path`, no longer the last repository either: it is
+    /// asked about when it is opened again, not at the next start.
+    pub(super) fn close_not_trusted(&mut self, path: &str) {
+        let closed = self.close_tab_of(path);
+        if self.config.last_opened_repo.as_deref() == Some(path) {
+            self.config.last_opened_repo = None;
+        }
+        // Found to run nothing before the submodule came: looked at whole the next time.
+        self.trust_checked
+            .retain(|checked| !checked.starts_with(&format!("{path}\n")));
+        self.remember_open_tabs();
+        self.save_settings();
+        let refused = format!("Closed, not trusted: {} ({path})", repo_display_name(path));
+        self.set_status_named(match closed {
+            Some(closed) => format!("{refused}. {closed}"),
+            None => refused,
+        });
     }
 
     /// *Don't Open* (or Esc) on the trust question of `path`: said with the repository's name
@@ -661,6 +752,10 @@ impl CtrlGitApp {
     /// repository CtrlGit started with also leaves the tabs and is not the last repository any
     /// more, even as the only tab: it was asked about again at every start (M3).
     pub(super) fn dont_open(&mut self, path: &str, at_startup: bool) {
+        if path == self.repo_root {
+            self.refuse_repository_shown(path);
+            return;
+        }
         if at_startup && self.repo_root != path {
             self.open_repo_tabs.retain(|tab| tab != path);
             self.remember_open_tabs();

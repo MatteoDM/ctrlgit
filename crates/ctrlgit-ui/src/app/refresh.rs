@@ -348,7 +348,7 @@ impl CtrlGitApp {
     }
 
     pub(super) fn start_refresh(&mut self, announce: bool, full: bool) {
-        if self.repo_root.is_empty() {
+        if self.repo_root.is_empty() || self.waits_for_trust() {
             return;
         }
         // Every change of what is hidden reads the graph again: it is kept from here.

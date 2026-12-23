@@ -44,6 +44,7 @@ pub mod trash;
 pub mod trust;
 mod trust_batch;
 pub mod trust_keys;
+pub mod trust_nested;
 pub mod types;
 pub mod update_check;
 pub mod watcher;

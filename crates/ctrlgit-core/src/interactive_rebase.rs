@@ -1225,6 +1225,9 @@ fn run_interactive_rebase_as(
             "Finish or abort the operation in progress first.".to_string(),
         ));
     }
+    // Git reads the commits of the plan from a file: a command line names none of them.
+    let replayed: Vec<&str> = steps.iter().map(|step| step.hash.as_str()).collect();
+    crate::trust_nested::before_commits(Path::new(root), &replayed, "Nothing was changed")?;
     let mut args = vec!["rebase", "-i", "--autostash"];
     match target {
         RebaseTarget::OntoHead => args.push("HEAD"),

@@ -86,6 +86,7 @@ sources), not traded for any of the above; the shape of features is the subject 
 | QA27 | A 100 000-line diff | Drawn and scrolled smoothly | unified idle / scroll 1.0 / 1.5 ms, side by side 2.2 / 2.9 ms (Linux) | benchmark `bench_workflows` |
 | QA28 | Listing a GitLab group of 5 000 projects, server at 200 ms a page | Pages asked several per process | 11 curl processes, 4.2 s (was 51 and 12.5 s) | benchmark `bench_hosting_pages`; process counts asserted by its tests (`forge::curl_processes_started`) |
 | QA29 | The trust check of a repository with 20 submodules, on Windows | Runs on a thread at opening | 186–191 ms, 3 git processes (was 443–451 ms, 22), the window never waits | benchmark `bench_opening_a_repository_with_submodules` (`tests/bench_submodules.rs`), `bench_trust_check` (`tests/repo_trust.rs`) |
+| QA67 | The search for nested repositories after opening one with 200 000 folders | On a thread; only a command that may enter a submodule waits for it, once | a branch made right after opening: 0.4 s (Linux, debug), 4.0 s (Windows, debug); the next one 4 and 126 ms | measured by hand on 23/12/2026; ordinary sizes in `bench_fetch_submodules` (`tests/bench_fetch_submodules.rs`) |
 | QA30 | *Hard Reset* with its question, 100 000 files | The guard costs little beside git's own reset | 9 git processes; Windows 193 ms question, 3 669 ms reset of which 3 490 ms `git reset --hard` | benchmark `bench_hard_reset` |
 
 ### Compatibility

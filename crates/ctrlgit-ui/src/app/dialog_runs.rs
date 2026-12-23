@@ -142,7 +142,13 @@ impl CtrlGitApp {
                     self.config.trusted_repositories.push(key);
                     self.save_settings();
                 }
-                self.open_repository_after_its_check(path);
+                if path == self.repo_root {
+                    // Open already, it was not read since the question.
+                    ctrlgit_core::trust_nested::set_trusted(&self.config.trusted_repositories);
+                    self.refresh_state();
+                } else {
+                    self.open_repository_after_its_check(path);
+                }
                 self.say_startup_warnings();
             }
             Some(DialogRun::DontOpen { path, at_startup }) => self.dont_open(&path, at_startup),
@@ -203,6 +209,10 @@ impl CtrlGitApp {
             }) => {
                 self.remove_repository_confirmed(path);
             }
+            Some(DialogRun::Leave {
+                target: LeaveTarget::NotTrusted(path),
+                ..
+            }) => self.close_not_trusted(&path),
             Some(DialogRun::Leave {
                 target: LeaveTarget::Quit,
                 wait,

@@ -71,7 +71,7 @@ impl NestedTrust {
         }
         let commands = match self.found.get(&key) {
             Some(found) => found.clone(),
-            None => crate::trust::commands_run_by(dir)
+            None => crate::trust::commands_run_in(dir)
                 .into_iter()
                 .filter(|command| runs_on_status(Path::new(dir), command))
                 .collect(),
@@ -392,6 +392,9 @@ pub fn stage_with_nested_repositories(
         .filter(|path| !left_out.contains(path))
         .cloned()
         .collect();
+    for path in &embedded {
+        crate::trust_nested::staged_by_the_user(Path::new(root), path);
+    }
     let mut kept = kept.to_vec();
     kept.extend(
         left_out

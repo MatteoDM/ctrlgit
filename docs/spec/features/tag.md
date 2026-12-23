@@ -271,11 +271,11 @@ Acceptance:
 Fetches back, as a local tag, a tag only a remote has.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::fetch_remote_tag(root, remote, tag) -> AppResult<()>`
+- **Function**: `ctrlgit_core::ops::fetch_remote_tag(root, remote, tag) -> AppResult<NotEntered>`
 - **Implemented in**: `CtrlGitApp::restore_remote_tag` (`crates/ctrlgit-ui/src/app.rs`).
 - **Entry points**: double-click a remote tag's row; **Restore Tag from <remote>** in its sidebar menu; **Restore tag
   '<t>' from <remote>** in its graph menu (the first remote that has it).
-- **Plan**: `git fetch --no-write-fetch-head <remote> refs/tags/<t>:refs/tags/<t>`.
+- **Plan**: `git fetch --no-write-fetch-head <remote> refs/tags/<t>:refs/tags/<t>`; then the submodules, as `sync.fetch`.
 - **Thread**: background, as a git action (*Restore tag*); cancellable.
 - **Danger**: None.
 - **Undo**: not undone; `tag.delete`.

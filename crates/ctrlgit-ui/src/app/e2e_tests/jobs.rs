@@ -122,7 +122,7 @@ fn e2e_a_panic_in_a_background_job_is_reported_and_work_goes_on() {
             let repo = fixture_repo(area);
             let mut d = Driver::open(&repo);
             d.app
-                .run_git_action_async("Push", |_| panic!("a bug in the push"));
+                .run_git_action_async::<_, ()>("Push", |_| panic!("a bug in the push"));
             // The outcome shows once the refresh after the action lands.
             d.run_until("the action to end", |app| {
                 !app.git_action_running() && !app.is_refreshing

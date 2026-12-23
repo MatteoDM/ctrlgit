@@ -256,11 +256,12 @@ pub fn is_shallow(root: &str) -> bool {
 /// Fetches the rest of a shallow clone's history: `git fetch --unshallow` from the remote git
 /// picks, as `git fetch` alone would. It keeps the branches the clone fetches
 /// (`remote.<name>.fetch`): a clone of one branch stays one branch, with its whole history.
-pub fn fetch_full_history(root: &str) -> AppResult<String> {
+pub fn fetch_full_history(root: &str) -> AppResult<NotEntered> {
     if !is_shallow(root) {
         return Err(AppError::General(
             "This repository already has its whole history".to_string(),
         ));
     }
-    git_exec(root, &["fetch", "--unshallow"])
+    let (fetched, left) = with_submodules(root, &[], || git_exec(root, &["fetch", "--unshallow"]));
+    fetched.map(|_| left)
 }

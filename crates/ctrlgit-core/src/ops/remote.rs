@@ -4,16 +4,26 @@ use super::*;
 
 /// `git fetch --all`; with `prune` (the Auto-Prune setting) `--prune` too, removing the
 /// remote-tracking branches whose branch is gone from the remote. Without it git's own
-/// `fetch.prune` / `remote.<name>.prune` decide.
-pub fn fetch(root: &str, prune: bool) -> AppResult<()> {
+/// `fetch.prune` / `remote.<name>.prune` decide. Then in the submodules whose commits changed
+/// ([`with_submodules`]); returns those left out.
+pub fn fetch(root: &str, prune: bool) -> AppResult<NotEntered> {
     let mut args = vec!["fetch", "--all"];
     if prune {
         args.push("--prune");
     }
-    let fetched = git_exec(root, &args);
-    // What the remotes have: a tag deleted here shows as theirs (until a fetch follows it again).
-    let _ = list_remote_tags_after_fetch(root, &fetched);
-    fetched.map(drop)
+    let (fetched, left) = with_submodules(root, prune_too(prune), || {
+        let fetched = git_exec(root, &args);
+        // What the remotes have: a tag deleted here shows as theirs (until a fetch follows it
+        // again).
+        let _ = list_remote_tags_after_fetch(root, &fetched);
+        fetched
+    });
+    fetched.map(|_| left)
+}
+
+/// The options of a fetch that git passes on to those in the submodules.
+fn prune_too(prune: bool) -> &'static [&'static str] {
+    if prune { &["--prune"] } else { &[] }
 }
 
 /// After `git fetch --all`: the tag lists of the remotes that answered. When a remote failed
@@ -299,14 +309,10 @@ pub fn pull_autostash_said(root: &str, mode: PullMode, options: PullOptions) -> 
     pull_autostash_by_configuration(&AutostashConfig::read(root, None), mode)
 }
 
-/// The key of `config` that turns git's autostash on for a pull in `mode` run without
-/// `--autostash`, or `None` when it stays off ([`pull_autostashes`]).
-fn pull_autostash_by_configuration(config: &AutostashConfig, mode: PullMode) -> Option<String> {
-    if let Some(on) = pull_autostash_set(config) {
-        return on.then(|| PULL_AUTOSTASH_KEY.to_string());
-    }
+/// Whether a pull in `mode` rebases, as [`pull_args`] reads the configuration.
+pub(super) fn pull_rebases(config: &AutostashConfig, mode: PullMode) -> bool {
     let text = |key: &str| config.text(key);
-    let rebases = match mode {
+    match mode {
         PullMode::Rebase => true,
         PullMode::Merge => false,
         PullMode::FastForwardOnly | PullMode::GitConfig => {
@@ -321,8 +327,16 @@ fn pull_autostash_by_configuration(config: &AutostashConfig, mode: PullMode) -> 
                     )
                 })
         }
-    };
-    if rebases {
+    }
+}
+
+/// The key of `config` that turns git's autostash on for a pull in `mode` run without
+/// `--autostash`, or `None` when it stays off ([`pull_autostashes`]).
+fn pull_autostash_by_configuration(config: &AutostashConfig, mode: PullMode) -> Option<String> {
+    if let Some(on) = pull_autostash_set(config) {
+        return on.then(|| PULL_AUTOSTASH_KEY.to_string());
+    }
+    if pull_rebases(config, mode) {
         let key = AutostashSetting::Rebase.key();
         return (config.boolean(key) == Some(true)).then(|| key.to_string());
     }
@@ -526,7 +540,7 @@ pub fn merge_autostash_said(root: &str, into: Option<&str>) -> String {
 /// branch checked out since, is read as git will read it (the release review of 0.30.1, minor
 /// 3). No git process; with in-process reads off, or an opening that fails, `git config` for
 /// each key.
-struct AutostashConfig<'a> {
+pub(super) struct AutostashConfig<'a> {
     root: &'a str,
     file: Option<gix::config::File>,
 }
@@ -535,7 +549,7 @@ impl<'a> AutostashConfig<'a> {
     /// The configuration `git merge` into `into` reads (the branch checked out when `None`):
     /// a branch checked out before the merge has its own `includeIf "onbranch:"` files. With
     /// `git config` (in-process reads off) they are those of the branch checked out now.
-    fn read(root: &'a str, into: Option<&str>) -> Self {
+    pub(super) fn read(root: &'a str, into: Option<&str>) -> Self {
         let file = if crate::git::inproc::enabled() {
             crate::git::inproc::unpooled_config(root, into)
                 .inspect_err(|e| log::debug!("in-process configuration fell back to git: {e}"))
@@ -547,7 +561,7 @@ impl<'a> AutostashConfig<'a> {
     }
 
     /// `git config --get <key>`.
-    fn text(&self, key: &str) -> Option<String> {
+    pub(super) fn text(&self, key: &str) -> Option<String> {
         match &self.file {
             Some(file) => file
                 .string(key)
@@ -824,14 +838,69 @@ pub fn git_autostash_asked(
     super::working_tree_guard::git_autostash_asked(root, shown, nothing_done)
 }
 
-pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<()> {
+/// `git pull`, as `mode` and `options` say; returns the submodules it did not fetch in
+/// ([`with_submodules`]).
+pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<NotEntered> {
     let args = pull_args(root, mode, options);
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let remote = pull_remote(root);
+    run_pull(root, mode, options, &args, &remote, None)
+}
+
+/// Runs the `git pull` of `args` from `remote`, then fetches in the submodules whose commits
+/// changed, as git does itself in a repository the user trusts (`ops::submodule_fetch`). `from`:
+/// the branch in full, when `args` name it with the remote; else the upstream.
+///
+/// With a nested repository that runs commands of its own ([`crate::trust_nested`]) git is kept
+/// out of the submodules: the pull runs in steps (`ops::pull_steps`), and with
+/// `submodule.recurse` on the submodules are updated after it. As git, a pull that rebases is then
+/// refused with local commits that change one.
+fn run_pull(
+    root: &str,
+    mode: PullMode,
+    options: PullOptions,
+    args: &[String],
+    remote: &str,
+    from: Option<(&str, &str)>,
+) -> AppResult<NotEntered> {
+    let nested = crate::trust_nested::has_nested(Path::new(root));
+    let updates = nested && updates_submodules(root);
+    let rebases = updates && pull_rebases(&AutostashConfig::read(root, None), mode);
+    if rebases && local_commits_change_submodules(root, remote) {
+        return Err(AppError::Refused(
+            "Nothing was pulled: commits not pushed yet record submodule commits, and git does \
+             not rebase them with submodule.recurse on. Pull with a merge, or push them first."
+                .to_string(),
+        ));
+    }
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let before = fetch_head_written(root);
-    let pulled = git_exec(root, &args);
-    list_remote_tags_after_pull(root, &remote, before, &pulled);
-    pulled.map(drop)
+    let (pulled, left) = with_submodules(root, prune_too(options.prune), || {
+        let pulled = if nested {
+            super::pull_steps::pull_in_steps(root, mode, options, &args, from)
+        } else {
+            git_exec(root, &args)
+        };
+        list_remote_tags_after_pull(root, remote, before, &pulled);
+        pulled
+    });
+    pulled?;
+    if updates {
+        super::working_tree_guard::update_submodules_pulled(root, rebases).map_err(|error| {
+            match error {
+                AppError::Refused(message) => AppError::PartlyDone(format!("Pulled. {message}")),
+                error => error,
+            }
+        })?;
+    }
+    Ok(left)
+}
+
+/// Whether the commits of the branch checked out that `remote` does not have change a gitlink.
+fn local_commits_change_submodules(root: &str, remote: &str) -> bool {
+    current_branch_name(root).is_some_and(|branch| {
+        super::submodule_push::pushed_gitlinks(root, &format!("refs/heads/{branch}"), remote)
+            .is_ok_and(|pushed| !pushed.changed.is_empty())
+    })
 }
 
 /// `git pull <remote> refs/heads/<branch>`: what `mode` says, with `remote`'s `branch` instead
@@ -843,7 +912,7 @@ pub fn pull_from(
     options: PullOptions,
     remote: &str,
     branch: &str,
-) -> AppResult<()> {
+) -> AppResult<NotEntered> {
     let (remote, branch) = (remote.trim(), branch.trim());
     if remote.is_empty() || branch.is_empty() {
         return Err(AppError::General(
@@ -865,11 +934,8 @@ pub fn pull_from(
     } else {
         format!("refs/heads/{branch}")
     });
-    let args: Vec<&str> = args.iter().map(String::as_str).collect();
-    let before = fetch_head_written(root);
-    let pulled = git_exec(root, &args);
-    list_remote_tags_after_pull(root, remote, before, &pulled);
-    pulled.map(drop)
+    let from = args.last().cloned().unwrap_or_default();
+    run_pull(root, mode, options, &args, remote, Some((remote, &from)))
 }
 
 /// Whether a failed `git push` is git refusing to guess where to push: with `push.default`
@@ -2384,7 +2450,8 @@ pub fn prune_remote(root: &str, name: &str) -> AppResult<String> {
 
 /// Fetches a specific remote, optionally pruning stale branches:
 /// `git fetch [--prune] <name>`.
-pub fn fetch_remote_named(root: &str, name: &str, prune: bool) -> AppResult<String> {
+/// Then in the submodules whose commits changed ([`with_submodules`]); returns those left out.
+pub fn fetch_remote_named(root: &str, name: &str, prune: bool) -> AppResult<NotEntered> {
     not_an_option(name, "remote")?;
     let name = name.trim();
     if name.is_empty() {
@@ -2395,11 +2462,12 @@ pub fn fetch_remote_named(root: &str, name: &str, prune: bool) -> AppResult<Stri
         args.push("--prune");
     }
     args.push(name);
-    let fetched = git_exec(root, &args)?;
+    let (fetched, left) = with_submodules(root, prune_too(prune), || git_exec(root, &args));
+    fetched?;
     // Its tag list too, as a fetch of every remote reads theirs: *Delete Tag* then knows what
     // it has (the targeted review of 0.33, minor 5). An unreachable remote keeps its last list.
     let _ = crate::remote_tags::refresh_remote_tags_of(root, Some(name));
-    Ok(fetched)
+    Ok(left)
 }
 
 /// Prunes stale branches for all configured remotes: one `git remote prune <remotes>...`.

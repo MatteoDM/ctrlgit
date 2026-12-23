@@ -403,7 +403,7 @@ impl CtrlGitApp {
 
     /// What the push of *Publish and Create* ended with: on success the request goes; a failure
     /// or a cancel is said in the window, which stays open.
-    pub(super) fn create_pr_published(&mut self, result: &Result<(), String>) {
+    pub(super) fn create_pr_published<T>(&mut self, result: &Result<T, String>) {
         let Some(window) = self.create_pr.as_mut() else {
             return;
         };
@@ -411,7 +411,7 @@ impl CtrlGitApp {
             return;
         }
         match result {
-            Ok(()) => {
+            Ok(_) => {
                 if let Some(publication) = window.head.publication.as_mut() {
                     publication.state = PublishState::Published { behind: 0 };
                     publication.remote = window.head.remote.clone();
