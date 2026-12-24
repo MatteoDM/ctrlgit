@@ -2762,14 +2762,19 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
 - [x] **Test instabile `layout::fd_long_name_dialogs_at_the_narrowest_window`** (questo nodo, una volta, 19/12/2026) —
   fatto nella stessa fase. La causa era il test: *Repository refreshed* esce dalla barra di stato dopo 5 secondi, e se
   usciva a finestra aperta il nome del branch che si spostava era preso per un testo della finestra.
-- [ ] **Test instabile `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`** (`inproc_vs_cli.rs:2161`,
-  CI Windows della PR #17, 19/12/2026, una volta): dopo `edit("five!")` la lettura dice ancora `three`. I due valori
-  hanno la stessa lunghezza, quindi `config` ha la stessa dimensione, e il test scrive di proposito senza pause: se
-  l'ora di modifica cade nello stesso istante (la granularità su Windows), il controllo che la configurazione sia
-  cambiata non vede la modifica. È forse un limite vero, non solo del test: una modifica fatta a mano in quell'istante,
-  con la stessa dimensione, resta non vista finché il file non cambia di nuovo. **Prossimo passo**: leggere come
-  `inproc` decide che `config` è cambiato (ora e dimensione, o anche il contenuto quando l'ora è recente, come fa git
-  con l'indice *racy*) e decidere se correggere il codice o il test.
+- [x] **Test instabile `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`** — corretto il 24/12/2026
+  (*La 0.35*, punto 5b): era un limite del prodotto. Un file di configurazione scritto da meno di 3 secondi si legge
+  anche nel contenuto, come fa git con l'indice *racy*.
+- [ ] **Due scritture nello stesso istante, con la stessa dimensione, dove si confrontano solo ora e dimensione**
+  (24/12/2026, dal punto 5b della 0.35, che ha corretto la configurazione e il controllo di fiducia): restano
+  l'impronta del refresh (`gitdir::history_fingerprint`: un ref sciolto è sempre di 41 byte; `repo::working_digest` e
+  l'indice) e l'editor (`inspector/code_editor.rs`, `file_stamp`). Se un ref o un file cambia due volte entro il passo
+  dell'orologio (4 ms su Linux, 16 su Windows) e il refresh legge in mezzo, la finestra mostra il primo valore finché
+  non cambia altro; nell'editor un salvataggio può scrivere sopra la seconda modifica di un altro programma. Mai visto.
+  Rileggere il contenuto come per la configurazione apre un file per ogni ref appena arrivato (dopo un fetch di
+  migliaia di rami, migliaia di file, due volte). `gitdir::may_change_unseen` dice già quali sono in dubbio.
+  **Fatto quando** un test per ciascuno scrive due volte con la stessa ora e la seconda si vede, con i tempi del refresh
+  prima e dopo un fetch di 5 000 ref su Windows. **S–M.**
 - [ ] **Test instabile `diffs::e2e_settings_lfs_actions_run_on_the_job_queue`** (CI su `main` a `e7f09d5e`,
   18/12/2026: fallito su Linux e su macOS al primo tentativo, passato su tutti e due al rilancio; Windows verde; di
   nuovo il 21/12/2026 su Linux nella prova manuale `50899177493`, stesso codice e stessa immagine del runner di una run

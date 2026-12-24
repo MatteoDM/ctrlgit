@@ -2673,6 +2673,56 @@ fn a_config_edit_made_outside_the_app_just_before_a_read_is_seen() {
     });
 }
 
+/// Two writes in the same instant, of the same size: the time and the size of the file say it did
+/// not change (Windows CI, December 2026). The time is put back by hand, so the test does not
+/// depend on the clock's steps.
+#[test]
+fn a_config_edit_of_the_same_size_and_time_is_seen() {
+    use ctrlgit_core::ops::{cached_file_diff, get_file_diff};
+    let fx = Fixture::new("config_edit_same_time");
+    fx.write("a.txt", "one\n");
+    fx.commit("first");
+    fx.write("a.txt", "one\ntwo\n");
+    fx.commit("second");
+    let source = DiffSource::Commit {
+        hash: fx.git(&["rev-parse", "HEAD"]).trim().to_string(),
+        parent: Some(fx.git(&["rev-parse", "HEAD~1"]).trim().to_string()),
+    };
+    let config = fx.path().join(".git").join("config");
+    let original = fs::read_to_string(&config).expect("read config");
+    let probe = || inproc::config_string(fx.root(), "ctrlgit.probe").expect("read config");
+    let edit = |value: &str, at: std::time::SystemTime| {
+        fs::write(&config, format!("{original}[ctrlgit]\n\tprobe = {value}\n"))
+            .expect("edit config");
+        fs::File::options()
+            .write(true)
+            .open(&config)
+            .and_then(|file| file.set_modified(at))
+            .expect("set the time");
+        let meta = fs::metadata(&config).expect("metadata");
+        (meta.len(), meta.modified().expect("time"))
+    };
+    loop {
+        let at = std::time::SystemTime::now();
+        let three = edit("three", at);
+        assert_eq!(probe().as_deref(), Some("three"));
+        get_file_diff(fx.root(), &source, "a.txt", "M").expect("diff");
+        assert!(cached_file_diff(fx.root(), &source, "a.txt").is_some());
+        // The first write is no longer recent on a machine this slow: again.
+        if at.elapsed().is_ok_and(|took| took.as_millis() > 1500) {
+            continue;
+        }
+        let five = edit("five!", at);
+        assert_eq!(five, three, "size and time do not tell the two apart");
+        assert!(
+            cached_file_diff(fx.root(), &source, "a.txt").is_none(),
+            "the cache follows the edit"
+        );
+        assert_eq!(probe().as_deref(), Some("five!"));
+        break;
+    }
+}
+
 /// What `git config --type=bool --get <key>` answers: `Some`, `None` (unset), or `Err` (git
 /// refuses the value as a boolean).
 fn git_config_bool(fx: &Fixture, key: &str) -> Result<Option<bool>, ()> {

@@ -44,6 +44,8 @@ and stops if the section is missing.
   code with the reason.
 
 ### Fixed
+- **A setting edited by hand twice in the same instant is read as it is on disk**: when the new value was as long as the
+  old one, Git's configuration file kept its size and its time, and the old value was used until the next change.
 - **A JavaScript, HTML or Svelte file with a comment right after an expression (`a /* note */`) no longer stops the
   syntax colours**: opening one kept a processor core busy and left every file opened afterwards without colours,
   until CtrlGit was restarted.

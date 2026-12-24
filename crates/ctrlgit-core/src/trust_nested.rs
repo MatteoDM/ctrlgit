@@ -21,7 +21,7 @@
 //! open (a clone, an archive unpacked there) is not looked for: the next opening does.
 
 use crate::error::{AppError, AppResult};
-use crate::git::gitdir::{FileStamp, list_folder};
+use crate::git::gitdir::{FileStamp, list_folder, may_change_unseen};
 use crate::trust::{CommandKind, Objects, RepoCommand};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -82,11 +82,12 @@ struct Without {
 /// and left stays in the second alone.
 type History = (u64, Option<FileStamp>);
 
-/// What gives commits other parents than their own: where a shallow clone ends, and the grafts.
+/// What gives commits other parents than their own: where a shallow clone ends, and the grafts
+/// (a hash of each file, which may be written again in the same instant with the same size).
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Cut {
-    shallow: Option<FileStamp>,
-    grafts: Option<FileStamp>,
+    shallow: Option<u64>,
+    grafts: Option<u64>,
 }
 
 /// The [`Cut`] of the repository at `root`; `None` with replaced objects (`git replace`), or
@@ -109,22 +110,36 @@ fn cut_of(root: &Path) -> Option<Cut> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(_) => return None,
     }
-    let stamp = |file: &str| {
-        let meta = std::fs::metadata(common.join(file)).ok()?;
-        Some(crate::git::gitdir::stamp_of(&meta))
+    let content = |file: &str| {
+        use std::hash::{Hash, Hasher};
+        match std::fs::read(common.join(file)) {
+            Ok(content) => {
+                let mut hasher = std::collections::hash_map::DefaultHasher::new();
+                content.hash(&mut hasher);
+                Some(Some(hasher.finish()))
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(None),
+            Err(_) => None,
+        }
     };
     Some(Cut {
-        shallow: stamp("shallow"),
-        grafts: stamp("info/grafts"),
+        shallow: content("shallow")?,
+        grafts: content("info/grafts")?,
     })
 }
 
+/// `None` while a reference or the reflog was just written too: one moved again in the same
+/// instant would look the same, so nothing is remembered for it yet.
 fn history_of(root: &Path) -> Option<History> {
+    let now = std::time::SystemTime::now();
     let dirs = crate::git::gitdir::resolve_git_dirs(root)?;
     let log = std::fs::metadata(dirs.git_dir.join("logs").join("HEAD"))
         .ok()
         .map(|meta| crate::git::gitdir::stamp_of(&meta));
-    Some((crate::git::gitdir::history_fingerprint(root)?, log))
+    if log.is_some_and(|log| may_change_unseen(&log, now)) {
+        return None;
+    }
+    Some((crate::git::gitdir::settled_history_fingerprint(root)?, log))
 }
 
 static SEARCHES: Mutex<Option<HashMap<PathBuf, Search>>> = Mutex::new(None);
@@ -1108,9 +1123,11 @@ fn those_that_run<'a>(
 }
 
 /// The submodules in the index of the repository `inside` that [`those_that_run`] tells. A
-/// `stat` while the index stays the one that had none.
+/// `stat` while the index stays the one that had none; one just written is read again the next
+/// time, as it may change in the same instant and keep its size.
 fn in_the_index(covered: &Covered, inside: &Path, there: &[Nested]) -> AppResult<Vec<Nested>> {
-    let stamp = index_stamp(inside);
+    let now = std::time::SystemTime::now();
+    let stamp = index_stamp(inside).filter(|stamp| !may_change_unseen(stamp, now));
     let same = covered.search(|search| {
         let known = search.without.get(inside).and_then(|known| known.index);
         stamp.is_some() && known == stamp
