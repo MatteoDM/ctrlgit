@@ -9,21 +9,19 @@ provato solo ciò che è detto provato.
 lettura dei [difetti di altri client](DIFETTI_DI_ALTRI_CLIENT_2026-12.md). Tornano le stesse cause. Correggerli uno a uno
 costa di più e non impedisce il prossimo: qui ogni causa si chiude una volta, con un test che fallisce se si riapre.
 
-**Quanto copre.** I difetti gravi e medi della caccia sono 166 il 24/12/2026 a metà mattina (10 gravi; 47
-contro-verificati, tutti confermati). La caccia non è finita, e i numeri si muovono ancora di poco:
+**Quanto copre.** La caccia è finita la sera del 24/12/2026: 326 difetti distinti, 11 gravi, 167 medi e 148 bassi. I gravi e i medi:
 
 | | Chiusi | In tutto |
 | :--- | ---: | ---: |
-| La 0.35, con le correzioni aggiunte da Matteo lo stesso giorno | 18 | 18 (11 %) |
-| Blocco A1, fasi 1–5 | 51 | 69 (42 %) |
-| Blocco A2, fasi 6–10 | 44 | 113 (68 %) |
-| Blocco B, fasi 11–16 | 39 | 152 (92 %) |
-| Fuori, con il motivo | 14 | 166 |
+| La 0.35: gli 11 gravi e 11 medi | 22 | 22 (12 %) |
+| Blocco A1, fasi 1–5 | 57 | 79 (44 %) |
+| Blocco A2, fasi 6–10 | 46 | 125 (70 %) |
+| Blocco B, fasi 11–16 | 41 | 166 (93 %) |
+| Fuori, con il motivo | 12 | 178 |
 
-FUZZFILES-1 e 2, BIGREPO-1, FUZZREFS-1, USCITE-1, SCIMMIA-1 e CINQUEB-1, 2 e 3, trovati nel pomeriggio, non sono fra i 166.
-
-Il conto è sugli identificativi: alcuni sono lo stesso difetto trovato due volte. Quale va in quale fase è nell'appendice. È una
-previsione: 23 dei 51 del blocco A1 stanno nelle fasi 2 e 4, che vanno ancora studiate.
+I bassi si correggono con la loro fase. Il conto è sui difetti distinti; gli elenchi dell'appendice sono più lunghi, perché alcuni
+identificativi sono lo stesso difetto trovato due volte. È una previsione: 23 dei 57 medi del blocco A1 stanno nelle fasi 2 e 4, che
+vanno ancora studiate. I resti delle correzioni della 0.35 sono in roadmap (*I resti del passo 5c*).
 
 **Parole usate.** S, M, L: taglia di una fase (piccola, media, grande). *Autostash*: le modifiche messe da parte prima di
 un'azione e rimesse dopo. *Guardiano*: un test che legge i sorgenti e fallisce se un punto nuovo salta il controllo.
@@ -198,46 +196,47 @@ casella del commit: mai in parallelo.
 - **Le fasi larghe**: sette sono L, tre M–L e due non studiate.
 - **Le frasi che cambiano**: molti test confrontano il testo, e il colore della barra di stato dipende dalle parole.
 - **Ciò che il guardiano non vede**: un errore perso in un canale, una frase falsa nella forma giusta, i git lanciati da git.
-- **La caccia non è finita**: i difetti nuovi si assegnano a una fase prima di avviarla.
+- **Trovare altri difetti lavorando**: ognuno si assegna a una fase prima di avviarla.
 
-**Chiusi i tre blocchi il criterio 1 non è ancora soddisfatto da solo**: restano i 15 difetti qui sotto, ciascuno da correggere o da accettare
+**Chiusi i tre blocchi il criterio 1 non è ancora soddisfatto da solo**: restano i 12 medi qui sotto, ciascuno da correggere o da accettare
 per iscritto.
 
 ## Che cosa resta fuori
 
-- **Confine di sicurezza** (5 difetti, più le voci dell'altra lettura): un lavoro suo, da fare prima della 1.0. Uno è una riga sola ed entra
-  nella 0.35 (Matteo, 24/12/2026). I dettagli non sono nel repository.
+- **Confine di sicurezza** (3 medi, più le voci dell'altra lettura): un lavoro suo, da fare prima della 1.0. Un altro è
+  già corretto nella 0.35. I dettagli non sono nel repository.
 - **Riscritture che toccano altri rami** (3): prima la regola, con la skill `git-semantics`.
 - **Codifica dei messaggi di commit** (4): messaggi in vecchie codifiche, e le righe che iniziano con `#` nelle note di un tag.
-- **Casi isolati** (3): uno fa come git, due chiedono uno stato raro.
+- **Casi isolati** (2 medi e qualche basso): come git, o in uno stato raro.
 - **Attese, viste vecchie, crash della scheda grafica, LFS**: i casi 7, 10, 13 e 15 dei
   [difetti di altri client](DIFETTI_DI_ALTRI_CLIENT_2026-12.md), in roadmap ciascuno con il suo «fatto quando».
 
 ## Appendice: quale difetto in quale fase, e i test
 
-Gli identificativi sono quelli della caccia. Finché il suo rapporto non è nel repository, il titolo di ognuno è in
-`~/.cache/ctrlgit-review/difetti-altrui/radici/ASSEGNAZIONE.md`. I test sono i primi da scrivere; ogni difetto ha comunque il suo.
+Gli identificativi sono quelli della caccia. La scheda di ognuno è nel suo rapporto,
+che entra nel repository dopo l'uscita della 0.35. I test sono i primi da scrivere; ogni difetto ha comunque il suo.
+I *bassi*, e i medi aggiunti alla fine delle righe, vengono dall'ultima parte della caccia.
 
 | Fase | Difetti | I primi test |
 | :--- | :--- | :--- |
 | 0.35 | UNDO-1, CHECKOUT-1, UNDO-4, CHECKOUT-3, CHECKOUT-4, PICKAPPLY-6, PICKAPPLY-7, UIRACE-1, CONFLICT-1, STAGELINES-1, DISCARD-1, OPERATION-1, WORKTREE-1, ALTRUI-1, ALTRUI-3b, ALTRUI-9, ALTRUI-15, FORGEHOOKS-1, FUZZFILES-2, FUZZREFS-1, USCITE-1, SCIMMIA-1, CINQUEB-1, di FUZZFILES-1 il checkout con *Undo* e *Redo*, e di BIGREPO-1 l'avviso con il rifiuto | nelle schede della caccia |
-| 1 | STAGELINES-5, STASHSAVE-2, STASHSAVE-3, RESET-3, OPERATION-2, OPERATION-3, ALTRUI-2, UIRACE-7, CHECKOUT-6, CANCEL-3, SUBMODULE-2, REBASE-1 | `changes_unstage_all__keeps_the_merge_in_progress`, `stash_save__is_refused_during_a_merge`, `operation_skip__is_off_at_an_edit_stop_and_says_why`, `operation_abort__names_the_commits_made_at_the_stop`, `stash_save__asks_nothing_with_no_operation` |
-| 2 | STASHAPPLY-1, CANCEL-1, CANCEL-2, REBASE-2, MERGEPULL-1, MERGEPULL-2, FORGEHOOKS-2, FORGEHOOKS-4, PICKAPPLY-3, EDITOR-3, CONFLICT-7, STAGELINES-7, RESTOREFILE-7, DISCARD-6 | li dice lo studio; di certo `reflog_lost_commits__works_when_the_remote_head_dangles`, `sync_pull__stopped_midway_puts_the_changes_in_the_stash_list` |
-| 3 | ALTRUI-14, ALTRUI-8, RESET-1, REBASE-9, SETTINGS-3 | `changes_discard_all__a_broken_branch_ref_is_refused_and_nothing_changes`, `changes_discard_all__before_the_first_commit_still_works`, `reset_hard__a_repository_without_its_git_folder_is_refused` |
-| 4 | STAGELINES-2, STAGELINES-3, STAGELINES-4, STAGELINES-9, ALTRUI-11, ALTRUI-13, STASHSAVE-4, CONFLICT-2, RESTOREFILE-1, STASHAPPLY-5 | li dice lo studio: per ogni caso, il confronto con git |
-| 5 | PICKAPPLY-4, CHECKOUT-2, RESET-5, DISCARD-2, DISCARD-4, DISCARD-7, PUSH-1, RESTOREFILE-2, RESTOREFILE-3, RESTOREFILE-4, RESTOREFILE-6, FUZZFILES-1 (il resto) | `branch_checkout__recurse_refuses_over_submodule_changes`, `patch_apply__no_three_way_over_an_untracked_file`, `sync_background_fetch__keeps_what_exists_only_here` |
-| 6 | WORKTREE-2, WORKTREE-3, WORKTREE-4, WORKTREE-5, WORKTREE-6, CHECKOUT-8, OPERATION-7, PICKAPPLY-8, SUBMODULE-1, SUBMODULE-4, REFS-3, REFS-4 | `worktree_remove__names_the_unpushed_commits_of_its_submodules`, `worktree_prune__asks_and_lists_what_it_forgets`, `branch_checkout__says_the_commits_left_on_no_branch`, `worktree_remove__asks_nothing_more_when_nothing_goes` |
-| 7 | SETTINGS-1, UIRACE-4, OPERATION-5, OPERATION-6, COMMIT-4, ALTRUI-4, ALTRUI-6 | `app_quit__the_messages_of_every_tab_are_in_the_history_file`, `operation_continue__a_merge_refused_by_a_hook_keeps_the_typed_message` |
-| 8 | CONFLICT-3, CONFLICT-4, CONFLICT-6, CONFLICT-14, STAGELINES-6 | `conflict_merge_tool__resolved_in_a_terminal_keeps_the_unsaved_output`, `changes_stage_all__with_picks_not_saved_stages_nothing` |
-| 9 | PICKAPPLY-1, PICKAPPLY-2, UNDO-2, REBASE-3, MERGEPULL-4, STASHAPPLY-4, BIGREPO-1 (per intero: i file ignorati delle cartelle tolte elencati, chiesti e messi nel Cestino) | `branch_checkout__names_an_ignored_file_before_writing_over_it`, `branch_checkout__asks_nothing_when_the_content_is_the_same`, `bisect_stop__gives_the_ignored_file_back` |
-| 10 | UNDO-3, MERGEPULL-5, STAGELINES-8, RESET-2, RESET-4, PICKAPPLY-10, STASHAPPLY-3, CHECKOUT-5, CHECKOUT-7, REFS-5, REBASE-10, DISCARD-3, RESTOREFILE-5, RESTOREFILE-8 | `changes_unstage__names_a_version_only_in_the_index`, `changes_unstage__asks_nothing_when_the_file_has_the_lines`, `stash_pop__keeps_the_stash_when_the_index_cannot_come_back` |
-| 11 | STATUSREAD-2, STASHSAVE-1, STASHAPPLY-2, REFS-6 | `repo_refresh__a_part_git_cannot_read_is_named_not_empty`, `graph_show__a_new_repository_is_still_empty_with_no_error` |
-| 12 | UIRACE-3, UIRACE-5, UIRACE-6, COMMIT-2, COMMIT-3, COMMIT-6, ALTRUI-7, ALTRUI-12, UNDO-6, FORGEHOOKS-6, PUSH-2, PUSH-3, PUSH-4 | `commit_amend__e2e_never_rewrites_the_commit_of_a_branch_checked_out_since`, `branch_delete__forced_keeps_a_branch_moved_since_the_question`, `stash_pop__e2e_a_double_click_pops_one_stash` |
-| 13 | UIRACE-2 | `merge_into_current__e2e_a_branch_checked_out_since_is_not_merged_into`, `sync_push_to__e2e_pushes_only_the_branch_the_dialog_names` |
-| 14 | MERGEPULL-3, MERGEPULL-6, REBASE-7, OPERATION-4, ALTRUI-3, PUSH-9, UNDO-5, STASHAPPLY-6, STASHAPPLY-7, STASHAPPLY-8, SUBMODULE-3, SUBMODULE-6, CONFLICT-5, UIRACE-8, UNDO-9, FORGEHOOKS-3, FORGEHOOKS-5 | `merge_into_current__already_merged_says_nothing_to_merge`, `sync_pull__an_autostash_in_conflict_is_said`, `facts__an_unread_repository_never_says_done_or_nothing` |
-| 15 | COMMIT-5, REFS-2, SETTINGS-2, SETTINGS-4, REBASE-8, ALTRUI-5, EDITOR-1 | `commit_reword__refused_by_git_opens_again_with_the_text`, `rebase_interactive__a_plan_refused_before_starting_comes_back` |
-| 16 | nessuno della caccia | `compare_read_diffs__e2e_a_diff_git_refuses_is_said_and_can_be_retried`, `repo_reopen_tabs__a_disk_away_keeps_its_tab_and_category` |
-| sicurezza | EDITOR-2, PICKAPPLY-5, ALTRUI-10, WINDOWS-1 |  |
-| riscritture | REBASE-4, REBASE-5, REBASE-6 |  |
-| codifica dei messaggi | COMMIT-1, COMMIT-7, PICKAPPLY-9, REFS-1 |  |
-| isolati | STASHSAVE-5, SUBMODULE-5, STATUSREAD-1 |  |
+| 1 | STAGELINES-5, STASHSAVE-2, STASHSAVE-3, RESET-3, OPERATION-2, OPERATION-3, ALTRUI-2, UIRACE-7, CHECKOUT-6, CANCEL-3, SUBMODULE-2, REBASE-1, DOMANDE-2, DOMANDE-3, GIORNATA-2, USCITE-4, USCITE-6; *bassi*: OPERATION-10, OPERATION-W1, USCITE-8 | `changes_unstage_all__keeps_the_merge_in_progress`, `stash_save__is_refused_during_a_merge`, `operation_skip__is_off_at_an_edit_stop_and_says_why`, `operation_abort__names_the_commits_made_at_the_stop`, `stash_save__asks_nothing_with_no_operation` |
+| 2 | STASHAPPLY-1, CANCEL-1, CANCEL-2, REBASE-2, MERGEPULL-1, MERGEPULL-2, FORGEHOOKS-2, FORGEHOOKS-4, PICKAPPLY-3, EDITOR-3, CONFLICT-7, STAGELINES-7, RESTOREFILE-7, DISCARD-6, LFS-1, SCIMMIA2-2, USCITE-5; *bassi*: BIGREPO-5, BIGREPO-8, EDITOR-5, EDITOR-6, FORGEHOOKS-9, LFS-3, OPERATION-11, RESET-8, RESTOREFILE-9, STASHAPPLY-W1, SUBMODULE-7, WINDOWS-5 | li dice lo studio; di certo `reflog_lost_commits__works_when_the_remote_head_dangles`, `sync_pull__stopped_midway_puts_the_changes_in_the_stash_list` |
+| 3 | ALTRUI-14, ALTRUI-8, RESET-1, REBASE-9, SETTINGS-3; *bassi*: FORMATS-2, RESET-10, SETTINGS-6 | `changes_discard_all__a_broken_branch_ref_is_refused_and_nothing_changes`, `changes_discard_all__before_the_first_commit_still_works`, `reset_hard__a_repository_without_its_git_folder_is_refused` |
+| 4 | STAGELINES-2, STAGELINES-3, STAGELINES-4, STAGELINES-9, ALTRUI-11, ALTRUI-13, STASHSAVE-4, CONFLICT-2, RESTOREFILE-1, STASHAPPLY-5; *bassi*: CHECKOUT-11, CONFIGURAZIONI-8, CONFLICT-8, CONFLICT-W1, EDITOR-4, LFS-9, STAGELINES-10 | li dice lo studio: per ogni caso, il confronto con git |
+| 5 | PICKAPPLY-4, CHECKOUT-2, RESET-5, DISCARD-2, DISCARD-4, DISCARD-7, PUSH-1, RESTOREFILE-2, RESTOREFILE-3, RESTOREFILE-4, RESTOREFILE-6, FUZZFILES-1 (il resto), BIGREPO-2, BIGREPO-4, CINQUEB-2, LFS-4, REFS-W1, RESTOREFILE-W2, SOTTOMODULI2-1, WINDOWS-W1; *bassi*: BIGREPO-7, CINQUEB-3, CINQUEB-4, CINQUEB-5, CINQUEB-6, CINQUEB-7, DISCARD-W1, LFS-6, RESET-6, RESTOREFILE-10, SETTINGS-7, SOTTOMODULI2-4, STASHSAVE-6, WORKTREE-8, PICKAPPLY-X1, WINDOWS-4 | `branch_checkout__recurse_refuses_over_submodule_changes`, `patch_apply__no_three_way_over_an_untracked_file`, `sync_background_fetch__keeps_what_exists_only_here` |
+| 6 | WORKTREE-2, WORKTREE-3, WORKTREE-4, WORKTREE-5, WORKTREE-6, CHECKOUT-8, OPERATION-7, PICKAPPLY-8, SUBMODULE-1, SUBMODULE-4, REFS-3, REFS-4, BIGREPO-3, DOMANDE-1; *bassi*: DOMANDE-7, DOMANDE-8, REFS-8, SUBMODULE-10, SUBMODULE-9, WORKTREE-7, MERGEPULL-8 | `worktree_remove__names_the_unpushed_commits_of_its_submodules`, `worktree_prune__asks_and_lists_what_it_forgets`, `branch_checkout__says_the_commits_left_on_no_branch`, `worktree_remove__asks_nothing_more_when_nothing_goes` |
+| 7 | SETTINGS-1, UIRACE-4, OPERATION-5, OPERATION-6, COMMIT-4, ALTRUI-4, ALTRUI-6, DOMANDE-5; *bassi*: COMMIT-11, COMMIT-13, COMMIT-15, SCIMMIA-4, TESTI-3, SETTINGS-X1, DOMANDE-9 | `app_quit__the_messages_of_every_tab_are_in_the_history_file`, `operation_continue__a_merge_refused_by_a_hook_keeps_the_typed_message` |
+| 8 | CONFLICT-3, CONFLICT-4, CONFLICT-6, CONFLICT-14, STAGELINES-6, DOMANDE-6, GIORNATA-1, LFS-8, SOTTOMODULI2-7; *bassi*: CONFLICT-10, CONFLICT-12, CONFLICT-13, CONFLICT-9, FORMATS-4 | `conflict_merge_tool__resolved_in_a_terminal_keeps_the_unsaved_output`, `changes_stage_all__with_picks_not_saved_stages_nothing` |
+| 9 | PICKAPPLY-1, PICKAPPLY-2, UNDO-2, REBASE-3, MERGEPULL-4, STASHAPPLY-4, BIGREPO-1 (per intero: i file ignorati delle cartelle tolte elencati, chiesti e messi nel Cestino), DOMANDE-4, RESET-X1 | `branch_checkout__names_an_ignored_file_before_writing_over_it`, `branch_checkout__asks_nothing_when_the_content_is_the_same`, `bisect_stop__gives_the_ignored_file_back` |
+| 10 | UNDO-3, MERGEPULL-5, STAGELINES-8, RESET-2, RESET-4, PICKAPPLY-10, STASHAPPLY-3, CHECKOUT-5, CHECKOUT-7, REFS-5, REBASE-10, DISCARD-3, RESTOREFILE-5, RESTOREFILE-8, FUZZFILES-3, FUZZFILES-6, LFS-2; *bassi*: CHECKOUT-9, FUZZREFS-3, RESET-9, SOTTOMODULI2-5, SUBMODULE-11, SUBMODULE-8, UNDO-11 | `changes_unstage__names_a_version_only_in_the_index`, `changes_unstage__asks_nothing_when_the_file_has_the_lines`, `stash_pop__keeps_the_stash_when_the_index_cannot_come_back` |
+| 11 | STATUSREAD-2, STASHSAVE-1, STASHAPPLY-2, REFS-6, FORMATS-1, FORMATS-9; *bassi*: STATUSREAD-3, STATUSREAD-4, UNDO-8, WINDOWS-2 | `repo_refresh__a_part_git_cannot_read_is_named_not_empty`, `graph_show__a_new_repository_is_still_empty_with_no_error` |
+| 12 | UIRACE-3, UIRACE-5, UIRACE-6, COMMIT-2, COMMIT-3, COMMIT-6, ALTRUI-7, ALTRUI-12, UNDO-6, FORGEHOOKS-6, PUSH-2, PUSH-3, PUSH-4, CHIUSURA-3, COMMIT-10, CONFIGURAZIONI-2; *bassi*: DISCARD-5, PUSH-11, REFS-9, UIRACE-10 | `commit_amend__e2e_never_rewrites_the_commit_of_a_branch_checked_out_since`, `branch_delete__forced_keeps_a_branch_moved_since_the_question`, `stash_pop__e2e_a_double_click_pops_one_stash` |
+| 13 | UIRACE-2; *bassi*: UIRACE-9 | `merge_into_current__e2e_a_branch_checked_out_since_is_not_merged_into`, `sync_push_to__e2e_pushes_only_the_branch_the_dialog_names` |
+| 14 | MERGEPULL-3, MERGEPULL-6, REBASE-7, OPERATION-4, ALTRUI-3, PUSH-9, UNDO-5, STASHAPPLY-6, STASHAPPLY-7, STASHAPPLY-8, SUBMODULE-3, SUBMODULE-6, CONFLICT-5, UIRACE-8, UNDO-9, FORGEHOOKS-3, FORGEHOOKS-5, CONFIGURAZIONI-1, LFS-7, SCIMMIA-3, USCITE-2, CHECKOUT-X1; *bassi*: BIGREPO-6, CANCEL-4, CHECKOUT-10, CHIUSURA-5, COMMIT-8, CONFIGURAZIONI-5, DISCARD-8, DOMANDE-10, DOMANDE-11, FORGEHOOKS-7, FORGEHOOKS-8, FUZZFILES-4, FUZZFILES-5, GIORNATA-3, GIORNATA-4, GIORNATA-5, MERGEPULL-7, OPERATION-8, PICKAPPLY-12, PUSH-10, PUSH-7, REBASE-13, REFS-7, RESET-W2, RESTOREFILE-11, RESTOREFILE-12, RESTOREFILE-13, RESTOREFILE-W1, SCIMMIA-2, SETTINGS-8, STASHSAVE-7, UNDO-10, CONFLICT-X1, CONFLICT-X2, UNDO-V1, STASHAPPLY-9, STASHAPPLY-11 | `merge_into_current__already_merged_says_nothing_to_merge`, `sync_pull__an_autostash_in_conflict_is_said`, `facts__an_unread_repository_never_says_done_or_nothing` |
+| 15 | COMMIT-5, REFS-2, SETTINGS-2, SETTINGS-4, REBASE-8, ALTRUI-5, EDITOR-1, COMMIT-W1; *bassi*: EDITOR-7, TESTI-2 | `commit_reword__refused_by_git_opens_again_with_the_text`, `rebase_interactive__a_plan_refused_before_starting_comes_back` |
+| 16 | *bassi*: SETTINGS-5 | `compare_read_diffs__e2e_a_diff_git_refuses_is_said_and_can_be_retried`, `repo_reopen_tabs__a_disk_away_keeps_its_tab_and_category` |
+| sicurezza | EDITOR-2, PICKAPPLY-5, ALTRUI-10, WINDOWS-1; *bassi*: RESTOREFILE-14 |  |
+| riscritture | REBASE-4, REBASE-5, REBASE-6; *bassi*: COMMIT-9, FUZZREFS-2, REBASE-11, REBASE-15 |  |
+| codifica dei messaggi | COMMIT-1, COMMIT-7, PICKAPPLY-9, REFS-1; *bassi*: COMMIT-12, COMMIT-14, CONFIGURAZIONI-4, CONFIGURAZIONI-6, CONFIGURAZIONI-7, REBASE-12, REBASE-14 |  |
+| isolati | STASHSAVE-5, SUBMODULE-5, STATUSREAD-1; *bassi*: RESTOREFILE-X1, FORMATS-8, PUSH-6, UNDO-7 |  |

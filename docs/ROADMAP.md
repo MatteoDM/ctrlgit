@@ -400,8 +400,8 @@ Tra parentesi, i client che ce l'hanno.
   6. la ricerca corretta, passo 1 della voce *La storia lunga*, sotto. L'ultimo posto, e quindi la prima a essere rimandata,
      è una proposta da confermare.
 
-  Non ha una data: le fasi 2 e 4 vanno studiate prima del codice. I difetti che la caccia trova dopo la mattina del 24/12 si
-  assegnano a una fase prima di avviarla. **Fatto quando** le fasi 1–5 sono unite, ognuna con il suo guardiano, la 6 è unita
+  Non ha una data: le fasi 2 e 4 vanno studiate prima del codice. I difetti trovati
+  dopo, dalla caccia fino alla sua fine, hanno già la loro fase nel piano. **Fatto quando** le fasi 1–5 sono unite, ognuna con il suo guardiano, la 6 è unita
   o rimandata qui con il motivo, e la 0.36 è uscita. **L**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
