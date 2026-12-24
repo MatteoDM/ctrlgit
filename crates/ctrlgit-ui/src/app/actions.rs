@@ -313,8 +313,10 @@ impl CtrlGitApp {
             }
             SidebarAction::PushTags(names) => self.push_tags(names, false),
             SidebarAction::CheckoutTag(tag_name) => {
-                self.inspector_state.selected_file = None;
-                self.inspector_state.diff_content = None;
+                if !self.merge_picks_unsaved() {
+                    self.inspector_state.selected_file = None;
+                    self.inspector_state.diff_content = None;
+                }
                 let tag = self.tag_revision(&tag_name);
                 self.checkout_branch(&tag);
             }
@@ -1766,6 +1768,9 @@ impl CtrlGitApp {
                 self.bisect_open = true;
             }
             PaletteCommand::ShowGraph => {
+                if self.merge_picks_stay() {
+                    return;
+                }
                 self.active_tab = AppTab::Graph;
                 self.bisect_open = false;
             }

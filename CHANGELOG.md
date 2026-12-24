@@ -59,6 +59,9 @@ and stops if the section is missing.
 - **In a sparse checkout, a checkout, Undo and Redo no longer write over a file you had not added** where the commit has
   one: Git did it without a word. It is now kept as in any other repository: in a stash that the message names, or
   refused.
+- **The merge tool with picks not saved stays on screen** when you click *Graph* or a commit, or answer a question about
+  something else: it went away, and the next click on a commit dropped the picks. The status bar says how to keep them or
+  drop them.
 - **The merge tool no longer replaces a file you resolved in another editor when one conflict marker was left in it**:
   the Output shows your text, says at which line the marker is, and saves once it is gone.
 - **Open in the external merge tool no longer drops the picks you had not saved**: it asks first, and a tool closed

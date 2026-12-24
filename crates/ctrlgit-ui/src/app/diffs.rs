@@ -632,6 +632,9 @@ impl CtrlGitApp {
         ) {
             Some(HistoryAction::LoadDiff) => self.request_history_diff(),
             Some(HistoryAction::ShowCommit(hash)) => {
+                if self.merge_picks_stay() {
+                    return;
+                }
                 self.diff_history_active = false;
                 self.editor_history_active = false;
                 self.inspector_state.selected_file = None;

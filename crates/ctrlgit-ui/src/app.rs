@@ -2974,7 +2974,7 @@ impl CtrlGitApp {
     fn show_working_changes(&mut self) -> bool {
         self.active_tab = AppTab::Graph;
         self.bisect_open = false;
-        if self.merge_tool_picks_not_saved() {
+        if self.merge_picks_stay() {
             return false;
         }
         self.leave_file_view();
@@ -3395,10 +3395,13 @@ impl CtrlGitApp {
             // From a commit or a file's history, which stay on screen.
             DestructiveAction::RestoreFile { .. } | DestructiveAction::RestoreFiles { .. } => None,
             _ => {
-                self.inspector_state.selected_file = None;
-                self.inspector_state.diff_content = None;
-                self.inspector_state.clear_file_selection();
-                self.inspector_state.diff_selection.clear();
+                // Not the merge tool with picks not saved: it closes when its conflict is gone.
+                if !self.merge_picks_unsaved() {
+                    self.inspector_state.selected_file = None;
+                    self.inspector_state.diff_content = None;
+                    self.inspector_state.clear_file_selection();
+                    self.inspector_state.diff_selection.clear();
+                }
                 // A discard of files is checked against the state read after it.
                 let expect = |kind, paths| Some(JobFollowUp::Expect { kind, paths });
                 match &action {
@@ -5814,18 +5817,16 @@ impl CtrlGitApp {
     /// so a refresh never takes the user back to the graph or covers the bar (counter-review
     /// of the 0.34 phase 9b).
     pub(super) fn select_commit_quietly(&mut self, hash: String) {
-        let picks_not_saved = self
-            .inspector_state
-            .conflict_editor
-            .as_ref()
-            .is_some_and(|editor| editor.has_unsaved_work());
-        if !picks_not_saved {
+        if !self.merge_picks_unsaved() {
             self.select_commit_internal(hash, true);
         }
     }
 
     /// [`Self::select_commit`] of a row on screen: the graph does not move.
     fn select_commit_in_graph(&mut self, hash: String) {
+        if self.merge_picks_stay() {
+            return;
+        }
         self.select_commit_internal(hash, false);
     }
 
@@ -5931,7 +5932,7 @@ impl CtrlGitApp {
     /// it picked, or the first one made only (review of the 0.34, I12). Counted once a refresh,
     /// never a frame.
     pub(super) fn redo_selection_details(&mut self) {
-        if self.selected_hashes.len() < 2 {
+        if self.selected_hashes.len() < 2 || self.merge_picks_unsaved() {
             return;
         }
         let Some(repo) = self.repo_state.as_ref() else {

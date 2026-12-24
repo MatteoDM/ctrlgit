@@ -317,6 +317,8 @@ Tra parentesi, i client che ce l'hanno.
        (FUZZFILES-1; merge, fast-forward, pull, rebase, cherry-pick, bisect, *Reset Local* e
        *stash apply* vengono con la fase 5 del
        piano per radici);
+     - il merge tool con scelte non salvate resta a schermo quando si clicca *Graph*, un commit, o si risponde a una domanda
+       estranea (SCIMMIA-1);
      - merge, pull e rebase con autostash non cancellano più un sottomodulo quando il suo commit nuovo è in stage (CINQUEB-1);
        il changelog parla solo dei sottomoduli estratti (CINQUEB-2, solo il testo).
 
@@ -333,6 +335,21 @@ Tra parentesi, i client che ce l'hanno.
 
      `⌘Q` su macOS, che esce senza chiedere del lavoro non salvato, va nei *Known issues*: senza un Mac non si può provare.
      **Fatto quando** ognuna ha un test che fallisce senza la correzione. **M**.
+     **Fatto il 24/12/2026**, in sette commit. **Tempi** con 50 000 file in 5 000 cartelle (il solo git → CtrlGit, mediane di 7):
+
+     | | Linux | Windows |
+     | :--- | :--- | :--- |
+     | Merge normale (nessun processo git in più) | 237 → 251 ms | 1,5 → 1,6 s |
+     | Merge con un file *Assume Unchanged* modificato | 294 → 534 ms | 1,3 → 4,7 s |
+     | Checkout | 76 → 82 ms | 618 → 687 ms |
+     | Commit | 53 → 56 ms | 407 → 407 ms |
+     | *Revert* di 2 commit | 150 → 162 ms | 1,2 → 1,5 s |
+     | Sparse checkout, metà delle cartelle | 0,94 → 1,1 s | 13,2 → 14,0 s |
+     | *Remove Worktree* o *Prune* con 5 sottomoduli | 8 → 16 ms | 114 → 395 ms |
+     | La lettura della domanda di *Abort* | 39 ms | 616 ms |
+
+     *Discard all* di 5 000 file modificati e 1 000 nuovi, su Linux: 0,85 → 0,81 s, con un processo git in meno. Un *Cancel*
+     normale resta sotto i 21 ms, anche con ssh e Git LFS.
   5d. La revisione mirata di `v0.34.1..main`, dopo il 5c.
   6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
 

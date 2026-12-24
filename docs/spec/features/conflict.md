@@ -89,16 +89,17 @@ resolution by picking lines and conflicts or by typing, then save it.
   and its conflicts are back as when the file was opened. This cannot be undone; the file on disk is not touched.*,
   **Keep** (or `Esc`) and **Reset**; then *Reset the Output of '<path>'*. Asked because the picks have no undo (Matteo's
   decision of 14/12/2026).
-- **Refuses**: palette: *The merge tool's Output is shown for a text file in conflict: open one first*; *Nothing picked
-  or typed in the Output since the file was opened* (the button is disabled with *Nothing picked or typed since the
-  file was opened*). With picks or text not saved, a gesture of the user's that would show something else in the
-  merge tool's place (`↓` / `↑`, `Alt+Down` / `Alt+Up`, the header's arrows, a click on another file, on the same
-  one, on a commit, a branch or a reflog entry) changes nothing: the graph and the merge tool come back on screen and
-  the status bar says *Your picks for '<path>' are not saved: save them, or close the merge tool to
-  drop them* (`merge_picks_stay`, `app/shortcuts.rs`); *Edit File* opens no editor behind it. A file CtrlGit opens
-  itself (the next conflict after a save, a new step's) is not held back; a commit CtrlGit selects itself (the first
-  one the graph's filter finds after a refresh, a bisect step) is not selected, and nothing is said
-  (`select_commit_quietly`).
+- **Refuses**: palette: *The merge tool's Output is shown for a text file in conflict: open one first*; *Nothing
+  picked or typed in the Output since the file was opened* (the button is disabled with *Nothing picked or typed since
+  the file was opened*). With picks or text not saved, a gesture of the user's that would show something else in the
+  merge tool's place (`↓` / `↑`, `Alt+Down` / `Alt+Up`, the header's arrows, a click on another file, on the same one,
+  on a commit, a branch or a reflog entry, any choice of commits in the graph, the **Graph** tab, *View → Graph*, and
+  **Graph** back from *Compare*, *Reflog* or *Settings*) changes nothing: the merge tool stays, or comes back, on
+  screen and the status bar says *Your picks for '<path>' are not saved: save them, or close the merge tool to drop
+  them* (`merge_picks_stay`, `app/shortcuts.rs`); *Edit File* opens no editor behind it. An answer about something
+  else (*Delete Tag*, *Drop Stash*) leaves it on screen. A file CtrlGit opens itself (the next conflict after a save,
+  a new step's) is not held back; a commit CtrlGit selects itself (the first one the graph's filter finds after a
+  refresh, a bisect step) is not selected, and nothing is said (`select_commit_quietly`).
 - **Offered when**: a file is unmerged. A working file that is a submodule, a symbolic link, binary or not UTF-8, or
   too large ("The working file is too large to edit here (N MB)…") shows no text: only the side buttons.
 - **Reads**: the three versions, the working file, the sides' names and the external tool on a thread when the file
@@ -116,6 +117,10 @@ resolution by picking lines and conflicts or by typing, then save it.
   reset by a double-click).
 - **Uses**: `conflict.whole-sides`, `conflict.save`, `conflict.use-side`, `conflict.keep-base`,
   `conflict.open-in-merge-tool`, `conflict.resolve-with-ai`, `conflict.restart`.
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__e2e_the_graph_tab_keeps_picks_not_saved_on_screen`,
+  `conflicts.rs::conflict_resolve__e2e_a_commit_chosen_in_the_graph_keeps_picks_not_saved`,
+  `conflicts.rs::conflict_resolve__e2e_an_answer_about_something_else_keeps_picks_not_saved`,
+  `conflicts.rs::conflict_resolve__e2e_without_picks_the_graph_shows_as_ever`,
   `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__e2e_a_marker_forgotten_by_hand_keeps_the_text_and_holds_save`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/picks.rs::ticking_both_sides_cascades_in_the_order_clicked`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/picks.rs::combining_keeps_each_change_and_the_shared_lines_once`,
@@ -193,6 +198,8 @@ Acceptance:
 - [ ] With picks not saved, `↓`, `↑`, `Alt+Down`, `Alt+Up`, a click on another conflicted file, on the same one, on a
       changed file, a branch or a reflog entry keep the merge tool on screen with its picks, write nothing and say
       *Your picks for '<path>' are not saved: save them, or close the merge tool to drop them*.
+- [ ] With picks not saved, a click on **Graph**, and one on it back from *Compare*, keep the merge tool on screen
+      with its picks and the same sentence; without, the graph shows, and a click on a commit selects it.
 - [ ] With picks not saved, a refresh with the graph's filter on neither shows the graph nor says to save them.
 - [ ] With picks not saved, *Edit File* of another file opens no editor.
 - [ ] A conflicted file whose markers are of its own `conflict-marker-size` is not taken for one resolved on disk.

@@ -836,8 +836,12 @@ impl CtrlGitApp {
         }
     }
 
-    /// The Graph tab, its click and *View → Graph*: the graph, no file or diff over it.
+    /// The Graph tab, its click and *View → Graph*: the graph, no file or diff over it. With picks
+    /// not saved the merge tool stays, or comes back from another tab ([`Self::merge_picks_stay`]).
     fn show_graph_tab(&mut self) {
+        if self.merge_picks_stay() {
+            return;
+        }
         self.active_tab = AppTab::Graph;
         self.bisect_open = false;
         self.inspector_state.selected_file = None;

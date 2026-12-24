@@ -4400,3 +4400,195 @@ fn operation_abort__e2e_names_the_staged_work_and_moves_it_to_the_bin() {
         }
     );
 }
+
+/// The merge tool on `a.txt` of [`two_file_merge_conflict_repo`], with a tag beside; with `picked`
+/// all of B is taken and not saved.
+fn merge_tool_with_picks(area: &Path, picked: bool) -> (PathBuf, Driver) {
+    let repo = two_file_merge_conflict_repo(area);
+    git(&repo, &["tag", "v1"]);
+    let mut d = Driver::open_with_config(&repo, fill_window_config());
+    merge_tool_on(&mut d, "a.txt");
+    if picked {
+        d.click_label("Take all of B");
+        d.settle();
+    }
+    assert_eq!(d.app.merge_picks_unsaved(), picked);
+    (repo, d)
+}
+
+const PICKS_STAY: &str =
+    "Your picks for 'a.txt' are not saved: save them, or close the merge tool to drop them";
+
+/// The merge tool is on screen with what was picked, and the bar says so when `said`.
+fn assert_picks_on_screen(d: &mut Driver, mine: &Option<String>, way: &str, said: bool) {
+    d.settle();
+    d.run_until("the reads", jobs_and_their_refresh_done);
+    d.settle();
+    assert!(
+        d.has("Save and mark resolved"),
+        "{way}: {:?}",
+        d.visible_labels()
+    );
+    assert_eq!(&output(d), mine, "{way}");
+    if said {
+        assert_eq!(status_text(&d.app), PICKS_STAY, "{way}");
+    }
+}
+
+fn click_view_graph(d: &mut Driver) {
+    d.click_label("View");
+    d.settle();
+    let entries = d.widget_matches("Graph");
+    let entry = entries
+        .iter()
+        .map(|widget| widget.center)
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("View > Graph");
+    d.click(entry);
+}
+
+/// The **Graph** tab, *View → Graph* and the way back from another tab leave the merge tool with
+/// picks not saved on screen, and say how to keep or drop them.
+#[test]
+fn conflict_resolve__e2e_the_graph_tab_keeps_picks_not_saved_on_screen() {
+    run_isolated!(
+        "conflict_resolve__e2e_the_graph_tab_keeps_picks_not_saved_on_screen",
+        |area| {
+            let (_, mut d) = merge_tool_with_picks(area, true);
+            let mine = output(&d);
+            d.click_label("Graph");
+            assert_picks_on_screen(&mut d, &mine, "Graph", true);
+            click_view_graph(&mut d);
+            assert_picks_on_screen(&mut d, &mine, "View, Graph", true);
+            for tab in ["Compare", "Reflog"] {
+                d.click_label(tab);
+                d.settle();
+                assert!(!d.has("Save and mark resolved"), "{tab}");
+                d.click_label("Graph");
+                assert_picks_on_screen(&mut d, &mine, tab, true);
+            }
+            d.key(Key::Comma, Modifiers::COMMAND);
+            d.settle();
+            assert!(d.app.active_tab == AppTab::Settings);
+            d.click_label("Graph");
+            assert_picks_on_screen(&mut d, &mine, "Settings", true);
+            d.key(Key::Comma, Modifiers::COMMAND);
+            d.settle();
+            d.key(Key::Comma, Modifiers::COMMAND);
+            assert_picks_on_screen(&mut d, &mine, "Settings and its key", false);
+            d.app.execute_palette_command(PaletteCommand::ShowGraph);
+            assert_picks_on_screen(&mut d, &mine, "the palette", true);
+            // Esc under another view is not said to them, nor is a file opened from one.
+            d.click_label("Reflog");
+            d.settle();
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(output(&d), mine, "Esc in the Reflog");
+            d.app
+                .open_file_at("a.txt".into(), Some("HEAD".into()), true, None, None);
+            assert_picks_on_screen(&mut d, &mine, "a file of a commit", true);
+            // Closing it is the way to drop them, as ever.
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.inspector_state.conflict_editor.is_none());
+        }
+    );
+}
+
+/// The merge tool off the screen with its picks (the graph shown by a way of its own): no choice of
+/// a commit drops them, and any of them brings it back.
+#[test]
+fn conflict_resolve__e2e_a_commit_chosen_in_the_graph_keeps_picks_not_saved() {
+    run_isolated!(
+        "conflict_resolve__e2e_a_commit_chosen_in_the_graph_keeps_picks_not_saved",
+        |area| {
+            let (repo, mut d) = merge_tool_with_picks(area, true);
+            let mine = output(&d);
+            let subject = git_stdout(&repo, &["log", "-1", "--format=%s"]);
+            let ways = [
+                "click",
+                "double click",
+                "ctrl",
+                "shift",
+                "down",
+                "changes",
+                "resolve",
+            ];
+            for way in ways {
+                d.app.inspector_state.selected_file = None;
+                d.settle();
+                assert!(
+                    !d.has("Save and mark resolved"),
+                    "{way}: the graph is shown"
+                );
+                let row = text_rect(&d, subject.trim()).center();
+                match way {
+                    "click" => d.click(row),
+                    "double click" => {
+                        pause_clicks(&mut d);
+                        d.double_click(row);
+                    }
+                    "ctrl" => d.modified_click(row, Modifiers::COMMAND),
+                    "shift" => d.modified_click(row, Modifiers::SHIFT),
+                    "down" => d.key(Key::ArrowDown, Modifiers::NONE),
+                    "changes" => d
+                        .app
+                        .execute_palette_command(PaletteCommand::ShowWorkingChanges),
+                    _ => d.click_label("Resolve Conflicts (2)"),
+                }
+                let said = way != "resolve";
+                assert_picks_on_screen(&mut d, &mine, way, said);
+                assert_eq!(
+                    d.app.selected_hashes.iter().collect::<Vec<_>>(),
+                    ["WORKTREE"],
+                    "{way}"
+                );
+            }
+        }
+    );
+}
+
+/// A question about something else, answered: the merge tool stays as it was.
+#[test]
+fn conflict_resolve__e2e_an_answer_about_something_else_keeps_picks_not_saved() {
+    run_isolated!(
+        "conflict_resolve__e2e_an_answer_about_something_else_keeps_picks_not_saved",
+        |area| {
+            let (repo, mut d) = merge_tool_with_picks(area, true);
+            let mine = output(&d);
+            let root = d.app.repo_root.clone();
+            d.app.queue_destructive_in(
+                &root,
+                DestructiveAction::DeleteTags {
+                    names: vec!["v1".into()],
+                    remotes_said: String::new(),
+                },
+                None,
+            );
+            assert_picks_on_screen(&mut d, &mine, "Delete Tag", false);
+            assert_eq!(git_stdout(&repo, &["tag"]), "");
+        }
+    );
+}
+
+/// With nothing to lose the graph shows, a commit is selected and the merge tool goes, as before.
+#[test]
+fn conflict_resolve__e2e_without_picks_the_graph_shows_as_ever() {
+    run_isolated!(
+        "conflict_resolve__e2e_without_picks_the_graph_shows_as_ever",
+        |area| {
+            let (repo, mut d) = merge_tool_with_picks(area, false);
+            d.click_label("Graph");
+            d.settle();
+            assert!(!d.has("Save and mark resolved"), "{:?}", d.visible_labels());
+            assert!(!status_text(&d.app).contains("are not saved"));
+            let subject = git_stdout(&repo, &["log", "-1", "--format=%s"]);
+            let row = text_rect(&d, subject.trim()).center();
+            d.click(row);
+            d.settle();
+            assert!(d.app.inspector_state.conflict_editor.is_none());
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            assert!(d.app.selected_hashes.contains(head.trim()));
+        }
+    );
+}

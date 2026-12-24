@@ -1398,6 +1398,8 @@ impl CtrlGitApp {
             self.inspector_state.diff_selection.clear();
             self.inspector_state.is_working_tree = true;
             self.inspector_state.is_staged = false;
+        } else if self.merge_picks_unsaved() {
+            self.put_merge_tool_on_screen();
         }
     }
 

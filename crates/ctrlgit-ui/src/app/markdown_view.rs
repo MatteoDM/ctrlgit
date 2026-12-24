@@ -132,6 +132,9 @@ impl CtrlGitApp {
         anchor: Option<String>,
         from: Option<PreviewPlace>,
     ) {
+        if self.merge_picks_stay() {
+            return;
+        }
         self.preview_origin = None;
         match rev {
             None => {
@@ -220,7 +223,8 @@ impl CtrlGitApp {
             return;
         };
         let read = self.editor_revision_read.take().expect("checked above");
-        if read.root != self.repo_root {
+        // Nor over picks made in the merge tool while it was read.
+        if read.root != self.repo_root || self.merge_picks_unsaved() {
             return;
         }
         // Previous / Next File, then a click on another row (its diff) while it was read: the

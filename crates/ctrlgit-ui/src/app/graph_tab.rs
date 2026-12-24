@@ -96,7 +96,10 @@ impl CtrlGitApp {
         let Some(picking) = self.picked_done(root) else {
             return;
         };
-        if root != self.repo_root || self.selected_hashes != picking.selected {
+        if root != self.repo_root
+            || self.selected_hashes != picking.selected
+            || self.merge_picks_unsaved()
+        {
             return;
         }
         let Some((selection, last_clicked)) = made_selection(&picking) else {
@@ -1488,7 +1491,7 @@ impl CtrlGitApp {
                     && !self.selected_hashes.is_empty()
                     && ui.input(crate::keys::delete_pressed);
                 self.graph_state.show_avatars = self.config.graph_avatars;
-                if let Some(action) = render_graph_canvas(
+                let action = render_graph_canvas(
                     ui,
                     &mut self.graph_state,
                     repo,
@@ -1499,7 +1502,20 @@ impl CtrlGitApp {
                 )
                 .or_else(|| {
                     drop_key.then(|| GraphAction::DropCommits(self.selected_hashes.iter().cloned().collect()))
-                }) {
+                });
+                // What takes the merge tool's place: nothing, while its picks are not saved.
+                let shows_other = matches!(
+                    action,
+                    Some(
+                        GraphAction::SelectCommit(_)
+                            | GraphAction::OpenCommitDiff(_)
+                            | GraphAction::ToggleSelectCommit(_)
+                            | GraphAction::SelectRange(_)
+                            | GraphAction::OpenWorkingChanges
+                    )
+                );
+                let action = action.filter(|_| !(shows_other && self.merge_picks_stay()));
+                if let (Some(action), Some(repo)) = (action, self.repo_state.as_ref()) {
                     match action {
                         GraphAction::SelectCommit(hash) => {
                             self.select_commit_in_graph(hash);
