@@ -278,7 +278,15 @@ Tra parentesi, i client che ce l'hanno.
   5b. I5, il resto (stessa voce), in un commit suo: *Check Out Pull Request* con la CLI del servizio e *Update Submodule*
      non cancellano più la cartella di un repository annidato dove il commit d'arrivo ha un file. Deciso da Matteo il
      23/12/2026: è una perdita di dati nota, e il criterio 1 della 1.0 non ne ammette. **Fatto quando** tutti e due
-     rifiutano come un checkout, con un test ciascuno.
+     rifiutano come un checkout, con un test ciascuno. **Fatto il 24/12/2026**, con i due test instabili di Windows (voci
+     loro). git 2.35.8, 2.39.5, 2.45.4 e 2.56 cancellano in ogni forma di `git submodule update`, e anche nel checkout,
+     nel `reset --keep` e nel pull con `submodule.recurse`: coperti tutti. Per le pull request si chiede il commit alla
+     CLI stessa; se non lo dice o non arriva, il checkout lo fa git. **Tempi** (600 sottomoduli già al loro commit, oltre
+     a git): senza `--recursive` 2 → 27 ms su Linux e 24 → 229 ms su Windows, dove git ne impiega 5 400; con, 248 → 219 ms
+     e 2,3 → 1,8 s. Un comando git, come prima. **Resta fuori**: un commit
+     spinto fra il controllo e il fetch della CLI; ciò che fa un comando dell'utente in `submodule.<name>.update`.
+     **Allargato da Matteo lo stesso giorno** a merge, pull, rebase, cherry-pick, revert, stash e bisect, in un commit suo:
+     voce *Merge, pull, rebase, cherry-pick e bisect sopra un gitlink*, sotto.
   6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
 
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
@@ -603,10 +611,9 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
       c'era già); con il merge tool su un altro file la barra dice *nothing was written* anche per *Reload*, dove
       *nothing was done* direbbe meglio. Senza test: *Reload* risposto da un'altra scheda e il ramo *no longer shows it*.
     **Fatto quando** ognuna ha un test o la scheda dice il limite. **S** ciascuna.
-  - **I5, il resto**: *Check Out Pull Request* con la CLI del servizio e *Update Submodule* cancellano la cartella di un
-    repository annidato dove il commit d'arrivo ha un file. Parente della voce *Merge, pull, rebase, cherry-pick e bisect
-    sopra un gitlink*. **Fatto quando** tutti e due rifiutano come un checkout, con un test ciascuno. **M**.
-    Entra nella 0.35 (Matteo, 23/12/2026): voce *La 0.35*, punto 5b.
+  - [x] **I5, il resto** — fatto il 24/12/2026 (*La 0.35*, punto 5b): *Check Out Pull Request* con la CLI del servizio e
+    ogni aggiornamento dei sottomoduli rifiutano come un checkout; e con loro merge, rebase e le altre (voce *Merge, pull,
+    rebase, cherry-pick e bisect sopra un gitlink*).
   - [x] **I6 e I7, il resto** — fatto il 23/12/2026 (*La 0.35*, punto 5), con la voce *Un repository annidato che diventa
     sottomodulo*. I casi del rapporto di V sono chiusi anche senza la riga sul fetch automatico.
   - **I9, il resto**: l'Undo di un reset misto in uno sparse checkout, se il commit tocca file dentro e fuori dal cono.
@@ -1863,24 +1870,27 @@ Pull request e CI (dallo stesso piano):
     chiede con *Force*, e il dialogo lo dice. **Fatto quando** Matteo decide se il dialogo debba
     nominare i repository annidati dentro (lettura del guard) o se resta così, e la voce va nei
     *Limiti noti*.
-- [ ] **Merge, pull, rebase, cherry-pick e bisect sopra un gitlink: il repository va come nel
-  checkout** (trovato dalla fase 1b della 0.34, 16/12/2026, provato con git 2.56 per `merge
-  --ff-only`): dove `HEAD` ha un gitlink e il commit d'arrivo un file (a quel percorso o in una
-  cartella sopra), git cancella la cartella con il repository, il suo `.git` e il lavoro non
-  committato, e non dice niente. La fase 1b lo rifiuta per ogni checkout, `reset --keep` (drop,
-  Undo, Redo) e il fast-forward del checkout di un ramo remoto
-  (`working_tree_guard::refuse_repositories_a_move_deletes`, chiamata da `checkout_step`); non per
-  `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `stash apply` né per i passi di `bisect`
-  (il commit lo sceglie git). La guida lo dice. **Fatto quando** ognuna rifiuta prima di git
-  nominando il repository (per merge e rebase il commit d'arrivo non è uno solo: servono i commit
-  della serie), con un test per ciascuna. **M.**
+- [x] **Merge, pull, rebase, cherry-pick e bisect sopra un gitlink: il repository va come nel
+  checkout** — fatto il 24/12/2026 (*La 0.35*, punto 5b, allargato da Matteo lo stesso giorno): anche `revert`, `stash
+  apply` e `pop`, *Continue*, *Skip* e *Abort*. Il controllo sta in un punto solo (`over_repositories.rs`, chiamato da
+  `git::exec`) e segue commit per commit che cosa git farebbe di quelle cartelle; copre anche *Branch from Stash* e le
+  patch applicate come commit (`git am --3way`). Un test lo confronta con git su storie a caso: 20 157 operazioni con
+  git 2.56 e circa 3 300 con ognuna di 2.35.8, 2.39.5 e 2.45.4, nessuna differenza. **Tempi** (600 sottomoduli, Linux):
+  un merge 142 → 148 ms, un cherry-pick 61 → 66 ms, un rebase di 100 commit 313 → 331 ms e uno di 1000 2,42 → 2,51 s,
+  senza processi git in più; un pull con un sottomodulo estratto va a passi, con 2 processi in più se fa un merge e 6 se
+  fa un rebase.
+  **Resta**: con git 2.35.8 `rebase` con `submodule.recurse` muove i sottomoduli e cancella ciò che hanno dentro (da
+  2.39.5 in poi no); un bisect limitato ad alcuni percorsi, che CtrlGit non avvia, può rifiutare un passo di troppo, e
+  così un merge fra due rami che si sono già uniti l'un l'altro con git prima della 2.38.
 - [ ] **Un clone in una cartella ignorata dove il ramo ha un file** (contro-revisione della fase
-  1b della 0.34, 16/12/2026, provato con git 2.56): dove `HEAD` non ha un gitlink, un clone in una
+  1b della 0.34, 16/12/2026, provato con git 2.56; vale anche dentro un sottomodulo e per *Check Out Pull
+  Request*, che dal punto 5b della 0.35 guardano gli stessi gitlink): dove `HEAD` non ha un gitlink, un clone in una
   cartella ignorata (`.gitignore`) è cancellato da `git checkout` senza parola quando il ramo ha un
   file a quel percorso o in una cartella tracciata sopra; uno non tracciato e non ignorato git lo
   rifiuta da sé. La fase 1b guarda solo i gitlink di `HEAD` (una `git diff-tree`). **Fatto quando**
   il checkout rifiuta anche questo, nominandolo, con un test, senza leggere le cartelle ignorate a
-  ogni checkout (solo i percorsi dove il ramo scrive un file che `HEAD` non ha). **S–M.**
+  ogni checkout (solo i percorsi dove il ramo scrive un file che `HEAD` non ha). **S–M** per il checkout, **M** per
+  merge, pull, rebase e le altre operazioni coperte dal punto 5b. **Deciso da Matteo il 24/12/2026: dopo la 0.35.**
 - [ ] **R4 dentro un sottomodulo** (contro-revisione della fase 1b della 0.34, 16/12/2026,
   plausibile, non riprodotto): *Discard Submodule Changes* (`submodule.rs`, `discard_changes_in`)
   non passa `unstaged_in` del discard al messaggio: i file in stage di un repository rotto dentro il
@@ -2762,14 +2772,25 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
 - [x] **Test instabile `layout::fd_long_name_dialogs_at_the_narrowest_window`** (questo nodo, una volta, 19/12/2026) —
   fatto nella stessa fase. La causa era il test: *Repository refreshed* esce dalla barra di stato dopo 5 secondi, e se
   usciva a finestra aperta il nome del branch che si spostava era preso per un testo della finestra.
-- [ ] **Test instabile `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`** (`inproc_vs_cli.rs:2161`,
-  CI Windows della PR #17, 19/12/2026, una volta): dopo `edit("five!")` la lettura dice ancora `three`. I due valori
-  hanno la stessa lunghezza, quindi `config` ha la stessa dimensione, e il test scrive di proposito senza pause: se
-  l'ora di modifica cade nello stesso istante (la granularità su Windows), il controllo che la configurazione sia
-  cambiata non vede la modifica. È forse un limite vero, non solo del test: una modifica fatta a mano in quell'istante,
-  con la stessa dimensione, resta non vista finché il file non cambia di nuovo. **Prossimo passo**: leggere come
-  `inproc` decide che `config` è cambiato (ora e dimensione, o anche il contenuto quando l'ora è recente, come fa git
-  con l'indice *racy*) e decidere se correggere il codice o il test.
+- [x] **Test instabile `a_config_edit_made_outside_the_app_just_before_a_read_is_seen`** — corretto il 24/12/2026
+  (*La 0.35*, punto 5b): era un limite del prodotto. Un file di configurazione scritto da meno di 3 secondi si legge
+  anche nel contenuto, come fa git con l'indice *racy*.
+- [ ] **Due scritture nello stesso istante, con la stessa dimensione, dove si confrontano solo ora e dimensione**
+  (24/12/2026, dal punto 5b della 0.35, che ha corretto la configurazione e il controllo di fiducia): restano
+  l'impronta del refresh (`gitdir::history_fingerprint`: un ref sciolto è sempre di 41 byte; `repo::working_digest` e
+  l'indice) e l'editor (`inspector/code_editor.rs`, `file_stamp`). Se un ref o un file cambia due volte entro il passo
+  dell'orologio (4 ms su Linux, 16 su Windows) e il refresh legge in mezzo, la finestra mostra il primo valore finché
+  non cambia altro; nell'editor un salvataggio può scrivere sopra la seconda modifica di un altro programma. Mai visto.
+  Rileggere il contenuto come per la configurazione apre un file per ogni ref appena arrivato (dopo un fetch di
+  migliaia di rami, migliaia di file, due volte). `gitdir::may_change_unseen` dice già quali sono in dubbio.
+  **Fatto quando** un test per ciascuno scrive due volte con la stessa ora e la seconda si vede, con i tempi del refresh
+  prima e dopo un fetch di 5 000 ref su Windows. **S–M.**
+- [ ] **Test instabile `a_cancelled_submodule_update_leaves_the_submodule_at_its_commit_and_no_lock`**
+  (`tests/cancelled_checkout.rs`, nodo Windows, 24/12/2026, una volta su quattro suite intere): *the update ended before the
+  cancel*, git è finito prima di scrivere tre file. Da solo passa 40 volte su 40, e 12 su 12 con un'altra copia accanto;
+  quel giorno il nodo era cinque volte più lento del solito. Il test non diceva che cosa avesse risposto git: ora lo dice.
+  **Prossimo passo**: leggere quella risposta la prossima volta che cade. **Fatto quando** si sa perché git finisce prima e
+  il test, o il codice, ne tiene conto.
 - [ ] **Test instabile `diffs::e2e_settings_lfs_actions_run_on_the_job_queue`** (CI su `main` a `e7f09d5e`,
   18/12/2026: fallito su Linux e su macOS al primo tentativo, passato su tutti e due al rilancio; Windows verde; di
   nuovo il 21/12/2026 su Linux nella prova manuale `50899177493`, stesso codice e stessa immagine del runner di una run

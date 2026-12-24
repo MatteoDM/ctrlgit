@@ -260,24 +260,45 @@ Checks out a pull request's branch locally, from the sidebar or from the dialog 
   `mr-<n>`; Bitbucket Data Center `refs/pull-requests/<n>/from` → `pr-<n>`; Azure DevOps and Bitbucket Cloud `git
   fetch <remote> +refs/heads/<b>:refs/remotes/<remote>/<b>` then a checkout of the tracking branch; a Bitbucket fork
   is fetched from its own URL into `pr-<n>`. Already on that branch: `git fetch` then `git merge --ff-only
-  FETCH_HEAD`. The submodules are fetched after, as `sync.fetch` says. With a
+  FETCH_HEAD`. Before the CLI, only when a submodule's folder holds a repository (the index and those folders, in
+  process): the CLI is asked for the commit (`gh pr view <n> --json …`, `glab mr view <n> -F json`, `az repos pr show
+  --id <n>`), `git fetch --no-tags` of the pull request from its repository when the commit is not here, `git ls-remote`
+  of its branch once it is closed, and always for `az` (they check out the branch), and the check of `branch.checkout` against the
+  commit and against the local branch of that name, which the CLI checks out first. Where the commit is not told or
+  cannot be fetched, git does the checkout instead of the CLI, and looks once it has fetched; refused when git would take
+  the number from another repository. The submodules are fetched after, as `sync.fetch` says. With a
   nested repository that runs commands of its own (`repo.trust`), git and not the CLI: what the CLI runs cannot be looked
   at first.
 - **Thread**: background (*Checking out PR #n*, *MR !n* on GitLab), through the job runner.
-- **Danger**: None: uncommitted changes go through the autostash question.
+- **Danger**: None: uncommitted changes go through the autostash question. A repository where the pull request has a
+  file refuses it, as `branch.checkout`, before the CLI runs. A commit pushed to the pull request between that look and
+  the CLI's own fetch, a second or two later, is not seen.
 - **Undo**: `undo.undo` takes the checkout back; the `pr-<n>` branch stays.
 - **After**: *Checked out PR #n: {message}*. What leaves the computer: a fetch from the remote, by git or the CLI.
 - **Refuses**: the palette: "Open a repository first", "This repository has no remote", "Pull requests are off: turn
   them on in Settings → Cloud & Forge Integrations"; the dialog without a service: *No GitHub, GitLab, Bitbucket or
   Azure DevOps remote detected for this repository.*; the handler: "'{local_branch}' already exists with commits the
   pull request does not have; rename or delete it first.", "The pull request's branch '{branch}' is no longer on
-  '{remote}' (…)", "The pull request's source branch is not known: refresh the pull requests and try again"; a failure
+  '{remote}' (…)", "The pull request's source branch is not known: refresh the pull requests and try again"; a
+  repository in the way, *'lib/' is a Git repository where 'Pull Request #7' has a file: git would delete it with its
+  uncommitted work …* (the words of `branch.checkout`; *'pr-7' was not updated: …* on that branch, with git alone, which
+  leaves a `pr-<n>` it fetched); with a submodule checked out, a pull request of a repository no remote is and git
+  cannot fetch from, *Nothing was checked out: Pull Request #7 is of '<address>', which no remote here is, …*; a failure
   is *Failed to checkout PR #n* and *Nothing was checked out*.
 - **Uses**: `pr.list`, `branch.checkout`, `undo.undo`.
 - **Tested by**: `crates/ctrlgit-ui/src/modals/command_palette.rs::pr_create__the_palette_finds_it_by_gitlabs_name`
   (found by GitLab's name), `remotes.rs::e2e_forge_pull_requests_listing_and_checkout`,
   `pull_request_window.rs::e2e_a_merge_request_clicked_in_the_sidebar_is_shown_and_found_by_its_number`,
   `crates/ctrlgit-core/tests/forge_cli_environment.rs::the_pull_request_checkout_of_a_cli_runs_git_without_the_file_system_monitor`,
+  `pull_request_over_a_gitlink.rs::pr_checkout__refuses_before_the_cli_runs_where_a_repository_is_in_the_way`,
+  `pull_request_over_a_gitlink.rs::pr_checkout__refuses_to_bring_the_branch_checked_out_over_a_repository`,
+  `pull_request_over_a_gitlink.rs::pr_checkout__looks_at_the_local_branch_the_cli_checks_out_first`,
+  `pull_request_over_a_gitlink.rs::pr_checkout__does_not_look_at_a_local_branch_the_cli_leaves`,
+  `pull_request_over_a_gitlink.rs::pr_checkout__looks_at_the_tip_of_the_branch_that_moved_on`,
+  `pull_request_over_a_gitlink.rs::pr_checkout__looks_at_the_commit_the_cli_says_wherever_it_is`,
+  `pull_request_over_a_gitlink.rs::pr_checkout__does_not_run_the_cli_where_a_submodule_moves_to_a_commit_not_here`,
+  `pull_request_over_a_gitlink.rs::pr_checkout__does_not_run_the_cli_on_a_commit_it_cannot_look_at`,
+  `pull_request_over_a_gitlink.rs::pr_checkout__runs_the_cli_where_nothing_is_in_the_way`,
   `forge.rs::a_number_is_written_and_found_as_the_service_writes_it`.
 - **Differs**: `gh pr checkout`, `glab mr checkout` and `az repos pr checkout` run through `Command::new`, outside
   `git/exec.rs`: neither they nor the git commands they run appear in the Git Console
@@ -293,3 +314,5 @@ Acceptance:
       request does not have; rename or delete it first."
 - [ ] Typing `!3` in the dialog's search finds merge request 3.
 - [ ] Undo after the checkout returns to the previous branch.
+- [ ] With the submodule `lib` checked out and a file `lib` in pull request 7, neither `gh`, `glab` nor `az` checks
+      anything out, the status names `lib/`, and the work in it stays.

@@ -85,6 +85,14 @@ impl Recursion {
     }
 }
 
+/// The setting that makes a git of the repository at `root` fetch in its submodules as its own
+/// settings say, over `NOT_IN_THE_SUBMODULES`.
+pub(super) fn fetch_setting(root: &str) -> String {
+    let set = last_recursion(root).map(|(_, value)| value);
+    let set = set.unwrap_or_else(|| "on-demand".to_string());
+    format!("fetch.recurseSubmodules={set}")
+}
+
 fn last_recursion(root: &str) -> Option<(String, String)> {
     if crate::git::inproc::enabled() {
         match crate::git::inproc_push::fetch_recursion(root) {

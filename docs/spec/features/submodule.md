@@ -153,7 +153,7 @@ submodule, for all of them, or after a checkout.
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::update_submodules(root, paths: Option<&[String]>, recursive) -> AppResult<()>`;
   after a checkout `ctrlgit_core::ops::update_submodules_after_checkout(root, recursive)`; both through
-  `working_tree_guard::update_submodules`, which first calls `submodule::refuse_files_where_git_checks_out`.
+  `working_tree_guard::update_submodules`, which first calls `submodule::before_an_update`.
 - **Implemented in**: `CtrlGitApp::update_submodule` and `said_files_in_submodule_folder`
   (`crates/ctrlgit-ui/src/app/actions.rs`), `SidebarAction::UpdateAllSubmodules` and the palette arm (`actions.rs`),
   `CtrlGitApp::update_submodules_after_checkout` (`crates/ctrlgit-ui/src/app.rs`).
@@ -163,14 +163,24 @@ submodule, for all of them, or after a checkout.
 - **Commands**: `PaletteCommand::UpdateAllSubmodules`
 - **Offered when**: the repository has submodules (palette: *No submodules*).
 - **Reads**: the folder of each submodule not checked out (a file of the user's there refuses it), the gitlinks of
-  the index and, with `--recursive`, those of the commit each submodule moves to.
+  the index, the `HEAD` of each submodule and, with `--recursive`, the gitlinks of the commit each one moves to; of one
+  that moves and has a repository at a gitlink of its own, what its new commit has there. All in process; git runs in it
+  only for a `git fetch` when the commit is not here, and never in one that runs commands of its own the user does not
+  trust.
 - **Plan**: one submodule: `git submodule update --init [--recursive] -- :(literal)<path>`; **Update all**:
   `git submodule update --init --recursive`; after a checkout: `git submodule update [--recursive]` (no `--init`, only
-  the submodules git takes for active). With a nested repository that runs commands of its own (`repo.trust`),
-  `--recursive` is one command for each repository that has submodules, each looked at first.
+  the submodules git takes for active). With a nested repository that runs commands of its own (`repo.trust`), or a
+  submodule that moves to a commit not fetched yet or is updated by a command of the user's (`submodule.<name>.update`
+  `!…`), `--recursive` is one command for each repository that has submodules, each looked at first.
 - **Thread**: background (the repository's job queue; **Cancel** stops it).
 - **Danger**: None: git's checkout inside a checked-out submodule refuses to write over its changed or untracked
-  files, and a folder of a submodule not checked out that holds anything is refused before git runs.
+  files, and a folder of a submodule not checked out that holds anything is refused before git runs. Where the commit a
+  submodule moves to has a file and the submodule a repository (its own submodule, or one embedded in it), git deletes
+  the repository with its uncommitted work and says only *checked out*: refused before anything moves, at any depth, as
+  `branch.checkout` refuses it, for every update: this card's, `submodule.update-from-remote`, the one a pull does with
+  `submodule.recurse` (`sync.pull`), a submodule's side of a conflict. Not where git leaves the submodule
+  (`submodule.<name>.update` `none`, or `rebase` and `merge` with nothing to bring). What a `!…` command of the user's
+  own does is not looked at, only the submodules git goes into after it.
 - **Undo**: not by Undo; `submodule.discard` puts a submodule back at its recorded commit.
 - **After**: *Submodule '<path>' is at its recorded commit*; all: *Updated all submodules (recursive)*; the files git
   could not update are named.
@@ -179,7 +189,12 @@ submodule, for all of them, or after a checkout.
   same name. Move them elsewhere first (Delete This Submodule… names them too)*; from the job: *Nothing was updated:
   submodule '<path>' is not checked out, and its folder holds files of yours (…), which git would write over where the
   submodule has a file of the same name. Move it elsewhere first, then try again (Delete This Submodule… names them
-  too).*; a nested repository that runs commands of its own and is a submodule: *The submodules were not updated: the submodule '<path>'
+  too).*; a repository in the way: *Nothing was updated: 'lib/inner/' is a Git repository where 'lib' at 1234567 has a
+  file: git would delete it with its uncommitted work (and the history a .git folder holds), and CtrlGit does not delete
+  repositories. Deinitialize it first if it is a submodule (open 'lib' for that; the history of a submodule stays), or
+  move it out of this repository's folder, then try again.*; *Nothing was updated: submodule 'lib' has Git repositories in
+  it, which its new commit may delete, and that commit could not be fetched to look at first: …*; found only once the
+  submodule that has it moved to a commit not here before, *Submodule 'p' was updated, not those in it. In 'p': …*; a nested repository that runs commands of its own and is a submodule: *The submodules were not updated: the submodule '<path>'
   has settings or hooks of its own that run commands (trust this repository first)*; git's failure as *Update of submodule '<path>' failed: <error>* or *Submodule update failed: <error>*.
 - **Settings**: `ctrlgit.submodules.recurse` (default on: `--recursive` for one submodule and after a checkout; **Update
   all** is always recursive), `ctrlgit.submodules.updateAfterCheckout` (default off).
@@ -187,6 +202,16 @@ submodule, for all of them, or after a checkout.
 - **Tested by**: `crates/ctrlgit-core/tests/submodule_management.rs::a_submodule_not_checked_out_is_said_so_and_initialized_on_request`,
   `submodule_management.rs::an_update_never_checks_a_submodule_out_over_files_in_its_folder`,
   `submodule_management.rs::a_recursive_update_looks_at_the_submodules_of_the_commit_it_checks_out_first`,
+  `submodule_over_a_gitlink.rs::submodule_update__refuses_a_commit_with_a_file_where_the_submodule_has_a_repository`,
+  `submodule_over_a_gitlink.rs::submodule_update__refuses_to_delete_a_repository_embedded_in_the_submodule`,
+  `submodule_over_a_gitlink.rs::submodule_update__looks_at_a_commit_not_fetched_yet`,
+  `submodule_over_a_gitlink.rs::submodule_update__looks_inside_the_submodules_at_every_level`,
+  `submodule_over_a_gitlink.rs::submodule_update__looks_again_inside_a_submodule_moved_to_a_commit_that_was_not_here`,
+  `submodule_over_a_gitlink.rs::submodule_update__runs_where_git_does_not_move_the_submodule`,
+  `submodule_over_a_gitlink.rs::submodule_update__looks_where_submodule_recurse_takes_git_inside_the_submodule`,
+  `submodule_over_a_gitlink.rs::submodule_update__looks_inside_a_submodule_a_command_of_the_users_updates`,
+  `submodule_over_a_gitlink.rs::submodule_update__fetches_the_commit_by_its_id_when_the_branch_is_gone`,
+  `submodule_over_a_gitlink.rs::submodule_update__an_ordinary_update_runs_one_git_command`,
   `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_submodule_not_checked_out_is_initialized_from_the_palette_and_edit`,
   `submodules.rs::e2e_initialize_never_writes_over_a_users_file_named_like_a_tracked_one`,
   `submodules.rs::e2e_a_submodule_update_cancelled_halfway_names_what_it_left`.
@@ -199,6 +224,8 @@ Acceptance:
       :(literal)lib` with `ctrlgit.submodules.recurse` on.
 - [ ] A file `README.md` of the user's in the empty folder of a submodule not checked out: **Initialize** runs no git
       and the status bar names `README.md`; the file is unchanged.
+- [ ] With work in the submodule `inner` of `lib`, and a recorded commit of `lib` that has a file `inner`: **Update lib**
+      moves nothing, the work stays, and the status bar names `lib/inner/`.
 - [ ] Without submodules, the palette shows *Git: Update All Submodules* dimmed with *No submodules*.
 - [ ] With `ctrlgit.submodules.updateAfterCheckout` off (the default), a checkout runs no `git submodule update`.
 
@@ -218,11 +245,12 @@ commit.
 - **Undo**: not by Undo; `submodule.discard` puts it back at the recorded commit.
 - **After**: *Submodule '<path>' is at the tip of its remote branch: commit it here to record it*.
 - **Refuses**: files of the user's in the folder of a submodule not checked out: *Not updated: submodule '<path>' is
-  not checked out, and its folder holds files of yours (…)…*; git's failure as *Submodule update from its remote
-  failed: <error>*.
+  not checked out, and its folder holds files of yours (…)…*; a repository in it where the tip has a file, as
+  `submodule.update`, after a `git fetch` in the submodule; git's failure as *Submodule update from its remote failed:
+  <error>*.
 - **Settings**: `ctrlgit.submodules.recurse`.
 - **Uses**: `submodule.update`.
-- **Tested by**: none.
+- **Tested by**: `crates/ctrlgit-core/tests/submodule_over_a_gitlink.rs::submodule_update_from_remote__refuses_a_tip_with_a_file_where_the_submodule_has_a_repository`.
 - **Differs**: no palette command updates a submodule from its remote branch, though the palette picks a submodule
   for the other submodule actions (`crates/ctrlgit-ui/src/modals/command_palette.rs:329-339`): the
   `feature-completeness` skill wants one.

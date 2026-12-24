@@ -15,7 +15,7 @@ use gix::bstr::{BStr, ByteSlice};
 use gix::diff::blob::unified_diff::{ConsumeHunk, ContextSize, DiffLineKind, HunkHeader};
 use gix::diff::blob::{Diff, UnifiedDiff, platform::prepare_diff::Operation};
 use gix::objs::tree::{EntryKind, EntryMode};
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
@@ -257,11 +257,74 @@ pub fn release_idle_handles() {
 }
 
 /// What the configuration git reads for a repository depends on: the sizes and modification
-/// times of its files, and the `git` chosen in Settings.
+/// times of its files, with their content where those do not tell it ([`recent_content`]), and
+/// the `git` chosen in Settings.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct ConfigStamp {
-    files: Vec<Option<crate::git::gitdir::FileStamp>>,
+    files: Vec<Option<(crate::git::gitdir::FileStamp, Option<u64>)>>,
     git: Option<PathBuf>,
+}
+
+/// The content of a configuration file read while it was just written.
+struct RecentContent {
+    stamp: crate::git::gitdir::FileStamp,
+    hash: u64,
+    /// Read when no other write could leave the file its stamp any more.
+    settled: bool,
+}
+
+/// By file, what [`recent_content`] read, while the file keeps its stamp. Without an entry a file
+/// is only read again, so the map is emptied at [`RECENT_FILES`].
+static RECENT_CONTENT: Mutex<BTreeMap<PathBuf, RecentContent>> = Mutex::new(BTreeMap::new());
+const RECENT_FILES: usize = 4096;
+
+/// A hash of the content of the configuration file at `file`, whose metadata, read after `now`,
+/// gave `stamp`; `None` when the stamp tells the content by itself. A file written a moment ago
+/// may be written again in the same instant with the same size (`three` made `five!` by hand,
+/// Windows CI, December 2026): the old value was then read until the next change. As git does
+/// with its index, such a file is read, at each look until its time is far enough
+/// ([`may_change_unseen`](crate::git::gitdir::may_change_unseen)) and once after; one that was
+/// not touched lately, as nearly always, is never opened.
+fn recent_content(
+    file: &std::path::Path,
+    stamp: crate::git::gitdir::FileStamp,
+    now: std::time::SystemTime,
+) -> Option<u64> {
+    let recent = crate::git::gitdir::may_change_unseen(&stamp, now);
+    let known = |all: &BTreeMap<PathBuf, RecentContent>| {
+        all.get(file)
+            .filter(|known| known.stamp == stamp)
+            .map(|known| (known.hash, known.settled))
+    };
+    let lock = || {
+        RECENT_CONTENT
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    };
+    match known(&lock()) {
+        Some((hash, true)) => return Some(hash),
+        None if !recent => return None,
+        _ => {}
+    }
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    crate::git::gitdir::probe(|| std::fs::read(file))
+        .ok()
+        .hash(&mut hasher);
+    let hash = hasher.finish();
+    let mut all = lock();
+    if all.len() >= RECENT_FILES && !all.contains_key(file) {
+        all.clear();
+    }
+    all.insert(
+        file.to_path_buf(),
+        RecentContent {
+            stamp,
+            hash,
+            settled: !recent,
+        },
+    );
+    Some(hash)
 }
 
 thread_local! {
@@ -366,7 +429,7 @@ fn fresh_config_stamp(root: &std::path::Path) -> ConfigStamp {
     stamp
 }
 
-/// The configuration `root` is read with: the sizes and modification times of the repository's own,
+/// The configuration `root` is read with: the stamps ([`ConfigStamp`]) of the repository's own,
 /// the user's global and the system's configuration files (those found so far), and the `git`
 /// chosen in Settings.
 fn read_config_stamp(root: &std::path::Path) -> ConfigStamp {
@@ -403,13 +466,15 @@ fn config_files_stamp(root: &std::path::Path) -> ConfigStamp {
                 .cloned(),
         );
     }
+    // Before any file is looked at: what is written from here on is not older.
+    let now = std::time::SystemTime::now();
     ConfigStamp {
         files: files
             .iter()
             .map(|file| {
-                crate::git::gitdir::probe(|| std::fs::metadata(file))
-                    .ok()
-                    .map(|meta| crate::git::gitdir::stamp_of(&meta))
+                let meta = crate::git::gitdir::probe(|| std::fs::metadata(file)).ok()?;
+                let stamp = crate::git::gitdir::stamp_of(&meta);
+                Some((stamp, recent_content(file, stamp, now)))
             })
             .collect(),
         git: crate::git::exec::custom_git_executable(),

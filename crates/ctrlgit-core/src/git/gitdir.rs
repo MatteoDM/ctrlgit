@@ -501,39 +501,92 @@ pub(crate) fn history_and_operation(root: &Path) -> (Option<u64>, Option<String>
 }
 
 fn history_fingerprint_in(dirs: &GitDirs) -> Option<u64> {
-    let mut hasher = DefaultHasher::new();
+    history_stamps(dirs, SystemTime::now()).map(|stamps| stamps.hasher.finish())
+}
 
+/// [`history_fingerprint`], `None` too while one of its files is so recent that it may change and
+/// leave the fingerprint the same ([`may_change_unseen`]): for what must not miss a change.
+pub(crate) fn settled_history_fingerprint(root: &Path) -> Option<u64> {
+    // Before any file is looked at: what is written from here on is not older.
+    let now = SystemTime::now();
+    let stamps = history_stamps(&resolve_git_dirs(root)?, now)?;
+    (!stamps.recent).then(|| stamps.hasher.finish())
+}
+
+fn history_stamps(dirs: &GitDirs, now: SystemTime) -> Option<Stamps> {
+    let mut stamps = Stamps {
+        hasher: DefaultHasher::new(),
+        now,
+        recent: false,
+    };
     crate::contained::read_small_file(&dirs.git_dir.join("HEAD"), SMALL_FILE_LIMIT)
         .ok()?
-        .hash(&mut hasher);
+        .hash(&mut stamps.hasher);
     for file in [
         "packed-refs",
         "logs/refs/stash",
         "config",
         "ctrlgit/remote-tags",
     ] {
-        file.hash(&mut hasher);
-        hash_metadata(&dirs.common_dir.join(file), &mut hasher);
+        file.hash(&mut stamps.hasher);
+        stamps.add_file(&dirs.common_dir.join(file));
     }
-    hash_tree(&dirs.common_dir.join("refs"), &mut hasher);
-
-    Some(hasher.finish())
+    stamps.add_tree(&dirs.common_dir.join("refs"));
+    Some(stamps)
 }
 
-fn hash_metadata(path: &Path, hasher: &mut DefaultHasher) {
-    hash_stamp(fs::metadata(path).ok().map(|meta| stamp_of(&meta)), hasher);
+/// The stamps of files, hashed together.
+struct Stamps {
+    hasher: DefaultHasher,
+    /// Before the first was looked at.
+    now: SystemTime,
+    /// One of them may change and keep its stamp ([`may_change_unseen`]).
+    recent: bool,
 }
 
-fn hash_stamp(stamp: Option<FileStamp>, hasher: &mut DefaultHasher) {
-    match stamp {
-        Some((len, modified)) => {
-            len.hash(hasher);
-            modified
-                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-                .map(|age| age.as_nanos())
-                .hash(hasher);
+impl Stamps {
+    fn add_file(&mut self, path: &Path) {
+        self.add(fs::metadata(path).ok().map(|meta| stamp_of(&meta)));
+    }
+
+    fn add(&mut self, stamp: Option<FileStamp>) {
+        let Some(stamp) = stamp else {
+            0u8.hash(&mut self.hasher);
+            return;
+        };
+        let (len, modified) = stamp;
+        len.hash(&mut self.hasher);
+        modified
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|age| age.as_nanos())
+            .hash(&mut self.hasher);
+        self.recent |= may_change_unseen(&stamp, self.now);
+    }
+
+    fn add_tree(&mut self, dir: &Path) {
+        let Ok(entries) = fs::read_dir(dir) else {
+            return;
+        };
+        let mut entries: Vec<_> = entries.flatten().collect();
+        entries.sort_by_key(|entry| entry.file_name());
+        for entry in entries {
+            let path = entry.path();
+            let name = entry.file_name();
+            if name.to_string_lossy().ends_with(".lock") {
+                continue;
+            }
+            name.hash(&mut self.hasher);
+            if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+                self.add_tree(&path);
+            } else {
+                // The listing already holds each ref's size and time on Windows; asking for them
+                // again opens every loose ref, once per refresh tick.
+                match entry.metadata() {
+                    Ok(meta) => self.add(Some(stamp_of(&meta))),
+                    Err(_) => self.add_file(&path),
+                }
+            }
         }
-        None => 0u8.hash(hasher),
     }
 }
 
@@ -542,6 +595,25 @@ pub type FileStamp = (u64, Option<SystemTime>);
 
 pub(crate) fn stamp_of(meta: &fs::Metadata) -> FileStamp {
     (meta.len(), meta.modified().ok())
+}
+
+/// How far from a file's modification time another write may still leave it the same: the clock
+/// files are dated with moves in steps (4 ms on Linux, 16 ms on Windows, 2 s on FAT).
+const SAME_TIME: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// Whether a file with this stamp, looked at after `now`, may be written again and keep it: its
+/// time is too close to `now` for the next write to have another one. Same size and same time
+/// then do not say same content, as for git's "racily clean" index entries. A time further ahead
+/// than that is no doubt: the next write takes it back to the clock's.
+pub(crate) fn may_change_unseen(stamp: &FileStamp, now: SystemTime) -> bool {
+    let Some(modified) = stamp.1 else {
+        return true;
+    };
+    let apart = match now.duration_since(modified) {
+        Ok(ago) => ago,
+        Err(ahead) => ahead.duration(),
+    };
+    apart <= SAME_TIME
 }
 
 /// The size and modification time of each of `paths` under `root`, in order (`None` for one
@@ -606,32 +678,6 @@ pub fn file_metadata<'a>(
         }
     }
     stamps
-}
-
-fn hash_tree(dir: &Path, hasher: &mut DefaultHasher) {
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    let mut entries: Vec<_> = entries.flatten().collect();
-    entries.sort_by_key(|entry| entry.file_name());
-    for entry in entries {
-        let path = entry.path();
-        let name = entry.file_name();
-        if name.to_string_lossy().ends_with(".lock") {
-            continue;
-        }
-        name.hash(hasher);
-        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            hash_tree(&path, hasher);
-        } else {
-            // The listing already holds each ref's size and time on Windows; asking for them
-            // again opens every loose ref, once per refresh tick.
-            match entry.metadata() {
-                Ok(meta) => hash_stamp(Some(stamp_of(&meta)), hasher),
-                Err(_) => hash_metadata(&path, hasher),
-            }
-        }
-    }
 }
 
 /// Reads the branch a working tree has checked out from its `HEAD` file, without running git.
@@ -909,6 +955,55 @@ fn without_dot_dot(path: &Path) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_stamp_tells_the_content_only_once_its_time_is_past() {
+        let now = SystemTime::now();
+        let second = std::time::Duration::from_secs(1);
+        let recent = |modified: Option<SystemTime>| may_change_unseen(&(5, modified), now);
+        assert!(recent(Some(now)));
+        assert!(recent(Some(now - second)));
+        assert!(!recent(Some(now - 4 * second)));
+        // Rounded up to the next step of the clock, and dated by another one.
+        assert!(recent(Some(now + second)));
+        assert!(!recent(Some(now + 3600 * second)));
+        assert!(recent(None));
+    }
+
+    /// A reference moved twice in the same instant leaves the fingerprint as it was: what must
+    /// see it gets none until the time of the first move is past.
+    #[test]
+    fn a_fingerprint_that_may_miss_a_change_is_not_given_to_what_must_see_it() {
+        let base = std::env::temp_dir().join(format!(
+            "ctrlgit_settled_{}_{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let heads = base.join(".git").join("refs").join("heads");
+        fs::create_dir_all(&heads).expect("create refs");
+        fs::write(base.join(".git/HEAD"), "ref: refs/heads/main\n").expect("HEAD");
+        let main = heads.join("main");
+        let moved = |to: &str, at: SystemTime| {
+            fs::write(&main, to.repeat(40)).expect("write the reference");
+            let file = fs::File::options().write(true).open(&main).expect("open");
+            file.set_modified(at).expect("set the time");
+        };
+        let now = SystemTime::now();
+        moved("a", now);
+        let first = history_fingerprint(&base).expect("fingerprint");
+        assert_eq!(settled_history_fingerprint(&base), None);
+        moved("b", now);
+        assert_eq!(history_fingerprint(&base), Some(first), "not seen");
+        assert_eq!(settled_history_fingerprint(&base), None);
+        moved("b", now - std::time::Duration::from_secs(60));
+        let settled = settled_history_fingerprint(&base);
+        assert!(settled.is_some());
+        assert_eq!(settled, history_fingerprint(&base));
+        let _ = fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn linked_worktree_points_to_its_own_head_and_the_shared_refs() {

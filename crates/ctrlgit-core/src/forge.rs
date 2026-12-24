@@ -2315,6 +2315,9 @@ pub fn list_pull_requests(
 /// The submodules are fetched after, as with every fetch (`ops::with_submodules`). With a nested
 /// repository that runs commands of its own the CLI is not used: what it runs cannot be looked at
 /// first ([`crate::trust_nested`]).
+///
+/// Not over a repository the checkout would delete, where the pull request has a file, refused
+/// before the CLI checks anything out as every checkout of CtrlGit's is ([`look_before_the_cli`]).
 pub fn checkout_pull_request(
     root: &str,
     provider: ForgeProvider,
@@ -2349,12 +2352,20 @@ fn check_out_pull_request(
         ForgeProvider::None => return Err("No supported forge provider".to_string()),
     };
 
-    if let Some(bin) = cli_bin.filter(|_| !crate::trust_nested::has_nested(Path::new(root))) {
-        let mut cmd = Command::new(bin);
-        cmd.current_dir(root);
-        cmd.stdin(Stdio::null());
-        cmd.env("GH_PROMPT_DISABLED", "1");
-        cmd.env("GIT_TERMINAL_PROMPT", "0");
+    let cli_bin = cli_bin.filter(|_| !crate::trust_nested::has_nested(Path::new(root)));
+    let cli_bin = match cli_bin {
+        Some(bin) => match look_before_the_cli(root, provider, number_or_id, &bin) {
+            Look::Runs => Some(bin),
+            Look::Refused(why) => return Err(why),
+            Look::NotKnown { repository, why } => {
+                leave_it_to_git(root, provider, number_or_id, repository.as_deref(), &why)?;
+                None
+            }
+        },
+        None => None,
+    };
+    if let Some(bin) = cli_bin {
+        let mut cmd = service_cli(root, &bin);
         match provider {
             ForgeProvider::GitHub => {
                 cmd.args(["pr", "checkout", &id_str]);
@@ -2369,7 +2380,6 @@ fn check_out_pull_request(
                 unreachable!()
             }
         }
-        crate::git::exec::hide_console_window(&mut cmd);
         // The CLI runs git, whose messages say which files it could not update, and which
         // checks the files out without trusting the file system monitor, as every git of
         // CtrlGit's does.
@@ -2416,6 +2426,331 @@ fn check_out_pull_request(
     }
 
     checkout_pull_request_with_git(root, provider, number_or_id, source_branch, source_repo)
+}
+
+/// The service's CLI at `bin`, to run in `root` without questions.
+fn service_cli(root: &str, bin: &Path) -> Command {
+    let mut cmd = Command::new(bin);
+    cmd.current_dir(root);
+    cmd.stdin(Stdio::null());
+    cmd.env("GH_PROMPT_DISABLED", "1");
+    cmd.env("GIT_TERMINAL_PROMPT", "0");
+    crate::git::exec::hide_console_window(&mut cmd);
+    cmd
+}
+
+/// What [`look_before_the_cli`] says of a checkout by the service's CLI.
+enum Look {
+    /// It deletes no repository.
+    Runs,
+    /// It would delete one.
+    Refused(String),
+    /// What it would check out cannot be known, or is not here to look at. `repository`: the
+    /// address of the one the pull request is for, when the CLI says it.
+    NotKnown {
+        repository: Option<String>,
+        why: String,
+    },
+}
+
+/// Lets git check pull request `number` out in place of the CLI, which looks once it has fetched;
+/// refuses when git would take it from another repository than `repository`, where that number is
+/// another pull request or none.
+fn leave_it_to_git(
+    root: &str,
+    provider: ForgeProvider,
+    number: u64,
+    repository: Option<&str>,
+    why: &str,
+) -> Result<(), String> {
+    let Some(repository) = repository else {
+        return Ok(());
+    };
+    let hosts = known_forge_hosts();
+    let project = |url: &str| parse_forge_url_with(url, &hosts).map(|(_, h, p)| lower(&h, &p));
+    let of_git = detect_repo_forge_info(root).map(|info| lower(&info.host, &info.project_path));
+    let same = match (project(repository), of_git) {
+        (Some(repository), Some(of_git)) => repository == of_git,
+        // An address of no service CtrlGit knows: the one remote there is.
+        _ => {
+            let url = crate::git::exec::git_exec(root, &["remote", "get-url", "origin"]);
+            url.is_ok_and(|url| url.trim() == repository)
+        }
+    };
+    if same {
+        return Ok(());
+    }
+    Err(format!(
+        "Nothing was checked out: {} {} is of '{repository}', which no remote here is, and its \
+         commit may delete the Git repositories in this one, but could not be looked at first: \
+         {why}. Add that repository as a remote, or deinitialize the submodules, then try again.",
+        provider.item_name(),
+        provider.numbered(number)
+    ))
+}
+
+fn lower(host: &str, project: &str) -> (String, String) {
+    (host.to_ascii_lowercase(), project.to_ascii_lowercase())
+}
+
+/// Whether the service's CLI at `bin` may check pull request `number` out. Refused when that would
+/// delete a repository, as git, which the CLI runs, deletes a submodule's folder with the work in
+/// it where the commit has a file (review of the 0.34, I5). Only with a repository in a submodule's
+/// folder (read in process); in any other repository it runs, with no other process.
+///
+/// The CLI is asked which commit it is ([`service_pull_request`]): it alone knows which of the
+/// remotes it takes, or a repository none of them is. The commit is fetched when it is not here,
+/// and the CLI's own fetch then has it. Looked at too: the tip of the branch, once the pull request
+/// is closed, as `gh` checks that out, which may have moved on, and always for `az`, whose answer
+/// may be of an older one; and the local branch of that name, which they check out before they bring
+/// it up to date. A commit pushed between this look and the CLI's fetch is not seen.
+fn look_before_the_cli(root: &str, provider: ForgeProvider, number: u64, bin: &Path) -> Look {
+    if !crate::ops::has_repositories(root) {
+        return Look::Runs;
+    }
+    let git = |args: &[&str]| crate::git::exec::git_exec(root, args);
+    let Some(request) = service_pull_request(root, provider, number, bin) else {
+        return Look::NotKnown {
+            repository: None,
+            why: String::new(),
+        };
+    };
+    let not_known = |why: &str| Look::NotKnown {
+        repository: Some(request.repository.clone()),
+        why: why.trim().to_string(),
+    };
+    let hosts = known_forge_hosts();
+    let listed = crate::git::parse::parse_remotes_v(&git(&["remote", "-v"]).unwrap_or_default());
+    let urls = |remote: &crate::types::RemoteDetail| -> Vec<String> {
+        let urls = [&remote.fetch_url, &remote.push_url];
+        urls.into_iter().flatten().cloned().collect()
+    };
+    // The remote whose repository `is_it` takes, by its host and its project's path there.
+    let remote_of = |is_it: &dyn Fn(&str, &str) -> bool| {
+        listed
+            .iter()
+            .filter(|remote| !remote.name.starts_with('-'))
+            .find(|remote| {
+                urls(remote)
+                    .iter()
+                    .filter_map(|url| parse_forge_url_with(url, &hosts))
+                    .any(|(of, host, project)| of == provider && is_it(&host, &project))
+            })
+            .map(|remote| remote.name.clone())
+    };
+    let project = parse_forge_url_with(&request.repository, &hosts);
+    let mut bases: Vec<String> = Vec::new();
+    if let Some((_, host, project)) = &project {
+        let is_it = |h: &str, p: &str| lower(h, p) == lower(host, project);
+        bases.extend(remote_of(&is_it));
+        // As the remotes of that server are reached: a private repository may be by SSH alone.
+        let over_ssh = |url: &String| {
+            let start = format!("git@{host}:");
+            url.to_ascii_lowercase()
+                .starts_with(&start.to_ascii_lowercase())
+        };
+        if bases.is_empty() && listed.iter().flat_map(urls).any(|url| over_ssh(&url)) {
+            bases.push(format!("git@{host}:{project}.git"));
+        }
+    }
+    if bases.is_empty() || project.is_none() || bases[0].starts_with("git@") {
+        bases.push(request.repository.clone());
+    }
+    bases.retain(|base| !base.is_empty() && !base.starts_with('-'));
+    // Where the branch is that the CLI follows: in a fork, only when a remote is that fork.
+    let heads = match &request.fork {
+        None => bases.clone(),
+        Some(owner) => remote_of(&|_, project| {
+            project
+                .split_once('/')
+                .is_some_and(|(of, _)| of.eq_ignore_ascii_case(owner))
+        })
+        .into_iter()
+        .collect(),
+    };
+    let branch = Some(request.branch.as_str()).filter(|branch| is_plain_branch_name(branch));
+    if branch.is_none() && !heads.is_empty() {
+        return not_known("its branch has a name git does not take");
+    }
+
+    let has = |id: &str| git(&["cat-file", "-e", &format!("{id}^{{commit}}")]).is_ok();
+    // Fetches `reference` from the first of `from` that gives it, unless `id` is here.
+    let bring = |id: &str, from: &[String], reference: &str| -> Result<(), String> {
+        let mut why = "its commit is no longer there".to_string();
+        for from in from {
+            if has(id) {
+                break;
+            }
+            if let Err(error) = git(&["fetch", "--no-tags", from, reference]) {
+                why = error.to_string();
+            }
+        }
+        if has(id) { Ok(()) } else { Err(why) }
+    };
+    let reference = match provider {
+        ForgeProvider::GitHub => format!("refs/pull/{number}/head"),
+        ForgeProvider::GitLab => format!("refs/merge-requests/{number}/head"),
+        _ => format!("refs/heads/{}", request.branch),
+    };
+    let mut commits = vec![request.commit.clone()];
+    if let Err(why) = bring(&request.commit, &bases, &reference) {
+        return not_known(&why);
+    }
+    let follows_the_branch = match provider {
+        ForgeProvider::GitHub => !request.open,
+        ForgeProvider::AzureDevOps => true,
+        _ => false,
+    };
+    if let (true, false, Some(branch)) = (follows_the_branch, heads.is_empty(), branch) {
+        let reference = format!("refs/heads/{branch}");
+        let mut answer = Err("it was not asked".to_string());
+        for head in &heads {
+            answer = git(&["ls-remote", head, &reference]).map_err(|error| error.to_string());
+            if answer.is_ok() {
+                break;
+            }
+        }
+        let answer = match answer {
+            Ok(answer) => answer,
+            Err(why) => return not_known(&why),
+        };
+        let tip = answer
+            .lines()
+            .filter_map(|line| line.split_once('\t'))
+            .find(|(_, name)| *name == reference)
+            .map(|(id, _)| id.to_string());
+        if let Some(tip) = tip {
+            if let Err(why) = bring(&tip, &heads, &reference) {
+                return not_known(&why);
+            }
+            commits.push(tip);
+        }
+    }
+
+    let shown = format!("{} {}", provider.item_name(), provider.numbered(number));
+    let mut seen = Vec::new();
+    let mut look = || -> crate::error::AppResult<()> {
+        let current = crate::git::gitdir::read_head_branch(Path::new(root));
+        let local = branch
+            .filter(|branch| !heads.is_empty() && current.as_deref() != Some(*branch))
+            .map(|branch| (branch, format!("refs/heads/{branch}")))
+            .filter(|(_, full)| crate::ops::reference_exists(root, full));
+        if let Some((branch, full)) = &local {
+            crate::ops::refuse_repositories_deleted(root, "HEAD", full, &format!("'{branch}'"))?;
+            seen.push(crate::ops::refuse_what_a_recursive_move_deletes(
+                root, full,
+            )?);
+            for commit in &commits {
+                let after = format!("'{branch}' as {shown} has it");
+                crate::ops::refuse_repositories_deleted(root, full, commit, &after)?;
+            }
+        }
+        for commit in &commits {
+            crate::ops::refuse_repositories_deleted(root, "HEAD", commit, &format!("'{shown}'"))?;
+            seen.push(crate::ops::refuse_what_a_recursive_move_deletes(
+                root, commit,
+            )?);
+        }
+        Ok(())
+    };
+    if let Err(refused) = look() {
+        return Look::Refused(refused.to_string());
+    }
+    if seen.contains(&crate::ops::Seen::NotInside) {
+        // With `submodule.recurse` on the CLI's fetch would bring it, and its checkout move it.
+        return not_known("a submodule moves to a commit that is not here yet");
+    }
+    Look::Runs
+}
+
+/// What the service's CLI says of a pull request it is about to check out.
+struct ServicePullRequest {
+    /// Its last commit, a full id.
+    commit: String,
+    /// Its branch, without `refs/heads/`.
+    branch: String,
+    /// The address of the repository it is for.
+    repository: String,
+    /// Whose fork the branch is in, when it is in one (empty when not known).
+    fork: Option<String>,
+    open: bool,
+}
+
+/// Pull request `number` as the service's CLI at `bin` sees it from `root`: `gh pr view`, `glab mr
+/// view` or `az repos pr show`. `None` when it fails (no network, not signed in: its checkout would
+/// too) or does not say the commit.
+fn service_pull_request(
+    root: &str,
+    provider: ForgeProvider,
+    number: u64,
+    bin: &Path,
+) -> Option<ServicePullRequest> {
+    let number = number.to_string();
+    let mut cmd = service_cli(root, bin);
+    match provider {
+        ForgeProvider::GitHub => cmd.args([
+            "pr",
+            "view",
+            &number,
+            "--json",
+            "headRefOid,headRefName,isCrossRepository,headRepositoryOwner,state,url",
+        ]),
+        ForgeProvider::GitLab => cmd.args(["mr", "view", &number, "-F", "json"]),
+        ForgeProvider::AzureDevOps => {
+            cmd.args(["repos", "pr", "show", "--id", &number, "--output", "json"])
+        }
+        _ => return None,
+    };
+    let output = cmd.output().ok().filter(|output| output.status.success())?;
+    let said: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+    read_service_pull_request(provider, &said)
+}
+
+fn read_service_pull_request(
+    provider: ForgeProvider,
+    said: &serde_json::Value,
+) -> Option<ServicePullRequest> {
+    let text = |path: &str| said.pointer(path).and_then(serde_json::Value::as_str);
+    let request = match provider {
+        ForgeProvider::GitHub => ServicePullRequest {
+            commit: text("/headRefOid")?.to_string(),
+            branch: text("/headRefName")?.to_string(),
+            repository: text("/url")?.rsplit_once("/pull/")?.0.to_string(),
+            fork: said
+                .get("isCrossRepository")?
+                .as_bool()?
+                .then(|| text("/headRepositoryOwner/login").unwrap_or("").to_string()),
+            open: text("/state")? == "OPEN",
+        },
+        ForgeProvider::GitLab => ServicePullRequest {
+            commit: text("/sha")?.to_string(),
+            branch: text("/source_branch")?.to_string(),
+            repository: text("/web_url")?
+                .rsplit_once("/-/merge_requests/")?
+                .0
+                .to_string(),
+            fork: (said.get("source_project_id")? != said.get("target_project_id")?)
+                .then(String::new),
+            open: text("/state")? == "opened",
+        },
+        ForgeProvider::AzureDevOps => ServicePullRequest {
+            commit: text("/lastMergeSourceCommit/commitId")?.to_string(),
+            branch: text("/sourceRefName")?
+                .trim_start_matches("refs/heads/")
+                .to_string(),
+            repository: text("/repository/remoteUrl")
+                .or_else(|| text("/repository/webUrl"))?
+                .to_string(),
+            fork: said
+                .get("forkSource")
+                .is_some_and(|fork| !fork.is_null())
+                .then(String::new),
+            open: text("/status")? == "active",
+        },
+        _ => return None,
+    };
+    let id = &request.commit;
+    (matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())).then_some(request)
 }
 
 /// Whether `branch`, a name a server gave, can go in a refspec as it is: a valid branch name
@@ -2484,6 +2819,11 @@ pub fn checkout_pull_request_with_git(
         .map(|i| i.remote_name)
         .unwrap_or_else(|| "origin".to_string());
     crate::ops::not_an_option(&remote_name, "remote").map_err(|e| e.to_string())?;
+    let request = format!(
+        "{} {}",
+        provider.item_name(),
+        provider.numbered(number_or_id)
+    );
     let source_branch = source_branch
         .map(|b| b.trim_start_matches("refs/heads/"))
         .filter(|b| !b.is_empty());
@@ -2507,6 +2847,7 @@ pub fn checkout_pull_request_with_git(
                 &format!("refs/heads/{branch}"),
                 &format!("pr-{number_or_id}"),
                 fork,
+                &request,
             );
         }
     }
@@ -2562,19 +2903,27 @@ pub fn checkout_pull_request_with_git(
         }
         ForgeProvider::None => return Err("No supported forge provider".to_string()),
     };
-    fetch_into_branch(root, &remote_name, &refspec, &local_branch, &remote_name)
+    fetch_into_branch(
+        root,
+        &remote_name,
+        &refspec,
+        &local_branch,
+        &remote_name,
+        &request,
+    )
 }
 
 /// Fetches `refspec` from `remote` (a remote's name or a URL, called `shown` in messages) into
 /// the branch `local_branch` and checks it out. The branch is created, or moved forward, like
 /// `git fetch` moves a branch: never reset over commits made on it here (what `checkout -B`
-/// would do).
+/// would do). `request`: the pull request, as a refusal names it.
 fn fetch_into_branch(
     root: &str,
     remote: &str,
     refspec: &str,
     local_branch: &str,
     shown: &str,
+    request: &str,
 ) -> Result<String, String> {
     // The remote is a name from the repository's config or a URL: never an option to git.
     crate::ops::not_an_option(remote, "remote").map_err(|e| e.to_string())?;
@@ -2583,6 +2932,8 @@ fn fetch_into_branch(
     if current.as_deref() == Some(local_branch) {
         crate::git::exec::git_exec(root, &["fetch", remote, refspec])
             .map_err(|e| format!("Failed to fetch {refspec} from '{shown}': {e}"))?;
+        crate::ops::refuse_repositories_a_fast_forward_deletes(root, "FETCH_HEAD", request)
+            .map_err(|e| format!("'{local_branch}' was not updated: {e}"))?;
         crate::git::exec::git_exec(root, &["merge", "--ff-only", "FETCH_HEAD"]).map_err(|e| {
             format!("'{local_branch}' has commits the pull request does not have, so it was not updated: {e}")
         })?;

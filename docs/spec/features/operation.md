@@ -195,7 +195,8 @@ message typed in the panel.
   --no-edit --cleanup=whitespace`, then `git cherry-pick --continue` / `git revert --continue` if it is still in
   progress. A patch: `git am --continue`.
 - **Thread**: *background* (`run_git_action_async`, thread `ctrlgit-git-action`), cancellable from the action bar.
-- **Danger**: None.
+- **Danger**: None. A repository where a commit still to apply has a file refuses it before anything is committed, as
+  `merge.into-current`.
 - **Undo**: not by `undo.undo`: the operation's entries are refused, except the end of a drop, which Undo takes back
   as a drop (`rebase.drop-commits`).
 - **After**: **Commit merge completed** / **Continue rebase completed** / **Continue drop completed** / **Continue
@@ -211,7 +212,8 @@ message typed in the panel.
   except a merge).
 - **Uses**: `operation.panel`, `operation.continue-without-hooks`, `operation.skip`, `operation.stale-lock-file`,
   `conflict.resolve`.
-- **Tested by**: `tests/rebase_rescheduled_step.rs::operation_continue_operation__keeps_a_second_pick_of_the_commit_stopped_on`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,
+  `tests/rebase_rescheduled_step.rs::operation_continue_operation__keeps_a_second_pick_of_the_commit_stopped_on`,
   `tests/rebase_rescheduled_step.rs::operation_continue_operation__never_takes_a_pick_git_could_not_start_for_one_a_hook_refused`,
   `tests/rebase_rescheduled_step.rs::operation_continue_operation__finishes_a_step_after_a_failed_continue_in_a_terminal`,
   `tests/rebase_rescheduled_step.rs::operation_continue_operation__finishes_a_step_a_hook_refused_twice`,
@@ -313,7 +315,8 @@ goes on with the next one.
   staged needed), never a second pick of the same commit next. Left to git: with Git 2.39, after a `git rebase
   --continue` refused in a terminal, the step is not recognized and `--skip` picks it again.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
-- **Danger**: Confirm, because the commit's changes and their resolution are dropped; always asked.
+- **Danger**: Confirm, because the commit's changes and their resolution are dropped; always asked. Refused as
+  `operation.continue-operation` where a repository is in the way.
 - **Undo**: none: the skipped commit is left out of the result (it is still reachable from the reflog of the original
   tip).
 - **After**: **Skipped commit <hash>** (*Skipped this commit*, *Skipped this patch*); the next stop, if any, is shown: with the merge tool
@@ -322,7 +325,9 @@ goes on with the next one.
 - **Refuses**: palette: *No rebase, cherry-pick or revert stopped at a commit*. Core: *A <kind> has no commit to
   skip.*; a failure: **Could not skip commit <hash>: <error>**.
 - **Uses**: `operation.panel`.
-- **Tested by**: `tests/interrupted_ops.rs::skipping_drops_the_conflicting_commit_of_a_rebase_and_refuses_a_merge`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_skip__looks_at_what_it_goes_back_to`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,
+  `tests/interrupted_ops.rs::skipping_drops_the_conflicting_commit_of_a_rebase_and_refuses_a_merge`,
   `crates/ctrlgit-ui/src/modals/command_palette.rs::operation_skip__a_patch_of_git_am_is_skipped_as_a_patch`,
   `tests/rebase_rescheduled_step.rs::operation_skip__goes_on_with_the_commit_after_the_one_a_hook_refused`,
   `tests/rebase_rescheduled_step.rs::operation_skip__keeps_a_second_pick_of_the_commit_a_hook_refused`,
@@ -372,14 +377,17 @@ Stops the operation and puts the branch, the index and the files back as they we
 - **Plan**: `git merge --abort`, `git rebase --abort`, `git cherry-pick --abort`, `git revert --abort` or `git am
   --abort`; after a rebase, the untracked files set aside are put back.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
-- **Danger**: Destructive, because the resolutions made so far are discarded: always asked, with no setting.
+- **Danger**: Destructive, because the resolutions made so far are discarded: always asked, with no setting. A
+  repository where the branch gone back to has a file refuses it, as `merge.into-current`: deinitialize it, or move it
+  away, then abort again.
 - **Undo**: none (the operation's work is gone; the branch is back where it started).
 - **After**: **<name> aborted** (*merge aborted*, *drop aborted*); the merge tool closes; files set aside that cannot
   be put back: *The rebase was aborted, but …*.
 - **Refuses**: palette: *No merge, rebase, cherry-pick or revert in progress*. Core: *No <kind> in progress to
   abort.*; a failure: **Could not abort <name>: <error>**.
 - **Uses**: `operation.panel`, `operation.banner`.
-- **Tested by**: `app/e2e_tests/conflicts.rs::e2e_merge_can_be_aborted_from_the_conflicts_panel`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,
+  `app/e2e_tests/conflicts.rs::e2e_merge_can_be_aborted_from_the_conflicts_panel`,
   `app/e2e_tests/conflicts.rs::e2e_aborting_closes_the_open_conflict_editor`,
   `app/e2e_tests/conflicts.rs::e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly`,
   `app/e2e_tests/palette.rs::e2e_the_palette_continues_or_aborts_a_merge_stopped_at_conflicts`,

@@ -5,7 +5,7 @@ use super::*;
 
 /// Whether the reference `name` exists, read in process when possible:
 /// `git show-ref --verify <name>`.
-pub(super) fn reference_exists(root: &str, name: &str) -> bool {
+pub(crate) fn reference_exists(root: &str, name: &str) -> bool {
     if crate::git::inproc::enabled() {
         match crate::git::inproc::reference_exists(root, name) {
             Ok(exists) => return exists,
@@ -233,9 +233,10 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         ));
     }
     // The fast-forward moves the working tree too: not over a repository it would delete.
-    let fast_forwarded =
-        super::working_tree_guard::refuse_repositories_a_move_deletes(root, &remote, false)
-            .and_then(|()| git_exec(root, &["merge", "--ff-only", &remote]));
+    let fast_forwarded = super::working_tree_guard::refuse_repositories_a_fast_forward_deletes(
+        root, &remote, ref_name,
+    )
+    .and_then(|()| git_exec(root, &["merge", "--ff-only", &remote]));
     match fast_forwarded {
         Ok(_) => Ok(format!(
             "Checked out '{branch_name}' and fast-forwarded it to '{ref_name}'"

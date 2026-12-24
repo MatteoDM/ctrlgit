@@ -280,7 +280,8 @@ Brings a stash's changes back into the working tree and keeps it in the list.
   stash@{N}` at its place now (a stash pushed or dropped in a terminal meanwhile moves the places, not the pick); for
   the latest stash, `git stash apply stash@{0}`.
 - **Thread**: background (`run_git_action_async`, cancellable).
-- **Danger**: None: git refuses to overwrite local changes of the stash's files.
+- **Danger**: None: git refuses to overwrite local changes of the stash's files. A repository where the stash has a file
+  refuses it, as `merge.into-current` (*… where 'the stash' has a file*).
 - **Undo**: when git left conflicts, `stash.undo-apply`; otherwise not by `undo.undo` (no `HEAD` move): discard the
   changes (`changes.discard`), the stash is still in the list.
 - **After**: *Apply stash completed*; the working changes it brought are selected. Left in conflict, the files are
@@ -292,7 +293,8 @@ Brings a stash's changes back into the working tree and keeps it in the list.
   '<message>' is no longer in the list: nothing was applied."; git's refusal of local changes in the way, as "Apply
   stash failed: …"; "A Git operation is already running".
 - **Uses**: `conflict.list`, `conflict.resolve`, `stash.undo-apply`.
-- **Tested by**: `ctrlgit-core/src/ops/tests.rs::test_live_stash_operations`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::stash_apply__refuses_a_stash_with_a_file_where_a_repository_is`,
+  `ctrlgit-core/src/ops/tests.rs::test_live_stash_operations`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_applied_onto_conflicts_shows_the_working_changes`,
   `ctrlgit-core/tests/test_stash_ops.rs::a_stash_applied_in_conflict_is_undone_and_kept`,
   `ctrlgit-core/tests/test_stash_ops.rs::a_stash_apply_is_not_remembered_over_the_users_own_files`,
@@ -338,7 +340,8 @@ conflicts).
 - **Plan**: for a stash picked on screen, `git stash list --format=%H` to find it by its commit, then `git stash pop
   stash@{N}` at its place now; for the latest stash (**Pop**, the palette), `git stash pop stash@{0}`.
 - **Thread**: background (`run_git_action_async`, cancellable).
-- **Danger**: None: the stash is removed only once applied without conflict.
+- **Danger**: None: the stash is removed only once applied without conflict. A repository where it has a file refuses it,
+  as `stash.apply`, and the stash stays.
 - **Undo**: not by `undo.undo`; a popped stash is found again with *Find dropped stashes* (`reflog.lost-commits`,
   *Restore to Stash List*). In conflict, `stash.undo-apply`.
 - **After**: *Pop stash completed*; the working changes it brought are selected. Left in conflict, git keeps the
@@ -348,7 +351,8 @@ conflicts).
   is no longer in the list: nothing was popped."; git's refusals as "Pop stash failed: …"; "A Git operation is already
   running".
 - **Uses**: `stash.apply`, `stash.undo-apply`, `reflog.lost-commits`.
-- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_toolbar_stash_then_pop_restores_the_change`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::stash_apply__refuses_a_stash_with_a_file_where_a_repository_is`,
+  `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_toolbar_stash_then_pop_restores_the_change`,
   `ctrlgit-core/tests/test_stash_ops.rs::an_autostash_never_pops_a_stash_of_the_user`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_pop__a_conflict_says_the_stash_is_kept_and_to_drop_it_once_resolved`,
   `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_apply__the_stash_picked_is_applied_or_popped_where_it_is_now`,
@@ -521,7 +525,8 @@ does (the stash is dropped when it applies).
   repository (`working_tree_guard::refuse_repositories_a_move_deletes`, one `git diff-tree HEAD stash@{N}^1`, as
   `branch.checkout`); then `git stash branch <name> stash@{N}` at the stash's place now.
 - **Thread**: background, a queued job.
-- **Danger**: None.
+- **Danger**: None. A repository where the stash itself has a file refuses it too, before the branch is made, as
+  `stash.apply`.
 - **Undo**: not as one action: the checkout is a checkout, and the stash dropped is found again with *Find dropped
   stashes* (`reflog.lost-commits`).
 - **After**: *Created and checked out '<name>' from stash@{N} (<message>)*.
@@ -532,7 +537,8 @@ does (the stash is dropped when it applies).
   git would delete it with its uncommitted work …", before git runs, no branch made and the stash kept; git's refusal
   as "Could not create a branch from the stash: …".
 - **Uses**: `branch.create`, `branch.checkout`.
-- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_branch_from_a_stash_takes_its_changes_and_drops_it`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::stash_branch__looks_at_the_stash_too`,
+  `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_branch_from_a_stash_takes_its_changes_and_drops_it`,
   `ctrlgit-core/src/ops/tests.rs::test_live_stash_operations`,
   `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_branch__a_branch_whose_checkout_deletes_a_repository_is_refused`.
 - **Differs**: no palette command for the latest stash (`feature-completeness` rule 1),

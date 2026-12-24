@@ -10,7 +10,7 @@ use ctrlgit_core::ops::{get_conflict_versions, get_file_diff, get_merge_side_lab
 use ctrlgit_core::repo::{get_commit_detail, refresh_repo_state};
 use std::fs;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 fn git(root: &Path, args: &[&str]) -> String {
     let output = common::git()
@@ -29,6 +29,13 @@ fn git(root: &Path, args: &[&str]) -> String {
 fn commit(repo: &Path, content: &str, message: &str) {
     fs::write(repo.join("a.txt"), content).expect("write");
     git(repo, &["commit", "-qam", message]);
+}
+
+/// Gives `file` the time it would have if it was written `ago`.
+fn dated(file: &Path, ago: Duration) {
+    let file = fs::File::options().write(true).open(file).expect("open");
+    file.set_modified(SystemTime::now() - ago)
+        .expect("set the time");
 }
 
 #[test]
@@ -70,6 +77,9 @@ fn a_request_checks_the_configuration_files_once() {
         .expect("run git merge");
     assert!(!merge.status.success(), "the merge stops on a conflict");
     let root = dir.to_str().expect("UTF-8 temp path");
+    // A file written a moment ago is read too, at each check (`recent_content`): not what is
+    // counted here.
+    dated(&dir.join(".git").join("config"), Duration::from_secs(60));
 
     let probes = |read: &mut dyn FnMut()| {
         let before = inproc::config_probes();
@@ -127,6 +137,31 @@ fn a_request_checks_the_configuration_files_once() {
         .expect("proposal");
     });
     assert_eq!(proposal, one_check);
+
+    // The configuration written now: one file more to read, at each check while its time is
+    // recent, and never again once it is not.
+    loop {
+        git(&dir, &["config", "ctrlgit.probe", "three"]);
+        let written = Instant::now();
+        let just_written = probes(&mut || {
+            inproc::head_branch(root).expect("head branch");
+        });
+        let again = probes(&mut || {
+            inproc::head_branch(root).expect("head branch");
+        });
+        // No longer recent on a machine this slow: again.
+        if written.elapsed() < Duration::from_millis(1500) {
+            assert!(just_written > one_check, "the file just written is read");
+            assert_eq!(again, one_check + 1, "one read more, for one file");
+            break;
+        }
+    }
+    dated(&dir.join(".git").join("config"), Duration::from_secs(60));
+    inproc::head_branch(root).expect("head branch");
+    let settled = probes(&mut || {
+        inproc::head_branch(root).expect("head branch");
+    });
+    assert_eq!(settled, one_check);
 
     let _ = fs::remove_dir_all(&dir);
 }

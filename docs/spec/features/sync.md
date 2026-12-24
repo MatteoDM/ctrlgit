@@ -168,34 +168,42 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   When the pull fetched (`FETCH_HEAD` written, even if a conflict or a hook stopped it after), `git ls-remote --tags
   <remote>` of the remote it fetched from (`branch.<b>.remote`, else `origin`; `tag.remote-tags`), on the pull's
   thread; the other remotes' lists stay as the last fetch read them. Then the submodules, fetched as `sync.fetch` says.
-  With a nested repository that runs commands of its own (`repo.trust`), the pull runs as the steps `git pull` takes
+  With a nested repository that runs commands of its own (`repo.trust`), or a submodule checked out, the pull runs as the steps `git pull` takes
   itself (`ops::pull_steps`): `git merge-base --fork-point` (a rebase), `git fetch --update-head-ok [--prune]`, then, once
   the commit fetched was looked at, `git merge [--ff-only | --ff | --no-ff] [--autostash] FETCH_HEAD` or `git rebase
   [--rebase-merges] [--autostash] --onto <fetched> <fork point>`: the same commits, files, stash and reflog. A commit
   that has it as a submodule stops it there (*Fetched, and nothing was pulled into the branch: …*), and the question
-  follows. With `submodule.recurse` on the submodules are updated after it, as git does.
+  follows. With `submodule.recurse` on the submodules are updated after it, as git does. CtrlGit
+  does that update (`submodule.update`, with `--checkout`, or `--rebase` after a rebase), and refuses it where it would
+  delete a repository a submodule has in it: *Pulled. Nothing was updated: …*.
 - **Thread**: background, as a git action labelled *Pull*, *Pull (merge)*, *Pull (rebase)*, *Pull (fast-forward only)*;
   cancellable.
-- **Danger**: None: nothing is thrown away; a conflict stops it as git does.
+- **Danger**: None: nothing is thrown away; a conflict stops it as git does. A repository where what was fetched has a file
+  refuses the merge or the rebase, as `merge.into-current`, after the fetch: *Fetched, and nothing was pulled into the
+  branch: 'lib/' is a Git repository where …*.
 - **Undo**: not undone: Undo refuses with *Cannot undo "pull": only a commit, an amend, a reset, a checkout or a drop
   of commits can be undone. Use Reset on a commit of the graph to move the branch.* (`reset.to-commit`).
 - **After**: *<label> completed*; with files the bin took, *…; '<path>' is in the Trash*; a conflict opens the merge or
   rebase in progress (`operation.*`). Failure *<label> failed: <message>*, with `hooks.retry-without-hooks` when a hook
   stopped it.
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: "A Git operation is
-  already running". Core, for a pull in steps, as git: *Nothing was pulled: commits not pushed yet record submodule
-  commits, and git does not rebase them with submodule.recurse on. Pull with a merge, or push them first.*
+  already running". Core, for a pull in steps, as git: *Fetched, and nothing was pulled into the branch: commits not
+  pushed yet record submodule commits, and git does not rebase them with submodule.recurse on. Pull with a merge, or push
+  them first.*
 - **Settings**: `ctrlgit.pull.mode` (`gitConfig`, `merge`, `rebase`, `ffOnly`), `ctrlgit.pull.autostash`,
   `ctrlgit.fetch.autoPrune`.
 - **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`.
-- **Tested by**: `crates/ctrlgit-core/tests/pull_config.rs::pull_follows_the_git_configuration_unless_a_mode_is_chosen`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::sync_pull__refuses_to_integrate_a_file_where_a_repository_is`,
+  `crates/ctrlgit-core/tests/pull_config.rs::pull_follows_the_git_configuration_unless_a_mode_is_chosen`,
   `crates/ctrlgit-core/tests/git_autostash.rs::a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git`,
   `crates/ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_pull_whose_autostash_would_delete_an_ignored_file_asks_first`,
   `autostash.rs::e2e_a_pull_reads_with_git_only_when_the_list_may_be_old`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
   `crates/ctrlgit-core/tests/refresh_ops.rs::tag_remote_tags__a_pull_lists_the_remotes_tags`,
   `crates/ctrlgit-core/tests/ordinary_submodules.rs::sync_pull__a_rebase_of_recorded_submodules_is_refused_as_git_does`,
-  `pull_steps_as_git.rs::sync_pull__the_steps_of_a_pull_leave_what_git_pull_leaves`.
+  `pull_steps_as_git.rs::sync_pull__the_steps_of_a_pull_leave_what_git_pull_leaves`,
+  `submodule_over_a_gitlink.rs::sync_pull__does_not_delete_a_repository_in_a_submodule_with_submodule_recurse`,
+  `submodule_over_a_gitlink.rs::sync_pull__with_submodule_recurse_git_fetches_and_refuses_as_ever`.
 
 Acceptance:
 

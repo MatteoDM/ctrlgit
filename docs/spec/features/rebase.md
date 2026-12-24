@@ -41,6 +41,8 @@ Replays the commits of the branch checked out on top of another branch or a comm
 - **Thread**: *background*, on the repository's serial worker; cancellable from the action bar.
 - **Danger**: None asked: the replayed commits get new ids, and a branch already pushed then needs a force push, as
   the status message says. Nothing uncommitted is thrown away (git refuses, or the autostash keeps it).
+  A repository where the new base, or a commit replayed, has a file refuses it, as `merge.into-current`; not when the
+  branch is on that base already, nor for a commit the base has under another id, which git leaves out.
 - **Undo**: not by `undo.undo`: Undo refuses *Cannot undo "rebase (finish)": only a commit, an amend, a reset, a
   checkout or a drop of commits can be undone. Use Reset on a commit of the graph to move the branch.* The old tip is
   in the reflog (`reflog.show`), and `reset.to-commit` moves the branch back.
@@ -56,7 +58,10 @@ Replays the commits of the branch checked out on top of another branch or a comm
   (`rebase.update-refs`) and `rebase.autoStash`.
 - **Uses**: `rebase.update-refs`, `merge.preview-conflicts`, `branch.checkout`, `operation.panel`,
   `hooks.retry-without-hooks`, `sync.force-push`.
-- **Tested by**: `app/e2e_tests/rewrite.rs::e2e_rebase_local_branch_onto_remote_branch_via_dnd`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_onto__follows_the_commits_git_replays_in_its_order`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_onto__with_the_merges_made_again_looks_where_each_side_starts`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_onto__refuses_a_file_where_a_repository_is_on_the_way`,
+  `app/e2e_tests/rewrite.rs::e2e_rebase_local_branch_onto_remote_branch_via_dnd`,
   `app/e2e_tests/rewrite.rs::e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no`,
   `tests/stacked_branches.rs::a_rebase_moves_the_branches_stacked_on_its_commits`,
   `tests/stacked_branches.rs::a_branch_checked_out_in_another_worktree_stays`,
@@ -114,7 +119,9 @@ fixup -C, drop, a command after a commit, reorder), then runs the plan as one `g
 - **Thread**: *background* (the plan read with `read_then`, the run on the repository's serial worker, cancellable).
 - **Danger**: Confirm, because commits are rewritten and dropped ones leave the branch: the plan is shown and
   started explicitly, the header counts *N commits will be dropped* and warns *Some of these commits are already on
-  a remote: the branch will need a force push.*
+  a remote: the branch will need a force push.* A
+  repository where a commit of the plan has a file refuses it, as `merge.into-current`: those dropped do not count, nor
+  the first ones left as they are, which git does not apply again.
 - **Undo**: not by `undo.undo` (the last entry is a rebase: *Cannot undo "rebase (finish)" …*); the old tip is in the
   reflog. A plan that stops can be aborted (`operation.abort`).
 - **After**: **Interactive rebase completed.<stacked>**; for an *Edit*: **Stopped at <short hash> to edit it: amend
@@ -138,7 +145,9 @@ fixup -C, drop, a command after a commit, reorder), then runs the plan as one `g
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying`; git's `rebase.updateRefs`.
 - **Uses**: `rebase.update-refs`, `operation.continue-operation`, `operation.abort`, `commit.reword`,
   `hooks.retry-without-hooks`, `sync.force-push`.
-- **Tested by**: `tests/ops_workflows_e2e.rs::interactive_rebase_fixes_up_stops_to_edit_and_runs_commands`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_interactive__looks_at_every_commit_from_the_first`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::rebase_interactive__refuses_a_commit_with_a_file_where_a_repository_is`,
+  `tests/ops_workflows_e2e.rs::interactive_rebase_fixes_up_stops_to_edit_and_runs_commands`,
   `tests/ops_workflows_e2e.rs::interactive_rebase_stops_on_a_conflict_and_finishes_rewording_after_continue`,
   `tests/interactive_rebase_onto.rs::the_plan_lists_the_commits_git_rebase_i_lists_without_checking_the_branch_out`,
   `tests/interactive_rebase_onto.rs::a_plan_that_no_longer_fits_changes_nothing`,

@@ -332,6 +332,201 @@ pub fn tree_entries(root: &str, commit: &str, dirs: &[&str]) -> InprocResult<Vec
     Ok(out)
 }
 
+/// Whether the repository at `root` has the commit `id` (a full one): `git cat-file -e
+/// <id>^{commit}`, but that a partial clone never downloads it (git does, with what the
+/// repository's settings say to run).
+pub fn has_commit(root: &str, id: &str) -> InprocResult<bool> {
+    let repo = open(root)?;
+    let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
+    let found = repo.try_find_object(id).map_err(err)?;
+    Ok(found.is_some_and(|object| object.kind == gix::objs::Kind::Commit))
+}
+
+/// The gitlinks of `commit` (a full id), `(path, commit)`: those `git ls-tree -r -z` lists. An
+/// error when a tree of it is not here (a partial clone), or for a path that is not UTF-8.
+pub fn commit_gitlinks(root: &str, commit: &str) -> InprocResult<Vec<(String, String)>> {
+    let repo = open(root)?;
+    nothing_replaced(&repo)?;
+    let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
+    let tree = repo.find_commit(id).map_err(err)?.tree().map_err(err)?;
+    let entries = tree.traverse().breadthfirst.files().map_err(err)?;
+    let mut links = Vec::new();
+    for entry in entries.iter().filter(|entry| entry.mode.is_commit()) {
+        let path = std::str::from_utf8(&entry.filepath).map_err(|_| "a path that is not UTF-8")?;
+        links.push((path.to_string(), entry.oid.to_string()));
+    }
+    links.sort();
+    Ok(links)
+}
+
+/// Those of `paths` that are gitlinks in the commit `from` and where the commit `to` has a file
+/// or a link, at that path or at a folder above it.
+pub fn gitlinks_replaced(
+    root: &str,
+    from: &str,
+    to: &str,
+    paths: &[String],
+) -> InprocResult<Vec<String>> {
+    let repo = open(root)?;
+    nothing_replaced(&repo)?;
+    let tree = |commit: &str| -> InprocResult<gix::Tree<'_>> {
+        let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
+        repo.find_commit(id).map_err(err)?.tree().map_err(err)
+    };
+    let (from, to) = (tree(from)?, tree(to)?);
+    let mode =
+        |tree: &gix::Tree<'_>, path: &str| -> InprocResult<Option<gix::objs::tree::EntryMode>> {
+            let entry = tree.lookup_entry_by_path(path).map_err(err)?;
+            Ok(entry.map(|entry| entry.mode()))
+        };
+    let mut replaced = Vec::new();
+    for path in paths {
+        if !mode(&from, path)?.is_some_and(|mode| mode.is_commit()) {
+            continue;
+        }
+        let above = path.match_indices('/').map(|(at, _)| &path[..at]);
+        for place in above.chain([path.as_str()]) {
+            match mode(&to, place)? {
+                Some(mode) if mode.is_tree() => {}
+                Some(mode) if mode.is_commit() => break,
+                Some(_) => {
+                    replaced.push(path.clone());
+                    break;
+                }
+                None => break,
+            }
+        }
+    }
+    Ok(replaced)
+}
+
+/// What a commit has at a path where a repository is in the working tree.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AtPath {
+    Gitlink(String),
+    /// A file or a link, there or at a folder above it.
+    File,
+    /// A folder, or nothing.
+    Other,
+}
+
+/// What each of `commits` (full ids, or a tree's) has at each of `paths`, by commit then by path. The trees of
+/// the folders `paths` are in are read once for all the commits that share them: a long series
+/// costs its commits, not its commits times the paths. An error with replaced objects, which may
+/// have come since the repository was opened.
+pub fn at_paths(
+    root: &str,
+    commits: &[&str],
+    paths: &[String],
+) -> InprocResult<Vec<std::rc::Rc<[AtPath]>>> {
+    let repo = open(root)?;
+    nothing_replaced(&repo)?;
+    // By folder, the places in `paths` of those in it.
+    let mut folders: std::collections::BTreeMap<&str, Vec<usize>> = Default::default();
+    for (at, path) in paths.iter().enumerate() {
+        folders
+            .entry(path.rsplit_once('/').map_or("", |(folder, _)| folder))
+            .or_default()
+            .push(at);
+    }
+    let folders: Vec<(&str, Vec<usize>)> = folders.into_iter().collect();
+    type Whole = std::rc::Rc<[AtPath]>;
+    let mut of_folder: HashMap<(gix::ObjectId, usize), Vec<AtPath>> = HashMap::new();
+    let mut of_tree: HashMap<gix::ObjectId, Whole> = HashMap::new();
+    let mut found = Vec::with_capacity(commits.len());
+    for commit in commits {
+        let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
+        let object = repo.find_object(id).map_err(err)?;
+        let tree = object.peel_to_tree().map_err(err)?;
+        if let Some(whole) = of_tree.get(&tree.id) {
+            found.push(whole.clone());
+            continue;
+        }
+        let mut whole = vec![AtPath::Other; paths.len()];
+        for (number, (folder, inside)) in folders.iter().enumerate() {
+            let mut here = Some(tree.clone());
+            let mut above_is_a_file = false;
+            for part in folder.split('/').filter(|part| !part.is_empty()) {
+                let Some(tree) = here.take() else { break };
+                match tree.lookup_entry([part]).map_err(err)? {
+                    Some(entry) if entry.mode().is_tree() => {
+                        here = Some(entry.object().map_err(err)?.into_tree());
+                    }
+                    Some(entry) if !entry.mode().is_commit() => above_is_a_file = true,
+                    _ => {}
+                }
+            }
+            let Some(tree) = here else {
+                if above_is_a_file {
+                    for at in inside {
+                        whole[*at] = AtPath::File;
+                    }
+                }
+                continue;
+            };
+            let key = (tree.id, number);
+            if let std::collections::hash_map::Entry::Vacant(folder) = of_folder.entry(key) {
+                let mut there = Vec::with_capacity(inside.len());
+                for at in inside {
+                    let name = paths[*at].rsplit('/').next().unwrap_or_default();
+                    there.push(match tree.lookup_entry([name]).map_err(err)? {
+                        Some(entry) if entry.mode().is_commit() => {
+                            AtPath::Gitlink(entry.object_id().to_string())
+                        }
+                        Some(entry) if !entry.mode().is_tree() => AtPath::File,
+                        _ => AtPath::Other,
+                    });
+                }
+                folder.insert(there);
+            }
+            for (at, there) in inside.iter().zip(&of_folder[&key]) {
+                whole[*at] = there.clone();
+            }
+        }
+        let whole: Whole = whole.into();
+        of_tree.insert(tree.id, whole.clone());
+        found.push(whole);
+    }
+    Ok(found)
+}
+
+/// The commits `tip` reaches and none of `hidden` does, oldest first, each with its parents: `git
+/// rev-list --reverse --parents <tip> --not <hidden>`. An error where git's walk has other parents
+/// than the commits record.
+pub fn commits_between(
+    root: &str,
+    tip: &str,
+    hidden: &[&str],
+) -> InprocResult<Vec<(String, Vec<String>)>> {
+    let repo = open(root)?;
+    walk_supported(&repo)?;
+    let id = |id: &str| gix::ObjectId::from_hex(id.as_bytes()).map_err(err);
+    let hidden = hidden
+        .iter()
+        .map(|hidden| id(hidden))
+        .collect::<InprocResult<Vec<_>>>()?;
+    let walked = crate::git::inproc_walk::rev_list(&repo, &[id(tip)?], &hidden, None)?;
+    let crate::git::inproc_walk::Walked::Commits(commits) = walked else {
+        return Err("too many commits".into());
+    };
+    let mut found = Vec::with_capacity(commits.len());
+    for commit in commits.into_iter().rev() {
+        let parents = repo.find_commit(commit).map_err(err)?;
+        let parents = parents.parent_ids().map(|id| id.to_string()).collect();
+        found.push((commit.to_string(), parents));
+    }
+    Ok(found)
+}
+
+/// The parents of `commit` (a full id).
+pub fn parents_of(root: &str, commit: &str) -> InprocResult<Vec<String>> {
+    let repo = open(root)?;
+    walk_supported(&repo)?;
+    let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
+    let commit = repo.find_commit(id).map_err(err)?;
+    Ok(commit.parent_ids().map(|id| id.to_string()).collect())
+}
+
 /// An error where git's walk gives other parents than the commits record: a shallow clone,
 /// grafts or replace refs.
 fn walk_supported(repo: &gix::Repository) -> InprocResult<()> {
@@ -342,6 +537,11 @@ fn walk_supported(repo: &gix::Repository) -> InprocResult<()> {
     if common.join("info").join("grafts").exists() {
         return Err("grafts".into());
     }
+    nothing_replaced(repo)
+}
+
+/// An error with replaced objects (`git replace`).
+fn nothing_replaced(repo: &gix::Repository) -> InprocResult<()> {
     let refs = repo.references().map_err(err)?;
     if refs
         .prefixed(b"refs/replace/".as_bstr())
@@ -1086,17 +1286,27 @@ pub fn skip_worktree_in_index_file(
 /// Every gitlink of the index of the repository at `root` at stage 0, with the commit it
 /// records: `git ls-files -s` lines of mode `160000`, in one pass over the index.
 pub fn index_gitlinks_with_ids(root: &str) -> InprocResult<Vec<(String, String)>> {
+    Ok(index_gitlinks_at_every_stage(root)?
+        .into_iter()
+        .filter(|(_, _, stage)| *stage == 0)
+        .map(|(path, id, _)| (path, id))
+        .collect())
+}
+
+/// Every gitlink of the index, `(path, commit, stage)`: those of `git ls-files -s`.
+pub fn index_gitlinks_at_every_stage(root: &str) -> InprocResult<Vec<(String, String, u32)>> {
     require_enabled()?;
     let repo = open(root)?;
     let index = repo.index_or_empty().map_err(err)?;
     Ok(index
         .entries()
         .iter()
-        .filter(|entry| entry.mode == gix::index::entry::Mode::COMMIT && entry.stage_raw() == 0)
+        .filter(|entry| entry.mode == gix::index::entry::Mode::COMMIT)
         .map(|entry| {
             (
                 entry.path(&index).to_str_lossy().into_owned(),
                 entry.id.to_string(),
+                entry.stage_raw(),
             )
         })
         .collect())

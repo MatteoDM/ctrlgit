@@ -28,6 +28,7 @@ pub mod interactive_rebase;
 pub mod launch_env;
 pub mod mergetool;
 pub mod ops;
+mod over_repositories;
 pub mod perf_report;
 pub mod prefetch;
 pub mod remote_tags;

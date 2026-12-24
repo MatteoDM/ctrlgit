@@ -129,15 +129,16 @@ fn parent_with(area: &Path, name: &str, count: usize) -> PathBuf {
 }
 
 /// The git commands CtrlGit ran for the repository at `root` while `run` ran. The log is the
-/// process's: other tests run beside this one, in folders of their own.
+/// process's: other tests run beside this one, in folders of their own. The folder's whole name
+/// is compared: `…_1` is also in the `…_10` of another test.
 fn commands_of<R>(root: &Path, run: impl FnOnce() -> R) -> (R, Vec<String>) {
-    let name = root.parent().unwrap().file_name().unwrap().to_owned();
-    let name = name.to_str().unwrap().to_string();
+    let area = root.parent().unwrap().file_name().unwrap();
+    let in_area = |path: &str| Path::new(path).iter().any(|part| part == area);
     let last = get_git_command_log().last().map_or(0, |entry| entry.id);
     let result = run();
     let commands = get_git_command_log()
         .into_iter()
-        .filter(|entry| entry.id > last && entry.repo_path.contains(&name))
+        .filter(|entry| entry.id > last && in_area(&entry.repo_path))
         .map(|entry| entry.command)
         .collect();
     (result, commands)

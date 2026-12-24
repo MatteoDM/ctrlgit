@@ -28,13 +28,20 @@ out to test.
   start <HEAD hash>` (palette).
 - **Thread**: *background*, on the repository's serial worker; cancellable.
 - **Danger**: None: git checks out a commit to test; it refuses when uncommitted changes would be overwritten.
+  Where a repository is and the commit git picks has a file, git deletes it: refused before git runs, as
+  `merge.into-current`. git picks by itself, so the commit is found as git finds it (`git merge-base --all`, `git rev-list
+  --bisect-vars`, `--bisect-all` with commits skipped), and only when one of those it could pick has a file there; in a
+  bisect of some paths alone, started in a terminal, any of them counts.
 - **Undo**: `bisect.stop` ends it and checks out the branch it started from.
 - **After**: the Bisect view opens (`bisect.view`); the status message is git's line (*Bisecting: N revisions left to
   test after this (roughly M steps)*) or **Bisect started**; a file git could not check out is an error naming it.
 - **Refuses**: palette: *The repository has no commit yet*, *A bisect is already running*, *Finish or abort the
   operation in progress first*. Handler: **Could not start the bisect: <error>**.
 - **Uses**: `bisect.view`, `bisect.mark`, `bisect.stop`.
-- **Tested by**: `app/e2e_tests/rewrite.rs::e2e_bisect_finds_the_commit_that_broke_it`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::bisect_start__downloads_no_more_than_git_in_a_treeless_clone`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::bisect_start__and_bisect_mark_refuse_the_commit_git_would_test`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operations__are_refused_where_git_deletes_a_repository_and_only_there`,
+  `app/e2e_tests/rewrite.rs::e2e_bisect_finds_the_commit_that_broke_it`,
   `app/e2e_tests/rewrite.rs::e2e_bisect_started_on_a_bad_commit_asks_for_a_good_one`,
   `app/e2e_tests/rewrite.rs::e2e_bisect_started_on_a_good_commit_asks_for_a_bad_one`,
   `tests/ops_workflows_e2e.rs::bisect_optional_arguments_and_checkout_undo_are_supported`,
@@ -69,14 +76,15 @@ checks out the next commit to test, until the first bad commit is found.
   answer is running, and no text field, dialog or menu has the keyboard.
 - **Plan**: `git bisect good [<hash>]`, `git bisect bad [<hash>]`, `git bisect skip [<hash>]`.
 - **Thread**: *background*, on the repository's serial worker (labels *Marking good*, *Marking bad*, *Skipping*).
-- **Danger**: None.
+- **Danger**: None. The next commit to test is looked at as `bisect.start` does; refused, the mark is not made.
 - **Undo**: none in CtrlGit; `git bisect` has its own log (`BISECT_LOG`), and `bisect.stop` ends the search.
 - **After**: git's line (*Bisecting: …* or *<hash> is the first bad commit*) or **Bisect updated**; the next commit to
   test is selected in the view, or **FIRST BAD COMMIT** shows the result.
 - **Refuses**: palette: *No bisect is running*. Handler: **Bisect failed: <error>**; a file git could not check out
   is named.
 - **Uses**: `bisect.view`.
-- **Tested by**: `app/e2e_tests/rewrite.rs::e2e_bisect_finds_the_commit_that_broke_it`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::bisect_start__and_bisect_mark_refuse_the_commit_git_would_test`,
+  `app/e2e_tests/rewrite.rs::e2e_bisect_finds_the_commit_that_broke_it`,
   `tests/ops_workflows_e2e.rs::bisect_finds_the_first_bad_commit_step_by_step`,
   `tests/fsmonitor_missed_change.rs::bisect_never_overwrites_a_change_the_monitor_missed`.
 
@@ -105,7 +113,8 @@ Ends the bisect and checks out the branch it started from, at any time or once t
 - **Asks**: nothing.
 - **Plan**: `git bisect reset`.
 - **Thread**: *background*, on the repository's serial worker.
-- **Danger**: None: the bisect's answers are dropped, no file or commit.
+- **Danger**: None: the bisect's answers are dropped, no file or commit. A repository where the branch gone back to has a
+  file refuses it, as `merge.into-current`.
 - **Undo**: none; a new bisect starts again.
 - **After**: **Bisect finished**; the view closes; **Finish and Show in Graph** selects the first bad commit in the
   graph.

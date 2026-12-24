@@ -41,7 +41,17 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   the checkout of `<into>` first (`branch.checkout`), then the merge.
 - **Thread**: *background*, on the repository's serial worker (`queue_local_job`); it can be cancelled from the
   action bar's **Cancel**.
-- **Danger**: None: nothing is thrown away; git refuses when uncommitted changes would be overwritten.
+- **Danger**: None: nothing is thrown away; git refuses when uncommitted changes would be overwritten. Where `HEAD`
+  has a gitlink whose folder holds a repository (a submodule checked out, or one embedded there) and the merge puts a
+  file at that path or at a folder above it, git deletes the repository with its uncommitted work and says nothing:
+  CtrlGit refuses before git runs, as `branch.checkout` does. The same look (`over_repositories::before`, called for
+  every git CtrlGit starts) covers a rebase, a cherry-pick, a revert, a stash put back, a patch applied as a commit, a
+  bisect, and *Continue*, *Skip* and *Abort* of one that stopped. It follows what git would do to those folders,
+  commit by commit, so only what git would delete, or stop at, is refused: a file the other side always had, a
+  conflict there, a submodule that moves, comes or goes are not. In a repository with no repository at a gitlink it
+  reads the index, in process, and runs no git; with one, what the commits have at those paths, in process too, and
+  git only once one of them has a file there. Two sides that merged each other are asked of `git merge-tree` (Git
+  2.38); with an older git such a merge may be refused where git would keep the repository.
 - **Undo**: not by `undo.undo`: Undo refuses a merge with *Cannot undo "merge <name>": only a commit, an amend, a
   reset, a checkout or a drop of commits can be undone. Use Reset on a commit of the graph to move the branch.*
   `reset.to-commit` moves the branch back.
@@ -51,13 +61,21 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   operation banner and panel take over (`operation.panel`).
 - **Refuses**: palette: *Open a repository first*, *The repository has no commit yet*, *HEAD is not on a branch*,
   *Finish or abort the operation in progress first*. Handler: **Merge failed: <error>** (drop: **Merge into '<into>'
-  failed: <error>**; a failed checkout first: **Could not check out '<into>': <error>**); when git refuses because
+  failed: <error>**; a repository in the way: *'lib/' is a Git repository where '<branch>' has a file: git would delete
+  it with its uncommitted work …* (the words of `branch.checkout`); a failed checkout first: **Could not check out '<into>': <error>**); when git refuses because
   files are still in conflict, the status message says *Files are still in conflict: resolve them and continue, or
   abort, before starting another merge, rebase or pull*.
 - **Settings**: none of CtrlGit's; git's `merge.autoStash` and `branch.<name>.mergeOptions`.
 - **Uses**: `branch.checkout`, `merge.preview-conflicts`, `operation.panel`, `conflict.resolve`,
   `hooks.retry-without-hooks`, `app.status-message`.
-- **Tested by**: `app/e2e_tests/branches.rs::e2e_sidebar_merges_a_branch_into_the_current_one`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__a_conflict_over_the_submodule_is_gits_to_say`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__runs_where_git_keeps_our_side_of_a_criss_cross`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operations__look_in_a_sha256_repository_too`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operations__are_refused_where_git_deletes_a_repository_and_only_there`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__refuses_a_branch_with_a_file_where_a_repository_is`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__runs_where_the_other_branch_only_kept_the_file`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operations__run_no_git_more_than_before`,
+  `app/e2e_tests/branches.rs::e2e_sidebar_merges_a_branch_into_the_current_one`,
   `app/e2e_tests/branches.rs::e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches`,
   `app/e2e_tests/branches.rs::e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`,
   `app/e2e_tests/palette.rs::e2e_the_palette_switches_and_merges_branches_in_two_steps`,
