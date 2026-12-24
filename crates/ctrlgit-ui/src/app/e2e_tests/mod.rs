@@ -122,7 +122,7 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
         .env(CHILD_TEST_ENV, test_name)
         .output()
         .expect("run isolated app test");
-    let cleanup = fs::remove_dir_all(&area);
+    let cleanup = remove_area(&area);
     assert!(
         output.status.success(),
         "isolated test `{test_name}` failed:\n{}{}",
@@ -143,6 +143,52 @@ fn run_isolated_in(module: &str, test_name: &str, body: impl FnOnce(&Path)) {
             files_left(&area)
         );
     }
+}
+
+/// Deletes the area of a test that has ended. On Windows the folder a shell of the terminal drawer
+/// ran in is still held for a few milliseconds after the shell is stopped, as the window closes
+/// (measured, every time): that refusal alone (`ERROR_SHARING_VIOLATION`) is waited for, up to ten
+/// seconds.
+fn remove_area(area: &Path) -> std::io::Result<()> {
+    const IN_USE: i32 = 32;
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match fs::remove_dir_all(area) {
+            Err(error)
+                if cfg!(windows)
+                    && error.raw_os_error() == Some(IN_USE)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            result => return result,
+        }
+    }
+}
+
+/// The folder a program still runs in goes once the program ends; any other failure is said at once.
+#[cfg(windows)]
+#[test]
+fn the_area_of_a_test_is_removed_once_nothing_runs_in_it() {
+    let area = std::env::temp_dir().join(format!("cg_e2e_held_{}", std::process::id()));
+    fs::create_dir_all(&area).unwrap();
+    let mut held = Command::new("ping")
+        .args(["-n", "2", "127.0.0.1"])
+        .current_dir(&area)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // It holds the folder from when it runs, a moment after it was started.
+    let mut said = held.stdout.take().unwrap();
+    std::io::Read::read_exact(&mut said, &mut [0]).unwrap();
+    let refused = fs::remove_dir_all(&area).expect_err("held");
+    assert_eq!(refused.raw_os_error(), Some(32));
+    remove_area(&area).expect("removed");
+    assert!(!area.exists());
+    held.wait().unwrap();
+    let start = Instant::now();
+    remove_area(&area).expect_err("nothing there");
+    assert!(start.elapsed() < Duration::from_secs(5));
 }
 
 /// Up to 20 paths under `dir`, relative to it: what a failed cleanup left behind.
