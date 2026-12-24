@@ -4473,7 +4473,7 @@ pub(crate) fn marked_with_changes_on_disk(root: &str) -> AppResult<Vec<String>> 
 /// local changes no `git status` lists. One `git hash-object --stdin-paths` (with the
 /// attributes' filters, as git stores the file) against one `git ls-files --stage`; nothing
 /// without such a file.
-fn assumed_with_changes(root: &str) -> AppResult<Vec<String>> {
+pub(super) fn assumed_with_changes(root: &str) -> AppResult<Vec<String>> {
     differing_from_index(root, assume_unchanged_files(root)?.into_iter().collect())
 }
 

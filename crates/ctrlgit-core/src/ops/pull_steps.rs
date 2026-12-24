@@ -3,7 +3,8 @@
 //! rebase of `FETCH_HEAD`. In between CtrlGit looks whether the commit fetched has it as a
 //! submodule, git may enter it before the pull ends (an autostash put back ends with a `git
 //! status`), and whether it has a file where a repository is, which git deletes: `git pull` leaves
-//! no moment to look. Every other pull is `git pull`.
+//! no moment to look. So too where a merge git refuses would cost files here
+//! (`ops::refused_merge`). Every other pull is `git pull`.
 //!
 //! Same result as `git pull`, reflog included: `tests/pull_steps_as_git.rs` compares the two, for
 //! each mode, setting and shape of history.
@@ -159,6 +160,16 @@ fn in_steps(
     let onto;
     let command = match rebase {
         None => {
+            if fast_forward != Some("--ff-only")
+                && let Err(refusal) = super::refused_merge::before_merging(
+                    root,
+                    &fetched,
+                    Some(autostash),
+                    fast_forward,
+                )
+            {
+                return Some(Err(not_integrated(refusal)));
+            }
             let mut command = vec!["merge"];
             command.extend(fast_forward);
             command.extend([stash, "FETCH_HEAD"]);

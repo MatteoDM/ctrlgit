@@ -165,22 +165,25 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
 - **Plan**: `git pull` with, by mode: as set in git (adds `--no-rebase` only when neither `pull.rebase`,
   `branch.<b>.rebase` nor `pull.ff` is set), `--no-rebase`, `--rebase` (`--rebase=merges` when the configuration says
   merges), `--ff-only`; then `--autostash` with `ctrlgit.pull.autostash`, `--prune` with `ctrlgit.fetch.autoPrune`.
-  When the pull fetched (`FETCH_HEAD` written, even if a conflict or a hook stopped it after), `git ls-remote --tags
-  <remote>` of the remote it fetched from (`branch.<b>.remote`, else `origin`; `tag.remote-tags`), on the pull's
-  thread; the other remotes' lists stay as the last fetch read them. Then the submodules, fetched as `sync.fetch` says.
-  With a nested repository that runs commands of its own (`repo.trust`), or a submodule checked out, the pull runs as the steps `git pull` takes
-  itself (`ops::pull_steps`): `git merge-base --fork-point` (a rebase), `git fetch --update-head-ok [--prune]`, then, once
-  the commit fetched was looked at, `git merge [--ff-only | --ff | --no-ff] [--autostash] FETCH_HEAD` or `git rebase
-  [--rebase-merges] [--autostash] --onto <fetched> <fork point>`: the same commits, files, stash and reflog. A commit
-  that has it as a submodule stops it there (*Fetched, and nothing was pulled into the branch: …*), and the question
-  follows. With `submodule.recurse` on the submodules are updated after it, as git does. CtrlGit
-  does that update (`submodule.update`, with `--checkout`, or `--rebase` after a rebase), and refuses it where it would
+  When the pull fetched (`FETCH_HEAD` written, even if a conflict or a hook stopped it after),
+  `git ls-remote --tags <remote>` of the remote it fetched from (`branch.<b>.remote`, else `origin`;
+  `tag.remote-tags`), on the pull's thread; the other remotes' lists stay as the last fetch read them. Then the
+  submodules, fetched as `sync.fetch` says. With a nested repository that runs commands of its own (`repo.trust`), a
+  submodule checked out, or, for a pull that merges, files that a merge git refuses would lose (`merge.into-current`),
+  the pull runs as the steps `git pull` takes itself (`ops::pull_steps`): `git merge-base --fork-point` (a rebase),
+  `git fetch --update-head-ok [--prune]`, then, once the commit fetched was looked at,
+  `git merge [--ff-only | --ff | --no-ff] [--autostash] FETCH_HEAD` or
+  `git rebase [--rebase-merges] [--autostash] --onto <fetched> <fork point>`: the same commits, files, stash and
+  reflog. A commit that has it as a submodule stops it there (*Fetched, and nothing was pulled into the branch: …*),
+  and the question follows. With `submodule.recurse` on the submodules are updated after it, as git does. CtrlGit does
+  that update (`submodule.update`, with `--checkout`, or `--rebase` after a rebase), and refuses it where it would
   delete a repository a submodule has in it: *Pulled. Nothing was updated: …*.
 - **Thread**: background, as a git action labelled *Pull*, *Pull (merge)*, *Pull (rebase)*, *Pull (fast-forward only)*;
   cancellable.
-- **Danger**: None: nothing is thrown away; a conflict stops it as git does. A repository where what was fetched has a file
-  refuses the merge or the rebase, as `merge.into-current`, after the fetch: *Fetched, and nothing was pulled into the
-  branch: 'lib/' is a Git repository where …*.
+- **Danger**: None: nothing is thrown away; a conflict stops it as git does. A repository where what was fetched has a
+  file refuses the merge or the rebase, as `merge.into-current`, after the fetch: *Fetched, and nothing was pulled
+  into the branch: 'lib/' is a Git repository where …*. A merge git would refuse at the cost of files is refused as
+  `merge.into-current`, after the fetch too.
 - **Undo**: not undone: Undo refuses with *Cannot undo "pull": only a commit, an amend, a reset, a checkout or a drop
   of commits can be undone. Use Reset on a commit of the graph to move the branch.* (`reset.to-commit`).
 - **After**: *<label> completed*; with files the bin took, *…; '<path>' is in the Trash*; a conflict opens the merge or
@@ -193,7 +196,9 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
 - **Settings**: `ctrlgit.pull.mode` (`gitConfig`, `merge`, `rebase`, `ffOnly`), `ctrlgit.pull.autostash`,
   `ctrlgit.fetch.autoPrune`.
 - **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::sync_pull__refuses_to_integrate_a_file_where_a_repository_is`,
+- **Tested by**: `crates/ctrlgit-core/tests/refused_merges.rs::sync_pull__a_merge_git_refuses_keeps_the_changes_of_an_assume_unchanged_file`,
+  `refused_merges.rs::sync_pull__a_merge_commit_asked_for_by_pull_ff_is_looked_at_too`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::sync_pull__refuses_to_integrate_a_file_where_a_repository_is`,
   `crates/ctrlgit-core/tests/pull_config.rs::pull_follows_the_git_configuration_unless_a_mode_is_chosen`,
   `crates/ctrlgit-core/tests/git_autostash.rs::a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git`,
   `crates/ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_pull_whose_autostash_would_delete_an_ignored_file_asks_first`,

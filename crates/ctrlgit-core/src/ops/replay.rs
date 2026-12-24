@@ -8,9 +8,14 @@ use super::*;
 /// `ref_name` is the branch of that name, local, else remote ([`branch_revision`]), as the menus
 /// name it: a tag of the same name, which `git merge <name>` would take, is not it. A name no
 /// branch has (a commit, a tag, `refs/tags/<name>`) is passed as it is.
+///
+/// Refused before git runs when git would refuse it and take files along that it does not save
+/// (`ops::refused_merge`); no git process more where there is none.
 pub fn merge(root: &str, ref_name: &str) -> AppResult<()> {
     not_an_option(ref_name, "reference")?;
-    git_exec(root, &["merge", &branch_revision(root, ref_name)])?;
+    let target = branch_revision(root, ref_name);
+    super::refused_merge::before_merging(root, &target, None, None)?;
+    git_exec(root, &["merge", &target])?;
     Ok(())
 }
 

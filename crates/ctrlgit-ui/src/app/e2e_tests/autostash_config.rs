@@ -759,7 +759,13 @@ fn e2e_a_merge_without_the_autostash_settings_starts_no_git_process_first() {
             fs::write(me.join("x/build.log"), "ignored\n").expect("write x/build.log");
             for fresh in [true, false] {
                 let before = merge_and_back(&mut d, fresh);
-                assert!(before.is_empty(), "in the way, fresh {fresh}: {before:#?}");
+                // Its reset would delete `x/` if git refused the merge: whether it is a merge at
+                // all is asked first (`ops::refused_merge`), and nothing of the autostash.
+                assert_eq!(
+                    before,
+                    ["git merge-base --is-ancestor HEAD feature"],
+                    "in the way, fresh {fresh}"
+                );
                 assert!(me.join("x/build.log").is_file());
                 counts.push(before.len());
             }
@@ -924,13 +930,28 @@ fn e2e_a_pull_without_the_autostash_settings_starts_no_git_process_first() {
             fs::create_dir(me.join("x")).expect("create x/");
             fs::write(me.join("x/build.log"), "ignored\n").expect("write x/build.log");
             let before = pull_and_back(&mut d);
-            assert!(before.is_empty(), "in the way: {before:#?}");
+            // In steps, to look at what was fetched before it is merged (`ops::refused_merge`):
+            // nothing of the autostash is read.
+            let in_steps = |before: &[String]| {
+                let steps = [
+                    "git merge-base --is-ancestor ",
+                    "git merge --no-autostash ",
+                    "git remote",
+                    "git ls-remote ",
+                ];
+                assert_eq!(before[0], "git fetch --update-head-ok --prune");
+                let other = before[1..]
+                    .iter()
+                    .find(|run| !steps.iter().any(|step| run.starts_with(step)));
+                assert_eq!(other, None, "{before:#?}");
+            };
+            in_steps(&before);
             assert!(me.join("x/build.log").is_file());
             if reads_pull_autostash {
                 git(&me, &["config", "merge.autoStash", "true"]);
                 git(&me, &["config", "pull.autoStash", "false"]);
                 let before = pull_and_back(&mut d);
-                assert!(before.is_empty(), "pull.autoStash=false: {before:#?}");
+                in_steps(&before);
                 assert!(me.join("x/build.log").is_file());
             }
         }

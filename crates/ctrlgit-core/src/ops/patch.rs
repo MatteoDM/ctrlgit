@@ -534,7 +534,7 @@ pub enum CommitPatchKind {
 
 /// `path`, relative to the repository's top folder when it isn't absolute: git runs there, the
 /// app may not.
-fn in_repository(root: &str, path: &Path) -> PathBuf {
+pub(super) fn in_repository(root: &str, path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -682,12 +682,12 @@ pub fn export_commit_patch(root: &str, rev: &str, output_path: &Path) -> AppResu
 
 /// A copy of the index for a git command that may change it, deleted when dropped: the user's
 /// index (what they staged) is never touched.
-struct ScratchIndex(PathBuf);
+pub(super) struct ScratchIndex(pub(super) PathBuf);
 
 impl ScratchIndex {
     /// A copy of `index`, beside it (git finds a split index's shared part there), or a new,
     /// empty index when there is none yet (a repository where nothing was ever staged).
-    fn copy_of(index: &Path) -> AppResult<Self> {
+    pub(super) fn copy_of(index: &Path) -> AppResult<Self> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("index.ctrlgit-patch-{}-{n}", std::process::id());

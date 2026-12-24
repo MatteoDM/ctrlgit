@@ -74,12 +74,16 @@ and stops if the section is missing.
   now interrupted as `Ctrl+C` does, and has ten seconds. The same holds for a merge, a pull, a rebase, a checkout or a push
   that runs a hook. On every system what the hook had written is kept, and the message names the line that says where
   the changes are.
+- **A merge or a pull that Git refuses no longer loses files that it does not save**: with something staged, or a changed
+  file in the way, Git 2.38 and later resets the working tree as it refuses, and with it went the changes of a file marked
+  *Assume Unchanged*, a folder made where a tracked file was, and changes outside a sparse checkout's folders. CtrlGit now
+  refuses such a merge before Git starts, saying what is in the way. The merges Git makes run as before, with no question.
   anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
   git checks it out, a submodule at any depth, from the sidebar, after a checkout, from its remote branch, and with
   `submodule.recurse` on, where a pull brings the commits and leaves the submodules. In a repository with a submodule
   checked out, CtrlGit asks `gh`, `glab` or `az` for the pull request's commit before they check it out.
-- **A merge, a pull, a rebase, a cherry-pick, a revert, a stash put back, a patch or a bisect no longer deletes a submodule's folder
-  where a commit on the way has a file**: git deleted it with the work in it, without a word, also where a later commit
+- **A merge, a pull, a rebase, a cherry-pick, a revert, a stash put back, a patch or a bisect no longer deletes the folder
+  of a submodule that is checked out where a commit on the way has a file**: git deleted it with the work in it, without a word, also where a later commit
   had the submodule again. They are refused before anything moves, naming the repository and the commit, and so are
   *Continue*, *Skip* and *Abort* of one that stopped; a pull says that it fetched and pulled nothing into the branch.
   Submodules that move to another commit, arrive or go away are merged as before.

@@ -30,6 +30,7 @@ mod patch;
 mod preview;
 mod pull_steps;
 mod range_diff;
+mod refused_merge;
 mod remote;
 mod replay;
 mod restore;

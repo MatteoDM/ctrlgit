@@ -308,15 +308,24 @@ Tra parentesi, i client che ce l'hanno.
        modifiche; ovunque si tiene ciò che ha scritto e il messaggio dice dove sono (FORGEHOOKS-1);
      - la finestra *Sparse Checkout* avvisa che i file ignorati delle cartelle tolte vengono cancellati, e rifiuta quando se ne
        andrebbe un repository o un worktree (BIGREPO-1; elenco, domanda e Cestino vengono con la fase 9 del piano per radici);
+     - un merge o un pull che git rifiuterebbe è rifiutato prima, dove il rifiuto di git farebbe perdere file (FUZZFILES-2). Solo il
+       merge ha questa strada: rebase, cherry-pick, revert e stash rifiutati non toccano niente (git 2.35, 2.39, 2.45 e 2.56).
+
      - *Cherry-Pick Merge Commit* e *Integrate and Replace* perdevano lo stage come ALTRUI-3b: coperti dalla stessa correzione, con
        un test ciascuno (FUZZREFS-1, USCITE-1);
      - con lo sparse checkout acceso un checkout, *Undo* e *Redo* non scrivono più sopra un file non aggiunto
        (FUZZFILES-1; merge, fast-forward, pull, rebase, cherry-pick, bisect, *Reset Local* e
        *stash apply* vengono con la fase 5 del
        piano per radici);
+     - merge, pull e rebase con autostash non cancellano più un sottomodulo quando il suo commit nuovo è in stage (CINQUEB-1);
+       il changelog parla solo dei sottomoduli estratti (CINQUEB-2, solo il testo).
+
      **Restano fuori**, trovati lavorandoci:
      - *Update Submodule* su un sottomodulo con un merge fermo lo fa dimenticare, come faceva il cambio di ramo. **Fatto
        quando** quel sottomodulo è lasciato com'è e nominato. **S**;
+     - un merge che git interrompe per una causa che non si può sapere prima (un file bloccato da un altro programma, il disco
+       pieno) perde ancora le modifiche di un file *Assume Unchanged*. **Fatto quando** quelle modifiche sono da qualche
+       parte dopo l'errore, e il messaggio lo dice. **S**;
      - *Cancel* durante un hook `post-commit` lento dice *Cancelled* anche se il commit è fatto. **Fatto quando** il messaggio dice
        che il commit c'è. **S**.
 

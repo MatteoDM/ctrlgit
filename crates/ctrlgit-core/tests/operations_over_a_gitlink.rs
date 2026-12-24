@@ -891,6 +891,59 @@ fn sync_pull__refuses_to_integrate_a_file_where_a_repository_is() {
     f.assert_kept();
 }
 
+/// The submodule's new commit is staged, and another file changed: the autostash of a merge, a
+/// pull or a rebase puts `HEAD`'s commit back in the index first, and a file on its way then takes
+/// the folder, with the work in it.
+#[test]
+fn merge_into_current__with_an_autostash_looks_at_a_submodule_whose_commit_is_staged() {
+    let f = Fixture::new("staged_autostash");
+    let sub = f.repo().join("sub");
+    let stage = || {
+        git(&sub, &["fetch", "-q", "origin"]);
+        git(&sub, &["checkout", "-q", &f.history.subs[1]]);
+        fs::write(sub.join("mine.txt"), "the only copy\n").unwrap();
+        git(f.repo(), &["add", "sub"]);
+        fs::write(f.repo().join("base.txt"), "changed\n").unwrap();
+    };
+    let server = f.area.0.join("server");
+    copy_folder(&f.repo().join(".git"), &server);
+    git(&server, &["config", "core.bare", "true"]);
+    git(&server, &["branch", "-f", "up", &f.to_file]);
+    git(f.repo(), &["remote", "add", "origin", s(&server)]);
+    git(f.repo(), &["fetch", "-q"]);
+    git(f.repo(), &["branch", "-q", "-u", "origin/up"]);
+    let before = f.head();
+    stage();
+    let mine = || fs::read_to_string(sub.join("mine.txt")).unwrap();
+
+    // Without an autostash git refuses it by itself, or merges nothing over the submodule.
+    let own = ops::merge(f.root(), "to-file").unwrap_err();
+    assert!(!own.to_string().contains("git would delete it"), "{own}");
+    let options = PullOptions {
+        autostash: true,
+        ..Default::default()
+    };
+    for (mode, whose) in [
+        (PullMode::Merge, "FETCH_HEAD"),
+        (PullMode::Rebase, &f.to_file[..7]),
+    ] {
+        f.assert_refused(ops::pull(f.root(), mode, options), whose);
+        assert_eq!(mine(), "the only copy\n");
+    }
+    git(f.repo(), &["config", "merge.autoStash", "true"]);
+    git(f.repo(), &["config", "rebase.autoStash", "true"]);
+    f.assert_refused(ops::merge(f.root(), "to-file"), "to-file");
+    f.assert_refused(ops::rebase(f.root(), "to-file", None), "to-file");
+    assert_eq!(mine(), "the only copy\n");
+    assert_eq!(f.head(), before);
+
+    // Nothing on the way takes the folder: merged as ever.
+    ops::merge(f.root(), "other").unwrap();
+    assert!(f.repo().join("other.txt").is_file());
+    assert_eq!(mine(), "the only copy\n");
+    f.assert_kept();
+}
+
 #[test]
 fn bisect_start__and_bisect_mark_refuse_the_commit_git_would_test() {
     let f = Fixture::new("bisect");

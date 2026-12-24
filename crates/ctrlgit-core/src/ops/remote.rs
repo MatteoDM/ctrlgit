@@ -475,7 +475,7 @@ pub fn merge_autostash_on(root: &str, into: Option<&str>) -> bool {
 /// `branch.<into>.mergeOptions` (the branch checked out when `into` is `None`), which
 /// `git merge` reads after the rest of its configuration and before its command line, read as
 /// it reads them ([`MergeOptions::parse`]).
-fn branch_merge_options(config: &AutostashConfig, into: Option<&str>) -> MergeOptions {
+pub(super) fn branch_merge_options(config: &AutostashConfig, into: Option<&str>) -> MergeOptions {
     branch_merge_options_key(config, into)
         .and_then(|key| config.text(&key))
         .map(|options| MergeOptions::parse(&options))
@@ -493,7 +493,7 @@ fn branch_merge_options_key(config: &AutostashConfig, into: Option<&str>) -> Opt
 
 /// `merge.autoStash`, then the last `--autostash` or `--no-autostash` of the branch's
 /// `options`: whether `git merge` autostashes. Options git refuses stop it before anything.
-fn merge_options_autostash(config: &AutostashConfig, options: &MergeOptions) -> bool {
+pub(super) fn merge_options_autostash(config: &AutostashConfig, options: &MergeOptions) -> bool {
     if options.refused {
         return false;
     }
@@ -591,7 +591,7 @@ impl<'a> AutostashConfig<'a> {
 /// double quotes, backslashes), then each long option as `parse_options` takes it, a unique
 /// abbreviation included (`--autos` is `--autostash`; `--a` is ambiguous, and no option).
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
-struct MergeOptions {
+pub(super) struct MergeOptions {
     /// The last `--autostash` (`true`) or `--no-autostash`.
     autostash: Option<bool>,
     /// The last `--ff-only` (`true`), `--ff` or `--no-ff` (`false`).
@@ -600,11 +600,15 @@ struct MergeOptions {
     fast_forward: Option<&'static str>,
     /// The last `--[no-]allow-unrelated-histories`: a merge of histories with no commit in
     /// common, which git otherwise refuses before it stashes.
-    allow_unrelated_histories: bool,
+    pub(super) allow_unrelated_histories: bool,
+    /// The last `--strategy`, `-s` (several are tried in turn: rare, and read as the last).
+    pub(super) strategy: Option<String>,
+    /// Every `--strategy-option`, `-X`.
+    pub(super) strategy_options: Vec<String>,
     /// A string git cannot split (a quote not closed, a backslash at the end): every
     /// `git merge` into the branch stops ("Bad branch.<name>.mergeoptions string") before it
     /// does anything.
-    refused: bool,
+    pub(super) refused: bool,
 }
 
 /// The long options of `git merge` (Git 2.56: `git merge --git-completion-helper-all`; 2.45
@@ -712,8 +716,13 @@ impl MergeOptions {
                     }
                     "allow-unrelated-histories" => options.allow_unrelated_histories = true,
                     "no-allow-unrelated-histories" => options.allow_unrelated_histories = false,
-                    _ if value.is_none() && MERGE_OPTIONS_WITH_A_VALUE.contains(&option) => {
-                        args.next();
+                    "no-strategy" => options.strategy = None,
+                    "no-strategy-option" => options.strategy_options.clear(),
+                    _ if MERGE_OPTIONS_WITH_A_VALUE.contains(&option) => {
+                        let next = || args.next().map(String::as_str);
+                        if let Some(value) = value.or_else(next) {
+                            options.takes(option, value);
+                        }
                     }
                     _ => {}
                 }
@@ -725,8 +734,15 @@ impl MergeOptions {
                 while let Some(letter) = letters.next() {
                     match letter {
                         'm' | 'F' | 's' | 'X' => {
-                            if letters.as_str().is_empty() {
-                                args.next();
+                            let rest = letters.as_str();
+                            let value = match rest {
+                                "" => args.next().map(String::as_str),
+                                rest => Some(rest),
+                            };
+                            match (letter, value) {
+                                ('s', Some(value)) => options.takes("strategy", value),
+                                ('X', Some(value)) => options.takes("strategy-option", value),
+                                _ => {}
                             }
                             break;
                         }
@@ -737,6 +753,15 @@ impl MergeOptions {
             }
         }
         options
+    }
+
+    /// `value`, given to the long option `option`.
+    fn takes(&mut self, option: &str, value: &str) {
+        match option {
+            "strategy" => self.strategy = Some(value.to_string()),
+            "strategy-option" => self.strategy_options.push(value.to_string()),
+            _ => {}
+        }
     }
 }
 
@@ -866,7 +891,16 @@ fn run_pull(
     from: Option<(&str, &str)>,
 ) -> AppResult<NotEntered> {
     let top = Path::new(root);
-    let in_steps = crate::trust_nested::has_nested(top) || crate::over_repositories::has_some(top);
+    // A pull that merges what git may refuse, at the cost of files here, is looked at too once
+    // fetched (`ops::refused_merge`).
+    let may_cost = || {
+        mode != PullMode::FastForwardOnly
+            && !pull_rebases(&AutostashConfig::read(root, None), mode)
+            && super::refused_merge::at_risk(root)
+    };
+    let in_steps = crate::trust_nested::has_nested(top)
+        || crate::over_repositories::has_some(top)
+        || may_cost();
     let updates = in_steps && updates_submodules(root);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let before = fetch_head_written(root);
