@@ -1889,7 +1889,8 @@ Pull request e CI (dallo stesso piano):
   file a quel percorso o in una cartella tracciata sopra; uno non tracciato e non ignorato git lo
   rifiuta da sé. La fase 1b guarda solo i gitlink di `HEAD` (una `git diff-tree`). **Fatto quando**
   il checkout rifiuta anche questo, nominandolo, con un test, senza leggere le cartelle ignorate a
-  ogni checkout (solo i percorsi dove il ramo scrive un file che `HEAD` non ha). **S–M.**
+  ogni checkout (solo i percorsi dove il ramo scrive un file che `HEAD` non ha). **S–M** per il checkout, **M** per
+  merge, pull, rebase e le altre operazioni coperte dal punto 5b. **Deciso da Matteo il 24/12/2026: dopo la 0.35.**
 - [ ] **R4 dentro un sottomodulo** (contro-revisione della fase 1b della 0.34, 16/12/2026,
   plausibile, non riprodotto): *Discard Submodule Changes* (`submodule.rs`, `discard_changes_in`)
   non passa `unstaged_in` del discard al messaggio: i file in stage di un repository rotto dentro il
