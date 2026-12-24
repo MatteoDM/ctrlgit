@@ -83,6 +83,10 @@ and stops if the section is missing.
   the folder to push them from.
 - **Abort and Skip name the staged work that goes with them, and move it to the bin first**: Git throws away every staged
   change, also of files the merge had nothing to do with, and for a rebase the unstaged ones too. The question lists them.
+- **Discard no longer deletes ignored files**: when it took back or deleted the `.gitignore` that ignored them (a rule not
+  committed yet, a new folder with its own), Git's clean deleted a `.env` with the rest, in no bin and named nowhere.
+- **Check Out Pull Request and Update Submodule no longer delete the folder of a submodule that is checked out where the
+  incoming commit has a file**: git deleted the folder, with the work in it, and said only that it had checked out. Both are now refused before
   anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
   git checks it out, a submodule at any depth, from the sidebar, after a checkout, from its remote branch, and with
   `submodule.recurse` on, where a pull brings the commits and leaves the submodules. In a repository with a submodule
