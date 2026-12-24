@@ -5409,8 +5409,7 @@ impl CtrlGitApp {
             .repo_state
             .as_ref()
             .is_some_and(|repo| repo.root == root && repo.operation.is_some())
-            && let Some(kind) =
-                ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(root))
+            && let Some(kind) = ctrlgit_core::ops::stopped_operation(root)
         {
             self.set_status(format!(
                 "Checkout failed: {}. Nothing was changed.",

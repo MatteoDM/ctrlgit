@@ -273,6 +273,7 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         staged_are_resolutions: false,
         // A reword of CtrlGit's whose amend failed stops on its `exec` line: a stop too.
         waits_for_user: kind == "rebase" && (reword.is_some() || rebase_waits_for_user(&git_dir)),
+        leaves_the_bisect_on: crate::bisect::goes_on_beside(&git_dir),
     })
 }
 

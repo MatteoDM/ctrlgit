@@ -744,6 +744,10 @@ pub struct OperationDetail {
     /// (`staged_are_resolutions`), nothing was there to resolve.
     #[serde(default)]
     pub waits_for_user: bool,
+    /// The bisect in progress goes on beside it, as when it was stopped before the bisect began
+    /// (in a terminal): the bisect's answers and its end are not off (`bisect::step_off`).
+    #[serde(default)]
+    pub leaves_the_bisect_on: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

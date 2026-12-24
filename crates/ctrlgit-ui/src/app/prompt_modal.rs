@@ -4176,7 +4176,7 @@ pub(super) fn render_prompt_modal(
                         let valid = name_is_valid(ui, name, NameOf::Branch, repo, None);
                         // While an operation is stopped nothing is checked out, but a commit can
                         // still be given a branch.
-                        let stopped = repo.and_then(|repo| repo.operation.as_deref());
+                        let stopped = repo.and_then(crate::branch_menu::operation_called);
                         if let Some(kind) = stopped {
                             ui.add(
                                 egui::Label::new(

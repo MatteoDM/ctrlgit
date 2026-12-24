@@ -153,6 +153,8 @@ pub struct PaletteContext {
     /// A Git command of the repository is running: the retry waits for it.
     pub git_busy: bool,
     pub bisecting: bool,
+    /// An operation begun during the bisect is stopped (`branch_menu::bisect_off`).
+    pub bisect_off: bool,
     pub redo_available: bool,
     pub repo_tabs: usize,
     pub has_recent_repos: bool,
@@ -1307,6 +1309,9 @@ impl PaletteCommand {
             BisectStart if in_operation => Some("Finish or abort the operation in progress first"),
             BisectGood | BisectBad | BisectSkip | BisectStop if !c.bisecting => {
                 Some("No bisect is running")
+            }
+            BisectGood | BisectBad | BisectSkip | BisectStop if c.bisect_off => {
+                Some("Finish or abort the operation in progress first")
             }
             RefreshCiStatus if !c.has_remotes => Some(NO_REMOTE),
             RefreshCiStatus if !c.forge_remote => {
@@ -2596,6 +2601,7 @@ mod tests {
             hook_retry: Some("Retry without any hooks"),
             git_busy: false,
             bisecting: false,
+            bisect_off: false,
             redo_available: true,
             repo_tabs: 2,
             has_recent_repos: true,

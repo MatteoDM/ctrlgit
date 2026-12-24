@@ -47,7 +47,8 @@ and stops if the section is missing.
 - **No checkout while a merge, a rebase, a cherry-pick, a revert or a patch is stopped**: Git did it without a word, and
   the merge was forgotten, or the rebase went on at *Continue* on the branch just checked out. The menus say why the entry
   is off and how to go on. *Create Branch* then makes the branch without checking it out. A bisect does not stop a
-  checkout.
+  checkout. During one, *Good*, *Bad*, *Skip* and *Stop Bisect* wait in the same way for an operation begun meanwhile: a
+  cherry-pick aborted after *Stop Bisect* took the branch back to the commit under test.
 - **Undo and Redo of a checkout no longer throw away the changes of a folder or a file** with the name of a branch deleted
   since: they say that the branch is gone, and nothing changes. So does every checkout of a name that is no longer there.
 - **Commit and Push pushes the branch you clicked on**: when another branch was checked out before the push started, that

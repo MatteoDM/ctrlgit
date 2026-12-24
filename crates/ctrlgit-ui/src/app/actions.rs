@@ -1207,6 +1207,7 @@ impl CtrlGitApp {
             git_busy: self.git_action_running() || self.repo_busy(&self.repo_root),
             perf_report_blocked: self.perf_report_blocked(),
             bisecting: repo.is_some_and(|r| r.bisect.is_some()),
+            bisect_off: repo.is_some_and(|r| crate::branch_menu::bisect_off(r).is_some()),
             redo_available: self.redo_available,
             repo_tabs: self.open_repo_tabs.len(),
             settings_unread: self.config.file_unread.is_some(),

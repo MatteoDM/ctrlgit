@@ -54,14 +54,15 @@ Switches the working tree to another local branch from the graph, the sidebar or
 - **Refuses**: palette: "Open a repository first", "The repository has no commit yet", "Finish or abort the operation
   in progress first". While an operation is stopped, before git runs, from every way to check something out (a branch,
   a commit, a tag, a new branch, a branch from a stash, a pull request, the start of a bisect): *A rebase is in
-  progress: Continue or Abort it first, then check out. Nothing was changed.* (*A merge*, *A cherry-pick*, *A revert*,
-  *A git am*); `git checkout` would forget the merge, or let the rebase go on on the other branch. A name that is
-  gone: *There is no branch or commit '<name>' here any more: nothing was changed.* A git refusal is said as *Checkout
-  failed: <git's message>*. A file git could not replace is `branch.file-in-use`. A repository in the way: *Checkout
-  failed: 'a/' is a Git repository where '<branch>' has a file: git would delete it with its uncommitted work (and the
-  history a .git folder holds), and CtrlGit does not delete repositories. Deinitialize it first if it is a submodule
-  (the history of a submodule stays), or move it out of this repository's folder, then try again.*, nothing changed.
-  Where the branch has a folder or nothing at that path git leaves the repository, and the checkout runs.
+  progress: Continue or Abort it first, then check out. Nothing was changed.* (*A merge*, *A cherry-pick*, one of the
+  graph too, which git runs as a rebase, *A revert*, *A git am*); `git checkout` would forget the merge, or let the
+  rebase go on on the other branch. A name that is gone: *There is no branch or commit '<name>' here any more: nothing
+  was changed.* A git refusal is said as *Checkout failed: <git's message>*. A file git could not replace is
+  `branch.file-in-use`. A repository in the way: *Checkout failed: 'a/' is a Git repository where '<branch>' has a
+  file: git would delete it with its uncommitted work (and the history a .git folder holds), and CtrlGit does not
+  delete repositories. Deinitialize it first if it is a submodule (the history of a submodule stays), or move it out
+  of this repository's folder, then try again.*, nothing changed. Where the branch has a folder or nothing at that
+  path git leaves the repository, and the checkout runs.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`, `branch.file-in-use`, `undo.undo`, `app.command-palette`.
 - **Tested by**: `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_refuses_to_write_over_an_untracked_file`,

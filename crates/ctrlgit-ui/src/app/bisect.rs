@@ -27,6 +27,9 @@ impl CtrlGitApp {
         hash: Option<String>,
     ) {
         use ctrlgit_core::bisect::BisectVerdict;
+        if self.bisect_step_is_off() {
+            return;
+        }
         let label = match verdict {
             BisectVerdict::Good => "Marking good",
             BisectVerdict::Bad => "Marking bad",
@@ -48,6 +51,9 @@ impl CtrlGitApp {
     /// Ends the bisect (git checks out the branch it started from); `show` selects the first bad
     /// commit in the graph.
     pub(super) fn finish_bisect(&mut self, show: Option<String>) {
+        if self.bisect_step_is_off() {
+            return;
+        }
         self.bisect_open = false;
         self.queue_local_job("Finishing bisect", None, |root| {
             ctrlgit_core::bisect::bisect_reset(root)
@@ -57,6 +63,21 @@ impl CtrlGitApp {
         if let Some(hash) = show {
             self.select_commit_in_graph(hash);
         }
+    }
+
+    /// Whether an operation stopped during the bisect keeps it from going on, said in the status
+    /// bar: a key pressed, which no button turned off. Looked at again on disk, as the operation
+    /// may have ended in a terminal since.
+    fn bisect_step_is_off(&mut self) -> bool {
+        let stopped = self.repo_state.as_ref().and_then(|repo| {
+            crate::branch_menu::bisect_off(repo)?;
+            ctrlgit_core::bisect::step_off(&repo.root)
+        });
+        let off = stopped.is_some();
+        if let Some(why) = stopped {
+            self.set_status(format!("Bisect failed: {why}. Nothing was changed."));
+        }
+        off
     }
 
     pub(super) fn handle_bisect_action(&mut self, action: crate::bisect_panel::BisectAction) {
@@ -155,6 +176,7 @@ impl CtrlGitApp {
             Some(BisectPhase::OnlySkipped) => "only skipped commits left".to_string(),
             None => String::new(),
         };
+        let off = (self.repo_state.as_ref()).and_then(crate::branch_menu::bisect_off);
         let tone = info();
         ui.add_space(6.0);
         egui::Frame::new()
@@ -172,8 +194,8 @@ impl CtrlGitApp {
                         if ui.add(solid_button("Open Bisect", Tone::Accent)).clicked() {
                             self.bisect_open = true;
                         }
-                        if ui
-                            .add(tinted_button("Stop", danger()))
+                        let stop = tinted_button("Stop", danger());
+                        if crate::buttons::add_or_why(ui, off.as_deref(), stop)
                             .on_hover_text(
                                 "End the bisect and check out the branch it started from",
                             )

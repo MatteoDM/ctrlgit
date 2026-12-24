@@ -916,9 +916,27 @@ pub fn has_forge_remote(repo: &RepoState) -> bool {
 /// merge, a rebase or another operation is stopped (never a bisect), and git would forget it or
 /// go on with it on the branch checked out (`ops::refuse_checkout_during_operation`).
 pub fn checkout_off(repo: &RepoState) -> Option<String> {
-    repo.operation
-        .as_deref()
-        .map(ctrlgit_core::ops::no_checkout_during)
+    operation_called(repo).map(ctrlgit_core::ops::no_checkout_during)
+}
+
+/// Why the bisect in `repo` takes no answer and does not end now: a merge, a rebase or another
+/// operation begun during it is stopped (`bisect::step_off`).
+pub fn bisect_off(repo: &RepoState) -> Option<String> {
+    let beside = |detail: &ctrlgit_core::types::OperationDetail| detail.leaves_the_bisect_on;
+    operation_called(repo)
+        .filter(|_| !repo.operation_detail.as_ref().is_some_and(beside))
+        .map(ctrlgit_core::bisect::no_step_during)
+}
+
+/// The operation stopped in `repo` as a message calls it: a cherry-pick of the graph, which git
+/// sees as a rebase, is a cherry-pick (`ops::stopped_operation`).
+pub fn operation_called(repo: &RepoState) -> Option<&str> {
+    let kind = repo.operation.as_deref()?;
+    let picking = |detail: &ctrlgit_core::types::OperationDetail| detail.picking;
+    if kind == "rebase" && repo.operation_detail.as_ref().is_some_and(picking) {
+        return Some("cherry-pick");
+    }
+    Some(kind)
 }
 
 /// The menu of remote branch `name` at commit `hash`, shared by its graph label and its sidebar
@@ -1372,7 +1390,7 @@ pub fn drop_menu_for(
 /// rebase ends), and the note says why (minor 19 of the review of 0.32). A push, a comparison, a
 /// pull request and the fast-forward of another branch stay.
 fn leave_out_during_an_operation(menu: &mut BranchDropMenu, repo: &RepoState) {
-    let Some(kind) = repo.operation.as_deref() else {
+    let Some(kind) = operation_called(repo) else {
         return;
     };
     let rebased = repo

@@ -7,8 +7,12 @@
 mod common;
 
 use ctrlgit_core::bisect::{BisectVerdict, bisect_mark, bisect_reset, bisect_start};
+use ctrlgit_core::interactive_rebase::{
+    PlanStep, RebaseAction, RebaseTarget, run_interactive_rebase,
+};
 use ctrlgit_core::ops::{
-    checkout, create_branch, redo, reset_branch_to_remote, stash_branch, undo,
+    abort_operation, checkout, continue_operation, create_branch, redo, reset_branch_to_remote,
+    stash_branch, undo,
 };
 
 use std::fs;
@@ -231,6 +235,256 @@ fn branch_checkout__is_not_refused_during_a_bisect_nor_with_conflicts_of_a_stash
     // A branch made without checking it out is no checkout, whatever is stopped.
     stop(&repo, "merge");
     create_branch(root, "beside", "HEAD", false).expect("a branch not checked out");
+}
+
+/// `n1`…`n8` on `main`, broken from `n6` on, with a bisect of them begun.
+fn bisecting() -> Repo {
+    let repo = Repo::new();
+    for n in 1..=8 {
+        repo.commit("n.txt", &format!("{n}\n"), &format!("n{n}"));
+    }
+    bisect_start(repo.root(), "HEAD", Some("HEAD~7")).expect("start");
+    repo
+}
+
+/// Answers the bisect to its end as `n.txt` says, ends it, and gives the commit it found.
+fn bisect_to_the_end(repo: &Repo) -> String {
+    for _ in 0..8 {
+        let n: u32 = repo.read("n.txt").trim().parse().unwrap();
+        let verdict = if n < 6 {
+            BisectVerdict::Good
+        } else {
+            BisectVerdict::Bad
+        };
+        let said = bisect_mark(repo.root(), verdict, None).expect("an answer");
+        if said.contains("is the first ") {
+            let found = repo.git(&["log", "-1", "--format=%s", &said[..40]]);
+            bisect_reset(repo.root()).expect("the end");
+            return found;
+        }
+    }
+    panic!("the bisect does not end");
+}
+
+/// The pick of `other` begun as the graph's *Cherry-Pick* does, stopped at its conflict, resolved.
+fn a_pick_stopped(repo: &Repo) {
+    let other = repo.git(&["rev-parse", "other"]);
+    repo.commit("base.txt", "mine\n", "in the way");
+    let steps = [PlanStep {
+        hash: other,
+        action: RebaseAction::Pick,
+        message: None,
+        exec: None,
+    }];
+    run_interactive_rebase(repo.root(), &RebaseTarget::OntoHead, &steps).expect_err("a conflict");
+    repo.commit_resolution();
+}
+
+#[test]
+fn bisect_mark__and_bisect_stop_are_refused_while_an_operation_begun_in_it_is_stopped() {
+    for kind in ["merge", "rebase", "cherry-pick", "revert", "am", "a pick"] {
+        let repo = bisecting();
+        if kind == "a pick" {
+            a_pick_stopped(&repo);
+        } else {
+            stop(&repo, kind);
+        }
+        let of_the_bisect = || {
+            let read = |name: &str| fs::read_to_string(repo.0.join(".git").join(name)).unwrap();
+            [repo.state(), read("BISECT_LOG"), read("BISECT_START")]
+        };
+        let before = of_the_bisect();
+        let root = repo.root();
+        let name = match kind {
+            "am" => "git am",
+            // git sees a rebase, the window a cherry-pick.
+            "a pick" => "cherry-pick",
+            kind => kind,
+        };
+        let mark = |verdict| bisect_mark(root, verdict, None).map(drop);
+        for (what, refused) in [
+            ("good", mark(BisectVerdict::Good)),
+            ("bad", mark(BisectVerdict::Bad)),
+            ("skip", mark(BisectVerdict::Skip)),
+            (
+                "another commit",
+                bisect_mark(root, BisectVerdict::Bad, Some("main~1")).map(drop),
+            ),
+            ("stop", bisect_reset(root)),
+        ] {
+            let why = refused.expect_err(what).to_string();
+            let said = format!(
+                "A {name} is in progress: Continue or Abort it first, then go on with the bisect. Nothing was changed."
+            );
+            assert_eq!(why, said, "{kind}, {what}");
+            assert_eq!(of_the_bisect(), before, "{kind}, {what}");
+        }
+        let why = checkout(root, "main").expect_err("a checkout").to_string();
+        assert!(
+            why.starts_with(&format!("A {name} is in progress")),
+            "{why}"
+        );
+    }
+}
+
+/// Neither way out leaves the bisect stuck, nor moves the branch it started from.
+#[test]
+fn bisect_stop__after_a_cherry_pick_begun_in_the_bisect_leaves_the_branch_where_it_was() {
+    for go_on in [false, true] {
+        for answer_first in [false, true] {
+            let repo = bisecting();
+            let main = repo.git(&["rev-parse", "main"]);
+            let tested = repo.git(&["rev-parse", "HEAD"]);
+            a_pick_stopped(&repo);
+            if go_on {
+                continue_operation(repo.root(), "rebase", None).expect("continue");
+                // A commit of its own on the one to test.
+                assert_eq!(repo.git(&["rev-parse", "HEAD~2"]), tested);
+            } else {
+                abort_operation(repo.root(), "rebase").expect("abort");
+                assert_eq!(repo.git(&["rev-parse", "HEAD~1"]), tested);
+            }
+            if answer_first {
+                assert_eq!(bisect_to_the_end(&repo), "n6", "continued: {go_on}");
+            } else {
+                bisect_reset(repo.root()).expect("the end");
+            }
+            assert!(!repo.0.join(".git/BISECT_START").exists());
+            assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+            assert_eq!(repo.git(&["rev-parse", "main"]), main);
+        }
+    }
+}
+
+/// A rebase stopped before a bisect was started in a terminal: the end of the bisect goes back to
+/// where the rebase stands, and is the only way to go on with it. Nothing is refused.
+#[test]
+fn bisect_stop__runs_with_a_rebase_that_was_stopped_before_the_bisect() {
+    let repo = Repo::new();
+    for n in 1..=6 {
+        repo.commit("n.txt", &format!("{n}\n"), &format!("n{n}"));
+    }
+    stop(&repo, "rebase");
+    let stopped_at = repo.git(&["rev-parse", "HEAD"]);
+    // The two are told apart by the time they began at.
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    repo.git(&["bisect", "start", "main", "main~5"]);
+    let state = ctrlgit_core::ops::operation_detail(repo.root(), "rebase").unwrap();
+    assert!(state.leaves_the_bisect_on);
+    bisect_mark(repo.root(), BisectVerdict::Good, None).expect("an answer");
+    bisect_reset(repo.root()).expect("the end");
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), stopped_at);
+    repo.git(&["rebase", "--continue"]);
+    assert_eq!(
+        repo.git(&["log", "-3", "--format=%s", "topic"]),
+        "t3\nt2\nt1"
+    );
+}
+
+/// The same for a series of commits: ended the bisect, its rest lands on the branch.
+#[test]
+fn bisect_stop__runs_with_a_series_of_picks_stopped_before_the_bisect() {
+    let repo = Repo::new();
+    repo.git(&["checkout", "-q", "-b", "picks"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "empty"]);
+    repo.commit("p.txt", "p\n", "p");
+    // A commit that is empty where it is picked stops git; one that is empty itself does not.
+    repo.git(&["checkout", "-q", "main"]);
+    for n in 1..=6 {
+        repo.commit("n.txt", &format!("{n}\n"), &format!("n{n}"));
+    }
+    assert!(!repo.try_git(&["cherry-pick", "picks~1", "picks"]).0);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    repo.git(&["bisect", "start", "main", "main~5"]);
+    bisect_mark(repo.root(), BisectVerdict::Good, None).expect("an answer");
+    bisect_reset(repo.root()).expect("the end");
+    repo.git(&["cherry-pick", "--continue"]);
+    assert_eq!(repo.git(&["log", "-2", "--format=%s", "main"]), "p\nn6");
+}
+
+/// A bisect started again in a terminal does not make the rebase begun during it an older one:
+/// aborted after the end of the bisect, it would take `main` along.
+#[test]
+fn bisect_stop__is_refused_after_a_bisect_started_again_over_a_stopped_rebase() {
+    let repo = bisecting();
+    repo.commit("t1", "t1", "t1");
+    repo.commit("t2", "t2", "t2");
+    let out = common::git()
+        .args(["rebase", "-q", "-i", "HEAD~2"])
+        .current_dir(&repo.0)
+        .env("GIT_SEQUENCE_EDITOR", "sed -i.bak -e '1s/^pick/edit/'")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    repo.git(&["bisect", "start", "HEAD", "HEAD~2"]);
+    let why = bisect_reset(repo.root()).expect_err("refused").to_string();
+    assert!(why.starts_with("A rebase is in progress"), "{why}");
+}
+
+/// The rebase left for another branch before the bisect: ending the bisect touches neither.
+#[test]
+fn bisect_stop__runs_with_a_rebase_left_for_another_branch_before_the_bisect() {
+    let repo = Repo::new();
+    for n in 1..=6 {
+        repo.commit("n.txt", &format!("{n}\n"), &format!("n{n}"));
+    }
+    stop(&repo, "rebase");
+    let (main, topic) = (
+        repo.git(&["rev-parse", "main"]),
+        repo.git(&["rev-parse", "topic"]),
+    );
+    repo.git(&["checkout", "-q", "main"]);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    repo.git(&["bisect", "start", "main", "main~5"]);
+    bisect_reset(repo.root()).expect("the end");
+    assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+    abort_operation(repo.root(), "rebase").expect("abort");
+    assert_eq!(repo.git(&["rev-parse", "main"]), main);
+    assert_eq!(repo.git(&["rev-parse", "topic"]), topic);
+}
+
+/// A merge begun during the bisect is not forgotten for a rebase that is older.
+#[test]
+fn bisect_mark__is_refused_for_a_merge_begun_in_it_with_an_older_rebase_stopped() {
+    let repo = Repo::new();
+    for n in 1..=6 {
+        repo.commit("n.txt", &format!("{n}\n"), &format!("n{n}"));
+    }
+    stop(&repo, "rebase");
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    repo.git(&["bisect", "start", "main", "main~5"]);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    repo.git(&["merge", "-q", "--no-commit", "--no-ff", "other"]);
+    bisect_mark(repo.root(), BisectVerdict::Good, None).expect_err("refused");
+    assert!(repo.0.join(".git/MERGE_HEAD").exists());
+}
+
+/// What a crash of git leaves, that neither *Continue* nor *Abort* can end.
+#[test]
+fn bisect_stop__runs_with_an_empty_folder_of_an_operation_left_behind() {
+    for left in ["rebase-merge", "sequencer"] {
+        let repo = bisecting();
+        fs::create_dir_all(repo.0.join(".git").join(left)).unwrap();
+        if left == "sequencer" {
+            repo.write(".git/sequencer/todo", "");
+        }
+        bisect_mark(repo.root(), BisectVerdict::Good, None).expect("an answer");
+        bisect_reset(repo.root()).expect("the end");
+        assert_eq!(repo.git(&["branch", "--show-current"]), "main");
+    }
+}
+
+/// *Continue* made a commit: the one under it, answered from the list, takes the search on to
+/// where it would have ended without the pick.
+#[test]
+fn bisect_mark__the_commit_under_one_made_by_continue_is_answered_from_the_list() {
+    let repo = bisecting();
+    let tested = repo.git(&["rev-parse", "HEAD"]);
+    a_pick_stopped(&repo);
+    continue_operation(repo.root(), "rebase", None).expect("continue");
+    bisect_mark(repo.root(), BisectVerdict::Good, Some(&tested)).expect("an answer");
+    assert_eq!(bisect_to_the_end(&repo), "n6");
 }
 
 /// `docs` is a folder: with its branch gone, `git checkout docs` puts the folder's files back.

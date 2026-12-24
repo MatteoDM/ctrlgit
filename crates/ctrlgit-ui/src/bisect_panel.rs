@@ -23,12 +23,14 @@ pub enum BisectAction {
     Select(String),
 }
 
-/// `busy` while a git command runs: the answers wait for it. `keys_free` when no dialog, menu
+/// `busy` while a git command runs: the answers wait for it. `off`: why the bisect takes none now
+/// (`branch_menu::bisect_off`); a key still asks for one, and is told so. `keys_free` when no dialog, menu
 /// or palette is on top: G, B and S answer only then.
 pub fn render_bisect_view(
     ui: &mut egui::Ui,
     view: Option<&BisectView>,
     busy: bool,
+    off: Option<&str>,
     keys_free: bool,
     selected: Option<&str>,
 ) -> Option<BisectAction> {
@@ -42,13 +44,14 @@ pub fn render_bisect_view(
         return None;
     };
     let now = chrono::Utc::now().timestamp();
+    let why = if busy { Some(BISECT_BUSY) } else { off };
 
-    header(ui, view, busy, &mut action);
+    header(ui, view, why, &mut action);
     ui.add_space(8.0);
     match &view.phase {
         BisectPhase::Testing { .. } => {
             if let Some(current) = &view.current {
-                test_card(ui, current, busy, now, &mut action);
+                test_card(ui, current, busy, why, now, &mut action);
             }
         }
         BisectPhase::Found { hash } => {
@@ -57,7 +60,7 @@ pub fn render_bisect_view(
                 .iter()
                 .find(|(c, _)| &c.hash == hash)
                 .map(|(c, _)| c);
-            found_card(ui, commit, hash, busy, now, &mut action);
+            found_card(ui, commit, hash, why, now, &mut action);
         }
         BisectPhase::OnlySkipped => notice_card(
             ui,
@@ -81,7 +84,7 @@ pub fn render_bisect_view(
         ),
     }
     ui.add_space(10.0);
-    commit_list(ui, view, busy, selected, now, &mut action);
+    commit_list(ui, view, why, selected, now, &mut action);
 
     // G / B / S answer for the commit checked out, as long as no text field, dialog or menu has
     // the keyboard.
@@ -110,7 +113,12 @@ pub fn render_bisect_view(
     action
 }
 
-fn header(ui: &mut egui::Ui, view: &BisectView, busy: bool, action: &mut Option<BisectAction>) {
+fn header(
+    ui: &mut egui::Ui,
+    view: &BisectView,
+    why: Option<&str>,
+    action: &mut Option<BisectAction>,
+) {
     egui::Frame::new()
         .fill(bg_tertiary())
         .inner_margin(egui::Margin::symmetric(12, 8))
@@ -124,7 +132,7 @@ fn header(ui: &mut egui::Ui, view: &BisectView, busy: bool, action: &mut Option<
                     if !matches!(view.phase, BisectPhase::Found { .. })
                         && crate::buttons::add_or_why(
                             ui,
-                            busy.then_some(BISECT_BUSY),
+                            why,
                             tinted_button("Stop Bisect", danger()),
                         )
                         .on_hover_text("End the bisect and check out the branch it started from")
@@ -210,6 +218,7 @@ fn test_card(
     ui: &mut egui::Ui,
     commit: &BisectCommit,
     busy: bool,
+    why: Option<&str>,
     now: i64,
     action: &mut Option<BisectAction>,
 ) {
@@ -253,13 +262,9 @@ fn test_card(
                 ),
             ];
             for (button, verdict, hint) in answers {
-                if crate::buttons::add_or_why(
-                    ui,
-                    busy.then_some(BISECT_BUSY),
-                    button.min_size(size),
-                )
-                .on_hover_text(hint)
-                .clicked()
+                if crate::buttons::add_or_why(ui, why, button.min_size(size))
+                    .on_hover_text(hint)
+                    .clicked()
                 {
                     *action = Some(BisectAction::Mark(verdict, None));
                 }
@@ -275,7 +280,7 @@ fn found_card(
     ui: &mut egui::Ui,
     commit: Option<&BisectCommit>,
     hash: &str,
-    busy: bool,
+    why: Option<&str>,
     now: i64,
     action: &mut Option<BisectAction>,
 ) {
@@ -307,7 +312,7 @@ fn found_card(
         ui.horizontal_wrapped(|ui| {
             if crate::buttons::add_or_why(
                 ui,
-                busy.then_some(BISECT_BUSY),
+                why,
                 solid_button("Finish and Show in Graph", Tone::Accent).min_size(vec2(0.0, 30.0)),
             )
             .clicked()
@@ -316,7 +321,7 @@ fn found_card(
             }
             if crate::buttons::add_or_why(
                 ui,
-                busy.then_some(BISECT_BUSY),
+                why,
                 egui::Button::new("Finish").min_size(vec2(0.0, 30.0)),
             )
             .clicked()
@@ -346,7 +351,7 @@ fn notice_card(ui: &mut egui::Ui, title: &str, text: &str, tone: egui::Color32) 
 fn commit_list(
     ui: &mut egui::Ui,
     view: &BisectView,
-    busy: bool,
+    why: Option<&str>,
     selected: Option<&str>,
     now: i64,
     action: &mut Option<BisectAction>,
@@ -401,12 +406,15 @@ fn commit_list(
                         commit,
                         *mark,
                         pick_verdict,
+                        why,
                         is_current,
                         selected == Some(commit.hash.as_str()),
                         now,
                     );
                     let response = row.response;
-                    if row.pick_clicked && !busy {
+                    if row.pick_clicked && why == Some(BISECT_BUSY) {
+                        // Its answer waits for the one running.
+                    } else if row.pick_clicked {
                         *action = Some(BisectAction::Mark(pick_verdict, Some(commit.hash.clone())));
                     } else if response.clicked() {
                         *action = Some(BisectAction::Select(commit.hash.clone()));
@@ -421,12 +429,8 @@ fn commit_list(
                                     ("Mark as Bad", BisectVerdict::Bad),
                                     ("Skip", BisectVerdict::Skip),
                                 ] {
-                                    if crate::buttons::add_or_why(
-                                        ui,
-                                        busy.then_some(BISECT_BUSY),
-                                        egui::Button::new(label),
-                                    )
-                                    .clicked()
+                                    if crate::buttons::add_or_why(ui, why, egui::Button::new(label))
+                                        .clicked()
                                     {
                                         *action = Some(BisectAction::Mark(
                                             verdict,
@@ -453,6 +457,7 @@ fn commit_row(
     commit: &BisectCommit,
     mark: BisectMark,
     pick_verdict: BisectVerdict,
+    why: Option<&str>,
     is_current: bool,
     selected: bool,
     now: i64,
@@ -554,6 +559,7 @@ fn commit_row(
                 "Mark this commit as good: it did not have the problem",
             ),
         };
+        let color = if why.is_none() { color } else { text_muted() };
         let galley = painter.layout_no_wrap(label.to_string(), font_small(), color);
         let button = egui::Rect::from_min_max(
             egui::pos2(right - galley.size().x - 16.0, rect.top() + 3.0),
@@ -565,17 +571,22 @@ fn commit_row(
                 ui.make_persistent_id(("bisect_pick", &commit.hash)),
                 Sense::click(),
             )
-            .on_hover_text(tooltip);
-        let pick = accessible(
-            pick,
-            egui::Role::Button,
-            None,
-            &format!("Mark {} {word}", commit.short),
-        );
+            .on_hover_text(why.unwrap_or(tooltip));
+        let name = format!("Mark {} {word}", commit.short);
+        let pick = accessible(pick, egui::Role::Button, None, &name);
+        if why.is_some() {
+            pick.widget_info(|| {
+                egui::WidgetInfo::labeled(egui::Role::Button, false, name.as_str())
+            });
+        }
         painter.rect_filled(
             button,
             CornerRadius::same(RADIUS),
-            color.gamma_multiply(if pick.hovered() { 0.3 } else { 0.16 }),
+            color.gamma_multiply(if pick.hovered() && why.is_none() {
+                0.3
+            } else {
+                0.16
+            }),
         );
         painter.galley(button.center() - galley.size() / 2.0, galley, color);
         pick_clicked = pick.clicked();

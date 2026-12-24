@@ -727,13 +727,24 @@ pub fn no_checkout_during(kind: &str) -> String {
     )
 }
 
+/// The operation stopped in `root` as the window calls it: a cherry-pick of the graph, which git
+/// sees as a rebase, is a cherry-pick. A few probes, no git process.
+pub fn stopped_operation(root: &str) -> Option<String> {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
+    let kind = crate::git::gitdir::detect_operation(Path::new(root))?;
+    if kind == "rebase" && crate::interactive_rebase::is_cherry_pick_in_progress(&git_dir) {
+        return Some("cherry-pick".to_string());
+    }
+    Some(kind)
+}
+
 /// Refuses to check anything out while a merge, rebase, cherry-pick, revert or `git am` is
 /// stopped, before git runs. `git checkout` does it without a word: a merge is forgotten (its
 /// commit then has one parent), and a rebase or a series of commits goes on, at *Continue*, on
 /// the branch just checked out. `git switch` refuses, as this does. Never for a bisect, which is
 /// made of checkouts and from which git goes back to its branch. A few probes, no git process.
 pub(crate) fn refuse_checkout_during_operation(root: &str) -> AppResult<()> {
-    match crate::git::gitdir::detect_operation(Path::new(root)) {
+    match stopped_operation(root) {
         Some(kind) => Err(AppError::Refused(format!(
             "{}. Nothing was changed.",
             no_checkout_during(&kind)
