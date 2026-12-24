@@ -610,7 +610,7 @@ fn ref_label_chip(
         }
         RefLabel::Tag(t, _) => {
             crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
-                action = action.take().or(tag_menu(ui, t, row))
+                action = action.take().or(tag_menu(ui, repo, t, row))
             });
             if resp.double_clicked() {
                 action = Some(GraphAction::CheckoutTag(t.name.clone()));
@@ -934,7 +934,7 @@ fn head_menu(ui: &mut Ui, row: &Row) -> Option<GraphAction> {
 }
 
 /// The menu of a tag's label.
-fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row) -> Option<GraphAction> {
+fn tag_menu(ui: &mut Ui, repo: &RepoState, t: &NamedRef, row: &Row) -> Option<GraphAction> {
     let mut action = None;
     let mut item = |ui: &mut Ui, text: egui::RichText, then: GraphAction| {
         if ui.button(text).clicked() {
@@ -951,11 +951,14 @@ fn tag_menu(ui: &mut Ui, t: &NamedRef, row: &Row) -> Option<GraphAction> {
     ui.separator();
     // Only what acts on this tag (interface review 0.33, X3): the other refs of the commit are
     // in the commit's menu. Hiding comes last but for deleting.
-    item(
-        ui,
-        format!("\u{E182} {}", crate::labels::CHECK_OUT_TAG).into(),
-        GraphAction::CheckoutTag(t.name.clone()),
-    );
+    let off = crate::branch_menu::checkout_off(repo);
+    crate::buttons::ui_or_why(ui, off.as_deref(), |ui| {
+        item(
+            ui,
+            format!("\u{E182} {}", crate::labels::CHECK_OUT_TAG).into(),
+            GraphAction::CheckoutTag(t.name.clone()),
+        );
+    });
     item(
         ui,
         format!("\u{E278} Create Branch from '{}'…", t.name).into(),
@@ -3517,6 +3520,8 @@ pub fn render_graph_canvas(
                     ui.separator();
                     // What is on this commit, to check out. Renaming and deleting it are in the
                     // submenus at the end (interface review 0.33, X3).
+                    let no_checkout = crate::branch_menu::checkout_off(repo);
+                    let no_checkout = no_checkout.as_deref();
                     let local_branches = state.branches_by_hash.get(row.hash.as_str());
                     let remote_branches = state.remote_branches_by_hash.get(row.hash.as_str());
                     let tags_on_commit = state.tags_by_hash.get(row.hash.as_str());
@@ -3528,7 +3533,7 @@ pub fn render_graph_canvas(
                         for b in branches {
                             if b.current {
                                 ui.label(egui::RichText::new(format!("\u{E182} Current branch: {}", b.name)).font(font_body()).color(success()));
-                            } else if ui.button(format!("\u{E182} {}", labels::check_out(&b.name))).clicked() {
+                            } else if crate::buttons::add_or_why(ui, no_checkout, egui::Button::new(format!("\u{E182} {}", labels::check_out(&b.name)))).clicked() {
                                 requested_action = Some(GraphAction::CheckoutBranch(b.name.clone()));
                                 crate::popup::close(ui);
                             }
@@ -3551,14 +3556,14 @@ pub fn render_graph_canvas(
                             let local_here = local_branches.is_some_and(|branches| branches.iter().any(|b| b.name == short_name));
                             if nothing_to_align || local_here {
                             } else if local_exists {
-                                if ui.button(format!("\u{E182} {} (Fast-Forward to '{}')", labels::check_out(short_name), rb.name))
+                                if crate::buttons::add_or_why(ui, no_checkout, egui::Button::new(format!("\u{E182} {} (Fast-Forward to '{}')", labels::check_out(short_name), rb.name)))
                                     .on_hover_text(format!("Check out '{short_name}' and fast-forward it to '{}'", rb.name))
                                     .clicked()
                                 {
                                     requested_action = Some(GraphAction::CheckoutBranch(crate::branch_menu::branch_revision(repo, &rb.name, true)));
                                     crate::popup::close(ui);
                                 }
-                            } else if ui.button(format!("\u{E182} {}", labels::check_out_as(&rb.name, short_name)))
+                            } else if crate::buttons::add_or_why(ui, no_checkout, egui::Button::new(format!("\u{E182} {}", labels::check_out_as(&rb.name, short_name))))
                                 .on_hover_text(format!("Create the local branch '{short_name}', tracking '{}', and check it out", rb.name))
                                 .clicked()
                             {
@@ -3569,7 +3574,7 @@ pub fn render_graph_canvas(
                     }
                     if let Some(tags) = tags_on_commit {
                         for t in tags {
-                            if ui.button(format!("\u{E182} {}", labels::check_out_tag(&t.name)))
+                            if crate::buttons::add_or_why(ui, no_checkout, egui::Button::new(format!("\u{E182} {}", labels::check_out_tag(&t.name))))
                                 .on_hover_text("Check out the tag's commit, with no branch")
                                 .clicked()
                             {
@@ -3578,7 +3583,7 @@ pub fn render_graph_canvas(
                             }
                         }
                     }
-                    if ui.button(format!("\u{E182} {}", labels::CHECK_OUT_COMMIT)).on_hover_text("Check out this commit, with no branch").clicked() {
+                    if crate::buttons::add_or_why(ui, no_checkout, egui::Button::new(format!("\u{E182} {}", labels::CHECK_OUT_COMMIT))).on_hover_text("Check out this commit, with no branch").clicked() {
                         requested_action = Some(GraphAction::Checkout(row.hash.clone()));
                         crate::popup::close(ui);
                     }
@@ -3827,10 +3832,11 @@ pub fn render_graph_canvas(
                         if repo.bisect.is_none() {
                             // Find the commit that introduced a problem between a good and a bad one.
                             let is_head = repo.head.as_deref() == Some(row.hash.as_str());
-                            if ui
-                                .add_enabled(!is_head, egui::Button::new("Start Bisect: It Worked Here"))
+                            let why = no_checkout.or(is_head.then_some(
+                                "This is the checked-out commit: start from an older commit that still worked",
+                            ));
+                            if crate::buttons::add_or_why(ui, why, egui::Button::new("Start Bisect: It Worked Here"))
                                 .on_hover_text("This commit is good and the checked-out one (HEAD) is bad: find the commit in between that broke it")
-                                .on_disabled_hover_text("This is the checked-out commit: start from an older commit that still worked")
                                 .clicked()
                             {
                                 requested_action = Some(GraphAction::BisectStart {
@@ -3839,8 +3845,7 @@ pub fn render_graph_canvas(
                                 });
                                 crate::popup::close(ui);
                             }
-                            if ui
-                                .button("Start Bisect: It's Broken Here")
+                            if crate::buttons::add_or_why(ui, no_checkout, egui::Button::new("Start Bisect: It's Broken Here"))
                                 .on_hover_text("This commit is bad: then pick a good one among its ancestors")
                                 .clicked()
                             {

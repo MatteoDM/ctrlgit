@@ -75,6 +75,10 @@ pub fn save_refusal(state: &ConflictEditorState) -> Option<&'static str> {
         Some("This file has no Output to save: choose the version to keep")
     } else if state.version_running {
         Some(KEEPING)
+    } else if state.shows_disk_text() && state.marker_left().is_some() {
+        Some(
+            "A conflict marker is left in the Output: remove it, or tick A or B to replace the text",
+        )
     } else if !state.can_save() {
         Some(
             "Resolve every conflict first: pick lines from A or B, or edit its lines in the output and remove its conflict markers",
@@ -185,13 +189,25 @@ pub fn render_conflict_merge(
             (layout.typed, layout.ai_review.contains(&state.active_conflict))
         };
         if state.shows_disk_text() {
-            ui.colored_label(
-                incoming_color(),
-                format!(
-                    "\u{E3B4} '{}' was changed after git wrote its conflict: the Output shows it as it is on disk. Save keeps it; tick A or B to replace it.",
-                    state.path
-                ),
+            let changed = format!(
+                "\u{E3B4} '{}' was changed after git wrote its conflict: the Output shows it as it is on disk.",
+                state.path
             );
+            match state.marker_left() {
+                Some((line, marker)) => {
+                    let marker: String = marker.chars().take(40).collect();
+                    ui.colored_label(
+                        warning(),
+                        format!(
+                            "{changed} A conflict marker is left at line {line} ({marker}): remove it to save, or tick A or B to replace the text."
+                        ),
+                    )
+                }
+                None => ui.colored_label(
+                    incoming_color(),
+                    format!("{changed} Save keeps it; tick A or B to replace it."),
+                ),
+            };
         } else if typed {
             ui.horizontal(|ui| {
                 ui.colored_label(

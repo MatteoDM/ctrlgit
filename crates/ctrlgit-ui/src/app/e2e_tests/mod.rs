@@ -1536,6 +1536,14 @@ fn hover(d: &mut Driver, pos: Pos2) {
     d.settle();
 }
 
+/// [`hover`] until egui shows a tooltip: the pointer rests for half a second.
+fn hover_for_the_tooltip(d: &mut Driver, pos: Pos2) {
+    hover(d, pos);
+    for _ in 0..45 {
+        d.step(Vec::new());
+    }
+}
+
 /// `main` and `incoming` both changed `conflict.txt`; `git merge incoming` stopped at the conflict.
 fn merge_conflict_repo(area: &Path) -> PathBuf {
     merge_conflict_repo_with(

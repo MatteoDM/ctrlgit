@@ -417,6 +417,58 @@ fn hash_lines(hashes: &[String]) -> String {
     crate::interactive_rebase::stdin_lines(hashes.iter().map(String::as_str))
 }
 
+/// The files staged, one added with `git add -N` too; none on a branch with no commit yet, where
+/// git says by itself what it refuses.
+pub(super) fn staged_files(root: &str) -> AppResult<Vec<String>> {
+    let staged = git_exec(
+        root,
+        &[
+            "diff-index",
+            "--cached",
+            "--ita-visible-in-index",
+            "--name-only",
+            "-z",
+            "HEAD",
+            "--",
+        ],
+    );
+    let staged = match staged {
+        Err(_) if git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() => {
+            return Ok(Vec::new());
+        }
+        staged => staged?,
+    };
+    Ok(staged
+        .split('\0')
+        .filter(|path| !path.is_empty())
+        .map(str::to_string)
+        .collect())
+}
+
+/// Refuses to replay several commits while something is staged, before git runs. git refuses the
+/// first step ("your local changes would be overwritten by revert"), whatever is staged, but
+/// leaves the operation in progress all the same, and its *Abort* or *Skip* then resets what was
+/// staged before it: the work is gone, with nothing replayed. With one commit git refuses and
+/// leaves nothing behind. A file added with `git add -N` counts, as for git.
+fn refuse_with_staged_changes(root: &str, command: &str) -> AppResult<()> {
+    let staged = staged_files(root)?;
+    if staged.is_empty() {
+        return Ok(());
+    }
+    let (done, does) = match command {
+        "revert" => ("reverted", "reverts"),
+        _ => ("cherry-picked", "cherry-picks"),
+    };
+    let (is, them) = match staged.len() {
+        1 => ("is", "it"),
+        _ => ("are", "them"),
+    };
+    Err(AppError::Refused(format!(
+        "Nothing was {done}: {} {is} staged, and git {does} several commits only with nothing staged. Commit, stash or unstage {them} first.",
+        super::working_tree_guard::quoted_names(&staged.iter().collect::<Vec<_>>())
+    )))
+}
+
 fn replay_commits(
     root: &str,
     command: &str,
@@ -427,6 +479,9 @@ fn replay_commits(
 ) -> AppResult<()> {
     if hashes.is_empty() {
         return Ok(());
+    }
+    if hashes.len() > 1 {
+        refuse_with_staged_changes(root, command)?;
     }
     let merges = merge_commits_among(root, hashes)?;
     let mainline_arg = match (merges.first(), mainline) {

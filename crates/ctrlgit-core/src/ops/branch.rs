@@ -100,8 +100,12 @@ pub(crate) fn remote_branch_revision(root: &str, name: &str) -> String {
 ///
 /// A checkout git did only in part, HEAD moved but a file it could not replace (in use by
 /// another program), is an error that names the files ([`checkout_step`]).
+///
+/// Refused while a merge, a rebase or another operation is stopped
+/// ([`refuse_checkout_during_operation`]).
 pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     not_an_option(ref_name, "reference")?;
+    refuse_checkout_during_operation(root)?;
     let named_remote = ref_name
         .strip_prefix("refs/remotes/")
         .filter(|_| reference_exists(root, ref_name));
@@ -130,14 +134,7 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         } else {
             "commit's"
         };
-        checkout_step(
-            root,
-            &["checkout", ref_name],
-            &[],
-            switched_to(ref_name),
-            whose,
-            None,
-        )?;
+        checkout_name_step(root, ref_name, &[], switched_to(ref_name), whose, None)?;
         return Ok(format!("Checked out '{ref_name}'"));
     }
 
@@ -207,9 +204,9 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     // only when a checkout that worked would have fast-forwarded it (behind, not diverged, and
     // tracking that remote branch): else nothing was left undone.
     let not_updated = format!("'{branch_name}' was not brought up to date with '{ref_name}'.");
-    checkout_step(
+    checkout_name_step(
         root,
-        &["checkout", branch_name],
+        branch_name,
         &[],
         switched_to(branch_name),
         "branch's",
@@ -344,9 +341,9 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
     if current.trim() != branch {
         // `reset --keep` would keep the files left behind as changes: stop before it.
         let not_reset = format!("'{branch}' was not reset to '{remote_branch}'.");
-        checkout_step(
+        checkout_name_step(
             root,
-            &["checkout", branch],
+            branch,
             &[],
             || format!("Switched to '{branch}'"),
             "branch's",
@@ -439,9 +436,14 @@ pub fn fast_forward_branch(root: &str, branch: &str, to: &str) -> AppResult<()> 
     Ok(())
 }
 
+/// Makes branch `name` at `at`, and with `checkout_after` checks it out: refused then while an
+/// operation is stopped ([`refuse_checkout_during_operation`]), as [`checkout`] is.
 pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> AppResult<()> {
     not_an_option(name, "branch name")?;
     not_an_option(at, "revision")?;
+    if checkout_after {
+        refuse_checkout_during_operation(root)?;
+    }
     // `git branch new b` takes a tag `b` before the branch `b` the menu meant.
     let at = &named_revision(root, at);
     if checkout_after {

@@ -322,6 +322,10 @@ impl CtrlGitApp {
             .repo_state
             .as_ref()
             .is_some_and(|repo| repo.operation.is_some());
+        let no_checkout = self
+            .repo_state
+            .as_ref()
+            .and_then(crate::branch_menu::checkout_off);
         self.load_reflog_if_needed();
         self.poll_lost_commits();
         let lost = self.reflog_state.showing_lost();
@@ -897,8 +901,7 @@ impl CtrlGitApp {
                                 requested_action = Some(ReflogAction::ViewInGraph(full_h.clone()));
                                 crate::popup::close(ui);
                             }
-                            if ui
-                                .button(crate::labels::CHECK_OUT_COMMIT)
+                            if crate::buttons::add_or_why(ui, no_checkout.as_deref(), egui::Button::new(crate::labels::CHECK_OUT_COMMIT))
                                 .on_hover_text(format!("Check out {short_h}, with no branch"))
                                 .clicked()
                             {

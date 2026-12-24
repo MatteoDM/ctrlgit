@@ -79,6 +79,16 @@ pub struct SparseCheckoutWindow {
     confirm_off: bool,
 }
 
+/// What goes with the folders left out though no list shows it, said before they are applied
+/// (BIGREPO-1 of the search for lost work of 24/12/2026).
+pub(crate) fn ignored_files_go() -> String {
+    format!(
+        "What Git ignores in the folders left out (a .env, local settings, a build) is deleted \
+         with them, and does not go to the {}.",
+        ctrlgit_core::trash::bin_name()
+    )
+}
+
 impl SparseCheckoutWindow {
     /// The window for `root`, waiting for [`Self::loaded`].
     pub fn new(root: String) -> Self {
@@ -295,6 +305,17 @@ impl SparseCheckoutWindow {
                 .wrap(),
             );
         });
+        // Before every way to apply: turning it on, and changing the folders.
+        if matches!(self.loaded, Some(Ok(_))) {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(ignored_files_go())
+                        .font(font_small())
+                        .color(warning()),
+                )
+                .wrap(),
+            );
+        }
         ui.add_space(6.0);
 
         ui.horizontal(|ui| {

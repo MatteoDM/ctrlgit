@@ -642,7 +642,7 @@ pub fn encoding_picker(
             "\nSome bytes aren't valid UTF-8: pick the file's encoding or Guess encoding",
         );
     }
-    if for_diff && !current.eq_ignore_ascii_case(ctrlgit_core::encoding::UTF8) {
+    if for_diff && (suspicious || !current.eq_ignore_ascii_case(ctrlgit_core::encoding::UTF8)) {
         hover.push_str("\nStaging single lines needs UTF-8");
     }
     response.on_hover_text(hover);

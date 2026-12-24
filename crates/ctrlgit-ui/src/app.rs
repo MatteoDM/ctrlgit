@@ -222,8 +222,9 @@ pub enum JobFollowUp {
     Commit {
         summary: String,
         description: String,
-        /// Push once the commit is made (Commit and Push).
-        push: bool,
+        /// Push this branch, the one of the click, once the commit is made (Commit and Push):
+        /// never one checked out while the commit waited or ran.
+        push: Option<String>,
     },
     /// Open this repository: a submodule cloned so that it could be opened.
     OpenRepository { path: String },
@@ -408,8 +409,15 @@ fn queue(
 /// Creates a branch at `at` and checks it out, then updates submodules if configured. With
 /// `autostash`, uncommitted changes that would be overwritten move to the new branch through a
 /// stash ([`checkout_with_autostash`]).
-fn create_branch_job(name: &str, at: &str, autostash: bool) -> Option<QueuedJob> {
+fn create_branch_job(name: &str, at: &str, checkout: bool, autostash: bool) -> Option<QueuedJob> {
     let (name, at) = (name.trim().to_string(), at.to_string());
+    if !checkout {
+        return queue(format!("Creating '{name}'"), None, move |root| {
+            create_branch(root, &name, &at, false)
+                .map(|()| format!("Created '{name}'"))
+                .map_err(|e| failed("Error", e))
+        });
+    }
     let follow_up = Some(JobFollowUp::Checkout {
         target: name.clone(),
     });
@@ -572,13 +580,15 @@ type CommitDetailMessage = (
 );
 
 /// A file's diff from the worker: request id, repository, path, the diff, and the encoding it
-/// was read in when the user picked one (`None`: as git prints it, UTF-8).
+/// was read in when the user picked one (`None`: as git prints it, UTF-8), and whether it has
+/// bytes that are not UTF-8.
 type DiffMessage = (
     u64,
     String,
     String,
     Result<String, DiffFailure>,
     Option<&'static str>,
+    bool,
 );
 
 /// Why a diff from the worker isn't shown.
@@ -4993,10 +5003,16 @@ impl CtrlGitApp {
             JobFollowUp::Commit {
                 push: then_push, ..
             } => {
-                if then_push {
+                if let Some(branch) = then_push {
                     // As the toolbar's Push: a refusal is explained (`push_refusal`), never
                     // forced, and submodule commits no remote has are asked about first.
-                    self.start_push(PushRequest::Current, SubmodulesFirst::Check);
+                    let root = self.repo_root.clone();
+                    self.start_push_on(
+                        &root,
+                        PushRequest::Current,
+                        SubmodulesFirst::Check,
+                        Some(branch),
+                    );
                 }
                 self.inspector_state.commit_error = None;
                 // Amend applies to one commit, as in other GUIs: the next one is a new commit.
@@ -5336,6 +5352,21 @@ impl CtrlGitApp {
     /// [`Self::checkout_branch`] in the repository at `root`: the one a dialog is about
     /// (`app/dialog_runs.rs`), which is shown.
     pub(crate) fn checkout_branch_in(&mut self, root: &str, branch_or_ref: &str) {
+        // A double click, which no menu entry turned off, while an operation is stopped: said now,
+        // before any question. Looked at again on disk, as it may have ended in a terminal since.
+        if self
+            .repo_state
+            .as_ref()
+            .is_some_and(|repo| repo.root == root && repo.operation.is_some())
+            && let Some(kind) =
+                ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(root))
+        {
+            self.set_status(format!(
+                "Checkout failed: {}. Nothing was changed.",
+                ctrlgit_core::ops::no_checkout_during(&kind)
+            ));
+            return;
+        }
         // A remote branch the local one has diverged from, after a rebase or force push on the
         // remote: checking out the local one would not move it, so ask.
         if let Some(modal) = self
@@ -5745,6 +5776,7 @@ impl CtrlGitApp {
         }
     }
 
+    /// [`Self::select_commit`] of a row on screen: the graph does not move.
     fn select_commit_in_graph(&mut self, hash: String) {
         self.select_commit_internal(hash, false);
     }
@@ -8172,7 +8204,7 @@ mod tests {
             Some("stale diff"),
             "the shown diff stays until the new one arrives"
         );
-        let (id, _, path, refreshed_diff, _) = app
+        let (id, _, path, refreshed_diff, ..) = app
             .diff_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("background diff for the selected file");

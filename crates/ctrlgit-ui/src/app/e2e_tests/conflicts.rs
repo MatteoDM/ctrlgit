@@ -4076,3 +4076,213 @@ fn conflict_save__e2e_overwrite_answered_on_another_tab_writes_at_once() {
         }
     );
 }
+
+/// A file merged by hand in another editor with one of git's markers forgotten in it.
+const MARKER_FORGOTTEN: &str = "before\nmerged by hand\n>>>>>>> incoming\nafter\n";
+
+/// The merge tool starts from the file on disk, never from side A, whatever is left in it: with
+/// a marker forgotten *Save* waits, the line said, and goes on once it is taken out.
+#[test]
+fn conflict_resolve__e2e_a_marker_forgotten_by_hand_keeps_the_text_and_holds_save() {
+    run_isolated!(
+        "conflict_resolve__e2e_a_marker_forgotten_by_hand_keeps_the_text_and_holds_save",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            fs::write(repo.join("conflict.txt"), MARKER_FORGOTTEN).unwrap();
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            let editor = d.app.inspector_state.conflict_editor.as_ref().unwrap();
+            assert_eq!(editor.proposal, MARKER_FORGOTTEN);
+            assert!(editor.shows_disk_text() && !editor.has_unsaved_work());
+            assert_eq!(
+                editor.marker_left(),
+                Some((3, ">>>>>>> incoming".to_string()))
+            );
+            assert_eq!(d.enabled("Save and mark resolved"), Some(false));
+            assert!(
+                d.texts.iter().any(|hit| hit.text.contains(
+                    "A conflict marker is left at line 3 (>>>>>>> incoming): remove it to save"
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+            // The key does not get around the button.
+            d.key(Key::S, Modifiers::COMMAND);
+            d.run_until("nothing", jobs_and_their_refresh_done);
+            assert!(
+                status_text(&d.app).starts_with("A conflict marker is left in the Output"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                MARKER_FORGOTTEN
+            );
+            // Taken out, the rest is saved as it was written.
+            let editor = d.app.inspector_state.conflict_editor.as_mut().unwrap();
+            editor.proposal = editor.proposal.replace(">>>>>>> incoming\n", "");
+            d.settle();
+            d.click_label("Save and mark resolved");
+            saved(&mut d);
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                "before\nmerged by hand\nafter\n"
+            );
+        }
+    );
+}
+
+/// The same on **Reload from Disk**, with the merge tool already open: the Output is the file as
+/// it was reloaded, not side A.
+#[test]
+fn conflict_save__e2e_reload_from_disk_shows_the_file_also_with_a_marker_left() {
+    run_isolated!(
+        "conflict_save__e2e_reload_from_disk_shows_the_file_also_with_a_marker_left",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            fs::write(repo.join("conflict.txt"), MARKER_FORGOTTEN).unwrap();
+            d.click_label("Take all of B");
+            d.settle();
+            d.click_label("Save and mark resolved");
+            d.run_until("the question", |app| {
+                jobs_and_their_refresh_done(app) && app.prompt_modal.is_some()
+            });
+            d.settle();
+            d.click_label("Reload from Disk");
+            d.run_until("the file read again", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app.prompt_modal.is_none()
+                    && app
+                        .inspector_state
+                        .conflict_editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.proposal == MARKER_FORGOTTEN)
+            });
+            d.settle();
+            assert_eq!(d.enabled("Save and mark resolved"), Some(false));
+        }
+    );
+}
+
+/// `merge_conflict_repo` with a line picked and one typed in the merge tool, not saved.
+fn with_picks_not_saved(area: &Path, tool: &str) -> (PathBuf, Driver, String) {
+    let repo = merge_conflict_repo(area);
+    let mut config = fill_window_config();
+    config.merge_tool_command = tool.into();
+    let mut d = Driver::open_with_config(&repo, config);
+    merge_tool_on(&mut d, "conflict.txt");
+    d.click_label("Take all of B");
+    d.settle();
+    let editor = d.app.inspector_state.conflict_editor.as_mut().unwrap();
+    editor.proposal.push_str("typed by me\n");
+    let output = editor.proposal.clone();
+    d.settle();
+    (repo, d, output)
+}
+
+fn output(d: &Driver) -> Option<String> {
+    let editor = d.app.inspector_state.conflict_editor.as_ref()?;
+    Some(editor.proposal.clone())
+}
+
+fn tool_closed(d: &mut Driver) {
+    d.run_until("the tool to close", |app| {
+        jobs_and_their_refresh_done(app)
+            && app.prompt_modal.is_none()
+            && !status_text(app).starts_with("Waiting for")
+            && app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_none_or(|editor| !editor.external_running)
+    });
+    d.settle();
+}
+
+/// Picks and text not saved: asked about before the external tool opens; *Cancel* and a tool
+/// closed without saving leave them as they were, and the file in conflict.
+#[test]
+fn conflict_open_in_merge_tool__e2e_picks_not_saved_are_asked_about_and_stay() {
+    run_isolated!(
+        "conflict_open_in_merge_tool__e2e_picks_not_saved_are_asked_about_and_stay",
+        |area| {
+            let (repo, mut d, mine) = with_picks_not_saved(area, "git --version");
+            d.click_label("Open in git");
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Picks Not Saved"));
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(output(&d).as_ref(), Some(&mine));
+
+            let on_disk = fs::read(repo.join("conflict.txt")).unwrap();
+            d.click_label("Open in git");
+            d.settle();
+            d.click_label("Open the Tool");
+            tool_closed(&mut d);
+            assert_eq!(output(&d).as_ref(), Some(&mine));
+            assert!(has_unmerged_files(&repo), "nothing was resolved");
+            assert_eq!(fs::read(repo.join("conflict.txt")).unwrap(), on_disk);
+            assert_eq!(
+                status_text(&d.app),
+                "git closed without saving; 'conflict.txt' is still in conflict"
+            );
+        }
+    );
+}
+
+/// The tool that saves a resolution after the question: it takes the place of the picks.
+#[test]
+fn conflict_open_in_merge_tool__e2e_what_the_tool_saves_after_the_question_is_staged() {
+    run_isolated!(
+        "conflict_open_in_merge_tool__e2e_what_the_tool_saves_after_the_question_is_staged",
+        |area| {
+            let tool = "git log -1 --format=tformat:in_the_tool --output=$MERGED";
+            let (repo, mut d, _) = with_picks_not_saved(area, tool);
+            d.click_label("Open in git");
+            d.settle();
+            d.click_label("Open the Tool");
+            d.run_until("the file staged", |app| {
+                jobs_and_their_refresh_done(app) && app.inspector_state.conflict_editor.is_none()
+            });
+            assert!(!has_unmerged_files(&repo));
+            assert_eq!(
+                git_stdout(&repo, &["show", ":conflict.txt"]),
+                "in_the_tool\n"
+            );
+        }
+    );
+}
+
+/// Nothing to lose, nothing asked: no picks, picks in another file's merge tool, or no tool.
+#[test]
+fn conflict_open_in_merge_tool__e2e_asks_nothing_without_picks_to_lose() {
+    run_isolated!(
+        "conflict_open_in_merge_tool__e2e_asks_nothing_without_picks_to_lose",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            let mut config = fill_window_config();
+            config.merge_tool_command = "git --version".into();
+            let mut d = Driver::open_with_config(&repo, config);
+            merge_tool_on(&mut d, "a.txt");
+            d.click_label("Open in git");
+            assert!(d.app.prompt_modal.is_none(), "{:?}", d.dialog_title());
+            tool_closed(&mut d);
+            assert!(status_text(&d.app).starts_with("git closed without saving"));
+            d.click_label("Take all of B");
+            d.settle();
+            let mine = output(&d);
+            d.app.launch_merge_tool("b.txt".into());
+            assert!(d.app.prompt_modal.is_none(), "{:?}", d.dialog_title());
+            tool_closed(&mut d);
+            assert_eq!(output(&d), mine);
+            // Nor with no tool to open: the settings, where one is chosen, and the picks stay.
+            d.app.launch_merge_tool_with(None, "a.txt".into());
+            assert!(d.app.prompt_modal.is_none(), "{:?}", d.dialog_title());
+            assert!(status_text(&d.app).starts_with("No merge tool found"));
+            assert_eq!(output(&d), mine);
+        }
+    );
+}

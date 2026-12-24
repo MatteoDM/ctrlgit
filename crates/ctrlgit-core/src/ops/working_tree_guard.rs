@@ -2675,7 +2675,7 @@ fn is_git_directory(gitdir: &Path) -> bool {
 
 /// Whether a folder whose entries named `HEAD`, `objects`, `refs` or `packed-refs` are `names`
 /// may be a bare repository ([`is_bare_to_keep`]): it has `objects` and one of the others.
-fn may_be_bare(names: &HashSet<String>) -> bool {
+pub(super) fn may_be_bare(names: &HashSet<String>) -> bool {
     names.contains("objects") && names.len() >= 2
 }
 
@@ -2686,7 +2686,7 @@ fn may_be_bare(names: &HashSet<String>) -> bool {
 /// `HEAD`, a `refs/` folder or a `packed-refs` file. A non-bare repository in the same state (its
 /// `.git` git does not open) is kept as well (code review 2026-11-26, section 13, R4). A few
 /// `stat`s, and a look at the names in `objects/` only without `objects/pack/`.
-fn is_bare_to_keep(dir: &Path) -> bool {
+pub(super) fn is_bare_to_keep(dir: &Path) -> bool {
     if std::fs::symlink_metadata(dir.join("HEAD")).is_ok() && is_git_directory(dir) {
         return true;
     }
@@ -3314,7 +3314,7 @@ pub(crate) fn in_the_bin_with(binned: bool, aside: &[String]) -> String {
 
 /// Whether `dir` is a linked worktree: its `.git` is a file whose `gitdir:` names a folder in a
 /// repository's `worktrees/`. One read of a file of a few bytes.
-fn is_a_linked_worktree(dir: &Path) -> bool {
+pub(super) fn is_a_linked_worktree(dir: &Path) -> bool {
     crate::git::gitdir::read_small_text(&dir.join(".git")).is_some_and(|text| {
         text.strip_prefix("gitdir:").is_some_and(|gitdir| {
             let gitdir = gitdir.trim().replace('\\', "/");
@@ -5719,7 +5719,7 @@ pub(crate) fn refuse_repositories_deleted(
 }
 
 /// What `git checkout` takes `target` for, and how a message calls it ([`refuse_repositories_a_move_deletes`]).
-fn moves_to(root: &str, target: &str, branch_first: bool) -> (String, String) {
+pub(super) fn moves_to(root: &str, target: &str, branch_first: bool) -> (String, String) {
     let full_id = is_full_id(target);
     // A commit named by its id (Undo's) is said as the graph shows it.
     let shown = if full_id { &target[..7] } else { target };

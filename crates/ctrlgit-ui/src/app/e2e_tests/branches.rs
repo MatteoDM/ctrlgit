@@ -3826,3 +3826,127 @@ fn graph_hide_ref__a_branchs_menu_names_it_to_hide_show_or_solo() {
         }
     );
 }
+
+/// A repository stopped at the *Edit* of a rebase of `topic`, with nothing in conflict.
+fn rebase_stopped_at_an_edit(area: &Path) -> PathBuf {
+    let repo = fixture_repo(area);
+    git(&repo, &["checkout", "-q", "--", "."]);
+    git(&repo, &["checkout", "-qb", "topic"]);
+    for name in ["t1", "t2", "t3"] {
+        fs::write(repo.join(name), name).unwrap();
+        git(&repo, &["add", name]);
+        git(&repo, &["commit", "-qm", name]);
+    }
+    let out = Command::new("git")
+        .args(["rebase", "-q", "-i", "main"])
+        .current_dir(&repo)
+        .env("GIT_SEQUENCE_EDITOR", "sed -i.bak -e '2s/^pick/edit/'")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    fs::write(repo.join("wip.txt"), "mine\n").unwrap();
+    repo
+}
+
+/// While a rebase is stopped nothing is checked out: a double click says why and asks nothing,
+/// the menus and the dialogs have the entry off with the reason, and the branches stay.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn branch_checkout__e2e_off_with_the_reason_while_a_rebase_is_stopped() {
+    run_isolated!(
+        "branch_checkout__e2e_off_with_the_reason_while_a_rebase_is_stopped",
+        |area| {
+            let repo = rebase_stopped_at_an_edit(area);
+            let refs = git_stdout(&repo, &["for-each-ref"]);
+            let head = head_hash(&repo);
+            let mut d = Driver::open_with(&repo, |app| app.config.show_sidebar = true);
+            d.run_until("the rebase", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.operation.is_some())
+            });
+            d.settle();
+            const WHY: &str = "A rebase is in progress: Continue or Abort it first, then check out";
+            let row = d.target("Local branch main").expect("main's row");
+            d.double_click(row);
+            d.run_until("the refusal", |app| {
+                jobs_and_their_refresh_done(app) && status_text(app).contains(WHY)
+            });
+            assert!(d.app.prompt_modal.is_none());
+
+            d.context_click_label("Local branch main");
+            d.settle();
+            let entry = "\u{E182} Check Out Branch";
+            assert_eq!(d.enabled(entry), Some(false), "{:?}", d.visible_labels());
+            let at = d.target(entry).unwrap();
+            hover_for_the_tooltip(&mut d, at);
+            assert!(d.has(WHY), "{:?}", d.visible_labels());
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+
+            d.app.open_dialog(
+                d.app.repo_root.clone(),
+                PromptModal::CreateBranch {
+                    at: "HEAD".into(),
+                    name: "new".into(),
+                },
+            );
+            d.settle();
+            // A branch can be made all the same: to keep a commit, without going to it.
+            assert!(
+                d.has("A rebase is in progress: the branch is created, and not checked out."),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(git_stdout(&repo, &["for-each-ref"]), refs);
+            d.key(Key::Enter, Modifiers::NONE);
+            d.settle();
+            d.run_until("the branch", jobs_and_their_refresh_done);
+            assert_eq!(status_text(&d.app), "Created 'new'");
+            assert_eq!(git_stdout(&repo, &["rev-parse", "new"]).trim(), head);
+            assert!(d.app.repo_state.as_ref().unwrap().operation.is_some());
+            assert_eq!(head_hash(&repo), head);
+        }
+    );
+}
+
+/// What the window last read is not the last word: the rebase aborted in a terminal since, the
+/// double click checks out. And during a bisect every entry is there.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn branch_checkout__e2e_on_again_when_the_operation_ended_and_during_a_bisect() {
+    run_isolated!(
+        "branch_checkout__e2e_on_again_when_the_operation_ended_and_during_a_bisect",
+        |area| {
+            let repo = rebase_stopped_at_an_edit(area);
+            let mut d = Driver::open(&repo);
+            assert!(d.app.repo_state.as_ref().unwrap().operation.is_some());
+            git(&repo, &["rebase", "--abort"]);
+            d.app.checkout_branch("main");
+            d.run_until("the checkout", |app| {
+                jobs_and_their_refresh_done(app) && current_branch_is("main")(app)
+            });
+            git(&repo, &["checkout", "-q", "topic"]);
+            git(&repo, &["bisect", "start", "HEAD", "HEAD~3"]);
+            d.app.refresh_state();
+            d.run_until("the bisect", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.bisect.is_some())
+            });
+            d.settle();
+            assert_eq!(
+                crate::branch_menu::checkout_off(d.app.repo_state.as_ref().unwrap()),
+                None
+            );
+            d.app.checkout_branch("main");
+            d.run_until("the checkout during the bisect", |app| {
+                jobs_and_their_refresh_done(app) && current_branch_is("main")(app)
+            });
+        }
+    );
+}

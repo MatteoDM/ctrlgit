@@ -259,3 +259,49 @@ fn a_push_remote_named_like_an_option_runs_nothing_and_is_listed_by_the_trust_ch
         "git ran the repository's command"
     );
 }
+
+/// An untracked file whose name starts with a dash shows its content, also where the diff is
+/// read by `git diff` (a named diff driver, another encoding picked), and nothing else changes.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn diff_read_file_diff__an_untracked_name_that_starts_with_a_dash_shows_its_content() {
+    use ctrlgit_core::types::{DiffSource, FileChange};
+    let base = scratch("dash_untracked");
+    let repo = base.join("repo");
+    std::fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    std::fs::write(repo.join(".gitattributes"), "* diff=cpp\n").unwrap();
+    std::fs::write(repo.join("other.txt"), "other\n").unwrap();
+    git(&repo, &["add", "."]);
+    git(&repo, &["commit", "-q", "-m", "base"]);
+    let names = ["-x.txt", "--stat", "-R", "--", "-z notes.txt"];
+    for name in names {
+        std::fs::write(repo.join(name), format!("content of {name}\n")).unwrap();
+    }
+    let files = || {
+        let mut files: Vec<_> = std::fs::read_dir(&repo)
+            .unwrap()
+            .flatten()
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| (entry.file_name(), std::fs::read(entry.path()).unwrap()))
+            .collect();
+        files.sort();
+        files
+    };
+    let before = files();
+    let root = repo.to_str().unwrap();
+    for name in names {
+        let file = FileChange {
+            status: "?".into(),
+            path: name.into(),
+            old_path: None,
+        };
+        let source = DiffSource::Unstaged;
+        let shown = ops::get_change_diff(root, &source, &file).expect(name);
+        assert!(shown.contains(&format!("+content of {name}")), "{shown}");
+        let (shown, _) =
+            ops::get_change_diff_in_encoding(root, &source, &file, "windows-1252").expect(name);
+        assert!(shown.contains(&format!("+content of {name}")), "{shown}");
+        assert_eq!(files(), before, "{name}");
+    }
+}

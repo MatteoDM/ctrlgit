@@ -46,7 +46,8 @@ can be reordered, reworded, squashed or dropped.
   common ancestor, excluded as `^<base>^@`, which every git reads on its standard input.
 - **Thread**: *background* (reads with `read_then`; the run on the repository's serial worker, cancellable).
 - **Danger**: None: new commits are added on top of `HEAD`; uncommitted changes are stashed and put back
-  (`--autostash`). A repository where a commit puts a file refuses it, as `merge.into-current`.
+  (`--autostash`). Several with something staged, a merge among them, are refused before git runs, as `pick.revert`. A
+  repository where a commit puts a file refuses it, as `merge.into-current`.
 - **Undo**: not by `undo.undo`: the last entry is a rebase (*Cannot undo "rebase (finish)" …*) or a cherry-pick
   (*Cannot undo "cherry-pick" …*); `reset.to-commit` on the commit before moves the branch back.
 - **After**: **Cherry-picked N commits onto <branch>.** (the commits HEAD has that it had not before, one `git rev-list`
@@ -73,7 +74,8 @@ can be reordered, reworded, squashed or dropped.
 - **Settings**: `ctrlgit.cherryPick.promptConfirmation` (default on: review in the editor first; off: the plan runs
   as listed), `ctrlgit.git.skipHooksWhenReplaying`.
 - **Uses**: `rebase.interactive`, `operation.panel`, `operation.continue-operation`, `operation.abort`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::pick_cherry_pick__counts_a_file_over_a_folder_left_ignored`,
+- **Tested by**: `crates/ctrlgit-core/tests/replay_with_staged_changes.rs::pick_cherry_pick__a_merge_among_several_with_something_staged_keeps_it`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::pick_cherry_pick__counts_a_file_over_a_folder_left_ignored`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::pick_cherry_pick__refuses_a_commit_that_puts_a_file_where_a_repository_is`,
   `tests/ops_workflows_e2e.rs::interactive_cherry_pick_reorders_rewords_squashes_and_drops_onto_head`,
   `tests/ops_workflows_e2e.rs::a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent`,
@@ -130,18 +132,24 @@ side to keep.
 - **Plan**: `git revert --no-edit <commits, newest first in the graph's order>`; with a merge `git revert --no-edit
   -m <parent> <commits>`; `--stdin` with the hashes on standard input when they exceed the command-line budget.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
-- **Danger**: None: new commits are added; git refuses when uncommitted changes are in the way. A
-  repository where the revert brings a file back refuses it, as `merge.into-current`.
+- **Danger**: None: new commits are added; git refuses when uncommitted changes are in the way. A repository where the
+  revert brings a file back refuses it, as `merge.into-current`. Several commits with something staged are refused
+  before git runs: git would refuse the first one and stay in the middle of the revert, whose **Abort** throws the
+  staged work away.
 - **Undo**: not by `undo.undo` (*Cannot undo "revert": only a commit, an amend, a reset, a checkout or a drop of
   commits can be undone. Use Reset on a commit of the graph to move the branch.*); `reset.to-commit` removes the
   revert commits.
 - **After**: **Reverted N commit(s)**; with a merge **Reverted N commit(s), keeping parent N**. A conflict stops it
   (`operation.panel`, *Revert in progress*, **Continue Revert**).
-- **Refuses**: *Could not read the selected commits: <error>*; **Revert failed: <error>**, with *Commit <short hash>
-  is a merge: choose which parent's side to keep to revert it.* or *Merge <short hash> has N parents, not M.*
+- **Refuses**: several commits with something staged: *Nothing was reverted: '<path>' is staged, and git reverts
+  several commits only with nothing staged. Commit, stash or unstage it first.*; *Could not read the selected commits:
+  <error>*; **Revert failed: <error>**, with *Commit <short hash> is a merge: choose which parent's side to keep to
+  revert it.* or *Merge <short hash> has N parents, not M.*
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying`.
 - **Uses**: `operation.panel`, `operation.continue-operation`, `operation.skip`, `operation.abort`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::pick_revert__refuses_to_bring_back_a_file_where_a_repository_is`,
+- **Tested by**: `crates/ctrlgit-core/tests/replay_with_staged_changes.rs::pick_revert__several_with_something_staged_are_refused_and_nothing_starts`,
+  `replay_with_staged_changes.rs::pick_revert__is_not_refused_with_changes_not_staged_nor_for_a_single_commit`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::pick_revert__refuses_to_bring_back_a_file_where_a_repository_is`,
   `tests/ops_workflows_e2e.rs::commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selection`,
   `tests/ops_workflows_e2e.rs::a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent`,
   `tests/ops_workflows_e2e.rs::history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo`,

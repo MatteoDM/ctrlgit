@@ -712,7 +712,7 @@ impl CtrlGitApp {
         }
         self.sync_bisect_view();
 
-        while let Ok((id, root, path, result, read_in)) = self.diff_rx.try_recv() {
+        while let Ok((id, root, path, result, read_in, not_utf8)) = self.diff_rx.try_recv() {
             let still_selected = self
                 .inspector_state
                 .selected_file
@@ -737,7 +737,7 @@ impl CtrlGitApp {
                     self.diff_error = None;
                     self.diff_too_large = None;
                     self.diff_encoding = read_in;
-                    self.diff_has_invalid_utf8 = read_in.is_none() && diff.contains('\u{FFFD}');
+                    self.diff_has_invalid_utf8 = not_utf8;
                     let diff: std::sync::Arc<str> = if self.config.diff_ignore_trim_whitespace
                         && self.inspector_state.conflict_editor.is_none()
                     {

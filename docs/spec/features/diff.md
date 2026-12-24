@@ -101,7 +101,7 @@ cannot.
 - **Plan**: in process first (no git process) for every source but a conflict; else, as the Git Console shows it:
   - `git diff -U5 --no-color --no-ext-diff --submodule=short <revisions> -- <path>`, where `<revisions>` is nothing
     (unstaged, conflict), `--cached` (staged), `HEAD` (working tree), `<parent> <commit>` or `<from> <to>`;
-  - an untracked file: `git diff -U5 --no-color --no-ext-diff --no-index /dev/null <path>`;
+  - an untracked file: `git diff -U5 --no-color --no-ext-diff --no-index -- /dev/null <path>`;
   - a renamed file: `git diff -U5 -M --no-color --no-ext-diff --submodule=short <revisions> -- <old path> <new path>`;
   - against `HEAD` on a branch with no commit: `git rev-parse --verify --quiet HEAD`, then `git hash-object -t tree
     --stdin` and the same diff against that empty tree;
@@ -114,7 +114,8 @@ cannot.
   a file whose `.gitattributes` give it a `working-tree-encoding` is converted as git converts it; an encoding the
   built-in reader does not know, `UTF-16` without a BOM, and on Windows and macOS any encoding past `UTF-16` and
   `ISO-8859-1`, send the diff to git.
-- **Tested by**: `ctrlgit-core/tests/inproc_vs_cli.rs::worktree_diffs_match_git_test`,
+- **Tested by**: `crates/ctrlgit-core/tests/option_like_names.rs::diff_read_file_diff__an_untracked_name_that_starts_with_a_dash_shows_its_content`,
+  `ctrlgit-core/tests/inproc_vs_cli.rs::worktree_diffs_match_git_test`,
   `…/inproc_vs_cli.rs::compare_files_and_diffs_between_fixed_commits_match_git`,
   `…/inproc_vs_cli.rs::diffs_and_details_between_fixed_commits_are_cached_until_the_config_changes`,
   `ctrlgit-core/tests/inproc_setting.rs::expanded_diffs_show_the_whole_file_in_process_and_with_git`,

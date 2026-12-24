@@ -36,7 +36,8 @@ out to test.
 - **After**: the Bisect view opens (`bisect.view`); the status message is git's line (*Bisecting: N revisions left to
   test after this (roughly M steps)*) or **Bisect started**; a file git could not check out is an error naming it.
 - **Refuses**: palette: *The repository has no commit yet*, *A bisect is already running*, *Finish or abort the
-  operation in progress first*. Handler: **Could not start the bisect: <error>**.
+  operation in progress first*. While an operation is stopped, before git runs, as `branch.checkout`. Handler: **Could
+  not start the bisect: <error>**.
 - **Uses**: `bisect.view`, `bisect.mark`, `bisect.stop`.
 - **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::bisect_start__downloads_no_more_than_git_in_a_treeless_clone`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::bisect_start__and_bisect_mark_refuse_the_commit_git_would_test`,

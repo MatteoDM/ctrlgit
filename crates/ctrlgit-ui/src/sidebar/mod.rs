@@ -3550,7 +3550,11 @@ Right-click for options",
                             let pr_title = pr.title.clone();
                             crate::popup::context_menu(&resp, ("pull-request", pr_num), |ui| {
                                 ui.set_min_width(220.0);
-                                if ui.button(format!("\u{E182} Check Out {request_term} {number_sign}{pr_num}")).clicked() {
+                                if crate::buttons::add_or_why(
+                                    ui,
+                                    crate::branch_menu::checkout_off(repo).as_deref(),
+                                    egui::Button::new(format!("\u{E182} Check Out {request_term} {number_sign}{pr_num}")),
+                                ).clicked() {
                                     requested_action = Some(SidebarAction::CheckoutPullRequest(pr_num, pr_head.clone(), pr.head_repo.clone()));
                                     crate::popup::close(ui);
                                 }
@@ -3918,7 +3922,11 @@ Right-click for options",
                             crate::popup::close(ui);
                         }
                         ui.separator();
-                        if ui.button(format!("\u{E182} {}", crate::labels::CHECK_OUT_TAG)).clicked() {
+                        if crate::buttons::add_or_why(
+                            ui,
+                            crate::branch_menu::checkout_off(repo).as_deref(),
+                            egui::Button::new(format!("\u{E182} {}", crate::labels::CHECK_OUT_TAG)),
+                        ).clicked() {
                             requested_action = Some(SidebarAction::CheckoutTag(tag_name.clone()));
                             crate::popup::close(ui);
                         }

@@ -530,12 +530,13 @@ does (the stash is dropped when it applies).
 - **Undo**: not as one action: the checkout is a checkout, and the stash dropped is found again with *Find dropped
   stashes* (`reflog.lost-commits`).
 - **After**: *Created and checked out '<name>' from stash@{N} (<message>)*.
-- **Refuses**: an invalid or taken name keeps **Create Branch** disabled with the reason under the field; a stash no
-  longer listed: "Could not create a branch from the stash: The stash '<message>' is no longer in the list: no branch
-  was created."; a repository where the stash's commit has a file, and `HEAD` a gitlink whose folder holds a
-  repository: "Could not create a branch from the stash: '<path>/' is a Git repository where 'stash@{N}^1' has a file:
-  git would delete it with its uncommitted work …", before git runs, no branch made and the stash kept; git's refusal
-  as "Could not create a branch from the stash: …".
+- **Refuses**: while an operation is stopped, before git runs, as `branch.checkout`; an invalid or taken name keeps
+  **Create Branch** disabled with the reason under the field; a stash no longer listed: "Could not create a branch
+  from the stash: The stash '<message>' is no longer in the list: no branch was created."; a repository where the
+  stash's commit has a file, and `HEAD` a gitlink whose folder holds a repository: "Could not create a branch from the
+  stash: '<path>/' is a Git repository where 'stash@{N}^1' has a file: git would delete it with its uncommitted work
+  …", before git runs, no branch made and the stash kept; git's refusal as "Could not create a branch from the stash:
+  …".
 - **Uses**: `branch.create`, `branch.checkout`.
 - **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::stash_branch__looks_at_the_stash_too`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_branch_from_a_stash_takes_its_changes_and_drops_it`,

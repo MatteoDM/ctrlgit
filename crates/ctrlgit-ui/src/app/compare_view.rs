@@ -2038,6 +2038,7 @@ impl CtrlGitApp {
             word_wrap: self.config.diff_word_wrap,
             ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
             whitespace_only_hidden: self.compare_whitespace_only.contains(path.as_str()),
+            ..Default::default()
         };
         if let Some(text) =
             crate::inspector::diff_view::embedded_copy(ui, diff, mode, options, state)
@@ -2074,6 +2075,7 @@ impl CtrlGitApp {
                         word_wrap: self.config.diff_word_wrap,
                         ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
                         whitespace_only_hidden: self.compare_whitespace_only.contains(file_path),
+                        ..Default::default()
                     };
                     let known = self
                         .compare_stream

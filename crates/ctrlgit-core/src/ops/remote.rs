@@ -2292,10 +2292,16 @@ pub fn integrate_and_replace(
     if let Some(marker) = &marker {
         let _ = std::fs::write(marker, format!("{}\n", commits.join("\n")));
     }
-    super::cherry_pick_recording_origin(root, commits).map_err(IntegrateError::Picking)?;
-    if let Some(marker) = &marker {
+    let picked = super::cherry_pick_recording_origin(root, commits);
+    // Refused before it started (something staged): there is nothing the marker is about.
+    let stopped =
+        picked.is_err() && crate::git::gitdir::detect_operation(Path::new(root)).is_some();
+    if let Some(marker) = &marker
+        && !stopped
+    {
         let _ = std::fs::remove_file(marker);
     }
+    picked.map_err(IntegrateError::Picking)?;
     push_replacing(root, branch, expected_tip).map_err(IntegrateError::Pushing)
 }
 

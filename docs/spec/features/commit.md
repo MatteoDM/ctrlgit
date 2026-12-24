@@ -86,22 +86,28 @@ forced without asking.
 - **Commands**: `PaletteCommand::CommitAndPush` (*Git: Commit Staged Changes and Push*).
 - **Offered when**: as `commit.create`, with a remote and a branch checked out (*Push* is disabled otherwise: *Push
   needs a remote and a branch checked out*).
-- **Plan**: `git commit --cleanup=whitespace -m <message> …`, then, only once it succeeded, the push of `sync.push`.
+- **Plan**: `git commit --cleanup=whitespace -m <message> …`, then, only once it succeeded, the push of `sync.push`,
+  of the branch checked out at the click.
 - **Thread**: *background*: the commit on the job queue, the push as a git action.
 - **Danger**: None for the push itself; an amended commit already on the remote is refused by git and **Replace the
   Remote Branch** asks before any force push (`sync.force-push`).
 - **Undo**: the commit as `commit.create`; the push is not undone.
 - **After**: as `commit.create`, then the push's own messages.
 - **Refuses**: palette *"This repository has no remote"*, *"HEAD is not on a branch"*, *"Nothing is staged"*; a commit
-  git refuses runs no push.
+  git refuses runs no push. Another branch checked out before the push starts: *Nothing was pushed: '<branch>' is no
+  longer checked out. …*; the commit stays, and neither branch is pushed.
 - **Settings**: `ctrlgit.commit.pushAfterCommit` (the *Push* tick, kept when changed).
 - **Uses**: `commit.create`, `sync.push`, `sync.force-push`.
-- **Tested by**: `app/e2e_tests/palette.rs::e2e_commit_and_push_pushes_once_the_commit_is_made`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/commit_box.rs::commit_commit_and_push__e2e_a_branch_checked_out_since_is_not_pushed`,
+  `commit_box.rs::commit_commit_and_push__e2e_the_branch_of_the_click_is_pushed`,
+  `app/e2e_tests/palette.rs::e2e_commit_and_push_pushes_once_the_commit_is_made`,
   `app/e2e_tests/palette.rs::e2e_an_amended_pushed_commit_asks_to_replace_the_remote_after_the_commit`,
   `app/e2e_tests/palette.rs::e2e_the_palette_commits_and_pushes_or_says_what_is_missing`.
 
 Acceptance:
 
+- [ ] A commit and push on `main`, then a checkout of `topic` before the push starts: `topic` is not pushed, and the
+      status bar says that `main` is no longer checked out.
 - [ ] With *Push* ticked and one file staged, the button reads *Commit and push changes to 1 file*, and after the
       click the remote branch has the new commit.
 - [ ] An amend of a pushed commit with *Push* ticked reads *Amend Last Commit and Push…*; after the amend the push is

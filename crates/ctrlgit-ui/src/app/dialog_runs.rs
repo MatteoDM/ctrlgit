@@ -48,12 +48,12 @@ impl CtrlGitApp {
             Some(DialogRun::RetryableJob { label, detail, job }) => {
                 self.queue_retryable_job_in(root, &label, detail, move |root| job(root));
             }
-            Some(DialogRun::CreateBranch { name, at }) => {
+            Some(DialogRun::CreateBranch { name, at, checkout }) => {
                 if let Some(QueuedJob {
                     label,
                     follow_up,
                     job,
-                }) = create_branch_job(&name, &at, self.config.checkout_autostash)
+                }) = create_branch_job(&name, &at, checkout, self.config.checkout_autostash)
                 {
                     self.queue_local_job_in(root, &label, follow_up, job);
                 }
@@ -178,6 +178,9 @@ impl CtrlGitApp {
                         app.repaint.request_repaint();
                     },
                 );
+            }
+            Some(DialogRun::MergeToolOverPicks { path, command }) => {
+                self.run_merge_tool_in(root, command, path);
             }
             Some(DialogRun::SaveLowConfidence(path)) => {
                 if let Some(editor) = self

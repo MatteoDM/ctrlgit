@@ -44,8 +44,31 @@ and stops if the section is missing.
   code with the reason.
 
 ### Fixed
-- **Check Out Pull Request and Update Submodule no longer delete a submodule's folder where the incoming commit has a
-  file**: git deleted the folder, with the work in it, and said only that it had checked out. Both are now refused before
+- **No checkout while a merge, a rebase, a cherry-pick, a revert or a patch is stopped**: Git did it without a word, and
+  the merge was forgotten, or the rebase went on at *Continue* on the branch just checked out. The menus say why the entry
+  is off and how to go on. *Create Branch* then makes the branch without checking it out. A bisect does not stop a
+  checkout.
+- **Undo and Redo of a checkout no longer throw away the changes of a folder or a file** with the name of a branch deleted
+  since: they say that the branch is gone, and nothing changes. So does every checkout of a name that is no longer there.
+- **Commit and Push pushes the branch you clicked on**: when another branch was checked out before the push started, that
+  one was pushed.
+- **Staging, unstaging or discarding single lines or hunks no longer changes the other bytes of a file that is not
+  UTF-8**: it is off for the hunks that show such bytes, with the reason. The other hunks and the whole file are staged
+  and discarded as before.
+- **An untracked file whose name starts with a dash shows its content.**
+- **In a sparse checkout, a checkout, Undo and Redo no longer write over a file you had not added** where the commit has
+  one: Git did it without a word. It is now kept as in any other repository: in a stash that the message names, or
+  refused.
+- **The merge tool no longer replaces a file you resolved in another editor when one conflict marker was left in it**:
+  the Output shows your text, says at which line the marker is, and saves once it is gone.
+- **Open in the external merge tool no longer drops the picks you had not saved**: it asks first, and a tool closed
+  without saving leaves the picks, and the file in conflict. Before, a file with no marker left was marked as resolved
+  even when the tool had saved nothing.
+- **Revert and Cherry-Pick of several commits are refused before they start when something is staged**: Git stopped at the
+  first one, and *Abort* threw the staged work away.
+- **The Sparse Checkout window says that what Git ignores in the folders left out is deleted with them**, and is not in
+  the bin. A repository, or a linked worktree, that would go with them is no longer deleted: the change is refused and
+  names it.
   anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
   git checks it out, a submodule at any depth, from the sidebar, after a checkout, from its remote branch, and with
   `submodule.recurse` on, where a pull brings the commits and leaves the submodules. In a repository with a submodule
@@ -88,6 +111,10 @@ and stops if the section is missing.
   This Repository?* is asked again. *Don't Open* closes the repository and leaves its branch as it is.
 - ***Fetch*, *Pull* and every other action that fetches leave such a submodule out**, and the status bar names it. The
   commits of your other submodules arrive as before. Once you trust the repository, Git does it all by itself.
+
+### Known issues
+- **On macOS, `⌘Q` quits without asking about work that is not saved** (picks in the merge tool, a rebase plan, a message
+  being written). Close the window instead: that asks.
 
 ## [0.34.1] - 2026-12-22
 

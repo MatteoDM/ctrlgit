@@ -341,9 +341,17 @@ rest where it is.
 - **Undo**: not by `undo.undo`; the opposite action takes it back.
 - **After**: *Staged selected changes in <path>* / *Unstaged selected changes in <path>* (*Staged hunk in <path>*);
   the same diff is read again without those lines and closes when nothing is left.
-- **Refuses**: *"No valid changes selected to stage"* / *"… to unstage"*; git's error as *Stage selected failed: …*.
+- **Refuses**: a hunk that shows bytes that are not UTF-8, and every hunk of a diff read in another encoding
+  (`diff.encoding`): the buttons and the menu entries are off with *Staging, unstaging or discarding single lines or
+  hunks needs a UTF-8 file: use Stage, Unstage or Discard of the whole file*, and the core says *Nothing was changed:
+  '<path>' is not UTF-8. …*, because the diff shows other characters than the file's bytes and the patch would write
+  them. The other hunks of the same file, and a UTF-8 file that holds the character `�` itself, are staged as any
+  other. *"No valid changes selected to stage"* / *"… to unstage"*; git's error as *Stage selected failed: …*.
 - **Uses**: `changes.selected-patch`, `diff.show`.
-- **Tested by**: `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
+- **Tested by**: `crates/ctrlgit-core/tests/lines_keep_their_bytes.rs::changes_stage_lines__a_file_that_is_not_utf8_is_refused_and_nothing_changes`,
+  `lines_keep_their_bytes.rs::changes_stage_lines__a_utf8_file_with_the_replacement_character_is_staged_as_it_is`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::changes_stage_lines__e2e_off_with_the_reason_in_a_file_that_is_not_utf8`,
+  `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
   `tests/ops_workflows_e2e.rs::some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded`,
   `tests/ops_workflows_e2e.rs::stage_and_unstage_individual_hunk_workflow`,
   `app/e2e_tests/diffs.rs::e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines`,
@@ -352,6 +360,8 @@ rest where it is.
 
 Acceptance:
 
+- [ ] In a Latin-1 file with two changes, one with `é` and one of plain ASCII, the first hunk's buttons are off with
+      the reason, the second is staged, and *Stage* of the whole file stages its bytes as they are.
 - [ ] Selecting the first of two modified lines and staging gives an index with the new first line followed by the
       old second one.
 - [ ] Staging one line of a new untracked file stages the file with that line only.
@@ -379,9 +389,10 @@ Throws away only the selected lines (or one hunk) of the working-tree file.
 - **Danger**: Destructive, because the lines are lost and not moved to the bin; `ctrlgit.confirm.discardSelectedLines`.
 - **Undo**: none.
 - **After**: *Discarded selected changes in <path>* / *Discarded hunk in <path>*; the diff is read again.
-- **Refuses**: *"No valid changes selected to discard"*; a submodule's or embedded repository's commit line:
-  *"Nothing was discarded: '<path>' is a repository recorded at a commit (a submodule, or an embedded repository), and
-  its change is the commit it is at, not lines. …"*; git's error as *Discard selected failed: …*.
+- **Refuses**: a hunk that shows bytes that are not UTF-8, as `changes.stage-lines`; *"No valid changes selected to
+  discard"*; a submodule's or embedded repository's commit line: *"Nothing was discarded: '<path>' is a repository
+  recorded at a commit (a submodule, or an embedded repository), and its change is the commit it is at, not lines.
+  …"*; git's error as *Discard selected failed: …*.
 - **Settings**: `ctrlgit.confirm.discardSelectedLines`.
 - **Uses**: `changes.selected-patch`.
 - **Tested by**: `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,

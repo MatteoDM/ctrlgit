@@ -795,6 +795,12 @@ pub enum PromptModal {
     SaveConflictOverChangedFile {
         path: String,
     },
+    /// *Open in <tool>* of a conflict whose picks in the merge tool are not saved.
+    MergeToolOverPicks {
+        path: String,
+        /// The tool to open.
+        command: String,
+    },
     SaveLowConfidence {
         path: String,
         answers: usize,
@@ -930,6 +936,8 @@ pub(super) enum DialogRun {
     CreateBranch {
         name: String,
         at: String,
+        /// Off while an operation is stopped: the branch is made, and nothing is checked out.
+        checkout: bool,
     },
     /// Reset the local branch of this remote branch to it, with the configured autostash.
     ResetLocalToRemote(String),
@@ -974,6 +982,11 @@ pub(super) enum DialogRun {
     SendCommitToAi(Box<ctrlgit_core::ai::AiCommitSend>),
     /// Save the open file with its answers of low confidence.
     SaveLowConfidence(String),
+    /// *Open the Tool* of the question [`PromptModal::MergeToolOverPicks`]: this file.
+    MergeToolOverPicks {
+        path: String,
+        command: String,
+    },
     /// Write the editor's text over the file changed on disk, or (`overwrite` false) read the
     /// file again and drop the edits.
     SaveOverChangedFile {
@@ -2684,6 +2697,23 @@ fn name_is_valid(
     }
 }
 
+/// Whether the dialog of a new branch can check it out: why not is said under its name, while a
+/// merge, a rebase or another operation is stopped ([`crate::branch_menu::checkout_off`]).
+fn can_check_out(ui: &mut egui::Ui, repo: Option<&ctrlgit_core::types::RepoState>) -> bool {
+    let Some(why) = repo.and_then(crate::branch_menu::checkout_off) else {
+        return true;
+    };
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(format!("{why}."))
+                .font(font_small())
+                .color(warning()),
+        )
+        .wrap(),
+    );
+    false
+}
+
 /// Enter in a field whose text can't be sent yet leaves the keyboard there. egui takes the
 /// focus from a one-line field on Enter, and fixing the name would start with a click.
 fn stay_in_field(ui: &egui::Ui, field: &egui::Response, valid: bool) {
@@ -2809,6 +2839,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         PromptModal::ResolveWithAi { .. } => "Resolve with AI",
         PromptModal::SendCommitToAi { .. } => "AI Commit Message",
         PromptModal::SaveLowConfidence { .. } => "Answers Not Reviewed",
+        PromptModal::MergeToolOverPicks { .. } => "Picks Not Saved",
         PromptModal::SaveOverChangedFile { .. }
         | PromptModal::SaveConflictOverChangedFile { .. } => "File Changed on Disk",
         PromptModal::ReplayMerge { revert: true, .. } => "Revert Merge Commit",
@@ -3760,6 +3791,40 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
+                    PromptModal::MergeToolOverPicks { path, command } => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "Your picks for '{path}' are not saved."
+                                ))
+                                .color(warning()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("The external tool starts from the versions in conflict, without them, and what it saves replaces them. Closed without saving, they stay as they are.")
+                                    .color(text_secondary()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Cancel", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Open the Tool", Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::MergeToolOverPicks {
+                                        path: path.clone(),
+                                        command: command.clone(),
+                                    });
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
                     PromptModal::GitAutostashConfirm { run: autostash, preview } => {
                         ui.add(
                             egui::Label::new(super::git_autostash::git_autostash_question_job(
@@ -3996,9 +4061,23 @@ pub(super) fn render_prompt_modal(
                             text_resp.request_focus();
                         }
                         let valid = name_is_valid(ui, name, NameOf::Branch, repo, None);
+                        // While an operation is stopped nothing is checked out, but a commit can
+                        // still be given a branch.
+                        let stopped = repo.and_then(|repo| repo.operation.as_deref());
+                        if let Some(kind) = stopped {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{} is in progress: the branch is created, and not checked out.", ctrlgit_core::ops::an_operation(kind)))
+                                        .font(font_small())
+                                        .color(warning()),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        let checkout = stopped.is_none();
                         stay_in_field(ui, &text_resp, valid);
                         if enter_submits(ui) && valid {
-                            *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone() });
+                            *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone(), checkout });
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -4007,8 +4086,9 @@ pub(super) fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add_enabled(valid, solid_button(crate::labels::CREATE_AND_CHECK_OUT, Tone::Accent)).clicked() {
-                                    *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone() });
+                                let create = if checkout { crate::labels::CREATE_AND_CHECK_OUT } else { "Create Branch" };
+                                if ui.add_enabled(valid, solid_button(create, Tone::Accent)).clicked() {
+                                    *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone(), checkout });
                                     close = true;
                                 }
                             });
@@ -5168,7 +5248,7 @@ Commits on your local branches will not be affected."
                         if focus_now {
                             text_resp.request_focus();
                         }
-                        let valid = name_is_valid(ui, branch_name, NameOf::Branch, repo, None);
+                        let valid = name_is_valid(ui, branch_name, NameOf::Branch, repo, None) & can_check_out(ui, repo);
                         stay_in_field(ui, &text_resp, valid);
                         if enter_submits(ui) && valid {
                             let (branch, stash) = (branch_name.trim().to_string(), stash.clone());
@@ -6065,7 +6145,11 @@ Commits on your local branches will not be affected."
                                                         status_update = Some(format!("Copied the pull request's URL: {}", pr.url));
                                                     }
                                                 }
-                                                if ui.small_button(crate::labels::CHECK_OUT).on_hover_text(format!("Check out the branch '{}'", pr.head_ref)).clicked() {
+                                                if crate::buttons::add_or_why(
+                                                    ui,
+                                                    repo.and_then(crate::branch_menu::checkout_off).as_deref(),
+                                                    egui::Button::new(crate::labels::CHECK_OUT).small(),
+                                                ).on_hover_text(format!("Check out the branch '{}'", pr.head_ref)).clicked() {
                                                     let num = pr.number;
                                                     let prov = *provider;
                                                     let head = pr.head_ref.clone();

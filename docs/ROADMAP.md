@@ -303,6 +303,18 @@ Tra parentesi, i client che ce l'hanno.
      - *Abort* e *Skip* nominano il lavoro in stage e lo mettono nel Cestino (OPERATION-1);
      - *Discard all* non cancella i file ignorati (DISCARD-1).
 
+     Aggiunte da Matteo lo stesso giorno:
+     - la finestra *Sparse Checkout* avvisa che i file ignorati delle cartelle tolte vengono cancellati, e rifiuta quando se ne
+       andrebbe un repository o un worktree (BIGREPO-1; elenco, domanda e Cestino vengono con la fase 9 del piano per radici);
+     - *Cherry-Pick Merge Commit* e *Integrate and Replace* perdevano lo stage come ALTRUI-3b: coperti dalla stessa correzione, con
+       un test ciascuno (FUZZREFS-1, USCITE-1);
+     - con lo sparse checkout acceso un checkout, *Undo* e *Redo* non scrivono più sopra un file non aggiunto
+       (FUZZFILES-1; merge, fast-forward, pull, rebase, cherry-pick, bisect, *Reset Local* e
+       *stash apply* vengono con la fase 5 del
+       piano per radici);
+     **Restano fuori**, trovati lavorandoci:
+     - *Update Submodule* su un sottomodulo con un merge fermo lo fa dimenticare, come faceva il cambio di ramo. **Fatto
+       quando** quel sottomodulo è lasciato com'è e nominato. **S**;
      `⌘Q` su macOS, che esce senza chiedere del lavoro non salvato, va nei *Known issues*: senza un Mac non si può provare.
      **Fatto quando** ognuna ha un test che fallisce senza la correzione. **M**.
   5d. La revisione mirata di `v0.34.1..main`, dopo il 5c.
@@ -1933,6 +1945,14 @@ Pull request e CI (dallo stesso piano):
   **Resta**: con git 2.35.8 `rebase` con `submodule.recurse` muove i sottomoduli e cancella ciò che hanno dentro (da
   2.39.5 in poi no); un bisect limitato ad alcuni percorsi, che CtrlGit non avvia, può rifiutare un passo di troppo, e
   così un merge fra due rami che si sono già uniti l'un l'altro con git prima della 2.38.
+- [ ] **Un sottomodulo tolto dall'indice dove arriva un file** (CINQUEB-1, il resto, 24/12/2026; provato): dopo `git rm --cached
+  lib`, che CtrlGit non offre, un merge, un pull o un rebase con autostash e lo *Skip* cancellano ancora `lib/` con il
+  lavoro dentro: i percorsi si leggono solo dall'indice. **Fatto quando** sono rifiutati come gli altri, con un test, senza
+  leggere tutto l'albero di `HEAD` a ogni merge. **M**, dopo la 0.35.
+- [ ] **La cartella di un sottomodulo non estratto, con dei file dentro** (CINQUEB-2, 24/12/2026; provato): dove il commit d'arrivo
+  ha un file, git la cancella e CtrlGit non lo dice, perché guarda solo le cartelle con un repository. **Fatto quando** checkout,
+  merge e pull rifiutano e nominano i file, con una frase sua (non è un repository, e *Deinitialize it first* sarebbe falso) e un
+  test. **S**, dopo la 0.35.
 - [ ] **Un clone in una cartella ignorata dove il ramo ha un file** (contro-revisione della fase
   1b della 0.34, 16/12/2026, provato con git 2.56; vale anche dentro un sottomodulo e per *Check Out Pull
   Request*, che dal punto 5b della 0.35 guardano gli stessi gitlink): dove `HEAD` non ha un gitlink, un clone in una
@@ -1942,6 +1962,8 @@ Pull request e CI (dallo stesso piano):
   il checkout rifiuta anche questo, nominandolo, con un test, senza leggere le cartelle ignorate a
   ogni checkout (solo i percorsi dove il ramo scrive un file che `HEAD` non ha). **S–M** per il checkout, **M** per
   merge, pull, rebase e le altre operazioni coperte dal punto 5b. **Deciso da Matteo il 24/12/2026: dopo la 0.35.**
+  Lo stesso vale per un repository fatto con `git init` dentro una cartella tracciata (CINQUEB-3, provato): **fatto quando**
+  il controllo rifiuta anche questo, con un test.
 - [ ] **R4 dentro un sottomodulo** (contro-revisione della fase 1b della 0.34, 16/12/2026,
   plausibile, non riprodotto): *Discard Submodule Changes* (`submodule.rs`, `discard_changes_in`)
   non passa `unstaged_in` del discard al messaggio: i file in stage di un repository rotto dentro il

@@ -1320,7 +1320,7 @@ fn bench_conflict_writes() {
     let ctx = egui::Context::default();
     let mut config = bench_config();
     // A merge tool that closes at once: the file it finds is the resolution.
-    config.merge_tool_command = "git --version".into();
+    config.merge_tool_command = "git log -1 --format=tformat:resolved --output=$MERGED".into();
     let app = CtrlGitApp::started(&ctx, Some(repo.clone()), config);
     let mut d = Driver {
         ctx,
@@ -1462,7 +1462,6 @@ fn bench_conflict_writes() {
     let mut cost = Cost::default();
     for _ in 0..CLICKS {
         let path = shown(&d.app).expect("a conflict open");
-        resolved(&path);
         measure(
             &mut d,
             &mut cost,

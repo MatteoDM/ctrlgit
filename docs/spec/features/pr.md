@@ -275,16 +275,17 @@ Checks out a pull request's branch locally, from the sidebar or from the dialog 
   the CLI's own fetch, a second or two later, is not seen.
 - **Undo**: `undo.undo` takes the checkout back; the `pr-<n>` branch stays.
 - **After**: *Checked out PR #n: {message}*. What leaves the computer: a fetch from the remote, by git or the CLI.
-- **Refuses**: the palette: "Open a repository first", "This repository has no remote", "Pull requests are off: turn
-  them on in Settings → Cloud & Forge Integrations"; the dialog without a service: *No GitHub, GitLab, Bitbucket or
-  Azure DevOps remote detected for this repository.*; the handler: "'{local_branch}' already exists with commits the
-  pull request does not have; rename or delete it first.", "The pull request's branch '{branch}' is no longer on
-  '{remote}' (…)", "The pull request's source branch is not known: refresh the pull requests and try again"; a
-  repository in the way, *'lib/' is a Git repository where 'Pull Request #7' has a file: git would delete it with its
-  uncommitted work …* (the words of `branch.checkout`; *'pr-7' was not updated: …* on that branch, with git alone, which
-  leaves a `pr-<n>` it fetched); with a submodule checked out, a pull request of a repository no remote is and git
-  cannot fetch from, *Nothing was checked out: Pull Request #7 is of '<address>', which no remote here is, …*; a failure
-  is *Failed to checkout PR #n* and *Nothing was checked out*.
+- **Refuses**: while an operation is stopped, before the CLI or git runs, as `branch.checkout`; the palette: "Open a
+  repository first", "This repository has no remote", "Pull requests are off: turn them on in Settings → Cloud & Forge
+  Integrations"; the dialog without a service: *No GitHub, GitLab, Bitbucket or Azure DevOps remote detected for this
+  repository.*; the handler: "'{local_branch}' already exists with commits the pull request does not have; rename or
+  delete it first.", "The pull request's branch '{branch}' is no longer on '{remote}' (…)", "The pull request's source
+  branch is not known: refresh the pull requests and try again"; a repository in the way, *'lib/' is a Git repository
+  where 'Pull Request #7' has a file: git would delete it with its uncommitted work …* (the words of
+  `branch.checkout`; *'pr-7' was not updated: …* on that branch, with git alone, which leaves a `pr-<n>` it fetched);
+  with a submodule checked out, a pull request of a repository no remote is and git cannot fetch from, *Nothing was
+  checked out: Pull Request #7 is of '<address>', which no remote here is, …*; a failure is *Failed to checkout PR #n*
+  and *Nothing was checked out*.
 - **Uses**: `pr.list`, `branch.checkout`, `undo.undo`.
 - **Tested by**: `crates/ctrlgit-ui/src/modals/command_palette.rs::pr_create__the_palette_finds_it_by_gitlabs_name`
   (found by GitLab's name), `remotes.rs::e2e_forge_pull_requests_listing_and_checkout`,

@@ -245,6 +245,7 @@ fn file_diff_cli_bytes(
                 "--no-color",
                 "--no-ext-diff",
                 "--no-index",
+                "--",
                 "/dev/null",
                 file_path,
             ],
@@ -302,6 +303,55 @@ pub fn get_change_diff_in_encoding(
     };
     Ok(crate::encoding::decode_diff(&bytes, encoding))
 }
+
+/// Whether the change of `file` has bytes that are not UTF-8, `diff` being what [`get_change_diff`]
+/// gave of it: its letters there are not the file's, so a patch made from them would write others
+/// (U+FFFD, `EF BF BD`) in the index or the file. A file may also hold that very character, in good
+/// UTF-8: only a diff that shows one is asked of `git diff` again, for its bytes.
+pub fn change_is_not_utf8(root: &str, source: &DiffSource, file: &FileChange, diff: &str) -> bool {
+    if !diff.contains(char::REPLACEMENT_CHARACTER) {
+        return false;
+    }
+    let bytes = match file.old_path.as_deref() {
+        Some(old_path) => renamed_file_diff_cli_bytes(root, source, old_path, &file.path),
+        None => file_diff_cli_bytes(root, source, &file.path, &file.status),
+    };
+    // Not read: taken as not, which only keeps the lines from being staged one by one.
+    bytes.map_or(true, |bytes| std::str::from_utf8(&bytes).is_err())
+}
+
+/// Refuses a patch of single lines or of a hunk of a file that is not UTF-8
+/// ([`change_is_not_utf8`]): the window offers none there, and whatever asks for one all the same
+/// must not write bytes the file never had. `staged`: a patch of the staged changes.
+pub(super) fn refuse_patch_of_other_bytes(root: &str, patch: &str, staged: bool) -> AppResult<()> {
+    if !patch.contains(char::REPLACEMENT_CHARACTER) {
+        return Ok(());
+    }
+    let Some(path) = super::patch::patched_path(patch) else {
+        return Ok(());
+    };
+    let source = if staged {
+        DiffSource::Staged
+    } else {
+        DiffSource::Unstaged
+    };
+    let not_utf8 = |status: &str| {
+        file_diff_cli_bytes(root, &source, &path, status).map_or(Some(true), |bytes| {
+            (!bytes.is_empty()).then(|| std::str::from_utf8(&bytes).is_err())
+        })
+    };
+    // No difference from the index: a file git does not track yet.
+    if not_utf8("").or_else(|| not_utf8("?")).unwrap_or(false) {
+        return Err(AppError::Refused(format!(
+            "Nothing was changed: '{path}' is not UTF-8. {LINES_NEED_UTF8}"
+        )));
+    }
+    Ok(())
+}
+
+/// Why single lines and hunks of a file in another encoding are not staged, unstaged nor
+/// discarded, and what is there instead.
+pub const LINES_NEED_UTF8: &str = "Staging, unstaging or discarding single lines or hunks needs a UTF-8 file: use Stage, Unstage or Discard of the whole file";
 
 pub(super) fn lossy_utf8(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())

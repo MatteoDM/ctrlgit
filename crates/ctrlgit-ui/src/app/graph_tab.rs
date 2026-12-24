@@ -726,7 +726,10 @@ impl CtrlGitApp {
                     }
                     // A gitlink's lines are commits, not text: no line of them is staged or
                     // discarded (`git apply` of one changes nothing in the working tree, M24).
-                    let has_text_selection = is_working_tree && !is_hex && !is_image && !gitlink && sel_count > 0;
+                    let has_text_selection = is_working_tree && !is_hex && !is_image && !gitlink && sel_count > 0
+                        && !self.diff_lines_off().is_some_and(|off| {
+                            off.everywhere || self.inspector_state.diff_selection.selected_other_bytes
+                        });
                     // What applies to what is shown stays lit, the rest stays in its place.
                     let diff_shown = self.diff_shown();
                     let text_diff_shown = diff_shown && !is_hex;
@@ -1115,9 +1118,10 @@ impl CtrlGitApp {
                         // With whitespace changes hidden, the lines are mapped back to the real diff.
                         // A gitlink's diff has no hunk buttons nor lines to pick: its row's Stage,
                         // and Discard (Discard Submodule Changes… for work inside), are its own.
-                        let selectable = self.inspector_state.is_working_tree
-                            && !gitlink
-                            && self.diff_encoding.is_none_or(|name| name == ctrlgit_core::encoding::UTF8);
+                        // Nor the hunks that show bytes that are not UTF-8: the patch would
+                        // write others (until the patch is made from the file's own).
+                        let selectable = self.inspector_state.is_working_tree && !gitlink;
+                        let lines_off = self.diff_lines_off();
                         if let Some(sub) = &work_inside {
                             // At another commit too: the work inside above the commit's diff.
                             if let Some(action) = super::submodules::render_work_inside_submodule(ui, sub, false, &self.repo_root) {
@@ -1138,6 +1142,7 @@ impl CtrlGitApp {
                                 whitespace_only_hidden: self.diff_whitespace_hidden.as_ref().is_some_and(|(shown, raw, _)| {
                                     shown.trim().is_empty() && !raw.trim().is_empty()
                                 }),
+                                lines_off,
                             },
                         ) {
                             diff_action = Some(act);
@@ -1976,6 +1981,13 @@ impl CtrlGitApp {
 const WELCOME_RECENT_REPOS: usize = 8;
 
 impl CtrlGitApp {
+    /// The branch checked out as the window shows it: the one a click means.
+    pub(super) fn branch_shown(&self) -> Option<String> {
+        self.repo_state
+            .as_ref()
+            .and_then(|repo| repo.branch.clone())
+    }
+
     /// Commits `message` (the commit box, Ctrl+Enter or the command palette), then pushes when
     /// `push`. Queued behind any staging still running, so it commits exactly what was staged
     /// before the click.
@@ -2000,7 +2012,7 @@ impl CtrlGitApp {
         let follow_up = JobFollowUp::Commit {
             summary,
             description,
-            push,
+            push: self.branch_shown().filter(|_| push),
         };
         let gpg_sign_opt = if gpg_sign {
             Some(true)

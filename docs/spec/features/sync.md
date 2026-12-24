@@ -395,7 +395,8 @@ never forcing silently.
   writes on its standard error) and recorded among the remote's tags, their commits read in one `git rev-parse`
   (`remote_tags::remember_remote_tags`, one write of the list).
 - **Uses**: `sync.pull`, `compare.range-diff`, `sync.integrate-and-replace`, `sync.force-push`.
-- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::a_push_refused_after_a_rewrite_here_is_explained_and_replaces_the_old_version`,
+- **Tested by**: `crates/ctrlgit-core/tests/replay_with_staged_changes.rs::sync_push_refused__integrating_several_with_something_staged_keeps_it`,
+  `crates/ctrlgit-core/tests/test_push_ops.rs::a_push_refused_after_a_rewrite_here_is_explained_and_replaces_the_old_version`,
   `test_push_ops.rs::a_push_refused_for_a_colleagues_commit_is_explained_as_theirs`,
   `test_push_ops.rs::replacing_refuses_when_the_remote_moved_since_the_last_fetch_until_it_is_fetched`,
   `test_push_ops.rs::sync_push_refused__the_report_of_a_push_names_only_the_refs_git_updated`,

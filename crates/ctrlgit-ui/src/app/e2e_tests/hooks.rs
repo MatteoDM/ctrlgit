@@ -1232,7 +1232,7 @@ fn e2e_a_push_retry_never_pushes_a_branch_checked_out_since() {
                 label,
                 follow_up,
                 job,
-            } = create_branch_job("topic", "HEAD~1", false).expect("a job");
+            } = create_branch_job("topic", "HEAD~1", true, false).expect("a job");
             d.app.queue_local_job(&label, follow_up, job);
             d.run_until("the branch", |app| {
                 idle(app)

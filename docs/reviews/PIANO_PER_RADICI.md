@@ -14,14 +14,16 @@ contro-verificati, tutti confermati). La caccia non è finita, e i numeri si muo
 
 | | Chiusi | In tutto |
 | :--- | ---: | ---: |
-| La 0.35, se entrano tutte le correzioni proposte | 14 | 14 (8 %) |
-| Blocco A1, fasi 1–5 | 54 | 68 (41 %) |
-| Blocco A2, fasi 6–10 | 44 | 112 (67 %) |
-| Blocco B, fasi 11–16 | 39 | 151 (91 %) |
-| Fuori, con il motivo | 15 | 166 |
+| La 0.35, con le correzioni aggiunte da Matteo lo stesso giorno | 18 | 18 (11 %) |
+| Blocco A1, fasi 1–5 | 51 | 69 (42 %) |
+| Blocco A2, fasi 6–10 | 44 | 113 (68 %) |
+| Blocco B, fasi 11–16 | 39 | 152 (92 %) |
+| Fuori, con il motivo | 14 | 166 |
+
+FUZZFILES-1 e 2, BIGREPO-1, FUZZREFS-1, USCITE-1, SCIMMIA-1 e CINQUEB-1, 2 e 3, trovati nel pomeriggio, non sono fra i 166.
 
 Il conto è sugli identificativi: alcuni sono lo stesso difetto trovato due volte. Quale va in quale fase è nell'appendice. È una
-previsione: 25 dei 54 del blocco A1 stanno nelle fasi 2 e 4, che vanno ancora studiate.
+previsione: 23 dei 51 del blocco A1 stanno nelle fasi 2 e 4, che vanno ancora studiate.
 
 **Parole usate.** S, M, L: taglia di una fase (piccola, media, grande). *Autostash*: le modifiche messe da parte prima di
 un'azione e rimesse dopo. *Guardiano*: un test che legge i sorgenti e fallisce se un punto nuovo salta il controllo.
@@ -79,8 +81,9 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 - *Guardiano*: ogni comando che muove la storia passa dal controllo, o sta fra le eccezioni.
 
 **Fase 2, azione interrotta.** Prima uno studio, perché le cause sono vicine ma non una sola.
-- *Oggi*: *Cancel* mentre gira un hook, un pull fermato o un rebase che non parte lasciano le modifiche fuori dai file, senza dire dove
-  sono. Una scrittura fallita tronca il file. *Find dropped stashes*, su cui conta il recupero, può smettere di funzionare.
+- *Oggi*: un pull fermato o un rebase che non parte lasciano le modifiche fuori dai file, senza dire dove
+  sono. Il *Cancel* mentre gira un hook è già nella 0.35: su Linux e macOS l'hook rimette le modifiche, su Windows il
+  messaggio nomina la patch. Una scrittura fallita tronca il file. *Find dropped stashes*, su cui conta il recupero, può smettere di funzionare.
 - *Dopo*: il lavoro è al suo posto, oppure il messaggio nomina dove si trova e come riaverlo. Si comincia da *Find dropped stashes*.
 
 **Fase 3, leggere prima di scartare.**
@@ -97,7 +100,8 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 **Fase 5, perdite non guardate.**
 - *Oggi*: il fetch automatico può cancellare tag e rami che esistono solo qui; un checkout con `submodule.recurse` cancella le modifiche
   nel sottomodulo; *Apply Patch* scrive sopra un file non tracciato; *Discard all* cancella ciò che si salva mentre lavora; *Restore* e
-  *Remove File* tolgono più di ciò che nominano.
+  *Remove File* tolgono più di ciò che nominano. Con lo sparse checkout acceso, merge, fast-forward, pull, rebase, cherry-pick,
+  bisect, *Reset Local* e *stash apply* scrivono sopra un file non tracciato (checkout, *Undo* e *Redo* sono già nella 0.35).
 - *Dopo*: ognuna rifiuta, o nomina ciò che va via. Dopo il Cestino nessun `clean` dei file non tracciati.
 
 ## Blocco A2: il resto di ciò che si perde
@@ -216,16 +220,16 @@ Gli identificativi sono quelli della caccia. Finché il suo rapporto non è nel 
 
 | Fase | Difetti | I primi test |
 | :--- | :--- | :--- |
-| 0.35 | UNDO-1, CHECKOUT-1, UNDO-4, CHECKOUT-3, CHECKOUT-4, PICKAPPLY-6, PICKAPPLY-7, UIRACE-1, CONFLICT-1, STAGELINES-1, DISCARD-1, OPERATION-1, WORKTREE-1, ALTRUI-1 | nelle schede della caccia |
-| 1 | STAGELINES-5, STASHSAVE-2, STASHSAVE-3, RESET-3, OPERATION-2, OPERATION-3, ALTRUI-2, ALTRUI-3b, UIRACE-7, CHECKOUT-6, CANCEL-3, SUBMODULE-2, REBASE-1 | `changes_unstage_all__keeps_the_merge_in_progress`, `stash_save__is_refused_during_a_merge`, `operation_skip__is_off_at_an_edit_stop_and_says_why`, `operation_abort__names_the_commits_made_at_the_stop`, `stash_save__asks_nothing_with_no_operation` |
-| 2 | STASHAPPLY-1, CANCEL-1, CANCEL-2, REBASE-2, MERGEPULL-1, MERGEPULL-2, FORGEHOOKS-1, FORGEHOOKS-2, FORGEHOOKS-4, ALTRUI-15, PICKAPPLY-3, EDITOR-3, CONFLICT-7, STAGELINES-7, RESTOREFILE-7, DISCARD-6 | li dice lo studio; di certo `reflog_lost_commits__works_when_the_remote_head_dangles`, `sync_pull__stopped_midway_puts_the_changes_in_the_stash_list`, `commit_create__cancelled_during_a_hook_says_where_the_changes_are` |
+| 0.35 | UNDO-1, CHECKOUT-1, UNDO-4, CHECKOUT-3, CHECKOUT-4, PICKAPPLY-6, PICKAPPLY-7, UIRACE-1, CONFLICT-1, STAGELINES-1, DISCARD-1, OPERATION-1, WORKTREE-1, ALTRUI-1, ALTRUI-3b, ALTRUI-9, ALTRUI-15, FORGEHOOKS-1, FUZZFILES-2, FUZZREFS-1, USCITE-1, SCIMMIA-1, CINQUEB-1, di FUZZFILES-1 il checkout con *Undo* e *Redo*, e di BIGREPO-1 l'avviso con il rifiuto | nelle schede della caccia |
+| 1 | STAGELINES-5, STASHSAVE-2, STASHSAVE-3, RESET-3, OPERATION-2, OPERATION-3, ALTRUI-2, UIRACE-7, CHECKOUT-6, CANCEL-3, SUBMODULE-2, REBASE-1 | `changes_unstage_all__keeps_the_merge_in_progress`, `stash_save__is_refused_during_a_merge`, `operation_skip__is_off_at_an_edit_stop_and_says_why`, `operation_abort__names_the_commits_made_at_the_stop`, `stash_save__asks_nothing_with_no_operation` |
+| 2 | STASHAPPLY-1, CANCEL-1, CANCEL-2, REBASE-2, MERGEPULL-1, MERGEPULL-2, FORGEHOOKS-2, FORGEHOOKS-4, PICKAPPLY-3, EDITOR-3, CONFLICT-7, STAGELINES-7, RESTOREFILE-7, DISCARD-6 | li dice lo studio; di certo `reflog_lost_commits__works_when_the_remote_head_dangles`, `sync_pull__stopped_midway_puts_the_changes_in_the_stash_list` |
 | 3 | ALTRUI-14, ALTRUI-8, RESET-1, REBASE-9, SETTINGS-3 | `changes_discard_all__a_broken_branch_ref_is_refused_and_nothing_changes`, `changes_discard_all__before_the_first_commit_still_works`, `reset_hard__a_repository_without_its_git_folder_is_refused` |
 | 4 | STAGELINES-2, STAGELINES-3, STAGELINES-4, STAGELINES-9, ALTRUI-11, ALTRUI-13, STASHSAVE-4, CONFLICT-2, RESTOREFILE-1, STASHAPPLY-5 | li dice lo studio: per ogni caso, il confronto con git |
-| 5 | PICKAPPLY-4, CHECKOUT-2, RESET-5, DISCARD-2, DISCARD-4, DISCARD-7, PUSH-1, RESTOREFILE-2, RESTOREFILE-3, RESTOREFILE-4, RESTOREFILE-6 | `branch_checkout__recurse_refuses_over_submodule_changes`, `patch_apply__no_three_way_over_an_untracked_file`, `sync_background_fetch__keeps_what_exists_only_here` |
+| 5 | PICKAPPLY-4, CHECKOUT-2, RESET-5, DISCARD-2, DISCARD-4, DISCARD-7, PUSH-1, RESTOREFILE-2, RESTOREFILE-3, RESTOREFILE-4, RESTOREFILE-6, FUZZFILES-1 (il resto) | `branch_checkout__recurse_refuses_over_submodule_changes`, `patch_apply__no_three_way_over_an_untracked_file`, `sync_background_fetch__keeps_what_exists_only_here` |
 | 6 | WORKTREE-2, WORKTREE-3, WORKTREE-4, WORKTREE-5, WORKTREE-6, CHECKOUT-8, OPERATION-7, PICKAPPLY-8, SUBMODULE-1, SUBMODULE-4, REFS-3, REFS-4 | `worktree_remove__names_the_unpushed_commits_of_its_submodules`, `worktree_prune__asks_and_lists_what_it_forgets`, `branch_checkout__says_the_commits_left_on_no_branch`, `worktree_remove__asks_nothing_more_when_nothing_goes` |
 | 7 | SETTINGS-1, UIRACE-4, OPERATION-5, OPERATION-6, COMMIT-4, ALTRUI-4, ALTRUI-6 | `app_quit__the_messages_of_every_tab_are_in_the_history_file`, `operation_continue__a_merge_refused_by_a_hook_keeps_the_typed_message` |
 | 8 | CONFLICT-3, CONFLICT-4, CONFLICT-6, CONFLICT-14, STAGELINES-6 | `conflict_merge_tool__resolved_in_a_terminal_keeps_the_unsaved_output`, `changes_stage_all__with_picks_not_saved_stages_nothing` |
-| 9 | PICKAPPLY-1, PICKAPPLY-2, UNDO-2, REBASE-3, MERGEPULL-4, STASHAPPLY-4 | `branch_checkout__names_an_ignored_file_before_writing_over_it`, `branch_checkout__asks_nothing_when_the_content_is_the_same`, `bisect_stop__gives_the_ignored_file_back` |
+| 9 | PICKAPPLY-1, PICKAPPLY-2, UNDO-2, REBASE-3, MERGEPULL-4, STASHAPPLY-4, BIGREPO-1 (per intero: i file ignorati delle cartelle tolte elencati, chiesti e messi nel Cestino) | `branch_checkout__names_an_ignored_file_before_writing_over_it`, `branch_checkout__asks_nothing_when_the_content_is_the_same`, `bisect_stop__gives_the_ignored_file_back` |
 | 10 | UNDO-3, MERGEPULL-5, STAGELINES-8, RESET-2, RESET-4, PICKAPPLY-10, STASHAPPLY-3, CHECKOUT-5, CHECKOUT-7, REFS-5, REBASE-10, DISCARD-3, RESTOREFILE-5, RESTOREFILE-8 | `changes_unstage__names_a_version_only_in_the_index`, `changes_unstage__asks_nothing_when_the_file_has_the_lines`, `stash_pop__keeps_the_stash_when_the_index_cannot_come_back` |
 | 11 | STATUSREAD-2, STASHSAVE-1, STASHAPPLY-2, REFS-6 | `repo_refresh__a_part_git_cannot_read_is_named_not_empty`, `graph_show__a_new_repository_is_still_empty_with_no_error` |
 | 12 | UIRACE-3, UIRACE-5, UIRACE-6, COMMIT-2, COMMIT-3, COMMIT-6, ALTRUI-7, ALTRUI-12, UNDO-6, FORGEHOOKS-6, PUSH-2, PUSH-3, PUSH-4 | `commit_amend__e2e_never_rewrites_the_commit_of_a_branch_checked_out_since`, `branch_delete__forced_keeps_a_branch_moved_since_the_question`, `stash_pop__e2e_a_double_click_pops_one_stash` |
@@ -233,7 +237,7 @@ Gli identificativi sono quelli della caccia. Finché il suo rapporto non è nel 
 | 14 | MERGEPULL-3, MERGEPULL-6, REBASE-7, OPERATION-4, ALTRUI-3, PUSH-9, UNDO-5, STASHAPPLY-6, STASHAPPLY-7, STASHAPPLY-8, SUBMODULE-3, SUBMODULE-6, CONFLICT-5, UIRACE-8, UNDO-9, FORGEHOOKS-3, FORGEHOOKS-5 | `merge_into_current__already_merged_says_nothing_to_merge`, `sync_pull__an_autostash_in_conflict_is_said`, `facts__an_unread_repository_never_says_done_or_nothing` |
 | 15 | COMMIT-5, REFS-2, SETTINGS-2, SETTINGS-4, REBASE-8, ALTRUI-5, EDITOR-1 | `commit_reword__refused_by_git_opens_again_with_the_text`, `rebase_interactive__a_plan_refused_before_starting_comes_back` |
 | 16 | nessuno della caccia | `compare_read_diffs__e2e_a_diff_git_refuses_is_said_and_can_be_retried`, `repo_reopen_tabs__a_disk_away_keeps_its_tab_and_category` |
-| sicurezza | EDITOR-2, PICKAPPLY-5, ALTRUI-9, ALTRUI-10, WINDOWS-1 |  |
+| sicurezza | EDITOR-2, PICKAPPLY-5, ALTRUI-10, WINDOWS-1 |  |
 | riscritture | REBASE-4, REBASE-5, REBASE-6 |  |
 | codifica dei messaggi | COMMIT-1, COMMIT-7, PICKAPPLY-9, REFS-1 |  |
 | isolati | STASHSAVE-5, SUBMODULE-5, STATUSREAD-1 |  |
