@@ -285,6 +285,8 @@ Tra parentesi, i client che ce l'hanno.
      a git): senza `--recursive` 2 → 27 ms su Linux e 24 → 229 ms su Windows, dove git ne impiega 5 400; con, 248 → 219 ms
      e 2,3 → 1,8 s. Un comando git, come prima. **Resta fuori**: un commit
      spinto fra il controllo e il fetch della CLI; ciò che fa un comando dell'utente in `submodule.<name>.update`.
+     **Allargato da Matteo lo stesso giorno** a merge, pull, rebase, cherry-pick, revert, stash e bisect, in un commit suo:
+     voce *Merge, pull, rebase, cherry-pick e bisect sopra un gitlink*, sotto.
   6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
 
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
@@ -610,8 +612,8 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
       *nothing was done* direbbe meglio. Senza test: *Reload* risposto da un'altra scheda e il ramo *no longer shows it*.
     **Fatto quando** ognuna ha un test o la scheda dice il limite. **S** ciascuna.
   - [x] **I5, il resto** — fatto il 24/12/2026 (*La 0.35*, punto 5b): *Check Out Pull Request* con la CLI del servizio e
-    ogni aggiornamento dei sottomoduli rifiutano come un checkout. Resta la voce *Merge, pull, rebase, cherry-pick e
-    bisect sopra un gitlink*.
+    ogni aggiornamento dei sottomoduli rifiutano come un checkout; e con loro merge, rebase e le altre (voce *Merge, pull,
+    rebase, cherry-pick e bisect sopra un gitlink*).
   - [x] **I6 e I7, il resto** — fatto il 23/12/2026 (*La 0.35*, punto 5), con la voce *Un repository annidato che diventa
     sottomodulo*. I casi del rapporto di V sono chiusi anche senza la riga sul fetch automatico.
   - **I9, il resto**: l'Undo di un reset misto in uno sparse checkout, se il commit tocca file dentro e fuori dal cono.
@@ -1868,20 +1870,18 @@ Pull request e CI (dallo stesso piano):
     chiede con *Force*, e il dialogo lo dice. **Fatto quando** Matteo decide se il dialogo debba
     nominare i repository annidati dentro (lettura del guard) o se resta così, e la voce va nei
     *Limiti noti*.
-- [ ] **Merge, pull, rebase, cherry-pick e bisect sopra un gitlink: il repository va come nel
-  checkout** (trovato dalla fase 1b della 0.34, 16/12/2026, provato con git 2.56 per `merge
-  --ff-only`): dove `HEAD` ha un gitlink e il commit d'arrivo un file (a quel percorso o in una
-  cartella sopra), git cancella la cartella con il repository, il suo `.git` e il lavoro non
-  committato, e non dice niente. La fase 1b lo rifiuta per ogni checkout, `reset --keep` (drop,
-  Undo, Redo) e il fast-forward del checkout di un ramo remoto
-  (`working_tree_guard::refuse_repositories_a_move_deletes`, chiamata da `checkout_step`); non per
-  `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `stash apply` né per i passi di `bisect`
-  (il commit lo sceglie git). La guida lo dice. Il punto 5b della 0.35 non la chiude: ha lasciato pronti il
-  controllo fra due commit qualsiasi (`refuse_repositories_deleted`) e quello di un fast-forward
-  (`refuse_repositories_a_fast_forward_deletes`). Con git 2.35.8 anche `rebase` con `submodule.recurse` muove i
-  sottomoduli e cancella ciò che hanno dentro; da 2.39.5 in poi no. **Fatto quando** ognuna rifiuta prima di git
-  nominando il repository (per merge e rebase il commit d'arrivo non è uno solo: servono i commit
-  della serie), con un test per ciascuna. **M.**
+- [x] **Merge, pull, rebase, cherry-pick e bisect sopra un gitlink: il repository va come nel
+  checkout** — fatto il 24/12/2026 (*La 0.35*, punto 5b, allargato da Matteo lo stesso giorno): anche `revert`, `stash
+  apply` e `pop`, *Continue*, *Skip* e *Abort*. Il controllo sta in un punto solo (`over_repositories.rs`, chiamato da
+  `git::exec`) e segue commit per commit che cosa git farebbe di quelle cartelle; copre anche *Branch from Stash* e le
+  patch applicate come commit (`git am --3way`). Un test lo confronta con git su storie a caso: 20 157 operazioni con
+  git 2.56 e circa 3 300 con ognuna di 2.35.8, 2.39.5 e 2.45.4, nessuna differenza. **Tempi** (600 sottomoduli, Linux):
+  un merge 142 → 148 ms, un cherry-pick 61 → 66 ms, un rebase di 100 commit 313 → 331 ms e uno di 1000 2,42 → 2,51 s,
+  senza processi git in più; un pull con un sottomodulo estratto va a passi, con 2 processi in più se fa un merge e 6 se
+  fa un rebase.
+  **Resta**: con git 2.35.8 `rebase` con `submodule.recurse` muove i sottomoduli e cancella ciò che hanno dentro (da
+  2.39.5 in poi no); un bisect limitato ad alcuni percorsi, che CtrlGit non avvia, può rifiutare un passo di troppo, e
+  così un merge fra due rami che si sono già uniti l'un l'altro con git prima della 2.38.
 - [ ] **Un clone in una cartella ignorata dove il ramo ha un file** (contro-revisione della fase
   1b della 0.34, 16/12/2026, provato con git 2.56; vale anche dentro un sottomodulo e per *Check Out Pull
   Request*, che dal punto 5b della 0.35 guardano gli stessi gitlink): dove `HEAD` non ha un gitlink, un clone in una

@@ -83,7 +83,8 @@ pub use tag::*;
 pub use tools::*;
 pub use undo::*;
 pub(crate) use working_tree_guard::{
-    refuse_repositories_a_fast_forward_deletes, refuse_repositories_deleted,
+    holds_a_repository_in, refuse_repositories_a_fast_forward_deletes, refuse_repositories_deleted,
+    repositories_deleted,
 };
 pub use working_tree_preview::*;
 pub use worktree::*;

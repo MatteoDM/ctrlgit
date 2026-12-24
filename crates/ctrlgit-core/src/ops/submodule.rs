@@ -139,19 +139,6 @@ pub(crate) fn shows_submodules(root: &Path) -> bool {
             .is_none_or(|gitlinks| !gitlinks.is_empty())
 }
 
-/// Whether git updates the submodules of `root` with a pull, and could delete a repository in one:
-/// one checked out has a repository at a gitlink of its own. The setting, and with it on the index
-/// of `root` and of each submodule, in process.
-pub(super) fn a_pull_may_delete_repositories(root: &str) -> bool {
-    git_moves_submodules(root)
-        && index_gitlinks_with_ids(root).iter().any(|(path, _)| {
-            let folder = Path::new(root).join(path);
-            crate::git::parse::is_path_inside(path)
-                && folder.join(".git").exists()
-                && has_repositories(&folder.to_string_lossy())
-        })
-}
-
 /// Whether a gitlink of the index at `sub` has a repository in its folder.
 pub(crate) fn has_repositories(sub: &str) -> bool {
     !repositories_at_gitlinks(sub).is_empty()
@@ -745,6 +732,37 @@ pub(super) fn index_gitlinks_with_ids(root: &str) -> Vec<(String, String)> {
         .unwrap_or_default()
 }
 
+/// Every gitlink of the index at `root`, those in conflict too, `(path, commit)`, once each: at our
+/// side's commit when it has one.
+pub(crate) fn index_gitlinks_in_conflict_too(root: &str) -> Vec<(String, String)> {
+    let in_process = crate::git::inproc::enabled()
+        .then(|| crate::git::inproc_state::index_gitlinks_at_every_stage(root).ok())
+        .flatten();
+    let links = in_process.unwrap_or_else(|| {
+        let listed = git_exec(root, &["ls-files", "-s", "-z"]).unwrap_or_default();
+        (0..=3)
+            .flat_map(|stage: u32| {
+                let of_stage = gitlinks_listed(&listed, &stage.to_string());
+                of_stage
+                    .into_iter()
+                    .map(move |(path, id)| (path, id, stage))
+            })
+            .collect()
+    });
+    let mut by_path: std::collections::BTreeMap<String, (u32, String)> = Default::default();
+    for (path, id, stage) in links {
+        let ours_first = |stage: u32| if stage == 2 { 0 } else { stage + 1 };
+        let kept = by_path.entry(path).or_insert_with(|| (stage, id.clone()));
+        if ours_first(stage) < ours_first(kept.0) {
+            *kept = (stage, id);
+        }
+    }
+    by_path
+        .into_iter()
+        .map(|(path, (_, id))| (path, id))
+        .collect()
+}
+
 /// The gitlinks of `commit`'s tree in the repository at `root`, `(path, commit)`: one `git
 /// ls-tree -r`; `None` when the commit is not there yet (the update fetches it).
 fn tree_gitlinks(root: &str, commit: &str) -> Option<Vec<(String, String)>> {
@@ -793,7 +811,7 @@ fn head_in_files(root: &str) -> Option<String> {
 
 /// The commit checked out in the repository at `root`, `None` on an unborn branch or when it
 /// can't be read.
-pub(super) fn head_of(root: &str) -> Option<String> {
+pub(crate) fn head_of(root: &str) -> Option<String> {
     if let Some(id) = head_in_files(root) {
         return Some(id);
     }

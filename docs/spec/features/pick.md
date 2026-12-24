@@ -46,7 +46,7 @@ can be reordered, reworded, squashed or dropped.
   common ancestor, excluded as `^<base>^@`, which every git reads on its standard input.
 - **Thread**: *background* (reads with `read_then`; the run on the repository's serial worker, cancellable).
 - **Danger**: None: new commits are added on top of `HEAD`; uncommitted changes are stashed and put back
-  (`--autostash`).
+  (`--autostash`). A repository where a commit puts a file refuses it, as `merge.into-current`.
 - **Undo**: not by `undo.undo`: the last entry is a rebase (*Cannot undo "rebase (finish)" …*) or a cherry-pick
   (*Cannot undo "cherry-pick" …*); `reset.to-commit` on the commit before moves the branch back.
 - **After**: **Cherry-picked N commits onto <branch>.** (the commits HEAD has that it had not before, one `git rev-list`
@@ -73,7 +73,9 @@ can be reordered, reworded, squashed or dropped.
 - **Settings**: `ctrlgit.cherryPick.promptConfirmation` (default on: review in the editor first; off: the plan runs
   as listed), `ctrlgit.git.skipHooksWhenReplaying`.
 - **Uses**: `rebase.interactive`, `operation.panel`, `operation.continue-operation`, `operation.abort`.
-- **Tested by**: `tests/ops_workflows_e2e.rs::interactive_cherry_pick_reorders_rewords_squashes_and_drops_onto_head`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::pick_cherry_pick__counts_a_file_over_a_folder_left_ignored`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::pick_cherry_pick__refuses_a_commit_that_puts_a_file_where_a_repository_is`,
+  `tests/ops_workflows_e2e.rs::interactive_cherry_pick_reorders_rewords_squashes_and_drops_onto_head`,
   `tests/ops_workflows_e2e.rs::a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent`,
   `tests/interactive_rebase_onto.rs::an_interactive_cherry_pick_of_900_commits_is_planned_in_four_short_commands`,
   `app/e2e_tests/diffs.rs::e2e_rebase_editor_cherry_picks_selected_commits_dropping_one`,
@@ -128,7 +130,8 @@ side to keep.
 - **Plan**: `git revert --no-edit <commits, newest first in the graph's order>`; with a merge `git revert --no-edit
   -m <parent> <commits>`; `--stdin` with the hashes on standard input when they exceed the command-line budget.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
-- **Danger**: None: new commits are added; git refuses when uncommitted changes are in the way.
+- **Danger**: None: new commits are added; git refuses when uncommitted changes are in the way. A
+  repository where the revert brings a file back refuses it, as `merge.into-current`.
 - **Undo**: not by `undo.undo` (*Cannot undo "revert": only a commit, an amend, a reset, a checkout or a drop of
   commits can be undone. Use Reset on a commit of the graph to move the branch.*); `reset.to-commit` removes the
   revert commits.
@@ -138,7 +141,8 @@ side to keep.
   is a merge: choose which parent's side to keep to revert it.* or *Merge <short hash> has N parents, not M.*
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying`.
 - **Uses**: `operation.panel`, `operation.continue-operation`, `operation.skip`, `operation.abort`.
-- **Tested by**: `tests/ops_workflows_e2e.rs::commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selection`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::pick_revert__refuses_to_bring_back_a_file_where_a_repository_is`,
+  `tests/ops_workflows_e2e.rs::commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selection`,
   `tests/ops_workflows_e2e.rs::a_merge_commit_is_reverted_or_cherry_picked_against_the_chosen_parent`,
   `tests/ops_workflows_e2e.rs::history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo`,
   `tests/interactive_rebase_onto.rs::a_revert_of_900_commits_runs_with_short_command_lines`,

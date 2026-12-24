@@ -40,6 +40,7 @@ Switches the working tree to another local branch from the graph, the sidebar or
   *Check Out Pull Request* (`pr.checkout`) and, inside the submodules, every update of them (`submodule.update`). With
   `submodule.recurse` on git moves the submodules too, and what is in them goes the same way: the check looks inside
   those that move (`submodule::refuse_what_a_recursive_move_deletes`; with the setting off, one read of it, in process).
+  A merge, a rebase and the like look too, commit by commit: `merge.into-current`.
 - **Undo**: `undo.undo` checks the previous branch out again (the reflog's `checkout: moving from A to B`).
 - **After**: the status message *Checked out '<branch>'*; the label shows *Checking out '<branch>'…* while it runs.
 - **Refuses**: palette: "Open a repository first", "The repository has no commit yet", "Finish or abort the operation

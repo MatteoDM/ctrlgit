@@ -34,6 +34,8 @@ commits it with its author and message (`git am`).
   - as a commit: `git am [--3way] <patch>`.
 - **Thread**: background, a queued job (*Applying patch from <path>*).
 - **Danger**: None: git refuses a patch that does not fit, and a 3-way merge leaves conflicts to resolve.
+  As a commit, a patch that puts a file where a repository is refuses it, as `merge.into-current`: with `--3way` git
+  would delete the repository.
 - **Undo**: not by `undo.undo` for `git apply` (no `HEAD` move): discard the changes (`changes.discard`). A `git am`
   commit is refused by Undo with *Cannot undo "am": only a commit, an amend, a reset, a checkout or a drop of commits
   can be undone. …*: `reset.to-commit` takes it back. A `git am` stopped is skipped or aborted in the operation panel
@@ -49,7 +51,9 @@ commits it with its author and message (`git am`).
   a commit."; a 3-way merge stopped by unstaged changes: "… The 3-way merge was not tried: it needs the files the patch
   changes without unstaged changes. Stage or stash them, then apply the patch again."
 - **Uses**: `patch.check`, `conflict.list`, `conflict.restart`, `operation.skip`, `operation.abort`.
-- **Tested by**: `ctrlgit-core/tests/patch_files.rs::a_plain_diff_applied_as_a_commit_is_refused_before_git_am_runs`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::patch_apply__reads_the_patches_of_any_mailbox`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::patch_apply__refuses_a_patch_with_a_file_where_a_repository_is`,
+  `ctrlgit-core/tests/patch_files.rs::a_plain_diff_applied_as_a_commit_is_refused_before_git_am_runs`,
   `ctrlgit-core/tests/patch_files.rs::a_commit_applied_with_changes_staged_is_refused_before_git_am_starts`,
   `ctrlgit-core/tests/patch_files.rs::a_3_way_merge_that_leaves_conflicts_is_applied_and_says_so`,
   `ctrlgit-core/tests/patch_files.rs::a_3_way_merge_stopped_by_unstaged_changes_says_what_to_do`,

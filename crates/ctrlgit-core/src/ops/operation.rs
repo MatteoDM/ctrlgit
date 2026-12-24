@@ -586,6 +586,9 @@ fn continue_operation_with(
     message: Option<&str>,
     skip_hooks: bool,
 ) -> AppResult<()> {
+    if matches!(kind, "rebase" | "cherry-pick" | "revert") {
+        crate::over_repositories::before_going_on(root, kind, false)?;
+    }
     // Only when asked: a merge replays no commit, so the setting below is not about it.
     let merge_hooks = if skip_hooks {
         crate::git::exec::no_hooks_args(root)?
@@ -1485,6 +1488,7 @@ pub fn skip_operation(root: &str, kind: &str) -> AppResult<()> {
 
     match actual_kind {
         "rebase" | "cherry-pick" | "revert" | "am" => {
+            crate::over_repositories::before_going_on(root, actual_kind, true)?;
             let mut env = vec![("GIT_EDITOR", "true")];
             if actual_kind == "rebase" {
                 // A drop skipped to its end is still a drop, for Undo.

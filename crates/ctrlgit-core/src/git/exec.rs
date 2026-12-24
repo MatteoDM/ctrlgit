@@ -1630,6 +1630,8 @@ fn git_exec_raw<S: AsRef<str>>(
     let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
     if let Some(at) = subcommand_at(&str_args) {
         crate::trust_nested::before(repo_path, &str_args, at)?;
+        let edited = envs.iter().any(|(name, _)| *name == "GIT_SEQUENCE_EDITOR");
+        crate::over_repositories::before(repo_path, &str_args, at, stdin_data, edited)?;
     }
     let mut cmd = git_command(&git_bin, repo_path, &str_args, envs, prompts);
 

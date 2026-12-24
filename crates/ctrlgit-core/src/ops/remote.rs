@@ -852,9 +852,10 @@ pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<NotEn
 ///
 /// With a nested repository that runs commands of its own ([`crate::trust_nested`]) git is kept
 /// out of the submodules: the pull runs in steps (`ops::pull_steps`), and with
-/// `submodule.recurse` on the submodules are updated after it. So too when that update could delete
-/// a repository a submodule has in it, which git's would where the new commit has a file
-/// (`working_tree_guard::update_submodules` looks first). As git, a pull that rebases is then
+/// `submodule.recurse` on the submodules are updated after it. So too with a submodule checked out:
+/// what the fetch brought is looked at before it is merged, as git deletes the submodule's folder
+/// where a new commit has a file ([`crate::over_repositories`]), and the submodules before they are
+/// updated (`working_tree_guard::update_submodules`). As git, a pull that rebases is then
 /// refused with local commits that change one.
 fn run_pull(
     root: &str,
@@ -864,8 +865,8 @@ fn run_pull(
     remote: &str,
     from: Option<(&str, &str)>,
 ) -> AppResult<NotEntered> {
-    let in_steps = crate::trust_nested::has_nested(Path::new(root))
-        || super::submodule::a_pull_may_delete_repositories(root);
+    let top = Path::new(root);
+    let in_steps = crate::trust_nested::has_nested(top) || crate::over_repositories::has_some(top);
     let updates = in_steps && updates_submodules(root);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let before = fetch_head_written(root);

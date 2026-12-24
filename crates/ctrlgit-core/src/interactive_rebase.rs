@@ -1274,6 +1274,21 @@ fn run_interactive_rebase_as(
         args.insert(2, option);
     }
 
+    // Those dropped are not applied.
+    let applied: Vec<&str> = steps
+        .iter()
+        .filter(|step| step.action != RebaseAction::Drop)
+        .map(|step| step.hash.as_str())
+        .collect();
+    let onto = match target {
+        RebaseTarget::OntoHead => Some("HEAD"),
+        RebaseTarget::Branch { base } => base.as_deref(),
+        RebaseTarget::Onto { tip, .. } => Some(tip.as_str()),
+    };
+    // git starts after the first ones, when they stay as they are.
+    let as_they_are = fast_forwardable(steps, &stacked).min(applied.len());
+    crate::over_repositories::before_picks(Path::new(root), onto, &applied, as_they_are)?;
+
     let work_dir = rebase_work_dir(root)?;
     let _ = std::fs::remove_dir_all(&work_dir);
     std::fs::create_dir_all(&work_dir)?;

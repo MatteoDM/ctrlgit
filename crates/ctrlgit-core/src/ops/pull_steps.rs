@@ -1,8 +1,9 @@
 //! A pull in a repository with a nested one that runs commands of its own ([`crate::trust_nested`]),
-//! or whose submodules CtrlGit updates after it (`ops::remote::run_pull`), as the steps `git pull` takes itself (`builtin/pull.c`): its fetch, then the merge or the
+//! or with a submodule checked out ([`crate::over_repositories`]), as the steps `git pull` takes itself (`builtin/pull.c`): its fetch, then the merge or the
 //! rebase of `FETCH_HEAD`. In between CtrlGit looks whether the commit fetched has it as a
-//! submodule: git may enter it before the pull ends (an autostash put back ends with a `git
-//! status`), and `git pull` leaves no moment to look. Every other pull is `git pull`.
+//! submodule, git may enter it before the pull ends (an autostash put back ends with a `git
+//! status`), and whether it has a file where a repository is, which git deletes: `git pull` leaves
+//! no moment to look. Every other pull is `git pull`.
 //!
 //! Same result as `git pull`, reflog included: `tests/pull_steps_as_git.rs` compares the two, for
 //! each mode, setting and shape of history.
@@ -34,17 +35,22 @@ pub(super) struct Pull<'a> {
 pub(super) fn pull_in_steps(root: &str, pull: Pull<'_>, rebased: &mut bool) -> AppResult<String> {
     let args = pull.args;
     let autostash = pull_autostashes(root, pull.mode, pull.options);
-    if let Some(done) = in_steps(root, &pull, autostash, rebased) {
+    let mut fetched = false;
+    if let Some(done) = in_steps(root, &pull, autostash, rebased, &mut fetched) {
         return done;
     }
+    // What it merges, several branches at once: another way git ends by itself.
+    if fetched && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) {
+        let fetched = all_to_merge(&dirs.git_dir.join("FETCH_HEAD"));
+        crate::over_repositories::before_merging(Path::new(root), &fetched)?;
+    }
     // One git ends before it merges, or does its own way: without an autostash, which is what
-    // may enter a submodule at its end, whatever git's settings say.
-    let mut plain: Vec<&str> = args
-        .iter()
-        .copied()
-        .filter(|arg| *arg != "--autostash")
-        .collect();
-    plain.insert(1, "--no-autostash");
+    // may enter a submodule that runs commands of its own at its end, whatever git's settings say.
+    let mut plain: Vec<&str> = args.to_vec();
+    if crate::trust_nested::has_nested(Path::new(root)) {
+        plain.retain(|arg| *arg != "--autostash");
+        plain.insert(1, "--no-autostash");
+    }
     if pull.updates {
         // Updated after it, once looked at.
         plain.splice(0..0, ["-c", "submodule.recurse=false"]);
@@ -60,6 +66,7 @@ fn in_steps(
     pull: &Pull<'_>,
     autostash: bool,
     rebased: &mut bool,
+    has_fetched: &mut bool,
 ) -> Option<AppResult<String>> {
     let Pull {
         mode,
@@ -75,20 +82,7 @@ fn in_steps(
     {
         return None;
     }
-    let commit = |revision: &str| {
-        git_exec(
-            root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{revision}^{{commit}}"),
-            ],
-        )
-        .ok()
-        .map(|id| id.trim().to_string())
-    };
-    let head = commit("HEAD")?;
+    let head = head_of(root)?;
     let branch = current_branch_name(root);
     let plan = plan(root, mode, branch.as_deref())?;
     *rebased = plan.rebase.is_some();
@@ -123,12 +117,16 @@ fn in_steps(
     if let Some((remote, branch)) = from {
         fetch.extend([remote, branch]);
     }
-    let said = match git_exec(root, &fetch) {
+    // The remote branch's reflog has the pull, as git writes it.
+    let reflog = args.join(" ");
+    let action = [("GIT_REFLOG_ACTION", reflog.as_str())];
+    let said = match git_exec_env(root, &fetch, &action) {
         Ok(said) => said,
         Err(error) => return Some(Err(error)),
     };
+    *has_fetched = true;
     let fetched = to_merge(&git_dir.join("FETCH_HEAD"))?;
-    if commit("HEAD")? != head {
+    if head_of(root)? != head {
         // The fetch moved the branch checked out itself.
         return None;
     }
@@ -139,8 +137,7 @@ fn in_steps(
     ) {
         return Some(Err(refusal));
     }
-    let is_ancestor =
-        |a: &str, b: &str| git_exec(root, &["merge-base", "--is-ancestor", a, b]).is_ok();
+    let is_ancestor = |a: &str, b: &str| super::is_in_history_of(root, a, b);
     let can_fast_forward = is_ancestor(&head, &fetched);
     let mut fast_forward = plan.fast_forward;
     let mut rebase = plan.rebase;
@@ -183,11 +180,21 @@ fn in_steps(
             command
         }
     };
-    let reflog = args.join(" ");
     Some(
-        git_exec_env(root, &command, &[("GIT_REFLOG_ACTION", &reflog)])
+        git_exec_env(root, &command, &action)
+            .map_err(not_integrated)
             .map(|integrated| said + &integrated),
     )
+}
+
+/// Refused before it merges or rebases: the fetch is done.
+fn not_integrated(error: AppError) -> AppError {
+    match error {
+        AppError::Refused(why) => AppError::Refused(format!(
+            "Fetched, and nothing was pulled into the branch: {why}"
+        )),
+        error => error,
+    }
 }
 
 /// Whether a commit `head` has and `upstream` does not changes a submodule, which git does not
@@ -263,16 +270,22 @@ fn plan(root: &str, mode: PullMode, branch: Option<&str>) -> Option<Plan> {
 
 /// The one commit `FETCH_HEAD` says to merge; `None` for none, or several.
 fn to_merge(fetch_head: &Path) -> Option<String> {
-    let text = std::fs::read(fetch_head).ok()?;
+    let mut commits = all_to_merge(fetch_head).into_iter();
+    let commit = commits.next()?;
+    commits.next().is_none().then_some(commit)
+}
+
+/// The commits `FETCH_HEAD` says to merge.
+fn all_to_merge(fetch_head: &Path) -> Vec<String> {
+    let text = std::fs::read(fetch_head).unwrap_or_default();
     let text = String::from_utf8_lossy(&text);
-    let mut commits = text.lines().filter_map(|line| {
+    let for_merge = |line: &str| {
         let mut fields = line.split('\t');
         let id = fields.next()?;
         (fields.next()? != "not-for-merge" && crate::git::inproc_cache::is_object_id(id))
             .then(|| id.to_string())
-    });
-    let commit = commits.next()?;
-    commits.next().is_none().then_some(commit)
+    };
+    text.lines().filter_map(for_merge).collect()
 }
 
 /// What a pull that rebases gives `git rebase` as the upstream (`get_rebase_newbase_and_upstream`):

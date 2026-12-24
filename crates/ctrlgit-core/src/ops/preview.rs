@@ -30,7 +30,7 @@ pub fn conflict_preview_unavailable(version: Option<(u32, u32, u32)>) -> Option<
 /// The merge of `ours` and `theirs` (commits, or trees with `base`) as `git merge-tree
 /// --write-tree` computes it, written nowhere but in the object store: the tree it gives and
 /// the paths left in conflict, as git lists them.
-fn merge_tree(
+pub(crate) fn merge_tree(
     root: &str,
     base: Option<&str>,
     ours: &str,

@@ -49,8 +49,12 @@ and stops if the section is missing.
   anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
   git checks it out, a submodule at any depth, from the sidebar, after a checkout, from its remote branch, and with
   `submodule.recurse` on, where a pull brings the commits and leaves the submodules. In a repository with a submodule
-  checked out, CtrlGit asks `gh`, `glab` or `az` for the pull request's commit before they check it out; merges, pulls,
-  rebases and cherry-picks still do not look for this.
+  checked out, CtrlGit asks `gh`, `glab` or `az` for the pull request's commit before they check it out.
+- **A merge, a pull, a rebase, a cherry-pick, a revert, a stash put back, a patch or a bisect no longer deletes a submodule's folder
+  where a commit on the way has a file**: git deleted it with the work in it, without a word, also where a later commit
+  had the submodule again. They are refused before anything moves, naming the repository and the commit, and so are
+  *Continue*, *Skip* and *Abort* of one that stopped; a pull says that it fetched and pulled nothing into the branch.
+  Submodules that move to another commit, arrive or go away are merged as before.
 - **A setting edited by hand twice in the same instant is read as it is on disk**: when the new value was as long as the
   old one, Git's configuration file kept its size and its time, and the old value was used until the next change.
 - **A JavaScript, HTML or Svelte file with a comment right after an expression (`a /* note */`) no longer stops the

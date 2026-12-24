@@ -426,7 +426,10 @@ fn sync_pull__a_rebase_of_recorded_submodules_is_refused_as_git_does() {
     let error = ops::pull(s(&repo), PullMode::Rebase, MERGE)
         .expect_err("refused")
         .to_string();
-    assert!(error.contains("submodule modifications"), "{error}");
+    assert!(
+        error.contains("git does not rebase them with submodule.recurse on"),
+        "{error}"
+    );
     let theirs = try_git(&repo, &["pull", "-q", "--rebase"]).expect_err("git refuses it too");
     assert!(theirs.contains("submodule modifications"), "{theirs}");
 }

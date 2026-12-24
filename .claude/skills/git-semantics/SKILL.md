@@ -140,8 +140,14 @@ any depth there is refused before git runs, naming it, as the Hard Reset refuses
 checkout runs. *Check Out Pull Request* asks `gh`, `glab` or `az` for the commit before they check it out
 (`forge::look_before_the_cli`), and every `git submodule update` looks inside the submodules that move, at any depth,
 fetching the commit first if need be (`submodule::before_an_update`); with `submodule.recurse` on a checkout looks there
-too, and a pull leaves those submodules' update to CtrlGit. Not yet for merge, pull, rebase, cherry-pick or bisect (roadmap). Tests:
-`tests/checkout_over_a_gitlink.rs`, `tests/submodule_over_a_gitlink.rs`, `tests/pull_request_over_a_gitlink.rs`. The discards to `HEAD` (*Discard all changes*, `discard_files`) refuse in the
+too, and a pull leaves those submodules' update to CtrlGit. Every merge, rebase, cherry-pick, revert, `stash apply`/`pop`
+and `bisect` CtrlGit starts, and their `--continue`, `--skip` and `--abort`, comes through `over_repositories::before`
+(called by `git::exec`), which follows what git does to those folders commit by commit; a pull with a submodule checked
+out runs in steps, so that what it fetched is looked at. A new way to run one of these commands is covered by itself; a
+new option that takes a value goes in its list. Tests:
+`tests/checkout_over_a_gitlink.rs`, `tests/submodule_over_a_gitlink.rs`, `tests/pull_request_over_a_gitlink.rs`, and
+`tests/operations_over_a_gitlink.rs`, which compares each operation with git itself on random histories
+(`CTRLGIT_SEED=1 CTRLGIT_ROUNDS=100 … -- --ignored`). The discards to `HEAD` (*Discard all changes*, `discard_files`) refuse in the
 same way a repository in a folder holding files of `HEAD` the index no longer has there
 (`refuse_repositories_written_from_head`, `git diff --cached --diff-filter=DT`: a clone staged as a gitlink where
 `HEAD` has a folder, whose files `git restore --source=HEAD` writes over the clone's; not a staged change of a file the
