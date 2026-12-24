@@ -625,6 +625,22 @@ pub(super) fn refuse_to_write_over_untracked(root: &str, to: &str) -> AppResult<
     )))
 }
 
+/// [`refuse_to_write_over_untracked`] for a fast-forward to `to`, in the words git refuses it with
+/// where nothing is sparse. Where there is none to make, the branch ahead or diverged, git says so
+/// itself.
+pub(crate) fn refuse_a_fast_forward_over_untracked(root: &str, to: &str) -> AppResult<()> {
+    if !is_sparse(root) || !super::history::is_in_history_of(root, "HEAD", to) {
+        return Ok(());
+    }
+    refuse_to_write_over_untracked(root, to).map_err(|error| match error {
+        AppError::GitError(why) => AppError::GitError(
+            why.replace("overwritten by checkout", "overwritten by merge")
+                .replace("before you switch branches", "before you merge"),
+        ),
+        error => error,
+    })
+}
+
 /// Those of `places` that are files in a repository of their own under `root`: not among
 /// `untracked`, which `git ls-files` gave, nor tracked or ignored here.
 fn in_a_nested_repository(

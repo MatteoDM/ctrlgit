@@ -291,3 +291,101 @@ fn branch_checkout__in_a_sparse_checkout_refuses_to_write_into_a_nested_reposito
     assert!(why.contains("in/folder/f"), "{why}");
     assert_eq!(repo.read("in/folder/f").unwrap(), "MINE\n");
 }
+
+/// `feat`, behind `origin/feat`, whose newer commit adds `in/new`.
+fn behind(how: &str) -> Repo {
+    let repo = Repo::new(how);
+    repo.git(&["branch", "feat", "main"]);
+    repo.git(&["update-ref", "refs/remotes/origin/feat", "other"]);
+    repo.git(&["config", "remote.origin.url", "nowhere"]);
+    let fetch = "+refs/heads/*:refs/remotes/origin/*";
+    repo.git(&["config", "remote.origin.fetch", fetch]);
+    repo.git(&["branch", "-q", "--set-upstream-to=origin/feat", "feat"]);
+    repo
+}
+
+/// The branch is checked out, and the fast-forward that comes with it is not made over the file.
+#[test]
+fn branch_track_remote__in_a_sparse_checkout_does_not_fast_forward_over_an_untracked_file() {
+    for how in ["cone", "patterns", "none"] {
+        let repo = behind(how);
+        repo.write("in/new", "MINE\n");
+        let said = ops::checkout(repo.root(), "origin/feat").expect("checked out");
+        let start = "Checked out 'feat', but could not fast-forward it to 'origin/feat': ";
+        assert!(said.starts_with(start), "{how}: {said}");
+        assert!(
+            said.contains("would be overwritten by merge"),
+            "{how}: {said}"
+        );
+        assert!(said.contains("\tin/new\n"), "{how}: {said}");
+        assert_eq!(repo.read("in/new").unwrap(), "MINE\n", "{how}");
+        assert_eq!(repo.branch(), "feat");
+        assert_eq!(
+            repo.git(&["rev-parse", "feat"]),
+            repo.git(&["rev-parse", "main"])
+        );
+    }
+}
+
+#[test]
+fn branch_track_remote__in_a_sparse_checkout_fast_forwards_where_nothing_is_lost() {
+    for how in ["cone", "none"] {
+        let repo = behind(how);
+        // A file the commit does not have, one git ignores, and the commit's own content, which
+        // git's merge refuses where nothing is sparse.
+        if how != "none" {
+            repo.write("in/new", "of other\n");
+        }
+        repo.write("in/mine", "mine\n");
+        repo.write("in/run.log", "log\n");
+        let said = ops::checkout(repo.root(), "origin/feat").expect("checked out");
+        let done = "Checked out 'feat' and fast-forwarded it to 'origin/feat'";
+        assert_eq!(said, done, "{how}");
+        assert_eq!(
+            repo.git(&["rev-parse", "feat"]),
+            repo.git(&["rev-parse", "other"])
+        );
+        assert_eq!(repo.read("in/mine").unwrap(), "mine\n");
+    }
+}
+
+/// On the branch of the pull request already, it is only brought up to date: a fast-forward too.
+#[test]
+fn pr_checkout__in_a_sparse_checkout_does_not_update_the_branch_over_an_untracked_file() {
+    use ctrlgit_core::forge::{ForgeProvider, checkout_pull_request_with_git};
+    let repo = Repo::new("cone");
+    let remote = Repo::new("none");
+    repo.git(&["push", "-q", remote.root(), "+other:refs/pull/7/head"]);
+    repo.git(&["remote", "add", "origin", remote.root()]);
+    repo.git(&["checkout", "-q", "-b", "pr-7"]);
+    let bring =
+        || checkout_pull_request_with_git(repo.root(), ForgeProvider::GitHub, 7, None, None);
+    repo.write("in/new", "MINE\n");
+    let why = bring().expect_err("refused");
+    assert!(why.starts_with("'pr-7' was not updated: "), "{why}");
+    assert!(why.contains("\tin/new\n"), "{why}");
+    assert_eq!(repo.read("in/new").unwrap(), "MINE\n");
+    fs::remove_file(repo.0.join("in/new")).unwrap();
+    bring().expect("updated");
+    assert_eq!(
+        repo.git(&["rev-parse", "pr-7"]),
+        repo.git(&["rev-parse", "other"])
+    );
+}
+
+/// Nothing to bring: the file the branch itself stopped tracking is in nobody's way.
+#[test]
+fn pr_checkout__in_a_sparse_checkout_a_branch_ahead_of_the_pull_request_is_not_refused() {
+    use ctrlgit_core::forge::{ForgeProvider, checkout_pull_request_with_git};
+    let repo = Repo::new("cone");
+    let remote = Repo::new("none");
+    repo.git(&["push", "-q", remote.root(), "+main:refs/pull/7/head"]);
+    repo.git(&["remote", "add", "origin", remote.root()]);
+    repo.git(&["checkout", "-q", "-b", "pr-7"]);
+    repo.git(&["rm", "-q", "--cached", "in/i"]);
+    repo.git(&["commit", "-q", "-m", "not tracked any more"]);
+    repo.write("in/i", "MINE\n");
+    checkout_pull_request_with_git(repo.root(), ForgeProvider::GitHub, 7, None, None)
+        .expect("nothing to do");
+    assert_eq!(repo.read("in/i").unwrap(), "MINE\n");
+}

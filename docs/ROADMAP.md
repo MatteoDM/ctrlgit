@@ -333,6 +333,12 @@ Tra parentesi, i client che ce l'hanno.
      - *Cancel* durante un hook `post-commit` lento dice *Cancelled* anche se il commit è fatto. **Fatto quando** il messaggio dice
        che il commit c'è. **S**.
 
+     Un secondo giro piccolo, deciso da Matteo lo stesso giorno sulla verifica indipendente del 5c:
+     - *Good*, *Bad*, *Skip* e *Stop Bisect* aspettano un'operazione cominciata durante il bisect e rimasta ferma (V5C-1);
+     - nello sparse checkout il ramo locale indietro non è aggiornato sopra un file non aggiunto quando si apre quello remoto
+       (V5C-6), né quello di una pull request già aperto;
+     - due frasi del changelog che promettevano troppo: *Remove Worktree* e *Commit and Push*.
+
      `⌘Q` su macOS, che esce senza chiedere del lavoro non salvato, va nei *Known issues*: senza un Mac non si può provare.
      **Fatto quando** ognuna ha un test che fallisce senza la correzione. **M**.
      **Fatto il 24/12/2026**, in sette commit. **Tempi** con 50 000 file in 5 000 cartelle (il solo git → CtrlGit, mediane di 7):
@@ -355,6 +361,33 @@ Tra parentesi, i client che ce l'hanno.
 
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
 
+- [ ] **I resti del passo 5c, dopo la 0.35** (verifica indipendente del 24/12/2026; nessuno è nato con le correzioni, tranne
+  V5C-5, che non perde niente):
+  - *Remove Worktree* e *Prune Worktrees* non vedono un commit di un sottomodulo fatto fuori da un ramo e poi lasciato
+    (V5C-2). **Fatto quando** un commit che un ramo del progetto registra ancora, e che non è altrove, ferma la rimozione ed è
+    nominato, e un commit rifatto con *amend* non la ferma. **M**;
+  - *Rebase … onto* resta acceso con un merge risolto e non concluso, e con `rebase.autoStash` lo chiude (V5C-3). **Fatto
+    quando** la voce è spenta con il motivo durante un'operazione, e il core rifiuta. **S**;
+  - *Cancel* ferma subito, senza i dieci secondi, un hook definito nella configurazione di git (V5C-4). **Fatto quando** anche
+    quegli hook hanno il tempo di rimettere le modifiche. **S**;
+  - *Abort* resta spento quando la lettura di ciò che andrebbe via fallisce, per esempio con un filtro rotto (V5C-5). **Fatto
+    quando** la domanda dice che non si sa che cosa va via, e lascia scegliere. **S**;
+  - `Esc` in un campo di testo accanto al merge tool lo chiude e butta le scelte non salvate (V5C-7). **Fatto quando** lì `Esc`
+    lascia solo il campo, e con il merge tool a fuoco chiude come oggi. **S**;
+  - una pull request aperta da `gh`, `glab` o `az` in uno sparse checkout non è guardata prima, e può scrivere sopra un file non
+    aggiunto (trovato correggendo V5C-6). **Fatto quando** il file resta ed è nominato, anche quando il servizio non risponde.
+    **S–M**;
+  - con un rebase o una serie di commit fermi e un bisect avviato dopo, da un terminale, *Continue* è ancora offerto e li porta
+    avanti sul commit in prova (trovato correggendo V5C-1). **Fatto quando** *Continue* e *Skip* aspettano la fine del bisect, con
+    il motivo. **S**;
+  - due casi con più passi da un terminale (trovati correggendo V5C-1): un rebase fermo prima del bisect e un merge cominciato
+    durante, dove il rifiuto nomina il rebase e non il merge; un bisect avviato di nuovo sopra una serie di cherry-pick ferma, che
+    *Continue* porta poi sul ramo di partenza. **Fatto quando** il rifiuto nomina l'operazione che ferma il bisect, e la serie resta
+    dove era cominciata. **S**;
+  - dopo un *Continue* durante un bisect, *Good* e *Bad* riguardano il commit appena fatto, non quello in prova: con *Good* su una
+    correzione che funziona git non va più avanti, resta solo *Stop Bisect*, e la vista può dire *First bad commit* per il commit
+    sbagliato (come git; la guida lo dice). **Fatto quando** la scheda distingue i due commit e la risposta va a quello in prova.
+    **S–M**.
 - [ ] **La 0.36: ciò che perde lavoro in un gesto comune, e la ricerca corretta** (decisa da Matteo il 24/12/2026, al posto
   dei sei passi del giorno prima: la 1.0 non ammette perdite di dati note). È il blocco A1 di
   [`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), che dice per ogni fase che cosa cambia, i difetti che chiude

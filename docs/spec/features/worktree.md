@@ -177,15 +177,16 @@ Deletes a linked worktree's folder and forgets it, optionally with its branch an
   there on none of its remotes, or with stashes: *Nothing was removed: submodule '<name>' has 2 commits on none of its
   remotes (<hash>, …) and 1 stash, in <folder>. The worktree's clones of its submodules would be deleted with it, and
   those with them. Push them from there (or delete the branches and stashes you don't need), then … again.*; a clone
-  that can't be read: refused too, naming it. Commits fetched, on a remote's branch, or on a branch of the main
-  worktree's clone of the submodule never refuse it; those of a branch squashed into the main one on the server and
-  deleted there do, as no ref has them; without *--force* git itself refuses a worktree with submodules. *The main
-  worktree can't be removed*; *This worktree is the one open: open another one to remove it*; git's refusal of a
-  worktree with changes without *--force*, or of a locked one, as *Could not remove worktree '<folder>': <error>*;
-  *Could not delete branch '<b>' (worktree '<folder>' was removed): <error>*; *Could not delete '<remote>/<b>' on the
-  remote: its commits are on no other branch, and deleting it would lose them (worktree '<folder>' and branch '<b>'
-  were removed)*; a lease refused: *… it changed on the server since it was last fetched here (commits pushed since it
-  was last fetched, or the branch deleted there): fetch, and look at it first*.
+  that can't be read: refused too, naming it. A commit made on no branch that the submodule has since left (another
+  one checked out there) is only in its reflog, and is not found. Commits fetched, on a remote's branch, or on a
+  branch of the main worktree's clone of the submodule never refuse it; those of a branch squashed into the main one
+  on the server and deleted there do, as no ref has them; without *--force* git itself refuses a worktree with
+  submodules. *The main worktree can't be removed*; *This worktree is the one open: open another one to remove it*;
+  git's refusal of a worktree with changes without *--force*, or of a locked one, as *Could not remove worktree
+  '<folder>': <error>*; *Could not delete branch '<b>' (worktree '<folder>' was removed): <error>*; *Could not delete
+  '<remote>/<b>' on the remote: its commits are on no other branch, and deleting it would lose them (worktree
+  '<folder>' and branch '<b>' were removed)*; a lease refused: *… it changed on the server since it was last fetched
+  here (commits pushed since it was last fetched, or the branch deleted there): fetch, and look at it first*.
 - **Uses**: `branch.delete`, `worktree.lock`.
 - **Tested by**: `crates/ctrlgit-core/tests/worktree_submodules.rs::worktree_remove__commits_of_its_submodules_never_sent_refuse_it_and_are_named`,
   `worktree_submodules.rs::worktree_remove__what_came_from_the_remote_of_a_submodule_does_not_refuse_it`,

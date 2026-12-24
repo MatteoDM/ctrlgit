@@ -229,10 +229,12 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
             "Checked out '{branch_name}', which has diverged from '{ref_name}' ({ahead} ahead, {behind} behind): pull to integrate, or reset it to '{ref_name}'"
         ));
     }
-    // The fast-forward moves the working tree too: not over a repository it would delete.
+    // The fast-forward moves the working tree too: not over a repository it would delete, nor, in
+    // a sparse checkout, over a file git does not track.
     let fast_forwarded = super::working_tree_guard::refuse_repositories_a_fast_forward_deletes(
         root, &remote, ref_name,
     )
+    .and_then(|()| super::sparse::refuse_a_fast_forward_over_untracked(root, &remote))
     .and_then(|()| git_exec(root, &["merge", "--ff-only", &remote]));
     match fast_forwarded {
         Ok(_) => Ok(format!(

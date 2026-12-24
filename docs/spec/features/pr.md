@@ -283,9 +283,10 @@ Checks out a pull request's branch locally, from the sidebar or from the dialog 
   branch is not known: refresh the pull requests and try again"; a repository in the way, *'lib/' is a Git repository
   where 'Pull Request #7' has a file: git would delete it with its uncommitted work …* (the words of
   `branch.checkout`; *'pr-7' was not updated: …* on that branch, with git alone, which leaves a `pr-<n>` it fetched);
-  with a submodule checked out, a pull request of a repository no remote is and git cannot fetch from, *Nothing was
-  checked out: Pull Request #7 is of '<address>', which no remote here is, …*; a failure is *Failed to checkout PR #n*
-  and *Nothing was checked out*.
+  in a sparse checkout, an untracked file the pull request has, with git alone, as `branch.checkout` and
+  `branch.track-remote`; with a submodule checked out, a pull request of a repository no remote is and git cannot
+  fetch from, *Nothing was checked out: Pull Request #7 is of '<address>', which no remote here is, …*; a failure is
+  *Failed to checkout PR #n* and *Nothing was checked out*.
 - **Uses**: `pr.list`, `branch.checkout`, `undo.undo`.
 - **Tested by**: `crates/ctrlgit-ui/src/modals/command_palette.rs::pr_create__the_palette_finds_it_by_gitlabs_name`
   (found by GitLab's name), `remotes.rs::e2e_forge_pull_requests_listing_and_checkout`,
@@ -300,10 +301,14 @@ Checks out a pull request's branch locally, from the sidebar or from the dialog 
   `pull_request_over_a_gitlink.rs::pr_checkout__does_not_run_the_cli_where_a_submodule_moves_to_a_commit_not_here`,
   `pull_request_over_a_gitlink.rs::pr_checkout__does_not_run_the_cli_on_a_commit_it_cannot_look_at`,
   `pull_request_over_a_gitlink.rs::pr_checkout__runs_the_cli_where_nothing_is_in_the_way`,
+  `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::pr_checkout__in_a_sparse_checkout_does_not_update_the_branch_over_an_untracked_file`,
+  `sparse_keeps_untracked.rs::pr_checkout__in_a_sparse_checkout_a_branch_ahead_of_the_pull_request_is_not_refused`,
   `forge.rs::a_number_is_written_and_found_as_the_service_writes_it`.
 - **Differs**: `gh pr checkout`, `glab mr checkout` and `az repos pr checkout` run through `Command::new`, outside
   `git/exec.rs`: neither they nor the git commands they run appear in the Git Console
-  (`crates/ctrlgit-core/src/forge.rs:2325`), against product.md's "shows the command it runs in the Git Console".
+  (`crates/ctrlgit-core/src/forge.rs:2325`), against product.md's "shows the command it runs in the Git Console". In a
+  sparse checkout the CLI's git writes over an untracked file the pull request has (`branch.checkout` refuses it): it
+  is not looked at before the CLI runs.
 
 Acceptance:
 

@@ -206,7 +206,9 @@ out and brought up to date when it already tracks it.
 - **Refuses**: *Checkout failed: <git's message>*; a checkout done in part adds *'<b>' was not brought up to date with
   '<origin/b>'.* A repository where the branch has a file is refused as in `branch.checkout`; one where only the
   fast-forward would delete it leaves the branch checked out and says *Checked out '<b>', but could not fast-forward
-  it to '<origin/b>': '<a>/' is a Git repository where …*.
+  it to '<origin/b>': '<a>/' is a Git repository where …*. So does an untracked file the fast-forward would write
+  over, in a sparse checkout too, where git would not refuse it (`sparse::refuse_a_fast_forward_over_untracked`): *…
+  The following untracked working tree files would be overwritten by merge: …*.
 - **Settings**: `ctrlgit.checkout.autostash`.
 - **Uses**: `branch.reset-local-to-remote`, `branch.checkout-with-changes`, `branch.file-in-use`.
 - **Tested by**: `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::checkout_of_a_remote_branch_says_when_the_local_one_has_diverged`,
@@ -216,10 +218,14 @@ out and brought up to date when it already tracks it.
   `e2e_tests/remotes.rs::e2e_checking_out_a_rewritten_remote_branch_offers_reset_local_to_here`,
   `remotes.rs::e2e_a_remote_branch_beside_a_local_branch_of_its_name_is_the_one_acted_on`,
   `crates/ctrlgit-core/tests/git_autostash.rs::branch_track_remote__git_only_reads_the_configuration_before_the_references`,
-  `git_autostash.rs::merge_autostash_in_an_included_file_or_an_onbranch_include_is_read_as_git_reads_it`.
+  `git_autostash.rs::merge_autostash_in_an_included_file_or_an_onbranch_include_is_read_as_git_reads_it`,
+  `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::branch_track_remote__in_a_sparse_checkout_does_not_fast_forward_over_an_untracked_file`,
+  `sparse_keeps_untracked.rs::branch_track_remote__in_a_sparse_checkout_fast_forwards_where_nothing_is_lost`.
 
 Acceptance:
 
+- [ ] In a sparse checkout, a double-click on `origin/feat` with `feat` behind it and an untracked `app/new.rs` that
+      `origin/feat` has: `feat` is checked out where it was, the file stays, and the status names it.
 - [ ] Double-clicking `origin/feature-auth` with no local `feature-auth` runs `git checkout -b feature-auth --track
       origin/feature-auth`.
 - [ ] A local `feature-auth` tracking it and 2 commits behind is checked out and fast-forwarded with `git merge
