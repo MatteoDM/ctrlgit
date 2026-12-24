@@ -78,6 +78,9 @@ and stops if the section is missing.
   file in the way, Git 2.38 and later resets the working tree as it refuses, and with it went the changes of a file marked
   *Assume Unchanged*, a folder made where a tracked file was, and changes outside a sparse checkout's folders. CtrlGit now
   refuses such a merge before Git starts, saying what is in the way. The merges Git makes run as before, with no question.
+- **Remove Worktree and Prune Worktrees no longer delete commits of a submodule that were never sent**: a worktree has its
+  own clones of its submodules, and they went with it. The removal is refused and names the commits and the stashes, and
+  the folder to push them from.
   anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
   git checks it out, a submodule at any depth, from the sidebar, after a checkout, from its remote branch, and with
   `submodule.recurse` on, where a pull brings the commits and leaves the submodules. In a repository with a submodule

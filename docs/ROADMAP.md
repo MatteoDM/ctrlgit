@@ -326,6 +326,8 @@ Tra parentesi, i client che ce l'hanno.
      - un merge che git interrompe per una causa che non si può sapere prima (un file bloccato da un altro programma, il disco
        pieno) perde ancora le modifiche di un file *Assume Unchanged*. **Fatto quando** quelle modifiche sono da qualche
        parte dopo l'errore, e il messaggio lo dice. **S**;
+     - *Remove Worktree* rifiuta anche i commit di un ramo di un sottomodulo unito con uno squash e cancellato sul server: nessun
+       ramo li ha più, e bisogna cancellare quello locale. Viene con il dialogo della fase 6;
      - *Cancel* durante un hook `post-commit` lento dice *Cancelled* anche se il commit è fatto. **Fatto quando** il messaggio dice
        che il commit c'è. **S**.
 
