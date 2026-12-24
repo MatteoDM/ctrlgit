@@ -560,3 +560,282 @@ fn large_repo_performance_report__a_linked_worktrees_git_folder_is_not_named() {
         assert!(!in_process.contains("client-acme-main"), "{in_process}");
     }
 }
+
+/// A repository with tracked folders `keep`, `gone`, `gone/sub` and `conf/deep`, which ignores
+/// `vendor/`, `wt/` and `.env`.
+fn repo_to_make_sparse(area: &Scratch, name: &str) -> PathBuf {
+    let dir = area.0.join(name);
+    fs::create_dir_all(&dir).unwrap();
+    git(&dir, &["init", "-q", "-b", "main"]);
+    git(&dir, &["config", "user.name", "CtrlGit"]);
+    git(&dir, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(&dir, &["config", "core.autocrlf", "false"]);
+    for folder in ["keep", "gone", "gone/sub", "conf/deep"] {
+        write(&dir, &format!("{folder}/a.txt"), "v1\n");
+    }
+    write(&dir, ".gitignore", ".env\nvendor/\nwt/\n");
+    git(&dir, &["add", "-A"]);
+    git(&dir, &["commit", "-qm", "base"]);
+    dir
+}
+
+/// A repository with a commit of its own in `folder`.
+fn repository_in(dir: &Path, folder: &str) {
+    write(dir, &format!("{folder}/mine.txt"), "never pushed\n");
+    let inside = dir.join(folder);
+    git(&inside, &["init", "-q"]);
+    git(&inside, &["add", "."]);
+    let who = ["-c", "user.name=T", "-c", "user.email=t@example.invalid"];
+    git(&inside, &[&who[..], &["commit", "-qm", "mine"]].concat());
+}
+
+/// A shape of the folder left out, the folders chosen, and the repository looked for after.
+type Shape = (
+    &'static str,
+    fn(&Path),
+    &'static [&'static str],
+    &'static str,
+);
+
+/// A sparse checkout is refused exactly when git, run in a twin repository, deletes the
+/// repository or the worktree in a folder left out; nothing changes then.
+#[test]
+fn large_repo_sparse_folders__refused_exactly_when_git_deletes_a_repository() {
+    let shapes: &[Shape] = &[
+        (
+            "ignored",
+            |d| repository_in(d, "gone/vendor"),
+            &["keep"],
+            "gone/vendor",
+        ),
+        (
+            "deep",
+            |d| repository_in(d, "gone/sub/vendor/x/y"),
+            &["keep"],
+            "gone/sub/vendor/x/y",
+        ),
+        (
+            "not ignored",
+            |d| repository_in(d, "gone/mine"),
+            &["keep"],
+            "gone/mine",
+        ),
+        (
+            "bare, ignored",
+            |d| {
+                git(d, &["init", "-q", "--bare", "gone/vendor/b.git"]);
+            },
+            &["keep"],
+            "gone/vendor/b.git",
+        ),
+        (
+            "a worktree, ignored",
+            |d| {
+                git(d, &["worktree", "add", "-q", "-b", "side", "gone/wt"]);
+            },
+            &["keep"],
+            "gone/wt",
+        ),
+        (
+            "a change above it",
+            |d| {
+                repository_in(d, "gone/sub/vendor");
+                write(d, "gone/a.txt", "changed\n");
+            },
+            &["keep"],
+            "gone/sub/vendor",
+        ),
+        (
+            "a change beside it",
+            |d| {
+                repository_in(d, "gone/vendor");
+                write(d, "gone/sub/a.txt", "changed\n");
+            },
+            &["keep"],
+            "gone/vendor",
+        ),
+        (
+            "an untracked file beside it",
+            |d| {
+                repository_in(d, "gone/vendor");
+                write(d, "gone/new.txt", "new\n");
+            },
+            &["keep"],
+            "gone/vendor",
+        ),
+        (
+            "a deleted file beside it",
+            |d| {
+                repository_in(d, "gone/vendor");
+                fs::remove_file(d.join("gone/a.txt")).unwrap();
+            },
+            &["keep"],
+            "gone/vendor",
+        ),
+        (
+            "a staged change beside it",
+            |d| {
+                repository_in(d, "gone/vendor");
+                write(d, "gone/a.txt", "changed\n");
+                git(d, &["add", "gone/a.txt"]);
+            },
+            &["keep"],
+            "gone/vendor",
+        ),
+        (
+            "in a folder only staged",
+            |d| {
+                write(d, "gone/fresh/n.txt", "n\n");
+                git(d, &["add", "gone/fresh"]);
+                repository_in(d, "gone/fresh/vendor");
+            },
+            &["keep"],
+            "gone/fresh/vendor",
+        ),
+        (
+            "beside an ordinary submodule",
+            |d| {
+                repository_in(d, "gone/sm");
+                git(d, &["add", "gone/sm"]);
+                git(
+                    d,
+                    &["commit", "-qm", "a repository recorded as a submodule"],
+                );
+                repository_in(d, "gone/vendor");
+            },
+            &["keep"],
+            "gone/vendor",
+        ),
+        (
+            "an ordinary submodule alone",
+            |d| {
+                repository_in(d, "gone/sm");
+                git(d, &["add", "gone/sm"]);
+                git(
+                    d,
+                    &["commit", "-qm", "a repository recorded as a submodule"],
+                );
+            },
+            &["keep"],
+            "gone/sm",
+        ),
+        (
+            "beside a file marked Assume Unchanged",
+            |d| {
+                repository_in(d, "gone/vendor");
+                git(d, &["update-index", "--assume-unchanged", "gone/a.txt"]);
+                write(d, "gone/a.txt", "local\n");
+            },
+            &["keep"],
+            "gone/vendor",
+        ),
+        (
+            "written since in a folder already out",
+            |d| {
+                git(d, &["sparse-checkout", "set", "--cone", "keep"]);
+                repository_in(d, "gone/vendor");
+            },
+            &["keep", "conf"],
+            "gone/vendor",
+        ),
+        (
+            "in a folder that comes back",
+            |d| {
+                git(d, &["sparse-checkout", "set", "--cone", "keep"]);
+                repository_in(d, "gone/vendor");
+            },
+            &["keep", "gone"],
+            "gone/vendor",
+        ),
+        (
+            "in the parent of a chosen folder",
+            |d| repository_in(d, "gone/vendor"),
+            &["gone/sub"],
+            "gone/vendor",
+        ),
+        (
+            "in a folder git does not track",
+            |d| {
+                write(d, ".git/info/exclude", "ign/\n");
+                repository_in(d, "ign/x");
+            },
+            &["keep"],
+            "ign/x",
+        ),
+        (
+            "with a sparse index",
+            |d| {
+                git(d, &["config", "index.sparse", "true"]);
+                git(d, &["sparse-checkout", "set", "--cone", "keep", "conf"]);
+                repository_in(d, "gone/vendor");
+            },
+            &["keep"],
+            "gone/vendor",
+        ),
+    ];
+    let mut refused = 0;
+    for (n, (what, shape, folders, looked_for)) in shapes.iter().enumerate() {
+        let area = Scratch::new("sparse_refusal");
+        let (ours, twin) = (
+            repo_to_make_sparse(&area, &format!("ours{n}")),
+            repo_to_make_sparse(&area, &format!("twin{n}")),
+        );
+        for dir in [&ours, &twin] {
+            shape(dir);
+        }
+        let mut args = vec!["sparse-checkout", "set", "--cone"];
+        args.extend(folders.iter());
+        git(&twin, &args);
+        let git_deletes = !twin.join(looked_for).exists();
+        let status = git(&ours, &["status", "--porcelain"]);
+        let chosen: Vec<String> = folders.iter().map(|f| f.to_string()).collect();
+        let result = sparse_checkout_set(ours.to_str().unwrap(), &chosen);
+        assert_eq!(result.is_err(), git_deletes, "{what}: {result:?}");
+        assert!(ours.join(looked_for).exists(), "{what}");
+        if let Err(error) = result {
+            refused += 1;
+            let error = error.to_string();
+            assert!(error.starts_with("Nothing was changed"), "{error}");
+            assert!(error.contains(&format!("'{looked_for}'")), "{error}");
+            assert_eq!(git(&ours, &["status", "--porcelain"]), status, "{what}");
+        }
+    }
+    assert!(refused >= 8, "the shapes git deletes: {refused}");
+}
+
+/// The other folders are cleaned when one is added too, and a folder that can't be read is not
+/// taken for empty.
+#[test]
+fn large_repo_sparse_folders__adding_one_is_refused_too_and_a_closed_folder_is_not() {
+    let area = Scratch::new("sparse_add");
+    let dir = repo_to_make_sparse(&area, "repo");
+    let root = dir.to_str().unwrap();
+    sparse_checkout_set(root, &["keep".to_string()]).expect("nothing in the way");
+    repository_in(&dir, "gone/vendor");
+    let why = sparse_checkout_add(root, &["conf".to_string()])
+        .expect_err("refused")
+        .to_string();
+    assert!(why.contains("the repository 'gone/vendor'"), "{why}");
+    sparse_checkout_add(root, &["gone".to_string()]).expect("its folder comes back");
+    assert!(dir.join("gone/vendor/mine.txt").exists());
+
+    // An empty `.git` folder is no repository.
+    fs::create_dir_all(dir.join("conf/vendor/half/.git")).unwrap();
+    sparse_checkout_set(root, &["keep".to_string(), "gone".to_string()]).expect("not refused");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let closed = dir.join("gone/vendor");
+        let mode = |bits| fs::set_permissions(&closed, fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o000);
+        // Root reads everything.
+        if fs::read_dir(&closed).is_err() {
+            // git can't empty it either, and leaves it: nothing to refuse.
+            sparse_checkout_set(root, &["keep".to_string()]).expect("not refused");
+        }
+        mode(0o755);
+        assert!(dir.join("gone/vendor/mine.txt").exists());
+        assert!(dir.join("gone/vendor/.git/HEAD").exists());
+    }
+}

@@ -414,14 +414,10 @@ pub fn removing_worktree<T>(
     worktree: &Path,
     remove: impl FnOnce() -> AppResult<T>,
 ) -> AppResult<T> {
-    let base = match crate::git::gitdir::resolve_git_dirs(worktree) {
-        Some(dirs) if dirs.git_dir == dirs.common_dir => return remove(),
-        Some(dirs) => dirs.git_dir.join(SET_ASIDE_DIR),
-        None => match admin_folder_of(root, worktree) {
-            Some(admin) => admin.join(SET_ASIDE_DIR),
-            None => return remove(),
-        },
+    let Some(admin) = linked_git_dir(root, worktree) else {
+        return remove();
     };
+    let base = admin.join(SET_ASIDE_DIR);
     let lock = lock_at(base.clone());
     let _held = hold(&lock);
     if let Some(top) = worktree.to_str()
@@ -441,24 +437,45 @@ pub fn removing_worktree<T>(
     remove()
 }
 
-/// Before `git worktree prune` deletes the Git directories of the worktrees git prunes (folder
-/// gone, or a `gitdir` file missing or empty; never a locked one): refused while one of them
-/// holds files set aside for a rebase, the last copy of them. Not `git gc`'s own prune.
-pub fn keep_set_aside_of_pruned_worktrees(root: &str) -> AppResult<()> {
+/// The Git directory of the linked worktree at `worktree`, also when its folder is gone; `None`
+/// for the main worktree, and for one `root`'s repository does not have.
+pub(super) fn linked_git_dir(root: &str, worktree: &Path) -> Option<PathBuf> {
+    match crate::git::gitdir::resolve_git_dirs(worktree) {
+        Some(dirs) if dirs.git_dir == dirs.common_dir => None,
+        Some(dirs) => Some(dirs.git_dir),
+        None => admin_folder_of(root, worktree),
+    }
+}
+
+/// The Git directories `git worktree prune` deletes: those of the linked worktrees whose folder is
+/// gone, or whose `gitdir` file is missing or empty; never a locked one.
+pub(super) fn pruned_worktrees(root: &str) -> Vec<PathBuf> {
     let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
-        return Ok(());
+        return Vec::new();
     };
     let Ok(admins) = std::fs::read_dir(dirs.common_dir.join("worktrees")) else {
-        return Ok(());
+        return Vec::new();
     };
-    for admin in admins.flatten().map(|entry| entry.path()) {
+    let mut pruned: Vec<PathBuf> = admins
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|admin| {
+            !admin.join("locked").exists()
+                && worktree_named_by(admin)
+                    .is_none_or(|dot_git| std::fs::symlink_metadata(dot_git).is_err())
+        })
+        .collect();
+    pruned.sort();
+    pruned
+}
+
+/// Before `git worktree prune` deletes the Git directories of the worktrees git prunes
+/// ([`pruned_worktrees`]): refused while one of them holds files set aside for a rebase, the last
+/// copy of them. Not `git gc`'s own prune.
+pub fn keep_set_aside_of_pruned_worktrees(root: &str) -> AppResult<()> {
+    for admin in pruned_worktrees(root) {
         let base = admin.join(SET_ASIDE_DIR);
-        if !base.is_dir() || admin.join("locked").exists() {
-            continue;
-        }
-        let gone = worktree_named_by(&admin)
-            .is_none_or(|dot_git| std::fs::symlink_metadata(dot_git).is_err());
-        if gone && files_left(&base) {
+        if base.is_dir() && files_left(&base) {
             return Err(AppError::Refused(format!(
                 "Nothing was pruned: untracked files set aside for a rebase in a worktree whose folder is gone are still in {}, which pruning would delete. Move them out of that folder (or delete it), then prune again.",
                 base.display()

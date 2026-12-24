@@ -249,6 +249,21 @@ pub(crate) struct Guard<'r> {
     /// The files of each untracked folder the clean takes whole, as the walk of the plan read
     /// them ([`UntrackedListing::inside`]): [`Guard::preview`] names them.
     folder_files: HashMap<String, Vec<String>>,
+    /// Whether the bin takes every file the discard deletes, as [`Guard::plan_discarding`] read
+    /// them: git then cleans nothing after it ([`Guard::clean_last`]).
+    bin_cleans: bool,
+    /// The files and folders the discard deletes, as [`Guard::plan_discarding`] read them, for the
+    /// folders they leave empty.
+    deleted: Vec<String>,
+    /// The folders the discard cleans whole (`""` for the whole tree, else ending in `/`): one
+    /// left empty in them goes too, as `git clean -fd` takes it; not the folder of a file given
+    /// by itself.
+    cleaned_folders: Vec<String>,
+    /// Whether a clean before the restore deleted anything ([`Guard::clean_first`]), which an
+    /// error after it says.
+    cleaned: bool,
+    /// The clean [`Guard::clean_first`] left for the end ([`Guard::clean_last`]).
+    clean_after: Option<(Clean, Vec<String>)>,
 }
 
 impl<'r> Guard<'r> {
@@ -277,6 +292,11 @@ impl<'r> Guard<'r> {
             written_by_git: Vec::new(),
             whole_listing: None,
             folder_files: HashMap::new(),
+            bin_cleans: false,
+            deleted: Vec::new(),
+            cleaned_folders: Vec::new(),
+            cleaned: false,
+            clean_after: None,
         }
     }
 
@@ -816,8 +836,27 @@ impl<'r> Guard<'r> {
                 path: path.clone(),
                 why: KeptWhy::Ignored,
             }));
-        // A folder where an added file was went in the way or stays: never through here.
-        let added: Vec<String> = added.into_iter().filter(|file| !is_dir(file)).collect();
+        // A folder where an added file was went in the way or stays: never through here. One that
+        // holds only folders goes with what the discard leaves empty.
+        let (added_folders, added): (Vec<String>, Vec<String>) =
+            added.into_iter().partition(|file| is_dir(file));
+        self.bin_cleans = bin;
+        self.cleaned_folders = untracked
+            .iter()
+            .map(|pathspec| plain(pathspec).trim_end_matches('/'))
+            .filter(|path| *path == "." || is_dir(path))
+            .map(|path| match path {
+                "." => String::new(),
+                folder => format!("{folder}/"),
+            })
+            .collect();
+        self.deleted = added_folders
+            .iter()
+            .map(|folder| format!("{folder}/"))
+            .chain(added.iter().cloned())
+            .chain(cleaned.files.iter().cloned())
+            .filter(|path| !self.in_kept(path.trim_end_matches('/')) && !self.in_blocked(path))
+            .collect();
         let mut lost: Vec<String> = changed
             .iter()
             .chain(&exact_files)
@@ -1535,6 +1574,89 @@ impl<'r> Guard<'r> {
         )
     }
 
+    /// With the bin off, the clean of a discard ([`Guard::clean`]). Run before anything is
+    /// restored where an ignore file goes with the discard ([`Guard::ignore_rules_go`]): the rules
+    /// on disk are still those the question read. Taken back first, a `.gitignore` changed and not
+    /// committed leaves its files to the clean: named by nobody, in no bin (DISCARD-1 of the
+    /// search for lost work of 24/12/2026). With more to do after it (`then`, what a refusal
+    /// starts with), refused while another git is at work, which would stop the discard there.
+    ///
+    /// With no such file it is left to [`Guard::clean_last`]: what git deletes is gone for good,
+    /// and a restore that fails (a file another program holds) must not have cost it.
+    ///
+    /// Whether it deleted anything; nothing with the bin on, which took those files.
+    pub(crate) fn clean_first(
+        &mut self,
+        how: Clean,
+        pathspecs: &[String],
+        then: Option<&str>,
+    ) -> AppResult<bool> {
+        if self.bin_cleans || pathspecs.is_empty() {
+            return Ok(false);
+        }
+        if then.is_some() && !self.ignore_rules_go() {
+            self.clean_after = Some((how, pathspecs.to_vec()));
+            return Ok(false);
+        }
+        if let Some(nothing_done) = then {
+            refuse_while_git_is_at_work(self.root, nothing_done)?;
+        }
+        let removed = self.clean(how, pathspecs)?;
+        self.cleaned |= removed;
+        Ok(removed)
+    }
+
+    /// Whether an ignore file is among what the discard throws away: a `.gitignore`, or the file
+    /// `core.excludesFile` names when it is in the working tree.
+    fn ignore_rules_go(&self) -> bool {
+        let own = || {
+            // In process: a discard starts no git more for it.
+            let file = crate::git::inproc::config_string(self.root, "core.excludesFile").ok()??;
+            let file = Path::new(file.trim()).strip_prefix(self.root).ok()?;
+            Some(file.to_string_lossy().replace('\\', "/"))
+        };
+        let lost = || self.lost.iter().chain(self.folder_files.values().flatten());
+        lost().any(|path| {
+            path.rsplit('/')
+                .next()
+                .is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
+        }) || own().is_some_and(|own| lost().any(|path| *path == own))
+    }
+
+    /// The end of a discard's clean, once the rest is done: the one [`Guard::clean_first`] left for
+    /// here, whether it deleted anything. With the bin on no `git clean` runs:
+    /// the bin took every file the question named, and whatever git would delete now is something
+    /// else (an ignored file whose rule went with the discard, one saved meanwhile). The folders
+    /// left with nothing in them go, as git takes them.
+    pub(crate) fn clean_last(&mut self) -> AppResult<bool> {
+        let removed = match self.clean_after.take() {
+            Some((how, pathspecs)) => self.clean(how, &pathspecs)?,
+            None => false,
+        };
+        for folder in self.deleted.iter().filter(|path| path.ends_with('/')) {
+            remove_folders_of_nothing(&Path::new(self.root).join(folder.trim_end_matches('/')));
+        }
+        let mut empty: BTreeSet<&str> = BTreeSet::new();
+        for path in &self.deleted {
+            let path = path.trim_end_matches('/');
+            for (at, _) in path.match_indices('/') {
+                let folder = &path[..=at];
+                if self
+                    .cleaned_folders
+                    .iter()
+                    .any(|cleaned| folder.starts_with(cleaned.as_str()))
+                {
+                    empty.insert(folder);
+                }
+            }
+        }
+        // The deepest first; one that still holds something stays (`remove_dir` refuses it).
+        for folder in empty.into_iter().rev() {
+            let _ = std::fs::remove_dir(Path::new(self.root).join(folder));
+        }
+        Ok(removed)
+    }
+
     /// What this guard kept and moved aside, for the end of a discard ([`Outcome::say`]).
     pub(crate) fn outcome(&self) -> Outcome {
         Outcome {
@@ -1566,7 +1688,16 @@ impl<'r> Guard<'r> {
     /// them out of the working tree.
     pub(crate) fn finish<T>(&self, result: AppResult<T>) -> AppResult<T> {
         if !self.binned {
-            return result;
+            return match result {
+                // The clean came first ([`Guard::clean_first`]): not an error alone.
+                Err(error) if self.cleaned && !matches!(error, AppError::PartlyDone(_)) => {
+                    Err(AppError::PartlyDone(format!(
+                        "The untracked files to discard were deleted, then git failed: {}.",
+                        git_message(&error).trim().trim_end_matches('.')
+                    )))
+                }
+                result => result,
+            };
         }
         let bin = crate::trash::bin_name();
         result.map_err(|error| match error {
@@ -2675,7 +2806,7 @@ fn is_git_directory(gitdir: &Path) -> bool {
 
 /// Whether a folder whose entries named `HEAD`, `objects`, `refs` or `packed-refs` are `names`
 /// may be a bare repository ([`is_bare_to_keep`]): it has `objects` and one of the others.
-fn may_be_bare(names: &HashSet<String>) -> bool {
+pub(super) fn may_be_bare(names: &HashSet<String>) -> bool {
     names.contains("objects") && names.len() >= 2
 }
 
@@ -2686,7 +2817,7 @@ fn may_be_bare(names: &HashSet<String>) -> bool {
 /// `HEAD`, a `refs/` folder or a `packed-refs` file. A non-bare repository in the same state (its
 /// `.git` git does not open) is kept as well (code review 2026-11-26, section 13, R4). A few
 /// `stat`s, and a look at the names in `objects/` only without `objects/pack/`.
-fn is_bare_to_keep(dir: &Path) -> bool {
+pub(super) fn is_bare_to_keep(dir: &Path) -> bool {
     if std::fs::symlink_metadata(dir.join("HEAD")).is_ok() && is_git_directory(dir) {
         return true;
     }
@@ -3086,6 +3217,17 @@ fn clean_reporting(
     };
     refuse_a_clean_too_long(paths, kept, "Nothing was deleted")?;
     let mut removed = false;
+    // The ignore files last: a command after the one that deletes them would not know what they
+    // ignored.
+    let is_rules = |path: &&String| plain(path).rsplit('/').next() == Some(".gitignore");
+    let ordered: Vec<String>;
+    let paths = if paths.iter().any(|path| is_rules(&path)) {
+        let (rules, others): (Vec<&String>, Vec<&String>) = paths.iter().partition(is_rules);
+        ordered = others.into_iter().chain(rules).cloned().collect();
+        &ordered
+    } else {
+        paths
+    };
     for (batch, excludes) in clean_batches(paths, kept) {
         match clean(batch, &excludes) {
             Ok(any) => removed |= any,
@@ -3314,7 +3456,7 @@ pub(crate) fn in_the_bin_with(binned: bool, aside: &[String]) -> String {
 
 /// Whether `dir` is a linked worktree: its `.git` is a file whose `gitdir:` names a folder in a
 /// repository's `worktrees/`. One read of a file of a few bytes.
-fn is_a_linked_worktree(dir: &Path) -> bool {
+pub(super) fn is_a_linked_worktree(dir: &Path) -> bool {
     crate::git::gitdir::read_small_text(&dir.join(".git")).is_some_and(|text| {
         text.strip_prefix("gitdir:").is_some_and(|gitdir| {
             let gitdir = gitdir.trim().replace('\\', "/");
@@ -3600,11 +3742,15 @@ fn refuse_while_git_is_at_work(root: &str, nothing_done: &str) -> AppResult<()> 
     };
     Err(AppError::Refused(format!(
         "{nothing_done}: {} ('{}' is there), and \
-         git would fail once the {} took the files. Wait for it to finish, then try again; if no \
+         git would fail once {}. Wait for it to finish, then try again; if no \
          git is running, the lock was left by one that stopped, and CtrlGit offers to remove it.",
         super::operation::GIT_AT_WORK,
         lock.display(),
-        crate::trash::bin_name()
+        if crate::trash::discards_go_to_trash() {
+            format!("the {} took the files", crate::trash::bin_name())
+        } else {
+            "the untracked files are deleted".to_string()
+        }
     )))
 }
 
@@ -3786,6 +3932,9 @@ pub(crate) struct ChangesPlan<'r> {
     /// away even when the disk holds `HEAD`'s, and its list (unstaged changes after it) does not
     /// name them (the release review of 2026-12-07, minor 1).
     staged_files: Vec<String>,
+    /// The files in conflict: one `HEAD` lacks is untracked once the `reset` took it out of the
+    /// index, and goes.
+    unmerged: Vec<String>,
     /// The gitlinks of the index before the reset ([`staged_gitlinks`]).
     gitlinks: Option<StagedGitlinks>,
 }
@@ -3832,7 +3981,7 @@ pub(crate) fn plan_changes_in<'r>(
         }
     };
     // `<status>\0<path>\0`, one pair a file.
-    let (mut added_files, mut staged_files) = (Vec::new(), Vec::new());
+    let (mut added_files, mut staged_files, mut unmerged) = (Vec::new(), Vec::new(), Vec::new());
     if let Some(listed) = &added_in_head {
         let fields = nul_separated(listed);
         for pair in fields.chunks(2) {
@@ -3841,6 +3990,9 @@ pub(crate) fn plan_changes_in<'r>(
                     added_files.push(path.clone());
                 } else {
                     staged_files.push(path.clone());
+                }
+                if status == "U" {
+                    unmerged.push(path.clone());
                 }
             }
         }
@@ -3926,6 +4078,7 @@ pub(crate) fn plan_changes_in<'r>(
         has_head,
         added_files,
         staged_files,
+        unmerged,
         gitlinks,
     })
 }
@@ -3948,6 +4101,8 @@ impl ChangesPlan<'_> {
         guard.check_asked(shown, "Nothing was discarded")?;
         guard.bin_planned("Nothing was discarded")?;
         let mut anything_else = guard.binned();
+        let then = self.restore_tracked.then_some("Nothing was discarded");
+        anything_else |= guard.clean_first(Clean::Untracked, &self.untracked, then)?;
         let added = literal_pathspecs(&self.added_files);
         // Only what is still a file or a link: with a pathspec `git clean` deletes a folder
         // (`-d` or not), and one now where an added file was holds files the discard never
@@ -4026,12 +4181,22 @@ impl ChangesPlan<'_> {
         // (`keep_repositories_holding`), and the clean keeps it out.
         // `-x` for these files alone: one added with `git add -f` may be ignored, which `clean`
         // keeps otherwise. Each pathspec is one file of the index; none of a kept repository.
-        let added: Vec<String> = added
+        let mut added: Vec<String> = added
             .into_iter()
             .filter(|pathspec| !guard.in_kept(plain(pathspec)))
             .collect();
-        anything_else |= guard.clean(Clean::FilesEvenIgnored, &added)?;
-        anything_else |= guard.clean(Clean::Untracked, &self.untracked)?;
+        if !guard.bin_cleans {
+            if self.has_head && !self.unmerged.is_empty() {
+                let still = index_files(root, &literal_pathspecs(&self.unmerged))?;
+                added.extend(
+                    literal_pathspecs(&self.unmerged)
+                        .into_iter()
+                        .filter(|path| !still.iter().any(|file| file == plain(path))),
+                );
+            }
+            anything_else |= guard.clean(Clean::FilesEvenIgnored, &added)?;
+        }
+        anything_else |= guard.clean_last()?;
         let gone: Vec<String> = added
             .into_iter()
             .chain(self.untracked.iter().cloned())
@@ -4242,6 +4407,19 @@ pub(crate) fn untracked_pathspecs(root: &str, files: &[String]) -> AppResult<Vec
         }
     }
     Ok(pathspecs)
+}
+
+/// Removes `folder` and the folders in it when they hold no file at all; a link is a file.
+fn remove_folders_of_nothing(folder: &Path) {
+    if !std::fs::symlink_metadata(folder).is_ok_and(|meta| meta.is_dir()) {
+        return;
+    }
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        if entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            remove_folders_of_nothing(&entry.path());
+        }
+    }
+    let _ = std::fs::remove_dir(folder);
 }
 
 /// Removes the folders above the files `pathspecs` named (`:(literal)` ones) that are empty now,
@@ -4473,7 +4651,7 @@ pub(crate) fn marked_with_changes_on_disk(root: &str) -> AppResult<Vec<String>> 
 /// local changes no `git status` lists. One `git hash-object --stdin-paths` (with the
 /// attributes' filters, as git stores the file) against one `git ls-files --stage`; nothing
 /// without such a file.
-fn assumed_with_changes(root: &str) -> AppResult<Vec<String>> {
+pub(super) fn assumed_with_changes(root: &str) -> AppResult<Vec<String>> {
     differing_from_index(root, assume_unchanged_files(root)?.into_iter().collect())
 }
 
@@ -4688,10 +4866,17 @@ impl Guard<'_> {
         self.plan_lost_to_the_bin(aside, assumed, nothing_done)
     }
 
+    /// Adds `paths` to the versions only the index holds that the action throws away.
+    pub(super) fn also_lost_staged(&mut self, mut paths: Vec<String>) {
+        self.lost_staged.append(&mut paths);
+        self.lost_staged.sort();
+        self.lost_staged.dedup();
+    }
+
     /// Plans what an action of git's that takes no paths loses: `aside`, what stands where git
     /// writes a file (a folder ends in `/`), and `files`, other files it writes over; with the
     /// bin on, all of it goes there first ([`Guard::bin_planned`]).
-    fn plan_lost_to_the_bin(
+    pub(super) fn plan_lost_to_the_bin(
         &mut self,
         mut aside: Vec<String>,
         files: Vec<String>,
@@ -4723,7 +4908,10 @@ impl Guard<'_> {
 /// What stands where a `git reset --hard` to `HEAD` writes `written` ([`in_the_way`]) and goes
 /// with it: the repositories (a folder ending in `/`), and the rest. A folder holding only
 /// folders loses nothing.
-fn in_the_way_of_a_reset(root: &str, written: &[(String, bool)]) -> (Vec<String>, Vec<String>) {
+pub(super) fn in_the_way_of_a_reset(
+    root: &str,
+    written: &[(String, bool)],
+) -> (Vec<String>, Vec<String>) {
     let files: Vec<(&str, bool)> = written
         .iter()
         .map(|(path, gitlink)| (path.as_str(), *gitlink))
@@ -5521,7 +5709,7 @@ fn refuse_repositories_written_from_head(
 
 /// The empty blob's id, in a SHA-1 and in a SHA-256 repository: what an entry of `git add -N`
 /// shows in a diff of the index.
-const EMPTY_BLOBS: [&str; 2] = [
+pub(super) const EMPTY_BLOBS: [&str; 2] = [
     "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
     "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
 ];
@@ -5719,7 +5907,7 @@ pub(crate) fn refuse_repositories_deleted(
 }
 
 /// What `git checkout` takes `target` for, and how a message calls it ([`refuse_repositories_a_move_deletes`]).
-fn moves_to(root: &str, target: &str, branch_first: bool) -> (String, String) {
+pub(super) fn moves_to(root: &str, target: &str, branch_first: bool) -> (String, String) {
     let full_id = is_full_id(target);
     // A commit named by its id (Undo's) is said as the graph shows it.
     let shown = if full_id { &target[..7] } else { target };

@@ -517,8 +517,10 @@ fn conflict_open_in_merge_tool__e2e_the_tool_closing_stages_off_the_window_threa
         |area| {
             let repo = two_file_merge_conflict_repo(area);
             let mut d = at_the_first_conflict(&repo);
-            fs::write(repo.join("a.txt"), "in the tool\n").unwrap();
-            d.app.config.merge_tool_command = "git --version".into();
+            // A tool on every system that writes the file: closed without writing it, it
+            // resolves nothing.
+            d.app.config.merge_tool_command =
+                "git log -1 --format=tformat:in_the_tool --output=$MERGED".into();
             d.app.launch_merge_tool("a.txt".into());
             d.run_until("the next conflict", |app| {
                 in_merge_tool(app) == Some("b.txt") && jobs_and_their_refresh_done(app)
@@ -526,7 +528,7 @@ fn conflict_open_in_merge_tool__e2e_the_tool_closing_stages_off_the_window_threa
             d.settle();
             let work = window_work();
             assert!(work.is_empty(), "{work:?}");
-            assert_eq!(git_stdout(&repo, &["show", ":a.txt"]), "in the tool\n");
+            assert_eq!(git_stdout(&repo, &["show", ":a.txt"]), "in_the_tool\n");
             assert!(
                 status_text(&d.app).starts_with("Resolved 'a.txt' in "),
                 "{}",

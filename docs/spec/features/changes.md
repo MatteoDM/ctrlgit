@@ -192,15 +192,17 @@ staged stays staged.
   button stays off.
 - **Reads**: the guard's preview: what goes to the bin, repositories kept (nested, broken, bare), files marked
   Assume Unchanged or Skip Worktree, what stands in git's way, submodules put back or kept.
-- **Plan**: files: `git restore --no-recurse-submodules --worktree -- :(literal)<path>…`, then `git clean -fd --
-  <untracked>…`; *Discard all*: `git rm --cached -q -- <files added with -N>`, `git restore --no-recurse-submodules
-  --worktree --ignore-unmerged -- .`, `git clean -fd` only when the list shows untracked files, `git clean -f` of the
-  `-N` files; then `git submodule update --checkout -- <paths>` for submodules at another commit. With the bin on, the
-  files git throws away are moved to the system's bin first, in one call. A folder whose files of the index are all
-  marked Skip Worktree, where git writes nothing (none of them with a staged change but one the index adds, no file
-  deleted from the index),
-  is left out of `git restore`, its files named kept by the question (git refuses a pathspec its marked files leave
-  empty).
+- **Plan**, with the bin off the cleans last, as a restore that fails must not have cost the files they delete, but
+  first when a `.gitignore` goes with the discard, so that the ignore rules are still those the question read; with it
+  on no clean: the bin takes the untracked files listed, and only folders left empty go after it; files:
+  `git restore --no-recurse-submodules --worktree -- :(literal)<path>…`, `git clean -fd -- <untracked>…`; *Discard
+  all*: `git rm --cached -q -- <files added with -N>`,
+  `git restore --no-recurse-submodules --worktree --ignore-unmerged -- .`, `git clean -fd` only when the list shows
+  untracked files, `git clean -f` of the `-N` files; then `git submodule update --checkout -- <paths>` for submodules
+  at another commit. With the bin on, the files git throws away are moved to the system's bin first, in one call. A
+  folder whose files of the index are all marked Skip Worktree, where git writes nothing (none of them with a staged
+  change but one the index adds, no file deleted from the index), is left out of `git restore`, its files named kept
+  by the question (git refuses a pathspec its marked files leave empty).
 - **Thread**: *background*, the repository's job queue; the preview on a read thread. Once the bin has taken files,
   *Cancel* lets the discard finish.
 - **Danger**: Destructive, because changes not staged are lost; asked unless turned off
@@ -223,7 +225,8 @@ staged stays staged.
   Changes (a submodule's row, or its menu in the sidebar) shows and discards them"*.
 - **Settings**: `ctrlgit.confirm.discardFiles`, `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.show`, `submodule.update`, `worktree.remove`.
-- **Tested by**: `tests/ops_workflows_e2e.rs::discard_unstaged_keeps_the_staged_part`,
+- **Tested by**: `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::changes_discard_all__keeps_what_a_new_folder_ignores_by_itself`,
+  `tests/ops_workflows_e2e.rs::discard_unstaged_keeps_the_staged_part`,
   `tests/ops_workflows_e2e.rs::discard_all_of_the_unstaged_list_keeps_what_is_staged`,
   `tests/discard_to_trash.rs::discarded_files_go_to_the_bin_and_git_restores_the_tracked_ones`,
   `app/e2e_tests/changes.rs::e2e_discard_confirmation_waits_for_the_guard_and_names_what_the_list_does_not_show`,
@@ -240,6 +243,8 @@ staged stays staged.
 
 Acceptance:
 
+- [ ] A new folder with its own `.gitignore` and a file it ignores, discarded: the folder's other files go, the
+      ignored file stays, bin on or off.
 - [ ] A file staged, edited again and discarded from Unstaged keeps its staged version; `git diff --cached` is
       unchanged.
 - [ ] *Discard all* deletes the untracked files listed and runs `git clean -fd` only when the list shows untracked
@@ -257,7 +262,8 @@ Acceptance:
 ### `changes.discard-all` — Discard all changes back to the last commit
 
 Takes the whole working tree and the index back to `HEAD`: staged and unstaged changes are thrown away, untracked
-files deleted. During a merge, cherry-pick or revert it also ends that operation.
+files deleted; the files git ignores stay, also those only a `.gitignore` not committed ignores. During a merge,
+cherry-pick or revert it also ends that operation.
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::discard_all_asked(root, shown) -> AppResult<Discarded>` (`discard_all` with the
@@ -272,9 +278,10 @@ files deleted. During a merge, cherry-pick or revert it also ends that operation
   *"This discard can't run as things are, and nothing is changed."* with the reason, as `changes.discard`; during a merge, cherry-pick or revert *"Discard
   all uncommitted changes and end the merge in progress? …"* with *Discard all and end the merge* (always asked); during
   a rebase or drop it says the operation stays in progress. The guard's read turns the button on.
-- **Plan**: `git -c core.quotePath=false reset --no-quiet HEAD`, `git checkout --no-recurse-submodules -- .`,
-  `git clean -fd` (repositories kept out), then `git submodule update --checkout -- <paths>`; before the first
-  commit `git read-tree --empty`. With the bin on, what is thrown away goes there first.
+- **Plan**, the clean last, first or not at all as `changes.discard`:
+  `git -c core.quotePath=false reset --no-quiet HEAD`, `git checkout --no-recurse-submodules -- .`, `git clean -fd`
+  (repositories kept out), then `git submodule update --checkout -- <paths>`; before the first commit
+  `git read-tree --empty`. With the bin on, what is thrown away goes there first.
 - **Thread**: *background*, the repository's job queue.
 - **Danger**: Destructive, because staged and unstaged work is lost; `ctrlgit.confirm.discardAll`, except that ending
   a merge, cherry-pick or revert is always asked; the bin with `ctrlgit.discard.moveToTrash`.
@@ -293,7 +300,12 @@ files deleted. During a merge, cherry-pick or revert it also ends that operation
   and is discarded as its unstaged change is.
 - **Settings**: `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard`, `operation.abort`.
-- **Tested by**: `tests/discard_to_trash.rs::discard_all_bins_every_change_and_a_deleted_file_is_just_restored`,
+- **Tested by**: `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::changes_discard_all__keeps_the_files_a_gitignore_not_committed_ignores`,
+  `discard_keeps_ignored.rs::changes_discard_all__keeps_what_a_new_folder_ignores_by_itself`,
+  `discard_keeps_ignored.rs::changes_discard_all__takes_what_leaves_the_index_with_the_reset`,
+  `discard_keeps_ignored.rs::changes_discard_all__before_the_first_commit_keeps_the_ignored_files`,
+  `discard_keeps_ignored.rs::changes_discard_all__with_the_bin_off_a_restore_that_fails_deletes_nothing`,
+  `tests/discard_to_trash.rs::discard_all_bins_every_change_and_a_deleted_file_is_just_restored`,
   `app/e2e_tests/conflicts.rs::e2e_discard_all_during_a_merge_says_it_ends_the_merge`,
   `app/e2e_tests/changes.rs::e2e_discard_all_is_cancelled_by_default_and_keeps_changes`,
   `app/e2e_tests/changes.rs::e2e_discard_all_deletes_untracked_files_after_confirmation`,
@@ -306,6 +318,8 @@ files deleted. During a merge, cherry-pick or revert it also ends that operation
 
 Acceptance:
 
+- [ ] `*.secret` added to `.gitignore` and not committed, with `keys.secret` on disk: *Discard all changes* takes the
+      `.gitignore` back and leaves `keys.secret`, bin on or off.
 - [ ] After *Discard all changes...* and the confirmation, `git status --porcelain` is empty except for ignored files
       and repositories kept.
 - [ ] During a merge the question names it and the button reads *Discard all and end the merge*; afterwards
@@ -341,9 +355,17 @@ rest where it is.
 - **Undo**: not by `undo.undo`; the opposite action takes it back.
 - **After**: *Staged selected changes in <path>* / *Unstaged selected changes in <path>* (*Staged hunk in <path>*);
   the same diff is read again without those lines and closes when nothing is left.
-- **Refuses**: *"No valid changes selected to stage"* / *"… to unstage"*; git's error as *Stage selected failed: …*.
+- **Refuses**: a hunk that shows bytes that are not UTF-8, and every hunk of a diff read in another encoding
+  (`diff.encoding`): the buttons and the menu entries are off with *Staging, unstaging or discarding single lines or
+  hunks needs a UTF-8 file: use Stage, Unstage or Discard of the whole file*, and the core says *Nothing was changed:
+  '<path>' is not UTF-8. …*, because the diff shows other characters than the file's bytes and the patch would write
+  them. The other hunks of the same file, and a UTF-8 file that holds the character `�` itself, are staged as any
+  other. *"No valid changes selected to stage"* / *"… to unstage"*; git's error as *Stage selected failed: …*.
 - **Uses**: `changes.selected-patch`, `diff.show`.
-- **Tested by**: `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
+- **Tested by**: `crates/ctrlgit-core/tests/lines_keep_their_bytes.rs::changes_stage_lines__a_file_that_is_not_utf8_is_refused_and_nothing_changes`,
+  `lines_keep_their_bytes.rs::changes_stage_lines__a_utf8_file_with_the_replacement_character_is_staged_as_it_is`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::changes_stage_lines__e2e_off_with_the_reason_in_a_file_that_is_not_utf8`,
+  `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
   `tests/ops_workflows_e2e.rs::some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded`,
   `tests/ops_workflows_e2e.rs::stage_and_unstage_individual_hunk_workflow`,
   `app/e2e_tests/diffs.rs::e2e_diff_view_selects_text_searches_it_and_stages_the_selected_lines`,
@@ -352,6 +374,8 @@ rest where it is.
 
 Acceptance:
 
+- [ ] In a Latin-1 file with two changes, one with `é` and one of plain ASCII, the first hunk's buttons are off with
+      the reason, the second is staged, and *Stage* of the whole file stages its bytes as they are.
 - [ ] Selecting the first of two modified lines and staging gives an index with the new first line followed by the
       old second one.
 - [ ] Staging one line of a new untracked file stages the file with that line only.
@@ -379,9 +403,10 @@ Throws away only the selected lines (or one hunk) of the working-tree file.
 - **Danger**: Destructive, because the lines are lost and not moved to the bin; `ctrlgit.confirm.discardSelectedLines`.
 - **Undo**: none.
 - **After**: *Discarded selected changes in <path>* / *Discarded hunk in <path>*; the diff is read again.
-- **Refuses**: *"No valid changes selected to discard"*; a submodule's or embedded repository's commit line:
-  *"Nothing was discarded: '<path>' is a repository recorded at a commit (a submodule, or an embedded repository), and
-  its change is the commit it is at, not lines. …"*; git's error as *Discard selected failed: …*.
+- **Refuses**: a hunk that shows bytes that are not UTF-8, as `changes.stage-lines`; *"No valid changes selected to
+  discard"*; a submodule's or embedded repository's commit line: *"Nothing was discarded: '<path>' is a repository
+  recorded at a commit (a submodule, or an embedded repository), and its change is the commit it is at, not lines.
+  …"*; git's error as *Discard selected failed: …*.
 - **Settings**: `ctrlgit.confirm.discardSelectedLines`.
 - **Uses**: `changes.selected-patch`.
 - **Tested by**: `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,

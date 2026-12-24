@@ -673,7 +673,7 @@ pub fn render_operation_panel(
                     });
                 }
                 if danger_button(ui, &abort_label, width)
-                    .on_hover_text("Stop and return to the state before it started")
+                    .on_hover_text("Stop it and go back to the commit it started from; it asks first, and says what goes with it")
                     .clicked()
                 {
                     action = Some(InspectorAction::AbortOperation(kind.to_string()));

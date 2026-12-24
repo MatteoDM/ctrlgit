@@ -11,11 +11,13 @@ pub enum SelectedPatchMode {
 }
 
 pub fn stage_hunk(root: &str, patch: &str) -> AppResult<()> {
+    super::diff::refuse_patch_of_other_bytes(root, patch, false)?;
     git_exec_stdin(root, &["apply", "--cached", "--recount", "-"], patch)?;
     Ok(())
 }
 
 pub fn unstage_hunk(root: &str, patch: &str) -> AppResult<()> {
+    super::diff::refuse_patch_of_other_bytes(root, patch, true)?;
     git_exec_stdin(
         root,
         &["apply", "--cached", "--reverse", "--recount", "-"],
@@ -26,6 +28,7 @@ pub fn unstage_hunk(root: &str, patch: &str) -> AppResult<()> {
 
 pub fn discard_hunk(root: &str, patch: &str) -> AppResult<()> {
     refuse_submodule_patch(root, patch)?;
+    super::diff::refuse_patch_of_other_bytes(root, patch, false)?;
     git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch)?;
     Ok(())
 }
@@ -50,18 +53,7 @@ fn refuse_submodule_patch(root: &str, patch: &str) -> AppResult<()> {
     if changed.peek().is_none() || !changed.all(|line| is_commit_line(&line[1..])) {
         return Ok(());
     }
-    // The name as `build_selected_patch` writes it: C-quoted when it has to be.
-    let path = patch.lines().find_map(|line| {
-        let (side, prefix) = if let Some(rest) = line.strip_prefix("--- ") {
-            (rest, "a/")
-        } else {
-            (line.strip_prefix("+++ ")?, "b/")
-        };
-        super::sparse::c_unquoted(side.trim_end_matches('\t'))
-            .strip_prefix(prefix)
-            .map(str::to_string)
-    });
-    let Some(path) = path else {
+    let Some(path) = patched_path(patch) else {
         return Ok(());
     };
     if !Path::new(root).join(&path).join(".git").exists() {
@@ -73,6 +65,21 @@ fn refuse_submodule_patch(root: &str, patch: &str) -> AppResult<()> {
          Submodule Changes\u{2026} puts a submodule back; in an embedded repository, check out \
          the commit recorded"
     )))
+}
+
+/// The file of a patch [`build_selected_patch`] made, its name as written there: C-quoted when it
+/// has to be.
+pub(super) fn patched_path(patch: &str) -> Option<String> {
+    patch.lines().find_map(|line| {
+        let (side, prefix) = if let Some(rest) = line.strip_prefix("--- ") {
+            (rest, "a/")
+        } else {
+            (line.strip_prefix("+++ ")?, "b/")
+        };
+        super::sparse::c_unquoted(side.trim_end_matches('\t'))
+            .strip_prefix(prefix)
+            .map(str::to_string)
+    })
 }
 
 /// `line` (without its `+`, `-` or ` `) is a gitlink's line in a diff, `Subproject commit <id>`,
@@ -122,11 +129,13 @@ pub fn is_gitlink_diff(diff: &str) -> bool {
 }
 
 pub fn stage_selected_patch(root: &str, patch: &str) -> AppResult<()> {
+    super::diff::refuse_patch_of_other_bytes(root, patch, false)?;
     git_exec_stdin(root, &["apply", "--cached", "--recount", "-"], patch)?;
     Ok(())
 }
 
 pub fn unstage_selected_patch(root: &str, patch: &str) -> AppResult<()> {
+    super::diff::refuse_patch_of_other_bytes(root, patch, true)?;
     git_exec_stdin(
         root,
         &["apply", "--cached", "--reverse", "--recount", "-"],
@@ -137,6 +146,7 @@ pub fn unstage_selected_patch(root: &str, patch: &str) -> AppResult<()> {
 
 pub fn discard_selected_patch(root: &str, patch: &str) -> AppResult<()> {
     refuse_submodule_patch(root, patch)?;
+    super::diff::refuse_patch_of_other_bytes(root, patch, false)?;
     git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch)?;
     Ok(())
 }
@@ -497,7 +507,7 @@ pub fn build_hunk_patch(
 /// filter, the `a/` and `b/` prefixes `git apply` expects (not `diff.noprefix` or
 /// `diff.mnemonicPrefix`), paths from the top of the repository (not `diff.relative`), and a
 /// submodule as the commit it points to (not `diff.submodule=log`, which nothing applies).
-const PATCH_OPTIONS: [&str; 8] = [
+pub(super) const PATCH_OPTIONS: [&str; 8] = [
     "--binary",
     "--no-color",
     "--no-ext-diff",
@@ -524,7 +534,7 @@ pub enum CommitPatchKind {
 
 /// `path`, relative to the repository's top folder when it isn't absolute: git runs there, the
 /// app may not.
-fn in_repository(root: &str, path: &Path) -> PathBuf {
+pub(super) fn in_repository(root: &str, path: &Path) -> PathBuf {
     if path.is_absolute() {
         path.to_path_buf()
     } else {
@@ -672,12 +682,12 @@ pub fn export_commit_patch(root: &str, rev: &str, output_path: &Path) -> AppResu
 
 /// A copy of the index for a git command that may change it, deleted when dropped: the user's
 /// index (what they staged) is never touched.
-struct ScratchIndex(PathBuf);
+pub(super) struct ScratchIndex(pub(super) PathBuf);
 
 impl ScratchIndex {
     /// A copy of `index`, beside it (git finds a split index's shared part there), or a new,
     /// empty index when there is none yet (a repository where nothing was ever staged).
-    fn copy_of(index: &Path) -> AppResult<Self> {
+    pub(super) fn copy_of(index: &Path) -> AppResult<Self> {
         static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
         let name = format!("index.ctrlgit-patch-{}-{n}", std::process::id());

@@ -108,21 +108,60 @@ impl CtrlGitApp {
     }
 
     /// A click or a key of the user's that would show something else in the merge tool's place
-    /// (another file, the same one again, a commit, a branch): with picks not saved, the graph
-    /// and the merge tool come back on screen, the status says how to keep or drop them, and
+    /// (another file, the same one again, a commit, a branch, the graph): with picks not saved, the
+    /// merge tool comes back on screen, the status says how to keep or drop them, and
     /// nothing else moves, as the header's arrows. Openings the app makes itself (the next
     /// conflict after a save, a new step's) do not ask this.
     pub(super) fn merge_picks_stay(&mut self) -> bool {
-        let unsaved = self
-            .inspector_state
-            .conflict_editor
-            .as_ref()
-            .is_some_and(|editor| editor.has_unsaved_work());
-        if !unsaved {
+        if !self.merge_picks_unsaved() {
             return false;
         }
         self.active_tab = AppTab::Graph;
+        self.put_merge_tool_on_screen();
         self.merge_tool_picks_not_saved()
+    }
+
+    /// Whether the merge tool, on screen or not, holds picks or text not saved: what the app does
+    /// by itself leaves it alone then, and says nothing.
+    pub(super) fn merge_picks_unsaved(&self) -> bool {
+        self.inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| editor.has_unsaved_work())
+    }
+
+    /// The merge tool in the Graph tab again, on its file: it is drawn only while that file is the
+    /// one selected and nothing (the bisect, a file's view) is over it. Its picks were kept but
+    /// shut in, once a click on *Graph* had left the file (SCIMMIA-1 of the search for lost work
+    /// of 24/12/2026).
+    pub(super) fn put_merge_tool_on_screen(&mut self) {
+        let inspector = &mut self.inspector_state;
+        let Some(editor) = inspector.conflict_editor.as_ref() else {
+            return;
+        };
+        let path = editor.path.clone();
+        if inspector
+            .selected_file
+            .as_ref()
+            .is_none_or(|file| file.path != path)
+        {
+            inspector.selected_file = Some(FileChange {
+                status: "C".to_string(),
+                path: path.clone(),
+                old_path: None,
+            });
+            inspector.clear_file_selection();
+            inspector.selected_files.insert(path);
+        }
+        inspector.is_working_tree = true;
+        inspector.is_staged = false;
+        inspector.diff_content = None;
+        self.bisect_open = false;
+        self.leave_file_view();
+        self.selected_hashes.clear();
+        self.selected_hashes.insert("WORKTREE".to_string());
+        self.commit_detail = None;
+        self.multi_commit_detail = None;
     }
 
     /// The mouse's back button or Alt+← with the merge tool on screen: it closes, as a diff
@@ -130,7 +169,7 @@ impl CtrlGitApp {
     /// status says how to keep or drop them, and nothing else moves.
     fn close_merge_tool_from_the_back_keys(&mut self) {
         self.back_keys_taken = true;
-        if self.inspector_state.conflict_editor.is_none() || self.merge_tool_picks_not_saved() {
+        if self.inspector_state.conflict_editor.is_none() || self.merge_picks_stay() {
             return;
         }
         self.inspector_state.conflict_editor = None;
@@ -647,6 +686,11 @@ impl CtrlGitApp {
                 && ui.ctx().egui_wants_keyboard_input()
             {
                 // Typing in the file: Esc leaves the text (or closes its completion) first.
+            } else if (self.active_tab != AppTab::Graph || self.bisect_open)
+                && self.merge_picks_unsaved()
+            {
+                // Under another view, where nobody sees them go: Esc closes the merge tool, and
+                // drops its picks, only when it is on screen.
             } else if self.diff_or_conflict_on_screen()
                 && self.inspector_state.conflict_editor.is_none()
                 && self.inspector_state.diff_selection.view.find.open

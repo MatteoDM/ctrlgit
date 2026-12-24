@@ -293,7 +293,8 @@ Drops the commit a rebase, drop, cherry-pick, revert or patch stopped at, with h
 goes on with the next one.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::skip_operation(root, kind) -> AppResult<()>`
+- **Function**: `ctrlgit_core::ops::skip_operation_asked(root, kind, shown) -> AppResult<bool>`, after
+  `ops::leave_operation_preview`; `ops::skip_operation(root, kind)` without a question
   (`crates/ctrlgit-core/src/ops/operation.rs`).
 - **Implemented in**: `PromptModal::SkipCommitConfirm` in `crates/ctrlgit-ui/src/app/prompt_modal.rs`, the panel's link
   in `crates/ctrlgit-ui/src/inspector/operation_panel.rs`, `crates/ctrlgit-ui/src/app/actions.rs` (the palette).
@@ -303,11 +304,11 @@ goes on with the next one.
   Skip the Commit the Rebase Stopped At…*; while patches are applied, *Git: Skip Patch…*, targeted review of 0.33,
   minor 16).
 - **Offered when**: a rebase, cherry-pick, revert or `am` is in progress (not a merge).
-- **Asks**: **Skip Commit**: *Skip commit <hash> and go on with the <rebase|drop|cherry-pick|revert>? Its changes,
-  and how you resolved its conflicts, are dropped.* (*Skip this commit …* without a hash); **Keep commit** (or `Esc`)
-  and **Skip commit**. For `am`, **Skip Patch**: *Skip this patch and go on with the next one? Its changes, and how
-  you resolved its conflicts, are dropped.*, **Keep patch** and **Skip patch**; the link's hover says *Drop this
-  patch …*.
+- **Asks**: **Skip Commit**: *Skip commit <hash> and go on with the <rebase|drop|cherry-pick|revert>? Its changes, and
+  how you resolved its conflicts, are dropped.* (*Skip this commit …* without a hash); then what goes with it that is
+  not the commit's, as `operation.abort`; **Keep commit** (or `Esc`) and **Skip commit**. For `am`, **Skip Patch**:
+  *Skip this patch and go on with the next one? Its changes, and how you resolved its conflicts, are dropped.*, **Keep
+  patch** and **Skip patch**; the link's hover says *Drop this patch …*.
 - **Plan**: `git rebase --skip`, `git cherry-pick --skip`, `git revert --skip` or `git am --skip` (`GIT_EDITOR=true`;
   a drop keeps `GIT_REFLOG_ACTION=ctrlgit-drop`). A rebase step a hook or a failed signature refused, which git before
   2.56 puts back at the top of the todo list (where `--skip` alone picks it again, and the hook stops it again), has
@@ -315,8 +316,9 @@ goes on with the next one.
   staged needed), never a second pick of the same commit next. Left to git: with Git 2.39, after a `git rebase
   --continue` refused in a terminal, the step is not recognized and `--skip` picks it again.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
-- **Danger**: Confirm, because the commit's changes and their resolution are dropped; always asked. Refused as
-  `operation.continue-operation` where a repository is in the way.
+- **Danger**: Destructive, because the commit's changes and their resolution are dropped, and with them the changes
+  `operation.abort` names, which go to the bin first; always asked. Refused as `operation.continue-operation` where a
+  repository is in the way.
 - **Undo**: none: the skipped commit is left out of the result (it is still reachable from the reflog of the original
   tip).
 - **After**: **Skipped commit <hash>** (*Skipped this commit*, *Skipped this patch*); the next stop, if any, is shown: with the merge tool
@@ -325,7 +327,8 @@ goes on with the next one.
 - **Refuses**: palette: *No rebase, cherry-pick or revert stopped at a commit*. Core: *A <kind> has no commit to
   skip.*; a failure: **Could not skip commit <hash>: <error>**.
 - **Uses**: `operation.panel`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_skip__looks_at_what_it_goes_back_to`,
+- **Tested by**: `crates/ctrlgit-core/tests/leaving_an_operation.rs::operation_skip__one_that_stops_at_the_next_commit_is_no_failed_discard`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_skip__looks_at_what_it_goes_back_to`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,
   `tests/interrupted_ops.rs::skipping_drops_the_conflicting_commit_of_a_rebase_and_refuses_a_merge`,
   `crates/ctrlgit-ui/src/modals/command_palette.rs::operation_skip__a_patch_of_git_am_is_skipped_as_a_patch`,
@@ -360,8 +363,9 @@ Acceptance:
 Stops the operation and puts the branch, the index and the files back as they were before it started.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::abort_operation(root, kind) -> AppResult<()>`
-  (`crates/ctrlgit-core/src/ops/operation.rs`).
+- **Function**: `ctrlgit_core::ops::abort_operation_asked(root, kind, shown) -> AppResult<bool>`, after
+  `ops::leave_operation_preview` (`crates/ctrlgit-core/src/ops/leaving.rs`); `ops::abort_operation(root, kind)`
+  without a question (`crates/ctrlgit-core/src/ops/operation.rs`).
 - **Implemented in**: `PromptModal::AbortOperationConfirm` in `crates/ctrlgit-ui/src/app/prompt_modal.rs`; the banner
   (`crates/ctrlgit-ui/src/app/conflicts.rs`), the panel, `crates/ctrlgit-ui/src/app/actions.rs` (the palette).
 - **Entry points**: the banner's **Abort**; the panel's **Abort Merge** / **Abort Rebase** / **Abort Drop** / **Abort
@@ -373,20 +377,41 @@ Stops the operation and puts the branch, the index and the files back as they we
 - **Asks**: **Abort Merge** / **Abort Rebase** / **Abort Cherry-pick** / **Abort Revert** / **Abort Patch** / **Abort
   Drop**: *Abort the in-progress <merge|rebase|cherry-pick|revert|patch>? This will discard its conflict-resolution
   progress.*, for a drop *Abort the drop? The branch goes back to where it was, the commits you were dropping
-  included, and what you resolved of its conflicts is discarded.*; **Keep operation** and **Abort <name>**.
+  included, and what you resolved of its conflicts is discarded.*; then what goes with it that is not the operation's,
+  read on a thread (*Checking what goes with it…*, the button off until then): *Thrown away too, as no commit holds it
+  (1 file). It goes to the <bin> first as it is now, where you can restore it.* and the files, or *With Move discarded
+  files to the <bin> off, it is lost for good.* For a merge, cherry-pick, revert or patch they are the changes staged
+  since it stopped or before it; for a rebase every change; for all, an ignored file where git writes one back. The
+  files the operation merged by itself are not named: running it again gives them back; **Keep operation** and **Abort
+  <name>**.
 - **Plan**: `git merge --abort`, `git rebase --abort`, `git cherry-pick --abort`, `git revert --abort` or `git am
   --abort`; after a rebase, the untracked files set aside are put back.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
-- **Danger**: Destructive, because the resolutions made so far are discarded: always asked, with no setting. A
-  repository where the branch gone back to has a file refuses it, as `merge.into-current`: deinitialize it, or move it
-  away, then abort again.
-- **Undo**: none (the operation's work is gone; the branch is back where it started).
-- **After**: **<name> aborted** (*merge aborted*, *drop aborted*); the merge tool closes; files set aside that cannot
-  be put back: *The rebase was aborted, but …*.
-- **Refuses**: palette: *No merge, rebase, cherry-pick or revert in progress*. Core: *No <kind> in progress to
-  abort.*; a failure: **Could not abort <name>: <error>**.
+- **Danger**: Destructive, because the resolutions made so far are discarded, and with them every staged change
+  (`git reset --merge`; for a rebase every change): always asked, with no setting; what is not the operation's is
+  named and goes to the bin first (`ctrlgit.discard.moveToTrash`). A repository where the branch gone back to has a
+  file refuses it, as `merge.into-current`: deinitialize it, or move it away, then abort again.
+- **Undo**: none (the operation's work is gone; the branch is back where it started); the files thrown away are in the
+  bin.
+- **After**: **<name> aborted** (*merge aborted*, *drop aborted*), with *; the changes that were not its own are in
+  the <bin>* when the bin took some; the merge tool closes; files set aside that cannot be put back: *The rebase was
+  aborted, but …*.
+- **Refuses**: changes staged since the question was read: *Nothing was aborted: the working tree changed since the
+  question. …*; a file staged and changed again, or one not tracked where git writes one back, which git does not go
+  over (*Nothing was aborted: 'keep.txt' is not tracked, and git, which writes files back there, refuses to write over
+  it. Move it away, then try again.*): before the bin takes anything; palette: *No merge, rebase, cherry-pick or
+  revert in progress*. Core: *No <kind> in progress to abort.*; a failure: **Could not abort <name>: <error>**.
 - **Uses**: `operation.panel`, `operation.banner`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,
+- **Tested by**: `crates/ctrlgit-core/tests/leaving_an_operation.rs::operation_abort__on_generated_repositories_loses_only_what_it_named`,
+  `leaving_an_operation.rs::operation_abort__what_was_staged_meanwhile_is_named_and_goes_to_the_bin`,
+  `leaving_an_operation.rs::operation_abort__names_nothing_when_only_the_operation_changed_files`,
+  `leaving_an_operation.rs::operation_abort__changes_not_staged_are_named_only_for_a_rebase`,
+  `leaving_an_operation.rs::operation_abort__refuses_what_was_staged_since_the_question`,
+  `leaving_an_operation.rs::operation_abort__a_file_not_tracked_in_the_way_refuses_it_before_the_bin`,
+  `leaving_an_operation.rs::operation_abort__what_any_step_made_is_not_named`,
+  `leaving_an_operation.rs::operation_abort__with_the_bin_off_the_files_are_named_all_the_same`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::operation_abort__e2e_names_the_staged_work_and_moves_it_to_the_bin`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,
   `app/e2e_tests/conflicts.rs::e2e_merge_can_be_aborted_from_the_conflicts_panel`,
   `app/e2e_tests/conflicts.rs::e2e_aborting_closes_the_open_conflict_editor`,
   `app/e2e_tests/conflicts.rs::e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly`,
@@ -395,6 +420,8 @@ Stops the operation and puts the branch, the index and the files back as they we
 
 Acceptance:
 
+- [ ] A merge stopped on `a.txt`, then `notes.txt` staged: **Abort Merge** names `notes.txt` and says that it goes to
+      the bin; afterwards it is there as it was. Without it, nothing is named and the question is the one line.
 - [ ] **Abort** during a merge asks **Abort Merge** first; **Keep operation** changes nothing.
 - [ ] **Abort merge** runs `git merge --abort`, says **merge aborted**, and `MERGE_HEAD` is gone.
 - [ ] Aborting a drop puts the branch back with the commits that were being dropped.

@@ -720,6 +720,12 @@ fn discard_files_as(
     let mut discard = || -> AppResult<()> {
         guard.bin_planned("Nothing was discarded")?;
         let binned = guard.binned();
+        // With the bin off the untracked files go first, while the ignore rules are still there.
+        let mut removed = false;
+        if has_head {
+            let then = (!tracked.is_empty()).then_some("Nothing was discarded");
+            removed = guard.clean_first(Clean::Untracked, untracked, then)?;
+        }
         if !tracked.is_empty() {
             if has_head {
                 guard.restore(Restore::From("HEAD"), tracked)?;
@@ -733,10 +739,15 @@ fn discard_files_as(
                         }
                     }
                 }
-                guard.clean(Clean::Untracked, tracked)?;
             }
         }
-        let removed = guard.clean(Clean::Untracked, untracked)?;
+        if !has_head {
+            // Untracked all of them once out of the index, and together: a `.gitignore` among
+            // them is not gone before the others are looked at.
+            let all: Vec<String> = untracked.iter().chain(tracked).cloned().collect();
+            removed = guard.clean_first(Clean::Untracked, &all, None)?;
+        }
+        removed |= guard.clean_last()?;
         let kept = guard.nested_repositories();
         let embedded = super::nested::embedded_left(root, paths);
         // What went besides the submodules and embedded repositories given, which `git restore`
@@ -1096,8 +1107,10 @@ fn discard_unstaged_files_as(
     let binned = guard.binned();
     let (tracked, untracked) = (&split.tracked, &split.untracked);
     let mut discard = || -> AppResult<()> {
+        let then = (!tracked.is_empty()).then_some("Nothing was discarded");
+        let mut removed = guard.clean_first(Clean::Untracked, untracked, then)?;
         guard.restore(Restore::Worktree, tracked)?;
-        let removed = guard.clean(Clean::Untracked, untracked)?;
+        removed |= guard.clean_last()?;
         let kept = guard.nested_repositories();
         let embedded = super::nested::embedded_left(root, paths);
         // As in `discard_files`: the submodules and embedded repositories given are nothing
@@ -1227,24 +1240,27 @@ fn discard_unstaged_changes_as(
                 }
             }
         }
-        // A rename's old name is a tracked file; with no tracked change at all the index may be
-        // empty, and git refuses a pathspec that matches nothing in it.
-        if unstaged
+        let restores = unstaged
             .iter()
-            .any(|f| f.status != "?" && (f.status != "A" || f.old_path.is_some()))
-        {
-            // A file marked Assume Unchanged is left out: its changes are listed nowhere (C4).
-            guard.restore(Restore::WorktreeKeepingConflicts, &whole_tree)?;
-        }
+            .any(|f| f.status != "?" && (f.status != "A" || f.old_path.is_some()));
+        let then = restores.then_some("Nothing was discarded");
         let mut kept = Vec::new();
         let mut removed = false;
         if cleans {
-            removed = guard.clean(Clean::Untracked, &whole_tree)?;
+            removed = guard.clean_first(Clean::Untracked, &whole_tree, then)?;
             kept = guard.nested_repositories();
         } else if !intent_to_add.is_empty() {
             // No untracked file shown: only the ones that just left the index go.
-            guard.clean(Clean::Files, &literal_pathspecs(&intent_to_add))?;
+            let added = literal_pathspecs(&intent_to_add);
+            guard.clean_first(Clean::Files, &added, then)?;
         }
+        // A rename's old name is a tracked file; with no tracked change at all the index may be
+        // empty, and git refuses a pathspec that matches nothing in it.
+        if restores {
+            // A file marked Assume Unchanged is left out: its changes are listed nowhere (C4).
+            guard.restore(Restore::WorktreeKeepingConflicts, &whole_tree)?;
+        }
+        removed |= guard.clean_last()?;
         // The submodules the list showed at another commit: back at the commit the index records.
         let tracked: Vec<String> = unstaged
             .iter()

@@ -33,7 +33,9 @@ use layout::*;
 pub use render::*;
 use state::*;
 
-pub use ctrlgit_core::conflict_text::{ConflictPiece, parse_conflict_pieces};
+pub use ctrlgit_core::conflict_text::{
+    ConflictPiece, parse_conflict_pieces, parse_conflict_pieces_of_size,
+};
 
 /// The two sides of a conflict and the lines still to resolve.
 fn current_color() -> Color32 {

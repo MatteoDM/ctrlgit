@@ -349,6 +349,25 @@ pub struct MergeToolOutcome {
     pub exit_success: bool,
     /// Whether the working file still has conflict markers.
     pub markers_remain: bool,
+    /// Whether the working file was written since the tool started: closed without saving, the
+    /// tool resolved nothing, whatever the file holds (`git mergetool` looks at its time too).
+    pub changed: bool,
+}
+
+/// What tells that a file was written: its size and times, `None` when it is not there. Its
+/// inode too, as an editor may save a new file in its place.
+type Written = Option<(u64, Option<std::time::SystemTime>, (u64, i64, i64))>;
+
+fn written(root: &str, path: &str) -> Written {
+    let meta = std::fs::symlink_metadata(Path::new(root).join(path)).ok()?;
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        (meta.ino(), meta.ctime(), meta.ctime_nsec())
+    };
+    #[cfg(not(unix))]
+    let inode = (0, 0, 0);
+    Some((meta.len(), meta.modified().ok(), inode))
 }
 
 /// [`has_conflict_markers_of_size`] with git's default marker size, 7.
@@ -664,6 +683,7 @@ pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeT
     if crate::git::exec::runs_through_cmd(&program) {
         crate::git::exec::hide_console_window(&mut tool);
     }
+    let before = written(root, path);
     let status = tool
         .args(&arguments[1..])
         .current_dir(root)
@@ -675,6 +695,7 @@ pub fn run_merge_tool(root: &str, path: &str, command: &str) -> AppResult<MergeT
         tool: merge_tool_name(command),
         exit_success: status.success(),
         markers_remain: file_has_conflict_markers(root, path),
+        changed: written(root, path) != before,
     })
 }
 

@@ -29,6 +29,9 @@ pub struct DiffSelectionState {
     pub picked_lines: HashSet<(usize, usize)>,
     /// How many of them are added or removed lines (what the actions change).
     pub selected_changes: usize,
+    /// One of them is in a hunk that shows a character put for bytes that are not UTF-8
+    /// ([`LinesOff`]).
+    pub selected_other_bytes: bool,
     /// The caret, the selected text and the Ctrl+F search.
     pub view: CodeViewState,
     /// The change block (`0..blocks.len()`) the Previous/Next Change buttons stepped to,
@@ -230,6 +233,26 @@ pub struct DiffViewOptions {
     /// The diff is empty only because its changes of whitespace at the start and end of lines
     /// are hidden.
     pub whitespace_only_hidden: bool,
+    /// The lines and hunks of this working-tree diff that are not staged, unstaged nor
+    /// discarded: the buttons are drawn off and say why on hover.
+    pub lines_off: Option<LinesOff>,
+}
+
+/// Why single lines and hunks of a file that is not UTF-8 are not staged, unstaged nor discarded:
+/// the patch would write the text shown, which is not the file's bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LinesOff {
+    pub why: &'static str,
+    /// In every hunk (the text shown is converted from another encoding), or only in those that
+    /// show a character put for bytes that are not UTF-8: the others are the file's own.
+    pub everywhere: bool,
+}
+
+impl LinesOff {
+    /// Why the hunk is off, `other_bytes` being whether it shows such a character.
+    fn why(self, other_bytes: bool) -> Option<&'static str> {
+        (self.everywhere || other_bytes).then_some(self.why)
+    }
 }
 
 /// What an empty diff shows instead of its lines.
@@ -512,6 +535,9 @@ impl LineSpan {
 struct HunkSpan {
     header: Range<u32>,
     lines: Range<u32>,
+    /// A line of it shows the character put for bytes that are not UTF-8 (U+FFFD): a patch of
+    /// the hunk would write that character ([`LinesOff`]).
+    other_bytes: bool,
 }
 
 /// A diff's hunks and lines as positions in its text instead of borrowed strings, so it is
@@ -527,6 +553,8 @@ impl ParsedDiff {
     fn parse(diff_text: &str) -> Self {
         let mut parsed = ParsedDiff::default();
         let mut in_hunk = false;
+        // Once for the whole text: nearly every diff has none.
+        let other_bytes = diff_text.contains(char::REPLACEMENT_CHARACTER);
         let mut old_line = 0usize;
         let mut new_line = 0usize;
         let number = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
@@ -557,6 +585,7 @@ impl ParsedDiff {
                 parsed.hunks.push(HunkSpan {
                     header: span(0),
                     lines: first..first,
+                    other_bytes: false,
                 });
                 in_hunk = true;
                 continue;
@@ -585,6 +614,7 @@ impl ParsedDiff {
             });
             if let Some(hunk) = parsed.hunks.last_mut() {
                 hunk.lines.end = parsed.lines.len() as u32;
+                hunk.other_bytes |= other_bytes && line.contains(char::REPLACEMENT_CHARACTER);
             }
         }
         // Kept as long as the layout: without the room a growing vector leaves (up to half).
@@ -1829,6 +1859,8 @@ struct RowsView<'a> {
     interactive: bool,
     /// Lines can be staged, unstaged or discarded.
     selectable: bool,
+    /// Which can't, in a diff where they otherwise could: the buttons are off and say why.
+    lines_off: Option<LinesOff>,
     /// The right-click menu offers the history of the selected lines (not in the Compare
     /// stream, which has no place to show it).
     line_history: bool,
@@ -1968,9 +2000,12 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
         );
 
         let mut right_cursor = rect.right() - 8.0;
-        if view.selectable && view.interactive {
+        if (view.selectable || view.lines_off.is_some()) && view.interactive {
             let btn_h = 18.0;
             let btn_y = rect.top() + (BANNER_H - btn_h) * 0.5;
+            let off = view
+                .lines_off
+                .and_then(|off| off.why(view.doc.layout.parsed.hunks[hunk].other_bytes));
 
             let mut draw_btn = |right: f32,
                                 w: f32,
@@ -1980,9 +2015,16 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
              -> (Rect, bool) {
                 let btn_rect = Rect::from_min_size(pos2(right - w, btn_y), vec2(w, btn_h));
                 let btn_id = ui.make_persistent_id(("hunk_btn", hunk, id_tag));
+                let on = off.is_none();
+                // Off too it takes the click, which the lines under it would take for a selection.
                 let resp = ui.interact(btn_rect.intersect(clip), btn_id, Sense::click());
-                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
-                let hovered = resp.hovered();
+                resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, on, label));
+                let resp = match off {
+                    Some(why) => resp.on_hover_text(why),
+                    None => resp,
+                };
+                let color = if on { color } else { text_muted() };
+                let hovered = on && resp.hovered();
                 if hovered {
                     ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                     on_hunk_btn = true;
@@ -2015,7 +2057,7 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                     font_small(),
                     text_col,
                 );
-                (btn_rect, resp.clicked())
+                (btn_rect, on && resp.clicked())
             };
 
             if view.is_staged {
@@ -2232,6 +2274,10 @@ fn paint_rows(ui: &mut Ui, view: &RowsView, state: &mut DiffSelectionState) -> O
                 .iter()
                 .filter(|&&(h, l)| doc.kind(layout.hunk_base(h) + l as u32) != LineKind::Context)
                 .count();
+            state.selected_other_bytes = state
+                .selected_lines
+                .iter()
+                .any(|&(hunk, _)| layout.parsed.hunks[hunk].other_bytes);
         }
         let lines_seen = (state.view.selection, layout.serial);
         if state.file_lines_seen != Some(lines_seen) {
@@ -2666,7 +2712,7 @@ fn selection_menu(
     requested_action: &mut Option<DiffAction>,
 ) {
     crate::popup::context_menu(response, response.id, |ui| {
-        if view.selectable {
+        if view.selectable || view.lines_off.is_some() {
             let changes = state.selected_changes;
             let label = |action: &str, dots: &str| {
                 if changes > 0 {
@@ -2676,7 +2722,10 @@ fn selection_menu(
                 }
             };
             let mut item = |ui: &mut Ui, text: String, action: DiffAction| {
-                let why = (changes == 0).then_some("Select lines of the diff first");
+                let why = view
+                    .lines_off
+                    .and_then(|off| off.why(state.selected_other_bytes))
+                    .or((changes == 0).then_some("Select lines of the diff first"));
                 if crate::buttons::add_or_why(ui, why, egui::Button::new(text)).clicked() {
                     *requested_action = Some(action);
                     crate::popup::close(ui);
@@ -3043,7 +3092,9 @@ fn render_scrolled_diff(
                     width: code_w,
                     columns: &columns,
                     interactive: true,
-                    selectable: is_working_tree,
+                    selectable: is_working_tree
+                        && !options.lines_off.is_some_and(|off| off.everywhere),
+                    lines_off: options.lines_off.filter(|_| is_working_tree),
                     line_history: true,
                     is_staged,
                     find: find.as_deref(),
@@ -3348,6 +3399,7 @@ fn render_unified_embedded(
         columns: &columns,
         interactive: selection.is_some(),
         selectable: false,
+        lines_off: None,
         line_history: false,
         is_staged: false,
         find: None,
@@ -3620,6 +3672,7 @@ fn render_side_by_side_embedded(
         columns: &columns,
         interactive: selection.is_some(),
         selectable: false,
+        lines_off: None,
         line_history: false,
         is_staged: false,
         find: None,

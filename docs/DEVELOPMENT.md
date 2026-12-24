@@ -140,7 +140,9 @@ a seed printed before 2026-12-05 the action it stood for; half the committed fil
 folder with a repository get the repository at their very path instead, drawn apart too:
 `CTRLGIT_INVARIANT_AT_THE_FILE=off` gives a seed printed before 2026-12-07 the case it stood for;
 one case in four is built in a sparse checkout, drawn apart likewise:
-`CTRLGIT_INVARIANT_SPARSE=off` gives a seed printed before 2026-12-01 the case it stood for).
+`CTRLGIT_INVARIANT_SPARSE=off` gives a seed printed before 2026-12-01 the case it stood for;
+three in ten have ignore rules not committed, drawn apart too: `CTRLGIT_INVARIANT_RULES=off` gives a seed printed
+before 2026-12-24 the case it stood for).
 It is out of the normal run (`#[ignore]`): run it by hand **before a release** and **after any
 change to the guard** (`crates/ctrlgit-core/src/ops/working_tree_guard.rs`,
 `working_tree_preview.rs`) **or to the discards** (the actions above, in `ops/index.rs`,

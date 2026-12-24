@@ -23,36 +23,58 @@ Switches the working tree to another local branch from the graph, the sidebar or
 - **Commands**: `PaletteCommand::SwitchBranch` (*Git: Check Out Branch…*, second step *Check Out Branch*: the local
   branches but the current one, marked *local*, then the remote branches, marked *remote*). Typing "switch", the
   command's old word, still finds it (interface review 0.33, B1).
-- **Offered when**: the branch is not the one checked out (a double-click on the current branch's chip does nothing).
-- **Plan**: `git checkout <branch>`; a remote branch goes through `branch.track-remote`, a tag through
+- **Offered when**: the branch is not the one checked out (a double-click on the current branch's chip does nothing),
+  and no merge, rebase, cherry-pick, revert or `git am` is stopped: the menus' entries are then off with the reason of
+  **Refuses**. A bisect, and conflicts with no operation (a stash applied), do not turn it off.
+- **Plan**: `git checkout --no-guess <branch> --` (`ops::checkout`; a name that is no branch, tag or commit any more
+  is never taken for a file or a folder); a remote branch goes through `branch.track-remote`, a tag through
   `tag.checkout`. With `ctrlgit.submodules.updateAfterCheckout`, the submodule update of `submodule.update` follows.
   With a repository in a folder that runs commands of its own, and that a commit has as a submodule, the checkout is
-  refused before anything moves (*Nothing was changed: the submodule '<path>' has settings or hooks of its own that run commands (trust
-  this repository first)*), and *Trust This Repository?* follows (`repo.trust`).
+  refused before anything moves (*Nothing was changed: the submodule '<path>' has settings or hooks of its own that
+  run commands (trust this repository first)*), and *Trust This Repository?* follows (`repo.trust`).
 - **Thread**: background, on the repository's queue of local jobs (`queue_local_job_in`), after the writes queued
   before it; cancellable (`sync.cancel`).
-- **Danger**: None. Uncommitted changes git would overwrite make it refuse, or go through `branch.checkout-with-changes`.
-  Where the branch has a file and `HEAD` a gitlink (at that path or a folder above it) whose folder holds a repository,
-  git deletes the repository with its `.git` and its uncommitted work and says only *Switched to*: CtrlGit refuses
-  before git runs (`working_tree_guard::refuse_repositories_a_move_deletes`, one `git diff-tree HEAD <branch>`), as
-  `reset.hard` does. The same check guards every checkout of a branch or commit, `git reset --keep` (a drop, Undo and
-  Redo), the fast-forward of `branch.track-remote`, `git stash branch` (`stash.branch`, against the stash's parent),
-  *Check Out Pull Request* (`pr.checkout`) and, inside the submodules, every update of them (`submodule.update`). With
-  `submodule.recurse` on git moves the submodules too, and what is in them goes the same way: the check looks inside
-  those that move (`submodule::refuse_what_a_recursive_move_deletes`; with the setting off, one read of it, in process).
-  A merge, a rebase and the like look too, commit by commit: `merge.into-current`.
+- **Danger**: None. Uncommitted changes git would overwrite make it refuse, or go through
+  `branch.checkout-with-changes`. In a sparse checkout git writes over an untracked file where the branch has one,
+  without refusing: CtrlGit refuses it first, in git's words (`sparse::refuse_to_write_over_untracked`, called by
+  `checkout_step`), for a checkout, *Undo*, *Redo* and a drop. A file with the branch's own content, one git ignores
+  (written over in every repository) and one out of the folders chosen are not refused. Elsewhere it costs one read of
+  the setting, in process. Where the branch has a file and `HEAD` a gitlink (at that path or a folder above it) whose
+  folder holds a repository, git deletes the repository with its `.git` and its uncommitted work and says only
+  *Switched to*: CtrlGit refuses before git runs (`working_tree_guard::refuse_repositories_a_move_deletes`, one
+  `git diff-tree HEAD <branch>`), as `reset.hard` does. The same check guards every checkout of a branch or commit,
+  `git reset --keep` (a drop, Undo and Redo), the fast-forward of `branch.track-remote`, `git stash branch`
+  (`stash.branch`, against the stash's parent), *Check Out Pull Request* (`pr.checkout`) and, inside the submodules,
+  every update of them (`submodule.update`). With `submodule.recurse` on git moves the submodules too, and what is in
+  them goes the same way: the check looks inside those that move (`submodule::refuse_what_a_recursive_move_deletes`;
+  with the setting off, one read of it, in process). A merge, a rebase and the like look too, commit by commit:
+  `merge.into-current`.
 - **Undo**: `undo.undo` checks the previous branch out again (the reflog's `checkout: moving from A to B`).
 - **After**: the status message *Checked out '<branch>'*; the label shows *Checking out '<branch>'…* while it runs.
 - **Refuses**: palette: "Open a repository first", "The repository has no commit yet", "Finish or abort the operation
-  in progress first". A git refusal is said as *Checkout failed: <git's message>*. A file git could not replace is
-  `branch.file-in-use`. A repository in the way: *Checkout failed: 'a/' is a Git repository where '<branch>'
-  has a file: git would delete it with its uncommitted work (and the history a .git folder holds), and CtrlGit does
-  not delete repositories. Deinitialize it first if it is a submodule (the history of a submodule stays), or move it
-  out of this repository's folder, then try again.*, nothing changed. Where the branch has a folder or nothing at that
-  path git leaves the repository, and the checkout runs.
+  in progress first". While an operation is stopped, before git runs, from every way to check something out (a branch,
+  a commit, a tag, a new branch, a branch from a stash, a pull request, the start of a bisect): *A rebase is in
+  progress: Continue or Abort it first, then check out. Nothing was changed.* (*A merge*, *A cherry-pick*, *A revert*,
+  *A git am*); `git checkout` would forget the merge, or let the rebase go on on the other branch. A name that is
+  gone: *There is no branch or commit '<name>' here any more: nothing was changed.* A git refusal is said as *Checkout
+  failed: <git's message>*. A file git could not replace is `branch.file-in-use`. A repository in the way: *Checkout
+  failed: 'a/' is a Git repository where '<branch>' has a file: git would delete it with its uncommitted work (and the
+  history a .git folder holds), and CtrlGit does not delete repositories. Deinitialize it first if it is a submodule
+  (the history of a submodule stays), or move it out of this repository's folder, then try again.*, nothing changed.
+  Where the branch has a folder or nothing at that path git leaves the repository, and the checkout runs.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`, `branch.file-in-use`, `undo.undo`, `app.command-palette`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_graph_branch_label_checks_out_on_double_click_only`,
+- **Tested by**: `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_refuses_to_write_over_an_untracked_file`,
+  `sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_runs_over_a_file_with_the_same_content`,
+  `sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_goes_back_to_a_submodule_still_on_disk`,
+  `sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_refuses_to_write_into_a_nested_repository`,
+  `sparse_keeps_untracked.rs::branch_checkout__asks_nothing_more_where_nothing_is_sparse`,
+  `crates/ctrlgit-core/tests/checkout_refusals.rs::branch_checkout__is_refused_while_an_operation_is_stopped_and_nothing_changes`,
+  `checkout_refusals.rs::branch_checkout__is_not_refused_during_a_bisect_nor_with_conflicts_of_a_stash`,
+  `checkout_refusals.rs::branch_checkout__a_rebase_stopped_at_an_edit_ends_on_its_own_branch`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::branch_checkout__e2e_off_with_the_reason_while_a_rebase_is_stopped`,
+  `branches.rs::branch_checkout__e2e_on_again_when_the_operation_ended_and_during_a_bisect`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_graph_branch_label_checks_out_on_double_click_only`,
   `branches.rs::e2e_sidebar_checks_out_a_branch_from_its_context_menu`,
   `branches.rs::e2e_the_sidebar_rows_are_reached_with_the_arrows_and_enter_checks_out`,
   `e2e_tests/palette.rs::e2e_the_palette_switches_and_merges_branches_in_two_steps`,
@@ -67,8 +89,13 @@ Switches the working tree to another local branch from the graph, the sidebar or
 
 Acceptance:
 
-- [ ] A double-click on the chip of branch `feature` runs `git checkout feature` and the status says *Checked out
-      'feature'*; a single click only selects its commit.
+- [ ] In a sparse checkout with `app` chosen, `app/new.rs` not added and in `other` too: checking `other` out puts the
+      file in a stash, named, as in any repository; with the autostash off it is refused naming it.
+- [ ] A rebase stopped at a conflict: *Check Out '<name>'* in the menus is off with *A rebase is in progress: Continue
+      or Abort it first, then check out*, a double-click on a chip says the same, and the branch does not change. Once
+      the rebase is aborted, and during a bisect, the checkout runs.
+- [ ] A double-click on the chip of branch `feature` runs `git checkout --no-guess feature --` and the status says
+      *Checked out 'feature'*; a single click only selects its commit.
 - [ ] On `main`, where `a` is a repository (a gitlink, with a change inside), checking out `old`, where `a` is a file,
       is refused naming `'a/'`: `git checkout` does not run, and `a/.git` and the change are still there.
 - [ ] *Git: Check Out Branch…* lists every local branch but the current one, then the remote
@@ -121,7 +148,8 @@ them back on the new branch, as other git clients do.
   are.
 - **Settings**: `ctrlgit.checkout.autostash` (on by default; off, the checkout is refused as with git).
 - **Uses**: `branch.checkout`, `stash.save`, `conflict.resolve`.
-- **Tested by**: `e2e_tests/branches.rs::e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along`,
+- **Tested by**: `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::branch_checkout_with_changes__in_a_sparse_checkout_keeps_the_untracked_file_in_the_stash`,
+  `e2e_tests/branches.rs::e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along`,
   `crates/ctrlgit-core/tests/discard_protections.rs::the_autostash_keeps_a_broken_repository_in_an_untracked_folder`,
   `discard_protections.rs::the_autostash_keeps_a_bare_repository_in_an_untracked_folder`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::reset_local_to_remote_refuses_to_overwrite_changes_unless_autostashed`,
@@ -334,18 +362,19 @@ Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
 - **Commands**: `PaletteCommand::CreateBranch` (*Git: Create New Branch…*, at HEAD).
 - **Asks**: **Create Branch**: *Create new branch starting at <rev>*, **Branch name:** (empty), **Create &
   Checkout** or *Cancel*. The name's problem is said under the field while it is typed, and the button stays off.
-- **Plan**: `git checkout -b <name> <at>` (the core can also run `git branch <name> <at>`, which the dialog does not
-  use).
+- **Plan**: `git checkout -b <name> <at>` (while an operation is stopped, `git branch <name> <at>`).
 - **Thread**: background; cancellable.
 - **Danger**: None.
 - **Undo**: `undo.undo` checks out the branch of before; the new branch stays.
 - **After**: *Created and checked out '<name>'*; then the submodule update when set.
-- **Refuses**: palette: "The repository has no commit yet". Under the field: *A branch named '<name>' already exists*,
-  *A branch named '<other>' exists: git can't also have '<name>' below it. Rename or delete '<other>' first*,
-  *'<name>' is a folder of branches ('<other>'): git can't also have a branch named '<name>'*, and the rules of
-  `ops::ref_name_problem` (*A name can't contain spaces: use "-" or "_"*, *A name can't start with "-"*, *No part of a
-  name can end with ".lock"*, …). git's refusal: *Error: <message>*. A repository the checkout of `<at>` would delete
-  is refused as in `branch.checkout`, before the branch is made.
+- **Refuses**: palette: "The repository has no commit yet". While an operation is stopped the branch is created and
+  not checked out (`git branch <name> <at>`): the button reads **Create Branch** and the line under the field says *A
+  rebase is in progress: the branch is created, and not checked out.* Under the field: *A branch named '<name>'
+  already exists*, *A branch named '<other>' exists: git can't also have '<name>' below it. Rename or delete '<other>'
+  first*, *'<name>' is a folder of branches ('<other>'): git can't also have a branch named '<name>'*, and the rules
+  of `ops::ref_name_problem` (*A name can't contain spaces: use "-" or "_"*, *A name can't start with "-"*, *No part
+  of a name can end with ".lock"*, …). git's refusal: *Error: <message>*. A repository the checkout of `<at>` would
+  delete is refused as in `branch.checkout`, before the branch is made.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`.
 - **Tested by**: `e2e_tests/branches.rs::e2e_toolbar_branch_prompt_creates_and_checks_out_a_branch`,

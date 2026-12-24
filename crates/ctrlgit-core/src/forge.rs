@@ -2318,6 +2318,7 @@ pub fn list_pull_requests(
 ///
 /// Not over a repository the checkout would delete, where the pull request has a file, refused
 /// before the CLI checks anything out as every checkout of CtrlGit's is ([`look_before_the_cli`]).
+/// Nor while a merge, a rebase or another operation is stopped, refused before anything is fetched.
 pub fn checkout_pull_request(
     root: &str,
     provider: ForgeProvider,
@@ -2325,6 +2326,7 @@ pub fn checkout_pull_request(
     source_branch: Option<&str>,
     source_repo: Option<&str>,
 ) -> Result<String, String> {
+    crate::ops::refuse_checkout_during_operation(root).map_err(|e| e.to_string())?;
     let (done, left) = crate::ops::with_submodules(root, &[], || {
         check_out_pull_request(root, provider, number_or_id, source_branch, source_repo)
             .map_err(crate::error::AppError::PartlyDone)

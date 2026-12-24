@@ -11,7 +11,8 @@
 //! Not being there before is not enough (code review 2026-11-21, 2): a pull spends most of its
 //! time fetching without the lock, and a git in a terminal or an editor can take it then. So a
 //! lock is removed only when CtrlGit's git could not remove it itself, and nobody holds it:
-//! - on Unix git answers the `SIGTERM` of a cancel by removing its locks, and the cancel waits
+//! - on Unix git answers the `SIGTERM` of a cancel (or the `SIGINT` before it, where a hook may
+//!   run: `git::exec`) by removing its locks, and the cancel waits
 //!   for the gits it started too (the `git checkout` of a `git submodule update`), so once all of
 //!   them ended by themselves any lock is another program's. After a `SIGKILL` (one had not ended
 //!   two seconds after the `SIGTERM`: stuck on a slow disk) nothing is removed either: Unix cannot
@@ -125,7 +126,7 @@ pub(crate) fn before(repo_path: &Path, args: &[&str]) -> Option<LocksBefore> {
 /// second (Windows, a process that has not finished exiting), then left. Returns the paths
 /// removed.
 pub(crate) fn remove_left(before: &LocksBefore, stopped_by_force: bool) -> Vec<PathBuf> {
-    // Unix: git removed its own locks on `SIGTERM`, so any there now is another program's; or
+    // Unix: git removed its own locks when asked to stop, so any there now is another program's; or
     // it took `SIGKILL`, and a lock still there may be a terminal's git's, at work.
     if !stopped_by_force || cfg!(unix) {
         return Vec::new();

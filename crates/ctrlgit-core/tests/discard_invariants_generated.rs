@@ -42,7 +42,9 @@
 //! it stood for. Half the committed files replaced by a folder with a repository get the
 //! repository at their very path instead (`random_repos::Change::BecameRepository`, phase 6 of
 //! the restructuring's residues), drawn apart too: `CTRLGIT_INVARIANT_AT_THE_FILE=off` gives a
-//! seed printed before 2026-12-07 the case it stood for. The tests of the generator itself
+//! seed printed before 2026-12-07 the case it stood for. Three cases in ten have ignore rules not
+//! committed and what they ignore (`random_repos::Rules`), with `CTRLGIT_INVARIANT_RULES=off` for a
+//! seed printed before 2026-12-24. The tests of the generator itself
 //! build no repository, but the seeds of the classes fixed, and stay in the normal run.
 
 mod common;
@@ -552,6 +554,9 @@ fn plain(binned: Option<bool>) -> Said {
 fn run_action(root: &Path, action: &WorkingTreeAction, shown: &WorkingTreePreview) -> Said {
     let root_str = root.to_str().expect("UTF-8");
     match action {
+        WorkingTreeAction::LeaveOperation { .. } => {
+            unreachable!("generated in leaving_an_operation.rs")
+        }
         WorkingTreeAction::DiscardFiles(paths) => Said::of(
             ctrlgit_core::ops::discard_files_asked(root_str, paths, shown),
             |()| plain(None),
@@ -1835,15 +1840,16 @@ fn the_same_seed_gives_the_same_case() {
 }
 
 /// What `the_same_seed_gives_the_same_case` pins.
+/// (24/12/2026: the second seed got ignore rules not committed, `CTRLGIT_INVARIANT_RULES`.)
 const PINNED: [u64; 3] = [
     4955048892226852117,
-    13284493682196504560,
+    8507375050364163899,
     15187488910029229622,
 ];
 /// The same with `CTRLGIT_INVARIANT_SPARSE=off`: the cases of before the sparse checkout.
 const PINNED_WITHOUT_SPARSE: [u64; 3] = [
     1192538719528004416,
-    13284493682196504560,
+    8507375050364163899,
     15187488910029229622,
 ];
 

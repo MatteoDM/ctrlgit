@@ -467,8 +467,7 @@ impl CtrlGitApp {
                                 })
                                 .clicked()
                         {
-                            let rebase_as = self.rebase_as();
-                            self.open_dialog(self.repo_root.clone(), PromptModal::AbortOperationConfirm { operation: kind, rebase_as });
+                            self.ask_leaving_operation(kind, false);
                         }
                     },
                     |ui| {
@@ -1065,15 +1064,20 @@ impl CtrlGitApp {
 
     /// The job queued or running that writes or stages `path` in the repository shown.
     pub(super) fn conflict_writer(&self, path: &str) -> Option<String> {
+        self.conflict_writer_in(&self.repo_root, path)
+    }
+
+    /// [`Self::conflict_writer`] in the repository at `root`.
+    fn conflict_writer_in(&self, root: &str, path: &str) -> Option<String> {
         let writes = |job: &&ConflictJob| {
             job.paths
                 .as_ref()
                 .is_none_or(|paths| paths.iter().any(|written| written == path))
         };
-        if let Some(job) = self.conflict_jobs.get(&self.repo_root).filter(writes) {
+        if let Some(job) = self.conflict_jobs.get(root).filter(writes) {
             return Some(job.label.clone());
         }
-        self.conflict_being_marked(&self.repo_root, path)
+        self.conflict_being_marked(root, path)
             .then(|| format!("Marking '{path}' as resolved"))
     }
 
@@ -1137,16 +1141,11 @@ impl CtrlGitApp {
         );
     }
 
-    /// Opens `path`'s conflict in the external merge tool on a worker thread; the result comes
-    /// back through `merge_tool_rx` when the tool is closed.
+    /// Opens `path`'s conflict in the external merge tool. With picks or text not saved in the
+    /// merge tool shown, asked about first: the tool starts from the versions in conflict and
+    /// knows nothing of them, and what it saves takes their place.
+    /// On a worker thread; the result comes back through `merge_tool_rx` when the tool is closed.
     pub(super) fn launch_merge_tool(&mut self, path: String) {
-        // What the tool saves over a file being saved or staged would stay out of the index.
-        if let Some(running) = self.conflict_writer(&path) {
-            self.set_status(format!(
-                "Open in the merge tool: wait until '{running}' finishes"
-            ));
-            return;
-        }
         let configured = self.config.merge_tool_command.clone();
         match known_merge_tool(&configured) {
             Some(command) => self.launch_merge_tool_with(command, path),
@@ -1159,12 +1158,35 @@ impl CtrlGitApp {
         }
     }
 
-    fn launch_merge_tool_with(&mut self, command: Option<String>, path: String) {
+    pub(super) fn launch_merge_tool_with(&mut self, command: Option<String>, path: String) {
         let Some(command) = command else {
             self.set_status("No merge tool found: choose one in Settings → External Tools");
             self.open_settings_page(crate::settings::SettingsCategory::ExternalTools);
             return;
         };
+        let root = self.repo_root.clone();
+        let unsaved = self
+            .inspector_state
+            .conflict_editor
+            .as_ref()
+            .is_some_and(|editor| editor.path == path && editor.has_unsaved_work());
+        if unsaved && self.conflict_writer_in(&root, &path).is_none() {
+            self.open_dialog(root, PromptModal::MergeToolOverPicks { path, command });
+            return;
+        }
+        self.run_merge_tool_in(&root, command, path);
+    }
+
+    /// Runs the merge tool `command` on `path` of the repository at `root`, the question about the
+    /// picks answered or not needed.
+    pub(super) fn run_merge_tool_in(&mut self, root: &str, command: String, path: String) {
+        // What the tool saves over a file being saved or staged would stay out of the index.
+        if let Some(running) = self.conflict_writer_in(root, &path) {
+            self.set_status(format!(
+                "Open in the merge tool: wait until '{running}' finishes"
+            ));
+            return;
+        }
         let tool = merge_tool_name(&command);
         // The merge tool waits only if it shows this file (a conflict's menu may name another).
         if let Some(editor) = self
@@ -1176,7 +1198,7 @@ impl CtrlGitApp {
             editor.external_running = true;
         }
         self.set_status(format!("Waiting for {tool} to close…"));
-        let root = self.repo_root.clone();
+        let root = root.to_string();
         let tx = self.merge_tool_tx.clone();
         let ctx = self.repaint.clone();
         let asked = path.clone();
@@ -1208,8 +1230,10 @@ impl CtrlGitApp {
         }
     }
 
-    /// After the merge tool closed: a file without conflict markers is staged as resolved and the
-    /// next conflict opens; otherwise the editor reloads what the tool saved. A tool opened in a
+    /// After the merge tool closed: a file it saved without conflict markers is staged as resolved
+    /// and the next conflict opens; with some left the editor reloads what the tool saved. A tool
+    /// closed without saving changes nothing: the file is still in conflict and the merge tool
+    /// stays as it was, with the picks not saved. A tool opened in a
     /// repository no longer shown resolves the file there, never in the one on screen.
     pub(super) fn finish_merge_tool(
         &mut self,
@@ -1219,9 +1243,10 @@ impl CtrlGitApp {
     ) {
         // Staged in the repository where the tool ran, after what runs there.
         let resolved = match &result {
-            Ok(outcome) if !outcome.markers_remain => Some(outcome.tool.clone()),
+            Ok(outcome) if outcome.changed && !outcome.markers_remain => Some(outcome.tool.clone()),
             _ => None,
         };
+        let left_alone = result.as_ref().is_ok_and(|outcome| !outcome.changed);
         if root != self.repo_root {
             let name = repo_display_name(&root);
             if let Some(tool) = resolved {
@@ -1233,6 +1258,10 @@ impl CtrlGitApp {
                 return;
             }
             let message = match result {
+                Ok(outcome) if left_alone => format!(
+                    "{} closed without saving; '{path}' in {name} is still in conflict",
+                    outcome.tool
+                ),
                 Ok(outcome) => format!(
                     "{} closed; '{path}' in {name} still has conflict markers",
                     outcome.tool
@@ -1258,6 +1287,13 @@ impl CtrlGitApp {
         };
         if let Some(tool) = resolved {
             self.queue_marking(&root, vec![path], false, Some(tool));
+            return;
+        }
+        if left_alone {
+            self.set_status(format!(
+                "{} closed without saving; '{path}' is still in conflict",
+                outcome.tool
+            ));
             return;
         }
         self.set_status(format!(
@@ -1362,6 +1398,8 @@ impl CtrlGitApp {
             self.inspector_state.diff_selection.clear();
             self.inspector_state.is_working_tree = true;
             self.inspector_state.is_staged = false;
+        } else if self.merge_picks_unsaved() {
+            self.put_merge_tool_on_screen();
         }
     }
 

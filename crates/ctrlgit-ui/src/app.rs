@@ -222,8 +222,9 @@ pub enum JobFollowUp {
     Commit {
         summary: String,
         description: String,
-        /// Push once the commit is made (Commit and Push).
-        push: bool,
+        /// Push this branch, the one of the click, once the commit is made (Commit and Push):
+        /// never one checked out while the commit waited or ran.
+        push: Option<String>,
     },
     /// Open this repository: a submodule cloned so that it could be opened.
     OpenRepository { path: String },
@@ -408,8 +409,15 @@ fn queue(
 /// Creates a branch at `at` and checks it out, then updates submodules if configured. With
 /// `autostash`, uncommitted changes that would be overwritten move to the new branch through a
 /// stash ([`checkout_with_autostash`]).
-fn create_branch_job(name: &str, at: &str, autostash: bool) -> Option<QueuedJob> {
+fn create_branch_job(name: &str, at: &str, checkout: bool, autostash: bool) -> Option<QueuedJob> {
     let (name, at) = (name.trim().to_string(), at.to_string());
+    if !checkout {
+        return queue(format!("Creating '{name}'"), None, move |root| {
+            create_branch(root, &name, &at, false)
+                .map(|()| format!("Created '{name}'"))
+                .map_err(|e| failed("Error", e))
+        });
+    }
     let follow_up = Some(JobFollowUp::Checkout {
         target: name.clone(),
     });
@@ -572,13 +580,15 @@ type CommitDetailMessage = (
 );
 
 /// A file's diff from the worker: request id, repository, path, the diff, and the encoding it
-/// was read in when the user picked one (`None`: as git prints it, UTF-8).
+/// was read in when the user picked one (`None`: as git prints it, UTF-8), and whether it has
+/// bytes that are not UTF-8.
 type DiffMessage = (
     u64,
     String,
     String,
     Result<String, DiffFailure>,
     Option<&'static str>,
+    bool,
 );
 
 /// Why a diff from the worker isn't shown.
@@ -2964,7 +2974,7 @@ impl CtrlGitApp {
     fn show_working_changes(&mut self) -> bool {
         self.active_tab = AppTab::Graph;
         self.bisect_open = false;
-        if self.merge_tool_picks_not_saved() {
+        if self.merge_picks_stay() {
             return false;
         }
         self.leave_file_view();
@@ -3247,15 +3257,66 @@ impl CtrlGitApp {
                     .collect()
             });
         let listed = prompt_modal::listed_rows(&asked, &all_rows);
+        self.read_for_the_question(id, guarded, move |preview, root| {
+            prompt_modal::GuardPreview::new(preview, &asked, root, &listed)
+        });
+    }
+
+    /// Opens the question of *Abort* of `operation`, or with `skip` of *Skip* of the commit it
+    /// stopped at: at once, while what goes with it that is not the operation's is read on a thread
+    /// (`ops::WorkingTreeAction::LeaveOperation`); its button turns on once that is here, and it is
+    /// said. Every *Abort* and *Skip* (the bar, the panel, the palette) comes here.
+    pub(crate) fn ask_leaving_operation(&mut self, operation: String, skip: bool) {
+        self.guard_reads += 1;
+        let id = self.guard_reads;
+        let read = prompt_modal::GuardRead::Reading(id);
+        let rebase_as = self.rebase_as();
+        let leaves = ctrlgit_core::ops::WorkingTreeAction::LeaveOperation {
+            kind: operation.clone(),
+            skip,
+        };
+        let question = if skip {
+            let commit = self
+                .repo_state
+                .as_ref()
+                .and_then(|repo| repo.operation_detail.as_ref())
+                .and_then(|detail| detail.commit.clone());
+            PromptModal::SkipCommitConfirm {
+                operation,
+                commit,
+                rebase_as,
+                read,
+            }
+        } else {
+            PromptModal::AbortOperationConfirm {
+                operation,
+                rebase_as,
+                read,
+            }
+        };
+        self.open_dialog(self.repo_root.clone(), question);
+        self.read_for_the_question(id, leaves, |preview, _| {
+            prompt_modal::GuardPreview::of_leaving(preview)
+        });
+    }
+
+    /// Reads on a thread what `action` would do, for the dialog that waits for the guard's read
+    /// number `id`, as `shown` makes it of the preview.
+    fn read_for_the_question(
+        &mut self,
+        id: u64,
+        action: ctrlgit_core::ops::WorkingTreeAction,
+        shown: impl FnOnce(ctrlgit_core::ops::WorkingTreePreview, &str) -> prompt_modal::GuardPreview
+        + Send
+        + 'static,
+    ) {
         self.read_then(
             "working tree",
             move |root| {
                 // A read that stops says so in the dialog, which would wait for good otherwise.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    ctrlgit_core::ops::working_tree_preview(root, &guarded)
-                        .map(|preview| {
-                            prompt_modal::GuardPreview::new(preview, &asked, root, &listed)
-                        })
+                    ctrlgit_core::ops::working_tree_preview(root, &action)
+                        .map(|preview| shown(preview, root))
                         .map_err(|e| e.to_string())
                 }))
                 .unwrap_or_else(|_| Err("the read stopped".to_string()))
@@ -3265,11 +3326,8 @@ impl CtrlGitApp {
                 // one closed meanwhile is dropped, not kept in egui's memory.
                 let waiting = |modal: &PromptModal| {
                     matches!(
-                        modal,
-                        PromptModal::DestructiveConfirm {
-                            read: prompt_modal::GuardRead::Reading(read),
-                            ..
-                        } if *read == id
+                        prompt_modal::guard_read_of(modal),
+                        Some(prompt_modal::GuardRead::Reading(read)) if *read == id
                     )
                 };
                 // The dialog shown is set aside while an answer is applied
@@ -3337,10 +3395,13 @@ impl CtrlGitApp {
             // From a commit or a file's history, which stay on screen.
             DestructiveAction::RestoreFile { .. } | DestructiveAction::RestoreFiles { .. } => None,
             _ => {
-                self.inspector_state.selected_file = None;
-                self.inspector_state.diff_content = None;
-                self.inspector_state.clear_file_selection();
-                self.inspector_state.diff_selection.clear();
+                // Not the merge tool with picks not saved: it closes when its conflict is gone.
+                if !self.merge_picks_unsaved() {
+                    self.inspector_state.selected_file = None;
+                    self.inspector_state.diff_content = None;
+                    self.inspector_state.clear_file_selection();
+                    self.inspector_state.diff_selection.clear();
+                }
                 // A discard of files is checked against the state read after it.
                 let expect = |kind, paths| Some(JobFollowUp::Expect { kind, paths });
                 match &action {
@@ -4993,10 +5054,16 @@ impl CtrlGitApp {
             JobFollowUp::Commit {
                 push: then_push, ..
             } => {
-                if then_push {
+                if let Some(branch) = then_push {
                     // As the toolbar's Push: a refusal is explained (`push_refusal`), never
                     // forced, and submodule commits no remote has are asked about first.
-                    self.start_push(PushRequest::Current, SubmodulesFirst::Check);
+                    let root = self.repo_root.clone();
+                    self.start_push_on(
+                        &root,
+                        PushRequest::Current,
+                        SubmodulesFirst::Check,
+                        Some(branch),
+                    );
                 }
                 self.inspector_state.commit_error = None;
                 // Amend applies to one commit, as in other GUIs: the next one is a new commit.
@@ -5336,6 +5403,21 @@ impl CtrlGitApp {
     /// [`Self::checkout_branch`] in the repository at `root`: the one a dialog is about
     /// (`app/dialog_runs.rs`), which is shown.
     pub(crate) fn checkout_branch_in(&mut self, root: &str, branch_or_ref: &str) {
+        // A double click, which no menu entry turned off, while an operation is stopped: said now,
+        // before any question. Looked at again on disk, as it may have ended in a terminal since.
+        if self
+            .repo_state
+            .as_ref()
+            .is_some_and(|repo| repo.root == root && repo.operation.is_some())
+            && let Some(kind) =
+                ctrlgit_core::git::gitdir::detect_operation(std::path::Path::new(root))
+        {
+            self.set_status(format!(
+                "Checkout failed: {}. Nothing was changed.",
+                ctrlgit_core::ops::no_checkout_during(&kind)
+            ));
+            return;
+        }
         // A remote branch the local one has diverged from, after a rebase or force push on the
         // remote: checking out the local one would not move it, so ask.
         if let Some(modal) = self
@@ -5735,17 +5817,16 @@ impl CtrlGitApp {
     /// so a refresh never takes the user back to the graph or covers the bar (counter-review
     /// of the 0.34 phase 9b).
     pub(super) fn select_commit_quietly(&mut self, hash: String) {
-        let picks_not_saved = self
-            .inspector_state
-            .conflict_editor
-            .as_ref()
-            .is_some_and(|editor| editor.has_unsaved_work());
-        if !picks_not_saved {
+        if !self.merge_picks_unsaved() {
             self.select_commit_internal(hash, true);
         }
     }
 
+    /// [`Self::select_commit`] of a row on screen: the graph does not move.
     fn select_commit_in_graph(&mut self, hash: String) {
+        if self.merge_picks_stay() {
+            return;
+        }
         self.select_commit_internal(hash, false);
     }
 
@@ -5851,7 +5932,7 @@ impl CtrlGitApp {
     /// it picked, or the first one made only (review of the 0.34, I12). Counted once a refresh,
     /// never a frame.
     pub(super) fn redo_selection_details(&mut self) {
-        if self.selected_hashes.len() < 2 {
+        if self.selected_hashes.len() < 2 || self.merge_picks_unsaved() {
             return;
         }
         let Some(repo) = self.repo_state.as_ref() else {
@@ -6894,10 +6975,27 @@ fn cancelled_message(message: String) -> String {
     }
     let what = message.split(": ").next().unwrap_or_default().trim();
     let what = what.strip_suffix(" failed").unwrap_or(what);
-    if what.is_empty() || what == "Git error" || ctrlgit_core::git::exec::is_cancelled(what) {
+    let cancelled = if what.is_empty()
+        || what == "Git error"
+        || ctrlgit_core::git::exec::is_cancelled(what)
+        || what.starts_with("It had written")
+    {
         "Cancelled".to_string()
     } else {
         format!("{what} cancelled")
+    };
+    with_what_it_wrote(cancelled, &message)
+}
+
+/// Before what a cancelled command had written, in its status ([`with_what_it_wrote`]).
+const HAD_WRITTEN: &str = ". Before it stopped it wrote: ";
+
+/// `cancelled` ("Commit cancelled") with the line of `error` that says where a hook, or git, had
+/// put the user's changes (`exec::written_before_cancel`), and where the rest is.
+fn with_what_it_wrote(cancelled: String, error: &str) -> String {
+    match ctrlgit_core::git::exec::written_before_cancel(error) {
+        Some(line) => format!("{cancelled}{HAD_WRITTEN}{line} (all of it in the Git Console)"),
+        None => cancelled,
     }
 }
 
@@ -8172,7 +8270,7 @@ mod tests {
             Some("stale diff"),
             "the shown diff stays until the new one arrives"
         );
-        let (id, _, path, refreshed_diff, _) = app
+        let (id, _, path, refreshed_diff, ..) = app
             .diff_rx
             .recv_timeout(Duration::from_secs(10))
             .expect("background diff for the selected file");

@@ -1277,10 +1277,47 @@ fn operation_kind<'a>(root: &str, kind: &'a str) -> &'a str {
     if is_am { "am" } else { kind }
 }
 
-/// Aborts the in-progress operation, restoring the state from before it started.
-pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
-    let actual_kind = operation_kind(root, kind);
+/// What *Abort* of operation `kind`, or *Skip* of its commit, would throw away that is not the
+/// operation's, changing nothing ([`super::leaving`]).
+pub(super) fn leave_operation_preview(
+    root: &str,
+    kind: &str,
+    skip: bool,
+) -> AppResult<WorkingTreePreview> {
+    super::leaving::leaving_preview(root, operation_kind(root, kind), skip)
+}
 
+/// Aborts the in-progress operation, going back to the commit it started from. What was changed
+/// meanwhile and git throws away with it goes to the bin first, when discards go there.
+pub fn abort_operation(root: &str, kind: &str) -> AppResult<()> {
+    abort_operation_as(root, kind, None).map(|_| ())
+}
+
+/// [`abort_operation`] after a question that showed `shown` ([`WorkingTreeAction::LeaveOperation`]):
+/// refused with nothing changed when it would now lose what `shown` did not name; to the bin when
+/// `shown` said so. Returns whether the bin took anything.
+pub fn abort_operation_asked(
+    root: &str,
+    kind: &str,
+    shown: &WorkingTreePreview,
+) -> AppResult<bool> {
+    crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || {
+        abort_operation_as(root, kind, Some(shown))
+    })
+}
+
+fn abort_operation_as(
+    root: &str,
+    kind: &str,
+    shown: Option<&WorkingTreePreview>,
+) -> AppResult<bool> {
+    let actual_kind = operation_kind(root, kind);
+    super::leaving::leaving(root, actual_kind, false, shown, || {
+        abort_now(root, actual_kind)
+    })
+}
+
+fn abort_now(root: &str, actual_kind: &str) -> AppResult<()> {
     match actual_kind {
         "merge" | "rebase" | "cherry-pick" | "revert" | "am" => {
             let res = git_exec(root, &[actual_kind, "--abort"]);
@@ -1483,12 +1520,38 @@ pub fn is_lock_file_error(error: &str) -> bool {
 /// Skips the commit a rebase, cherry-pick or revert stopped at, dropping its changes (and any
 /// resolution of them) and going on with the next one. The way past a commit that became empty
 /// once its conflicts were resolved, which a cherry-pick or revert cannot continue with.
+///
+/// What was changed meanwhile and git throws away with the commit goes to the bin first, when
+/// discards go there.
 pub fn skip_operation(root: &str, kind: &str) -> AppResult<()> {
-    let actual_kind = operation_kind(root, kind);
+    skip_operation_as(root, kind, None).map(|_| ())
+}
 
+/// [`skip_operation`] after a question that showed `shown`, as [`abort_operation_asked`].
+pub fn skip_operation_asked(root: &str, kind: &str, shown: &WorkingTreePreview) -> AppResult<bool> {
+    crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || {
+        skip_operation_as(root, kind, Some(shown))
+    })
+}
+
+fn skip_operation_as(
+    root: &str,
+    kind: &str,
+    shown: Option<&WorkingTreePreview>,
+) -> AppResult<bool> {
+    let actual_kind = operation_kind(root, kind);
+    if matches!(actual_kind, "rebase" | "cherry-pick" | "revert" | "am") {
+        // Before the bin takes anything: it may refuse.
+        crate::over_repositories::before_going_on(root, actual_kind, true)?;
+    }
+    super::leaving::leaving(root, actual_kind, true, shown, || {
+        skip_now(root, actual_kind)
+    })
+}
+
+fn skip_now(root: &str, actual_kind: &str) -> AppResult<()> {
     match actual_kind {
         "rebase" | "cherry-pick" | "revert" | "am" => {
-            crate::over_repositories::before_going_on(root, actual_kind, true)?;
             let mut env = vec![("GIT_EDITOR", "true")];
             if actual_kind == "rebase" {
                 // A drop skipped to its end is still a drop, for Undo.

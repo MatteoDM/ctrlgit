@@ -192,6 +192,10 @@ impl CtrlGitApp {
         let place = Place::of(rows, &gone).or_higher(earlier);
         let (replaced, rewritten) = replacements(olds, new_state, &gone, others, place);
         self.selected_hashes.extend(replaced);
+        if self.merge_picks_unsaved() {
+            // The merge tool stays on screen with its picks, over whatever is selected.
+            return;
+        }
         match self.selected_hashes.len() {
             0 => {
                 self.commit_detail = None;

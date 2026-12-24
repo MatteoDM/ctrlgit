@@ -8,7 +8,12 @@ impl ConflictEditorState {
         let mut pieces = versions
             .whole_conflicts
             .clone()
-            .or_else(|| versions.working.as_deref().map(parse_conflict_pieces))
+            .or_else(|| {
+                // Of the size git writes in this file (`conflict-marker-size`): read with another,
+                // a conflict git left whole would not be found.
+                let working = versions.working.as_deref()?;
+                Some(parse_conflict_pieces_of_size(working, versions.marker_size))
+            })
             .unwrap_or_default();
         let has_text_conflict = pieces
             .iter()
@@ -35,9 +40,9 @@ impl ConflictEditorState {
             .iter()
             .filter(|piece| matches!(piece, ConflictPiece::Conflict { .. }))
             .count();
-        // Resolved on disk since git wrote it (in another editor, or by rerere), with no marker
-        // left, of the size git writes in this file either: the Output starts from that text,
-        // no side picked. Side A is picked for the user
+        // Changed on disk since git wrote it (resolved in another editor, or by rerere): the
+        // Output starts from that text, no side picked, also with a marker left in it, which only
+        // keeps it from being saved (`OutputLayout::marker_left`). Side A is picked for the user
         // only when the file is side A, as git leaves it for a path marked `-merge` (review of
         // the 0.34, B2; decision of Matteo of 20/12/2026).
         let disk_text = synthetic_conflict
@@ -45,10 +50,6 @@ impl ConflictEditorState {
             && versions.incoming.is_some()
             && versions.working.as_deref().is_some_and(|working| {
                 !same_text(working, versions.current.as_deref().unwrap_or_default())
-                    && !ctrlgit_core::mergetool::has_conflict_markers_of_size(
-                        working,
-                        versions.marker_size,
-                    )
             });
         let mut choices = vec![Vec::new(); conflict_count];
         if let (true, false, Some(first)) = (synthetic_conflict, disk_text, choices.first_mut()) {
@@ -398,6 +399,27 @@ impl ConflictEditorState {
         self.conflict_count() > 0
             && self.resolved_count() == self.conflict_count()
             && !self.current_layout().typed_markers
+    }
+
+    /// The first conflict marker left in an Output that started from the file on disk
+    /// ([`Self::disk_text`]): its line, counted from 1, and its text. *Save* waits until it goes.
+    pub fn marker_left(&self) -> Option<(usize, String)> {
+        self.current_layout().marker_left.clone()
+    }
+
+    /// Whether `line` of an Output that started from the file on disk is a marker of the
+    /// conflict: of the size git writes in this file, or of the default one the Output itself
+    /// uses. A line one of the sides has is the file's own text.
+    pub(super) fn is_marker_left(&self, line: &str) -> bool {
+        let markers = ctrlgit_core::mergetool::has_conflict_markers_of_size;
+        (markers(line, self.versions.marker_size) || markers(line, 7))
+            && ![&self.versions.current, &self.versions.incoming]
+                .into_iter()
+                .flatten()
+                .any(|side| {
+                    side.lines()
+                        .any(|own| own == line.trim_end_matches(['\r', '\n']))
+                })
     }
 
     fn conflict_sides(&self, conflict: usize) -> Option<(&[String], &[String])> {

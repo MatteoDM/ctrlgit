@@ -1232,7 +1232,7 @@ fn e2e_a_push_retry_never_pushes_a_branch_checked_out_since() {
                 label,
                 follow_up,
                 job,
-            } = create_branch_job("topic", "HEAD~1", false).expect("a job");
+            } = create_branch_job("topic", "HEAD~1", true, false).expect("a job");
             d.app.queue_local_job(&label, follow_up, job);
             d.run_until("the branch", |app| {
                 idle(app)
@@ -2717,4 +2717,56 @@ fn e2e_a_hooks_retry_is_in_the_palette() {
             "second"
         );
     });
+}
+
+/// *Cancel* of a commit in a hook that took the unstaged changes out: the bar and the note under
+/// the message name the patch the hook wrote of, and the Git Console has all it wrote.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_create__e2e_cancelled_in_a_hook_says_what_the_hook_wrote() {
+    run_isolated!(
+        "commit_create__e2e_cancelled_in_a_hook_says_what_the_hook_wrote",
+        |area| {
+            let repo = fixture_repo(area);
+            hook(
+                &repo,
+                "pre-commit",
+                "echo '[INFO] Stashing unstaged files to /somewhere/patch-1.' >&2\n\
+                 echo 'checking the types'\n\
+                 touch .git/ready\nsleep 60",
+            );
+            git(&repo, &["add", "-A"]);
+            let mut d = open(&repo);
+            d.click_label("Changes");
+            d.settle();
+            d.app.inspector_state.commit_message = "Slow".into();
+            d.settle();
+            d.click_label("Commit changes to 1 file");
+            let ready = repo.join(".git/ready");
+            d.run_until("the hook to run", |app| {
+                app.running_here().is_some() && ready.exists()
+            });
+            d.settle();
+            d.click_label("Cancel");
+            d.run_until("the commit to end", |app| {
+                idle(app) && app.inspector_state.commit_error.is_some()
+            });
+            let said = d.app.inspector_state.commit_error.clone().unwrap();
+            assert!(
+                said.starts_with("Commit cancelled. Before it stopped it wrote: [INFO] Stashing"),
+                "{said}"
+            );
+            assert!(said.contains("/somewhere/patch-1"), "{said}");
+            d.settle();
+            d.click_label("Show Output");
+            d.settle_until_still();
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text.contains("checking the types")),
+                "{:?}",
+                d.visible_labels()
+            );
+        }
+    );
 }

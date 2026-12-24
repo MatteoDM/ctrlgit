@@ -23,8 +23,25 @@ pub enum ConflictPiece {
     },
 }
 
-/// The conflicts of a file as git wrote them in the working tree.
+/// The conflicts of a file as git wrote them in the working tree, with markers of its default
+/// size, 7.
 pub fn parse_conflict_pieces(text: &str) -> Vec<ConflictPiece> {
+    parse_conflict_pieces_of_size(text, 7)
+}
+
+/// Whether `line` is git's marker made of `mark` for markers of `size`. Of the default size a
+/// longer run is taken too, as before the size was read.
+fn is_marker(line: &str, mark: char, size: usize) -> bool {
+    let run = line.chars().take_while(|c| *c == mark).count();
+    match (mark, size) {
+        ('=', _) => run == size && line.len() == size,
+        (_, 7) => run >= 7,
+        _ => run == size && line[run..].chars().next().is_none_or(char::is_whitespace),
+    }
+}
+
+/// [`parse_conflict_pieces`] of a file whose `conflict-marker-size` attribute is `size`.
+pub fn parse_conflict_pieces_of_size(text: &str, size: usize) -> Vec<ConflictPiece> {
     let mut pieces = Vec::new();
     let mut context = String::new();
     let mut current = Vec::new();
@@ -32,21 +49,26 @@ pub fn parse_conflict_pieces(text: &str) -> Vec<ConflictPiece> {
     let mut incoming = Vec::new();
     let mut side = None;
     let mut has_base = false;
+    // Where the conflict being read starts, and the next line.
+    let (mut opened, mut at) = (0, 0);
 
     for line in text.split_inclusive('\n') {
+        let start = at;
+        at += line.len();
         let marker = line.trim_end_matches(['\r', '\n']);
-        if side.is_none() && marker.starts_with("<<<<<<<") {
+        if side.is_none() && is_marker(marker, '<', size) {
+            opened = start;
             if !context.is_empty() {
                 pieces.push(ConflictPiece::Context(std::mem::take(&mut context)));
             }
             side = Some(0_u8);
             has_base = false;
-        } else if side == Some(0) && marker.starts_with("|||||||") {
+        } else if side == Some(0) && is_marker(marker, '|', size) {
             side = Some(1);
             has_base = true;
-        } else if side.is_some_and(|side| side < 2) && marker == "=======" {
+        } else if side.is_some_and(|side| side < 2) && is_marker(marker, '=', size) {
             side = Some(2);
-        } else if side == Some(2) && marker.starts_with(">>>>>>>") {
+        } else if side == Some(2) && is_marker(marker, '>', size) {
             pieces.push(ConflictPiece::Conflict {
                 current: std::mem::take(&mut current),
                 base: if has_base {
@@ -70,24 +92,10 @@ pub fn parse_conflict_pieces(text: &str) -> Vec<ConflictPiece> {
     }
 
     if side.is_some() {
-        context.push_str("<<<<<<< ");
-        for line in current {
-            context.push_str(&line);
-        }
-        if has_base {
-            context.push_str("||||||| \n");
-            for line in base {
-                context.push_str(&line);
-            }
-        }
-        context.push_str("=======\n");
-        for line in incoming {
-            context.push_str(&line);
-        }
-        if !context.is_empty() {
-            pieces.push(ConflictPiece::Context(context));
-        }
-    } else if !context.is_empty() {
+        // Never closed: a marker left in a file resolved by hand. The text, as it is.
+        context.push_str(&text[opened..]);
+    }
+    if !context.is_empty() {
         pieces.push(ConflictPiece::Context(context));
     }
 

@@ -68,6 +68,8 @@ fn e2e_sparse_checkout_folders_are_chosen_from_the_tree() {
             d.visible_labels()
         );
             assert!(d.has("app") && d.has("lib"), "{:?}", d.visible_labels());
+            let ignored = crate::modals::sparse_checkout::ignored_files_go();
+            assert!(d.has(&ignored), "said before it is turned on");
             d.click_label("app");
             assert!(d.has("1 folder chosen"));
             d.click_label("Turn On with These Folders");
@@ -93,6 +95,7 @@ fn e2e_sparse_checkout_folders_are_chosen_from_the_tree() {
             d.click_label("Choose Folders…");
             d.run_until("the folders of HEAD again", sparse_window_loaded);
             assert!(d.has("Sparse checkout is on: 1 folder checked out."));
+            assert!(d.has(&ignored), "said before the folders change");
             d.key(Key::Escape, Modifiers::NONE);
             assert!(d.app.large_repo.sparse_window.is_none());
 

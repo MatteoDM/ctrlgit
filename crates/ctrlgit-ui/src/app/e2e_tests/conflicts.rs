@@ -4076,3 +4076,519 @@ fn conflict_save__e2e_overwrite_answered_on_another_tab_writes_at_once() {
         }
     );
 }
+
+/// A file merged by hand in another editor with one of git's markers forgotten in it.
+const MARKER_FORGOTTEN: &str = "before\nmerged by hand\n>>>>>>> incoming\nafter\n";
+
+/// The merge tool starts from the file on disk, never from side A, whatever is left in it: with
+/// a marker forgotten *Save* waits, the line said, and goes on once it is taken out.
+#[test]
+fn conflict_resolve__e2e_a_marker_forgotten_by_hand_keeps_the_text_and_holds_save() {
+    run_isolated!(
+        "conflict_resolve__e2e_a_marker_forgotten_by_hand_keeps_the_text_and_holds_save",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            fs::write(repo.join("conflict.txt"), MARKER_FORGOTTEN).unwrap();
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            let editor = d.app.inspector_state.conflict_editor.as_ref().unwrap();
+            assert_eq!(editor.proposal, MARKER_FORGOTTEN);
+            assert!(editor.shows_disk_text() && !editor.has_unsaved_work());
+            assert_eq!(
+                editor.marker_left(),
+                Some((3, ">>>>>>> incoming".to_string()))
+            );
+            assert_eq!(d.enabled("Save and mark resolved"), Some(false));
+            assert!(
+                d.texts.iter().any(|hit| hit.text.contains(
+                    "A conflict marker is left at line 3 (>>>>>>> incoming): remove it to save"
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+            // The key does not get around the button.
+            d.key(Key::S, Modifiers::COMMAND);
+            d.run_until("nothing", jobs_and_their_refresh_done);
+            assert!(
+                status_text(&d.app).starts_with("A conflict marker is left in the Output"),
+                "{}",
+                status_text(&d.app)
+            );
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                MARKER_FORGOTTEN
+            );
+            // Taken out, the rest is saved as it was written.
+            let editor = d.app.inspector_state.conflict_editor.as_mut().unwrap();
+            editor.proposal = editor.proposal.replace(">>>>>>> incoming\n", "");
+            d.settle();
+            d.click_label("Save and mark resolved");
+            saved(&mut d);
+            assert_eq!(
+                fs::read_to_string(repo.join("conflict.txt")).unwrap(),
+                "before\nmerged by hand\nafter\n"
+            );
+        }
+    );
+}
+
+/// The same on **Reload from Disk**, with the merge tool already open: the Output is the file as
+/// it was reloaded, not side A.
+#[test]
+fn conflict_save__e2e_reload_from_disk_shows_the_file_also_with_a_marker_left() {
+    run_isolated!(
+        "conflict_save__e2e_reload_from_disk_shows_the_file_also_with_a_marker_left",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "conflict.txt");
+            fs::write(repo.join("conflict.txt"), MARKER_FORGOTTEN).unwrap();
+            d.click_label("Take all of B");
+            d.settle();
+            d.click_label("Save and mark resolved");
+            d.run_until("the question", |app| {
+                jobs_and_their_refresh_done(app) && app.prompt_modal.is_some()
+            });
+            d.settle();
+            d.click_label("Reload from Disk");
+            d.run_until("the file read again", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app.prompt_modal.is_none()
+                    && app
+                        .inspector_state
+                        .conflict_editor
+                        .as_ref()
+                        .is_some_and(|editor| editor.proposal == MARKER_FORGOTTEN)
+            });
+            d.settle();
+            assert_eq!(d.enabled("Save and mark resolved"), Some(false));
+        }
+    );
+}
+
+/// `merge_conflict_repo` with a line picked and one typed in the merge tool, not saved.
+fn with_picks_not_saved(area: &Path, tool: &str) -> (PathBuf, Driver, String) {
+    let repo = merge_conflict_repo(area);
+    let mut config = fill_window_config();
+    config.merge_tool_command = tool.into();
+    let mut d = Driver::open_with_config(&repo, config);
+    merge_tool_on(&mut d, "conflict.txt");
+    d.click_label("Take all of B");
+    d.settle();
+    let editor = d.app.inspector_state.conflict_editor.as_mut().unwrap();
+    editor.proposal.push_str("typed by me\n");
+    let output = editor.proposal.clone();
+    d.settle();
+    (repo, d, output)
+}
+
+fn output(d: &Driver) -> Option<String> {
+    let editor = d.app.inspector_state.conflict_editor.as_ref()?;
+    Some(editor.proposal.clone())
+}
+
+fn tool_closed(d: &mut Driver) {
+    d.run_until("the tool to close", |app| {
+        jobs_and_their_refresh_done(app)
+            && app.prompt_modal.is_none()
+            && !status_text(app).starts_with("Waiting for")
+            && app
+                .inspector_state
+                .conflict_editor
+                .as_ref()
+                .is_none_or(|editor| !editor.external_running)
+    });
+    d.settle();
+}
+
+/// Picks and text not saved: asked about before the external tool opens; *Cancel* and a tool
+/// closed without saving leave them as they were, and the file in conflict.
+#[test]
+fn conflict_open_in_merge_tool__e2e_picks_not_saved_are_asked_about_and_stay() {
+    run_isolated!(
+        "conflict_open_in_merge_tool__e2e_picks_not_saved_are_asked_about_and_stay",
+        |area| {
+            let (repo, mut d, mine) = with_picks_not_saved(area, "git --version");
+            d.click_label("Open in git");
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Picks Not Saved"));
+            d.click_label("Cancel");
+            d.settle();
+            assert!(d.app.prompt_modal.is_none());
+            assert_eq!(output(&d).as_ref(), Some(&mine));
+
+            let on_disk = fs::read(repo.join("conflict.txt")).unwrap();
+            d.click_label("Open in git");
+            d.settle();
+            d.click_label("Open the Tool");
+            tool_closed(&mut d);
+            assert_eq!(output(&d).as_ref(), Some(&mine));
+            assert!(has_unmerged_files(&repo), "nothing was resolved");
+            assert_eq!(fs::read(repo.join("conflict.txt")).unwrap(), on_disk);
+            assert_eq!(
+                status_text(&d.app),
+                "git closed without saving; 'conflict.txt' is still in conflict"
+            );
+        }
+    );
+}
+
+/// The tool that saves a resolution after the question: it takes the place of the picks.
+#[test]
+fn conflict_open_in_merge_tool__e2e_what_the_tool_saves_after_the_question_is_staged() {
+    run_isolated!(
+        "conflict_open_in_merge_tool__e2e_what_the_tool_saves_after_the_question_is_staged",
+        |area| {
+            let tool = "git log -1 --format=tformat:in_the_tool --output=$MERGED";
+            let (repo, mut d, _) = with_picks_not_saved(area, tool);
+            d.click_label("Open in git");
+            d.settle();
+            d.click_label("Open the Tool");
+            d.run_until("the file staged", |app| {
+                jobs_and_their_refresh_done(app) && app.inspector_state.conflict_editor.is_none()
+            });
+            assert!(!has_unmerged_files(&repo));
+            assert_eq!(
+                git_stdout(&repo, &["show", ":conflict.txt"]),
+                "in_the_tool\n"
+            );
+        }
+    );
+}
+
+/// Nothing to lose, nothing asked: no picks, picks in another file's merge tool, or no tool.
+#[test]
+fn conflict_open_in_merge_tool__e2e_asks_nothing_without_picks_to_lose() {
+    run_isolated!(
+        "conflict_open_in_merge_tool__e2e_asks_nothing_without_picks_to_lose",
+        |area| {
+            let repo = two_file_merge_conflict_repo(area);
+            let mut config = fill_window_config();
+            config.merge_tool_command = "git --version".into();
+            let mut d = Driver::open_with_config(&repo, config);
+            merge_tool_on(&mut d, "a.txt");
+            d.click_label("Open in git");
+            assert!(d.app.prompt_modal.is_none(), "{:?}", d.dialog_title());
+            tool_closed(&mut d);
+            assert!(status_text(&d.app).starts_with("git closed without saving"));
+            d.click_label("Take all of B");
+            d.settle();
+            let mine = output(&d);
+            d.app.launch_merge_tool("b.txt".into());
+            assert!(d.app.prompt_modal.is_none(), "{:?}", d.dialog_title());
+            tool_closed(&mut d);
+            assert_eq!(output(&d), mine);
+            // Nor with no tool to open: the settings, where one is chosen, and the picks stay.
+            d.app.launch_merge_tool_with(None, "a.txt".into());
+            assert!(d.app.prompt_modal.is_none(), "{:?}", d.dialog_title());
+            assert!(status_text(&d.app).starts_with("No merge tool found"));
+            assert_eq!(output(&d), mine);
+        }
+    );
+}
+
+/// A revert stopped at a conflict in `conflict.txt`, with `mine.txt` changed; `staged` stages it.
+fn revert_stopped_with_other_work(area: &Path, staged: bool) -> PathBuf {
+    let repo = area.join("revert");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("mine.txt"), "committed\n").unwrap();
+    for text in ["one\n", "two\n", "three\n"] {
+        fs::write(repo.join("conflict.txt"), text).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", text.trim()]);
+    }
+    fs::write(repo.join("mine.txt"), "an afternoon of work\n").unwrap();
+    assert!(!git_output_ok(&repo, &["revert", "--no-edit", "HEAD~1"]));
+    if staged {
+        git(&repo, &["add", "mine.txt"]);
+    }
+    canonical_path(&repo).unwrap()
+}
+
+/// *Abort* and *Skip* name what is staged and is not the operation's, move it to the bin, and say
+/// so; with nothing of the user's staged they ask as before.
+#[test]
+fn operation_abort__e2e_names_the_staged_work_and_moves_it_to_the_bin() {
+    run_isolated!(
+        "operation_abort__e2e_names_the_staged_work_and_moves_it_to_the_bin",
+        |area| {
+            for skip in [false, true] {
+                let area = area.join(format!("{skip}"));
+                fs::create_dir_all(&area).unwrap();
+                let repo = revert_stopped_with_other_work(&area, true);
+                let mut d = Driver::open_with_config(&repo, fill_window_config());
+                d.run_until("the revert", |app| {
+                    jobs_and_their_refresh_done(app)
+                        && app
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|repo| repo.operation.is_some())
+                });
+                d.app.ask_leaving_operation("revert".into(), skip);
+                let button = if skip { "Skip commit" } else { "Abort revert" };
+                d.step(Vec::new());
+                d.run_until("the read", |app| {
+                    app.reads_pending == 0 && app.prompt_modal.is_some()
+                });
+                d.settle();
+                assert!(
+                    d.texts.iter().any(|hit| {
+                        hit.text
+                            .contains("Thrown away too, as no commit holds it (1 file)")
+                            && hit.text.contains("mine.txt")
+                    }),
+                    "{:?}",
+                    d.visible_labels()
+                );
+                assert_eq!(d.enabled(button), Some(true));
+                d.click_label(button);
+                d.run_until("the revert to end", |app| {
+                    jobs_and_their_refresh_done(app)
+                        && app
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|repo| repo.operation.is_none())
+                });
+                let bin = ctrlgit_core::trash::bin_name();
+                let said = status_text(&d.app);
+                assert!(
+                    said.contains(&format!(
+                        "the changes that were not its own are in the {bin}"
+                    )),
+                    "{said}"
+                );
+                assert_eq!(
+                    fs::read_to_string(repo.join("mine.txt")).unwrap(),
+                    "committed\n"
+                );
+                let folder = ctrlgit_core::trash::stand_in_folder();
+                assert!(
+                    files_left(&folder).iter().any(|file| {
+                        fs::read_to_string(folder.join(file))
+                            .is_ok_and(|text| text == "an afternoon of work\n")
+                    }),
+                    "in the bin: {:?}",
+                    files_left(&folder)
+                );
+            }
+
+            let area = area.join("nothing");
+            fs::create_dir_all(&area).unwrap();
+            let repo = revert_stopped_with_other_work(&area, false);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            d.app.ask_leaving_operation("revert".into(), false);
+            d.run_until("the read", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(
+                !d.texts.iter().any(|hit| hit.text.contains("Thrown away")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Abort revert");
+            d.run_until("the revert to end", |app| {
+                jobs_and_their_refresh_done(app) && status_text(app) == "revert aborted"
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("mine.txt")).unwrap(),
+                "an afternoon of work\n",
+                "what is not staged stays"
+            );
+        }
+    );
+}
+
+/// The merge tool on `a.txt` of [`two_file_merge_conflict_repo`], with a tag beside; with `picked`
+/// all of B is taken and not saved.
+fn merge_tool_with_picks(area: &Path, picked: bool) -> (PathBuf, Driver) {
+    let repo = two_file_merge_conflict_repo(area);
+    git(&repo, &["tag", "v1"]);
+    let mut d = Driver::open_with_config(&repo, fill_window_config());
+    merge_tool_on(&mut d, "a.txt");
+    if picked {
+        d.click_label("Take all of B");
+        d.settle();
+    }
+    assert_eq!(d.app.merge_picks_unsaved(), picked);
+    (repo, d)
+}
+
+const PICKS_STAY: &str =
+    "Your picks for 'a.txt' are not saved: save them, or close the merge tool to drop them";
+
+/// The merge tool is on screen with what was picked, and the bar says so when `said`.
+fn assert_picks_on_screen(d: &mut Driver, mine: &Option<String>, way: &str, said: bool) {
+    d.settle();
+    d.run_until("the reads", jobs_and_their_refresh_done);
+    d.settle();
+    assert!(
+        d.has("Save and mark resolved"),
+        "{way}: {:?}",
+        d.visible_labels()
+    );
+    assert_eq!(&output(d), mine, "{way}");
+    if said {
+        assert_eq!(status_text(&d.app), PICKS_STAY, "{way}");
+    }
+}
+
+fn click_view_graph(d: &mut Driver) {
+    d.click_label("View");
+    d.settle();
+    let entries = d.widget_matches("Graph");
+    let entry = entries
+        .iter()
+        .map(|widget| widget.center)
+        .max_by(|a, b| a.y.total_cmp(&b.y))
+        .expect("View > Graph");
+    d.click(entry);
+}
+
+/// The **Graph** tab, *View → Graph* and the way back from another tab leave the merge tool with
+/// picks not saved on screen, and say how to keep or drop them.
+#[test]
+fn conflict_resolve__e2e_the_graph_tab_keeps_picks_not_saved_on_screen() {
+    run_isolated!(
+        "conflict_resolve__e2e_the_graph_tab_keeps_picks_not_saved_on_screen",
+        |area| {
+            let (_, mut d) = merge_tool_with_picks(area, true);
+            let mine = output(&d);
+            d.click_label("Graph");
+            assert_picks_on_screen(&mut d, &mine, "Graph", true);
+            click_view_graph(&mut d);
+            assert_picks_on_screen(&mut d, &mine, "View, Graph", true);
+            for tab in ["Compare", "Reflog"] {
+                d.click_label(tab);
+                d.settle();
+                assert!(!d.has("Save and mark resolved"), "{tab}");
+                d.click_label("Graph");
+                assert_picks_on_screen(&mut d, &mine, tab, true);
+            }
+            d.key(Key::Comma, Modifiers::COMMAND);
+            d.settle();
+            assert!(d.app.active_tab == AppTab::Settings);
+            d.click_label("Graph");
+            assert_picks_on_screen(&mut d, &mine, "Settings", true);
+            d.key(Key::Comma, Modifiers::COMMAND);
+            d.settle();
+            d.key(Key::Comma, Modifiers::COMMAND);
+            assert_picks_on_screen(&mut d, &mine, "Settings and its key", false);
+            d.app.execute_palette_command(PaletteCommand::ShowGraph);
+            assert_picks_on_screen(&mut d, &mine, "the palette", true);
+            // Esc under another view is not said to them, nor is a file opened from one.
+            d.click_label("Reflog");
+            d.settle();
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert_eq!(output(&d), mine, "Esc in the Reflog");
+            d.app
+                .open_file_at("a.txt".into(), Some("HEAD".into()), true, None, None);
+            assert_picks_on_screen(&mut d, &mine, "a file of a commit", true);
+            // Closing it is the way to drop them, as ever.
+            d.key(Key::Escape, Modifiers::NONE);
+            d.settle();
+            assert!(d.app.inspector_state.conflict_editor.is_none());
+        }
+    );
+}
+
+/// The merge tool off the screen with its picks (the graph shown by a way of its own): no choice of
+/// a commit drops them, and any of them brings it back.
+#[test]
+fn conflict_resolve__e2e_a_commit_chosen_in_the_graph_keeps_picks_not_saved() {
+    run_isolated!(
+        "conflict_resolve__e2e_a_commit_chosen_in_the_graph_keeps_picks_not_saved",
+        |area| {
+            let (repo, mut d) = merge_tool_with_picks(area, true);
+            let mine = output(&d);
+            let subject = git_stdout(&repo, &["log", "-1", "--format=%s"]);
+            let ways = [
+                "click",
+                "double click",
+                "ctrl",
+                "shift",
+                "down",
+                "changes",
+                "resolve",
+            ];
+            for way in ways {
+                d.app.inspector_state.selected_file = None;
+                d.settle();
+                assert!(
+                    !d.has("Save and mark resolved"),
+                    "{way}: the graph is shown"
+                );
+                let row = text_rect(&d, subject.trim()).center();
+                match way {
+                    "click" => d.click(row),
+                    "double click" => {
+                        pause_clicks(&mut d);
+                        d.double_click(row);
+                    }
+                    "ctrl" => d.modified_click(row, Modifiers::COMMAND),
+                    "shift" => d.modified_click(row, Modifiers::SHIFT),
+                    "down" => d.key(Key::ArrowDown, Modifiers::NONE),
+                    "changes" => d
+                        .app
+                        .execute_palette_command(PaletteCommand::ShowWorkingChanges),
+                    _ => d.click_label("Resolve Conflicts (2)"),
+                }
+                let said = way != "resolve";
+                assert_picks_on_screen(&mut d, &mine, way, said);
+                assert_eq!(
+                    d.app.selected_hashes.iter().collect::<Vec<_>>(),
+                    ["WORKTREE"],
+                    "{way}"
+                );
+            }
+        }
+    );
+}
+
+/// A question about something else, answered: the merge tool stays as it was.
+#[test]
+fn conflict_resolve__e2e_an_answer_about_something_else_keeps_picks_not_saved() {
+    run_isolated!(
+        "conflict_resolve__e2e_an_answer_about_something_else_keeps_picks_not_saved",
+        |area| {
+            let (repo, mut d) = merge_tool_with_picks(area, true);
+            let mine = output(&d);
+            let root = d.app.repo_root.clone();
+            d.app.queue_destructive_in(
+                &root,
+                DestructiveAction::DeleteTags {
+                    names: vec!["v1".into()],
+                    remotes_said: String::new(),
+                },
+                None,
+            );
+            assert_picks_on_screen(&mut d, &mine, "Delete Tag", false);
+            assert_eq!(git_stdout(&repo, &["tag"]), "");
+        }
+    );
+}
+
+/// With nothing to lose the graph shows, a commit is selected and the merge tool goes, as before.
+#[test]
+fn conflict_resolve__e2e_without_picks_the_graph_shows_as_ever() {
+    run_isolated!(
+        "conflict_resolve__e2e_without_picks_the_graph_shows_as_ever",
+        |area| {
+            let (repo, mut d) = merge_tool_with_picks(area, false);
+            d.click_label("Graph");
+            d.settle();
+            assert!(!d.has("Save and mark resolved"), "{:?}", d.visible_labels());
+            assert!(!status_text(&d.app).contains("are not saved"));
+            let subject = git_stdout(&repo, &["log", "-1", "--format=%s"]);
+            let row = text_rect(&d, subject.trim()).center();
+            d.click(row);
+            d.settle();
+            assert!(d.app.inspector_state.conflict_editor.is_none());
+            let head = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            assert!(d.app.selected_hashes.contains(head.trim()));
+        }
+    );
+}

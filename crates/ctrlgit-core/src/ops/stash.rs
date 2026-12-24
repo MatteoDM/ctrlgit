@@ -1312,10 +1312,12 @@ pub fn stash_store(root: &str, commit: &str, message: &str) -> AppResult<()> {
 /// `git stash branch <branch> <stash>`: a branch at the commit the stash was made on, checked
 /// out, and the stash popped there. Not over a repository the checkout would delete (where
 /// `HEAD` has a submodule and that commit a file at its path), refused first as every checkout
-/// of CtrlGit's is (review of the 0.34, I5).
+/// of CtrlGit's is (review of the 0.34, I5), nor while an operation is stopped
+/// ([`refuse_checkout_during_operation`]).
 pub fn stash_branch(root: &str, branch_name: &str, ref_name: &str) -> AppResult<()> {
     not_an_option(branch_name, "branch name")?;
     not_an_option(ref_name, "stash")?;
+    refuse_checkout_during_operation(root)?;
     super::working_tree_guard::refuse_repositories_a_move_deletes(
         root,
         &format!("{ref_name}^1"),

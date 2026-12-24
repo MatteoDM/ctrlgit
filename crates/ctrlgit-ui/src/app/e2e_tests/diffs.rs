@@ -4626,3 +4626,113 @@ fn diff_edit_file__e2e_an_image_clicked_after_the_pencil_shows_as_one() {
         }
     );
 }
+
+/// A file that is not UTF-8 shows other letters than its own: no line and no hunk of it is
+/// staged, unstaged or discarded, the buttons are off and say why, and the whole file is.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn changes_stage_lines__e2e_off_with_the_reason_in_a_file_that_is_not_utf8() {
+    run_isolated!(
+        "changes_stage_lines__e2e_off_with_the_reason_in_a_file_that_is_not_utf8",
+        |area| {
+            let repo = fixture_repo(area);
+            for (name, text) in [
+                ("latin.txt", &b"one\ntwo\n"[..]),
+                ("utf.txt", b"one\ntwo\n"),
+            ] {
+                fs::write(repo.join(name), text).unwrap();
+            }
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-qm", "two files"]);
+            fs::write(repo.join("latin.txt"), b"one\nperch\xe9\n").unwrap();
+            // Good UTF-8 that holds the very character the other is shown with.
+            fs::write(repo.join("utf.txt"), "one\nperch\u{fffd}\n").unwrap();
+            let mut d = Driver::open(&repo);
+            let stage = "\u{E3D4} Stage Hunk";
+
+            open_unstaged_diff(&mut d, "latin.txt", "+perch");
+            assert_eq!(d.enabled(stage), Some(false));
+            assert_eq!(d.enabled("Discard Hunk"), Some(false));
+            let at = d.target(stage).expect("the button, off");
+            hover_for_the_tooltip(&mut d, at);
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text.contains("needs a UTF-8 file")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click(at);
+            d.key(Key::A, Modifiers::COMMAND);
+            d.settle();
+            d.run_until("nothing", jobs_and_their_refresh_done);
+            assert_eq!(git_stdout(&repo, &["diff", "--cached", "--name-only"]), "");
+            assert!(
+                !d.has_text_starting_with("Stage ("),
+                "{:?}",
+                d.visible_labels()
+            );
+
+            // A hunk of the same file with none of those bytes is the file's as shown.
+            let far: String = (0..20).map(|line| format!("line {line}\n")).collect();
+            let latin = |first: &[u8], last: &str| {
+                let text = [first, b"\n", far.as_bytes(), last.as_bytes(), b"\n"].concat();
+                fs::write(repo.join("latin.txt"), text).unwrap();
+            };
+            latin(b"caf\xe9", "end");
+            git(&repo, &["commit", "-qm", "longer", "latin.txt"]);
+            latin(b"caff\xe9", "end changed");
+            d.app.refresh_state();
+            d.run_until("the read", jobs_and_their_refresh_done);
+            open_unstaged_diff(&mut d, "latin.txt", "+end changed");
+            let buttons: Vec<bool> = d
+                .widgets
+                .iter()
+                .filter(|widget| widget.label == stage)
+                .map(|widget| !widget.disabled)
+                .collect();
+            assert_eq!(buttons, [false, true]);
+            let on = d
+                .widgets
+                .iter()
+                .find(|widget| widget.label == stage && !widget.disabled)
+                .unwrap()
+                .center;
+            d.click(on);
+            d.run_until("the hunk staged", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| !repo.working.staged.is_empty())
+            });
+            let staged = std::process::Command::new("git")
+                .args(["show", ":latin.txt"])
+                .current_dir(&repo)
+                .output()
+                .unwrap();
+            assert_eq!(
+                staged.stdout,
+                [b"caf\xe9\n", far.as_bytes(), b"end changed\n"].concat()
+            );
+            git(&repo, &["reset", "-q"]);
+            d.app.refresh_state();
+            d.run_until("the read", jobs_and_their_refresh_done);
+
+            open_unstaged_diff(&mut d, "utf.txt", "+perch");
+            assert_eq!(d.enabled(stage), Some(true));
+            d.click_label(stage);
+            d.run_until("the hunk staged", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| !repo.working.staged.is_empty())
+            });
+            assert_eq!(
+                git_stdout(&repo, &["show", ":utf.txt"]),
+                "one\nperch\u{fffd}\n"
+            );
+        }
+    );
+}

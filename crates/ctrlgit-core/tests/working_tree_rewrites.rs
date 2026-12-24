@@ -148,7 +148,13 @@ fn rewrites(code: &[(usize, &str)]) -> Vec<(usize, String)> {
                 // A checkout of paths (`--` in its arguments, or handed to a helper that adds
                 // it); a checkout of a branch is git's own check.
                 "\"checkout\"" => {
-                    array.contains("\"--\"")
+                    // `--` last, after `--no-guess <name>`, says the name is no path.
+                    let a_name = array.contains("\"--no-guess\"")
+                        && array
+                            .trim_end_matches(']')
+                            .trim_end_matches([',', ' ', '\n'])
+                            .ends_with("\"--\"");
+                    (array.contains("\"--\"") && !a_name)
                         || ["git_exec_paths(", "run_or_one_by_one("]
                             .iter()
                             .any(|helper| {
@@ -361,6 +367,14 @@ fn the_scan_tells_a_rewrite_from_other_uses_of_the_same_words() {
         1
     );
     assert_eq!(found(r#"git_exec(root, &["checkout", branch])?;"#), 0);
+    assert_eq!(
+        found(r#"git_exec(root, &["checkout", "--no-guess", branch, "--"])?;"#),
+        0
+    );
+    assert_eq!(
+        found(r#"git_exec(root, &["checkout", "--no-guess", at, "--", path])?;"#),
+        1
+    );
     // `checkout-index` over the working tree, not into a folder of its own.
     assert_eq!(
         found(r#"git_exec(root, &["checkout-index", "--stage=1", "--force", "--", path])?;"#),

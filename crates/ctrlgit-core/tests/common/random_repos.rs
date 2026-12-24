@@ -316,6 +316,8 @@ pub struct Case {
     pub elements: Vec<Element>,
     /// A sparse checkout around the elements, or none.
     pub sparse: Option<Sparse>,
+    /// Ignore rules not committed, and what they ignore, or none.
+    pub rules: Option<Rules>,
 }
 
 /// A sparse checkout whose patterns take in every element (code review 2026-12-01b, A2: the
@@ -333,6 +335,24 @@ pub struct Sparse {
     pub outside: bool,
 }
 
+/// Ignore rules the user has not committed, which a discard takes back or deletes with the rest:
+/// the files they ignore must stay (the search for lost work of 24/12/2026, DISCARD-1). No element
+/// owns them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rules {
+    /// A line added to the committed `.gitignore`, not staged.
+    Changed,
+    /// The same, staged.
+    Staged,
+    /// A new folder ([`RULES_FOLDER`]) with a `.gitignore` of its own.
+    NewFolder,
+}
+
+/// What [`Rules::Changed`] and [`Rules::Staged`] ignore, at the top.
+pub const RULES_FILE: &str = "zz-local.secret";
+/// The new folder of [`Rules::NewFolder`].
+pub const RULES_FOLDER: &str = "zz-tool/";
+
 /// The committed file a sparse checkout leaves out, which the user writes ([`Sparse::outside`]):
 /// no element owns it.
 pub const SPARSE_OUTSIDE: &str = "sparse-out/far.txt";
@@ -349,6 +369,9 @@ impl std::fmt::Debug for Case {
             .field("elements", &self.elements);
         if let Some(sparse) = &self.sparse {
             case.field("sparse", sparse);
+        }
+        if let Some(rules) = &self.rules {
+            case.field("rules", rules);
         }
         case.finish()
     }
@@ -489,6 +512,12 @@ impl Case {
                 outside: form.chance(50),
             }
         });
+        // From numbers of its own too: `CTRLGIT_INVARIANT_RULES=off` gives a seed printed before
+        // 24/12/2026 the case it stood for.
+        let mut drawn = Rng::new(seed ^ 0x1640_0E00_0000_0D15);
+        let rules_on = std::env::var("CTRLGIT_INVARIANT_RULES").map_or(true, |v| v != "off");
+        let rules = (drawn.chance(30) && rules_on)
+            .then(|| drawn.pick(&[Rules::Changed, Rules::Staged, Rules::NewFolder]));
         Case {
             seed,
             bin,
@@ -496,6 +525,7 @@ impl Case {
             rest,
             elements,
             sparse,
+            rules,
         }
     }
 }
@@ -1208,6 +1238,23 @@ pub fn build(case: &Case, area: &Path) -> Built {
             }
             _ => {}
         }
+    }
+
+    match case.rules {
+        Some(rules @ (Rules::Changed | Rules::Staged)) => {
+            write(&root, ".gitignore", "*.log\nlogs/\n*.secret\n");
+            write(&root, RULES_FILE, "ignored by a rule not committed\n");
+            if rules == Rules::Staged {
+                git(&root, &["add", "--", ".gitignore"]);
+            }
+        }
+        Some(Rules::NewFolder) => {
+            write(&root, &format!("{RULES_FOLDER}.gitignore"), ".env\nout/\n");
+            write(&root, &format!("{RULES_FOLDER}main.rs"), "new\n");
+            write(&root, &format!("{RULES_FOLDER}.env"), "ignored there\n");
+            write(&root, &format!("{RULES_FOLDER}out/a.o"), "ignored there\n");
+        }
+        None => {}
     }
 
     // In a sparse checkout every git that wrote the index since a file was marked cleared its

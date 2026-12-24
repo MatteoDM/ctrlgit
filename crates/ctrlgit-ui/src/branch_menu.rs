@@ -912,6 +912,15 @@ pub fn has_forge_remote(repo: &RepoState) -> bool {
     })
 }
 
+/// Why nothing can be checked out in `repo` now, for the menus and the dialogs that offer it: a
+/// merge, a rebase or another operation is stopped (never a bisect), and git would forget it or
+/// go on with it on the branch checked out (`ops::refuse_checkout_during_operation`).
+pub fn checkout_off(repo: &RepoState) -> Option<String> {
+    repo.operation
+        .as_deref()
+        .map(ctrlgit_core::ops::no_checkout_during)
+}
+
 /// The menu of remote branch `name` at commit `hash`, shared by its graph label and its sidebar
 /// row: checkout, Reset Local to Here, how the checked-out branch can take it in, and the
 /// graph's view of it. What is specific to each place (delete, tags) is added by the caller.
@@ -944,12 +953,14 @@ pub fn remote_branch_menu(
     } else {
         format!("\u{E182} {}", crate::labels::check_out_as(name, local))
     };
-    item(
-        ui,
-        checkout_label.into(),
-        "",
-        BranchAction::Checkout(revision.clone()),
-    );
+    crate::buttons::ui_or_why(ui, checkout_off(repo).as_deref(), |ui| {
+        item(
+            ui,
+            checkout_label.into(),
+            "",
+            BranchAction::Checkout(revision.clone()),
+        );
+    });
     if let Some(branch) = local_to_reset(repo, name) {
         item(
             ui,
@@ -1383,17 +1394,11 @@ fn leave_out_during_an_operation(menu: &mut BranchDropMenu, repo: &RepoState) {
         _ => true,
     });
     if menu.actions.len() < offered {
-        // `am` is said as the command: "An am" reads as nothing.
-        let kind = if kind == "am" { "git am" } else { kind };
-        let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
-            "An"
-        } else {
-            "A"
-        };
         add_note(
             menu,
             format!(
-                "{article} {kind} is in progress: finish or abort it first to merge, rebase or check out."
+                "{} is in progress: finish or abort it first to merge, rebase or check out.",
+                ctrlgit_core::ops::an_operation(kind)
             ),
         );
     }
@@ -2116,11 +2121,13 @@ pub fn local_branch_menu(
             }
         }
     } else {
-        item(
-            ui,
-            format!("\u{E182} {}", crate::labels::CHECK_OUT_BRANCH).into(),
-            BranchAction::Checkout(name.clone()),
-        );
+        crate::buttons::ui_or_why(ui, checkout_off(repo).as_deref(), |ui| {
+            item(
+                ui,
+                format!("\u{E182} {}", crate::labels::CHECK_OUT_BRANCH).into(),
+                BranchAction::Checkout(name.clone()),
+            );
+        });
         // Behind its upstream with nothing of its own: brought up to date without a checkout
         // (the targeted review of 0.32, minor 22).
         if let Some((_, upstream)) =

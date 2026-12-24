@@ -55,46 +55,51 @@ resolution by picking lines and conflicts or by typing, then save it.
   soon as git stops, from any view (`operation.panel`); it fills the window (`ctrlgit.conflicts.fillWindow`): the left
   sidebar and the inspector step aside, the operation's bar with **Abort** and **Resolve Conflicts (N)** stays above
   it, and they come back with ✕ or `Esc`, after the last file is resolved, after **Abort**, and for that time with
-  their own buttons (`Ctrl+Shift+B`, `Ctrl+B`) or **Resolve Conflicts (N)**, which shows the panel it names. In it: the tick of each pane title (that side for every conflict) and of each *Conflict N: …* row,
-  a click on a line, **Clear Selections**, **Combine**, *Take all of A* / *Take all of B*, **Discard edits**, ▲/▼ or
-  `F7` / `Shift+F7` (*Next conflict, after the last the first (F7)*), `Alt+Up` / `Alt+Down` between conflicted files,
-  `Ctrl+F` for find, `Esc` (*Close the merge tool (Esc)*, after the find bar), **Save and mark resolved**
-  (`conflict.save`) or `Ctrl+S` (from the Output and the find bar too; when the button is off, the status bar says
-  its reason and nothing is written), **Open in <tool>** (`conflict.open-in-merge-tool`), **Auto-resolve with AI**
-  (`conflict.resolve-with-ai`), **Keep base version** (`conflict.keep-base`); for a file that cannot be shown as text,
-  *Use current version (…)* / *Use incoming version (…)* (`conflict.use-side`); for a file one side deleted and the
-  other changed, no panes: *This file was deleted on one side and changed on the other*, which side did what, **Keep
-  modified version**, **Delete the file**, **Keep base version**, and the modified version below (`conflict.use-side`,
-  `conflict.keep-base`), or, when it is binary or too large to show, why in its place; a file one side renamed and the
-  other deleted says *deleted it* of the side without it; a file added on one side only (git's *added by us* / *added
-  by them*, as when both sides renamed a file differently): *This file was added on one side only*, the side that
-  *added it* and the side that *does not have it*, **Keep the file** and **Delete the file**. The title's buttons go
-  to a line of their own when the file's name, its place and its count would not fit beside them. The Output's header
-  is one row when it is wide enough, otherwise *Output* and the conflict navigator on one row and the buttons on the
-  next. **Reset Output**, beside **Clear Selections**, puts the Output back as the file was opened (the picks made on
-  opening by `ctrlgit.conflicts.autoResolve` included), after its question; the file on disk is not touched. Pane
-  **B** of a stash CtrlGit applied in conflict is named *Stash '<message>'*. A drag that starts on the line numbers
-  selects no text; in the Output a line stands between the numbers and the text. A conflicted file with no conflict
-  marker left whose text is not side A (resolved in another editor, or by rerere) opens with the Output as the file is
-  on disk, no side ticked, and the line *'<path>' was changed after git wrote its conflict: the Output shows it as it
-  is on disk. Save keeps it; tick A or B to replace it.*; a tick on A or B replaces that text, and **Reset Output**
-  brings it back. A file with no marker that is side A, as git leaves a path with the `-merge` attribute, opens with
-  A ticked.
+  their own buttons (`Ctrl+Shift+B`, `Ctrl+B`) or **Resolve Conflicts (N)**, which shows the panel it names. In it:
+  the tick of each pane title (that side for every conflict) and of each *Conflict N: …* row, a click on a line,
+  **Clear Selections**, **Combine**, *Take all of A* / *Take all of B*, **Discard edits**, ▲/▼ or `F7` / `Shift+F7`
+  (*Next conflict, after the last the first (F7)*), `Alt+Up` / `Alt+Down` between conflicted files, `Ctrl+F` for find,
+  `Esc` (*Close the merge tool (Esc)*, after the find bar), **Save and mark resolved** (`conflict.save`) or `Ctrl+S`
+  (from the Output and the find bar too; when the button is off, the status bar says its reason and nothing is
+  written), **Open in <tool>** (`conflict.open-in-merge-tool`), **Auto-resolve with AI** (`conflict.resolve-with-ai`),
+  **Keep base version** (`conflict.keep-base`); for a file that cannot be shown as text, *Use current version (…)* /
+  *Use incoming version (…)* (`conflict.use-side`); for a file one side deleted and the other changed, no panes: *This
+  file was deleted on one side and changed on the other*, which side did what, **Keep modified version**, **Delete the
+  file**, **Keep base version**, and the modified version below (`conflict.use-side`, `conflict.keep-base`), or, when
+  it is binary or too large to show, why in its place; a file one side renamed and the other deleted says *deleted it*
+  of the side without it; a file added on one side only (git's *added by us* / *added by them*, as when both sides
+  renamed a file differently): *This file was added on one side only*, the side that *added it* and the side that
+  *does not have it*, **Keep the file** and **Delete the file**. The title's buttons go to a line of their own when
+  the file's name, its place and its count would not fit beside them. The Output's header is one row when it is wide
+  enough, otherwise *Output* and the conflict navigator on one row and the buttons on the next. **Reset Output**,
+  beside **Clear Selections**, puts the Output back as the file was opened (the picks made on opening by
+  `ctrlgit.conflicts.autoResolve` included), after its question; the file on disk is not touched. Pane **B** of a
+  stash CtrlGit applied in conflict is named *Stash '<message>'*. A drag that starts on the line numbers selects no
+  text; in the Output a line stands between the numbers and the text. A conflicted file with no conflict marker left
+  whose text is not side A (resolved in another editor, or by rerere) opens with the Output as the file is on disk, no
+  side ticked, and the line *'<path>' was changed after git wrote its conflict: the Output shows it as it is on disk.
+  Save keeps it; tick A or B to replace it.*; a tick on A or B replaces that text, and **Reset Output** brings it
+  back. So does a file solved by hand with a marker forgotten in it, or with one conflict still open and the text
+  around it changed: the Output shows the file as it is, the line above adds *A conflict marker is left at line <n>
+  (<marker>): remove it to save, or tick A or B to replace the text.*, and **Save and mark resolved** is off until it
+  is gone. A file with no marker that is side A, as git leaves a path with the `-merge` attribute, opens with A
+  ticked.
 - **Commands**: `PaletteCommand::ResetMergeToolOutput` (*Git: Reset the Merge Tool's Output…*).
 - **Asks**: **Reset Output**: *Reset the Output of '<path>'? The lines picked and the text typed in it are removed,
   and its conflicts are back as when the file was opened. This cannot be undone; the file on disk is not touched.*,
   **Keep** (or `Esc`) and **Reset**; then *Reset the Output of '<path>'*. Asked because the picks have no undo (Matteo's
   decision of 14/12/2026).
-- **Refuses**: palette: *The merge tool's Output is shown for a text file in conflict: open one first*; *Nothing picked
-  or typed in the Output since the file was opened* (the button is disabled with *Nothing picked or typed since the
-  file was opened*). With picks or text not saved, a gesture of the user's that would show something else in the
-  merge tool's place (`↓` / `↑`, `Alt+Down` / `Alt+Up`, the header's arrows, a click on another file, on the same
-  one, on a commit, a branch or a reflog entry) changes nothing: the graph and the merge tool come back on screen and
-  the status bar says *Your picks for '<path>' are not saved: save them, or close the merge tool to
-  drop them* (`merge_picks_stay`, `app/shortcuts.rs`); *Edit File* opens no editor behind it. A file CtrlGit opens
-  itself (the next conflict after a save, a new step's) is not held back; a commit CtrlGit selects itself (the first
-  one the graph's filter finds after a refresh, a bisect step) is not selected, and nothing is said
-  (`select_commit_quietly`).
+- **Refuses**: palette: *The merge tool's Output is shown for a text file in conflict: open one first*; *Nothing
+  picked or typed in the Output since the file was opened* (the button is disabled with *Nothing picked or typed since
+  the file was opened*). With picks or text not saved, a gesture of the user's that would show something else in the
+  merge tool's place (`↓` / `↑`, `Alt+Down` / `Alt+Up`, the header's arrows, a click on another file, on the same one,
+  on a commit, a branch or a reflog entry, any choice of commits in the graph, the **Graph** tab, *View → Graph*, and
+  **Graph** back from *Compare*, *Reflog* or *Settings*) changes nothing: the merge tool stays, or comes back, on
+  screen and the status bar says *Your picks for '<path>' are not saved: save them, or close the merge tool to drop
+  them* (`merge_picks_stay`, `app/shortcuts.rs`); *Edit File* opens no editor behind it. An answer about something
+  else (*Delete Tag*, *Drop Stash*) leaves it on screen. A file CtrlGit opens itself (the next conflict after a save,
+  a new step's) is not held back; a commit CtrlGit selects itself (the first one the graph's filter finds after a
+  refresh, a bisect step) is not selected, and nothing is said (`select_commit_quietly`).
 - **Offered when**: a file is unmerged. A working file that is a submodule, a symbolic link, binary or not UTF-8, or
   too large ("The working file is too large to edit here (N MB)…") shows no text: only the side buttons.
 - **Reads**: the three versions, the working file, the sides' names and the external tool on a thread when the file
@@ -112,7 +117,12 @@ resolution by picking lines and conflicts or by typing, then save it.
   reset by a double-click).
 - **Uses**: `conflict.whole-sides`, `conflict.save`, `conflict.use-side`, `conflict.keep-base`,
   `conflict.open-in-merge-tool`, `conflict.resolve-with-ai`, `conflict.restart`.
-- **Tested by**: `ctrlgit-ui/src/inspector/conflict_merge/tests/picks.rs::ticking_both_sides_cascades_in_the_order_clicked`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__e2e_the_graph_tab_keeps_picks_not_saved_on_screen`,
+  `conflicts.rs::conflict_resolve__e2e_a_commit_chosen_in_the_graph_keeps_picks_not_saved`,
+  `conflicts.rs::conflict_resolve__e2e_an_answer_about_something_else_keeps_picks_not_saved`,
+  `conflicts.rs::conflict_resolve__e2e_without_picks_the_graph_shows_as_ever`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__e2e_a_marker_forgotten_by_hand_keeps_the_text_and_holds_save`,
+  `ctrlgit-ui/src/inspector/conflict_merge/tests/picks.rs::ticking_both_sides_cascades_in_the_order_clicked`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/picks.rs::combining_keeps_each_change_and_the_shared_lines_once`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/output.rs::an_unresolved_conflict_keeps_both_sides_between_markers`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_f7_goes_through_the_conflicts_from_the_output_and_the_find_bar`,
@@ -188,6 +198,8 @@ Acceptance:
 - [ ] With picks not saved, `↓`, `↑`, `Alt+Down`, `Alt+Up`, a click on another conflicted file, on the same one, on a
       changed file, a branch or a reflog entry keep the merge tool on screen with its picks, write nothing and say
       *Your picks for '<path>' are not saved: save them, or close the merge tool to drop them*.
+- [ ] With picks not saved, a click on **Graph**, and one on it back from *Compare*, keep the merge tool on screen
+      with its picks and the same sentence; without, the graph shows, and a click on a commit selects it.
 - [ ] With picks not saved, a refresh with the graph's filter on neither shows the graph nor says to save them.
 - [ ] With picks not saved, *Edit File* of another file opens no editor.
 - [ ] A conflicted file whose markers are of its own `conflict-marker-size` is not taken for one resolved on disk.
@@ -262,16 +274,17 @@ Writes the Output over the working file and stages it, which marks the conflict 
   confirmed (**Answers Not Reviewed**) while a side runs waits for it, in its repository only: showing another
   repository drops it with the merge tool.
 - **Refuses**: "No text conflict markers were detected; use the external editor and mark the file resolved"; "Review
-  each conflict section before saving this file"; "Save: wait until '<job>' finishes" while another save, a side,
-  *Mark resolved* or a restart runs;
-  from the core: "Conflict markers remain in the working file; resolve them before staging.", and "'<path>' is in
-  conflict over another change than when it was opened: nothing was written" when a *Skip* or a *Continue* queued
+  each conflict section before saving this file"; "A conflict marker is left in the Output: remove it, or tick A or B
+  to replace the text"; "Save: wait until '<job>' finishes" while another save, a side, *Mark resolved* or a restart
+  runs; from the core: "Conflict markers remain in the working file; resolve them before staging.", and "'<path>' is
+  in conflict over another change than when it was opened: nothing was written" when a *Skip* or a *Continue* queued
   before the save stopped on the same file (its index entries are compared): the file then opens as it is now;
   "'<path>' was changed by another program since the merge tool opened it: nothing was written", then **File Changed
   on Disk**; for *Overwrite* with the bin on, "'<path>' could not go to the <bin>: …. Nothing was written".
 - **Settings**: `ctrlgit.editor.lineEnding`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `conflict.resolve`, `conflict.restart`.
-- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_opening_and_saving_a_conflict_runs_only_git_add`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_save__e2e_reload_from_disk_shows_the_file_also_with_a_marker_left`,
+  `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_opening_and_saving_a_conflict_runs_only_git_add`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel`,
   `ctrlgit-core/tests/test_conflict_ops.rs::edited_conflict_resolution_is_written_and_staged`,
   `ctrlgit-core/tests/test_conflict_ops.rs::refuses_to_mark_file_resolved_while_markers_remain`,
@@ -307,6 +320,8 @@ Acceptance:
 - [ ] A save waiting for a side in A, then B shown with a conflict of the same path, saves nothing in B.
 - [ ] A conflicted file resolved in another editor or by rerere before it opens shows its text from disk with no side
       ticked; **Save and mark resolved** (or `Ctrl+S`) stages it with that text unchanged.
+- [ ] A file solved by hand in another editor with one `>>>>>>>` line forgotten opens with its text in the Output and
+      **Save and mark resolved** off, naming the line; the line removed, it saves the text as it is.
 - [ ] On such a file, a tick on A puts A's lines in the Output; **Reset Output** brings back the text from disk.
 - [ ] The file changed by another program after the merge tool opened it: **Save and mark resolved** writes nothing,
       the file stays unmerged and **File Changed on Disk** asks; **Cancel** keeps the picks, **Reload from Disk** opens
@@ -551,7 +566,7 @@ Acceptance:
 ### `conflict.open-in-merge-tool` — Open a conflict in the external merge tool
 
 Opens the conflicted file in the external merge tool chosen in Settings, waits for it to close, and stages the file
-when no conflict marker is left.
+when the tool saved it and no conflict marker is left.
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::mergetool::run_merge_tool(root, path, command) -> AppResult<MergeToolOutcome>`;
@@ -562,24 +577,31 @@ when no conflict marker is left.
   tool, else the first conflicted one.
 - **Commands**: `PaletteCommand::OpenConflictInMergeTool`
 - **Offered when**: a file is in conflict and a merge tool is found.
+- **Asks**: with picks or text not saved for that file, **Picks Not Saved**: *Your picks for '<path>' are not saved.
+  The external tool starts from the versions in conflict, without them, and what it saves replaces them. Closed
+  without saving, they stay as they are.*, **Cancel** (or `Esc`) and **Open the Tool**. Nothing without them.
 - **Plan**: `git checkout-index --stage=1 --prefix=<temporary folder>/ -- <path>`, the same with `--stage=2` and
-  `--stage=3`; the tool started with `$BASE`, `$LOCAL`, `$REMOTE` and `$MERGED` replaced, and waited for; then, with no
-  markers left, `git add -- ':(literal)<path>'`.
+  `--stage=3`; the tool started with `$BASE`, `$LOCAL`, `$REMOTE` and `$MERGED` replaced, and waited for; then, when
+  it changed the file and no markers are left, `git add -- ':(literal)<path>'`.
 - **Thread**: background: the tool runs and is waited for on a thread of its own, where the first preset installed is
   looked for too when it is not known yet; the `git add` after it is a queued job, as `conflict.mark-resolved`.
 - **Danger**: None: the tool writes the file the user saves in it.
 - **Undo**: not by `undo.undo`; `conflict.restart`.
 - **After**: *Waiting for <tool> to close…*; *Marking '<path>' as resolved…*; then *Resolved '<path>' in <tool>* and the next conflict opens, or *<tool>
   closed; '<path>' still has conflict markers* and the merge tool reloads the file.
-- **Refuses**: palette: "No conflicts to resolve"; "No merge tool found: choose one in Settings → External Tools" (the
-  click opens that Settings page). "The merge tool '<name>' is not installed or not in PATH. Choose another one in
-  Settings → External Tools."; a link: "'<path>' is a symbolic link in conflict: a merge tool cannot merge it. Use the
-  current or the incoming version instead."; "Could not start <tool>".
+- **Refuses**: closed without saving, the file stays in conflict and the picks as they were: *<tool> closed without
+  saving; '<path>' is still in conflict*. Palette: "No conflicts to resolve"; "No merge tool found: choose one in
+  Settings → External Tools" (the click opens that Settings page). "The merge tool '<name>' is not installed or not in
+  PATH. Choose another one in Settings → External Tools."; a link: "'<path>' is a symbolic link in conflict: a merge
+  tool cannot merge it. Use the current or the incoming version instead."; "Could not start <tool>".
 - **Settings**: `ctrlgit.mergeTool.command` (*Settings → External Tools → External Merge Tool*: presets VS Code,
   VSCodium, Meld, KDiff3, Beyond Compare, P4Merge, Sublime Merge, IntelliJ IDEA, TortoiseGitMerge, or a command of
   one's own; empty uses the first preset installed).
 - **Uses**: `conflict.resolve`, `conflict.use-side`, `settings.open`.
-- **Tested by**: `ctrlgit-core/tests/test_conflict_ops.rs::merge_tool_gets_base_ours_and_theirs_and_is_waited_for`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_open_in_merge_tool__e2e_picks_not_saved_are_asked_about_and_stay`,
+  `conflicts.rs::conflict_open_in_merge_tool__e2e_what_the_tool_saves_after_the_question_is_staged`,
+  `conflicts.rs::conflict_open_in_merge_tool__e2e_asks_nothing_without_picks_to_lose`,
+  `ctrlgit-core/tests/test_conflict_ops.rs::merge_tool_gets_base_ours_and_theirs_and_is_waited_for`,
   `ctrlgit-core/tests/test_conflict_ops.rs::a_missing_merge_tool_is_reported_with_where_to_choose_another`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_external_merge_tool_resolves_the_file_when_it_closes`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_settings_choose_a_merge_tool_preset`,
@@ -589,6 +611,8 @@ when no conflict marker is left.
 
 Acceptance:
 
+- [ ] With a line picked and not saved, **Open in <tool>** asks **Picks Not Saved**; **Cancel** starts nothing, and a
+      tool closed without saving leaves the picks and the conflict. Without picks the tool starts at once.
 - [ ] With a tool command that writes a resolved file and exits, *Git: Open Conflict in External Merge Tool* stages the
       file and the status bar says *Resolved '<path>' in <tool>*.
 - [ ] The tool closing starts no git process and reads no file on the window's thread.

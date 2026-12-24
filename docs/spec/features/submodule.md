@@ -467,7 +467,8 @@ ticked, its HEAD at the recorded commit, after saying what goes.
   of <…>, but then: <error>*. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (`ops::submodule_discard_bin`, from the dialog's own read; a read that fails keeps the button off too) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns **Discard Submodule Changes** off (read with and without *Also delete…*).
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard`, `submodule.status`.
-- **Tested by**: `crates/ctrlgit-core/tests/submodule_management.rs::discard_puts_the_submodule_back_and_says_first_what_it_throws_away`,
+- **Tested by**: `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::submodule_discard__keeps_what_a_new_folder_in_it_ignores_by_itself`,
+  `crates/ctrlgit-core/tests/submodule_management.rs::discard_puts_the_submodule_back_and_says_first_what_it_throws_away`,
   `crates/ctrlgit-core/tests/bin_read.rs::submodule_discard__the_bin_read_says_its_refusal_before_the_discard`,
   `crates/ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::submodule_discard__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
   `submodule_management.rs::a_discard_refuses_what_its_confirmation_did_not_show`,

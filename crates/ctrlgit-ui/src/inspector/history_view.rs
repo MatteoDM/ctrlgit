@@ -630,6 +630,7 @@ mod tests {
             word_wrap: false,
             ignore_trim_whitespace: false,
             whitespace_only_hidden: false,
+            ..Default::default()
         };
         let input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(

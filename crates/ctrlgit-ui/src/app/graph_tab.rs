@@ -64,22 +64,26 @@ impl CtrlGitApp {
     }
 
     /// *Skip commit* of the operation in progress in `root`: `what` is the commit in words,
-    /// `label` the job's.
+    /// `label` the job's, `shown` what its question said goes with it.
     pub(super) fn skip_commit_in(
         &mut self,
         root: &str,
         operation: String,
         what: String,
         label: &str,
+        shown: ctrlgit_core::ops::WorkingTreePreview,
     ) {
         let made = self.expect_picked_commits(root);
         self.queue_local_job_in(root, label, None, move |root| {
             super::Picked::going_on(root, &made, || {
-                ctrlgit_core::ops::skip_operation(root, &operation)
+                ctrlgit_core::ops::skip_operation_asked(root, &operation, &shown)
             })
-            .map(|()| match made.get() {
-                Some(picked) => format!("Skipped {what}. {}", picked.said),
-                None => format!("Skipped {what}"),
+            .map(|binned| {
+                let bin = super::prompt_modal::what_the_bin_has(binned);
+                match made.get() {
+                    Some(picked) => format!("Skipped {what}{bin}. {}", picked.said),
+                    None => format!("Skipped {what}{bin}"),
+                }
             })
             .map_err(|error| super::failed(&format!("Could not skip {what}"), error))
         });
@@ -92,7 +96,10 @@ impl CtrlGitApp {
         let Some(picking) = self.picked_done(root) else {
             return;
         };
-        if root != self.repo_root || self.selected_hashes != picking.selected {
+        if root != self.repo_root
+            || self.selected_hashes != picking.selected
+            || self.merge_picks_unsaved()
+        {
             return;
         }
         let Some((selection, last_clicked)) = made_selection(&picking) else {
@@ -250,17 +257,10 @@ impl CtrlGitApp {
                                     self.continue_operation(kind, message, skip_hooks);
                                 }
                                 InspectorAction::SkipOperation(operation) => {
-                                    let commit = self
-                                        .repo_state
-                                        .as_ref()
-                                        .and_then(|repo| repo.operation_detail.as_ref())
-                                        .and_then(|detail| detail.commit.clone());
-                                    let rebase_as = self.rebase_as();
-                                    self.open_dialog(self.repo_root.clone(), PromptModal::SkipCommitConfirm { operation, commit, rebase_as });
+                                    self.ask_leaving_operation(operation, true);
                                 }
                                 InspectorAction::AbortOperation(operation) => {
-                                    let rebase_as = self.rebase_as();
-                                    self.open_dialog(self.repo_root.clone(), PromptModal::AbortOperationConfirm { operation, rebase_as });
+                                    self.ask_leaving_operation(operation, false);
                                 }
                                 InspectorAction::MarkResolved(paths) => {
                                     self.mark_conflicts_resolved(paths, false);
@@ -726,7 +726,10 @@ impl CtrlGitApp {
                     }
                     // A gitlink's lines are commits, not text: no line of them is staged or
                     // discarded (`git apply` of one changes nothing in the working tree, M24).
-                    let has_text_selection = is_working_tree && !is_hex && !is_image && !gitlink && sel_count > 0;
+                    let has_text_selection = is_working_tree && !is_hex && !is_image && !gitlink && sel_count > 0
+                        && !self.diff_lines_off().is_some_and(|off| {
+                            off.everywhere || self.inspector_state.diff_selection.selected_other_bytes
+                        });
                     // What applies to what is shown stays lit, the rest stays in its place.
                     let diff_shown = self.diff_shown();
                     let text_diff_shown = diff_shown && !is_hex;
@@ -1115,9 +1118,10 @@ impl CtrlGitApp {
                         // With whitespace changes hidden, the lines are mapped back to the real diff.
                         // A gitlink's diff has no hunk buttons nor lines to pick: its row's Stage,
                         // and Discard (Discard Submodule Changes… for work inside), are its own.
-                        let selectable = self.inspector_state.is_working_tree
-                            && !gitlink
-                            && self.diff_encoding.is_none_or(|name| name == ctrlgit_core::encoding::UTF8);
+                        // Nor the hunks that show bytes that are not UTF-8: the patch would
+                        // write others (until the patch is made from the file's own).
+                        let selectable = self.inspector_state.is_working_tree && !gitlink;
+                        let lines_off = self.diff_lines_off();
                         if let Some(sub) = &work_inside {
                             // At another commit too: the work inside above the commit's diff.
                             if let Some(action) = super::submodules::render_work_inside_submodule(ui, sub, false, &self.repo_root) {
@@ -1138,6 +1142,7 @@ impl CtrlGitApp {
                                 whitespace_only_hidden: self.diff_whitespace_hidden.as_ref().is_some_and(|(shown, raw, _)| {
                                     shown.trim().is_empty() && !raw.trim().is_empty()
                                 }),
+                                lines_off,
                             },
                         ) {
                             diff_action = Some(act);
@@ -1486,7 +1491,7 @@ impl CtrlGitApp {
                     && !self.selected_hashes.is_empty()
                     && ui.input(crate::keys::delete_pressed);
                 self.graph_state.show_avatars = self.config.graph_avatars;
-                if let Some(action) = render_graph_canvas(
+                let action = render_graph_canvas(
                     ui,
                     &mut self.graph_state,
                     repo,
@@ -1497,7 +1502,20 @@ impl CtrlGitApp {
                 )
                 .or_else(|| {
                     drop_key.then(|| GraphAction::DropCommits(self.selected_hashes.iter().cloned().collect()))
-                }) {
+                });
+                // What takes the merge tool's place: nothing, while its picks are not saved.
+                let shows_other = matches!(
+                    action,
+                    Some(
+                        GraphAction::SelectCommit(_)
+                            | GraphAction::OpenCommitDiff(_)
+                            | GraphAction::ToggleSelectCommit(_)
+                            | GraphAction::SelectRange(_)
+                            | GraphAction::OpenWorkingChanges
+                    )
+                );
+                let action = action.filter(|_| !(shows_other && self.merge_picks_stay()));
+                if let (Some(action), Some(repo)) = (action, self.repo_state.as_ref()) {
                     match action {
                         GraphAction::SelectCommit(hash) => {
                             self.select_commit_in_graph(hash);
@@ -1976,6 +1994,13 @@ impl CtrlGitApp {
 const WELCOME_RECENT_REPOS: usize = 8;
 
 impl CtrlGitApp {
+    /// The branch checked out as the window shows it: the one a click means.
+    pub(super) fn branch_shown(&self) -> Option<String> {
+        self.repo_state
+            .as_ref()
+            .and_then(|repo| repo.branch.clone())
+    }
+
     /// Commits `message` (the commit box, Ctrl+Enter or the command palette), then pushes when
     /// `push`. Queued behind any staging still running, so it commits exactly what was staged
     /// before the click.
@@ -2000,7 +2025,7 @@ impl CtrlGitApp {
         let follow_up = JobFollowUp::Commit {
             summary,
             description,
-            push,
+            push: self.branch_shown().filter(|_| push),
         };
         let gpg_sign_opt = if gpg_sign {
             Some(true)

@@ -160,6 +160,15 @@ pub struct GuardPreview {
 }
 
 impl GuardPreview {
+    /// `preview` of an *Abort* or a *Skip*, with its note.
+    pub fn of_leaving(preview: ctrlgit_core::ops::WorkingTreePreview) -> Self {
+        Self {
+            note: leaving_note(&preview),
+            preview: Box::new(preview),
+            kept_rows: 0,
+        }
+    }
+
     /// `preview`, read in `root`, with its note for the question of `action`, asked from the
     /// rows `listed` of the list on screen: first what goes that no row shows (a file saved since
     /// the list was read, untracked files the list hides), which the check after the question
@@ -275,31 +284,13 @@ const NOTHING_WAS_RESET: &str = "Nothing was reset: ";
 /// are counted.
 const HARD_RESET_NAMED: usize = 8;
 
-/// The note of a Hard Reset's question once the guard's read is here, written on the reading
-/// thread: the refusal, which says how to go on; else what the reset throws away that no commit
-/// holds, one file per line, and where it goes (the bin, or lost for good with the bin off); then
-/// what stays and why ([`ctrlgit_core::ops::WorkingTreePreview::note_besides`]: a file marked
-/// Skip Worktree, what stands where the commit writes a file) and the submodules, which keep
-/// their work (the restructuring's residues, phase 2b).
-fn hard_reset_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<String> {
-    // The guard's refusal starts as it is said after a reset refused ("Nothing was reset: …");
-    // while the question is open nothing was tried yet, so it is said as what stops the reset.
-    if let Some(refusal) = &preview.refusal {
-        return Some(match refusal.strip_prefix(NOTHING_WAS_RESET) {
-            Some(why) => format!("The reset can't run: {why}"),
-            None => refusal.clone(),
-        });
-    }
+/// What `preview` says is thrown away, by name and where it goes, and the staged versions the bin
+/// cannot take; `too` after "Thrown away". Empty when nothing goes.
+fn thrown_away(preview: &ctrlgit_core::ops::WorkingTreePreview, too: &str) -> Vec<String> {
     let bin = ctrlgit_core::trash::bin_name();
     let lost = &preview.lost;
     let mut parts = Vec::new();
-    if lost.is_empty() && preview.lost_staged.is_empty() {
-        parts.push(
-            "Nothing uncommitted is thrown away: every file the reset changes or deletes holds \
-             what a commit has."
-                .to_string(),
-        );
-    } else if !lost.is_empty() {
+    if !lost.is_empty() {
         let one = lost.len() == 1;
         let (it, it_is, it_goes) = if one {
             ("it", "it is", "It goes")
@@ -316,7 +307,7 @@ fn hard_reset_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<St
         } else {
             format!("{it_goes} to the {bin} first as {it_is} now, where you can restore {it}.")
         };
-        let mut said = format!("Thrown away, as no commit holds {it} ({count}). {fate}");
+        let mut said = format!("Thrown away{too}, as no commit holds {it} ({count}). {fate}");
         for name in lost.iter().take(HARD_RESET_NAMED) {
             said.push_str("\n    ");
             said.push_str(name);
@@ -340,6 +331,44 @@ fn hard_reset_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<St
             some_quoted(staged),
             if one { "it" } else { "them" },
         ));
+    }
+    parts
+}
+
+/// What *Abort* and *Skip* add to their question: the work that is not the operation's and goes
+/// with it (staged meanwhile, or before a revert; in a rebase not staged too), by name and where it
+/// goes, or why git would not go back. `None` when nothing goes: the question then says all.
+fn leaving_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<String> {
+    let note = preview.refusal.clone().unwrap_or_else(|| {
+        let mut parts = thrown_away(preview, " too");
+        parts.extend(preview.note_besides(&[]));
+        parts.join("\n")
+    });
+    (!note.is_empty()).then_some(note)
+}
+
+/// The note of a Hard Reset's question once the guard's read is here, written on the reading
+/// thread: the refusal, which says how to go on; else what the reset throws away that no commit
+/// holds, one file per line, and where it goes (the bin, or lost for good with the bin off); then
+/// what stays and why ([`ctrlgit_core::ops::WorkingTreePreview::note_besides`]: a file marked
+/// Skip Worktree, what stands where the commit writes a file) and the submodules, which keep
+/// their work (the restructuring's residues, phase 2b).
+fn hard_reset_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<String> {
+    // The guard's refusal starts as it is said after a reset refused ("Nothing was reset: …");
+    // while the question is open nothing was tried yet, so it is said as what stops the reset.
+    if let Some(refusal) = &preview.refusal {
+        return Some(match refusal.strip_prefix(NOTHING_WAS_RESET) {
+            Some(why) => format!("The reset can't run: {why}"),
+            None => refusal.clone(),
+        });
+    }
+    let mut parts = thrown_away(preview, "");
+    if parts.is_empty() {
+        parts.push(
+            "Nothing uncommitted is thrown away: every file the reset changes or deletes holds \
+             what a commit has."
+                .to_string(),
+        );
     }
     parts.extend(preview.note_besides(&[]));
     let submodules = preview.kept_for(ctrlgit_core::ops::KeptWhy::Submodule);
@@ -393,6 +422,61 @@ fn listed_repositories(action: &DestructiveAction) -> Vec<String> {
 }
 
 impl GuardRead {
+    /// The answer of its read, once it is here (on a thread since the dialog opened).
+    fn poll(&mut self, ui: &egui::Ui) {
+        if let GuardRead::Reading(id) = self
+            && let Some(answer) = ui
+                .data_mut(|d| d.remove_temp::<Option<GuardAnswer>>(guard_read_id(*id)))
+                .flatten()
+        {
+            *self = GuardRead::Read(answer);
+        }
+    }
+
+    /// What the read of an *Abort* or a *Skip* says, under their question: the note
+    /// ([`leaving_note`]), that it is still reading, or why it could not.
+    fn say_what_goes(&self, ui: &mut egui::Ui, room: f32) {
+        ui.add_space(8.0);
+        match self {
+            GuardRead::NotAsked => {}
+            GuardRead::Reading(_) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        egui::RichText::new("Checking what goes with it\u{2026}")
+                            .color(text_muted()),
+                    );
+                });
+            }
+            GuardRead::Read(Ok(read)) => {
+                if let Some(note) = &read.note {
+                    egui::ScrollArea::vertical()
+                        .max_height(room)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            ui.label(egui::RichText::new(note).color(warning()));
+                        });
+                }
+            }
+            GuardRead::Read(Err(error)) => {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Could not check what goes with it, so it can't run: {error}"
+                    ))
+                    .color(danger()),
+                );
+            }
+        }
+    }
+
+    /// Why the button that goes on is off: the read is not here, or it said why not.
+    fn why_not_yet(&self) -> &'static str {
+        match self {
+            GuardRead::Reading(_) => "Checking the working tree for what goes with it",
+            _ => "It can't run as it is: the note above says why",
+        }
+    }
+
     /// The preview read, once it is here and the discard may run as it says.
     pub fn ready(&self) -> Option<&ctrlgit_core::ops::WorkingTreePreview> {
         match self {
@@ -719,6 +803,8 @@ pub enum PromptModal {
         operation: String,
         /// What a rebase is to the user: a drop or a cherry-pick of the graph is said as one.
         rebase_as: RebaseAs,
+        /// What goes with it that is not the operation's ([`leaving_note`]).
+        read: GuardRead,
     },
     /// The repository at `path` has settings or hooks of its own that run commands (`trust.rs`):
     /// it opens only if the user trusts it, under `key`.
@@ -795,6 +881,12 @@ pub enum PromptModal {
     SaveConflictOverChangedFile {
         path: String,
     },
+    /// *Open in <tool>* of a conflict whose picks in the merge tool are not saved.
+    MergeToolOverPicks {
+        path: String,
+        /// The tool to open.
+        command: String,
+    },
     SaveLowConfidence {
         path: String,
         answers: usize,
@@ -838,6 +930,8 @@ pub enum PromptModal {
         commit: Option<String>,
         /// What a rebase is to the user: a drop or a cherry-pick of the graph is said as one.
         rebase_as: RebaseAs,
+        /// What goes with it that is not the operation's ([`leaving_note`]).
+        read: GuardRead,
     },
     StashSave {
         message: String,
@@ -925,11 +1019,15 @@ pub(super) enum DialogRun {
         /// The commit in words: *commit abc1234*.
         what: String,
         label: String,
+        /// What the question said goes with it.
+        shown: Box<ctrlgit_core::ops::WorkingTreePreview>,
     },
     /// Create branch `name` at `at` and check it out, with the configured autostash.
     CreateBranch {
         name: String,
         at: String,
+        /// Off while an operation is stopped: the branch is made, and nothing is checked out.
+        checkout: bool,
     },
     /// Reset the local branch of this remote branch to it, with the configured autostash.
     ResetLocalToRemote(String),
@@ -974,6 +1072,11 @@ pub(super) enum DialogRun {
     SendCommitToAi(Box<ctrlgit_core::ai::AiCommitSend>),
     /// Save the open file with its answers of low confidence.
     SaveLowConfidence(String),
+    /// *Open the Tool* of the question [`PromptModal::MergeToolOverPicks`]: this file.
+    MergeToolOverPicks {
+        path: String,
+        command: String,
+    },
     /// Write the editor's text over the file changed on disk, or (`overwrite` false) read the
     /// file again and drop the edits.
     SaveOverChangedFile {
@@ -2684,6 +2787,35 @@ fn name_is_valid(
     }
 }
 
+/// What the status bar adds after an *Abort* or a *Skip* that sent files to the bin.
+pub(super) fn what_the_bin_has(binned: bool) -> String {
+    if binned {
+        format!(
+            "; the changes that were not its own are in the {}",
+            ctrlgit_core::trash::bin_name()
+        )
+    } else {
+        String::new()
+    }
+}
+
+/// Whether the dialog of a new branch can check it out: why not is said under its name, while a
+/// merge, a rebase or another operation is stopped ([`crate::branch_menu::checkout_off`]).
+fn can_check_out(ui: &mut egui::Ui, repo: Option<&ctrlgit_core::types::RepoState>) -> bool {
+    let Some(why) = repo.and_then(crate::branch_menu::checkout_off) else {
+        return true;
+    };
+    ui.add(
+        egui::Label::new(
+            egui::RichText::new(format!("{why}."))
+                .font(font_small())
+                .color(warning()),
+        )
+        .wrap(),
+    );
+    false
+}
+
 /// Enter in a field whose text can't be sent yet leaves the keyboard there. egui takes the
 /// focus from a one-line field on Enter, and fixing the name would start with a click.
 fn stay_in_field(ui: &egui::Ui, field: &egui::Response, valid: bool) {
@@ -2774,6 +2906,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         PromptModal::AbortOperationConfirm {
             operation,
             rebase_as: RebaseAs::CherryPick,
+            ..
         } if operation == "rebase" => "Abort Cherry-pick",
         PromptModal::AbortOperationConfirm { operation, .. } => match operation.as_str() {
             "rebase" => "Abort Rebase",
@@ -2809,6 +2942,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         PromptModal::ResolveWithAi { .. } => "Resolve with AI",
         PromptModal::SendCommitToAi { .. } => "AI Commit Message",
         PromptModal::SaveLowConfidence { .. } => "Answers Not Reviewed",
+        PromptModal::MergeToolOverPicks { .. } => "Picks Not Saved",
         PromptModal::SaveOverChangedFile { .. }
         | PromptModal::SaveConflictOverChangedFile { .. } => "File Changed on Disk",
         PromptModal::ReplayMerge { revert: true, .. } => "Revert Merge Commit",
@@ -2851,11 +2985,17 @@ fn waiting_for_its_read(m: &PromptModal) -> bool {
         PromptModal::DiscardSubmodule(form) => form.preview.is_none(),
         PromptModal::DeleteSubmodule(form) => form.lost.is_none(),
         PromptModal::DeinitSubmodule(form) => form.lost.is_none(),
-        PromptModal::DestructiveConfirm {
-            read: GuardRead::Reading(_),
-            ..
-        } => true,
-        _ => false,
+        _ => matches!(guard_read_of(m), Some(GuardRead::Reading(_))),
+    }
+}
+
+/// The guard's read the dialog `m` shows, when it is one that has it.
+pub(super) fn guard_read_of(m: &PromptModal) -> Option<&GuardRead> {
+    match m {
+        PromptModal::DestructiveConfirm { read, .. }
+        | PromptModal::AbortOperationConfirm { read, .. }
+        | PromptModal::SkipCommitConfirm { read, .. } => Some(read),
+        _ => None,
     }
 }
 
@@ -2962,13 +3102,7 @@ pub(super) fn render_prompt_modal(
                     PromptModal::DestructiveConfirm { action, read } => {
                         // The guard's read, once it is here (on a thread since the dialog
                         // opened).
-                        if let GuardRead::Reading(id) = read
-                            && let Some(answer) = ui
-                                .data_mut(|d| d.remove_temp::<Option<GuardAnswer>>(guard_read_id(*id)))
-                                .flatten()
-                        {
-                            *read = GuardRead::Read(answer);
-                        }
+                        read.poll(ui);
                         let (question, confirm_label) = destructive_question_read(action, read);
                         // The question and its notes scroll, the buttons stay: with every note
                         // the dialog went past the smallest window (review 2026-11-26, M10).
@@ -3043,7 +3177,8 @@ pub(super) fn render_prompt_modal(
                             );
                         });
                     }
-                    PromptModal::AbortOperationConfirm { operation, rebase_as } => {
+                    PromptModal::AbortOperationConfirm { operation, rebase_as, read } => {
+                        read.poll(ui);
                         let dropping = &(*rebase_as == RebaseAs::Drop);
                         let name = match operation.as_str() {
                             "am" => "patch",
@@ -3061,6 +3196,7 @@ pub(super) fn render_prompt_modal(
                             })
                             .color(text_secondary()),
                         );
+                        read.say_what_goes(ui, (ctx.content_rect().height() - DIALOG_CHROME_HEIGHT - 60.0).max(60.0));
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Keep operation", focus_now) {
@@ -3069,15 +3205,16 @@ pub(super) fn render_prompt_modal(
                             ui.with_layout(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
-                                    let abort = ui.add(
-                                        solid_button(btn_label, Tone::Danger),
-                                    );
-                                    if abort.clicked() {
+                                    let shown = read.ready().cloned();
+                                    let abort = ui
+                                        .add_enabled(shown.is_some(), solid_button(btn_label, Tone::Danger))
+                                        .on_disabled_hover_text(read.why_not_yet());
+                                    if let Some(shown) = shown.filter(|_| abort.clicked()) {
                                         let operation = operation.clone();
                                         let op_name = name.to_string();
                                         *run = DialogRun::job(queue(format!("Aborting {op_name}"), None, move |root| {
-                                            abort_operation(root, &operation)
-                                                .map(|()| format!("{op_name} aborted"))
+                                            ctrlgit_core::ops::abort_operation_asked(root, &operation, &shown)
+                                                .map(|binned| format!("{op_name} aborted{}", what_the_bin_has(binned)))
                                                 .map_err(|error| super::failed(&format!("Could not abort {op_name}"), error))
                                         }));
                                         close = true;
@@ -3760,6 +3897,40 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
+                    PromptModal::MergeToolOverPicks { path, command } => {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(format!(
+                                    "Your picks for '{path}' are not saved."
+                                ))
+                                .color(warning()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(4.0);
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new("The external tool starts from the versions in conflict, without them, and what it saves replaces them. Closed without saving, they stay as they are.")
+                                    .color(text_secondary()),
+                            )
+                            .wrap(),
+                        );
+                        ui.add_space(12.0);
+                        ui.horizontal(|ui| {
+                            if safe_choice(ui, "Cancel", focus_now) || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                close = true;
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.add(solid_button("Open the Tool", Tone::Warning)).clicked() {
+                                    *run = Some(DialogRun::MergeToolOverPicks {
+                                        path: path.clone(),
+                                        command: command.clone(),
+                                    });
+                                    close = true;
+                                }
+                            });
+                        });
+                    }
                     PromptModal::GitAutostashConfirm { run: autostash, preview } => {
                         ui.add(
                             egui::Label::new(super::git_autostash::git_autostash_question_job(
@@ -3942,7 +4113,8 @@ pub(super) fn render_prompt_modal(
                             });
                         });
                     }
-                    PromptModal::SkipCommitConfirm { operation, commit, rebase_as } => {
+                    PromptModal::SkipCommitConfirm { operation, commit, rebase_as, read } => {
+                        read.poll(ui);
                         let patch = operation == "am";
                         let operation_name = if operation == "rebase" { rebase_as.noun() } else { operation.as_str() };
                         let what = if patch {
@@ -3958,6 +4130,7 @@ pub(super) fn render_prompt_modal(
                             )
                         };
                         ui.label(egui::RichText::new(question).color(text_secondary()));
+                        read.say_what_goes(ui, (ctx.content_rect().height() - DIALOG_CHROME_HEIGHT - 60.0).max(60.0));
                         ui.add_space(12.0);
                         let (keep, skip) = if patch { ("Keep patch", "Skip patch") } else { ("Keep commit", "Skip commit") };
                         ui.horizontal(|ui| {
@@ -3965,7 +4138,12 @@ pub(super) fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add(solid_button(skip, Tone::Warning)).clicked() {
+                                let shown = read.ready().cloned();
+                                let skip = ui
+                                    .add_enabled(shown.is_some(), solid_button(skip, Tone::Warning))
+                                    .on_disabled_hover_text(read.why_not_yet());
+                                if let Some(shown) = shown.filter(|_| skip.clicked()) {
+                                    let shown = Box::new(shown);
                                     let operation = operation.clone();
                                     // The operation in the label: a hook may stop the next commit,
                                     // and the note names it (`hooks::hooked_operation_of`).
@@ -3979,7 +4157,7 @@ pub(super) fn render_prompt_modal(
                                     } else {
                                         format!("Skipping {what} of the {noun}")
                                     };
-                                    *run = Some(DialogRun::SkipCommit { operation, what, label });
+                                    *run = Some(DialogRun::SkipCommit { operation, what, label, shown });
                                     close = true;
                                 }
                             });
@@ -3996,9 +4174,23 @@ pub(super) fn render_prompt_modal(
                             text_resp.request_focus();
                         }
                         let valid = name_is_valid(ui, name, NameOf::Branch, repo, None);
+                        // While an operation is stopped nothing is checked out, but a commit can
+                        // still be given a branch.
+                        let stopped = repo.and_then(|repo| repo.operation.as_deref());
+                        if let Some(kind) = stopped {
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{} is in progress: the branch is created, and not checked out.", ctrlgit_core::ops::an_operation(kind)))
+                                        .font(font_small())
+                                        .color(warning()),
+                                )
+                                .wrap(),
+                            );
+                        }
+                        let checkout = stopped.is_none();
                         stay_in_field(ui, &text_resp, valid);
                         if enter_submits(ui) && valid {
-                            *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone() });
+                            *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone(), checkout });
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -4007,8 +4199,9 @@ pub(super) fn render_prompt_modal(
                                 close = true;
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.add_enabled(valid, solid_button(crate::labels::CREATE_AND_CHECK_OUT, Tone::Accent)).clicked() {
-                                    *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone() });
+                                let create = if checkout { crate::labels::CREATE_AND_CHECK_OUT } else { "Create Branch" };
+                                if ui.add_enabled(valid, solid_button(create, Tone::Accent)).clicked() {
+                                    *run = Some(DialogRun::CreateBranch { name: name.trim().to_string(), at: at.clone(), checkout });
                                     close = true;
                                 }
                             });
@@ -5168,7 +5361,7 @@ Commits on your local branches will not be affected."
                         if focus_now {
                             text_resp.request_focus();
                         }
-                        let valid = name_is_valid(ui, branch_name, NameOf::Branch, repo, None);
+                        let valid = name_is_valid(ui, branch_name, NameOf::Branch, repo, None) & can_check_out(ui, repo);
                         stay_in_field(ui, &text_resp, valid);
                         if enter_submits(ui) && valid {
                             let (branch, stash) = (branch_name.trim().to_string(), stash.clone());
@@ -6065,7 +6258,11 @@ Commits on your local branches will not be affected."
                                                         status_update = Some(format!("Copied the pull request's URL: {}", pr.url));
                                                     }
                                                 }
-                                                if ui.small_button(crate::labels::CHECK_OUT).on_hover_text(format!("Check out the branch '{}'", pr.head_ref)).clicked() {
+                                                if crate::buttons::add_or_why(
+                                                    ui,
+                                                    repo.and_then(crate::branch_menu::checkout_off).as_deref(),
+                                                    egui::Button::new(crate::labels::CHECK_OUT).small(),
+                                                ).on_hover_text(format!("Check out the branch '{}'", pr.head_ref)).clicked() {
                                                     let num = pr.number;
                                                     let prov = *provider;
                                                     let head = pr.head_ref.clone();

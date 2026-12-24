@@ -278,19 +278,30 @@ impl Followed {
                     }))
     }
 
-    /// The autostash of a merge or a rebase takes the working tree back to `HEAD` first: a file
-    /// there goes over a repository staged in its place. `on`: what the settings say.
+    /// The autostash of a merge or a rebase takes the index and the working tree back to `HEAD`
+    /// first: a file there goes over a repository staged in its place, and a submodule whose new
+    /// commit is staged is at `HEAD`'s again, for what comes after it. `on`: what the settings say.
     fn autostash(&mut self, given: &[&str], on: fn(&Self) -> bool) -> Option<()> {
         let head = self.id("HEAD")?;
         let there = self.at(&head)?;
-        let staged = |at: &usize| there[*at] == AtPath::File && self.now[*at].is_some();
-        let staged: Vec<usize> = (0..self.paths.len()).filter(staged).collect();
-        if !staged.is_empty()
-            && !given.contains(&"--no-autostash")
-            && (given.contains(&"--autostash") || on(self))
+        let differs = |at: usize| match &there[at] {
+            AtPath::File => self.now[at].is_some(),
+            AtPath::Gitlink(id) => self.now[at].as_ref() != Some(id),
+            _ => false,
+        };
+        let differing: Vec<usize> = (0..self.paths.len()).filter(|at| differs(*at)).collect();
+        if differing.is_empty()
+            || given.contains(&"--no-autostash")
+            || !(given.contains(&"--autostash") || on(self))
         {
-            for at in staged {
-                self.deleted[at].get_or_insert("HEAD".to_string());
+            return Some(());
+        }
+        for at in differing {
+            match &there[at] {
+                AtPath::Gitlink(id) => self.now[at] = Some(id.clone()),
+                _ => {
+                    self.deleted[at].get_or_insert("HEAD".to_string());
+                }
             }
         }
         Some(())

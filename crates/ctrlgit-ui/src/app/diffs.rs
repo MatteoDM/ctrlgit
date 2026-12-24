@@ -605,6 +605,7 @@ impl CtrlGitApp {
             word_wrap: self.config.diff_word_wrap,
             ignore_trim_whitespace: self.config.diff_ignore_trim_whitespace,
             whitespace_only_hidden: false,
+            ..Default::default()
         };
         let (root, images) = (&self.repo_root, &mut self.image_diff_state);
         let mut image_diff = |ui: &mut egui::Ui, entry: &ctrlgit_core::types::FileHistoryEntry| {
@@ -631,6 +632,9 @@ impl CtrlGitApp {
         ) {
             Some(HistoryAction::LoadDiff) => self.request_history_diff(),
             Some(HistoryAction::ShowCommit(hash)) => {
+                if self.merge_picks_stay() {
+                    return;
+                }
                 self.diff_history_active = false;
                 self.editor_history_active = false;
                 self.inspector_state.selected_file = None;
@@ -687,9 +691,11 @@ impl CtrlGitApp {
             // Seen before or prefetched: it shows on the next frame, without a spinner.
             self.diff_loading = false;
             let root = self.repo_root.clone();
+            // A diff between commits: only read, where the character alone is enough to say so.
+            let not_utf8 = diff.contains(char::REPLACEMENT_CHARACTER);
             let _ = self
                 .diff_tx
-                .send((id, root, file.path.clone(), Ok(diff), None));
+                .send((id, root, file.path.clone(), Ok(diff), None, not_utf8));
             self.repaint.request_repaint();
             return;
         }
@@ -710,7 +716,8 @@ impl CtrlGitApp {
                 && let Some(size) = ctrlgit_core::ops::change_diff_size(&root, &source, &file)
                     .filter(|size| *size > ctrlgit_core::ops::DIFF_SIZE_LIMIT)
             {
-                let _ = tx.send((id, root, file.path, Err(DiffFailure::TooLarge(size)), None));
+                let failure = Err(DiffFailure::TooLarge(size));
+                let _ = tx.send((id, root, file.path, failure, None, false));
                 repaint.request_repaint();
                 return;
             }
@@ -729,7 +736,11 @@ impl CtrlGitApp {
                     None,
                 ),
             };
-            let _ = tx.send((id, root, file.path, result, read_in));
+            let not_utf8 = read_in.is_none()
+                && result.as_ref().is_ok_and(|diff| {
+                    ctrlgit_core::ops::change_is_not_utf8(&root, &source, &file, diff)
+                });
+            let _ = tx.send((id, root, file.path, result, read_in, not_utf8));
             repaint.request_repaint();
         });
         if !spawned {
@@ -916,6 +927,21 @@ impl CtrlGitApp {
         {
             self.reload_open_diff();
         }
+    }
+
+    /// The lines and hunks of the open diff that are not staged, unstaged nor discarded, as a
+    /// patch of the text shown would write other bytes: all of them when it is read in the
+    /// encoding picked for it, those that show bytes that are not UTF-8 when the file has some.
+    pub(super) fn diff_lines_off(&self) -> Option<crate::inspector::diff_view::LinesOff> {
+        let everywhere = self
+            .diff_encoding
+            .is_some_and(|name| name != ctrlgit_core::encoding::UTF8);
+        (everywhere || self.diff_has_invalid_utf8).then_some(
+            crate::inspector::diff_view::LinesOff {
+                why: ctrlgit_core::ops::LINES_NEED_UTF8,
+                everywhere,
+            },
+        )
     }
 
     /// The patch that stages, unstages or discards the lines selected in the open diff `diff`.

@@ -165,22 +165,25 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
 - **Plan**: `git pull` with, by mode: as set in git (adds `--no-rebase` only when neither `pull.rebase`,
   `branch.<b>.rebase` nor `pull.ff` is set), `--no-rebase`, `--rebase` (`--rebase=merges` when the configuration says
   merges), `--ff-only`; then `--autostash` with `ctrlgit.pull.autostash`, `--prune` with `ctrlgit.fetch.autoPrune`.
-  When the pull fetched (`FETCH_HEAD` written, even if a conflict or a hook stopped it after), `git ls-remote --tags
-  <remote>` of the remote it fetched from (`branch.<b>.remote`, else `origin`; `tag.remote-tags`), on the pull's
-  thread; the other remotes' lists stay as the last fetch read them. Then the submodules, fetched as `sync.fetch` says.
-  With a nested repository that runs commands of its own (`repo.trust`), or a submodule checked out, the pull runs as the steps `git pull` takes
-  itself (`ops::pull_steps`): `git merge-base --fork-point` (a rebase), `git fetch --update-head-ok [--prune]`, then, once
-  the commit fetched was looked at, `git merge [--ff-only | --ff | --no-ff] [--autostash] FETCH_HEAD` or `git rebase
-  [--rebase-merges] [--autostash] --onto <fetched> <fork point>`: the same commits, files, stash and reflog. A commit
-  that has it as a submodule stops it there (*Fetched, and nothing was pulled into the branch: …*), and the question
-  follows. With `submodule.recurse` on the submodules are updated after it, as git does. CtrlGit
-  does that update (`submodule.update`, with `--checkout`, or `--rebase` after a rebase), and refuses it where it would
+  When the pull fetched (`FETCH_HEAD` written, even if a conflict or a hook stopped it after),
+  `git ls-remote --tags <remote>` of the remote it fetched from (`branch.<b>.remote`, else `origin`;
+  `tag.remote-tags`), on the pull's thread; the other remotes' lists stay as the last fetch read them. Then the
+  submodules, fetched as `sync.fetch` says. With a nested repository that runs commands of its own (`repo.trust`), a
+  submodule checked out, or, for a pull that merges, files that a merge git refuses would lose (`merge.into-current`),
+  the pull runs as the steps `git pull` takes itself (`ops::pull_steps`): `git merge-base --fork-point` (a rebase),
+  `git fetch --update-head-ok [--prune]`, then, once the commit fetched was looked at,
+  `git merge [--ff-only | --ff | --no-ff] [--autostash] FETCH_HEAD` or
+  `git rebase [--rebase-merges] [--autostash] --onto <fetched> <fork point>`: the same commits, files, stash and
+  reflog. A commit that has it as a submodule stops it there (*Fetched, and nothing was pulled into the branch: …*),
+  and the question follows. With `submodule.recurse` on the submodules are updated after it, as git does. CtrlGit does
+  that update (`submodule.update`, with `--checkout`, or `--rebase` after a rebase), and refuses it where it would
   delete a repository a submodule has in it: *Pulled. Nothing was updated: …*.
 - **Thread**: background, as a git action labelled *Pull*, *Pull (merge)*, *Pull (rebase)*, *Pull (fast-forward only)*;
   cancellable.
-- **Danger**: None: nothing is thrown away; a conflict stops it as git does. A repository where what was fetched has a file
-  refuses the merge or the rebase, as `merge.into-current`, after the fetch: *Fetched, and nothing was pulled into the
-  branch: 'lib/' is a Git repository where …*.
+- **Danger**: None: nothing is thrown away; a conflict stops it as git does. A repository where what was fetched has a
+  file refuses the merge or the rebase, as `merge.into-current`, after the fetch: *Fetched, and nothing was pulled
+  into the branch: 'lib/' is a Git repository where …*. A merge git would refuse at the cost of files is refused as
+  `merge.into-current`, after the fetch too.
 - **Undo**: not undone: Undo refuses with *Cannot undo "pull": only a commit, an amend, a reset, a checkout or a drop
   of commits can be undone. Use Reset on a commit of the graph to move the branch.* (`reset.to-commit`).
 - **After**: *<label> completed*; with files the bin took, *…; '<path>' is in the Trash*; a conflict opens the merge or
@@ -193,7 +196,9 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
 - **Settings**: `ctrlgit.pull.mode` (`gitConfig`, `merge`, `rebase`, `ffOnly`), `ctrlgit.pull.autostash`,
   `ctrlgit.fetch.autoPrune`.
 - **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::sync_pull__refuses_to_integrate_a_file_where_a_repository_is`,
+- **Tested by**: `crates/ctrlgit-core/tests/refused_merges.rs::sync_pull__a_merge_git_refuses_keeps_the_changes_of_an_assume_unchanged_file`,
+  `refused_merges.rs::sync_pull__a_merge_commit_asked_for_by_pull_ff_is_looked_at_too`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::sync_pull__refuses_to_integrate_a_file_where_a_repository_is`,
   `crates/ctrlgit-core/tests/pull_config.rs::pull_follows_the_git_configuration_unless_a_mode_is_chosen`,
   `crates/ctrlgit-core/tests/git_autostash.rs::a_pull_autostashes_as_pull_autostash_and_the_branch_options_say_with_each_git`,
   `crates/ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_pull_whose_autostash_would_delete_an_ignored_file_asks_first`,
@@ -395,7 +400,8 @@ never forcing silently.
   writes on its standard error) and recorded among the remote's tags, their commits read in one `git rev-parse`
   (`remote_tags::remember_remote_tags`, one write of the list).
 - **Uses**: `sync.pull`, `compare.range-diff`, `sync.integrate-and-replace`, `sync.force-push`.
-- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::a_push_refused_after_a_rewrite_here_is_explained_and_replaces_the_old_version`,
+- **Tested by**: `crates/ctrlgit-core/tests/replay_with_staged_changes.rs::sync_push_refused__integrating_several_with_something_staged_keeps_it`,
+  `crates/ctrlgit-core/tests/test_push_ops.rs::a_push_refused_after_a_rewrite_here_is_explained_and_replaces_the_old_version`,
   `test_push_ops.rs::a_push_refused_for_a_colleagues_commit_is_explained_as_theirs`,
   `test_push_ops.rs::replacing_refuses_when_the_remote_moved_since_the_last_fetch_until_it_is_fetched`,
   `test_push_ops.rs::sync_push_refused__the_report_of_a_push_names_only_the_refs_git_updated`,
@@ -531,17 +537,28 @@ left.
   in this repository, and the ones waiting to run after it*).
 - **Offered when**: a fetch, pull, push, queued job or the background fetch runs in the repository shown.
 - **Plan**: git is asked to stop (SIGTERM on Linux and macOS, stopped at once on Windows), with what it started (ssh,
-  Git LFS, the git that writes a submodule's files); what has not ended after 2 seconds is stopped by force. Then only
-  `index.lock` and `HEAD.lock` git left are removed: not one there before the command, not one another program holds,
-  not one found after a forced stop on Unix; a submodule's only after a command that updates submodules.
+  Git LFS, the git that writes a submodule's files); what has not ended after 2 seconds is stopped by force. A command
+  that may be in a hook of the repository (a commit, a merge, a pull, a rebase, a cherry-pick, a revert, `git am`, a
+  checkout or a worktree where the repository has a hook that runs; a push where it has a `pre-push`) is interrupted
+  first on Linux and macOS, as `Ctrl+C` does (SIGINT), and gets 10 seconds before SIGTERM: a hook that put the
+  unstaged changes aside (the pre-commit framework) puts them back then. What it had written is kept, everywhere. Then
+  only `index.lock` and `HEAD.lock` git left are removed: not one there before the command, not one another program
+  holds, not one found after a forced stop on Unix; a submodule's only after a command that updates submodules.
 - **Thread**: background; the window keeps drawing.
 - **Danger**: None. A checkout stopped while writing is `branch.cancelled-checkout`.
 - **Undo**: nothing to undo.
-- **After**: *Cancelling…*, then *<what> cancelled* (*Checkout cancelled*), or *Cancelled*, once all of it has ended: up
-  to 2 seconds on Linux and macOS when something ignores the request. A lock left is offered for
-  removal 30 seconds later.
+- **After**: *Cancelling…*, then *<what> cancelled* (*Checkout cancelled*), or *Cancelled*, once all of it has ended:
+  up to 2 seconds on Linux and macOS when something ignores the request, 12 when a hook does. When a hook had written
+  something, the message adds the line that matters: *. Before it stopped it wrote: <line> (all of it in the Git
+  Console)*, with **Show Output** for a commit. A lock left is offered for removal 30 seconds later.
 - **Uses**: `branch.cancelled-checkout`, `operation.*`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/jobs.rs::e2e_cancel_stops_the_git_action_running`,
+- **Tested by**: `crates/ctrlgit-core/tests/cancelled_hooks.rs::commit_create__cancelled_in_a_hook_that_put_the_changes_aside_gives_them_back`,
+  `cancelled_hooks.rs::commit_create__cancelled_in_a_hook_keeps_what_it_wrote`,
+  `cancelled_hooks.rs::commit_create__cancelled_in_a_silent_hook_says_only_that`,
+  `cancelled_hooks.rs::sync_push__cancelled_in_its_hook_gives_the_changes_back`,
+  `cancelled_hooks.rs::sync_cancel__a_hook_that_ignores_the_interrupt_is_stopped_all_the_same`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/hooks.rs::commit_create__e2e_cancelled_in_a_hook_says_what_the_hook_wrote`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/jobs.rs::e2e_cancel_stops_the_git_action_running`,
   `jobs.rs::e2e_a_lock_file_left_by_an_interrupted_command_can_be_removed`,
   `crates/ctrlgit-core/tests/cancelled_checkout.rs::a_cancelled_checkout_leaves_head_and_no_lock_and_says_it_stopped_while_writing`,
   `cancelled_checkout.rs::a_lock_another_program_took_while_a_command_that_does_not_write_ran_is_left_alone`,
@@ -553,6 +570,9 @@ left.
 
 Acceptance:
 
+- [ ] **Cancel** of a commit whose `pre-commit` hook put the unstaged changes in a patch: on Linux and macOS they are
+      back in the files, also when it takes the hook 3 seconds; on Windows, where the hook is stopped at once, the
+      message names the patch.
 - [ ] **Cancel** during a slow fetch ends it and the status says *Fetch all remotes cancelled*.
 - [ ] A job queued after the cancelled command does not run.
 - [ ] An `index.lock` that existed before the command is still there afterwards.

@@ -80,8 +80,11 @@ pub struct BisectView {
 }
 
 /// Starts a bisect with `bad` (a commit, or HEAD) and, when known, a `good` one; with both, git
-/// checks out the first commit to test.
+/// checks out the first commit to test. Refused while a merge, a rebase or another operation is
+/// stopped, as every checkout is: git starts it all the same, and the operation is lost or goes on
+/// where the bisect left `HEAD`.
 pub fn bisect_start(root: &str, bad: &str, good: Option<&str>) -> AppResult<String> {
+    crate::ops::refuse_checkout_during_operation(root)?;
     let mut args = vec!["bisect", "start", bad];
     if let Some(good) = good {
         args.push(good);

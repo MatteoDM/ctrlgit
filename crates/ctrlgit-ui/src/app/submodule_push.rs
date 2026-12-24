@@ -336,7 +336,8 @@ impl CtrlGitApp {
     }
 
     /// [`Self::start_push`], a push of the branch checked out going on only while `on_branch` is
-    /// (the branch *Submodule Commits Not Pushed* asked about).
+    /// (the branch *Submodule Commits Not Pushed* asked about, or *Commit and push* was clicked
+    /// on).
     pub(crate) fn start_push_on(
         &mut self,
         root: &str,
@@ -372,7 +373,14 @@ impl CtrlGitApp {
                     // A rejection is explained here, on the push's thread: the answer picks the
                     // dialog (`push_refusal`).
                     hooks_as_asked(&off, &root, None, &[], || {
-                        push(&root, None).map_err(|error| error.to_string())
+                        match &on_branch {
+                            // Looked at again: the submodules' check and push took their time.
+                            Some(branch) => {
+                                ctrlgit_core::ops::push_checked_out(&root, branch, None)
+                            }
+                            None => push(&root, None),
+                        }
+                        .map_err(|error| error.to_string())
                     })
                     .map_err(|error| super::push_refusal::explain(&root, error))
                 });

@@ -41,17 +41,25 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   the checkout of `<into>` first (`branch.checkout`), then the merge.
 - **Thread**: *background*, on the repository's serial worker (`queue_local_job`); it can be cancelled from the
   action bar's **Cancel**.
-- **Danger**: None: nothing is thrown away; git refuses when uncommitted changes would be overwritten. Where `HEAD`
-  has a gitlink whose folder holds a repository (a submodule checked out, or one embedded there) and the merge puts a
-  file at that path or at a folder above it, git deletes the repository with its uncommitted work and says nothing:
-  CtrlGit refuses before git runs, as `branch.checkout` does. The same look (`over_repositories::before`, called for
-  every git CtrlGit starts) covers a rebase, a cherry-pick, a revert, a stash put back, a patch applied as a commit, a
-  bisect, and *Continue*, *Skip* and *Abort* of one that stopped. It follows what git would do to those folders,
-  commit by commit, so only what git would delete, or stop at, is refused: a file the other side always had, a
-  conflict there, a submodule that moves, comes or goes are not. In a repository with no repository at a gitlink it
-  reads the index, in process, and runs no git; with one, what the commits have at those paths, in process too, and
-  git only once one of them has a file there. Two sides that merged each other are asked of `git merge-tree` (Git
-  2.38); with an older git such a merge may be refused where git would keep the repository.
+- **Danger**: None: nothing is thrown away; git refuses when uncommitted changes would be overwritten. A merge commit
+  git refuses (something staged, a file changed or untracked where the merge writes) resets the working tree from Git
+  2.38 on, and what git does not save goes: the changes of a file marked *Assume Unchanged*, what stands where the
+  last commit has a file or a folder, the changes out of a sparse checkout's folders, or every change with
+  `apply.whitespace=error`. Where there is one of these, CtrlGit asks git first whether it would refuse
+  (`ops::refused_merge`: `git merge-tree`, `git read-tree -n` on a copy of the index) and refuses the merge itself.
+  Elsewhere no git process is added, and nothing is asked: the index and the listing of the tracked folders tell, in
+  process. Where `HEAD` has a gitlink whose folder holds a repository (a submodule checked out, or one embedded there)
+  and the merge puts a file at that path or at a folder above it, git deletes the repository with its uncommitted work
+  and says nothing: CtrlGit refuses before git runs, as `branch.checkout` does. The same look
+  (`over_repositories::before`, called for every git CtrlGit starts) covers a rebase, a cherry-pick, a revert, a stash
+  put back, a patch applied as a commit, a bisect, and *Continue*, *Skip* and *Abort* of one that stopped. It follows
+  what git would do to those folders, commit by commit, an autostash included, which takes a submodule whose new
+  commit is staged back to the one of `HEAD` first, so only what git would delete, or stop at, is refused: a file the
+  other side always had, a conflict there, a submodule that moves, comes or goes are not. A submodule taken out of the
+  index (`git rm --cached`) is not looked at. In a repository with no repository at a gitlink it reads the index, in
+  process, and runs no git; with one, what the commits have at those paths, in process too, and git only once one of
+  them has a file there. Two sides that merged each other are asked of `git merge-tree` (Git 2.38); with an older git
+  such a merge may be refused where git would keep the repository.
 - **Undo**: not by `undo.undo`: Undo refuses a merge with *Cannot undo "merge <name>": only a commit, an amend, a
   reset, a checkout or a drop of commits can be undone. Use Reset on a commit of the graph to move the branch.*
   `reset.to-commit` moves the branch back.
@@ -59,16 +67,27 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   '<into>'**). On conflicts the merge is left in progress, the first conflicted file opens in the merge tool and the
   status message says *Stopped on 1 conflicted file: resolve them (Resolve Conflicts), then continue, or abort*; the
   operation banner and panel take over (`operation.panel`).
-- **Refuses**: palette: *Open a repository first*, *The repository has no commit yet*, *HEAD is not on a branch*,
-  *Finish or abort the operation in progress first*. Handler: **Merge failed: <error>** (drop: **Merge into '<into>'
-  failed: <error>**; a repository in the way: *'lib/' is a Git repository where '<branch>' has a file: git would delete
-  it with its uncommitted work …* (the words of `branch.checkout`); a failed checkout first: **Could not check out '<into>': <error>**); when git refuses because
+- **Refuses**: as git would, before it starts, where its refusal would lose files: *Merge failed: Nothing was merged:
+  '<path>' is staged, and git makes a merge commit only with nothing staged. Commit, stash or unstage it first.*, *…
+  '<path>' is changed here, and the merge changes it too. Commit or stash the changes first.*, *… '<path>' is not
+  tracked, and the merge writes a file there. Move it away, or commit it, first.*; palette: *Open a repository first*,
+  *The repository has no commit yet*, *HEAD is not on a branch*, *Finish or abort the operation in progress first*.
+  Handler: **Merge failed: <error>** (drop: **Merge into '<into>' failed: <error>**; a repository in the way: *'lib/'
+  is a Git repository where '<branch>' has a file: git would delete it with its uncommitted work …* (the words of
+  `branch.checkout`); a failed checkout first: **Could not check out '<into>': <error>**); when git refuses because
   files are still in conflict, the status message says *Files are still in conflict: resolve them and continue, or
   abort, before starting another merge, rebase or pull*.
 - **Settings**: none of CtrlGit's; git's `merge.autoStash` and `branch.<name>.mergeOptions`.
 - **Uses**: `branch.checkout`, `merge.preview-conflicts`, `operation.panel`, `conflict.resolve`,
   `hooks.retry-without-hooks`, `app.status-message`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__a_conflict_over_the_submodule_is_gits_to_say`,
+- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__with_an_autostash_looks_at_a_submodule_whose_commit_is_staged`,
+  `crates/ctrlgit-core/tests/refused_merges.rs::merge_into_current__is_refused_only_where_git_refuses_it`,
+  `refused_merges.rs::merge_into_current__starts_no_other_git_where_nothing_is_at_risk`,
+  `refused_merges.rs::merge_into_current__a_refused_one_keeps_the_changes_of_an_assume_unchanged_file`,
+  `refused_merges.rs::merge_into_current__a_refused_one_keeps_what_stands_where_a_tracked_file_or_folder_was`,
+  `refused_merges.rs::merge_into_current__a_refused_one_keeps_the_changes_out_of_the_sparse_checkout`,
+  `refused_merges.rs::merge_into_current__a_refused_one_keeps_every_change_with_apply_whitespace_error`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__a_conflict_over_the_submodule_is_gits_to_say`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__runs_where_git_keeps_our_side_of_a_criss_cross`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operations__look_in_a_sha256_repository_too`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operations__are_refused_where_git_deletes_a_repository_and_only_there`,
@@ -85,6 +104,9 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
 
 Acceptance:
 
+- [ ] `conf.toml` marked *Assume Unchanged* and changed, `b.txt` staged, a merge of a diverged branch: refused naming
+      `b.txt`, `git merge` not started, and `conf.toml` keeps its changes. With nothing staged the merge runs, and
+      `conf.toml` keeps them too.
 - [ ] **Merge 'feature' into 'main'** from the sidebar runs `git merge feature` and the status message says
       **Merged 'feature'**.
 - [ ] With a tag `feature` beside the branch `feature`, the merge runs `git merge refs/heads/feature`.

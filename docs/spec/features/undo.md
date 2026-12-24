@@ -41,7 +41,8 @@ entry that action left, and refuses anything it cannot put back exactly.
     --pathspec-from-file=- --pathspec-file-nul` with those files as `git diff -z` gives them (one command: a failure
     leaves the index as it was), then `git reset --soft HEAD@{n+1}`; else (the reset wrote the files) → `git reset
     --keep HEAD@{n+1}`, never `--mixed` after it. Before any of them, files in conflict (`git ls-files -u`) refuse it.
-  - `checkout: moving from A to B` → `git checkout A`.
+  - `checkout: moving from A to B` → `git checkout --no-guess A --`: with the branch deleted since, *There is no branch or
+    commit 'A' here any more: nothing was changed.*, never the folder or the file of that name.
   - a drop (`ctrlgit-drop`) → `git reset --keep <tip before the drop>`, then `git update-ref -m <entry> <ref> <old>
     <new>` for each stacked branch the drop moved (moved within 60 seconds of it, not checked out elsewhere, not moved
     since).
@@ -51,7 +52,8 @@ entry that action left, and refuses anything it cannot put back exactly.
   before 0.34, redone with `--keep` only.
 - **Thread**: *background*, on the repository's serial worker (label *Undoing*); cancellable.
 - **Danger**: None: it moves `HEAD` back to a commit the reflog holds; a reset or drop undone with `--keep` refuses
-  rather than overwrite uncommitted changes, and a soft or mixed reset is undone without touching the files.
+  rather than overwrite uncommitted changes (an untracked file in a sparse checkout too, as `branch.checkout`), and a
+  soft or mixed reset is undone without touching the files.
 - **Undo**: `undo.redo` restores what it took back.
 - **After**: *Undid the last commit; its changes are staged* (with *(<short hash> is already on <remote branch>:
   pushing again needs a force push)* when it was pushed), *Undid the reset*, *Undid branch checkout*, *Undid the drop:
@@ -74,7 +76,10 @@ entry that action left, and refuses anything it cannot put back exactly.
   repository is (a gitlink's folder now): *Undo failed: 'a/' is a Git repository where '<commit>' has a file: …*,
   as `branch.checkout` refuses it, before anything moves.
 - **Uses**: `reflog.show`, `sync.force-push`, `rebase.drop-commits`, `reset.to-commit`.
-- **Tested by**: `tests/ops_workflows_e2e.rs::undo_of_a_commit_keeps_the_staging_area`,
+- **Tested by**: `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::undo_undo__of_a_reset_in_a_sparse_checkout_keeps_what_was_written_since`,
+  `crates/ctrlgit-core/tests/checkout_refusals.rs::undo_undo__a_checkout_from_a_branch_deleted_since_keeps_the_folder_of_its_name`,
+  `checkout_refusals.rs::undo_undo__a_checkout_from_a_commit_and_the_redo_of_a_tag_still_work`,
+  `tests/ops_workflows_e2e.rs::undo_of_a_commit_keeps_the_staging_area`,
   `tests/ops_workflows_e2e.rs::undo_refuses_a_merge_a_pull_or_a_rebase`,
   `tests/ops_workflows_e2e.rs::undo_passes_over_a_stash_an_unstage_or_a_discard_that_left_head_where_it_was`,
   `tests/ops_workflows_e2e.rs::undo_of_a_hard_reset_restores_the_files`,
@@ -95,6 +100,8 @@ entry that action left, and refuses anything it cannot put back exactly.
 
 Acceptance:
 
+- [ ] A checkout from branch `docs`, deleted since, with a changed folder `docs/`: **Undo** says that there is no such
+      branch any more, and the files of `docs/` keep their changes.
 - [ ] After a commit with another file still staged, **Undo** runs `git reset --soft HEAD@{1}`, says *Undid the last
       commit; its changes are staged*, and both files are staged.
 - [ ] After a merge, **Undo** says *Undo failed: Git error: Cannot undo "merge feature": only a commit, an amend, a
@@ -136,10 +143,10 @@ moved `HEAD`.
   dialog, menu or palette has the keyboard; the reflog then decides.
 - **Asks**: nothing.
 - **Reads**: the same reflog entry as `undo.undo`; it must be one an Undo wrote.
-- **Plan**: an undone checkout → `git checkout B` (*checkout: moving from A to B [ctrlgit-redo]*); an undone commit
-  or reset → the same move to `HEAD@{n+1}` as the Undo recorded (`commit` and `soft`: `git reset --soft`; `mixed`: the
-  index entries of the files it changes, then `git reset --soft`; `hard` and an older `reset`: `git reset --keep`,
-  refused when changes are in the way, never `--mixed`); an undone drop →
+- **Plan**: an undone checkout → `git checkout --no-guess B --` (*checkout: moving from A to B [ctrlgit-redo]*); an
+  undone commit or reset → the same move to `HEAD@{n+1}` as the Undo recorded (`commit` and `soft`:
+  `git reset --soft`; `mixed`: the index entries of the files it changes, then `git reset --soft`; `hard` and an older
+  `reset`: `git reset --keep`, refused when changes are in the way, never `--mixed`); an undone drop →
   `git reset --keep` to the tip after the drop and the stacked branches moved again.
 - **Thread**: *background*, on the repository's serial worker (label *Redoing*); cancellable.
 - **Danger**: None.
@@ -152,7 +159,9 @@ moved `HEAD`.
   (…)*; a commit or reset with files in conflict: *Some files are in conflict: resolve them (or discard them) first,
   then Redo.*
 - **Uses**: `undo.undo`.
-- **Tested by**: `tests/ops_workflows_e2e.rs::redo_restores_what_undo_reverted`,
+- **Tested by**: `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::undo_redo__of_a_checkout_in_a_sparse_checkout_keeps_an_untracked_file`,
+  `crates/ctrlgit-core/tests/checkout_refusals.rs::undo_redo__a_checkout_to_a_branch_deleted_since_keeps_the_folder_of_its_name`,
+  `tests/ops_workflows_e2e.rs::redo_restores_what_undo_reverted`,
   `tests/drop_commits.rs::undo_puts_the_dropped_commits_back_and_redo_drops_them_again`,
   `tests/drop_commits.rs::undo_and_redo_of_a_drop_move_back_only_what_it_moved`,
   `app/e2e_tests/rewrite.rs::e2e_toolbar_undo_then_redo_restores_the_commit`,

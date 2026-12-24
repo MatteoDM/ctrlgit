@@ -67,9 +67,9 @@ fn reverse_checkout(root: &str, from: &str, to: &str, tag: &str) -> AppResult<()
     } else {
         "branch's"
     };
-    checkout_step(
+    checkout_name_step(
         root,
-        &["checkout", from],
+        from,
         &[("GIT_REFLOG_ACTION", message.as_str())],
         || format!("Switched{back} to '{from}'"),
         whose,
@@ -698,7 +698,45 @@ pub(super) fn refuse_during_operation(root: &str, what: &str) -> AppResult<()> {
     });
     match operation {
         Some(kind) => Err(AppError::GitError(format!(
-            "A {kind} is in progress: finish or abort it before {what}."
+            "{} is in progress: finish or abort it before {what}.",
+            an_operation(&kind)
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// "A rebase", "A cherry-pick", "A git am": the operation `kind`
+/// ([`crate::git::gitdir::detect_operation`]) as a sentence starts with it.
+pub fn an_operation(kind: &str) -> String {
+    // `am` is said as the command: "An am" reads as nothing.
+    let kind = if kind == "am" { "git am" } else { kind };
+    let article = if kind.starts_with(['a', 'e', 'i', 'o', 'u']) {
+        "An"
+    } else {
+        "A"
+    };
+    format!("{article} {kind}")
+}
+
+/// Why nothing is checked out while operation `kind` is stopped, and the way out: what the menus
+/// say on an entry that is off, and [`refuse_checkout_during_operation`] when one gets that far.
+pub fn no_checkout_during(kind: &str) -> String {
+    format!(
+        "{} is in progress: Continue or Abort it first, then check out",
+        an_operation(kind)
+    )
+}
+
+/// Refuses to check anything out while a merge, rebase, cherry-pick, revert or `git am` is
+/// stopped, before git runs. `git checkout` does it without a word: a merge is forgotten (its
+/// commit then has one parent), and a rebase or a series of commits goes on, at *Continue*, on
+/// the branch just checked out. `git switch` refuses, as this does. Never for a bisect, which is
+/// made of checkouts and from which git goes back to its branch. A few probes, no git process.
+pub(crate) fn refuse_checkout_during_operation(root: &str) -> AppResult<()> {
+    match crate::git::gitdir::detect_operation(Path::new(root)) {
+        Some(kind) => Err(AppError::Refused(format!(
+            "{}. Nothing was changed.",
+            no_checkout_during(&kind)
         ))),
         None => Ok(()),
     }

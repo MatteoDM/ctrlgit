@@ -44,14 +44,58 @@ and stops if the section is missing.
   code with the reason.
 
 ### Fixed
-- **Check Out Pull Request and Update Submodule no longer delete a submodule's folder where the incoming commit has a
-  file**: git deleted the folder, with the work in it, and said only that it had checked out. Both are now refused before
+- **No checkout while a merge, a rebase, a cherry-pick, a revert or a patch is stopped**: Git did it without a word, and
+  the merge was forgotten, or the rebase went on at *Continue* on the branch just checked out. The menus say why the entry
+  is off and how to go on. *Create Branch* then makes the branch without checking it out. A bisect does not stop a
+  checkout.
+- **Undo and Redo of a checkout no longer throw away the changes of a folder or a file** with the name of a branch deleted
+  since: they say that the branch is gone, and nothing changes. So does every checkout of a name that is no longer there.
+- **Commit and Push pushes the branch you clicked on**: when another branch was checked out before the push started, that
+  one was pushed.
+- **Staging, unstaging or discarding single lines or hunks no longer changes the other bytes of a file that is not
+  UTF-8**: it is off for the hunks that show such bytes, with the reason. The other hunks and the whole file are staged
+  and discarded as before.
+- **An untracked file whose name starts with a dash shows its content.**
+- **In a sparse checkout, a checkout, Undo and Redo no longer write over a file you had not added** where the commit has
+  one: Git did it without a word. It is now kept as in any other repository: in a stash that the message names, or
+  refused.
+- **The merge tool with picks not saved stays on screen** when you click *Graph* or a commit, or answer a question about
+  something else: it went away, and the next click on a commit dropped the picks. The status bar says how to keep them or
+  drop them.
+- **The merge tool no longer replaces a file you resolved in another editor when one conflict marker was left in it**:
+  the Output shows your text, says at which line the marker is, and saves once it is gone.
+- **Open in the external merge tool no longer drops the picks you had not saved**: it asks first, and a tool closed
+  without saving leaves the picks, and the file in conflict. Before, a file with no marker left was marked as resolved
+  even when the tool had saved nothing.
+- **Revert and Cherry-Pick of several commits are refused before they start when something is staged**: Git stopped at the
+  first one, and *Abort* threw the staged work away.
+- **The Sparse Checkout window says that what Git ignores in the folders left out is deleted with them**, and is not in
+  the bin. A repository, or a linked worktree, that would go with them is no longer deleted: the change is refused and
+  names it.
+- **Cancel of a commit gives a hook the time to put your changes back** on Linux and macOS: a hook such as the pre-commit
+  framework takes the unstaged changes out of the files while it runs, and was stopped before it could restore them. It is
+  now interrupted as `Ctrl+C` does, and has ten seconds. The same holds for a merge, a pull, a rebase, a checkout or a push
+  that runs a hook. On every system what the hook had written is kept, and the message names the line that says where
+  the changes are.
+- **A merge or a pull that Git refuses no longer loses files that it does not save**: with something staged, or a changed
+  file in the way, Git 2.38 and later resets the working tree as it refuses, and with it went the changes of a file marked
+  *Assume Unchanged*, a folder made where a tracked file was, and changes outside a sparse checkout's folders. CtrlGit now
+  refuses such a merge before Git starts, saying what is in the way. The merges Git makes run as before, with no question.
+- **Remove Worktree and Prune Worktrees no longer delete commits of a submodule that were never sent**: a worktree has its
+  own clones of its submodules, and they went with it. The removal is refused and names the commits and the stashes, and
+  the folder to push them from.
+- **Abort and Skip name the staged work that goes with them, and move it to the bin first**: Git throws away every staged
+  change, also of files the merge had nothing to do with, and for a rebase the unstaged ones too. The question lists them.
+- **Discard no longer deletes ignored files**: when it took back or deleted the `.gitignore` that ignored them (a rule not
+  committed yet, a new folder with its own), Git's clean deleted a `.env` with the rest, in no bin and named nowhere.
+- **Check Out Pull Request and Update Submodule no longer delete the folder of a submodule that is checked out where the
+  incoming commit has a file**: git deleted the folder, with the work in it, and said only that it had checked out. Both are now refused before
   anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
   git checks it out, a submodule at any depth, from the sidebar, after a checkout, from its remote branch, and with
   `submodule.recurse` on, where a pull brings the commits and leaves the submodules. In a repository with a submodule
   checked out, CtrlGit asks `gh`, `glab` or `az` for the pull request's commit before they check it out.
-- **A merge, a pull, a rebase, a cherry-pick, a revert, a stash put back, a patch or a bisect no longer deletes a submodule's folder
-  where a commit on the way has a file**: git deleted it with the work in it, without a word, also where a later commit
+- **A merge, a pull, a rebase, a cherry-pick, a revert, a stash put back, a patch or a bisect no longer deletes the folder
+  of a submodule that is checked out where a commit on the way has a file**: git deleted it with the work in it, without a word, also where a later commit
   had the submodule again. They are refused before anything moves, naming the repository and the commit, and so are
   *Continue*, *Skip* and *Abort* of one that stopped; a pull says that it fetched and pulled nothing into the branch.
   Submodules that move to another commit, arrive or go away are merged as before.
@@ -88,6 +132,10 @@ and stops if the section is missing.
   This Repository?* is asked again. *Don't Open* closes the repository and leaves its branch as it is.
 - ***Fetch*, *Pull* and every other action that fetches leave such a submodule out**, and the status bar names it. The
   commits of your other submodules arrive as before. Once you trust the repository, Git does it all by itself.
+
+### Known issues
+- **On macOS, `⌘Q` quits without asking about work that is not saved** (picks in the merge tool, a rebase plan, a message
+  being written). Close the window instead: that asks.
 
 ## [0.34.1] - 2026-12-22
 

@@ -1085,11 +1085,13 @@ impl CtrlGitApp {
             "Changes committed without hooks"
         };
         // *Push* beside the commit button, as for the commit refused.
-        let push = state_push_after_commit
-            && self
-                .repo_state
-                .as_ref()
-                .is_some_and(crate::inspector::can_push_now);
+        let push = self.branch_shown().filter(|_| {
+            state_push_after_commit
+                && self
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(crate::inspector::can_push_now)
+        });
         let follow_up = JobFollowUp::Commit {
             summary,
             description,

@@ -303,8 +303,53 @@ Tra parentesi, i client che ce l'hanno.
      - *Abort* e *Skip* nominano il lavoro in stage e lo mettono nel Cestino (OPERATION-1);
      - *Discard all* non cancella i file ignorati (DISCARD-1).
 
+     Aggiunte da Matteo lo stesso giorno:
+     - *Cancel* durante un hook: su Linux e macOS prima `SIGINT`, con dieci secondi, così un hook come pre-commit rimette le
+       modifiche; ovunque si tiene ciò che ha scritto e il messaggio dice dove sono (FORGEHOOKS-1);
+     - la finestra *Sparse Checkout* avvisa che i file ignorati delle cartelle tolte vengono cancellati, e rifiuta quando se ne
+       andrebbe un repository o un worktree (BIGREPO-1; elenco, domanda e Cestino vengono con la fase 9 del piano per radici);
+     - un merge o un pull che git rifiuterebbe è rifiutato prima, dove il rifiuto di git farebbe perdere file (FUZZFILES-2). Solo il
+       merge ha questa strada: rebase, cherry-pick, revert e stash rifiutati non toccano niente (git 2.35, 2.39, 2.45 e 2.56).
+
+     - *Cherry-Pick Merge Commit* e *Integrate and Replace* perdevano lo stage come ALTRUI-3b: coperti dalla stessa correzione, con
+       un test ciascuno (FUZZREFS-1, USCITE-1);
+     - con lo sparse checkout acceso un checkout, *Undo* e *Redo* non scrivono più sopra un file non aggiunto
+       (FUZZFILES-1; merge, fast-forward, pull, rebase, cherry-pick, bisect, *Reset Local* e
+       *stash apply* vengono con la fase 5 del
+       piano per radici);
+     - il merge tool con scelte non salvate resta a schermo quando si clicca *Graph*, un commit, o si risponde a una domanda
+       estranea (SCIMMIA-1);
+     - merge, pull e rebase con autostash non cancellano più un sottomodulo quando il suo commit nuovo è in stage (CINQUEB-1);
+       il changelog parla solo dei sottomoduli estratti (CINQUEB-2, solo il testo).
+
+     **Restano fuori**, trovati lavorandoci:
+     - *Update Submodule* su un sottomodulo con un merge fermo lo fa dimenticare, come faceva il cambio di ramo. **Fatto
+       quando** quel sottomodulo è lasciato com'è e nominato. **S**;
+     - un merge che git interrompe per una causa che non si può sapere prima (un file bloccato da un altro programma, il disco
+       pieno) perde ancora le modifiche di un file *Assume Unchanged*. **Fatto quando** quelle modifiche sono da qualche
+       parte dopo l'errore, e il messaggio lo dice. **S**;
+     - *Remove Worktree* rifiuta anche i commit di un ramo di un sottomodulo unito con uno squash e cancellato sul server: nessun
+       ramo li ha più, e bisogna cancellare quello locale. Viene con il dialogo della fase 6;
+     - *Cancel* durante un hook `post-commit` lento dice *Cancelled* anche se il commit è fatto. **Fatto quando** il messaggio dice
+       che il commit c'è. **S**.
+
      `⌘Q` su macOS, che esce senza chiedere del lavoro non salvato, va nei *Known issues*: senza un Mac non si può provare.
      **Fatto quando** ognuna ha un test che fallisce senza la correzione. **M**.
+     **Fatto il 24/12/2026**, in sette commit. **Tempi** con 50 000 file in 5 000 cartelle (il solo git → CtrlGit, mediane di 7):
+
+     | | Linux | Windows |
+     | :--- | :--- | :--- |
+     | Merge normale (nessun processo git in più) | 237 → 251 ms | 1,5 → 1,6 s |
+     | Merge con un file *Assume Unchanged* modificato | 294 → 534 ms | 1,3 → 4,7 s |
+     | Checkout | 76 → 82 ms | 618 → 687 ms |
+     | Commit | 53 → 56 ms | 407 → 407 ms |
+     | *Revert* di 2 commit | 150 → 162 ms | 1,2 → 1,5 s |
+     | Sparse checkout, metà delle cartelle | 0,94 → 1,1 s | 13,2 → 14,0 s |
+     | *Remove Worktree* o *Prune* con 5 sottomoduli | 8 → 16 ms | 114 → 395 ms |
+     | La lettura della domanda di *Abort* | 39 ms | 616 ms |
+
+     *Discard all* di 5 000 file modificati e 1 000 nuovi, su Linux: 0,85 → 0,81 s, con un processo git in meno. Un *Cancel*
+     normale resta sotto i 21 ms, anche con ssh e Git LFS.
   5d. La revisione mirata di `v0.34.1..main`, dopo il 5c.
   6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
 
@@ -1933,6 +1978,14 @@ Pull request e CI (dallo stesso piano):
   **Resta**: con git 2.35.8 `rebase` con `submodule.recurse` muove i sottomoduli e cancella ciò che hanno dentro (da
   2.39.5 in poi no); un bisect limitato ad alcuni percorsi, che CtrlGit non avvia, può rifiutare un passo di troppo, e
   così un merge fra due rami che si sono già uniti l'un l'altro con git prima della 2.38.
+- [ ] **Un sottomodulo tolto dall'indice dove arriva un file** (CINQUEB-1, il resto, 24/12/2026; provato): dopo `git rm --cached
+  lib`, che CtrlGit non offre, un merge, un pull o un rebase con autostash e lo *Skip* cancellano ancora `lib/` con il
+  lavoro dentro: i percorsi si leggono solo dall'indice. **Fatto quando** sono rifiutati come gli altri, con un test, senza
+  leggere tutto l'albero di `HEAD` a ogni merge. **M**, dopo la 0.35.
+- [ ] **La cartella di un sottomodulo non estratto, con dei file dentro** (CINQUEB-2, 24/12/2026; provato): dove il commit d'arrivo
+  ha un file, git la cancella e CtrlGit non lo dice, perché guarda solo le cartelle con un repository. **Fatto quando** checkout,
+  merge e pull rifiutano e nominano i file, con una frase sua (non è un repository, e *Deinitialize it first* sarebbe falso) e un
+  test. **S**, dopo la 0.35.
 - [ ] **Un clone in una cartella ignorata dove il ramo ha un file** (contro-revisione della fase
   1b della 0.34, 16/12/2026, provato con git 2.56; vale anche dentro un sottomodulo e per *Check Out Pull
   Request*, che dal punto 5b della 0.35 guardano gli stessi gitlink): dove `HEAD` non ha un gitlink, un clone in una
@@ -1942,6 +1995,8 @@ Pull request e CI (dallo stesso piano):
   il checkout rifiuta anche questo, nominandolo, con un test, senza leggere le cartelle ignorate a
   ogni checkout (solo i percorsi dove il ramo scrive un file che `HEAD` non ha). **S–M** per il checkout, **M** per
   merge, pull, rebase e le altre operazioni coperte dal punto 5b. **Deciso da Matteo il 24/12/2026: dopo la 0.35.**
+  Lo stesso vale per un repository fatto con `git init` dentro una cartella tracciata (CINQUEB-3, provato): **fatto quando**
+  il controllo rifiuta anche questo, con un test.
 - [ ] **R4 dentro un sottomodulo** (contro-revisione della fase 1b della 0.34, 16/12/2026,
   plausibile, non riprodotto): *Discard Submodule Changes* (`submodule.rs`, `discard_changes_in`)
   non passa `unstaged_in` del discard al messaggio: i file in stage di un repository rotto dentro il

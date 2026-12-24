@@ -66,24 +66,37 @@ Chooses, from the folders of `HEAD`, which ones are in the working tree, turning
   sparse clone.
 - **Commands**: `PaletteCommand::ChooseSparseFolders`
 - **Offered when**: the repository has a commit (palette: *The repository has no commit yet*).
-- **Asks**: the **Sparse Checkout** window: *Reading the folders of HEAD…*, then *Sparse checkout is off: every file is
-  in the working tree. Choosing folders turns it on and removes the others from the working tree (not from the
-  history).* or *Sparse checkout is on: <n> folder(s) checked out.*; the folder tree with **Filter**, *<n> folders
-  chosen*; **Turn On with These Folders** / **Apply** / **Switch to Cone Mode and Apply** (patterns, not cone mode);
-  **Turn Off Sparse Checkout…**; **Cancel (Esc)**.
+- **Asks**: the **Sparse Checkout** window: *Reading the folders of HEAD…*, then *Sparse checkout is off: every file
+  is in the working tree. Choosing folders turns it on and removes the others from the working tree (not from the
+  history).* or *Sparse checkout is on: <n> folder(s) checked out.*, both followed by *What Git ignores in the folders
+  left out (a .env, local settings, a build) is deleted with them, and does not go to the <bin>.*; the folder tree
+  with **Filter**, *<n> folders chosen*; **Turn On with These Folders** / **Apply** / **Switch to Cone Mode and
+  Apply** (patterns, not cone mode); **Turn Off Sparse Checkout…**; **Cancel (Esc)**.
 - **Reads**: `git config` of the sparse checkout and `git -c core.quotePath=false sparse-checkout list`; `git ls-tree -d
   -r -z --name-only HEAD`; once, on a thread, when the window opens.
-- **Plan**: `git sparse-checkout set --cone --stdin`, the folders on its standard input.
+- **Plan**: the look of **Refuses** (one `git ls-tree`, one `git diff --cached`, a listing of each folder left out
+  that is on disk; three git commands more only when a repository is found), then
+  `git sparse-checkout set --cone --stdin`, the folders on its standard input.
 - **Thread**: background: the read with `read_then`, the change on the repository's job queue.
-- **Danger**: None: the folders left out leave the working tree, not the history; git refuses, and changes nothing,
-  when a file it would remove has changes.
-- **Undo**: not by Undo; choosing the folders again or `large-repo.disable-sparse` brings them back.
+- **Danger**: Destructive for what git ignores in the folders left out: it is deleted with them, in no bin and named
+  nowhere, as the window says before. The files git tracks leave the working tree, not the history; a folder with
+  changes or untracked files stays.
+- **Undo**: not by Undo; choosing the folders again or `large-repo.disable-sparse` brings the tracked files back, not
+  the ignored ones.
 - **After**: *Sparse checkout: only the files at the top*, *Sparse checkout: 1 folder checked out*, *Sparse checkout:
   <n> folders checked out*, followed by *; kept because they have changes: <paths> (commit, stash or discard them, then
   apply again)*; the Files tab and the health are read again.
-- **Refuses**: *Could not change the sparse checkout: <error>*.
+- **Refuses**: a repository or a linked worktree in a folder left out that git would delete with it (one git ignores,
+  at any depth, a folder already left out included): *Could not change the sparse checkout: Nothing was changed: git
+  deletes the folders left out with all it ignores in them, and with them would go the repository '<path>', their
+  history and unsaved work included. Keep those folders ticked, or move what they hold out of them, then apply
+  again.*; a folder whose reading fails: *CtrlGit could not read the folder '<path>', which git may delete with a
+  repository in it. …*. Not where git leaves the folder: a submodule, a repository git does not ignore, a folder
+  closed to the user (git can't empty it either). Else *Could not change the sparse checkout: <error>*.
 - **Uses**: `changes.show`, `large-repo.disable-sparse`.
-- **Tested by**: `crates/ctrlgit-core/tests/large_repos.rs::the_folders_of_a_sparse_checkout_are_read_set_added_and_disabled`,
+- **Tested by**: `crates/ctrlgit-core/tests/large_repos.rs::large_repo_sparse_folders__refused_exactly_when_git_deletes_a_repository`,
+  `large_repos.rs::large_repo_sparse_folders__adding_one_is_refused_too_and_a_closed_folder_is_not`,
+  `crates/ctrlgit-core/tests/large_repos.rs::the_folders_of_a_sparse_checkout_are_read_set_added_and_disabled`,
   `large_repos.rs::a_folder_with_changes_git_would_remove_is_refused_and_kept`,
   `large_repos.rs::folders_with_any_name_round_trip_and_kept_files_are_named`,
   `large_repos.rs::a_sparse_checkout_without_the_cone_key_is_not_cone_mode`,
@@ -92,6 +105,9 @@ Chooses, from the folders of `HEAD`, which ones are in the working tree, turning
 
 Acceptance:
 
+- [ ] The window says that what git ignores in the folders left out is deleted, with the sparse checkout off and on.
+- [ ] With an ignored clone in `tools/vendor/`, applying without `tools` is refused naming it, and nothing changes;
+      with `tools` ticked it runs.
 - [ ] *Git: Choose Sparse-Checkout Folders…* opens **Sparse Checkout** and lists the folders of `HEAD` read on a
       thread.
 - [ ] Ticking `src` and `docs` and **Turn On with These Folders** runs `git sparse-checkout set --cone --stdin` with

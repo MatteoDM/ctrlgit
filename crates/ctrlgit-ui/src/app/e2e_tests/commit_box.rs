@@ -554,3 +554,70 @@ fn commit_previous_messages__e2e_the_warning_of_a_damaged_file_outlasts_the_firs
         }
     );
 }
+
+/// *Commit and push*, then a double click on another branch while the commit waits: the branch
+/// of the click is the one that would be pushed, never the one checked out since.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_commit_and_push__e2e_a_branch_checked_out_since_is_not_pushed() {
+    run_isolated!(
+        "commit_commit_and_push__e2e_a_branch_checked_out_since_is_not_pushed",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            git(&me, &["checkout", "-q", "-b", "other"]);
+            git(&me, &["push", "-q", "-u", "origin", "other"]);
+            fs::write(me.join("draft.txt"), "not ready\n").unwrap();
+            git(&me, &["add", "."]);
+            git(&me, &["commit", "-qm", "a draft"]);
+            git(&me, &["checkout", "-q", "main"]);
+            fs::write(me.join("a.txt"), "fixed\n").unwrap();
+            git(&me, &["add", "a.txt"]);
+            let there = remote_refs(&origin);
+            let mut d = Driver::open(&me);
+            // Something slow holds the repository's queue: the commit waits behind it, and the
+            // checkout behind the commit.
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            d.app.queue_local_job("Waiting", None, move |_| {
+                let _ = wait.recv_timeout(Duration::from_secs(30));
+                Ok(String::new())
+            });
+            d.app
+                .commit_staged("the fix".into(), false, false, false, true);
+            d.app.checkout_branch("other");
+            go.send(()).unwrap();
+            d.run_until("the checkout", |app| {
+                jobs_and_their_refresh_done(app)
+                    && current_branch_is("other")(app)
+                    && status_text(app).contains("Nothing was pushed")
+            });
+            assert_eq!(remote_refs(&origin), there, "no branch moved there");
+            assert_eq!(
+                git_stdout(&me, &["log", "-1", "--format=%s", "main"]).trim(),
+                "the fix"
+            );
+            let said = status_text(&d.app);
+            assert!(said.contains("'main' is no longer checked out"), "{said}");
+        }
+    );
+}
+
+/// With the branch still checked out, *Commit and push* pushes it as before.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn commit_commit_and_push__e2e_the_branch_of_the_click_is_pushed() {
+    run_isolated!(
+        "commit_commit_and_push__e2e_the_branch_of_the_click_is_pushed",
+        |area| {
+            let (origin, me) = origin_and_clone(area, "me");
+            fs::write(me.join("a.txt"), "fixed\n").unwrap();
+            git(&me, &["add", "a.txt"]);
+            let mut d = Driver::open(&me);
+            d.app
+                .commit_staged("the fix".into(), false, false, false, true);
+            d.run_until("the push", |app| {
+                jobs_and_their_refresh_done(app) && status_text(app).contains("Push completed")
+            });
+            assert_eq!(head_hash(&origin), head_hash(&me));
+        }
+    );
+}

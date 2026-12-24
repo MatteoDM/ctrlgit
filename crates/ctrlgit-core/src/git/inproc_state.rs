@@ -1283,6 +1283,148 @@ pub fn skip_worktree_in_index_file(
     Ok(Some(marked))
 }
 
+/// What a `git reset --hard` to `HEAD` could take along that git saves nowhere first
+/// ([`lost_by_a_reset`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LostByAReset {
+    Nothing,
+    /// A file marked *Assume Unchanged* that is not as the index knows it, or something else
+    /// where a tracked file, folder or submodule is.
+    Something,
+    /// Nothing of those, in a sparse checkout, where the changes of a file out of its folders
+    /// would go too: whether there are any changes at all is still to look at.
+    ChangesOutOfTheCone,
+}
+
+/// Looks for what a `git reset --hard` would take along in the working tree at `root`: one read of
+/// the index, a `stat` of each file marked *Assume Unchanged* and of each submodule, and the
+/// listing of each tracked folder on disk, on several threads (never a `stat` of every file).
+pub(crate) fn lost_by_a_reset(root: &str) -> InprocResult<LostByAReset> {
+    use gix::index::entry::{Flags, Mode};
+    use std::sync::atomic::{AtomicBool, Ordering};
+    require_enabled()?;
+    let repo = open(root)?;
+    let sparse = repo
+        .config_snapshot()
+        .try_boolean("core.sparseCheckout")
+        .map_err(err)?
+        == Some(true);
+    let index = repo.index_or_empty().map_err(err)?;
+    let index: &gix::index::State = &index;
+    let on_disk = |path: &[u8]| {
+        gix::path::from_byte_slice(path)
+            .map(|path| std::path::Path::new(root).join(path))
+            .map_err(err)
+    };
+    let mut folders: HashSet<&[u8]> = HashSet::from([&b""[..]]);
+    let mut last: &[u8] = b"";
+    for entry in index.entries() {
+        let path: &[u8] = entry.path(index);
+        if entry.flags.contains(Flags::ASSUME_VALID) {
+            let same = std::fs::symlink_metadata(on_disk(path)?).is_ok_and(|found| {
+                let modified = found.modified().ok().and_then(|time| {
+                    let time = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+                    u32::try_from(time.as_secs()).ok()
+                });
+                !found.is_dir()
+                    && found.len() == u64::from(entry.stat.size)
+                    && modified == Some(entry.stat.mtime.secs)
+            });
+            if !same {
+                return Ok(LostByAReset::Something);
+            }
+        }
+        if entry.mode == Mode::COMMIT
+            && std::fs::symlink_metadata(on_disk(path)?).is_ok_and(|found| !found.is_dir())
+        {
+            return Ok(LostByAReset::Something);
+        }
+        let folder = path.iter().rposition(|b| *b == b'/').unwrap_or(0);
+        if path[..folder] == *last {
+            continue;
+        }
+        last = &path[..folder];
+        let mut above = last;
+        while folders.insert(above) {
+            above = &above[..above.iter().rposition(|b| *b == b'/').unwrap_or(0)];
+        }
+    }
+    let list: Vec<&[u8]> = folders.iter().copied().collect();
+    let (found, failed) = (AtomicBool::new(false), AtomicBool::new(false));
+    // Whether a tracked folder, or a file tracked in it, has something else in its place.
+    let replaced = |folder: &[u8]| -> InprocResult<bool> {
+        let entries = match std::fs::read_dir(on_disk(folder)?) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) if error.kind() == std::io::ErrorKind::NotADirectory => return Ok(true),
+            Err(error) => return Err(err(error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(err)?;
+            let kind = entry.file_type().map_err(err)?;
+            if kind.is_file() {
+                // In a tracked folder's place: its own listing says so.
+                continue;
+            }
+            let name = entry.file_name();
+            let Ok(name) = gix::path::os_str_into_bstr(&name) else {
+                continue;
+            };
+            let mut path = folder.to_vec();
+            if !path.is_empty() {
+                path.push(b'/');
+            }
+            path.extend_from_slice(name);
+            let tracked_as_a_file = || {
+                index
+                    .entry_by_path(path.as_bstr())
+                    .is_some_and(|entry| entry.mode != Mode::COMMIT && entry.mode != Mode::DIR)
+            };
+            let other = if kind.is_dir() {
+                tracked_as_a_file()
+            } else {
+                folders.contains(path.as_slice())
+            };
+            if other {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    let look = |folders: &[&[u8]]| {
+        for folder in folders {
+            if found.load(Ordering::Relaxed) || failed.load(Ordering::Relaxed) {
+                return;
+            }
+            match replaced(folder) {
+                Ok(false) => {}
+                Ok(true) => found.store(true, Ordering::Relaxed),
+                Err(_) => failed.store(true, Ordering::Relaxed),
+            }
+        }
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().min(8));
+    if list.len() < 64 || threads == 1 {
+        look(&list);
+    } else {
+        std::thread::scope(|scope| {
+            for part in list.chunks(list.len().div_ceil(threads)) {
+                scope.spawn(|| look(part));
+            }
+        });
+    }
+    if failed.load(Ordering::Relaxed) {
+        return Err("a tracked folder could not be read".into());
+    }
+    Ok(if found.load(Ordering::Relaxed) {
+        LostByAReset::Something
+    } else if sparse {
+        LostByAReset::ChangesOutOfTheCone
+    } else {
+        LostByAReset::Nothing
+    })
+}
+
 /// Every gitlink of the index of the repository at `root` at stage 0, with the commit it
 /// records: `git ls-files -s` lines of mode `160000`, in one pass over the index.
 pub fn index_gitlinks_with_ids(root: &str) -> InprocResult<Vec<(String, String)>> {

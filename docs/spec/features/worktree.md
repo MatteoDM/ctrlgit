@@ -169,17 +169,30 @@ Deletes a linked worktree's folder and forgets it, optionally with its branch an
 - **Danger**: Destructive, because the folder is deleted, with its uncommitted and untracked files when *--force* is
   ticked, and the remote branch goes for everyone: the dialog says so and asks.
 - **Undo**: not by Undo; the branch goes only when merged (`git branch -d`), and the remote branch only when its
-  commits are on another branch, so no commit is lost except the files *--force* deletes.
+  commits are on another branch. The clones of the worktree's submodules go with it, and their commits and stashes
+  sent nowhere are looked for first (**Refuses**).
 - **After**: *Removed worktree '<folder>'*, *Removed worktree '<folder>' and deleted branch '<b>'*, *Removed worktree
   '<folder>' and deleted branch '<b>' and '<remote>/<b>'*.
-- **Refuses**: *The main worktree can't be removed*; *This worktree is the one open: open another one to remove it*;
-  git's refusal of a worktree with changes without *--force*, or of a locked one, as *Could not remove worktree
-  '<folder>': <error>*; *Could not delete branch '<b>' (worktree '<folder>' was removed): <error>*; *Could not delete
-  '<remote>/<b>' on the remote: its commits are on no other branch, and deleting it would lose them (worktree
-  '<folder>' and branch '<b>' were removed)*; a lease refused: *… it changed on the server since it was last fetched
-  here (commits pushed since it was last fetched, or the branch deleted there): fetch, and look at it first*.
+- **Refuses**: with *--force*, or with the folder gone, a submodule checked out in the worktree with commits made
+  there on none of its remotes, or with stashes: *Nothing was removed: submodule '<name>' has 2 commits on none of its
+  remotes (<hash>, …) and 1 stash, in <folder>. The worktree's clones of its submodules would be deleted with it, and
+  those with them. Push them from there (or delete the branches and stashes you don't need), then … again.*; a clone
+  that can't be read: refused too, naming it. Commits fetched, on a remote's branch, or on a branch of the main
+  worktree's clone of the submodule never refuse it; those of a branch squashed into the main one on the server and
+  deleted there do, as no ref has them; without *--force* git itself refuses a worktree with submodules. *The main
+  worktree can't be removed*; *This worktree is the one open: open another one to remove it*; git's refusal of a
+  worktree with changes without *--force*, or of a locked one, as *Could not remove worktree '<folder>': <error>*;
+  *Could not delete branch '<b>' (worktree '<folder>' was removed): <error>*; *Could not delete '<remote>/<b>' on the
+  remote: its commits are on no other branch, and deleting it would lose them (worktree '<folder>' and branch '<b>'
+  were removed)*; a lease refused: *… it changed on the server since it was last fetched here (commits pushed since it
+  was last fetched, or the branch deleted there): fetch, and look at it first*.
 - **Uses**: `branch.delete`, `worktree.lock`.
-- **Tested by**: `crates/ctrlgit-core/tests/submodule_management.rs::a_worktree_goes_with_its_branch_and_its_remote_branch_only_when_merged`,
+- **Tested by**: `crates/ctrlgit-core/tests/worktree_submodules.rs::worktree_remove__commits_of_its_submodules_never_sent_refuse_it_and_are_named`,
+  `worktree_submodules.rs::worktree_remove__what_came_from_the_remote_of_a_submodule_does_not_refuse_it`,
+  `worktree_submodules.rs::worktree_remove__what_the_main_worktrees_submodule_has_does_not_refuse_it`,
+  `worktree_submodules.rs::worktree_remove__a_commit_the_reflog_forgot_refuses_it`,
+  `worktree_submodules.rs::worktree_remove__a_worktree_whose_folder_is_gone_keeps_the_commits_of_its_submodules`,
+  `crates/ctrlgit-core/tests/submodule_management.rs::a_worktree_goes_with_its_branch_and_its_remote_branch_only_when_merged`,
   `submodule_management.rs::a_remote_branch_with_commits_of_its_own_is_never_deleted_with_the_worktree`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_force_removing_a_worktree_asks_first`,
   `branches.rs::e2e_removing_a_worktree_with_changes_needs_force_and_a_lock_stops_it`,
@@ -189,6 +202,8 @@ Deletes a linked worktree's folder and forgets it, optionally with its branch an
 
 Acceptance:
 
+- [ ] A worktree whose submodule has a commit on no remote is not removed with *--force*: the commit is named and the
+      clone is there; pushed, the worktree goes.
 - [ ] **Remove This Worktree…** asks *Remove the worktree at <folder>? Its folder is deleted.* and **Cancel** changes
       nothing.
 - [ ] A worktree with a changed file is not removed without *--force*; with it ticked, `git worktree remove --force
@@ -250,12 +265,17 @@ Forgets the linked worktrees whose folder was deleted outside git.
 - **Offered when**: a repository is open (no other rule).
 - **Plan**: `git worktree prune`.
 - **Thread**: background (the repository's job queue).
-- **Danger**: None: only git's records of worktrees whose folder is gone go; a locked one is kept.
+- **Danger**: None: only git's records of worktrees whose folder is gone go; a locked one is kept. The clones of their
+  submodules are in those records: with commits or stashes sent nowhere, nothing is pruned.
 - **Undo**: not by Undo.
 - **After**: from the palette *Pruned stale worktrees*; from the menu *Pruned the worktrees whose folder is gone*.
-- **Refuses**: *Error pruning worktrees: <error>* (palette), *Prune failed: <error>* (menu).
+- **Refuses**: a worktree whose submodules have commits or stashes sent nowhere, or can't be read, as
+  `worktree.remove`: *Nothing was pruned: …*, and no worktree is pruned; *Error pruning worktrees: <error>* (palette),
+  *Prune failed: <error>* (menu).
 - **Uses**: `worktree.list`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_the_palette_prunes_a_worktree_whose_folder_was_deleted`.
+- **Tested by**: `crates/ctrlgit-core/tests/worktree_submodules.rs::worktree_prune__commits_of_submodules_never_sent_refuse_it_and_are_named`,
+  `worktree_submodules.rs::worktree_prune__a_submodule_that_cannot_be_read_refuses_it`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_the_palette_prunes_a_worktree_whose_folder_was_deleted`.
 - **Differs**: the palette and the menu run two copies of the job, with different messages (*Pruned stale worktrees*
   against *Pruned the worktrees whose folder is gone*), where the guide promises that every command runs what its
   button runs (`crates/ctrlgit-ui/src/app/actions.rs:468-474`, `actions.rs:1776-1781`).

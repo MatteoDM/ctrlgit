@@ -335,6 +335,9 @@ pub(super) struct OutputLayout {
     pub(super) resolved_by_hand: Vec<bool>,
     /// Whether a conflict marker was typed by hand, anywhere in the output.
     pub(super) typed_markers: bool,
+    /// The first marker left in an Output that started from the file on disk
+    /// ([`ConflictEditorState::marker_left`]).
+    pub(super) marker_left: Option<(usize, String)>,
     /// The conflicts whose answer of the AI is still there as it came and was not accepted.
     pub(super) ai_review: Vec<usize>,
     /// Whether the output differs from the selections by anything else than those answers.
@@ -399,14 +402,34 @@ pub(super) fn output_layout(state: &ConflictEditorState) -> OutputLayout {
             start..position(range.end, true).clamp(start, lines.len())
         })
         .collect();
-    let resolved_by_hand = conflict_lines
-        .iter()
-        .zip(&edited)
-        .map(|(range, edited)| *edited && !has_conflict_markers(&lines[range.clone()].concat()))
-        .collect();
-    let typed_markers = hunks
-        .iter()
-        .any(|hunk| has_conflict_markers(&lines[hunk.after.clone()].concat()));
+    let mut marker_left = None;
+    let (resolved_by_hand, typed_markers) = if state.disk_text {
+        let marks: Vec<usize> = (0..lines.len())
+            .filter(|line| state.is_marker_left(&lines[*line]))
+            .collect();
+        marker_left = marks
+            .first()
+            .map(|line| (line + 1, lines[*line].trim_end().to_string()));
+        let marked = |range: &Range<usize>| marks.iter().any(|line| range.contains(line));
+        (
+            conflict_lines
+                .iter()
+                .zip(&edited)
+                .map(|(range, edited)| *edited && !marked(range))
+                .collect(),
+            hunks.iter().any(|hunk| marked(&hunk.after)),
+        )
+    } else {
+        let marked = |range: &Range<usize>| has_conflict_markers(&lines[range.clone()].concat());
+        (
+            conflict_lines
+                .iter()
+                .zip(&edited)
+                .map(|(range, edited)| *edited && !marked(range))
+                .collect(),
+            hunks.iter().any(|hunk| marked(&hunk.after)),
+        )
+    };
     let unresolved = (0..ranges.len())
         .filter(|conflict| !edited[*conflict] && !state.is_picked(*conflict))
         .map(|conflict| (conflict_lines[conflict].start, conflict))
@@ -443,6 +466,7 @@ pub(super) fn output_layout(state: &ConflictEditorState) -> OutputLayout {
         edited,
         resolved_by_hand,
         typed_markers,
+        marker_left,
         ai_review,
         typed,
         ruler_marks: Vec::with_capacity(state.conflict_rows.len()),
