@@ -6926,10 +6926,27 @@ fn cancelled_message(message: String) -> String {
     }
     let what = message.split(": ").next().unwrap_or_default().trim();
     let what = what.strip_suffix(" failed").unwrap_or(what);
-    if what.is_empty() || what == "Git error" || ctrlgit_core::git::exec::is_cancelled(what) {
+    let cancelled = if what.is_empty()
+        || what == "Git error"
+        || ctrlgit_core::git::exec::is_cancelled(what)
+        || what.starts_with("It had written")
+    {
         "Cancelled".to_string()
     } else {
         format!("{what} cancelled")
+    };
+    with_what_it_wrote(cancelled, &message)
+}
+
+/// Before what a cancelled command had written, in its status ([`with_what_it_wrote`]).
+const HAD_WRITTEN: &str = ". Before it stopped it wrote: ";
+
+/// `cancelled` ("Commit cancelled") with the line of `error` that says where a hook, or git, had
+/// put the user's changes (`exec::written_before_cancel`), and where the rest is.
+fn with_what_it_wrote(cancelled: String, error: &str) -> String {
+    match ctrlgit_core::git::exec::written_before_cancel(error) {
+        Some(line) => format!("{cancelled}{HAD_WRITTEN}{line} (all of it in the Git Console)"),
+        None => cancelled,
     }
 }
 

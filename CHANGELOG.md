@@ -69,6 +69,11 @@ and stops if the section is missing.
 - **The Sparse Checkout window says that what Git ignores in the folders left out is deleted with them**, and is not in
   the bin. A repository, or a linked worktree, that would go with them is no longer deleted: the change is refused and
   names it.
+- **Cancel of a commit gives a hook the time to put your changes back** on Linux and macOS: a hook such as the pre-commit
+  framework takes the unstaged changes out of the files while it runs, and was stopped before it could restore them. It is
+  now interrupted as `Ctrl+C` does, and has ten seconds. The same holds for a merge, a pull, a rebase, a checkout or a push
+  that runs a hook. On every system what the hook had written is kept, and the message names the line that says where
+  the changes are.
   anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
   git checks it out, a submodule at any depth, from the sidebar, after a checkout, from its remote branch, and with
   `submodule.recurse` on, where a pull brings the commits and leaves the submodules. In a repository with a submodule

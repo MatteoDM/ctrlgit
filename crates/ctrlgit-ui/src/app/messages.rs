@@ -296,6 +296,11 @@ impl CtrlGitApp {
                     .is_some_and(ctrlgit_core::git::exec::is_cancelled);
             let result = result.map_err(cancelled_message);
             let cancelled = result.as_ref().err().cloned().unwrap_or_default();
+            // What was left is said after "… cancelled" alone.
+            let cancelled = match cancelled.split_once(HAD_WRITTEN) {
+                Some((cancelled, _)) => cancelled.to_string(),
+                None => cancelled,
+            };
             let checkout = match &follow_up {
                 Some(JobFollowUp::Checkout { target }) => Some(target.as_str()),
                 _ => None,
@@ -1159,10 +1164,14 @@ impl CtrlGitApp {
                 && ctrlgit_core::git::exec::is_cancelled(error)
             {
                 let name = repo_display_name(&root);
+                let said = |cancelled: String| with_what_it_wrote(cancelled, error);
                 if root == self.repo_root {
-                    self.set_status(format!("{} cancelled", said_as(&label)));
+                    self.set_status(said(format!("{} cancelled", said_as(&label))));
                 } else {
-                    self.say_from_elsewhere(format!("{} cancelled in {name}", said_as(&label)));
+                    self.say_from_elsewhere(said(format!(
+                        "{} cancelled in {name}",
+                        said_as(&label)
+                    )));
                 }
                 if root == self.repo_root {
                     // *Publish and Create* stopped while pushing: the window goes back to its

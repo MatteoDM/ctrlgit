@@ -304,6 +304,8 @@ Tra parentesi, i client che ce l'hanno.
      - *Discard all* non cancella i file ignorati (DISCARD-1).
 
      Aggiunte da Matteo lo stesso giorno:
+     - *Cancel* durante un hook: su Linux e macOS prima `SIGINT`, con dieci secondi, così un hook come pre-commit rimette le
+       modifiche; ovunque si tiene ciò che ha scritto e il messaggio dice dove sono (FORGEHOOKS-1);
      - la finestra *Sparse Checkout* avvisa che i file ignorati delle cartelle tolte vengono cancellati, e rifiuta quando se ne
        andrebbe un repository o un worktree (BIGREPO-1; elenco, domanda e Cestino vengono con la fase 9 del piano per radici);
      - *Cherry-Pick Merge Commit* e *Integrate and Replace* perdevano lo stage come ALTRUI-3b: coperti dalla stessa correzione, con
@@ -315,6 +317,9 @@ Tra parentesi, i client che ce l'hanno.
      **Restano fuori**, trovati lavorandoci:
      - *Update Submodule* su un sottomodulo con un merge fermo lo fa dimenticare, come faceva il cambio di ramo. **Fatto
        quando** quel sottomodulo è lasciato com'è e nominato. **S**;
+     - *Cancel* durante un hook `post-commit` lento dice *Cancelled* anche se il commit è fatto. **Fatto quando** il messaggio dice
+       che il commit c'è. **S**.
+
      `⌘Q` su macOS, che esce senza chiedere del lavoro non salvato, va nei *Known issues*: senza un Mac non si può provare.
      **Fatto quando** ognuna ha un test che fallisce senza la correzione. **M**.
   5d. La revisione mirata di `v0.34.1..main`, dopo il 5c.

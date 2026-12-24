@@ -796,13 +796,26 @@ impl Drop for Job {
 /// Returns whether anything was stopped by force, without the chance to remove its lock files:
 /// always on Windows; on Unix when the process, or something it started, had not ended on
 /// `SIGTERM` by itself. It can take [`STOP_GRACE`]: never on the window's thread.
-#[cfg_attr(not(windows), allow(unused_variables))]
 pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessTree) -> bool {
+    stop_process_tree_with_hooks(child, tree, false)
+}
+
+/// [`stop_process_tree`] of a git that may be running the repository's hooks (`hooks`): on Unix
+/// the group first gets `SIGINT`, as `Ctrl+C` gives it in a terminal, and [`HOOK_GRACE`] to end on
+/// it. A hook may have taken the user's changes out of the files while it checks what is staged
+/// (the pre-commit framework, lint-staged) and puts them back only then: `SIGTERM` ended it with
+/// the changes out (FORGEHOOKS-1 of the search for lost work of 24/12/2026).
+#[cfg_attr(not(unix), allow(unused_variables))]
+fn stop_process_tree_with_hooks(
+    child: &mut std::process::Child,
+    tree: &ProcessTree,
+    hooks: bool,
+) -> bool {
     #[cfg_attr(windows, allow(unused_mut))]
     let mut forced = true;
     #[cfg(unix)]
     if let (StopScope::Everything, Ok(group)) = (tree.scope, i32::try_from(child.id())) {
-        forced = stop_group(child, group);
+        forced = stop_group(child, group, hooks.then_some(HOOK_GRACE));
     }
     #[cfg(windows)]
     {
@@ -829,7 +842,14 @@ pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessT
 #[cfg(unix)]
 const STOP_GRACE: Duration = Duration::from_secs(2);
 
-/// Stops the process group `group`, led by `child`: `SIGTERM`, then `SIGKILL` for what is still
+/// How long a group that may be running a hook gets to end on `SIGINT` before `SIGTERM`: enough
+/// for a hook to write the user's changes back (a `git apply` stopped halfway would leave half of
+/// them), and an end for one that ignores it.
+#[cfg(unix)]
+const HOOK_GRACE: Duration = Duration::from_secs(10);
+
+/// Stops the process group `group`, led by `child`: with `interrupt`, `SIGINT` and that long to
+/// end on it; `SIGTERM`, then `SIGKILL` for what is still
 /// there after [`STOP_GRACE`]. The whole group is waited for, not `child` alone: in `git submodule
 /// update` it is a `git checkout` that `child` started that holds the submodule's `index.lock`,
 /// and it may still be removing it when `child` has gone. Returns whether `SIGKILL` was needed.
@@ -839,24 +859,60 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 /// `child` is collected here, one whose parent has gone by the system's first process (`init`),
 /// at once.
 #[cfg(unix)]
-fn stop_group(child: &mut std::process::Child, group: i32) -> bool {
+fn stop_group(child: &mut std::process::Child, group: i32, interrupt: Option<Duration>) -> bool {
     // SAFETY: `kill` only reads its two integers. `process_group(0)` or `setsid` made the group.
     let signal = |signal| unsafe { libc::kill(-group, signal) } == 0;
-    signal(libc::SIGTERM);
-    let deadline = Instant::now() + STOP_GRACE;
-    let mut pause = PollPause::default();
-    loop {
-        let _ = child.try_wait();
-        // Signal 0 only asks. An error is nobody left (macOS answers `EPERM` for a group of ended
-        // processes), or nobody CtrlGit may signal: nothing to wait for either way.
-        if !signal(0) {
-            return false;
+    // Whether the whole group ended within `grace` of the signal `ask`.
+    let mut ends_on = |ask, grace: Duration| {
+        signal(ask);
+        let deadline = Instant::now() + grace;
+        let mut pause = PollPause::default();
+        loop {
+            let _ = child.try_wait();
+            // Signal 0 only asks. An error is nobody left (macOS answers `EPERM` for a group of
+            // ended processes), or nobody CtrlGit may signal: nothing to wait for either way.
+            if !signal(0) {
+                return true;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            pause.sleep();
         }
-        if Instant::now() >= deadline {
-            signal(libc::SIGKILL);
-            return true;
-        }
-        pause.sleep();
+    };
+    if interrupt.is_some_and(|grace| ends_on(libc::SIGINT, grace))
+        || ends_on(libc::SIGTERM, STOP_GRACE)
+    {
+        return false;
+    }
+    signal(libc::SIGKILL);
+    true
+}
+
+/// Whether *Cancel* of `args` may stop a hook of the repository at `root`: a command that runs
+/// some (`git push` only its `pre-push`), where the repository has any. A fetch and a clone run
+/// none, nor does anything in a repository without: they stop as always. Asked once the user
+/// cancelled, so it costs a command that is not cancelled nothing.
+#[cfg_attr(not(unix), allow(dead_code))]
+fn may_be_in_a_hook(root: &Path, args: &[&str]) -> bool {
+    let runs = match git_subcommand(args) {
+        Some("push") => Some("pre-push"),
+        Some(
+            "commit" | "merge" | "pull" | "rebase" | "cherry-pick" | "revert" | "am" | "checkout"
+            | "switch" | "worktree",
+        ) => None,
+        _ => return false,
+    };
+    let Some(root) = root.to_str() else {
+        return true;
+    };
+    // The flag that stopped the command would stop the read too.
+    let cancel = CANCEL.with(|current| current.borrow_mut().take());
+    let hooks = crate::hooks::active_hooks(root);
+    CANCEL.with(|current| *current.borrow_mut() = cancel);
+    match runs {
+        Some(hook) => hooks.has(hook),
+        None => !hooks.is_empty(),
     }
 }
 
@@ -1468,6 +1524,50 @@ pub fn is_cancelled(error: &str) -> bool {
 /// (docs/reviews/GIT_SEMANTICS_AUDIT.md, 46). The lock files it left are already removed.
 const STOPPED_WHILE_WRITING: &str = "git was stopped while it was updating the files";
 
+/// Before the line of [`written_before_cancel`] in a cancelled command's error, and after it.
+const HAD_WRITTEN: (&str, &str) = ("It had written: \u{201c}", "\u{201d}. ");
+
+/// What a command stopped with *Cancel* had written that says where the user's changes are (a
+/// hook that puts them in a patch or a stash names it only there), else a commit's last line,
+/// which is its hook's; `None` when it wrote neither. The Git Console has everything.
+pub fn written_before_cancel(error: &str) -> Option<&str> {
+    if !is_cancelled(error) {
+        return None;
+    }
+    let (_, rest) = error.split_once(HAD_WRITTEN.0)?;
+    rest.split_once(HAD_WRITTEN.1).map(|(line, _)| line)
+}
+
+/// The line [`written_before_cancel`] gives of `written`, what `args` wrote before it was stopped.
+fn line_that_matters<'a>(args: &[&str], written: &'a str) -> Option<&'a str> {
+    let lines = || {
+        written
+            .lines()
+            // A progress line writes over itself.
+            .map(|line| line.rsplit('\r').find(|part| !part.trim().is_empty()))
+            .map(|line| line.unwrap_or_default().trim())
+            .filter(|line| !line.is_empty())
+    };
+    let runs_hooks = matches!(
+        git_subcommand(args),
+        Some("commit" | "merge" | "pull" | "rebase" | "cherry-pick" | "revert" | "am" | "push")
+    );
+    // Not a branch the server has (`* [new branch] patch-1 -> origin/patch-1`).
+    let says_where = |line: &&str| {
+        let line = line.to_ascii_lowercase();
+        !line.contains(" -> ")
+            && (line.contains("stash") || (line.contains("patch") && line.contains(['/', '\\'])))
+    };
+    runs_hooks
+        .then(|| lines().rfind(says_where))
+        .flatten()
+        .or_else(|| {
+            (git_subcommand(args) == Some("commit"))
+                .then(|| lines().next_back())
+                .flatten()
+        })
+}
+
 /// Whether a cancelled command was stopped while it was updating the files: the state read
 /// after it is worth a look ([`STOPPED_WHILE_WRITING`]).
 pub fn stopped_while_writing(error: &str) -> bool {
@@ -1542,17 +1642,27 @@ pub(crate) fn current_cancel() -> Option<std::sync::Arc<AtomicBool>> {
     CANCEL.with(|current| current.borrow().clone())
 }
 
+/// How a git ended ([`wait_for_output`]).
+struct Ended {
+    /// `None` when it was cancelled.
+    status: Option<std::process::ExitStatus>,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
 /// Feeds `input` to `child` and collects everything it writes, all at the same time: a git
 /// that answers line by line while it reads (`cat-file --batch`) would otherwise wait for its
-/// output to be read while CtrlGit waits for its input to be read, both forever. `None` when
-/// `cancel` was set and the process was stopped.
+/// output to be read while CtrlGit waits for its input to be read, both forever. No status when
+/// `cancel` was set and the process was stopped, with what it had written; `hooks` says then
+/// whether it may be running one ([`stop_process_tree_with_hooks`]).
 fn wait_for_output(
     child: &mut std::process::Child,
     input: Option<&[u8]>,
     cancel: Option<&AtomicBool>,
     tree: &ProcessTree,
     stopped_by_force: &std::cell::Cell<bool>,
-) -> std::io::Result<Option<std::process::Output>> {
+    hooks: impl Fn() -> bool,
+) -> std::io::Result<Ended> {
     fn read_all(mut pipe: impl Read) -> Vec<u8> {
         let mut bytes = Vec::new();
         let _ = pipe.read_to_end(&mut bytes);
@@ -1588,7 +1698,8 @@ fn wait_for_output(
                 let mut pause = PollPause::default();
                 loop {
                     if cancel.load(Ordering::Relaxed) {
-                        stopped_by_force.set(stop_process_tree(child, tree));
+                        let hooks = cfg!(unix) && hooks();
+                        stopped_by_force.set(stop_process_tree_with_hooks(child, tree, hooks));
                         break Ok(None);
                     }
                     match child.try_wait() {
@@ -1608,11 +1719,11 @@ fn wait_for_output(
         };
         let stdout = stdout.map(|reader| reader.join().unwrap_or_default());
         let stderr = stderr.map(|reader| reader.join().unwrap_or_default());
-        Ok(status?.map(|status| std::process::Output {
-            status,
+        Ok(Ended {
+            status: status?,
             stdout: stdout.unwrap_or_default(),
             stderr: stderr.unwrap_or_default(),
-        }))
+        })
     })
 }
 
@@ -1689,21 +1800,56 @@ fn git_exec_raw<S: AsRef<str>>(
         cancel.as_deref(),
         &tree,
         &stopped_by_force,
+        || may_be_in_a_hook(repo_path, &str_args),
     );
     let output = match output {
-        Ok(Some(output)) => output,
-        Ok(None) => {
+        Ok(Ended {
+            status: Some(status),
+            stdout,
+            stderr,
+        }) => std::process::Output {
+            status,
+            stdout,
+            stderr,
+        },
+        Ok(Ended {
+            status: None,
+            stdout,
+            stderr,
+        }) => {
             let duration_ms = start_time.elapsed().as_millis() as u64;
             // Stopped by CtrlGit: the locks its git could not remove are removed now rather
             // than offered 30 s later, never one another program holds (`left_locks`).
-            let error = match &locks_before {
+            let mut error = match &locks_before {
                 Some(before) => {
                     super::left_locks::remove_left(before, stopped_by_force.get());
-                    format!("{STOPPED_WHILE_WRITING}. {GIT_CANCELLED}")
+                    format!("{STOPPED_WHILE_WRITING}. ")
                 }
-                None => GIT_CANCELLED.to_string(),
+                None => String::new(),
             };
-            log_git_command(repo_path, &str_args, duration_ms, false, None, "", &error);
+            // What it wrote is kept: a hook stopped midway may have said there, and nowhere else,
+            // where it put the user's changes.
+            let stdout = String::from_utf8_lossy(&stdout);
+            let mut stderr = String::from_utf8_lossy(&stderr).into_owned();
+            let line = line_that_matters(&str_args, &stderr)
+                .or_else(|| line_that_matters(&str_args, &stdout));
+            if let Some(line) = line {
+                error.push_str(&format!("{}{line}{}", HAD_WRITTEN.0, HAD_WRITTEN.1));
+            }
+            error.push_str(GIT_CANCELLED);
+            if !stderr.is_empty() && !stderr.ends_with('\n') {
+                stderr.push('\n');
+            }
+            stderr.push_str(&error);
+            log_git_command(
+                repo_path,
+                &str_args,
+                duration_ms,
+                false,
+                None,
+                &stdout,
+                &stderr,
+            );
             return Err(AppError::GitError(error));
         }
         Err(e) => {

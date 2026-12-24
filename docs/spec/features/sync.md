@@ -532,17 +532,28 @@ left.
   in this repository, and the ones waiting to run after it*).
 - **Offered when**: a fetch, pull, push, queued job or the background fetch runs in the repository shown.
 - **Plan**: git is asked to stop (SIGTERM on Linux and macOS, stopped at once on Windows), with what it started (ssh,
-  Git LFS, the git that writes a submodule's files); what has not ended after 2 seconds is stopped by force. Then only
-  `index.lock` and `HEAD.lock` git left are removed: not one there before the command, not one another program holds,
-  not one found after a forced stop on Unix; a submodule's only after a command that updates submodules.
+  Git LFS, the git that writes a submodule's files); what has not ended after 2 seconds is stopped by force. A command
+  that may be in a hook of the repository (a commit, a merge, a pull, a rebase, a cherry-pick, a revert, `git am`, a
+  checkout or a worktree where the repository has a hook that runs; a push where it has a `pre-push`) is interrupted
+  first on Linux and macOS, as `Ctrl+C` does (SIGINT), and gets 10 seconds before SIGTERM: a hook that put the
+  unstaged changes aside (the pre-commit framework) puts them back then. What it had written is kept, everywhere. Then
+  only `index.lock` and `HEAD.lock` git left are removed: not one there before the command, not one another program
+  holds, not one found after a forced stop on Unix; a submodule's only after a command that updates submodules.
 - **Thread**: background; the window keeps drawing.
 - **Danger**: None. A checkout stopped while writing is `branch.cancelled-checkout`.
 - **Undo**: nothing to undo.
-- **After**: *Cancelling…*, then *<what> cancelled* (*Checkout cancelled*), or *Cancelled*, once all of it has ended: up
-  to 2 seconds on Linux and macOS when something ignores the request. A lock left is offered for
-  removal 30 seconds later.
+- **After**: *Cancelling…*, then *<what> cancelled* (*Checkout cancelled*), or *Cancelled*, once all of it has ended:
+  up to 2 seconds on Linux and macOS when something ignores the request, 12 when a hook does. When a hook had written
+  something, the message adds the line that matters: *. Before it stopped it wrote: <line> (all of it in the Git
+  Console)*, with **Show Output** for a commit. A lock left is offered for removal 30 seconds later.
 - **Uses**: `branch.cancelled-checkout`, `operation.*`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/jobs.rs::e2e_cancel_stops_the_git_action_running`,
+- **Tested by**: `crates/ctrlgit-core/tests/cancelled_hooks.rs::commit_create__cancelled_in_a_hook_that_put_the_changes_aside_gives_them_back`,
+  `cancelled_hooks.rs::commit_create__cancelled_in_a_hook_keeps_what_it_wrote`,
+  `cancelled_hooks.rs::commit_create__cancelled_in_a_silent_hook_says_only_that`,
+  `cancelled_hooks.rs::sync_push__cancelled_in_its_hook_gives_the_changes_back`,
+  `cancelled_hooks.rs::sync_cancel__a_hook_that_ignores_the_interrupt_is_stopped_all_the_same`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/hooks.rs::commit_create__e2e_cancelled_in_a_hook_says_what_the_hook_wrote`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/jobs.rs::e2e_cancel_stops_the_git_action_running`,
   `jobs.rs::e2e_a_lock_file_left_by_an_interrupted_command_can_be_removed`,
   `crates/ctrlgit-core/tests/cancelled_checkout.rs::a_cancelled_checkout_leaves_head_and_no_lock_and_says_it_stopped_while_writing`,
   `cancelled_checkout.rs::a_lock_another_program_took_while_a_command_that_does_not_write_ran_is_left_alone`,
@@ -554,6 +565,9 @@ left.
 
 Acceptance:
 
+- [ ] **Cancel** of a commit whose `pre-commit` hook put the unstaged changes in a patch: on Linux and macOS they are
+      back in the files, also when it takes the hook 3 seconds; on Windows, where the hook is stopped at once, the
+      message names the patch.
 - [ ] **Cancel** during a slow fetch ends it and the status says *Fetch all remotes cancelled*.
 - [ ] A job queued after the cancelled command does not run.
 - [ ] An `index.lock` that existed before the command is still there afterwards.
