@@ -467,8 +467,7 @@ impl CtrlGitApp {
                                 })
                                 .clicked()
                         {
-                            let rebase_as = self.rebase_as();
-                            self.open_dialog(self.repo_root.clone(), PromptModal::AbortOperationConfirm { operation: kind, rebase_as });
+                            self.ask_leaving_operation(kind, false);
                         }
                     },
                     |ui| {

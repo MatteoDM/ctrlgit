@@ -1733,34 +1733,16 @@ impl CtrlGitApp {
             PaletteCommand::RetryWithoutHooks => self.retry_hook_stop_without_hooks(),
             PaletteCommand::OpenHooksFolder => self.open_hooks_folder(),
             PaletteCommand::SkipCommit => {
-                let repo = self.repo_state.as_ref();
-                if let Some(operation) = repo.and_then(|r| r.operation.clone()) {
-                    let commit = repo
-                        .and_then(|r| r.operation_detail.as_ref())
-                        .and_then(|detail| detail.commit.clone());
-                    let rebase_as = self.rebase_as();
-                    self.open_dialog(
-                        self.repo_root.clone(),
-                        PromptModal::SkipCommitConfirm {
-                            operation,
-                            commit,
-                            rebase_as,
-                        },
-                    );
+                if let Some(operation) = self.repo_state.as_ref().and_then(|r| r.operation.clone())
+                {
+                    self.ask_leaving_operation(operation, true);
                 }
             }
             PaletteCommand::UndoStashApply => self.request_undo_stash_apply(),
             PaletteCommand::AbortOperation => {
                 if let Some(operation) = self.repo_state.as_ref().and_then(|r| r.operation.clone())
                 {
-                    let rebase_as = self.rebase_as();
-                    self.open_dialog(
-                        self.repo_root.clone(),
-                        PromptModal::AbortOperationConfirm {
-                            operation,
-                            rebase_as,
-                        },
-                    );
+                    self.ask_leaving_operation(operation, false);
                 }
             }
             PaletteCommand::BisectStart => {

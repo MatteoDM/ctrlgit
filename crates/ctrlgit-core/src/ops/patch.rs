@@ -507,7 +507,7 @@ pub fn build_hunk_patch(
 /// filter, the `a/` and `b/` prefixes `git apply` expects (not `diff.noprefix` or
 /// `diff.mnemonicPrefix`), paths from the top of the repository (not `diff.relative`), and a
 /// submodule as the commit it points to (not `diff.submodule=log`, which nothing applies).
-const PATCH_OPTIONS: [&str; 8] = [
+pub(super) const PATCH_OPTIONS: [&str; 8] = [
     "--binary",
     "--no-color",
     "--no-ext-diff",

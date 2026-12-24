@@ -4688,10 +4688,17 @@ impl Guard<'_> {
         self.plan_lost_to_the_bin(aside, assumed, nothing_done)
     }
 
+    /// Adds `paths` to the versions only the index holds that the action throws away.
+    pub(super) fn also_lost_staged(&mut self, mut paths: Vec<String>) {
+        self.lost_staged.append(&mut paths);
+        self.lost_staged.sort();
+        self.lost_staged.dedup();
+    }
+
     /// Plans what an action of git's that takes no paths loses: `aside`, what stands where git
     /// writes a file (a folder ends in `/`), and `files`, other files it writes over; with the
     /// bin on, all of it goes there first ([`Guard::bin_planned`]).
-    fn plan_lost_to_the_bin(
+    pub(super) fn plan_lost_to_the_bin(
         &mut self,
         mut aside: Vec<String>,
         files: Vec<String>,
@@ -4723,7 +4730,10 @@ impl Guard<'_> {
 /// What stands where a `git reset --hard` to `HEAD` writes `written` ([`in_the_way`]) and goes
 /// with it: the repositories (a folder ending in `/`), and the rest. A folder holding only
 /// folders loses nothing.
-fn in_the_way_of_a_reset(root: &str, written: &[(String, bool)]) -> (Vec<String>, Vec<String>) {
+pub(super) fn in_the_way_of_a_reset(
+    root: &str,
+    written: &[(String, bool)],
+) -> (Vec<String>, Vec<String>) {
     let files: Vec<(&str, bool)> = written
         .iter()
         .map(|(path, gitlink)| (path.as_str(), *gitlink))
@@ -5521,7 +5531,7 @@ fn refuse_repositories_written_from_head(
 
 /// The empty blob's id, in a SHA-1 and in a SHA-256 repository: what an entry of `git add -N`
 /// shows in a diff of the index.
-const EMPTY_BLOBS: [&str; 2] = [
+pub(super) const EMPTY_BLOBS: [&str; 2] = [
     "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
     "473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
 ];

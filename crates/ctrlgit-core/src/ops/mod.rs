@@ -20,6 +20,7 @@ mod grep;
 mod history;
 mod index;
 mod init;
+mod leaving;
 mod lfs;
 mod line_history;
 mod lost;

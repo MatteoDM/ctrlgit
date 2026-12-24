@@ -3257,15 +3257,66 @@ impl CtrlGitApp {
                     .collect()
             });
         let listed = prompt_modal::listed_rows(&asked, &all_rows);
+        self.read_for_the_question(id, guarded, move |preview, root| {
+            prompt_modal::GuardPreview::new(preview, &asked, root, &listed)
+        });
+    }
+
+    /// Opens the question of *Abort* of `operation`, or with `skip` of *Skip* of the commit it
+    /// stopped at: at once, while what goes with it that is not the operation's is read on a thread
+    /// (`ops::WorkingTreeAction::LeaveOperation`); its button turns on once that is here, and it is
+    /// said. Every *Abort* and *Skip* (the bar, the panel, the palette) comes here.
+    pub(crate) fn ask_leaving_operation(&mut self, operation: String, skip: bool) {
+        self.guard_reads += 1;
+        let id = self.guard_reads;
+        let read = prompt_modal::GuardRead::Reading(id);
+        let rebase_as = self.rebase_as();
+        let leaves = ctrlgit_core::ops::WorkingTreeAction::LeaveOperation {
+            kind: operation.clone(),
+            skip,
+        };
+        let question = if skip {
+            let commit = self
+                .repo_state
+                .as_ref()
+                .and_then(|repo| repo.operation_detail.as_ref())
+                .and_then(|detail| detail.commit.clone());
+            PromptModal::SkipCommitConfirm {
+                operation,
+                commit,
+                rebase_as,
+                read,
+            }
+        } else {
+            PromptModal::AbortOperationConfirm {
+                operation,
+                rebase_as,
+                read,
+            }
+        };
+        self.open_dialog(self.repo_root.clone(), question);
+        self.read_for_the_question(id, leaves, |preview, _| {
+            prompt_modal::GuardPreview::of_leaving(preview)
+        });
+    }
+
+    /// Reads on a thread what `action` would do, for the dialog that waits for the guard's read
+    /// number `id`, as `shown` makes it of the preview.
+    fn read_for_the_question(
+        &mut self,
+        id: u64,
+        action: ctrlgit_core::ops::WorkingTreeAction,
+        shown: impl FnOnce(ctrlgit_core::ops::WorkingTreePreview, &str) -> prompt_modal::GuardPreview
+        + Send
+        + 'static,
+    ) {
         self.read_then(
             "working tree",
             move |root| {
                 // A read that stops says so in the dialog, which would wait for good otherwise.
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    ctrlgit_core::ops::working_tree_preview(root, &guarded)
-                        .map(|preview| {
-                            prompt_modal::GuardPreview::new(preview, &asked, root, &listed)
-                        })
+                    ctrlgit_core::ops::working_tree_preview(root, &action)
+                        .map(|preview| shown(preview, root))
                         .map_err(|e| e.to_string())
                 }))
                 .unwrap_or_else(|_| Err("the read stopped".to_string()))
@@ -3275,11 +3326,8 @@ impl CtrlGitApp {
                 // one closed meanwhile is dropped, not kept in egui's memory.
                 let waiting = |modal: &PromptModal| {
                     matches!(
-                        modal,
-                        PromptModal::DestructiveConfirm {
-                            read: prompt_modal::GuardRead::Reading(read),
-                            ..
-                        } if *read == id
+                        prompt_modal::guard_read_of(modal),
+                        Some(prompt_modal::GuardRead::Reading(read)) if *read == id
                     )
                 };
                 // The dialog shown is set aside while an answer is applied

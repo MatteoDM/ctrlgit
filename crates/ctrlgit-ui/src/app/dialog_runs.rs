@@ -95,7 +95,8 @@ impl CtrlGitApp {
                 operation,
                 what,
                 label,
-            }) => self.skip_commit_in(root, operation, what, &label),
+                shown,
+            }) => self.skip_commit_in(root, operation, what, &label, *shown),
             Some(DialogRun::Merge(branch)) => self.merge_into_current(root, branch),
             Some(DialogRun::Rebase(branch)) => self.rebase_current_onto(root, branch),
             Some(DialogRun::RangeDiff { old, new }) => {

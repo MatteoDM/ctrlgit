@@ -64,22 +64,26 @@ impl CtrlGitApp {
     }
 
     /// *Skip commit* of the operation in progress in `root`: `what` is the commit in words,
-    /// `label` the job's.
+    /// `label` the job's, `shown` what its question said goes with it.
     pub(super) fn skip_commit_in(
         &mut self,
         root: &str,
         operation: String,
         what: String,
         label: &str,
+        shown: ctrlgit_core::ops::WorkingTreePreview,
     ) {
         let made = self.expect_picked_commits(root);
         self.queue_local_job_in(root, label, None, move |root| {
             super::Picked::going_on(root, &made, || {
-                ctrlgit_core::ops::skip_operation(root, &operation)
+                ctrlgit_core::ops::skip_operation_asked(root, &operation, &shown)
             })
-            .map(|()| match made.get() {
-                Some(picked) => format!("Skipped {what}. {}", picked.said),
-                None => format!("Skipped {what}"),
+            .map(|binned| {
+                let bin = super::prompt_modal::what_the_bin_has(binned);
+                match made.get() {
+                    Some(picked) => format!("Skipped {what}{bin}. {}", picked.said),
+                    None => format!("Skipped {what}{bin}"),
+                }
             })
             .map_err(|error| super::failed(&format!("Could not skip {what}"), error))
         });
@@ -250,17 +254,10 @@ impl CtrlGitApp {
                                     self.continue_operation(kind, message, skip_hooks);
                                 }
                                 InspectorAction::SkipOperation(operation) => {
-                                    let commit = self
-                                        .repo_state
-                                        .as_ref()
-                                        .and_then(|repo| repo.operation_detail.as_ref())
-                                        .and_then(|detail| detail.commit.clone());
-                                    let rebase_as = self.rebase_as();
-                                    self.open_dialog(self.repo_root.clone(), PromptModal::SkipCommitConfirm { operation, commit, rebase_as });
+                                    self.ask_leaving_operation(operation, true);
                                 }
                                 InspectorAction::AbortOperation(operation) => {
-                                    let rebase_as = self.rebase_as();
-                                    self.open_dialog(self.repo_root.clone(), PromptModal::AbortOperationConfirm { operation, rebase_as });
+                                    self.ask_leaving_operation(operation, false);
                                 }
                                 InspectorAction::MarkResolved(paths) => {
                                     self.mark_conflicts_resolved(paths, false);

@@ -44,8 +44,8 @@ pub struct WorkingTreePreview {
     /// The staged versions the action throws away that no commit and no file on disk holds: the
     /// file gone from the disk (`git add f; rm f`), back to `HEAD`'s content (`git add f`, then
     /// `f` edited back) or holding a third content. Lost whatever the bin's setting, which takes
-    /// only what is on disk. Only a Hard Reset names them (the discards leave such a version
-    /// unnamed, as before); a file with a third content is also in [`Self::lost`], for what is on
+    /// only what is on disk. Only a Hard Reset and leaving an operation name them (the discards
+    /// leave such a version unnamed, as before); a file with a third content is also in [`Self::lost`], for what is on
     /// disk. Sorted.
     pub lost_staged: Vec<String>,
     /// The files marked *Assume Unchanged* with a staged change under a folder going back to
@@ -636,6 +636,9 @@ pub enum WorkingTreeAction {
     Deinit { path: String, force: bool },
     /// [`super::hard_reset`] to `commit`: the branch, the index and the working tree moved there.
     HardReset { commit: String },
+    /// [`super::abort_operation_asked`] of the operation `kind` in progress, or
+    /// [`super::skip_operation_asked`] of the commit it stopped at.
+    LeaveOperation { kind: String, skip: bool },
 }
 
 /// What `action` would do in the repository at `root`, read now without changing anything: the
@@ -676,6 +679,9 @@ pub fn working_tree_preview(
         }
         WorkingTreeAction::HardReset { commit } => {
             super::working_tree_guard::hard_reset_preview(root, commit)
+        }
+        WorkingTreeAction::LeaveOperation { kind, skip } => {
+            super::operation::leave_operation_preview(root, kind, *skip)
         }
     };
     as_preview(previewed)

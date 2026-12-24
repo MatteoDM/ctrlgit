@@ -4286,3 +4286,117 @@ fn conflict_open_in_merge_tool__e2e_asks_nothing_without_picks_to_lose() {
         }
     );
 }
+
+/// A revert stopped at a conflict in `conflict.txt`, with `mine.txt` changed; `staged` stages it.
+fn revert_stopped_with_other_work(area: &Path, staged: bool) -> PathBuf {
+    let repo = area.join("revert");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join("mine.txt"), "committed\n").unwrap();
+    for text in ["one\n", "two\n", "three\n"] {
+        fs::write(repo.join("conflict.txt"), text).unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", text.trim()]);
+    }
+    fs::write(repo.join("mine.txt"), "an afternoon of work\n").unwrap();
+    assert!(!git_output_ok(&repo, &["revert", "--no-edit", "HEAD~1"]));
+    if staged {
+        git(&repo, &["add", "mine.txt"]);
+    }
+    canonical_path(&repo).unwrap()
+}
+
+/// *Abort* and *Skip* name what is staged and is not the operation's, move it to the bin, and say
+/// so; with nothing of the user's staged they ask as before.
+#[test]
+fn operation_abort__e2e_names_the_staged_work_and_moves_it_to_the_bin() {
+    run_isolated!(
+        "operation_abort__e2e_names_the_staged_work_and_moves_it_to_the_bin",
+        |area| {
+            for skip in [false, true] {
+                let area = area.join(format!("{skip}"));
+                fs::create_dir_all(&area).unwrap();
+                let repo = revert_stopped_with_other_work(&area, true);
+                let mut d = Driver::open_with_config(&repo, fill_window_config());
+                d.run_until("the revert", |app| {
+                    jobs_and_their_refresh_done(app)
+                        && app
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|repo| repo.operation.is_some())
+                });
+                d.app.ask_leaving_operation("revert".into(), skip);
+                let button = if skip { "Skip commit" } else { "Abort revert" };
+                d.step(Vec::new());
+                d.run_until("the read", |app| {
+                    app.reads_pending == 0 && app.prompt_modal.is_some()
+                });
+                d.settle();
+                assert!(
+                    d.texts.iter().any(|hit| {
+                        hit.text
+                            .contains("Thrown away too, as no commit holds it (1 file)")
+                            && hit.text.contains("mine.txt")
+                    }),
+                    "{:?}",
+                    d.visible_labels()
+                );
+                assert_eq!(d.enabled(button), Some(true));
+                d.click_label(button);
+                d.run_until("the revert to end", |app| {
+                    jobs_and_their_refresh_done(app)
+                        && app
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|repo| repo.operation.is_none())
+                });
+                let bin = ctrlgit_core::trash::bin_name();
+                let said = status_text(&d.app);
+                assert!(
+                    said.contains(&format!(
+                        "the changes that were not its own are in the {bin}"
+                    )),
+                    "{said}"
+                );
+                assert_eq!(
+                    fs::read_to_string(repo.join("mine.txt")).unwrap(),
+                    "committed\n"
+                );
+                let folder = ctrlgit_core::trash::stand_in_folder();
+                assert!(
+                    files_left(&folder).iter().any(|file| {
+                        fs::read_to_string(folder.join(file))
+                            .is_ok_and(|text| text == "an afternoon of work\n")
+                    }),
+                    "in the bin: {:?}",
+                    files_left(&folder)
+                );
+            }
+
+            let area = area.join("nothing");
+            fs::create_dir_all(&area).unwrap();
+            let repo = revert_stopped_with_other_work(&area, false);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            d.app.ask_leaving_operation("revert".into(), false);
+            d.run_until("the read", |app| app.reads_pending == 0);
+            d.settle();
+            assert!(
+                !d.texts.iter().any(|hit| hit.text.contains("Thrown away")),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Abort revert");
+            d.run_until("the revert to end", |app| {
+                jobs_and_their_refresh_done(app) && status_text(app) == "revert aborted"
+            });
+            assert_eq!(
+                fs::read_to_string(repo.join("mine.txt")).unwrap(),
+                "an afternoon of work\n",
+                "what is not staged stays"
+            );
+        }
+    );
+}

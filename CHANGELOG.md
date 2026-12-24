@@ -81,6 +81,8 @@ and stops if the section is missing.
 - **Remove Worktree and Prune Worktrees no longer delete commits of a submodule that were never sent**: a worktree has its
   own clones of its submodules, and they went with it. The removal is refused and names the commits and the stashes, and
   the folder to push them from.
+- **Abort and Skip name the staged work that goes with them, and move it to the bin first**: Git throws away every staged
+  change, also of files the merge had nothing to do with, and for a rebase the unstaged ones too. The question lists them.
   anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
   git checks it out, a submodule at any depth, from the sidebar, after a checkout, from its remote branch, and with
   `submodule.recurse` on, where a pull brings the commits and leaves the submodules. In a repository with a submodule

@@ -552,6 +552,9 @@ fn plain(binned: Option<bool>) -> Said {
 fn run_action(root: &Path, action: &WorkingTreeAction, shown: &WorkingTreePreview) -> Said {
     let root_str = root.to_str().expect("UTF-8");
     match action {
+        WorkingTreeAction::LeaveOperation { .. } => {
+            unreachable!("generated in leaving_an_operation.rs")
+        }
         WorkingTreeAction::DiscardFiles(paths) => Said::of(
             ctrlgit_core::ops::discard_files_asked(root_str, paths, shown),
             |()| plain(None),
