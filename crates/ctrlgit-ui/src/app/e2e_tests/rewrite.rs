@@ -907,6 +907,270 @@ fn e2e_bisect_finds_the_commit_that_broke_it() {
     });
 }
 
+/// A cherry-pick begun during a bisect and stopped: no answer and no end until it is continued or
+/// aborted, each entry off with the reason; then the bisect goes on to its end, and the branch is
+/// where it was.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn bisect_mark__e2e_off_with_the_reason_while_a_cherry_pick_is_stopped() {
+    run_isolated!(
+        "bisect_mark__e2e_off_with_the_reason_while_a_cherry_pick_is_stopped",
+        |area| {
+            use ctrlgit_core::bisect::BisectPhase;
+            const WHY: &str = "A cherry-pick is in progress: Continue or Abort it first, then go on with the bisect";
+            const GOOD: &str = "\u{E182} Good";
+            const BAD: &str = "\u{E4F6} Bad";
+            for go_on in [false, true] {
+                let repo = area.join(format!("bisect-{go_on}"));
+                fs::create_dir_all(&repo).expect("create repository");
+                let commit = |file: &str, text: &str, message: &str| {
+                    fs::write(repo.join(file), text).unwrap();
+                    git(&repo, &["add", "-A"]);
+                    git(&repo, &["commit", "-qm", message]);
+                };
+                git(&repo, &["init", "-q", "-b", "main"]);
+                git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+                git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+                git(&repo, &["config", "core.autocrlf", "false"]);
+                commit("a.txt", "base\n", "root");
+                git(&repo, &["checkout", "-qb", "fix"]);
+                commit("a.txt", "fix\n", "fix the build");
+                git(&repo, &["checkout", "-q", "main"]);
+                commit("a.txt", "main\n", "main edits a");
+                for i in 1..=8 {
+                    let state = if i < 6 { "works" } else { "broken" };
+                    commit(
+                        "state.txt",
+                        &format!("{state}\n{i}\n"),
+                        &format!("step {i}"),
+                    );
+                }
+                fs::write(repo.join("notes.txt"), "notes\n").unwrap();
+                let repo = canonical_path(&repo).expect("canonicalize");
+                let main = git_stdout(&repo, &["rev-parse", "main"]);
+
+                let mut d = Driver::open(&repo);
+                d.context_click_label("step 1");
+                d.click_label("\u{EA64} Git Bisect");
+                d.click_label("Start Bisect: It Worked Here");
+                let testing = |app: &CtrlGitApp| {
+                    jobs_and_their_refresh_done(app)
+                        && app
+                            .bisect_view
+                            .as_ref()
+                            .is_some_and(|v| matches!(v.phase, BisectPhase::Testing { .. }))
+                };
+                d.run_until("the first commit to test", testing);
+                d.settle();
+                for entry in ["Stop Bisect", GOOD, BAD, "Skip"] {
+                    assert_eq!(d.enabled(entry), Some(true), "{entry}");
+                }
+
+                d.click_label("Graph");
+                d.settle();
+                d.context_click_label("fix the build");
+                d.click_label("\u{E830} Cherry-Pick 1 commit(s)...");
+                d.target("Start Cherry-Pick").expect("the editor is shown");
+                d.click_label("Start Cherry-Pick");
+                d.run_until("the conflict", |app| {
+                    jobs_and_their_refresh_done(app)
+                        && app
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|r| r.operation_detail.is_some())
+                });
+                fs::write(repo.join("a.txt"), "solved\n").unwrap();
+                git(&repo, &["add", "a.txt"]);
+                d.app.refresh_state();
+                d.run_until("the resolution", |app| {
+                    jobs_and_their_refresh_done(app)
+                        && app
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|r| r.working.conflicts.is_empty())
+                });
+                d.settle();
+                let head = head_hash(&repo);
+                let log = fs::read_to_string(repo.join(".git/BISECT_LOG")).unwrap();
+
+                // The view: the buttons, and a key, which says why.
+                d.app.bisect_open = true;
+                d.settle();
+                for entry in ["Stop Bisect", GOOD, BAD, "Skip"] {
+                    assert_eq!(d.enabled(entry), Some(false), "{entry}");
+                }
+                for entry in ["Stop Bisect", GOOD] {
+                    let at = d.target(entry).unwrap();
+                    hover_for_the_tooltip(&mut d, at);
+                    assert!(d.has(WHY), "{entry}: {:?}", d.visible_labels());
+                }
+                for key in [Key::G, Key::B, Key::S] {
+                    d.app.set_status("");
+                    d.key(key, Modifiers::NONE);
+                    d.settle();
+                    assert_eq!(
+                        status_text(&d.app),
+                        format!("Bisect failed: {WHY}. Nothing was changed.")
+                    );
+                }
+                // A commit of the list.
+                let tested = d.app.bisect_view.as_ref().unwrap().current.clone().unwrap();
+                d.context_click_label(&format!("{} {}", tested.short, tested.subject));
+                assert_eq!(d.enabled("Mark as Bad"), Some(false));
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+                // The graph's bar and menu.
+                d.app.bisect_open = false;
+                d.settle();
+                assert_eq!(d.enabled("Open Bisect"), Some(true));
+                assert_eq!(d.enabled("Stop"), Some(false));
+                d.context_click_label("step 2");
+                d.click_label("\u{EA64} Git Bisect");
+                for entry in ["Mark as Good", "Mark as Bad", "Stop Bisect"] {
+                    assert_eq!(d.enabled(entry), Some(false), "{entry}");
+                }
+                d.key(Key::Escape, Modifiers::NONE);
+                d.key(Key::Escape, Modifiers::NONE);
+                d.settle();
+                // The palette.
+                use crate::modals::command_palette::PaletteCommand;
+                let context = d.app.palette_context();
+                for command in [
+                    PaletteCommand::BisectGood,
+                    PaletteCommand::BisectBad,
+                    PaletteCommand::BisectSkip,
+                    PaletteCommand::BisectStop,
+                ] {
+                    assert_eq!(
+                        command.unavailable(&context),
+                        Some("Finish or abort the operation in progress first")
+                    );
+                }
+                assert_eq!(head_hash(&repo), head);
+                assert_eq!(
+                    fs::read_to_string(repo.join(".git/BISECT_LOG")).unwrap(),
+                    log
+                );
+
+                // Out of the cherry-pick, the bisect goes on and ends.
+                if go_on {
+                    d.click_label("Continue Cherry-pick");
+                } else {
+                    d.click_label("Abort");
+                    d.click_label("Abort cherry-pick");
+                }
+                d.run_until("the cherry-pick over", |app| {
+                    jobs_and_their_refresh_done(app)
+                        && app
+                            .repo_state
+                            .as_ref()
+                            .is_some_and(|r| r.operation.is_none())
+                });
+                d.app.bisect_open = true;
+                d.settle();
+                for _ in 0..6 {
+                    let phase = d.app.bisect_view.as_ref().map(|v| v.phase.clone());
+                    if let Some(BisectPhase::Found { hash }) = phase {
+                        let found = git_stdout(&repo, &["log", "-1", "--format=%s", &hash]);
+                        assert_eq!(found.trim(), "step 6");
+                        break;
+                    }
+                    let broken = fs::read_to_string(repo.join("state.txt"))
+                        .unwrap()
+                        .starts_with("broken");
+                    let answer = if broken { BAD } else { GOOD };
+                    assert_eq!(d.enabled(answer), Some(true));
+                    d.click_label(answer);
+                    d.run_until("the answer", |app| {
+                        jobs_and_their_refresh_done(app) && app.bisect_view.is_some()
+                    });
+                    d.settle_until_still();
+                }
+                d.click_label("Finish");
+                d.run_until("the bisect to end", |app| {
+                    jobs_and_their_refresh_done(app)
+                        && app.repo_state.as_ref().is_some_and(|r| r.bisect.is_none())
+                });
+                assert_eq!(status_text(&d.app), "Bisect finished");
+                assert_eq!(
+                    git_stdout(&repo, &["branch", "--show-current"]).trim(),
+                    "main"
+                );
+                assert_eq!(git_stdout(&repo, &["rev-parse", "main"]), main);
+            }
+        }
+    );
+}
+
+/// The good commit still to pick from the list, with a merge stopped: its button is off too, and a
+/// click says why.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn bisect_mark__e2e_the_pick_of_the_list_is_off_while_a_merge_is_stopped() {
+    run_isolated!(
+        "bisect_mark__e2e_the_pick_of_the_list_is_off_while_a_merge_is_stopped",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "."]);
+            git(&repo, &["checkout", "-qb", "side"]);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "of side"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            for i in 1..=3 {
+                let step = format!("step {i}");
+                git(&repo, &["commit", "-q", "--allow-empty", "-m", &step]);
+            }
+            git(&repo, &["bisect", "start", "HEAD"]);
+            // The window opens on a repository with a change.
+            fs::write(repo.join("notes.txt"), "notes\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.app.bisect_open = true;
+            d.run_until("the list", |app| {
+                jobs_and_their_refresh_done(app) && app.bisect_view.is_some()
+            });
+            d.settle();
+            let good = git_stdout(&repo, &["rev-parse", "--short", "HEAD~2"]);
+            let pick = format!("Mark {} good", good.trim());
+            assert_eq!(d.enabled(&pick), Some(true), "{:?}", d.visible_labels());
+            git(&repo, &["merge", "-q", "--no-commit", "--no-ff", "side"]);
+            d.app.refresh_state();
+            d.run_until("the merge", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_some())
+            });
+            d.settle();
+            assert_eq!(d.enabled(&pick), Some(false));
+            let at = d.target(&pick).unwrap();
+            d.click(at);
+            d.settle();
+            let why =
+                "A merge is in progress: Continue or Abort it first, then go on with the bisect";
+            assert_eq!(
+                status_text(&d.app),
+                format!("Bisect failed: {why}. Nothing was changed.")
+            );
+            assert!(repo.join(".git/MERGE_HEAD").exists());
+            git(&repo, &["merge", "--abort"]);
+            d.app.refresh_state();
+            d.run_until("the merge aborted", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.operation.is_none())
+            });
+            d.settle();
+            d.click_label(&pick);
+            d.run_until("a commit to test", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app.bisect_view.as_ref().is_some_and(|v| !v.good.is_empty())
+            });
+        }
+    );
+}
+
 /// Started on a broken commit, the bisect asks for a good one among its ancestors; Stop ends it
 /// and the graph is back.
 #[test]

@@ -47,18 +47,21 @@ and stops if the section is missing.
 - **No checkout while a merge, a rebase, a cherry-pick, a revert or a patch is stopped**: Git did it without a word, and
   the merge was forgotten, or the rebase went on at *Continue* on the branch just checked out. The menus say why the entry
   is off and how to go on. *Create Branch* then makes the branch without checking it out. A bisect does not stop a
-  checkout.
+  checkout. During one, *Good*, *Bad*, *Skip* and *Stop Bisect* wait in the same way for an operation begun meanwhile: a
+  cherry-pick aborted after *Stop Bisect* took the branch back to the commit under test.
 - **Undo and Redo of a checkout no longer throw away the changes of a folder or a file** with the name of a branch deleted
   since: they say that the branch is gone, and nothing changes. So does every checkout of a name that is no longer there.
-- **Commit and Push pushes the branch you clicked on**: when another branch was checked out before the push started, that
-  one was pushed.
+- **Commit and Push no longer pushes another branch**: when one is checked out before the push starts, that one was
+  pushed. Now nothing is pushed, and the status bar says so.
 - **Staging, unstaging or discarding single lines or hunks no longer changes the other bytes of a file that is not
   UTF-8**: it is off for the hunks that show such bytes, with the reason. The other hunks and the whole file are staged
   and discarded as before.
 - **An untracked file whose name starts with a dash shows its content.**
 - **In a sparse checkout, a checkout, Undo and Redo no longer write over a file you had not added** where the commit has
   one: Git did it without a word. It is now kept as in any other repository: in a stash that the message names, or
-  refused.
+  refused. When you check out a remote branch and your local one is behind it, the branch is checked out and, with such a
+  file in the way, not brought up to date: the message says so and names the file. A pull request that `gh`, `glab` or
+  `az` checks out is not looked at yet.
 - **The merge tool with picks not saved stays on screen** when you click *Graph* or a commit, or answer a question about
   something else: it went away, and the next click on a commit dropped the picks. The status bar says how to keep them or
   drop them.
@@ -83,7 +86,8 @@ and stops if the section is missing.
   refuses such a merge before Git starts, saying what is in the way. The merges Git makes run as before, with no question.
 - **Remove Worktree and Prune Worktrees no longer delete commits of a submodule that were never sent**: a worktree has its
   own clones of its submodules, and they went with it. The removal is refused and names the commits and the stashes, and
-  the folder to push them from.
+  the folder to push them from. A commit made on no branch that the submodule has since left, for another one, is not
+  found: push it, or give it a branch, before you remove the worktree.
 - **Abort and Skip name the staged work that goes with them, and move it to the bin first**: Git throws away every staged
   change, also of files the merge had nothing to do with, and for a rebase the unstaged ones too. The question lists them.
 - **Discard no longer deletes ignored files**: when it took back or deleted the `.gitignore` that ignored them (a rule not

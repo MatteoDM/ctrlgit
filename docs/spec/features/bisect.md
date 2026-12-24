@@ -74,24 +74,39 @@ checks out the next commit to test, until the first bad commit is found.
 - **Commands**: `PaletteCommand::BisectGood` (*Bisect: Mark the Commit Checked Out Good*), `PaletteCommand::BisectBad`
   (*Bisect: Mark the Commit Checked Out Bad*), `PaletteCommand::BisectSkip` (*Bisect: Skip the Commit Checked Out*).
 - **Offered when**: a bisect runs. The keys `G`, `B`, `S` only with no modifier, while a commit is being tested, no
-  answer is running, and no text field, dialog or menu has the keyboard.
+  answer is running, and no text field, dialog or menu has the keyboard. Off, with the reason, while an operation
+  begun during the bisect is stopped (**Refuses**).
 - **Plan**: `git bisect good [<hash>]`, `git bisect bad [<hash>]`, `git bisect skip [<hash>]`.
 - **Thread**: *background*, on the repository's serial worker (labels *Marking good*, *Marking bad*, *Skipping*).
 - **Danger**: None. The next commit to test is looked at as `bisect.start` does; refused, the mark is not made.
 - **Undo**: none in CtrlGit; `git bisect` has its own log (`BISECT_LOG`), and `bisect.stop` ends the search.
 - **After**: git's line (*Bisecting: …* or *<hash> is the first bad commit*) or **Bisect updated**; the next commit to
   test is selected in the view, or **FIRST BAD COMMIT** shows the result.
-- **Refuses**: palette: *No bisect is running*. Handler: **Bisect failed: <error>**; a file git could not check out
-  is named.
+- **Refuses**: palette: *No bisect is running*, *Finish or abort the operation in progress first*. While a merge, a
+  rebase, a cherry-pick, a revert or a `git am` begun during the bisect is stopped (`bisect::step_off`, a few probes),
+  as the step is a checkout: *A cherry-pick is in progress: Continue or Abort it first, then go on with the bisect*,
+  on the entries that are off, and in the status bar for a key. A rebase, a `git am` or a series of commits stopped
+  before the bisect was started, in a terminal, refuses nothing: the end of the bisect goes back to it. Nor does an
+  empty `rebase-merge/` or `sequencer/todo` git left behind. Handler: **Bisect failed: <error>**; a file git could not
+  check out is named.
 - **Uses**: `bisect.view`.
 - **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::bisect_start__and_bisect_mark_refuse_the_commit_git_would_test`,
   `app/e2e_tests/rewrite.rs::e2e_bisect_finds_the_commit_that_broke_it`,
   `tests/ops_workflows_e2e.rs::bisect_finds_the_first_bad_commit_step_by_step`,
-  `tests/fsmonitor_missed_change.rs::bisect_never_overwrites_a_change_the_monitor_missed`.
+  `tests/fsmonitor_missed_change.rs::bisect_never_overwrites_a_change_the_monitor_missed`,
+  `tests/checkout_refusals.rs::bisect_mark__and_bisect_stop_are_refused_while_an_operation_begun_in_it_is_stopped`,
+  `tests/checkout_refusals.rs::bisect_mark__is_refused_for_a_merge_begun_in_it_with_an_older_rebase_stopped`,
+  `tests/checkout_refusals.rs::bisect_mark__the_commit_under_one_made_by_continue_is_answered_from_the_list`,
+  `app/e2e_tests/rewrite.rs::bisect_mark__e2e_off_with_the_reason_while_a_cherry_pick_is_stopped`,
+  `app/e2e_tests/rewrite.rs::bisect_mark__e2e_the_pick_of_the_list_is_off_while_a_merge_is_stopped`.
 
 Acceptance:
 
 - [ ] Pressing `G` while a commit is being tested runs `git bisect good` and the next commit to test is selected.
+- [ ] A cherry-pick begun during the bisect and stopped: **Good**, **Bad**, **Skip** and **Stop Bisect** are off with
+      *A cherry-pick is in progress: Continue or Abort it first, then go on with the bisect*, in the view, the graph's
+      menu and the palette, and `G` says it. After *Abort* the bisect goes on to its end; after *Continue* too, with
+      the commit under test marked from the list (**Good** and **Bad** are about the commit *Continue* made).
 - [ ] `B` typed in the commit message box marks nothing.
 - [ ] Answering until one candidate is left shows **FIRST BAD COMMIT** with that commit.
 - [ ] **Mark Good** on a commit of the list after **Start Bisect: It's Broken Here** runs `git bisect good <hash>`.
@@ -110,7 +125,7 @@ Ends the bisect and checks out the branch it started from, at any time or once t
   from*); **Stop** on the graph's bisect banner; **Finish and Show in Graph** and **Finish** on the **FIRST BAD
   COMMIT** card; **Stop Bisect** in the graph's **Git Bisect** menu; the command palette.
 - **Commands**: `PaletteCommand::BisectStop` (*Bisect: Stop and Go Back*).
-- **Offered when**: a bisect runs.
+- **Offered when**: a bisect runs; off, with the reason, as `bisect.mark`.
 - **Asks**: nothing.
 - **Plan**: `git bisect reset`.
 - **Thread**: *background*, on the repository's serial worker.
@@ -119,17 +134,26 @@ Ends the bisect and checks out the branch it started from, at any time or once t
 - **Undo**: none; a new bisect starts again.
 - **After**: **Bisect finished**; the view closes; **Finish and Show in Graph** selects the first bad commit in the
   graph.
-- **Refuses**: palette: *No bisect is running*. Handler: **Could not finish the bisect: <error>**; when the checkout
-  failed and the bisect still runs: *the bisect is still running: git checked the branch out again, but its
-  post-checkout hook failed and git stopped before ending the bisect. Fix the hook, then finish the bisect again.*
-  (or *the bisect is still running: <git's message>*).
+- **Refuses**: palette: *No bisect is running*; an operation begun during the bisect and stopped, as `bisect.mark`:
+  aborted after the end of the bisect, a cherry-pick of the graph would take the branch back to the commit under test.
+  Handler: **Could not finish the bisect: <error>**; when the checkout failed and the bisect still runs: *the bisect
+  is still running: git checked the branch out again, but its post-checkout hook failed and git stopped before ending
+  the bisect. Fix the hook, then finish the bisect again.* (or *the bisect is still running: <git's message>*).
 - **Uses**: `bisect.view`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_bisect_finds_the_commit_that_broke_it`,
-  `tests/test_hooks.rs::a_bisect_reset_whose_post_checkout_hook_failed_says_the_bisect_still_runs`.
+  `tests/test_hooks.rs::a_bisect_reset_whose_post_checkout_hook_failed_says_the_bisect_still_runs`,
+  `tests/checkout_refusals.rs::bisect_stop__after_a_cherry_pick_begun_in_the_bisect_leaves_the_branch_where_it_was`,
+  `tests/checkout_refusals.rs::bisect_stop__runs_with_a_rebase_that_was_stopped_before_the_bisect`,
+  `tests/checkout_refusals.rs::bisect_stop__runs_with_a_series_of_picks_stopped_before_the_bisect`,
+  `tests/checkout_refusals.rs::bisect_stop__is_refused_after_a_bisect_started_again_over_a_stopped_rebase`,
+  `tests/checkout_refusals.rs::bisect_stop__runs_with_a_rebase_left_for_another_branch_before_the_bisect`,
+  `tests/checkout_refusals.rs::bisect_stop__runs_with_an_empty_folder_of_an_operation_left_behind`.
 
 Acceptance:
 
 - [ ] **Stop Bisect** runs `git bisect reset`, checks out the branch of before and says **Bisect finished**.
+- [ ] A cherry-pick begun during the bisect and stopped, then aborted or continued: **Stop Bisect** goes back to the
+      branch of before, which has the commits it had.
 - [ ] **Finish and Show in Graph** ends the bisect and selects the first bad commit in the graph.
 - [ ] A `post-checkout` hook that fails during the reset leaves the banner and says *the bisect is still running: …*.
 

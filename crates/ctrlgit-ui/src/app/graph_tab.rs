@@ -554,10 +554,12 @@ impl CtrlGitApp {
                     .then(|| self.selected_hashes.iter().next().cloned())
                     .flatten();
                 let keys_free = !self.something_on_top(ui.ctx());
+                let off = (self.repo_state.as_ref()).and_then(crate::branch_menu::bisect_off);
                 if let Some(action) = crate::bisect_panel::render_bisect_view(
                     ui,
                     self.bisect_view.as_ref(),
                     busy,
+                    off.as_deref(),
                     keys_free,
                     selected.as_deref(),
                 ) {

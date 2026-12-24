@@ -2935,6 +2935,7 @@ fn fetch_into_branch(
         crate::git::exec::git_exec(root, &["fetch", remote, refspec])
             .map_err(|e| format!("Failed to fetch {refspec} from '{shown}': {e}"))?;
         crate::ops::refuse_repositories_a_fast_forward_deletes(root, "FETCH_HEAD", request)
+            .and_then(|()| crate::ops::refuse_a_fast_forward_over_untracked(root, "FETCH_HEAD"))
             .map_err(|e| format!("'{local_branch}' was not updated: {e}"))?;
         crate::git::exec::git_exec(root, &["merge", "--ff-only", "FETCH_HEAD"]).map_err(|e| {
             format!("'{local_branch}' has commits the pull request does not have, so it was not updated: {e}")

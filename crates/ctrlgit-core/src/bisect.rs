@@ -1,7 +1,7 @@
 //! `git bisect`: start a search for the commit that introduced a bug, mark the commit git checked
 //! out as good, bad or untestable, and read where the search stands for the bisect view.
 
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::git::exec::git_exec;
 use crate::git::parse::parse_bisect_refs;
 
@@ -93,6 +93,75 @@ pub fn bisect_start(root: &str, bad: &str, good: Option<&str>) -> AppResult<Stri
     Ok(summary_line(&out))
 }
 
+/// Why the bisect takes no answer and does not end while operation `kind`, begun during it, is
+/// stopped, and the way out.
+pub fn no_step_during(kind: &str) -> String {
+    format!(
+        "{} is in progress: Continue or Abort it first, then go on with the bisect",
+        crate::ops::an_operation(kind)
+    )
+}
+
+/// [`no_step_during`] of the operation stopped in `root` now, or `None` when the bisect goes on.
+/// Each step is a checkout: git would forget a merge, and a rebase or a cherry-pick aborted after
+/// it would move the branch just checked out to the commit under test. A few probes, no git.
+pub fn step_off(root: &str) -> Option<String> {
+    let kind = crate::ops::stopped_operation(root)?;
+    let git_dir = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root))?.git_dir;
+    (!goes_on_beside(&git_dir)).then(|| no_step_during(&kind))
+}
+
+/// Whether what is stopped in the Git directory `git_dir` does not keep the bisect in progress from
+/// going on. Something started before the bisect, from a terminal: the end of the bisect goes back
+/// to where it stands, and is the way to go on with it. Or files git left behind with nothing in
+/// them, which *Continue* and *Abort* cannot end.
+pub(crate) fn goes_on_beside(git_dir: &std::path::Path) -> bool {
+    let has = |name: &str| git_dir.join(name).exists();
+    let written = |name: &str| std::fs::metadata(git_dir.join(name)).ok()?.modified().ok();
+    let Some(bisect) = written("BISECT_START") else {
+        return false;
+    };
+    let markers = ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD"];
+    if markers.iter().any(|name| written(name) >= Some(bisect)) {
+        return false;
+    }
+    // Each file timed here is written once, as the operation starts.
+    let text = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
+    if has("rebase-merge") || has("rebase-apply/rebasing") {
+        let of = text("rebase-merge/head-name").or_else(|| text("rebase-apply/head-name"));
+        let Some(of) = of else {
+            return true;
+        };
+        // Of a branch, *Abort* moves that branch alone. Of the commit checked out, it moves what
+        // is checked out then: begun in the bisect, unless the bisect too started from a commit,
+        // whatever the time of a bisect started again says.
+        let from = text("BISECT_START").unwrap_or_default();
+        let from = from.trim();
+        let from_a_commit =
+            matches!(from.len(), 40 | 64) && from.bytes().all(|b| b.is_ascii_hexdigit());
+        let began = written("rebase-merge/onto").or_else(|| written("rebase-apply/onto"));
+        return (of.starts_with("refs/heads/") || from_a_commit)
+            && began.is_some_and(|began| began <= bisect);
+    }
+    if has("rebase-apply") {
+        return written("rebase-apply/last").is_some_and(|began| began < bisect);
+    }
+    // A series of commits, between two of them: one stopped at a commit is forgotten by a step.
+    if markers.iter().any(|name| has(name)) {
+        return false;
+    }
+    let todo = std::fs::metadata(git_dir.join("sequencer/todo"));
+    todo.is_ok_and(|todo| todo.len() == 0)
+        || written("sequencer/head").is_some_and(|began| began < bisect)
+}
+
+fn refuse_during_operation(root: &str) -> AppResult<()> {
+    match step_off(root) {
+        Some(why) => Err(AppError::Refused(format!("{why}. Nothing was changed."))),
+        None => Ok(()),
+    }
+}
+
 /// A bisect command that checks out a commit to test: one git could not check out whole (a
 /// file in use by another program) is an error naming the files, as testing it would test
 /// something else.
@@ -112,8 +181,10 @@ fn step(root: &str, args: &[&str]) -> AppResult<String> {
 
 /// Marks `hash` (or the commit checked out) as good, bad or skipped; git then checks out the next
 /// commit to test. Returns git's one-line summary ("Bisecting: 3 revisions left...", "abc is the
-/// first bad commit").
+/// first bad commit"). Refused while an operation begun during the bisect is stopped
+/// ([`step_off`]).
 pub fn bisect_mark(root: &str, verdict: BisectVerdict, hash: Option<&str>) -> AppResult<String> {
+    refuse_during_operation(root)?;
     let mut args = vec!["bisect", verdict.command()];
     if let Some(hash) = hash {
         args.push(hash);
@@ -122,12 +193,13 @@ pub fn bisect_mark(root: &str, verdict: BisectVerdict, hash: Option<&str>) -> Ap
     Ok(summary_line(&out))
 }
 
-/// Ends the bisect and checks out the branch it started from.
+/// Ends the bisect and checks out the branch it started from. Refused as [`bisect_mark`] is.
 ///
 /// `git bisect reset` checks the branch out first and ends the bisect after: when the checkout
 /// fails, its `post-checkout` hook alone included, git returns before ending it. The bisect is
 /// then still running, and said so as a failure, never as the checkout done.
 pub fn bisect_reset(root: &str) -> AppResult<()> {
+    refuse_during_operation(root)?;
     let result = crate::ops::checkout_step(
         root,
         &["bisect", "reset"],

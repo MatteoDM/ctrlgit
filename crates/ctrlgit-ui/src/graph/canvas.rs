@@ -3853,12 +3853,13 @@ pub fn render_graph_canvas(
                                 crate::popup::close(ui);
                             }
                         } else {
+                            let off = crate::branch_menu::bisect_off(repo);
                             for (label, verdict) in [
                                 ("Mark as Good", BisectVerdict::Good),
                                 ("Mark as Bad", BisectVerdict::Bad),
                                 ("Skip", BisectVerdict::Skip),
                             ] {
-                                if ui.button(label).clicked() {
+                                if crate::buttons::add_or_why(ui, off.as_deref(), egui::Button::new(label)).clicked() {
                                     requested_action = Some(GraphAction::BisectMark(verdict, row.hash.clone()));
                                     crate::popup::close(ui);
                                 }
@@ -3868,7 +3869,7 @@ pub fn render_graph_canvas(
                                 requested_action = Some(GraphAction::BisectOpen);
                                 crate::popup::close(ui);
                             }
-                            if ui.button("Stop Bisect").clicked() {
+                            if crate::buttons::add_or_why(ui, off.as_deref(), egui::Button::new("Stop Bisect")).clicked() {
                                 requested_action = Some(GraphAction::BisectStop);
                                 crate::popup::close(ui);
                             }
