@@ -296,7 +296,7 @@ Tra parentesi, i client che ce l'hanno.
      - *Stage Hunk* non altera i file non UTF-8: per ora lì è spento, con il motivo (STAGELINES-1);
      - lo strumento di merge esterno non butta le scelte non salvate (ALTRUI-1);
      - il merge tool non sostituisce una risoluzione fatta a mano (CONFLICT-1);
-     - un file non tracciato con un nome che comincia per trattino si mostra bene (ALTRUI-9);
+     - un file non tracciato con un nome che comincia per trattino si mostra bene;
      - *Revert* di più commit con lavoro in stage è rifiutato prima di cominciare (ALTRUI-3b);
      - *Remove Worktree* con *--force* e *Prune Worktrees* rifiutano e nominano i commit dei sottomoduli non inviati
        (WORKTREE-1; il dialogo che li elenca prima viene con la fase 6 del piano per radici);
