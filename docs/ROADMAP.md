@@ -2775,6 +2775,12 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   migliaia di rami, migliaia di file, due volte). `gitdir::may_change_unseen` dice già quali sono in dubbio.
   **Fatto quando** un test per ciascuno scrive due volte con la stessa ora e la seconda si vede, con i tempi del refresh
   prima e dopo un fetch di 5 000 ref su Windows. **S–M.**
+- [ ] **Test instabile `a_cancelled_submodule_update_leaves_the_submodule_at_its_commit_and_no_lock`**
+  (`tests/cancelled_checkout.rs`, nodo Windows, 24/12/2026, una volta su quattro suite intere): *the update ended before the
+  cancel*, git è finito prima di scrivere tre file. Da solo passa 40 volte su 40, e 12 su 12 con un'altra copia accanto;
+  quel giorno il nodo era cinque volte più lento del solito. Il test non diceva che cosa avesse risposto git: ora lo dice.
+  **Prossimo passo**: leggere quella risposta la prossima volta che cade. **Fatto quando** si sa perché git finisce prima e
+  il test, o il codice, ne tiene conto.
 - [ ] **Test instabile `diffs::e2e_settings_lfs_actions_run_on_the_job_queue`** (CI su `main` a `e7f09d5e`,
   18/12/2026: fallito su Linux e su macOS al primo tentativo, passato su tutti e due al rilancio; Windows verde; di
   nuovo il 21/12/2026 su Linux nella prova manuale `50899177493`, stesso codice e stessa immagine del runner di una run

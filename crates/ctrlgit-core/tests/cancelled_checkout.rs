@@ -759,7 +759,11 @@ fn a_cancelled_submodule_update_leaves_the_submodule_at_its_commit_and_no_lock()
     let deadline = Instant::now() + Duration::from_secs(60);
     while written() < 3 {
         assert!(Instant::now() < deadline, "the update never started");
-        assert!(!running.is_finished(), "the update ended before the cancel");
+        if running.is_finished() {
+            // What git said is all there is to tell why (seen once on Windows, 24/12/2026).
+            let said = running.join().unwrap();
+            panic!("the update ended before the cancel: {said:?}");
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
     cancel.store(true, Ordering::Relaxed);

@@ -359,7 +359,7 @@ fn many_files_are_restored_as_a_revision_has_them_in_a_few_processes() {
     let done = restore_files_from(repo.root(), &first, &paths, true).unwrap();
     let runs = ctrlgit_core::get_git_command_log()
         .iter()
-        .filter(|e| e.repo_path.contains("ctrlgit_restore_many"))
+        .filter(|e| e.repo_path == repo.root())
         .count();
     assert!(runs <= 5, "a few processes, not two per file: {runs}");
     assert_eq!(
