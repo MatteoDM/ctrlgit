@@ -287,13 +287,64 @@ Tra parentesi, i client che ce l'hanno.
      spinto fra il controllo e il fetch della CLI; ciò che fa un comando dell'utente in `submodule.<name>.update`.
      **Allargato da Matteo lo stesso giorno** a merge, pull, rebase, cherry-pick, revert, stash e bisect, in un commit suo:
      voce *Merge, pull, rebase, cherry-pick e bisect sopra un gitlink*, sotto.
+  5c. **Le perdite di lavoro trovate dalla caccia del 24/12/2026** (sessione «Caccia alle perdite di dati», provate e
+     contro-verificate su `5afaa25b`; c'erano già nella 0.34.1). Decise da Matteo lo stesso giorno, in quest'ordine:
+     - il cambio di ramo con un merge, un rebase, un cherry-pick, un revert o una patch fermi è rifiutato, e il messaggio dice
+       come uscirne; durante un bisect resta permesso (CHECKOUT-3);
+     - *Undo* e *Redo* di un checkout non prendono una cartella per il ramo che non c'è più (UNDO-1);
+     - *Commit and push* pubblica il ramo del clic (UIRACE-1);
+     - *Stage Hunk* non altera i file non UTF-8: per ora lì è spento, con il motivo (STAGELINES-1);
+     - lo strumento di merge esterno non butta le scelte non salvate (ALTRUI-1);
+     - il merge tool non sostituisce una risoluzione fatta a mano (CONFLICT-1);
+     - un file non tracciato con un nome che comincia per trattino si mostra bene (ALTRUI-9);
+     - *Revert* di più commit con lavoro in stage è rifiutato prima di cominciare (ALTRUI-3b);
+     - *Remove Worktree* con *--force* e *Prune Worktrees* rifiutano e nominano i commit dei sottomoduli non inviati
+       (WORKTREE-1; il dialogo che li elenca prima viene con la fase 6 del piano per radici);
+     - *Abort* e *Skip* nominano il lavoro in stage e lo mettono nel Cestino (OPERATION-1);
+     - *Discard all* non cancella i file ignorati (DISCARD-1).
+
+     `⌘Q` su macOS, che esce senza chiedere del lavoro non salvato, va nei *Known issues*: senza un Mac non si può provare.
+     **Fatto quando** ognuna ha un test che fallisce senza la correzione. **M**.
+  5d. La revisione mirata di `v0.34.1..main`, dopo il 5c.
   6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
 
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
 
-- [ ] **La 0.36: la ricerca, il salto a un commit lontano e il grafo con molte righe caricate** (decisa da Matteo il
-  23/12/2026; misure, rischi e prove in [`reviews/ANALISI_F1_F6.md`](reviews/ANALISI_F1_F6.md), sezioni 2.4, 3 e 8). Sei
-  passi, in quest'ordine; ognuno sta in piedi da solo, e si tolgono dall'ultimo. Se il tempo non basta, si rimanda per primo
+- [ ] **La 0.36: ciò che perde lavoro in un gesto comune, e la ricerca corretta** (decisa da Matteo il 24/12/2026, al posto
+  dei sei passi del giorno prima: la 1.0 non ammette perdite di dati note). È il blocco A1 di
+  [`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), che dice per ogni fase che cosa cambia, i difetti che chiude
+  e i primi test:
+  1. un merge o un rebase fermo non si chiude per sbaglio (**M–L**);
+  2. un'azione interrotta a metà rimette le modifiche, o dice dove sono (prima uno studio);
+  3. chi scarta o riscrive si ferma se non ha potuto leggere (**M**);
+  4. lo stage di righe non cambia un byte che non hai scelto (prima uno studio);
+  5. le perdite che nessuno guarda e nessuna decisione copre (**M–L**);
+  6. la ricerca corretta, passo 1 della voce *La storia lunga*, sotto. L'ultimo posto, e quindi la prima a essere rimandata,
+     è una proposta da confermare.
+
+  Non ha una data: le fasi 2 e 4 vanno studiate prima del codice. I difetti che la caccia trova dopo la mattina del 24/12 si
+  assegnano a una fase prima di avviarla. **Fatto quando** le fasi 1–5 sono unite, ognuna con il suo guardiano, la 6 è unita
+  o rimandata qui con il motivo, e la 0.36 è uscita. **L**.
+- [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
+  A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
+  con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11
+  nella 0.37, prima del passo 4 della storia lunga (proposta, da confermare quando la 0.36 è uscita). Restano fuori dal piano
+  quindici difetti, elencati lì, da correggere o accettare per iscritto prima della 1.0. **Fatto quando** ogni fase è unita o
+  ha qui il motivo per cui non si fa. **L**.
+- [ ] **I casi trovati leggendo i difetti di altri client**
+  ([`reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md`](reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md), 24/12/2026; letti nel codice,
+  non provati). Prima della 1.0, se una fase del piano per radici non li ha già chiusi: 2, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15,
+  il resto del 3 e del 5, e l'**11**, i segreti (il controllo prima dell'AI che con certe impostazioni non vede niente, e il
+  token di un clone mostrato in *Messages*; S, proposto per la 0.35 e non scelto). Con loro tre cose piccole e frequenti: i
+  pulsanti di *Reword Commit* fuori dallo schermo con un messaggio lungo, il *Pull* proposto dopo un primo push rifiutato che
+  fallisce senza upstream, il segno verde della CI con più di cento verifiche e una fallita. **Fatto quando** passa la prova
+  scritta in ogni caso.
+
+- [ ] **La storia lunga: la ricerca, il salto a un commit lontano e il grafo con molte righe caricate** (decisa da Matteo il
+  23/12/2026 come 0.36; dal 24/12 **il passo 1 è nella 0.36** e i passi 2–6 sono proposti per la 0.37, da confermare quando
+  la 0.36 è uscita. Ai «Fatto quando» si aggiungono i nove punti di *Che cosa insegna alla 0.36* in
+  [`reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md`](reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md); misure, rischi e
+  prove in [`reviews/ANALISI_F1_F6.md`](reviews/ANALISI_F1_F6.md), sezioni 2.4, 3 e 8). Sei passi, in quest'ordine; ognuno sta in piedi da solo, e si tolgono dall'ultimo. Se il tempo non basta, si rimanda per primo
   il 6. I codici D1–D33 sono i difetti dell'[inventario](reviews/ANALISI_F1_F6_dati/inventario.md), parte (e). Le soglie le
   propone questa voce, con un margine sulle misure dell'analisi; il limite di 50 ms per fotogramma è quello dell'analisi.
   Prototipi e benchmark sono in `~/.cache/ctrlgit-review/storia-f1f6/`: restano finché il passo 6 non è fatto.
@@ -413,8 +464,8 @@ Tra parentesi, i client che ce l'hanno.
        righe, non da `commit_limit`); tornando su una scheda la pagina è di 500 righe; una rilettura lunga non azzera la
        crescita; entrando in un filtro per cartella il limite torna quello iniziale, e uscendo si ritrova quello di prima.
 
-  **Non misurato** in tutta la 0.36: Windows con un antivirus acceso, macOS, Chromium. **Fatto quando** i passi 1–5 sono uniti
-  con i loro «Fatto quando», il 6 è unito o rimandato qui con il motivo, e la 0.36 è uscita. **L**.
+  **Non misurato** in tutti i passi: Windows con un antivirus acceso, macOS, Chromium. **Fatto quando** i passi 1–5 sono uniti
+  con i loro «Fatto quando», e il 6 è unito o rimandato qui con il motivo. **L**.
 
 - [ ] **Le firme del grafo lette con `git` sul runner Windows di GitHub** (21/12/2026, trovato correggendo il test
   instabile `e2e_a_repository_that_no_longer_exists_is_forgotten` per la 0.34.1): lì `inproc::signed_commits` ha
@@ -1369,7 +1420,7 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
   riga (1 510 633) prende 279 s nella misura della 0.34 (QA12) e 302 s il 23/12, differenza non spiegata; i 54 s scritti qui
   prima sono di 700 000 righe, non di tutto il kernel.
   - **F1 e F2 da sole non si fanno** (consiglio dell'analisi; Matteo ha scelto al loro posto i sei passi, voce
-    *La 0.36*).
+    *La storia lunga*).
     Insieme fanno il kernel in 46 s nel benchmark, non nei 25–35 stimati, ma a 300 000 commit nella finestra vera si sentono
     poco (dal 6 al 21 % secondo il gesto).
   - **Dopo la 1.0, il modello a indice: F1 e F3–F6 insieme, al posto del modello di oggi e non accanto.** In memoria resta
@@ -1381,11 +1432,11 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
     17/12 restano validi lo scorrimento a riga più scostamento oltre circa 600 000 righe, i segnaposto e i circa 460 byte a
     riga non attribuiti.
     **Rischio più grave**: agire sul commit sbagliato (la selezione passa a un altro, un cherry-pick ne salta). I commit si
-    riconoscono sempre dal codice, mai dal numero di riga. Della 0.36 sopravvivono la ricerca e, in parte, le righe condivise;
+    riconoscono sempre dal codice, mai dal numero di riga. Della storia lunga sopravvivono la ricerca e, in parte, le righe condivise;
     le pagine e il rimedio al blocco no.
     **Prima di tutto** si prova, in un ramo, se un elenco leggero solo regge tutte le viste, anche quelle lette da git
     (filtro per cartella, *shallow*, SHA-256): se no, i modelli restano due e i vincoli raddoppiano. **Fatto quando** la prova
-    sul grafo mostrato (passo 3 della 0.36) passa sul modello nuovo, il codice delle pagine non c'è più, e sul kernel *Fine*
+    sul grafo mostrato (passo 3 della storia lunga) passa sul modello nuovo, il codice delle pagine non c'è più, e sul kernel *Fine*
     e il salto a un commit stanno sotto 3 s con il commit-graph. **L**, rischio alto.
 
   Restano anche: decidere se chiedere le firme di più schermate in un solo `git log --no-walk %G?`
@@ -1393,17 +1444,17 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
   `signatures_wanted` le righe in vista, `app/messages.rs` le chiede a blocchi di 128); e il percorso
   con git, dove ogni pagina è `git log --skip=N` (566 ms a N = 1 000 000).
 
-- [ ] **Una scheda dove si è scorso resta pronta** (analisi F1–F6, 23/12/2026; dopo il passo 4 della 0.36). Oggi
+- [ ] **Una scheda dove si è scorso resta pronta** (analisi F1–F6, 23/12/2026; dopo il passo 4 della storia lunga). Oggi
   `app/repo_tabs.rs` tiene solo le schede ferme alla prima pagina: al ritorno sulle altre si rilegge tutto, 3,1 s a 300 000
   righe (letto; tempo misurato sull'aggiornamento). Matteo scende spesso molto in basso. **Fatto quando** tornare su una scheda
   dove si è scorso non rilegge la storia, e 16 schede grandi stanno sotto un tetto di memoria deciso con la misura.
   Cambia il criterio del passo 4 sulla scheda lasciata: il suo test va aggiornato qui. **S–M**.
 - [ ] **Difetti trovati leggendo il codice del grafo** (23/12/2026, [inventario](reviews/ANALISI_F1_F6_dati/inventario.md),
-  parte (e), con file e riga; letti, non riprodotti nell'app salvo dove è scritto). Qui quelli che nessun passo della 0.36
-  tocca, dal più utile; gli altri sono nei passi della voce *La 0.36*. **S** ciascuno. Eccezione alla regola delle schede
+  parte (e), con file e riga; letti, non riprodotti nell'app salvo dove è scritto). Qui quelli che nessun passo della storia
+  lunga tocca, dal più utile; gli altri sono nei passi della voce *La storia lunga*. **S** ciascuno. Eccezione alla regola delle schede
   (un difetto con una scheda vive nella sua riga **Differs**): `branch.fast-forward`, `large-repo.write-commit-graph`, la
   scheda di *Search Code* e, per D1, `graph.load-more` dicono il contrario del codice e non hanno ancora la riga. Da
-  decidere (Matteo o la regia, prima del passo 1 della 0.36) se aggiungerla, con la milestone che richiede, o correggere
+  decidere (Matteo o la regia, prima della ricerca corretta, nella 0.36) se aggiungerla, con la milestone che richiede, o correggere
   prima il difetto.
   1. **D27, impostazioni, guida e scheda dicono che il grafo usa il commit-graph**, e in process non lo apre mai
      (`settings/large_repos.rs`, `docs/USER_GUIDE.md`, `large-repo.write-commit-graph`; regola R2.9). **Fatto quando** i tre

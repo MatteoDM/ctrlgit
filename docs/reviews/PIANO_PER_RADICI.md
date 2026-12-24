@@ -25,7 +25,7 @@ previsione: 25 dei 54 del blocco A1 stanno nelle fasi 2 e 4, che vanno ancora st
 
 **Parole usate.** S, M, L: taglia di una fase (piccola, media, grande). *Autostash*: le modifiche messe da parte prima di
 un'azione e rimesse dopo. *Guardiano*: un test che legge i sorgenti e fallisce se un punto nuovo salta il controllo.
-*Reftable*: un formato recente dei riferimenti di git. *Storia lunga*: i sei passi che [`docs/ROADMAP.md`](../ROADMAP.md) chiama ancora *La 0.36*.
+*Reftable*: un formato recente dei riferimenti di git. *Storia lunga*: i sei passi della voce *La storia lunga* di [`docs/ROADMAP.md`](../ROADMAP.md).
 
 ## Le sei radici
 
@@ -174,7 +174,7 @@ casella del commit: mai in parallelo.
    dicono i [difetti di altri client](DIFETTI_DI_ALTRI_CLIENT_2026-12.md) (*Che cosa insegna alla 0.36*, punto 1).
    Di conseguenza, da confermare quando la 0.36 è uscita: la 0.37 porta la fase 11 e i passi 2–6 della storia lunga; il blocco A2 e il
    resto del B vengono dopo, prima delle quattro settimane d'uso (criterio 7 di
-   [`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md)). La voce *La 0.36* di [`docs/ROADMAP.md`](../ROADMAP.md) va riscritta così.
+   [`PROPOSTA_CRITERI_1_0.md`](PROPOSTA_CRITERI_1_0.md)). La voce *La 0.36* di [`docs/ROADMAP.md`](../ROADMAP.md) è riscritta così dal 24/12/2026.
 2. **File ignorati: riaprire la decisione del 05/12/2026?** ✅ Sì (Matteo, 24/12/2026): si chiede con i nomi e si mette nel Cestino. Allora la
    domanda parlava solo del checkout; oggi la stessa perdita è provata in merge, pull, cherry-pick, revert, stash e bisect. Con la fase 9
    cambiano anche D15, i *Limiti noti*, la guida e le classi note del generatore; fino ad allora resta com'è.
@@ -201,8 +201,8 @@ per iscritto.
 
 ## Che cosa resta fuori
 
-- **Confine di sicurezza** (5 difetti, più le voci dell'altra lettura): un lavoro suo, da fare prima della 1.0. Uno è una riga sola e può entrare
-  nella 0.35. I dettagli non sono nel repository.
+- **Confine di sicurezza** (5 difetti, più le voci dell'altra lettura): un lavoro suo, da fare prima della 1.0. Uno è una riga sola ed entra
+  nella 0.35 (Matteo, 24/12/2026). I dettagli non sono nel repository.
 - **Riscritture che toccano altri rami** (3): prima la regola, con la skill `git-semantics`.
 - **Codifica dei messaggi di commit** (4): messaggi in vecchie codifiche, e le righe che iniziano con `#` nelle note di un tag.
 - **Casi isolati** (3): uno fa come git, due chiedono uno stato raro.
