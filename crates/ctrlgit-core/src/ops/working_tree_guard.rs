@@ -5678,42 +5678,90 @@ pub(crate) fn repositories_in_tracked_folders(
 /// `refs/heads/<name>` when there is one (looked up in process). One `git diff-tree` of `HEAD`
 /// against `target`, and a walk of each such folder only; nothing is refused when either can't be read (an unborn `HEAD`, a name git does
 /// not know): git then says what it says.
+///
+/// With `submodule.recurse` on git moves the submodules too, and does the same inside them:
+/// looked at with [`super::submodule::refuse_what_a_recursive_move_deletes`].
 pub(crate) fn refuse_repositories_a_move_deletes(
     root: &str,
     target: &str,
     branch_first: bool,
 ) -> AppResult<()> {
-    let diff_tree = |to: &str| {
-        git_exec(
-            root,
-            &[
-                "diff-tree",
-                "-r",
-                "-z",
-                "--no-renames",
-                "--no-abbrev",
-                "--diff-filter=ADT",
-                "HEAD",
-                to,
-                "--",
-            ],
-        )
-    };
-    let full_id = matches!(target.len(), 40 | 64) && target.bytes().all(|b| b.is_ascii_hexdigit());
+    let target = moves_to(root, target, branch_first);
+    refuse_repositories_deleted(root, "HEAD", &target.0, &target.1)?;
+    super::submodule::refuse_what_a_recursive_move_deletes(root, &target.0).map(drop)
+}
+
+/// [`refuse_repositories_a_move_deletes`] for a fast-forward to `target` (`git merge --ff-only`),
+/// which deletes them alike and never goes into the submodules. `shown`: what the message calls
+/// `target`.
+pub(crate) fn refuse_repositories_a_fast_forward_deletes(
+    root: &str,
+    target: &str,
+    shown: &str,
+) -> AppResult<()> {
+    refuse_repositories_deleted(root, "HEAD", target, &format!("'{shown}'"))
+}
+
+/// Refuses when a move of the working tree at `root` from the commit `from` to the commit `to`,
+/// called `whose` in the message, would delete repositories ([`repositories_a_move_deletes`]).
+pub(crate) fn refuse_repositories_deleted(
+    root: &str,
+    from: &str,
+    to: &str,
+    whose: &str,
+) -> AppResult<()> {
+    match repositories_a_move_deletes(root, from, to) {
+        Some(found) if !found.is_empty() => {
+            Err(AppError::Refused(repositories_deleted(&found, whose, None)))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// What `git checkout` takes `target` for, and how a message calls it ([`refuse_repositories_a_move_deletes`]).
+fn moves_to(root: &str, target: &str, branch_first: bool) -> (String, String) {
+    let full_id = is_full_id(target);
+    // A commit named by its id (Undo's) is said as the graph shows it.
+    let shown = if full_id { &target[..7] } else { target };
+    let shown = shown.strip_prefix("refs/remotes/").unwrap_or(shown);
+    let shown = format!("'{shown}'");
     let branch = format!("refs/heads/{target}");
-    let read = if branch_first
+    if branch_first
         && !full_id
         && !target.starts_with("refs/")
         && super::branch::reference_exists(root, &branch)
     {
-        diff_tree(&branch)
-    } else {
-        diff_tree(target)
-    };
-    let Ok(out) = read else {
-        return Ok(());
-    };
-    // `:<HEAD's mode> <target's mode> <ids> <status>`, then the path.
+        return (branch, shown);
+    }
+    (target.to_string(), shown)
+}
+
+/// Whether `name` is the full id of an object.
+pub(crate) fn is_full_id(name: &str) -> bool {
+    matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+/// The folders (from the top, ending in `/`, sorted) that hold a repository and that git deletes
+/// when it moves the working tree at `root` from the commit `from` to the commit `to`: where
+/// `from` has a gitlink and `to` a file or a link, at that path or at a folder above it. `None`
+/// when a commit cannot be read. One `git diff-tree`, and a walk of each such folder only.
+pub(crate) fn repositories_a_move_deletes(root: &str, from: &str, to: &str) -> Option<Vec<String>> {
+    let out = git_exec(
+        root,
+        &[
+            "diff-tree",
+            "-r",
+            "-z",
+            "--no-renames",
+            "--no-abbrev",
+            "--diff-filter=ADT",
+            from,
+            to,
+            "--",
+        ],
+    )
+    .ok()?;
+    // `:<from's mode> <to's mode> <ids> <status>`, then the path.
     let mut gitlinks_gone: Vec<String> = Vec::new();
     let mut files_written: HashSet<String> = HashSet::new();
     let mut fields = out.split('\0');
@@ -5737,18 +5785,26 @@ pub(crate) fn refuse_repositories_a_move_deletes(
                     .match_indices('/')
                     .any(|(at, _)| files_written.contains(&gitlink[..at]))
         })
-        .filter(|gitlink| {
-            let dir = Path::new(root).join(gitlink);
-            std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir())
-                && holds_a_repository_at(&dir)
-        })
+        .filter(|gitlink| holds_a_repository_in(root, gitlink))
         .map(|gitlink| format!("{gitlink}/"))
         .collect();
-    if found.is_empty() {
-        return Ok(());
-    }
     found.sort();
+    Some(found)
+}
+
+/// Whether the folder at `path` (from the top of `root`), not a link, holds a repository.
+pub(crate) fn holds_a_repository_in(root: &str, path: &str) -> bool {
+    let dir = Path::new(root).join(path);
+    std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) && holds_a_repository_at(&dir)
+}
+
+/// The refusal of a move that would delete the repositories `found`, for a file `whose` commit
+/// has there; `inside`: the submodule they are in.
+pub(crate) fn repositories_deleted(found: &[String], whose: &str, inside: Option<&str>) -> String {
     let names: Vec<&String> = found.iter().collect();
+    let there = inside.map_or(String::new(), |submodule| {
+        format!("open '{submodule}' for that; ")
+    });
     let (is, it, its, deinitialize) = if names.len() == 1 {
         (
             "is a Git repository",
@@ -5764,16 +5820,13 @@ pub(crate) fn refuse_repositories_a_move_deletes(
             "Deinitialize the submodules among them first",
         )
     };
-    // A commit named by its id (Undo's) is said as the graph shows it.
-    let shown = if full_id { &target[..7] } else { target };
-    let shown = shown.strip_prefix("refs/remotes/").unwrap_or(shown);
-    Err(AppError::Refused(format!(
-        "{} {is} where '{shown}' has a file: git would delete {it} with {its} uncommitted work \
+    format!(
+        "{} {is} where {whose} has a file: git would delete {it} with {its} uncommitted work \
          (and the history a .git folder holds), and CtrlGit does not delete repositories. \
-         {deinitialize} (the history of a submodule stays), or move {it} out of this \
+         {deinitialize} ({there}the history of a submodule stays), or move {it} out of this \
          repository's folder, then try again.",
         quoted_names(&names)
-    )))
+    )
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -5888,6 +5941,8 @@ pub(crate) struct SubmoduleUpdate<'a> {
     pub(crate) recursive: bool,
     /// `--rebase`: the branch checked out in each one is rebased onto the commit recorded.
     pub(crate) rebase: bool,
+    /// `--checkout`: checked out at it, whatever `submodule.<name>.update` says.
+    pub(crate) checkout: bool,
     /// Added to the message when git could not update some files ([`submodule_update_step`]).
     ///
     /// [`submodule_update_step`]: super::partial::submodule_update_step
@@ -5900,27 +5955,31 @@ pub(crate) struct SubmoduleUpdate<'a> {
 /// conflict. git checks each submodule out at its commit with `checkout -f` when it was not
 /// checked out (writing over any file of the user's in its folder, with no word): refused before
 /// git runs when such a folder holds anything
-/// ([`super::submodule::refuse_files_where_git_checks_out`], code review 2026-12-01b, C2). In a
-/// submodule checked out, git's checkout refuses to write over changed or untracked files
+/// ([`super::submodule::before_an_update`], code review 2026-12-01b, C2), and when a submodule moves
+/// to a commit with a file where it has a repository, which git would delete, at any depth (review
+/// of the 0.34, I5). In a submodule checked out, git's checkout refuses to write over changed or untracked files
 /// (`would be overwritten`) and says the files it could not update
 /// ([`super::partial::submodule_update_step`]); like any checkout it writes over an ignored file
 /// where the commit has one, as git does (the plan's question 7).
 ///
 /// With a nested repository that runs commands of its own ([`crate::trust_nested`]), one level at a
-/// time: the commit a submodule moves to may have it as a submodule.
+/// time: the commit a submodule moves to may have it as a submodule. So too when a commit is not
+/// here yet: what it does inside is looked at once it is.
 pub(crate) fn update_submodules(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<String> {
-    super::submodule::refuse_files_where_git_checks_out(root, how.paths, how.init, how.recursive)?;
-    run_submodule_update(root, how)
+    let free = crate::trust_nested::is_free(Path::new(root));
+    let seen = super::submodule::before_an_update(root, how, None, free)?;
+    run_submodule_update(root, how, seen)
 }
 
 /// The update `git pull` does with `submodule.recurse` on: `git submodule update --recursive`,
-/// with `--rebase` when the pull rebased.
+/// with `--rebase` when the pull rebased, else `--checkout`.
 pub(crate) fn update_submodules_pulled(root: &str, rebase: bool) -> AppResult<String> {
     update_submodules(
         root,
         SubmoduleUpdate {
             recursive: true,
             rebase,
+            checkout: !rebase,
             ..Default::default()
         },
     )
@@ -5933,7 +5992,12 @@ pub(crate) fn update_submodules_pulled(root: &str, rebase: bool) -> AppResult<St
 /// a submodule checked out refuses to write over its changed and untracked files, and says them.
 pub(crate) fn keep_a_conflict_commit(root: &str, path: &str, object_id: &str) -> AppResult<()> {
     let paths = [path.to_string()];
-    super::submodule::refuse_files_where_git_checks_out(root, Some(&paths), false, false)?;
+    let how = SubmoduleUpdate {
+        paths: Some(&paths),
+        ..Default::default()
+    };
+    let free = crate::trust_nested::is_free(Path::new(root));
+    let seen = super::submodule::before_an_update(root, how, Some(object_id), free)?;
     git_exec(
         root,
         &[
@@ -5949,10 +6013,10 @@ pub(crate) fn keep_a_conflict_commit(root: &str, path: &str, object_id: &str) ->
     run_submodule_update(
         root,
         SubmoduleUpdate {
-            paths: Some(&paths),
             after: Some(&resolved),
-            ..Default::default()
+            ..how
         },
+        seen,
     )
     .map_err(|error| match error {
         AppError::PartlyDone(message) => AppError::PartlyDone(message),
@@ -5967,21 +6031,44 @@ pub(crate) fn keep_a_conflict_commit(root: &str, path: &str, object_id: &str) ->
     Ok(())
 }
 
-/// The command of [`update_submodules`], its check done.
-fn run_submodule_update(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<String> {
-    if !crate::trust_nested::has_nested(Path::new(root)) {
-        return submodule_update_command(root, how);
-    }
-    update_submodules_level(root, how, 0)
-}
-
-/// [`run_submodule_update`] a level at a time: the submodules of `root`, then those inside each
-/// one updated.
-fn update_submodules_level(
+/// The command of [`update_submodules`], its check done, which saw what `seen` says.
+fn run_submodule_update(
     root: &str,
     how: SubmoduleUpdate<'_>,
-    depth: usize,
+    seen: super::submodule::Seen,
 ) -> AppResult<String> {
+    if seen == super::submodule::Seen::All && !crate::trust_nested::has_nested(Path::new(root)) {
+        return submodule_update_command(root, how);
+    }
+    let free = crate::trust_nested::is_free(Path::new(root));
+    update_submodules_level(root, "", how, 0, free)
+}
+
+/// [`run_submodule_update`] a level at a time: the submodules of `root` (whose paths start with
+/// `prefix` from the top one), then those inside each one updated, looked at now that it is;
+/// `free`: the user trusts the top one.
+fn update_submodules_level(
+    root: &str,
+    prefix: &str,
+    how: SubmoduleUpdate<'_>,
+    depth: usize,
+    free: bool,
+) -> AppResult<String> {
+    if depth > 0 {
+        let here = SubmoduleUpdate {
+            recursive: false,
+            ..how
+        };
+        super::submodule::before_an_update(root, here, None, free).map_err(|error| match error {
+            AppError::Refused(message) => {
+                let submodule = prefix.trim_end_matches('/');
+                AppError::PartlyDone(format!(
+                    "Submodule '{submodule}' was updated, not those in it. In '{submodule}': {message}"
+                ))
+            }
+            error => error,
+        })?;
+    }
     crate::trust_nested::before_commits(Path::new(root), &[], "The submodules were not updated")?;
     let updated = submodule_update_command(
         root,
@@ -5993,31 +6080,47 @@ fn update_submodules_level(
     if !how.recursive || depth >= crate::git::parse::NESTED_SUBMODULE_DEPTH {
         return updated;
     }
+    let recorded = super::submodule::index_gitlinks_with_ids(root);
     let paths: Vec<String> = match how.paths {
         Some(paths) => paths.to_vec(),
-        None => super::submodule::index_gitlinks_with_ids(root)
-            .into_iter()
-            .map(|(path, _)| path)
-            .collect(),
+        None => recorded.iter().map(|(path, _)| path.clone()).collect(),
     };
+    // Git does not go on into one it could not update: with an error, into those known to be
+    // where they should.
+    let failed = updated.is_err();
+    let stayed = |path: &str, sub: &str| {
+        failed
+            && (how.remote
+                || crate::git::gitdir::detect_operation(Path::new(sub)).is_some()
+                || !recorded.iter().any(|(p, id)| {
+                    p == path && super::submodule::head_of(sub).as_ref() == Some(id)
+                }))
+    };
+    let taken = super::submodule::taken_by_git(root, how.init);
+    let strategies = super::submodule::Strategies::read(root, how);
     // As git, one that fails does not stop the others: the first error is said at the end.
     let mut result = updated;
     for path in paths {
         let sub = Path::new(root).join(&path);
         if !crate::git::parse::is_path_inside(&path)
-            || !sub.join(".gitmodules").is_file()
             || !sub.join(".git").exists()
+            || !taken(&path)
+            || strategies.of(&path) == super::submodule::Strategy::None
+            || super::submodule::index_gitlinks_with_ids(&sub.to_string_lossy()).is_empty()
+            || stayed(&path, &sub.to_string_lossy())
         {
             continue;
         }
         let inside = update_submodules_level(
             &sub.to_string_lossy(),
+            &format!("{prefix}{path}/"),
             SubmoduleUpdate {
                 paths: None,
                 remote: how.remote,
                 ..how
             },
             depth + 1,
+            free,
         );
         result = match (result, inside) {
             (Ok(said), Ok(more)) => Ok(said + &more),
@@ -6043,6 +6146,9 @@ fn submodule_update_command(root: &str, how: SubmoduleUpdate<'_>) -> AppResult<S
     }
     if how.rebase {
         args.push("--rebase");
+    }
+    if how.checkout {
+        args.push("--checkout");
     }
     if how.paths.is_some() {
         args.push("--");

@@ -44,6 +44,13 @@ and stops if the section is missing.
   code with the reason.
 
 ### Fixed
+- **Check Out Pull Request and Update Submodule no longer delete a submodule's folder where the incoming commit has a
+  file**: git deleted the folder, with the work in it, and said only that it had checked out. Both are now refused before
+  anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
+  git checks it out, a submodule at any depth, from the sidebar, after a checkout, from its remote branch, and with
+  `submodule.recurse` on, where a pull brings the commits and leaves the submodules. In a repository with a submodule
+  checked out, CtrlGit asks `gh`, `glab` or `az` for the pull request's commit before they check it out; merges, pulls,
+  rebases and cherry-picks still do not look for this.
 - **A setting edited by hand twice in the same instant is read as it is on disk**: when the new value was as long as the
   old one, Git's configuration file kept its size and its time, and the old value was used until the next change.
 - **A JavaScript, HTML or Svelte file with a comment right after an expression (`a /* note */`) no longer stops the

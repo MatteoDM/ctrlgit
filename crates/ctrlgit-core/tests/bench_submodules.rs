@@ -383,3 +383,34 @@ fn last_command() -> u64 {
         .max()
         .unwrap_or(0)
 }
+
+/// *Update* of every submodule, each at its commit already: what CtrlGit looks at first, the time
+/// of the git it runs taken away. `CTRLGIT_BENCH_SUBMODULES` of them (600), with one file.
+#[test]
+#[ignore = "a benchmark"]
+fn bench_update_of_submodules_at_their_commit() {
+    let count = env_number("CTRLGIT_BENCH_SUBMODULES", 600);
+    let parent = synthetic(count, 1);
+    let root = parent.to_str().unwrap();
+    for recursive in [false, true] {
+        let update = || {
+            clear_git_command_log();
+            let started = Instant::now();
+            ctrlgit_core::ops::update_submodules(root, None, recursive).unwrap();
+            let took = started.elapsed();
+            let git: u64 = get_git_command_log().iter().map(|c| c.duration_ms).sum();
+            (took.saturating_sub(Duration::from_millis(git)), git)
+        };
+        update();
+        let mut times: Vec<(Duration, u64)> = (0..RUNS).map(|_| update()).collect();
+        let processes = get_git_command_log().len();
+        times.sort();
+        let looked = times[RUNS / 2].0;
+        times.sort_by_key(|(_, git)| *git);
+        println!(
+            "{count} submodules, recursive {recursive}: {looked:?} besides git, {} ms of git, {processes} git",
+            times[RUNS / 2].1
+        );
+    }
+    let _ = std::fs::remove_dir_all(parent.parent().unwrap());
+}

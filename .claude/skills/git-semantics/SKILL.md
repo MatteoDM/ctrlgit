@@ -137,8 +137,11 @@ diff-tree HEAD <target>`; for `git checkout <name>` the branch `refs/heads/<name
 of that name): a repository at
 any depth there is refused before git runs, naming it, as the Hard Reset refuses it, also for a clean submodule
 (*Deinitialize* it first; Matteo, 2026-12-16). A folder or nothing at that path: git leaves the repository, and the
-checkout runs. Not yet for merge, pull, rebase, cherry-pick or bisect (roadmap). Tests:
-`tests/checkout_over_a_gitlink.rs`. The discards to `HEAD` (*Discard all changes*, `discard_files`) refuse in the
+checkout runs. *Check Out Pull Request* asks `gh`, `glab` or `az` for the commit before they check it out
+(`forge::look_before_the_cli`), and every `git submodule update` looks inside the submodules that move, at any depth,
+fetching the commit first if need be (`submodule::before_an_update`); with `submodule.recurse` on a checkout looks there
+too, and a pull leaves those submodules' update to CtrlGit. Not yet for merge, pull, rebase, cherry-pick or bisect (roadmap). Tests:
+`tests/checkout_over_a_gitlink.rs`, `tests/submodule_over_a_gitlink.rs`, `tests/pull_request_over_a_gitlink.rs`. The discards to `HEAD` (*Discard all changes*, `discard_files`) refuse in the
 same way a repository in a folder holding files of `HEAD` the index no longer has there
 (`refuse_repositories_written_from_head`, `git diff --cached --diff-filter=DT`: a clone staged as a gitlink where
 `HEAD` has a folder, whose files `git restore --source=HEAD` writes over the clone's; not a staged change of a file the

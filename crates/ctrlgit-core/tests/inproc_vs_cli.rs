@@ -2673,6 +2673,69 @@ fn a_config_edit_made_outside_the_app_just_before_a_read_is_seen() {
     });
 }
 
+/// What the look before a submodule moves reads of its commits, beside what git answers.
+#[test]
+fn the_gitlinks_of_a_commit_and_those_a_move_replaces_match_git() {
+    use ctrlgit_core::git::inproc_state::{commit_gitlinks, gitlinks_replaced, has_commit};
+    let fx = Fixture::new("gitlinks_of_commits");
+    fx.write("base.txt", "base\n");
+    fx.commit("base");
+    let id = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    let paths = ["a", "dir/b", "dir/deep/c", "é d/e", "kept", "gone"].map(String::from);
+    for path in &paths {
+        fx.git(&[
+            "update-index",
+            "--add",
+            "--cacheinfo",
+            &format!("160000,{id},{path}"),
+        ]);
+    }
+    fx.git(&["commit", "-qm", "gitlinks"]);
+    let with = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+    // A file at a gitlink's path, one above another, a folder, a link, nothing.
+    fx.git(&[
+        "rm",
+        "-q",
+        "--cached",
+        "a",
+        "dir/b",
+        "dir/deep/c",
+        "é d/e",
+        "gone",
+    ]);
+    let blob = fx.git(&["rev-parse", "HEAD:base.txt"]).trim().to_string();
+    for (mode, path) in [
+        ("100644", "a"),
+        ("100755", "dir/deep"),
+        ("100644", "dir/b/inside.txt"),
+        ("120000", "é d/e"),
+    ] {
+        let info = format!("{mode},{blob},{path}");
+        fx.git(&["update-index", "--add", "--cacheinfo", &info]);
+    }
+    fx.git(&["commit", "-qm", "files"]);
+    let after = fx.git(&["rev-parse", "HEAD"]).trim().to_string();
+
+    for commit in [&id, &with, &after] {
+        let listed = fx.git(&["ls-tree", "-r", "-z", commit]);
+        let mut git: Vec<(String, String)> = listed
+            .split('\0')
+            .filter_map(|entry| entry.strip_prefix("160000 commit "))
+            .filter_map(|entry| entry.split_once('\t'))
+            .map(|(id, path)| (path.to_string(), id.to_string()))
+            .collect();
+        git.sort();
+        assert_eq!(commit_gitlinks(fx.root(), commit).unwrap(), git);
+    }
+    let replaced = |from: &str, to: &str| gitlinks_replaced(fx.root(), from, to, &paths).unwrap();
+    assert_eq!(replaced(&with, &after), ["a", "dir/deep/c", "é d/e"]);
+    assert!(replaced(&with, &with).is_empty());
+    assert!(replaced(&after, &with).is_empty());
+    for (id, here) in [(&with, true), (&blob, false), (&"1".repeat(40), false)] {
+        assert_eq!(has_commit(fx.root(), id).unwrap(), here, "{id}");
+    }
+}
+
 /// Two writes in the same instant, of the same size: the time and the size of the file say it did
 /// not change (Windows CI, December 2026). The time is put back by hand, so the test does not
 /// depend on the clock's steps.

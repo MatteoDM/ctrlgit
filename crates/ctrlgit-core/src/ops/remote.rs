@@ -852,7 +852,9 @@ pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<NotEn
 ///
 /// With a nested repository that runs commands of its own ([`crate::trust_nested`]) git is kept
 /// out of the submodules: the pull runs in steps (`ops::pull_steps`), and with
-/// `submodule.recurse` on the submodules are updated after it. As git, a pull that rebases is then
+/// `submodule.recurse` on the submodules are updated after it. So too when that update could delete
+/// a repository a submodule has in it, which git's would where the new commit has a file
+/// (`working_tree_guard::update_submodules` looks first). As git, a pull that rebases is then
 /// refused with local commits that change one.
 fn run_pull(
     root: &str,
@@ -862,21 +864,22 @@ fn run_pull(
     remote: &str,
     from: Option<(&str, &str)>,
 ) -> AppResult<NotEntered> {
-    let nested = crate::trust_nested::has_nested(Path::new(root));
-    let updates = nested && updates_submodules(root);
-    let rebases = updates && pull_rebases(&AutostashConfig::read(root, None), mode);
-    if rebases && local_commits_change_submodules(root, remote) {
-        return Err(AppError::Refused(
-            "Nothing was pulled: commits not pushed yet record submodule commits, and git does \
-             not rebase them with submodule.recurse on. Pull with a merge, or push them first."
-                .to_string(),
-        ));
-    }
+    let in_steps = crate::trust_nested::has_nested(Path::new(root))
+        || super::submodule::a_pull_may_delete_repositories(root);
+    let updates = in_steps && updates_submodules(root);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let before = fetch_head_written(root);
+    let mut rebased = false;
     let (pulled, left) = with_submodules(root, prune_too(options.prune), || {
-        let pulled = if nested {
-            super::pull_steps::pull_in_steps(root, mode, options, &args, from)
+        let pulled = if in_steps {
+            let how = super::pull_steps::Pull {
+                mode,
+                options,
+                args: &args,
+                from,
+                updates,
+            };
+            super::pull_steps::pull_in_steps(root, how, &mut rebased)
         } else {
             git_exec(root, &args)
         };
@@ -885,7 +888,7 @@ fn run_pull(
     });
     pulled?;
     if updates {
-        super::working_tree_guard::update_submodules_pulled(root, rebases).map_err(|error| {
+        super::working_tree_guard::update_submodules_pulled(root, rebased).map_err(|error| {
             match error {
                 AppError::Refused(message) => AppError::PartlyDone(format!("Pulled. {message}")),
                 error => error,
@@ -893,14 +896,6 @@ fn run_pull(
         })?;
     }
     Ok(left)
-}
-
-/// Whether the commits of the branch checked out that `remote` does not have change a gitlink.
-fn local_commits_change_submodules(root: &str, remote: &str) -> bool {
-    current_branch_name(root).is_some_and(|branch| {
-        super::submodule_push::pushed_gitlinks(root, &format!("refs/heads/{branch}"), remote)
-            .is_ok_and(|pushed| !pushed.changed.is_empty())
-    })
 }
 
 /// `git pull <remote> refs/heads/<branch>`: what `mode` says, with `remote`'s `branch` instead

@@ -36,9 +36,10 @@ Switches the working tree to another local branch from the graph, the sidebar or
   git deletes the repository with its `.git` and its uncommitted work and says only *Switched to*: CtrlGit refuses
   before git runs (`working_tree_guard::refuse_repositories_a_move_deletes`, one `git diff-tree HEAD <branch>`), as
   `reset.hard` does. The same check guards every checkout of a branch or commit, `git reset --keep` (a drop, Undo and
-  Redo), the fast-forward of `branch.track-remote` and `git stash branch` (`stash.branch`, against the stash's
-  parent). *Check Out Pull Request* (`pr.checkout`, the forge's CLI checks out) and *Update Submodule*
-  (`submodule.update`, a checkout inside the submodule) are not guarded yet.
+  Redo), the fast-forward of `branch.track-remote`, `git stash branch` (`stash.branch`, against the stash's parent),
+  *Check Out Pull Request* (`pr.checkout`) and, inside the submodules, every update of them (`submodule.update`). With
+  `submodule.recurse` on git moves the submodules too, and what is in them goes the same way: the check looks inside
+  those that move (`submodule::refuse_what_a_recursive_move_deletes`; with the setting off, one read of it, in process).
 - **Undo**: `undo.undo` checks the previous branch out again (the reflog's `checkout: moving from A to B`).
 - **After**: the status message *Checked out '<branch>'*; the label shows *Checking out '<branch>'…* while it runs.
 - **Refuses**: palette: "Open a repository first", "The repository has no commit yet", "Finish or abort the operation
@@ -58,6 +59,8 @@ Switches the working tree to another local branch from the graph, the sidebar or
   `crates/ctrlgit-core/tests/checkout_over_a_gitlink.rs::branch_checkout__refuses_a_branch_with_a_file_where_a_repository_is`,
   `checkout_over_a_gitlink.rs::branch_checkout__refuses_a_file_above_a_repository_deeper_in`,
   `checkout_over_a_gitlink.rs::branch_checkout__refuses_a_submodule_whose_history_is_in_the_git_directory`,
+  `submodule_over_a_gitlink.rs::branch_checkout__refuses_where_submodule_recurse_would_delete_a_repository_in_a_submodule`,
+  `submodule_over_a_gitlink.rs::branch_checkout__looks_at_what_a_partial_clone_downloads_with_submodule_recurse`,
   `checkout_over_a_gitlink.rs::branch_checkout__runs_where_the_branch_has_a_folder_or_nothing`,
   `checkout_over_a_gitlink.rs::branch_checkout__reads_the_branch_not_a_tag_of_its_name`.
 

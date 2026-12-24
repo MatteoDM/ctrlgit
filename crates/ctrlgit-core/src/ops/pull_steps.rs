@@ -1,5 +1,5 @@
 //! A pull in a repository with a nested one that runs commands of its own ([`crate::trust_nested`]),
-//! as the steps `git pull` takes itself (`builtin/pull.c`): its fetch, then the merge or the
+//! or whose submodules CtrlGit updates after it (`ops::remote::run_pull`), as the steps `git pull` takes itself (`builtin/pull.c`): its fetch, then the merge or the
 //! rebase of `FETCH_HEAD`. In between CtrlGit looks whether the commit fetched has it as a
 //! submodule: git may enter it before the pull ends (an autostash put back ends with a `git
 //! status`), and `git pull` leaves no moment to look. Every other pull is `git pull`.
@@ -18,17 +18,23 @@ struct Plan {
     rebase: Option<&'static [&'static str]>,
 }
 
-/// Runs the pull `args` (what [`pull_args`] and the caller give `git pull`, from `from`: the
-/// remote and the branch in full when they are named).
-pub(super) fn pull_in_steps(
-    root: &str,
-    mode: PullMode,
-    options: PullOptions,
-    args: &[&str],
-    from: Option<(&str, &str)>,
-) -> AppResult<String> {
-    let autostash = pull_autostashes(root, mode, options);
-    if let Some(done) = in_steps(root, mode, options, args, from, autostash) {
+/// The pull to run.
+pub(super) struct Pull<'a> {
+    pub(super) mode: PullMode,
+    pub(super) options: PullOptions,
+    /// What [`pull_args`] and the caller give `git pull`.
+    pub(super) args: &'a [&'a str],
+    /// The remote and the branch in full, when they are named.
+    pub(super) from: Option<(&'a str, &'a str)>,
+    /// The submodules are updated after it (`submodule.recurse`).
+    pub(super) updates: bool,
+}
+
+/// Runs `pull`; `rebased` says whether it was one that rebases.
+pub(super) fn pull_in_steps(root: &str, pull: Pull<'_>, rebased: &mut bool) -> AppResult<String> {
+    let args = pull.args;
+    let autostash = pull_autostashes(root, pull.mode, pull.options);
+    if let Some(done) = in_steps(root, &pull, autostash, rebased) {
         return done;
     }
     // One git ends before it merges, or does its own way: without an autostash, which is what
@@ -39,6 +45,10 @@ pub(super) fn pull_in_steps(
         .filter(|arg| *arg != "--autostash")
         .collect();
     plain.insert(1, "--no-autostash");
+    if pull.updates {
+        // Updated after it, once looked at.
+        plain.splice(0..0, ["-c", "submodule.recurse=false"]);
+    }
     let reflog = args.join(" ");
     git_exec_env(root, &plain, &[("GIT_REFLOG_ACTION", &reflog)])
 }
@@ -47,12 +57,17 @@ pub(super) fn pull_in_steps(
 /// progress, no commit yet, nothing to merge), or one that is not a plain pull of one branch.
 fn in_steps(
     root: &str,
-    mode: PullMode,
-    options: PullOptions,
-    args: &[&str],
-    from: Option<(&str, &str)>,
+    pull: &Pull<'_>,
     autostash: bool,
+    rebased: &mut bool,
 ) -> Option<AppResult<String>> {
+    let Pull {
+        mode,
+        options,
+        args,
+        from,
+        updates,
+    } = *pull;
     let top = Path::new(root);
     let git_dir = crate::git::gitdir::resolve_git_dirs(top)?.git_dir;
     if crate::git::gitdir::detect_operation(top).is_some()
@@ -76,6 +91,7 @@ fn in_steps(
     let head = commit("HEAD")?;
     let branch = current_branch_name(root);
     let plan = plan(root, mode, branch.as_deref())?;
+    *rebased = plan.rebase.is_some();
     let changes = ["diff-index", "--quiet", "--ignore-submodules", "HEAD", "--"];
     if plan.rebase.is_some() && !autostash && git_exec(root, &changes).is_err() {
         // Refused before anything is fetched: a rebase wants no changes, or an autostash.
@@ -133,6 +149,7 @@ fn in_steps(
             return None;
         }
         rebase = None;
+        *rebased = false;
     } else if rebase.is_some() && can_fast_forward {
         fast_forward = Some("--ff-only");
         rebase = None;
@@ -152,6 +169,14 @@ fn in_steps(
         }
         Some(how) => {
             onto = upstream_of(root, &head, &fetched, fork_point.flatten());
+            if updates && changes_submodules(root, &onto, &head) {
+                return Some(Err(AppError::Refused(
+                    "Fetched, and nothing was pulled into the branch: commits not pushed yet \
+                     record submodule commits, and git does not rebase them with \
+                     submodule.recurse on. Pull with a merge, or push them first."
+                        .to_string(),
+                )));
+            }
             let mut command = vec!["rebase"];
             command.extend(how);
             command.extend([stash, "--onto", &fetched, &onto]);
@@ -163,6 +188,27 @@ fn in_steps(
         git_exec_env(root, &command, &[("GIT_REFLOG_ACTION", &reflog)])
             .map(|integrated| said + &integrated),
     )
+}
+
+/// Whether a commit `head` has and `upstream` does not changes a submodule, which git does not
+/// rebase when it updates them after (`submodule_touches_in_range`).
+fn changes_submodules(root: &str, upstream: &str, head: &str) -> bool {
+    let range = format!("{upstream}..{head}");
+    let args = [
+        "log",
+        "--format=",
+        "--raw",
+        "--no-abbrev",
+        "--no-renames",
+        "-z",
+    ];
+    let args = [&args[..], &["--ignore-submodules=none", &range, "--"]].concat();
+    git_exec(root, &args).is_ok_and(|changes| {
+        changes
+            .split('\0')
+            .filter_map(|change| change.trim_start().strip_prefix(':'))
+            .any(|change| change.split(' ').take(2).any(|mode| mode == "160000"))
+    })
 }
 
 /// What `git pull` would do, from `mode` and git's settings; `None` for one git refuses.

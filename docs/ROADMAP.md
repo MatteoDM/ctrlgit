@@ -278,7 +278,13 @@ Tra parentesi, i client che ce l'hanno.
   5b. I5, il resto (stessa voce), in un commit suo: *Check Out Pull Request* con la CLI del servizio e *Update Submodule*
      non cancellano più la cartella di un repository annidato dove il commit d'arrivo ha un file. Deciso da Matteo il
      23/12/2026: è una perdita di dati nota, e il criterio 1 della 1.0 non ne ammette. **Fatto quando** tutti e due
-     rifiutano come un checkout, con un test ciascuno.
+     rifiutano come un checkout, con un test ciascuno. **Fatto il 24/12/2026**, con i due test instabili di Windows (voci
+     loro). git 2.35.8, 2.39.5, 2.45.4 e 2.56 cancellano in ogni forma di `git submodule update`, e anche nel checkout,
+     nel `reset --keep` e nel pull con `submodule.recurse`: coperti tutti. Per le pull request si chiede il commit alla
+     CLI stessa; se non lo dice o non arriva, il checkout lo fa git. **Tempi** (600 sottomoduli già al loro commit, oltre
+     a git): senza `--recursive` 2 → 27 ms su Linux e 24 → 229 ms su Windows, dove git ne impiega 5 400; con, 248 → 219 ms
+     e 2,3 → 1,8 s. Un comando git, come prima. **Resta fuori**: un commit
+     spinto fra il controllo e il fetch della CLI; ciò che fa un comando dell'utente in `submodule.<name>.update`.
   6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
 
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
@@ -603,10 +609,9 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
       c'era già); con il merge tool su un altro file la barra dice *nothing was written* anche per *Reload*, dove
       *nothing was done* direbbe meglio. Senza test: *Reload* risposto da un'altra scheda e il ramo *no longer shows it*.
     **Fatto quando** ognuna ha un test o la scheda dice il limite. **S** ciascuna.
-  - **I5, il resto**: *Check Out Pull Request* con la CLI del servizio e *Update Submodule* cancellano la cartella di un
-    repository annidato dove il commit d'arrivo ha un file. Parente della voce *Merge, pull, rebase, cherry-pick e bisect
-    sopra un gitlink*. **Fatto quando** tutti e due rifiutano come un checkout, con un test ciascuno. **M**.
-    Entra nella 0.35 (Matteo, 23/12/2026): voce *La 0.35*, punto 5b.
+  - [x] **I5, il resto** — fatto il 24/12/2026 (*La 0.35*, punto 5b): *Check Out Pull Request* con la CLI del servizio e
+    ogni aggiornamento dei sottomoduli rifiutano come un checkout. Resta la voce *Merge, pull, rebase, cherry-pick e
+    bisect sopra un gitlink*.
   - [x] **I6 e I7, il resto** — fatto il 23/12/2026 (*La 0.35*, punto 5), con la voce *Un repository annidato che diventa
     sottomodulo*. I casi del rapporto di V sono chiusi anche senza la riga sul fetch automatico.
   - **I9, il resto**: l'Undo di un reset misto in uno sparse checkout, se il commit tocca file dentro e fuori dal cono.
@@ -1871,11 +1876,15 @@ Pull request e CI (dallo stesso piano):
   Undo, Redo) e il fast-forward del checkout di un ramo remoto
   (`working_tree_guard::refuse_repositories_a_move_deletes`, chiamata da `checkout_step`); non per
   `merge`, `pull`, `rebase`, `cherry-pick`, `revert`, `stash apply` né per i passi di `bisect`
-  (il commit lo sceglie git). La guida lo dice. **Fatto quando** ognuna rifiuta prima di git
+  (il commit lo sceglie git). La guida lo dice. Il punto 5b della 0.35 non la chiude: ha lasciato pronti il
+  controllo fra due commit qualsiasi (`refuse_repositories_deleted`) e quello di un fast-forward
+  (`refuse_repositories_a_fast_forward_deletes`). Con git 2.35.8 anche `rebase` con `submodule.recurse` muove i
+  sottomoduli e cancella ciò che hanno dentro; da 2.39.5 in poi no. **Fatto quando** ognuna rifiuta prima di git
   nominando il repository (per merge e rebase il commit d'arrivo non è uno solo: servono i commit
   della serie), con un test per ciascuna. **M.**
 - [ ] **Un clone in una cartella ignorata dove il ramo ha un file** (contro-revisione della fase
-  1b della 0.34, 16/12/2026, provato con git 2.56): dove `HEAD` non ha un gitlink, un clone in una
+  1b della 0.34, 16/12/2026, provato con git 2.56; vale anche dentro un sottomodulo e per *Check Out Pull
+  Request*, che dal punto 5b della 0.35 guardano gli stessi gitlink): dove `HEAD` non ha un gitlink, un clone in una
   cartella ignorata (`.gitignore`) è cancellato da `git checkout` senza parola quando il ramo ha un
   file a quel percorso o in una cartella tracciata sopra; uno non tracciato e non ignorato git lo
   rifiuta da sé. La fase 1b guarda solo i gitlink di `HEAD` (una `git diff-tree`). **Fatto quando**

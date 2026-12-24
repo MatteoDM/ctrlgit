@@ -332,6 +332,74 @@ pub fn tree_entries(root: &str, commit: &str, dirs: &[&str]) -> InprocResult<Vec
     Ok(out)
 }
 
+/// Whether the repository at `root` has the commit `id` (a full one): `git cat-file -e
+/// <id>^{commit}`, but that a partial clone never downloads it (git does, with what the
+/// repository's settings say to run).
+pub fn has_commit(root: &str, id: &str) -> InprocResult<bool> {
+    let repo = open(root)?;
+    let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
+    let found = repo.try_find_object(id).map_err(err)?;
+    Ok(found.is_some_and(|object| object.kind == gix::objs::Kind::Commit))
+}
+
+/// The gitlinks of `commit` (a full id), `(path, commit)`: those `git ls-tree -r -z` lists. An
+/// error when a tree of it is not here (a partial clone), or for a path that is not UTF-8.
+pub fn commit_gitlinks(root: &str, commit: &str) -> InprocResult<Vec<(String, String)>> {
+    let repo = open(root)?;
+    nothing_replaced(&repo)?;
+    let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
+    let tree = repo.find_commit(id).map_err(err)?.tree().map_err(err)?;
+    let entries = tree.traverse().breadthfirst.files().map_err(err)?;
+    let mut links = Vec::new();
+    for entry in entries.iter().filter(|entry| entry.mode.is_commit()) {
+        let path = std::str::from_utf8(&entry.filepath).map_err(|_| "a path that is not UTF-8")?;
+        links.push((path.to_string(), entry.oid.to_string()));
+    }
+    links.sort();
+    Ok(links)
+}
+
+/// Those of `paths` that are gitlinks in the commit `from` and where the commit `to` has a file
+/// or a link, at that path or at a folder above it.
+pub fn gitlinks_replaced(
+    root: &str,
+    from: &str,
+    to: &str,
+    paths: &[String],
+) -> InprocResult<Vec<String>> {
+    let repo = open(root)?;
+    nothing_replaced(&repo)?;
+    let tree = |commit: &str| -> InprocResult<gix::Tree<'_>> {
+        let id = gix::ObjectId::from_hex(commit.as_bytes()).map_err(err)?;
+        repo.find_commit(id).map_err(err)?.tree().map_err(err)
+    };
+    let (from, to) = (tree(from)?, tree(to)?);
+    let mode =
+        |tree: &gix::Tree<'_>, path: &str| -> InprocResult<Option<gix::objs::tree::EntryMode>> {
+            let entry = tree.lookup_entry_by_path(path).map_err(err)?;
+            Ok(entry.map(|entry| entry.mode()))
+        };
+    let mut replaced = Vec::new();
+    for path in paths {
+        if !mode(&from, path)?.is_some_and(|mode| mode.is_commit()) {
+            continue;
+        }
+        let above = path.match_indices('/').map(|(at, _)| &path[..at]);
+        for place in above.chain([path.as_str()]) {
+            match mode(&to, place)? {
+                Some(mode) if mode.is_tree() => {}
+                Some(mode) if mode.is_commit() => break,
+                Some(_) => {
+                    replaced.push(path.clone());
+                    break;
+                }
+                None => break,
+            }
+        }
+    }
+    Ok(replaced)
+}
+
 /// An error where git's walk gives other parents than the commits record: a shallow clone,
 /// grafts or replace refs.
 fn walk_supported(repo: &gix::Repository) -> InprocResult<()> {
@@ -342,6 +410,12 @@ fn walk_supported(repo: &gix::Repository) -> InprocResult<()> {
     if common.join("info").join("grafts").exists() {
         return Err("grafts".into());
     }
+    nothing_replaced(repo)
+}
+
+/// An error with replaced objects (`git replace`), which may have come since the repository was
+/// opened.
+fn nothing_replaced(repo: &gix::Repository) -> InprocResult<()> {
     let refs = repo.references().map_err(err)?;
     if refs
         .prefixed(b"refs/replace/".as_bstr())

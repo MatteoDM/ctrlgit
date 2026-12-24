@@ -173,7 +173,10 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   the commit fetched was looked at, `git merge [--ff-only | --ff | --no-ff] [--autostash] FETCH_HEAD` or `git rebase
   [--rebase-merges] [--autostash] --onto <fetched> <fork point>`: the same commits, files, stash and reflog. A commit
   that has it as a submodule stops it there (*Fetched, and nothing was pulled into the branch: …*), and the question
-  follows. With `submodule.recurse` on the submodules are updated after it, as git does.
+  follows. With `submodule.recurse` on the submodules are updated after it, as git does. When a
+  submodule has a repository of its own in it, which that update could delete, the pull runs in the same steps and the
+  update is CtrlGit's (`submodule.update`, with `--checkout`, or `--rebase` after a rebase), refused where it would
+  delete one: *Pulled. Nothing was updated: …*.
 - **Thread**: background, as a git action labelled *Pull*, *Pull (merge)*, *Pull (rebase)*, *Pull (fast-forward only)*;
   cancellable.
 - **Danger**: None: nothing is thrown away; a conflict stops it as git does.
@@ -183,8 +186,9 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   rebase in progress (`operation.*`). Failure *<label> failed: <message>*, with `hooks.retry-without-hooks` when a hook
   stopped it.
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: "A Git operation is
-  already running". Core, for a pull in steps, as git: *Nothing was pulled: commits not pushed yet record submodule
-  commits, and git does not rebase them with submodule.recurse on. Pull with a merge, or push them first.*
+  already running". Core, for a pull in steps, as git: *Fetched, and nothing was pulled into the branch: commits not
+  pushed yet record submodule commits, and git does not rebase them with submodule.recurse on. Pull with a merge, or push
+  them first.*
 - **Settings**: `ctrlgit.pull.mode` (`gitConfig`, `merge`, `rebase`, `ffOnly`), `ctrlgit.pull.autostash`,
   `ctrlgit.fetch.autoPrune`.
 - **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`.
@@ -195,7 +199,9 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
   `crates/ctrlgit-core/tests/refresh_ops.rs::tag_remote_tags__a_pull_lists_the_remotes_tags`,
   `crates/ctrlgit-core/tests/ordinary_submodules.rs::sync_pull__a_rebase_of_recorded_submodules_is_refused_as_git_does`,
-  `pull_steps_as_git.rs::sync_pull__the_steps_of_a_pull_leave_what_git_pull_leaves`.
+  `pull_steps_as_git.rs::sync_pull__the_steps_of_a_pull_leave_what_git_pull_leaves`,
+  `submodule_over_a_gitlink.rs::sync_pull__does_not_delete_a_repository_in_a_submodule_with_submodule_recurse`,
+  `submodule_over_a_gitlink.rs::sync_pull__with_submodule_recurse_git_fetches_and_refuses_as_ever`.
 
 Acceptance:
 

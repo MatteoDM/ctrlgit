@@ -1,6 +1,8 @@
 //! Submodules.
 
+use super::working_tree_guard::SubmoduleUpdate;
 use super::*;
+use std::collections::HashMap;
 
 /// After a checkout, moves the submodules the user initialised to the commits the new HEAD
 /// records: `git submodule update` without `--init`, so a submodule left out on purpose (a large
@@ -31,38 +33,141 @@ pub fn update_submodules(root: &str, paths: Option<&[String]>, recursive: bool) 
     Ok(())
 }
 
-/// Refuses, before git runs, a `git submodule update` (with `--init` when `init`, of `paths` or of
-/// every submodule) that would check a submodule out into a folder holding files of the user's.
-/// A submodule not checked out (no `.git` in its folder) whose clone is still in the Git
-/// directory (deinitialized, or left by a checkout that went without it) is checked out there
-/// with git's `checkout -f`: a file of the user's with the name of one of the recorded commit's
-/// is written over, with no word and nothing in the bin (code review 2026-12-01b, C2). Without
-/// a clone git refuses such a folder itself, after the click. So any entry in the folder refuses
-/// the update, with or without a clone (Matteo, 2026-12-01): the refusal names them, to move
-/// elsewhere first.
+/// Whether [`before_an_update`] saw all that the update does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Seen {
+    All,
+    /// A submodule moves to a commit that is not here yet, and with `--recursive` the update goes
+    /// on into what that commit has: to look at once it is checked out.
+    NotInside,
+}
+
+/// Refuses, before git runs, a `git submodule update` as `how` says that would destroy something
+/// of the user's; `to` is the commit it checks `how.paths` out at, when it is not the one the
+/// index records, and `free` whether the user trusts the repository opened, which `root` is or is
+/// in. Two things do:
 ///
-/// The submodules looked at are those git would update ([`files_where_git_checks_out`]): with
-/// `init`, every gitlink (of `paths`, when given): `git submodule init` sets
-/// `submodule.<name>.active=true` on each one it initializes, an inactive one too (checked with
-/// git 2.56). Without `init`, only those git takes for active as `is_submodule_active` does
-/// (`submodule.<name>.active`, else `submodule.active`, else a `submodule.<name>.url`), as its
-/// update skips the others. With `recursive`, the same inside each submodule checked out, at any
-/// depth up to [`crate::git::parse::NESTED_SUBMODULE_DEPTH`], with the gitlinks of the commit git
-/// checks it out at first. A read of the index (in process) per repository, of `.gitmodules` and
-/// the configuration without `init`, a look at each submodule's folder, and a `git ls-tree` for a
-/// submodule git moves to another commit. A nested submodule of a recorded commit not fetched
-/// yet (git fetches it during the update) is not seen.
-pub(crate) fn refuse_files_where_git_checks_out(
+/// - **A submodule checked out into a folder holding files of the user's.** One not checked out
+///   (no `.git` in its folder) whose clone is still in the Git directory (deinitialized, or left
+///   by a checkout that went without it) is checked out there with git's `checkout -f`: a file of
+///   the user's with the name of one of the recorded commit's is written over, with no word and
+///   nothing in the bin (code review 2026-12-01b, C2). Without a clone git refuses such a folder
+///   itself, after the click. So any entry in the folder refuses the update, with or without a
+///   clone (Matteo, 2026-12-01): the refusal names them, to move elsewhere first.
+/// - **A submodule checked out that moves to a commit with a file where it has a repository**, a
+///   submodule of its own or an embedded one: git's checkout in it deletes the folder, `.git` and
+///   uncommitted work and all, and says only *checked out* (Git 2.35 to 2.56, with `--rebase`,
+///   `--merge` and `--remote` too; review of the 0.34, I5). Refused in the words of a checkout
+///   ([`super::working_tree_guard::refuse_repositories_a_move_deletes`]). With `submodule.recurse`
+///   in the submodule's own settings, or the user's, git's checkout moves what is in it too: looked
+///   at as well. The commit is fetched first when it is not here, or with `--remote`, as git does
+///   it, only in a submodule that has such a repository; one that cannot be fetched refuses the
+///   update too. What a command of the user's own (`submodule.<name>.update` `!…`) does is not
+///   known; the submodules in it are looked at after it.
+///
+/// The submodules looked at are those git would update: with `init`, every gitlink (of `paths`,
+/// when given): `git submodule init` sets `submodule.<name>.active=true` on each one it
+/// initializes, an inactive one too (checked with git 2.56). Without `init`, only those git takes
+/// for active as `is_submodule_active` does (`submodule.<name>.active`, else `submodule.active`,
+/// else a `submodule.<name>.url`), as its update skips the others. With `recursive`, the same
+/// inside each submodule checked out, at any depth up to
+/// [`crate::git::parse::NESTED_SUBMODULE_DEPTH`], with the gitlinks of the commit git checks it
+/// out at first. A read of the index (in process) per repository, of `.gitmodules` and the
+/// configuration, a look at each submodule's folder and its `HEAD`; for one git moves to another
+/// commit, its index and the trees of that commit. All in process: git runs in a submodule only to
+/// fetch, for `rebase` and `merge`, or where the in-process reads give up, and never in one that
+/// runs commands of its own the user does not trust.
+pub(crate) fn before_an_update(
     root: &str,
-    paths: Option<&[String]>,
-    init: bool,
-    recursive: bool,
-) -> AppResult<()> {
-    let mut found: Vec<(String, Vec<String>)> = Vec::new();
-    files_where_git_checks_out(root, "", paths, init, recursive, 0, None, &mut found);
-    if found.is_empty() {
-        return Ok(());
+    how: SubmoduleUpdate<'_>,
+    to: Option<&str>,
+    free: bool,
+) -> AppResult<Seen> {
+    // Before any git of this look runs in a submodule.
+    crate::trust_nested::before_commits(Path::new(root), &[], "The submodules were not updated")?;
+    let mut look = Look::new(root, Mover::Update(how), free);
+    look.level(root, "", how.paths, to, None, 0)?;
+    if !look.files.is_empty() {
+        return Err(files_refused(&look.files));
     }
+    if !look.deleted.is_empty() {
+        let message = look.deleted_message();
+        return Err(AppError::Refused(format!("Nothing was updated: {message}")));
+    }
+    Ok(look.seen)
+}
+
+/// Refuses a checkout or `reset --keep` of `target` in `root` with `submodule.recurse` on, where
+/// git moves the submodules checked out too and deletes the repositories in them as
+/// [`before_an_update`] says. Nothing is fetched: git moves none to a commit that is not here, but in
+/// a partial clone, and such a one is [`Seen::NotInside`]. One read of the setting, in process; with it on, of the index,
+/// and with submodules in it of `target`'s gitlinks, then what an update reads of those that move.
+pub(crate) fn refuse_what_a_recursive_move_deletes(root: &str, target: &str) -> AppResult<Seen> {
+    if !git_moves_submodules(root) {
+        return Ok(Seen::All);
+    }
+    crate::trust_nested::before_commits(Path::new(root), &[target], "Nothing was changed")?;
+    let free = crate::trust_nested::is_free(Path::new(root));
+    let mut look = Look::new(root, Mover::Checkout, free);
+    look.level(root, "", None, None, Some(target), 0)?;
+    if look.deleted.is_empty() {
+        return Ok(look.seen);
+    }
+    Err(AppError::Refused(look.deleted_message()))
+}
+
+/// Whether git moves the submodules of `root` too, with a checkout, a reset or a pull
+/// (`submodule.recurse`). With the in-process reads off no git runs to ask where there is none.
+fn git_moves_submodules(root: &str) -> bool {
+    (crate::git::inproc::enabled() || shows_submodules(Path::new(root)))
+        && super::submodule_fetch::updates_submodules(root)
+}
+
+/// Whether something at `root` shows that it has submodules, or a repository embedded in it: a
+/// file, a folder, or the index, which is read here whatever the in-process reads are set to.
+pub(crate) fn shows_submodules(root: &Path) -> bool {
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(root) else {
+        return false;
+    };
+    let objects = crate::trust::Objects {
+        sha1: true,
+        partial: true,
+    };
+    root.join(".gitmodules").is_file()
+        || dirs.git_dir.join("modules").is_dir()
+        || crate::trust::index_gitlinks(root, &dirs, objects)
+            .is_none_or(|gitlinks| !gitlinks.is_empty())
+}
+
+/// Whether git updates the submodules of `root` with a pull, and could delete a repository in one:
+/// one checked out has a repository at a gitlink of its own. The setting, and with it on the index
+/// of `root` and of each submodule, in process.
+pub(super) fn a_pull_may_delete_repositories(root: &str) -> bool {
+    git_moves_submodules(root)
+        && index_gitlinks_with_ids(root).iter().any(|(path, _)| {
+            let folder = Path::new(root).join(path);
+            crate::git::parse::is_path_inside(path)
+                && folder.join(".git").exists()
+                && has_repositories(&folder.to_string_lossy())
+        })
+}
+
+/// Whether a gitlink of the index at `sub` has a repository in its folder.
+pub(crate) fn has_repositories(sub: &str) -> bool {
+    !repositories_at_gitlinks(sub).is_empty()
+}
+
+/// The gitlinks of the index at `sub` with a repository in their folder. The index, in process,
+/// and a look in each such folder.
+fn repositories_at_gitlinks(sub: &str) -> Vec<String> {
+    index_gitlinks_with_ids(sub)
+        .into_iter()
+        .map(|(path, _)| path)
+        .filter(|path| super::working_tree_guard::holds_a_repository_in(sub, path))
+        .collect()
+}
+
+fn files_refused(found: &[(String, Vec<String>)]) -> AppError {
     let submodules: Vec<String> = found.iter().map(|(path, _)| path.clone()).collect();
     let files: Vec<&String> = found.iter().flat_map(|(_, files)| files).collect();
     let (which, holds) = match submodules.as_slice() {
@@ -81,64 +186,406 @@ pub(crate) fn refuse_files_where_git_checks_out(
             )
         }
     };
-    Err(AppError::Refused(format!(
+    AppError::Refused(format!(
         "Nothing was updated: {which} files of yours ({}), which git would write over where \
          the submodule has a file of the same name. Move {holds} elsewhere first, then try again \
          (Delete This Submodule… names them too).",
         super::working_tree_guard::quoted_names(&files)
-    )))
+    ))
 }
 
-/// [`refuse_files_where_git_checks_out`] in the repository at `root`, whose paths start with
-/// `prefix` from the top one: each submodule found with what its folder holds (paths from the
-/// top), in `found`. `moved_to`, for a submodule whose update first checks out another commit
-/// than its HEAD: that commit, whose gitlinks its own update then goes through.
-///
-/// The submodules are the gitlinks git's update goes through: those of the index (git's
-/// `module_list`, whatever `.gitmodules` on disk says: git reads it from the index or `HEAD`
-/// when the file is gone), and those of `moved_to`. `.gitmodules` on disk only gives the names
-/// an update without `--init` needs; a gitlink it does not name counts as taken (counter-review
-/// of code review 2026-12-01b, C2: a nested submodule declared only by the commit git checks out
-/// first, or a `.gitmodules` deleted from the disk, let git write over a file).
-#[allow(clippy::too_many_arguments)]
-fn files_where_git_checks_out(
-    root: &str,
-    prefix: &str,
-    paths: Option<&[String]>,
-    init: bool,
-    recursive: bool,
-    depth: usize,
-    moved_to: Option<&str>,
-    found: &mut Vec<(String, Vec<String>)>,
-) {
-    let indexed = index_gitlinks_with_ids(root);
-    let mut links: Vec<(String, Option<String>)> = match paths {
-        Some(paths) => paths
-            .iter()
-            .map(|path| {
-                let id = indexed
-                    .iter()
-                    .find(|(p, _)| p == path)
-                    .map(|(_, id)| id.clone());
-                (path.clone(), id)
-            })
-            .collect(),
-        None => indexed.into_iter().map(|(p, id)| (p, Some(id))).collect(),
-    };
-    if let Some(commit) = moved_to {
-        for (path, id) in tree_gitlinks(root, commit) {
-            match links.iter_mut().find(|(p, _)| *p == path) {
-                Some(link) => link.1 = Some(id),
-                None => links.push((path, Some(id))),
-            }
+/// What moves the submodules a [`Look`] looks at.
+#[derive(Clone, Copy)]
+enum Mover<'a> {
+    Update(SubmoduleUpdate<'a>),
+    /// `git checkout` or `git reset --keep`, with `submodule.recurse`.
+    Checkout,
+}
+
+/// A submodule that git would move to `commit`, and the repositories in it that go (paths from
+/// the top).
+struct Deleted {
+    submodule: String,
+    commit: String,
+    repositories: Vec<String>,
+}
+
+/// What git would destroy, found before it runs.
+struct Look<'a> {
+    by: Mover<'a>,
+    top: PathBuf,
+    /// The user trusts the repository, and git to go anywhere in it.
+    free: bool,
+    /// Each submodule not checked out, with what its folder holds (paths from the top).
+    files: Vec<(String, Vec<String>)>,
+    deleted: Vec<Deleted>,
+    seen: Seen,
+}
+
+impl<'a> Look<'a> {
+    fn new(root: &str, by: Mover<'a>, free: bool) -> Self {
+        Self {
+            by,
+            top: PathBuf::from(root),
+            free,
+            files: Vec::new(),
+            deleted: Vec::new(),
+            seen: Seen::All,
         }
     }
-    if links.is_empty() {
-        return;
+
+    /// The submodules of the repository at `root`, whose paths start with `prefix` from the top
+    /// one, of `paths` or all; `to`: the commit of those of `paths`. `moved_to`, for a repository
+    /// that is first checked out at another commit than its `HEAD`: that commit, whose gitlinks
+    /// git then goes through.
+    ///
+    /// The submodules are the gitlinks git goes through: those of the index (git's `module_list`,
+    /// whatever `.gitmodules` on disk says: git reads it from the index or `HEAD` when the file is
+    /// gone), and those of `moved_to`. `.gitmodules` on disk only gives the names an update
+    /// without `--init` needs; a gitlink it does not name counts as taken (counter-review of code
+    /// review 2026-12-01b, C2: a nested submodule declared only by the commit git checks out
+    /// first, or a `.gitmodules` deleted from the disk, let git write over a file).
+    fn level(
+        &mut self,
+        root: &str,
+        prefix: &str,
+        paths: Option<&[String]>,
+        to: Option<&str>,
+        moved_to: Option<&str>,
+        depth: usize,
+    ) -> AppResult<()> {
+        let indexed = index_gitlinks_with_ids(root);
+        if indexed.is_empty() && matches!(self.by, Mover::Checkout) {
+            return Ok(());
+        }
+        let tree = match moved_to {
+            Some(commit) => self.gitlinks_of(root, prefix, commit)?,
+            None => Vec::new(),
+        };
+        let links: Vec<(String, Option<String>)> = match (self.by, paths) {
+            // It moves those whose gitlink changes.
+            (Mover::Checkout, _) => tree
+                .into_iter()
+                .filter(|(path, id)| indexed.iter().any(|(p, old)| p == path && old != id))
+                .map(|(path, id)| (path, Some(id)))
+                .collect(),
+            (Mover::Update(_), Some(paths)) => paths
+                .iter()
+                .map(|path| {
+                    let recorded = || indexed.iter().find(|(p, _)| p == path);
+                    let id = to
+                        .map(str::to_string)
+                        .or_else(|| recorded().map(|(_, id)| id.clone()));
+                    (path.clone(), id)
+                })
+                .collect(),
+            (Mover::Update(_), None) => {
+                let mut links: std::collections::BTreeMap<String, Option<String>> =
+                    indexed.into_iter().map(|(p, id)| (p, Some(id))).collect();
+                links.extend(tree.into_iter().map(|(path, id)| (path, Some(id))));
+                links.into_iter().collect()
+            }
+        };
+        if links.is_empty() {
+            return Ok(());
+        }
+        let (init, remote, recursive) = match self.by {
+            Mover::Update(how) => (how.init, how.remote, how.recursive),
+            Mover::Checkout => (false, false, true),
+        };
+        let taken = taken_by_git(root, init);
+        let mut strategies: Option<Strategies> = None;
+        for (path, id) in &links {
+            if !crate::git::parse::is_path_inside(path) || !taken(path) {
+                continue;
+            }
+            let folder = Path::new(root).join(path);
+            if !folder.join(".git").exists() {
+                if matches!(self.by, Mover::Update(_)) {
+                    let held = not_checked_out_contents(root, path);
+                    if !held.is_empty() {
+                        let held = held.into_iter().map(|entry| format!("{prefix}{entry}"));
+                        self.files.push((format!("{prefix}{path}"), held.collect()));
+                    }
+                }
+                continue;
+            }
+            let sub = folder.to_string_lossy().into_owned();
+            let shown = format!("{prefix}{path}");
+            let inside = format!("{shown}/");
+            let deeper = depth < crate::git::parse::NESTED_SUBMODULE_DEPTH;
+            let strategy = match self.by {
+                Mover::Update(how) => strategies
+                    .get_or_insert_with(|| Strategies::read(root, how))
+                    .of(path),
+                Mover::Checkout => Strategy::Checkout,
+            };
+            if strategy == Strategy::None {
+                continue;
+            }
+            if strategy == Strategy::Command {
+                // The user's own, which may take it anywhere; git then goes on into it.
+                if recursive {
+                    self.seen = Seen::NotInside;
+                }
+                continue;
+            }
+            let head = head_of(&sub);
+            let mut moved = id.clone().filter(|id| head.as_ref() != Some(id));
+            let there = if moved.is_some() || remote {
+                repositories_at_gitlinks(&sub)
+            } else {
+                Vec::new()
+            };
+            if !there.is_empty() {
+                moved = self.moves(root, path, &shown, strategy, head.as_deref(), moved)?;
+                if let Some(commit) = &moved {
+                    self.repositories_deleted(&sub, &shown, head.as_deref(), commit, &there)?;
+                    // git's checkout in it goes on into its submodules when its settings say so.
+                    // A merge or a rebase of its does not.
+                    let checkout = matches!(self.by, Mover::Update(_))
+                        && strategy == Strategy::Checkout
+                        && deeper;
+                    if checkout && git_moves_submodules(&sub) {
+                        let by = std::mem::replace(&mut self.by, Mover::Checkout);
+                        let looked = self.level(&sub, &inside, None, None, Some(commit), depth + 1);
+                        self.by = by;
+                        looked?;
+                    }
+                }
+            } else if remote && recursive {
+                // Where it goes is known once git has fetched in it.
+                self.seen = Seen::NotInside;
+                moved = None;
+            }
+            if recursive && deeper {
+                self.level(&sub, &inside, None, None, moved.as_deref(), depth + 1)?;
+            }
+        }
+        Ok(())
     }
-    // Which ones git takes without `--init`: `submodule.<name>.active`, else `submodule.active`,
-    // else whether it is initialized. A name, configuration or pathspec CtrlGit can't read or
-    // match counts as taken: a refusal too many, never a file written over.
+
+    /// The gitlinks of `commit` in the repository at `root`, whose paths start with `prefix`; none,
+    /// and said not seen, when it is not here.
+    fn gitlinks_of(
+        &mut self,
+        root: &str,
+        prefix: &str,
+        commit: &str,
+    ) -> AppResult<Vec<(String, String)>> {
+        // A checkout names a branch.
+        let named = (!super::working_tree_guard::is_full_id(commit)).then(|| {
+            let commit = format!("{commit}^{{commit}}");
+            git_exec(
+                root,
+                &["rev-parse", "--verify", "-q", "--end-of-options", &commit],
+            )
+            .map(|id| id.trim().to_string())
+        });
+        let id = match named {
+            Some(Ok(id)) => id,
+            Some(Err(_)) => String::new(),
+            None => commit.to_string(),
+        };
+        let here = !id.is_empty() && self.is_here(root, prefix, &id)?;
+        let tree = if !here {
+            None
+        } else if let Some(Ok(tree)) = crate::git::inproc::enabled()
+            .then(|| crate::git::inproc_state::commit_gitlinks(root, &id))
+        {
+            Some(tree)
+        } else {
+            self.may_run_git_in(prefix)?;
+            tree_gitlinks(root, &id)
+        };
+        if tree.is_none() {
+            self.seen = Seen::NotInside;
+        }
+        Ok(tree.unwrap_or_default())
+    }
+
+    /// Whether the repository at `root`, shown as `shown`, has `commit`: in process, which
+    /// downloads nothing in a partial clone, else one git.
+    fn is_here(&self, root: &str, shown: &str, commit: &str) -> AppResult<bool> {
+        if crate::git::inproc::enabled()
+            && let Ok(here) = crate::git::inproc_state::has_commit(root, commit)
+        {
+            return Ok(here);
+        }
+        self.may_run_git_in(shown)?;
+        let commit = format!("{commit}^{{commit}}");
+        let quiet = [("GIT_NO_LAZY_FETCH", "1")];
+        Ok(crate::git::exec::git_exec_env(root, &["cat-file", "-e", &commit], &quiet).is_ok())
+    }
+
+    /// The commit git moves the submodule at `path` of `root`, shown as `shown`, to from `head`,
+    /// when it moves it and the commit is here, fetched if need be; `recorded` is the one recorded,
+    /// when it is another than `head`.
+    fn moves(
+        &mut self,
+        root: &str,
+        path: &str,
+        shown: &str,
+        strategy: Strategy,
+        head: Option<&str>,
+        recorded: Option<String>,
+    ) -> AppResult<Option<String>> {
+        let sub = Path::new(root).join(path);
+        let sub = sub.to_string_lossy();
+        let sub = sub.as_ref();
+        let Mover::Update(how) = self.by else {
+            let Some(commit) = recorded else {
+                return Ok(None);
+            };
+            if self.is_here(sub, shown, &commit)? {
+                return Ok(Some(commit));
+            }
+            // A partial clone downloads it when git asks for it.
+            if is_partial_clone(sub) {
+                self.may_run_git_in(shown)?;
+                let object = format!("{commit}^{{commit}}");
+                if git_exec(sub, &["cat-file", "-e", &object]).is_ok() {
+                    return Ok(Some(commit));
+                }
+            }
+            self.seen = Seen::NotInside;
+            return Ok(None);
+        };
+        let failed = |error: AppError| {
+            AppError::Refused(format!(
+                "Nothing was updated: submodule '{shown}' has Git repositories in it, which its new \
+                 commit may delete, and that commit could not be fetched to look at first: {}",
+                super::partial::git_message(&error).trim()
+            ))
+        };
+        // In a repository the user trusts git's own fetch goes on into the submodules in it.
+        let into = self
+            .free
+            .then(|| super::submodule_fetch::fetch_setting(sub));
+        let fetch = |args: &[&str]| {
+            let into = into.as_deref().map_or(vec![], |into| vec!["-c", into]);
+            git_exec(sub, &[&into[..], &["fetch"], args].concat())
+        };
+        let commit = if how.remote {
+            self.may_run_git_in(shown)?;
+            fetch(&[]).map_err(failed)?;
+            match remote_tip(root, sub, own_settings(root, "branch").remove(path)) {
+                Some(tip) => tip,
+                // git finds none either, and moves nothing.
+                None => return Ok(None),
+            }
+        } else {
+            let Some(commit) = recorded else {
+                return Ok(None);
+            };
+            if !self.is_here(sub, shown, &commit)? {
+                // As git: what the branches bring, whether that works or not, then the commit by
+                // its id.
+                self.may_run_git_in(shown)?;
+                let _ = fetch(&[]);
+                if !self.is_here(sub, shown, &commit)? {
+                    fetch(&[&default_remote_of(sub), &commit]).map_err(failed)?;
+                }
+            }
+            commit
+        };
+        if head == Some(commit.as_str()) {
+            return Ok(None);
+        }
+        if matches!(strategy, Strategy::Rebase | Strategy::Merge)
+            && let Some(head) = head
+        {
+            self.may_run_git_in(shown)?;
+            if git_exec(sub, &["merge-base", "--is-ancestor", &commit, head]).is_ok() {
+                return Ok(None);
+            }
+        }
+        Ok(Some(commit))
+    }
+
+    /// Refuses to run git in the submodule at `shown`, a path from the top, when it runs commands
+    /// of its own that the user does not trust, as [`super::submodule_fetch`] keeps out of one: a
+    /// fetch, or a read that a partial clone downloads for.
+    fn may_run_git_in(&self, shown: &str) -> AppResult<()> {
+        let shown = shown.trim_end_matches('/');
+        let runs = !shown.is_empty()
+            && !self.free
+            && !crate::trust_nested::is_free(&self.top.join(shown))
+            && crate::trust_nested::commands_to_enter(&self.top, &[PathBuf::from(shown)])
+                .iter()
+                .any(|commands| !commands.is_empty());
+        if !runs {
+            return Ok(());
+        }
+        let nothing = match self.by {
+            Mover::Update(_) => "The submodules were not updated",
+            Mover::Checkout => "Nothing was changed",
+        };
+        Err(AppError::Refused(format!(
+            "{nothing}: the {} (trust this repository first)",
+            crate::trust_nested::said_of(&[shown])
+        )))
+    }
+
+    /// Takes note of the repositories in the submodule checked out at `sub`, shown as `submodule`,
+    /// that a move from `head` to `commit` deletes; `there`: those at its gitlinks.
+    fn repositories_deleted(
+        &mut self,
+        sub: &str,
+        submodule: &str,
+        head: Option<&str>,
+        commit: &str,
+        there: &[String],
+    ) -> AppResult<()> {
+        let Some(head) = head else {
+            return Ok(());
+        };
+        let found = match crate::git::inproc::enabled()
+            .then(|| crate::git::inproc_state::gitlinks_replaced(sub, head, commit, there))
+        {
+            Some(Ok(found)) => found.into_iter().map(|path| format!("{path}/")).collect(),
+            _ => {
+                self.may_run_git_in(submodule)?;
+                super::working_tree_guard::repositories_a_move_deletes(sub, head, commit)
+                    .unwrap_or_default()
+            }
+        };
+        let said = |deleted: &Deleted| deleted.submodule == submodule && deleted.commit == commit;
+        if !found.is_empty() && !self.deleted.iter().any(said) {
+            self.deleted.push(Deleted {
+                submodule: submodule.to_string(),
+                commit: commit.to_string(),
+                repositories: found
+                    .into_iter()
+                    .map(|path: String| format!("{submodule}/{path}"))
+                    .collect(),
+            });
+        }
+        Ok(())
+    }
+
+    /// The refusal for what a move deletes, submodule by submodule.
+    fn deleted_message(&self) -> String {
+        let messages: Vec<String> = self
+            .deleted
+            .iter()
+            .map(|deleted| {
+                super::working_tree_guard::repositories_deleted(
+                    &deleted.repositories,
+                    &format!("'{}' at {}", deleted.submodule, short_hash(&deleted.commit)),
+                    Some(&deleted.submodule),
+                )
+            })
+            .collect();
+        messages.join(" ")
+    }
+}
+
+/// Which submodules of the repository at `root` git takes without `--init`:
+/// `submodule.<name>.active`, else `submodule.active`, else whether it is initialized; with `init`,
+/// every one. A name, configuration or pathspec CtrlGit can't read or match counts as taken: a
+/// refusal too many, never a file written over.
+pub(super) fn taken_by_git(root: &str, init: bool) -> impl Fn(&str) -> bool {
     let declared = if init {
         Vec::new()
     } else {
@@ -150,7 +597,7 @@ fn files_where_git_checks_out(
             crate::git::parse::submodule_config(root, &names, false, true)
         })
         .flatten();
-    let taken = |path: &str| -> bool {
+    move |path: &str| -> bool {
         if init {
             return true;
         }
@@ -165,41 +612,124 @@ fn files_where_git_checks_out(
             return config.urls.contains_key(name);
         }
         crate::git::submodule_url::is_active(own, &config.active_specs, path) != Some(false)
+    }
+}
+
+/// How `git submodule update` updates a submodule.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Strategy {
+    Checkout,
+    Rebase,
+    Merge,
+    /// It is left where it is, and git does not go into it.
+    None,
+    /// `!…`: a command of the user's own; git then goes on into it.
+    Command,
+}
+
+/// The [`Strategy`] of each submodule of a repository: `submodule.<name>.update`, unless an option
+/// says it.
+pub(super) struct Strategies {
+    of_all: Option<Strategy>,
+    set: HashMap<String, String>,
+}
+
+impl Strategies {
+    pub(super) fn read(root: &str, how: SubmoduleUpdate<'_>) -> Self {
+        let of_all = match how {
+            SubmoduleUpdate { rebase: true, .. } => Some(Strategy::Rebase),
+            SubmoduleUpdate { checkout: true, .. } => Some(Strategy::Checkout),
+            _ => None,
+        };
+        let set = match of_all {
+            Some(_) => HashMap::new(),
+            None => own_settings(root, "update"),
+        };
+        Self { of_all, set }
+    }
+
+    pub(super) fn of(&self, path: &str) -> Strategy {
+        self.of_all
+            .unwrap_or_else(|| match self.set.get(path).map(String::as_str) {
+                Some("none") => Strategy::None,
+                Some("rebase") => Strategy::Rebase,
+                Some("merge") => Strategy::Merge,
+                Some(command) if command.starts_with('!') => Strategy::Command,
+                _ => Strategy::Checkout,
+            })
+    }
+}
+
+/// `submodule.<name>.<what>` of the submodules `.gitmodules` declares in the repository at `root`,
+/// by path: its configuration's, else that of its `.gitmodules`, as git's update reads it.
+fn own_settings(root: &str, what: &str) -> HashMap<String, String> {
+    let Some(listing) = crate::git::parse::gitmodules_listing(root, false) else {
+        return HashMap::new();
     };
-    for (path, id) in &links {
-        if !crate::git::parse::is_path_inside(path) || !taken(path) {
-            continue;
-        }
-        let folder = Path::new(root).join(path);
-        if folder.join(".git").exists() {
-            if recursive && depth < crate::git::parse::NESTED_SUBMODULE_DEPTH {
-                let sub = folder.to_string_lossy().into_owned();
-                let moved = id
-                    .as_deref()
-                    .filter(|id| head_of(&sub).as_deref() != Some(*id));
-                files_where_git_checks_out(
-                    &sub,
-                    &format!("{prefix}{path}/"),
-                    None,
-                    init,
-                    recursive,
-                    depth + 1,
-                    moved,
-                    found,
-                );
+    let declared = crate::git::parse::names_and_paths(&listing);
+    if declared.is_empty() {
+        return HashMap::new();
+    }
+    let keys: Vec<String> = declared
+        .iter()
+        .map(|(name, _)| format!("submodule.{name}.{what}"))
+        .collect();
+    let mut values: HashMap<&str, String> = crate::git::parse::config_z_entries(&listing)
+        .map(|(key, value)| (key, value.to_string()))
+        .collect();
+    let own = crate::git::inproc::enabled()
+        .then(|| crate::git::inproc::config_strings_of(root, &keys).ok())
+        .flatten();
+    let listed;
+    match own {
+        Some(own) => {
+            for (key, value) in keys.iter().zip(own) {
+                if let Some(value) = value {
+                    values.insert(key, value);
+                }
             }
-            continue;
         }
-        let held = not_checked_out_contents(root, path);
-        if !held.is_empty() {
-            found.push((
-                format!("{prefix}{path}"),
-                held.into_iter()
-                    .map(|entry| format!("{prefix}{entry}"))
-                    .collect(),
-            ));
+        None => {
+            let pattern = format!(r"^submodule\..*\.{what}$");
+            listed =
+                git_exec(root, &["config", "-z", "--get-regexp", &pattern]).unwrap_or_default();
+            for (key, value) in crate::git::parse::config_z_entries(&listed) {
+                values.insert(key, value.to_string());
+            }
         }
     }
+    declared
+        .iter()
+        .zip(&keys)
+        .filter_map(|((_, path), key)| Some((path.clone(), values.get(key.as_str())?.clone())))
+        .collect()
+}
+
+/// The commit `git submodule update --remote` takes the submodule at `sub` to, once fetched: the
+/// tip of `branch` on its default remote, the branch checked out in `root` for `.`, the remote's
+/// `HEAD` without one.
+fn remote_tip(root: &str, sub: &str, branch: Option<String>) -> Option<String> {
+    let branch = match branch.as_deref() {
+        Some(".") => crate::git::gitdir::read_head_branch(Path::new(root))?,
+        Some(branch) => branch.to_string(),
+        None => "HEAD".to_string(),
+    };
+    let tip = format!(
+        "refs/remotes/{}/{branch}^{{commit}}",
+        default_remote_of(sub)
+    );
+    git_exec(sub, &["rev-parse", "--verify", "-q", &tip])
+        .ok()
+        .map(|id| id.trim().to_string())
+        .filter(|id| !id.is_empty())
+}
+
+/// The remote git fetches the submodule at `sub` from.
+fn default_remote_of(sub: &str) -> String {
+    crate::git::parse::submodule_config(sub, &[], false, true).map_or_else(
+        || "origin".to_string(),
+        |config| config.remotes.default_remote().0,
+    )
 }
 
 /// Every gitlink of the index at `root` at stage 0, `(path, commit)`: in process, else one `git
@@ -216,11 +746,11 @@ pub(super) fn index_gitlinks_with_ids(root: &str) -> Vec<(String, String)> {
 }
 
 /// The gitlinks of `commit`'s tree in the repository at `root`, `(path, commit)`: one `git
-/// ls-tree -r`; empty when the commit is not there yet (the update fetches it).
-fn tree_gitlinks(root: &str, commit: &str) -> Vec<(String, String)> {
+/// ls-tree -r`; `None` when the commit is not there yet (the update fetches it).
+fn tree_gitlinks(root: &str, commit: &str) -> Option<Vec<(String, String)>> {
     git_exec(root, &["ls-tree", "-r", "-z", commit])
         .map(|out| gitlinks_listed(&out, "commit"))
-        .unwrap_or_default()
+        .ok()
 }
 
 /// The `160000` entries of `git ls-files -s -z` (`<mode> <id> <stage>\t<path>`, `second` the
@@ -244,9 +774,29 @@ fn gitlinks_listed(out: &str, second: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The commit `HEAD` names in the repository at `root`, detached, as git leaves a submodule, or on
+/// a branch with a file of its own: two or three small files, with no repository to open.
+fn head_in_files(root: &str) -> Option<String> {
+    let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root))?;
+    let id = |path: &Path| -> Option<String> {
+        crate::git::gitdir::read_small_text(path).map(|text| text.trim().to_string())
+    };
+    let head = id(&dirs.git_dir.join("HEAD"))?;
+    let named = match head.strip_prefix("ref: ") {
+        Some(branch) if branch.starts_with("refs/heads/") && !branch.contains("..") => {
+            id(&dirs.common_dir.join(branch))?
+        }
+        _ => head,
+    };
+    super::working_tree_guard::is_full_id(&named).then_some(named)
+}
+
 /// The commit checked out in the repository at `root`, `None` on an unborn branch or when it
 /// can't be read.
-fn head_of(root: &str) -> Option<String> {
+pub(super) fn head_of(root: &str) -> Option<String> {
+    if let Some(id) = head_in_files(root) {
+        return Some(id);
+    }
     if crate::git::inproc::enabled()
         && let Ok(head) = crate::git::inproc_state::head_commit(root)
     {
