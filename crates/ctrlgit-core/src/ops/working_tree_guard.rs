@@ -2652,6 +2652,61 @@ impl<'r> IgnoredFolders<'r> {
     }
 }
 
+/// Of `lost`, the files a discard throws away, what the `.gitignore` files of the last commit ignore:
+/// a folder they ignore named whole. Read only when a `.gitignore` is in `lost`, so in a discard
+/// that takes one back; in process, and nothing named when that can't be read.
+pub(super) fn no_longer_ignored(root: &str, lost: &[String]) -> Vec<String> {
+    let is_rules = |path: &String| {
+        let name = path.rsplit('/').next();
+        name.is_some_and(|name| name.eq_ignore_ascii_case(".gitignore"))
+    };
+    if !lost.iter().any(is_rules) {
+        return Vec::new();
+    }
+    let ignored = |repo: &crate::git::inproc::Repo| -> Option<Vec<String>> {
+        let committed = repo
+            .index_from_tree(&repo.head_tree_id_or_empty().ok()?)
+            .ok()?;
+        let source = gix::worktree::stack::state::ignore::Source::IdMapping;
+        let mut rules = repo.excludes(&committed, None, source).ok()?;
+        let mut ignores = |path: &str, mode| {
+            let there = rules.at_entry(path, Some(mode));
+            there.is_ok_and(|there| there.is_excluded())
+        };
+        let mut found = BTreeSet::new();
+        let mut looked_at: HashMap<&str, bool> = HashMap::new();
+        for path in lost {
+            let folder = path
+                .match_indices('/')
+                .map(|(at, _)| &path[..=at])
+                .find(|folder| {
+                    *looked_at
+                        .entry(folder)
+                        .or_insert_with(|| ignores(folder, gix::index::entry::Mode::DIR))
+                });
+            let is_there = || committed.entry_by_path(path.as_str().into()).is_some();
+            if let Some(folder) = folder {
+                if !is_there() {
+                    found.insert(folder.to_string());
+                }
+            } else if !path.ends_with('/')
+                && ignores(path, gix::index::entry::Mode::FILE)
+                && !is_there()
+            {
+                found.insert(path.clone());
+            }
+        }
+        Some(found.into_iter().collect())
+    };
+    crate::git::inproc::open(root)
+        .ok()
+        .and_then(|repo| ignored(&repo))
+        .unwrap_or_else(|| {
+            log::debug!("the last commit's ignore rules could not be read in {root}");
+            Vec::new()
+        })
+}
+
 /// Whether `git clean -fd` keeps the folder `dir` that holds a `.git` as a repository: git's
 /// `is_nonbare_repository_dir` (Git 2.55, `setup.c`), with `read_gitfile_gently` as git reads a
 /// `.git` file: its links followed; a folder (or a link to one) that is a Git directory
