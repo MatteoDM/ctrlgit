@@ -1,6 +1,6 @@
 # Studio della fase 2 della 0.36: un'azione interrotta a metà
 
-Stato: deciso da Matteo il 25/12/2026, **sì ai quattro consigli** ([in fondo](#le-domande-per-matteo)); il codice è in corso, un commit per passo. È la fase 2 del [piano per radici](PIANO_PER_RADICI.md);
+Stato: deciso da Matteo il 25/12/2026, **sì ai quattro consigli** ([in fondo](#le-domande-per-matteo)); **fatta** lo stesso giorno, tutti e sette i passi ([com'è andata](#comè-andata)). È la fase 2 del [piano per radici](PIANO_PER_RADICI.md);
 le schede dei difetti sono nella [caccia](CACCIA_PERDITE_DATI_0.35.md). Codice letto e provato su `702190f6`. Una contro-revisione indipendente ha provato a smentirlo: ciò che ha trovato è
 già corretto qui (vedi [in fondo](#che-cosa-ha-cambiato-la-contro-revisione)).
 
@@ -325,6 +325,29 @@ essi hanno messo il lavoro.
 - Le voci segnate *letto* nella tabella, la causa D con file binari e con la lettura dei nomi dalla patch.
 - **Un file salvato dall'utente mentre `git apply` lavora**: non provato.
 - **Il passo 7**: la contro-revisione non l'ha guardato.
+
+## Com'è andata
+
+Tutti e sette i passi, un commit ciascuno. Che cosa è diverso da come era scritto qui:
+- **BIGREPO-5**: invece di rimettere la configurazione, CtrlGit guarda prima se un altro git tiene l'indice, e non comincia;
+- **i file tenuti (causa D)**: un secondo nome cambia l'ora di modifica dell'inode, e `git apply --index` e `--3way` rifiutavano ogni
+  file fermo da più di un secondo. L'ha trovato la suite, prima dell'unione: per quei comandi git ora non guarda quell'ora;
+- **RESET-8 a** costa un processo di git in più, solo quando un *Hard Reset* ha qualcosa da mettere nel Cestino;
+- **FORGEHOOKS-9**: un checkout fallito chiede solo se i file di git ci sono davvero, letti su un thread;
+- **RESTOREFILE-9 e RESET-8 b**: i file già cambiati li legge il core con un `git diff`, solo dopo un errore.
+
+Due contro-revisori indipendenti, in due giri, hanno trovato difetti che i test non vedevano, quasi tutti nelle correzioni stesse:
+- *Continue* rimetteva nel ramo un commit che l'utente aveva tolto dalla lista, raddoppiava un commit già fatto nello stesso secondo, e
+  si spegneva a una fermata normale; un ramo impilato poteva sparire;
+- un *Hard Reset* mai cominciato attribuiva a git le modifiche dell'utente, e consigliava di scartarle;
+- con un hook `post-checkout` presente, un ripristino fallito era detto fatto;
+- la correzione di uno di questi toglieva uno stash che teneva l'unica copia di una modifica: trovato al secondo giro.
+
+Tutti corretti, quasi tutti con un test. Il rebase è provato uccidendo git prima di ogni sua scrittura, in dieci rebase diversi e con
+quattro versioni di git (2.39, 2.42, 2.45, 2.56).
+
+**Resta, in [roadmap](../ROADMAP.md)**: un punto di pochi microsecondi subito dopo un `exec`, due strade in cui *Abort* o *Continue* si
+fermano senza perdere niente, BIGREPO-8 e LFS-3.
 
 ## Che cosa ha cambiato la contro-revisione
 
