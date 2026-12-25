@@ -66,7 +66,7 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 | Fase | Che cosa | Radice | Taglia | Stato |
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | Un merge o un rebase fermo non si chiude per sbaglio | R6, R5 | M–L | fatta: 25/12/2026, vedi sotto |
-| 2 | Un'azione interrotta a metà rimette le modifiche, o dice dove sono | a sé | da studiare | da fare |
+| 2 | Un'azione interrotta a metà rimette le modifiche, o dice dove sono | a sé | L | studiata il 25/12/2026 ([`STUDIO_FASE2_0.36.md`](STUDIO_FASE2_0.36.md)), in attesa delle risposte |
 | 3 | Chi scarta o riscrive si ferma se non ha potuto leggere | R2 | M | da fare |
 | 4 | Lo stage di righe non cambia un byte che non hai scelto | a sé | da studiare | da fare |
 | 5 | Le perdite che nessuno guarda e nessuna decisione copre | R5 | M–L | da fare |
