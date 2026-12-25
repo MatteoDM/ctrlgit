@@ -49,6 +49,7 @@ pub mod trust_nested;
 pub mod types;
 pub mod update_check;
 pub mod watcher;
+pub mod whole_files;
 mod worker_pool;
 
 pub use bisect::*;

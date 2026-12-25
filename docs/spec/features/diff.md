@@ -854,7 +854,9 @@ endings and byte order mark.
 - **Reads**: the file, at most 1 MB (`MAX_EDITABLE_BYTES`), only as a regular file inside the repository; before a
   save, the file again to compare it with what was read.
 - **Plan**: no git command; the file is written through the handle it was opened with (a link put in its place since
-  is never followed).
+  is never followed), whole or as it was (rule R9.9, `whole_files::overwrite`): a copy of the new text first, in the Git
+  directory (`ctrlgit-saving/`, read by its user alone), which finds a full disk before the file is touched; then the file,
+  never emptied, its old bytes back when that fails. Its permissions, its other names and the link to it stay.
 - **Thread**: window; open and save read or write at most 1 MB once per click.
 - **Danger**: None. A save over a change another program made asks first (*File Changed on Disk*); leaving the
   repository or quitting with edits not saved asks first.
@@ -862,7 +864,8 @@ endings and byte order mark.
 - **After**: *Saved '<path>'*; the file view is read again, the repository refreshed and the diff read again.
 - **Refuses**: the palette's *Open a file of the working tree first*; *'<path>' is too large to edit here (N KB).*;
   *'<path>' is not UTF-8 text: edit it in another editor.*; *'<path>' is a binary file.*; *Could not save '<path>':
-  <error>*; *'<path>' is a symbolic link to a file that is not there: not saved.*; a link leading out of the repository
+  <error>. The file is as it was.* (or *… The file is not whole any more: your text is in '<copy>'*, when not even its old
+  bytes go back); the copy a CtrlGit killed as it saved left is named when the repository opens; *'<path>' is a symbolic link to a file that is not there: not saved.*; a link leading out of the repository
   *…: not saved.*
 - **Settings**: `ctrlgit.diff.wordWrap`, `ctrlgit.editor.fontSize`, `ctrlgit.editor.tabSize`. Not
   `ctrlgit.editor.lineEnding`: a file keeps its own line endings, as other editors keep an existing file's and apply
@@ -870,7 +873,12 @@ endings and byte order mark.
   (decision of 18/12/2026, 0.34 plan, phase 5).
 - **Uses**: `diff.file-view`, `diff.find`, `diff.syntax-highlighting`, `diff.overview-ruler`, `diff.step-file`,
   `repo.refresh`.
-- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_the_file_of_a_diff_is_edited_completed_and_saved`,
+- **Tested by**: `crates/ctrlgit-core/tests/whole_files.rs::editor_save__on_a_full_disk_keeps_the_file`,
+  `whole_files.rs::editor_save__keeps_mode_and_links`,
+  `whole_files.rs::editor_save__writes_a_file_another_program_reads` (Windows),
+  `ctrlgit-ui/src/app/e2e_tests/file_views.rs::diff_edit_file__e2e_a_save_with_no_room_keeps_the_file_and_the_text`,
+  `file_views.rs::diff_edit_file__e2e_the_copy_of_a_save_cut_by_a_crash_is_said_on_opening`,
+  `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_the_file_of_a_diff_is_edited_completed_and_saved`,
   `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_save_asks_before_writing_over_a_change_made_outside`,
   `…/changes.rs::e2e_file_menus_name_the_built_in_and_the_external_editor`,
   `ctrlgit-ui/src/inspector/code_editor.rs::a_save_keeps_mixed_line_endings_and_the_byte_order_mark`,

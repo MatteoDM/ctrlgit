@@ -139,7 +139,8 @@ commits again), a merge as its changes against its first parent, a stash as its 
 - **Refuses**: "Failed to export patch: …", among them "Commit revision cannot be empty", "The merge <id> changes
   nothing against its first parent: there is no patch to write" (no file is written).
 - **Uses**: `patch.apply`, `stash.export-patch`, `reflog.show`.
-- **Tested by**: `ctrlgit-core/tests/patch_files.rs::a_commit_round_trips_through_format_patch_and_am_the_root_commit_too`,
+- **Tested by**: `ctrlgit-core/tests/whole_files.rs::export_patch__in_a_folder_replaces_the_one_of_its_name`,
+  `ctrlgit-core/tests/patch_files.rs::a_commit_round_trips_through_format_patch_and_am_the_root_commit_too`,
   `ctrlgit-core/tests/patch_files.rs::a_merge_is_exported_as_its_changes_against_its_first_parent`,
   `ctrlgit-core/tests/patch_files.rs::every_export_is_a_patch_git_applies_whatever_the_diff_configuration`,
   `ctrlgit-core/tests/patch_files.rs::a_relative_destination_is_in_the_repository_not_where_the_app_was_started`,
@@ -222,7 +223,8 @@ choice.
   default) or "Tarball (.tar.gz)", *Archive root prefix (optional):* (`<repo>-<target>/`), *Output archive destination
   path:* (`<repo>-<target>.zip` in the repository's top folder, `/` of the target as `-`); **Export Archive**, enabled
   with a target and a path.
-- **Plan**: `git archive --format=zip|tar.gz|tar --output=<path> [--prefix=<prefix>/] <target>` (the format from the
+- **Plan**: `git archive --format=zip|tar.gz|tar --output=<a file beside path> [--prefix=<prefix>/] <target>`, then the
+  file takes the place of `<path>`: refused, the archive already there stays as it was (rule R9.9) (the format from the
   path's extension: `.tar.gz` or `.tgz`, `.tar`, else zip). A relative path is under the repository's top folder, as
   for a patch; its folder is created there first.
 - **Thread**: background, a queued job (*Exporting archive to '<path>'*).
@@ -232,7 +234,8 @@ choice.
 - **Refuses**: palette: "The repository has no commit yet". "Failed to export archive: Tree-ish revision cannot be
   empty"; git's refusal of an unknown target.
 - **Uses**: `graph.select-commit`, `reflog.show`.
-- **Tested by**: `ctrlgit-core/tests/test_repo.rs::test_patch_and_archive_ops`,
+- **Tested by**: `ctrlgit-core/tests/whole_files.rs::export_archive__refused_keeps_the_one_there`,
+  `ctrlgit-core/tests/test_repo.rs::test_patch_and_archive_ops`,
   `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`,
   `ctrlgit-core/tests/patch_files.rs::patch_export_archive__a_relative_destination_is_written_under_the_repository`,
   `crates/ctrlgit-core/tests/branch_ops.rs::patch_export_archive__a_branch_beside_a_tag_of_its_name_archives_the_branch`.

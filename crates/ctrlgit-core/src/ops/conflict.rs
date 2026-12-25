@@ -808,7 +808,8 @@ pub fn save_conflict_resolution_with(
     let existing = crate::contained::read_regular_file_within(root, path, DIFF_SIZE_LIMIT)
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-    std::fs::write(&full_path, line_ending.apply(content, existing.as_deref()))?;
+    let text = line_ending.apply(content, existing.as_deref());
+    crate::whole_files::write(root, &full_path, text.as_bytes())?;
     mark_conflict_resolved(root, path)
 }
 

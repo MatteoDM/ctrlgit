@@ -34,6 +34,9 @@ and stops if the section is missing.
   on with the next one, said *completed*, and the commit was only in the Reflog. It now applies that commit again. Where
   that is not safe (inside a squash, a fixup or a merge the rebase makes again) *Continue* and *Skip* are off, and *Abort*
   goes back. *Continue* also said *completed* for a rebase stopped before its first commit, which had moved nothing.
+- **A save or an export that fails leaves the file as it was**: with the disk full, the editor, the merge tool, *Add to
+  .gitignore*, *Export Patch* and *Save This Version As* cut the file already there, and the next save laid it to another program.
+  *Export Archive* with a mistyped revision emptied the archive it was to replace.
 - **A pull, a merge or a rebase that fails before it begins gives your uncommitted changes back**: a file another program
   holds open, a filter that fails, **Cancel**. They go back in the files, or in the list of stashes when Git had already
   changed some, and the message says which. Git had set them aside where no list shows them, and nothing said so.

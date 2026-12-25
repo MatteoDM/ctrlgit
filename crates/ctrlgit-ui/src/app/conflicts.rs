@@ -277,6 +277,15 @@ impl CtrlGitApp {
             return;
         }
         self.put_back_due.remove(&root);
+        // A CtrlGit killed as it saved a file: said, never put back by itself, as the file may have
+        // been changed since.
+        if let Some(copy) = ctrlgit_core::whole_files::left(&root).first() {
+            self.status_after_refresh = Some(self.after_read(format!(
+                "CtrlGit was closed while it saved a file, which may not be whole: what it was \
+                 saving is in '{}'. Delete that copy once you have looked",
+                copy.display()
+            )));
+        }
         if !ctrlgit_core::has_set_aside(&root) {
             return;
         }

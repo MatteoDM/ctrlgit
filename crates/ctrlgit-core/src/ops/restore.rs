@@ -382,6 +382,6 @@ pub fn save_file_at_revision(
         }
     }
     let bytes = git_exec_bytes(root, &["cat-file", "--filters", &format!("{rev}:{path}")])?;
-    std::fs::write(destination, bytes)
+    crate::whole_files::export(destination, &bytes)
         .map_err(|e| AppError::General(format!("Could not write '{}': {e}", destination.display())))
 }

@@ -598,7 +598,7 @@ fn write_patch(path: &Path, patch: &[u8]) -> AppResult<PathBuf> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, patch)?;
+    crate::whole_files::export(path, patch)?;
     Ok(path.to_path_buf())
 }
 
@@ -624,16 +624,9 @@ pub fn export_commit_patch(root: &str, rev: &str, output_path: &Path) -> AppResu
     let (patch, file_name) = match patch_kind(root, &parents)? {
         CommitPatchKind::Commit => {
             if output_path.is_dir() {
-                let folder = output_path.to_string_lossy();
-                let written = git_exec(root, &format_patch_args(&hash, &["-o", &folder]))?;
-                return written
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-                    .map(|line| in_repository(root, Path::new(line)))
-                    .ok_or_else(|| {
-                        AppError::General(format!("git format-patch wrote no patch of {short}"))
-                    });
+                return export_named_by_git(root, &hash, &output_path)?.ok_or_else(|| {
+                    AppError::General(format!("git format-patch wrote no patch of {short}"))
+                });
             }
             let patch = git_exec_bytes(root, &format_patch_args(&hash, &["--stdout"]))?;
             (patch, format!("{short}.patch"))
@@ -678,6 +671,31 @@ pub fn export_commit_patch(root: &str, rev: &str, output_path: &Path) -> AppResu
         output_path
     };
     write_patch(&target, &patch)
+}
+
+/// The patch of `hash` in `folder`, under the name `git format-patch -o` gives it: written by git in a
+/// folder of its own there, as git empties a file of that name before it writes it. `None` when git
+/// wrote none.
+fn export_named_by_git(root: &str, hash: &str, folder: &Path) -> AppResult<Option<PathBuf>> {
+    let own = folder.join(format!(".ctrlgit-patch-{}", std::process::id()));
+    let written = (|| {
+        std::fs::create_dir_all(&own)?;
+        let out = own.to_string_lossy();
+        let written = git_exec(root, &format_patch_args(hash, &["-o", &out]))?;
+        let Some(name) = written
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .and_then(|line| Path::new(line).file_name())
+        else {
+            return Ok(None);
+        };
+        let target = folder.join(name);
+        crate::whole_files::export(&target, &std::fs::read(own.join(name))?)?;
+        Ok(Some(target))
+    })();
+    let _ = std::fs::remove_dir_all(&own);
+    written
 }
 
 /// A copy of the index for a git command that may change it, deleted when dropped: the user's
@@ -1344,11 +1362,7 @@ pub fn export_archive(
         "zip"
     };
 
-    let mut args = vec![
-        "archive".to_string(),
-        format!("--format={fmt}"),
-        format!("--output={out_str}"),
-    ];
+    let mut args = vec!["archive".to_string(), format!("--format={fmt}")];
     if let Some(pfx) = prefix {
         let p = pfx.trim();
         if !p.is_empty() {
@@ -1363,6 +1377,10 @@ pub fn export_archive(
     // A branch is the branch, not a tag of its name, which `git archive b` takes first.
     args.push(super::named_revision(root, tree_ish));
 
-    git_exec(root, &args)?;
+    // git empties the file it is given before it looks at the revision (EDITOR-5).
+    crate::whole_files::export_with(&output_path, |beside| {
+        args.insert(1, format!("--output={}", beside.to_string_lossy()));
+        git_exec(root, &args).map(|_| ())
+    })?;
     Ok(output_path)
 }

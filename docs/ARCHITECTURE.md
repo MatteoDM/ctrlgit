@@ -121,6 +121,7 @@ ctrlgit/
     │   │   │   └── *tests.rs     # Unit tests (tests, platform_tests, editor_name_tests, rerere_and_lfs_tests)
     │   │   ├── perf_report.rs    # The Performance Report's reads: status in process and with git status, the system, the antivirus
     │   │   ├── prefetch.rs       # Reads ahead of the click: diffs of the selected commit, details around it
+    │   │   ├── whole_files.rs    # The user's files written whole or left as they were: the editor, the merge tool, exports
     │   │   ├── remote_tags.rs    # Tags published on remotes, listed after every fetch and cached
     │   │   ├── repo.rs           # State assembler, incremental refresh, history pages
     │   │   ├── secrets.rs        # Forge tokens and AI keys of Settings, in memory and in the system keychain

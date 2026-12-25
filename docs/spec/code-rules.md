@@ -275,6 +275,11 @@ commands.
   `MERGE_TREE_GIT` (2.38) and `MAINTENANCE_GIT` (2.30) are below the oldest tested git and stay by the exception:
   they make a git below it say what it lacks (D17) instead of failing, as do `git init -b` (2.28, recognised from
   git's message) and the stash of staged files only (2.35, from git's error).*
+- **R9.9** A file of the user's (one the editor or the merge tool saves, a `.gitignore`, a file exported) is written
+  through `ctrlgit_core::whole_files`: whole, or as it was. `fs::write` empties it first, and a full disk then leaves
+  neither text. A file of the working tree keeps its place (a rename over it is refused by Windows where another program
+  reads it, and loses its permissions); one exported is written beside and renamed. *Source: the study of phase 2 of the
+  0.36.* *Enforced: `cargo test -p ctrlgit-core --test whole_files` (`every_file_of_the_users_is_written_whole`).*
 
 ## 10. User interface
 

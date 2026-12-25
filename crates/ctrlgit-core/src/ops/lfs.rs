@@ -480,7 +480,7 @@ pub fn lfs_untrack(root: &str, pattern: &str) -> AppResult<String> {
         let Some(kept) = without_lfs_pattern(&content, pattern, only_quoted) else {
             return Ok(false);
         };
-        std::fs::write(&file, kept)?;
+        crate::whole_files::write(root, &file, &kept)?;
         Ok(true)
     };
     if !take_out(true)? {
