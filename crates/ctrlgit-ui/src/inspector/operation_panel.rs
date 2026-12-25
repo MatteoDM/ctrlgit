@@ -243,7 +243,8 @@ pub fn stopped_without_conflicts(repo: &RepoState) -> bool {
 pub(crate) const COMMIT_AT_THE_STOP: &str = "Commit staged changes, stay here";
 
 /// Why *Continue* is off for a rebase [`half_made`].
-pub(crate) const NOTHING_TO_CONTINUE: &str = "There is nothing to continue: Abort ends it";
+pub(crate) const NOTHING_TO_CONTINUE: &str =
+    "Git was stopped where this rebase can't go on: Abort ends it";
 
 /// What is said instead of *All conflicts resolved* where that may be false. Whether git merged
 /// anything of a patch can't be told once nothing is in conflict (git keeps the records of
@@ -262,6 +263,19 @@ pub(crate) fn not_resolved(repo: &RepoState) -> Option<String> {
                 .to_string()
         });
     }
+    if let Some(commit) = applied_again(repo) {
+        return Some(if repo.working.staged.is_empty() {
+            format!(
+                "Git was stopped while it was applying commit {commit}: it is not in the branch yet. \
+                 Discard the files it left, if any, then Continue applies it again."
+            )
+        } else {
+            format!(
+                "Git was stopped before it had committed {commit}, whose changes are staged: Continue \
+                 commits them."
+            )
+        });
+    }
     detail.leaves_commit_out.then(|| {
         format!(
             "Nothing is staged for commit {}: going on leaves it out of the branch.",
@@ -275,7 +289,21 @@ pub(crate) fn not_resolved(repo: &RepoState) -> Option<String> {
 pub(crate) fn half_made(repo: &RepoState) -> bool {
     repo.operation_detail
         .as_ref()
-        .is_some_and(|detail| detail.half_made)
+        .is_some_and(|detail| detail.half_made || cut_for_good(repo).is_some())
+}
+
+/// Why a rebase git was stopped in neither continues nor skips (`OperationDetail::cut_at`).
+fn cut_for_good(repo: &RepoState) -> Option<String> {
+    let cut = repo.operation_detail.as_ref()?.cut_at.as_ref()?;
+    ctrlgit_core::ops::cut_for_good(cut)
+}
+
+/// The commit git was stopped in as it applied it, which *Continue* applies again.
+pub(crate) fn applied_again(repo: &RepoState) -> Option<&str> {
+    match repo.operation_detail.as_ref()?.cut_at.as_ref()? {
+        ctrlgit_core::types::CutAt::Commit(commit) => Some(commit),
+        _ => None,
+    }
 }
 
 /// Whether the step the operation in `repo` stopped at has nothing to resolve and never had: a
@@ -729,7 +757,11 @@ pub fn render_operation_panel(
             // `horizontal`, as tall as its buttons: a `left_to_right` layout would take the
             // whole height left and keep the panel as tall as it ever was.
             let buttons = |ui: &mut egui::Ui| {
-                let can_finish = conflicts.is_empty() && !half_made(repo) && !state.operation_summary.trim().is_empty();
+                // A commit applied again keeps its message: none to write.
+                let needs_message = applied_again(repo).is_none() || !repo.working.staged.is_empty();
+                let can_finish = conflicts.is_empty()
+                    && !half_made(repo)
+                    && (!needs_message || !state.operation_summary.trim().is_empty());
                 let finish = primary_button(ui, &finish_label, can_finish, width).on_disabled_hover_text(
                     if half_made(repo) {
                         NOTHING_TO_CONTINUE
@@ -817,8 +849,11 @@ pub fn render_operation_panel(
                     let conflicts_open = header.open;
                     // What is left to do stays said, the list closed or not.
                     if half_made(repo) {
+                        let why = cut_for_good(repo).unwrap_or_else(|| {
+                            "Git has written down only a part of this rebase. Abort ends it.".to_string()
+                        });
                         ui.label(
-                            egui::RichText::new("Git has written down only a part of this rebase. If nothing is running it any more, Abort ends it.")
+                            egui::RichText::new(format!("{why} If a terminal is still running it, let it finish."))
                                 .font(font_small())
                                 .color(warning()),
                         );

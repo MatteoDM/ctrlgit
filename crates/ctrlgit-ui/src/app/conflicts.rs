@@ -354,6 +354,9 @@ impl CtrlGitApp {
         let status = match conflict_count {
             _ if half_made => "under way, or interrupted".to_string(),
             0 if hook_stopped => "stopped by a hook".to_string(),
+            0 if let Some(commit) = crate::inspector::operation_panel::applied_again(repo) => {
+                format!("stopped while applying {commit}")
+            }
             0 if stopped_for_the_user => {
                 match repo
                     .operation_detail
@@ -387,7 +390,9 @@ impl CtrlGitApp {
             (Some((_, subtitle, _)), None) => format!("{subtitle} · {status}"),
             (None, _) => status,
         };
-        let tone = if conflict_count > 0 || hook_stopped || half_made {
+        let applied_again = crate::inspector::operation_panel::applied_again(repo)
+            .is_some_and(|_| repo.working.staged.is_empty());
+        let tone = if conflict_count > 0 || hook_stopped || half_made || applied_again {
             warning()
         } else {
             success()
@@ -451,6 +456,8 @@ impl CtrlGitApp {
                                         format!("{summary}\n\n{desc}")
                                     };
                                     self.continue_operation(kind, Some(message), false);
+                                } else if applied_again {
+                                    self.continue_operation(kind, None, false);
                                 } else {
                                     self.show_operation_panel_for_its_summary();
                                     self.set_status("Enter a commit summary in the panel to continue");

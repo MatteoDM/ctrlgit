@@ -691,6 +691,17 @@ pub struct ConflictFile {
     pub resolvable: Vec<String>,
 }
 
+/// Where a rebase was cut, not stopped by git itself ([`OperationDetail::cut_at`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CutAt {
+    /// On its way to the commit it goes on, the branch still checked out: no step was begun.
+    TheBase,
+    /// Applying this commit (its short id), which is not in the branch: *Continue* applies it again.
+    Commit(String),
+    /// In a step that cannot be done again for sure (`squash`, `fixup`, `merge`, `reset`): the command.
+    Step(String),
+}
+
 /// What an in-progress merge, rebase, cherry-pick or revert is doing, for the conflict panel.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct OperationDetail {
@@ -768,6 +779,10 @@ pub struct OperationDetail {
     /// (`git::gitdir::rebase_half_made`).
     #[serde(default)]
     pub half_made: bool,
+    /// Where git was stopped in the rebase, when it did not stop by itself (*Cancel*, CtrlGit closed,
+    /// a crash): its *Continue* then leaves a step out and says nothing.
+    #[serde(rename = "cutAt", default)]
+    pub cut_at: Option<CutAt>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

@@ -256,12 +256,19 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         _ => "MERGE_HEAD",
     };
     let (current_step, total_steps) = operation_steps(root, &git_dir, kind);
+    let cut_at = (kind == "rebase").then(|| cut_at(root, &git_dir)).flatten();
+    let commit = match &cut_at {
+        // `REBASE_HEAD` is an earlier stop's, if any.
+        Some(CutAt::Commit(commit)) => Some(commit.clone()),
+        Some(_) => None,
+        None => short_hash(root, stopped_at),
+    };
     Some(OperationDetail {
         kind: kind.to_string(),
         source,
         target,
         message,
-        commit: short_hash(root, stopped_at),
+        commit,
         current_step,
         total_steps,
         dropping: kind == "rebase" && crate::interactive_rebase::is_drop_in_progress(&git_dir),
@@ -279,6 +286,7 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         waits_for_user: kind == "rebase" && (reword.is_some() || rebase_waits_for_user(&git_dir)),
         leaves_the_bisect_on: crate::bisect::goes_on_beside(&git_dir),
         half_made: kind == "rebase" && crate::git::gitdir::rebase_half_made(&git_dir),
+        cut_at,
     })
 }
 
@@ -648,6 +656,9 @@ fn continue_operation_with(
     if kind == "rebase" && rebase_half_made(root) {
         return Err(AppError::Refused(cannot_go_on("Nothing was continued")));
     }
+    if kind == "rebase" {
+        go_on_from_where_it_was_cut(root, "Nothing was continued")?;
+    }
     if kind == "rebase" && step_applied(root) && commit_split(root) && has_staged_changes(root) {
         return Err(AppError::Refused(
             "Nothing was continued: the commit was taken apart (or another one made) at this stop, \
@@ -843,6 +854,210 @@ fn continue_operation_with(
     Ok(())
 }
 
+/// Where the rebase in Git directory `git_dir` was cut, when git did not stop by itself: killed by
+/// *Cancel*, by CtrlGit closed, by a crash. A rebase a terminal is running looks the same.
+///
+/// git writes a step in `done` before it does it, and `--continue` goes on with the next: the commit
+/// leaves the branch without a word, or a merge with all its side (2.35 to 2.56, the same). At a stop
+/// of its own it writes `message`, `stopped-sha` or `amend`, puts the step back at the top of the
+/// todo list (a pick it could not start, or, before 2.56, one whose commit a hook refused), or is at
+/// a `break` or a failed `exec`; a pick done is in `rewritten-list` or `rewritten-pending`. Files alone, and one
+/// `git log` when a pick is the last step and none of these is there.
+pub(crate) fn cut_at(root: &str, git_dir: &Path) -> Option<CutAt> {
+    let merge = git_dir.join("rebase-merge");
+    if !merge.is_dir() || crate::git::gitdir::rebase_half_made(git_dir) {
+        return None;
+    }
+    let there = |name: &str| merge.join(name).exists();
+    if ["stopped-sha", "message", "amend"]
+        .iter()
+        .any(|name| there(name))
+    {
+        return None;
+    }
+    let read = |name: &str| std::fs::read_to_string(merge.join(name)).unwrap_or_default();
+    let (done, todo) = (read("done"), read("git-rebase-todo"));
+    // git detaches `HEAD` before its first step, and checks the branch out again after the last one:
+    // with steps to do, it never got to the commit it goes on.
+    if todo_commands(&todo).next().is_some() && current_branch_name(root).is_some() {
+        return Some(CutAt::TheBase);
+    }
+    let (_, last) = todo_commands(&done).last()?;
+    let last = last.trim();
+    let command = last.split_whitespace().next()?;
+    let again = todo_commands(&todo)
+        .next()
+        .is_some_and(|(_, next)| same_step(last, next.trim()));
+    if again {
+        return None;
+    }
+    let Some((_, commit)) = pick_of(last) else {
+        let cannot_be_told = matches!(
+            command,
+            "squash" | "s" | "fixup" | "f" | "merge" | "m" | "reset" | "t"
+        );
+        // Done, it leaves its own mark: a reset, the `HEAD` it names; a squash or a fixup, its
+        // commit among those rewritten.
+        let squashed = matches!(command, "squash" | "s" | "fixup" | "f")
+            && last
+                .split_whitespace()
+                .skip(1)
+                .find(|word| !word.starts_with('-'))
+                .is_some_and(|commit| is_rewritten(&merge, commit));
+        return (cannot_be_told && !squashed).then(|| CutAt::Step(command.to_string()));
+    };
+    if is_rewritten(&merge, commit) || moved_since(root, &merge.join("done")) {
+        return None;
+    }
+    Some(CutAt::Commit(
+        short_hash(root, commit).unwrap_or_else(|| commit.to_string()),
+    ))
+}
+
+/// Whether the rebase whose folder is `merge` has written `commit` again: in the branch, or to be
+/// melded with the next one.
+fn is_rewritten(merge: &Path, commit: &str) -> bool {
+    ["rewritten-list", "rewritten-pending"].iter().any(|name| {
+        std::fs::read_to_string(merge.join(name)).is_ok_and(|text| {
+            text.lines()
+                .filter_map(|line| line.split_whitespace().next())
+                .any(|rewritten| same_commit(rewritten, commit))
+        })
+    })
+}
+
+/// Whether two lines of a todo list are the same step, their ids abbreviated or not.
+fn same_step(a: &str, b: &str) -> bool {
+    if a == b {
+        return true;
+    }
+    let commit = |line: &str| {
+        line.split_whitespace()
+            .skip(1)
+            .find(|word| word.len() >= 4 && word.bytes().all(|byte| byte.is_ascii_hexdigit()))
+            .map(str::to_string)
+    };
+    a.split_whitespace().next() == b.split_whitespace().next()
+        && matches!((commit(a), commit(b)), (Some(a), Some(b)) if same_commit(&a, &b))
+}
+
+/// Whether `HEAD` moved after `file` was written: the step it tells of, committed by hand since.
+/// Seconds, as the reflog has them: within the same one, not.
+fn moved_since(root: &str, file: &Path) -> bool {
+    let written = std::fs::metadata(file)
+        .and_then(|file| file.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(u64::MAX, |time| time.as_secs());
+    let last = git_exec(
+        root,
+        &[
+            "log",
+            "-g",
+            "-1",
+            "--date=unix",
+            "--format=%gd",
+            "HEAD",
+            "--",
+        ],
+    );
+    // `HEAD@{1798216076}`.
+    last.ok()
+        .and_then(|said| {
+            let (_, when) = said.trim().rsplit_once("@{")?;
+            when.trim_end_matches('}').parse::<u64>().ok()
+        })
+        .is_some_and(|when| when > written)
+}
+
+/// The commit a rebase cut on its way to it ([`CutAt::TheBase`]) goes on: the files git had written
+/// of it stay when it is aborted.
+fn base_never_reached(root: &str) -> Option<String> {
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
+    (cut_at(root, &git_dir)? == CutAt::TheBase)
+        .then(|| std::fs::read_to_string(git_dir.join("rebase-merge/onto")).ok())
+        .flatten()
+        .map(|onto| onto.trim().to_string())
+}
+
+/// Why a rebase cut there neither continues nor skips; `None` where *Continue* applies the commit
+/// again.
+pub fn cut_for_good(cut: &CutAt) -> Option<String> {
+    match cut {
+        CutAt::Commit(_) => None,
+        CutAt::TheBase => Some(
+            "Git was stopped before it had applied any commit. Abort ends the rebase and gives the \
+             uncommitted changes it had set aside back; new files Git had already written stay, \
+             untracked."
+                .to_string(),
+        ),
+        CutAt::Step(step) => {
+            let step = match step.as_str() {
+                "s" => "squash",
+                "f" => "fixup",
+                "m" => "merge",
+                "t" => "reset",
+                step => step,
+            };
+            Some(format!(
+                "Git was stopped in the middle of a '{step}' step of this rebase, and it can't go \
+                 on safely. Abort goes back to where the rebase started."
+            ))
+        }
+    }
+}
+
+/// Before *Continue* of a rebase git was stopped in ([`cut_at`]): the commit it was applying goes back
+/// at the top of the todo list, where git applies it again, or, when it had merged it and not yet
+/// committed it (a hook was running), the step becomes the stop git makes of a refused commit.
+fn go_on_from_where_it_was_cut(root: &str, nothing_done: &str) -> AppResult<()> {
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
+        return Ok(());
+    };
+    let Some(cut) = cut_at(root, &dirs.git_dir) else {
+        return Ok(());
+    };
+    if let Some(why) = cut_for_good(&cut) {
+        return Err(AppError::Refused(format!("{nothing_done}: {why}")));
+    }
+    let merge = dirs.git_dir.join("rebase-merge");
+    let read = |name: &str| std::fs::read_to_string(merge.join(name)).unwrap_or_default();
+    let (done, todo) = (read("done"), read("git-rebase-todo"));
+    let Some((at, line)) = todo_commands(&done).last() else {
+        return Ok(());
+    };
+    let merged = dirs.git_dir.join("CHERRY_PICK_HEAD");
+    if merged.exists()
+        && has_staged_changes(root)
+        && let Some((_, commit)) = pick_of(line)
+    {
+        let full = git_exec(root, &["rev-parse", "--verify", commit])?;
+        write_the_stop(root, &merge, full.trim());
+        return Ok(());
+    }
+    // git would only say "You must edit all merge conflicts".
+    let changed = git_exec(root, &["status", "--porcelain", "--untracked-files=no"])?;
+    if !changed.trim().is_empty() {
+        let CutAt::Commit(commit) = &cut else {
+            return Ok(());
+        };
+        return Err(AppError::Refused(format!(
+            "{nothing_done}: commit {commit} is to be applied again, and files are changed. Discard \
+             them first: they are what Git had already written of it, unless you changed them since."
+        )));
+    }
+    if merged.exists() {
+        std::fs::remove_file(&merged)?;
+    }
+    // The todo list first: a stop between the two leaves the step in both, as git itself does.
+    std::fs::write(
+        merge.join("git-rebase-todo"),
+        format!("{}\n{todo}", line.trim_end()),
+    )?;
+    std::fs::write(merge.join("done"), &done[..at.start])?;
+    Ok(())
+}
+
 /// Git before 2.56 reschedules a rebase step whose commit a hook (or a failed signature) refused:
 /// the step goes back to the top of the todo list with its changes still staged, and `git rebase
 /// --continue` then refuses the staged changes (2.42–2.55: no `message` nor `stopped-sha` there),
@@ -855,21 +1070,25 @@ fn stop_rescheduled_rebase_step(root: &str, rebase_dir: &Path) {
     let Some(step) = rescheduled_rebase_step(root, rebase_dir, true) else {
         return;
     };
+    if write_the_stop(root, rebase_dir, &step.stopped) {
+        step.take_off_the_todo_list(rebase_dir);
+    }
+}
+
+/// Writes in `rebase_dir` what git writes when it stops with the changes of `commit` staged and not
+/// committed, where it did not: `--continue` commits them as that commit. Whether it could.
+fn write_the_stop(root: &str, rebase_dir: &Path, commit: &str) -> bool {
     let message_file = rebase_dir.join("message");
     if !message_file.exists() {
-        let Ok(message) = git_exec(root, &["log", "-1", "--format=%B", &step.stopped]) else {
-            return;
+        let Ok(message) = git_exec(root, &["log", "-1", "--format=%B", commit]) else {
+            return false;
         };
         if std::fs::write(&message_file, format!("{}\n", message.trim_end())).is_err() {
-            return;
+            return false;
         }
     }
     let stopped_sha = rebase_dir.join("stopped-sha");
-    if !stopped_sha.exists() && std::fs::write(&stopped_sha, format!("{}\n", step.stopped)).is_err()
-    {
-        return;
-    }
-    step.take_off_the_todo_list(rebase_dir);
+    stopped_sha.exists() || std::fs::write(&stopped_sha, format!("{commit}\n")).is_ok()
 }
 
 /// A rebase step git put back at the top of its todo list after the commit of its pick was
@@ -1542,6 +1761,9 @@ fn end_half_made_rebase(root: &str) -> AppResult<()> {
 fn abort_now(root: &str, actual_kind: &str) -> AppResult<()> {
     match actual_kind {
         "merge" | "rebase" | "cherry-pick" | "revert" | "am" => {
+            let base = (actual_kind == "rebase")
+                .then(|| base_never_reached(root))
+                .flatten();
             let res = super::hidden_autostash::keeping_the_autostash(root, || {
                 git_exec(root, &[actual_kind, "--abort"])
             });
@@ -1554,7 +1776,17 @@ fn abort_now(root: &str, actual_kind: &str) -> AppResult<()> {
             if actual_kind == "rebase" {
                 crate::interactive_rebase::clean_rebase_work_dir(root);
             }
-            putting_back(root, actual_kind, res.map(|_| ()), "The rebase was aborted")
+            putting_back(root, actual_kind, res.map(|_| ()), "The rebase was aborted")?;
+            let left = base
+                .map(|base| super::hidden_autostash::new_files_left(root, &base))
+                .filter(|left| !left.is_empty());
+            match left {
+                Some(left) => Err(AppError::PartlyDone(format!(
+                    "{}{left}",
+                    super::partial::ABORTED_FILES_LEFT
+                ))),
+                None => Ok(()),
+            }
         }
         other => Err(AppError::GitError(format!(
             "No {other} in progress to abort."
@@ -1766,6 +1998,13 @@ fn skip_operation_as(
     let actual_kind = operation_kind(root, kind);
     if actual_kind == "rebase" && rebase_half_made(root) {
         return Err(AppError::Refused(cannot_go_on("Nothing was skipped")));
+    }
+    if actual_kind == "rebase"
+        && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        && let Some(cut) = cut_at(root, &dirs.git_dir)
+        && let Some(why) = cut_for_good(&cut)
+    {
+        return Err(AppError::Refused(format!("Nothing was skipped: {why}")));
     }
     // `git rebase --skip` there keeps the commit, says nothing and throws away the changes.
     if actual_kind == "rebase" && step_applied(root) {

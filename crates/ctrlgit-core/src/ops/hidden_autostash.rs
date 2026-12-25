@@ -228,7 +228,7 @@ fn put_back(root: &str, id: &str) -> String {
 
 /// The new files of `target` git had written before it failed, named: the same action is refused over
 /// them. Only those whose content is `target`'s, never one of the user's.
-fn new_files_left(root: &str, target: &str) -> String {
+pub(super) fn new_files_left(root: &str, target: &str) -> String {
     let there = |path: &str| std::fs::symlink_metadata(Path::new(root).join(path)).is_ok();
     let added = git_exec(
         root,

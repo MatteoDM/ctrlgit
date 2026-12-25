@@ -2671,3 +2671,22 @@ rimette il riferimento. All'apertura si dice e si offre, non si fa: un terminale
 eccezioni motivate di `tests/history_moves.rs`.
 
 Test: `tests/hidden_autostash.rs`, `app/e2e_tests/hidden_autostash.rs`, `tests/history_moves.rs`.
+
+### 69. Un rebase tagliato dentro un passo, che *Continue* salta (fase 2 del piano per radici, 25/12/2026)
+
+**git** (2.35.8–2.56, uguali) scrive un passo in `rebase-merge/done` **prima** di farlo. Ucciso in mezzo, o uscito per un
+filtro che fallisce, `--continue` parte dal passo dopo: il commit esce dal ramo senza una parola. Dentro un `merge -C`
+(`pull.rebase=merges`) escono il merge e tutto il suo lato. Ucciso mentre porta i file alla base, `--continue` dice
+*Successfully rebased* e il ramo è dov'era. A una fermata sua scrive invece `message`, `stopped-sha` o `amend`, o rimette
+la riga in cima alla lista.
+
+**CtrlGit, prima**: *All conflicts resolved*, e *Continue rebase completed*.
+
+**Ora**: `ops::cut_at` lo riconosce dai file. Un `pick`, un `edit` o un `reword` torna in cima alla lista e git lo riapplica;
+dentro uno `squash`, un `fixup`, un `merge` o un `reset`, o prima della base, *Continue* e *Skip* sono spenti e resta
+*Abort* (decisione di Matteo).
+
+**Regola**: un'operazione ferma non è per forza una fermata di git: prima di continuare si guarda se l'ultimo passo è stato
+fatto.
+
+Test: `tests/rebase_cut.rs`, `operation_continue__e2e_*` in `app/e2e_tests/stopped_operation.rs`.

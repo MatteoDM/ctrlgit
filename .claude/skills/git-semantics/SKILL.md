@@ -863,6 +863,12 @@ the stash back in the files when those tracked are as `HEAD` has them, else left
 (`note_of`). `tests/history_moves.rs` fails for one that does not; GIT_SEMANTICS_AUDIT.md, 68. Tests:
 `tests/hidden_autostash.rs`.
 
+**A rebase git was stopped in.** git writes a step in `rebase-merge/done` before it does it: killed in the middle (*Cancel*,
+CtrlGit closed), its `--continue` leaves the commit out, or a merge with all its side, and says it succeeded.
+`ops::cut_at` tells it from a stop of git's own by its files; `continue_operation` puts a `pick` back on the todo list,
+and refuses inside a `squash`, `fixup`, `merge` or `reset` and before the base is reached (*Skip* too). GIT_SEMANTICS_AUDIT.md,
+69. Tests: `tests/rebase_cut.rs`.
+
 **The file system monitor.** `core.fsmonitor` is a cache: with it on, git only looks at the files
 its monitor reports changed, and a change the monitor missed (seen with Git for Windows' daemon,
 in a submodule) is invisible to `git add` (exits 0, stages nothing), `git restore`, `git stash`,
