@@ -13,6 +13,8 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-25
+
 ### Changed
 - **The built-in reader is gitoxide 0.91, and no longer leaves to git the files with a `working-tree-encoding`** in
   `.gitattributes`, as 0.34.1 did: it now converts `UTF-16` with a byte-order mark (big-endian, as Git for Windows
@@ -5602,7 +5604,8 @@ published for it.
   more; resizable and toggleable panels that are remembered.
 - Live refresh from a filesystem watcher, and a crash log on panic.
 
-[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.34.1...HEAD
+[Unreleased]: https://github.com/MatteoDM/ctrlgit/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.34.1...v0.35.0
 [0.34.1]: https://github.com/MatteoDM/ctrlgit/compare/v0.34.0...v0.34.1
 [0.34.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/MatteoDM/ctrlgit/compare/v0.32.0...v0.33.0
