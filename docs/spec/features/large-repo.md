@@ -86,7 +86,7 @@ Chooses, from the folders of `HEAD`, which ones are in the working tree, turning
 - **After**: *Sparse checkout: only the files at the top*, *Sparse checkout: 1 folder checked out*, *Sparse checkout:
   <n> folders checked out*, followed by *; kept because they have changes: <paths> (commit, stash or discard them, then
   apply again)*; the Files tab and the health are read again.
-- **Refuses**: a repository or a linked worktree in a folder left out that git would delete with it (one git ignores,
+- **Refuses**: another git at work (its `index.lock`), before git writes the settings; a repository or a linked worktree in a folder left out that git would delete with it (one git ignores,
   at any depth, a folder already left out included): *Could not change the sparse checkout: Nothing was changed: git
   deletes the folders left out with all it ignores in them, and with them would go the repository '<path>', their
   history and unsaved work included. Keep those folders ticked, or move what they hold out of them, then apply
@@ -94,7 +94,8 @@ Chooses, from the folders of `HEAD`, which ones are in the working tree, turning
   repository in it. …*. Not where git leaves the folder: a submodule, a repository git does not ignore, a folder
   closed to the user (git can't empty it either). Else *Could not change the sparse checkout: <error>*.
 - **Uses**: `changes.show`, `large-repo.disable-sparse`.
-- **Tested by**: `crates/ctrlgit-core/tests/large_repos.rs::large_repo_sparse_folders__refused_exactly_when_git_deletes_a_repository`,
+- **Tested by**: `crates/ctrlgit-core/tests/halfway.rs::large_repo_sparse_folders__a_lock_changes_nothing`,
+  `crates/ctrlgit-core/tests/large_repos.rs::large_repo_sparse_folders__refused_exactly_when_git_deletes_a_repository`,
   `large_repos.rs::large_repo_sparse_folders__adding_one_is_refused_too_and_a_closed_folder_is_not`,
   `crates/ctrlgit-core/tests/large_repos.rs::the_folders_of_a_sparse_checkout_are_read_set_added_and_disabled`,
   `large_repos.rs::a_folder_with_changes_git_would_remove_is_refused_and_kept`,

@@ -69,6 +69,41 @@ pub fn bin_name() -> &'static str {
     }
 }
 
+/// Where the bin of the user's home keeps the files it was given, on Linux.
+pub(crate) fn files_folder() -> Option<PathBuf> {
+    if !cfg!(target_os = "linux") {
+        return None;
+    }
+    let data = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|data| data.is_absolute())
+        .or_else(|| Some(PathBuf::from(std::env::var_os("HOME")?).join(".local/share")))?;
+    Some(data.join("Trash/files"))
+}
+
+/// Whether the bin may stop inside the folder at `path` with part of it taken: on Linux, one on
+/// another disk than the bin of the user's home, which copies it there, then deletes it file by file.
+/// Anywhere else a folder moves whole.
+pub(crate) fn may_stop_inside(path: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let Some(bin) = files_folder() else {
+            return false;
+        };
+        let bin = bin.ancestors().find_map(|above| above.metadata().ok());
+        match (bin, path.symlink_metadata()) {
+            (Some(bin), Ok(path)) => path.is_dir() && bin.dev() != path.dev(),
+            _ => false,
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = path;
+        false
+    }
+}
+
 /// Moves `paths` (absolute: files, links or folders) to the bin, in one call. An error is a
 /// sentence; then the files that were not moved are where they were. Nothing is moved when, on
 /// Windows, one of them has a name the shell could take for another file (`aux.txt`). On Linux a

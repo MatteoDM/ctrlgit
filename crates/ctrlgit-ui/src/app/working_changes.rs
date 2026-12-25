@@ -359,10 +359,11 @@ impl CtrlGitApp {
         root: &str,
         error: Option<&str>,
         cancelled: &str,
-        checkout: Option<&str>,
+        checkout: Option<&super::half_done::CheckingOut>,
     ) {
         if let Some(error) = error
-            && ctrlgit_core::git::exec::stopped_while_writing(error)
+            && (ctrlgit_core::git::exec::stopped_while_writing(error)
+                || (checkout.is_some() && !ctrlgit_core::git::exec::is_cancelled(error)))
             && let Some(before) = self.before_writes.get(root)
         {
             self.half_done = Some(HalfDone {
@@ -371,7 +372,9 @@ impl CtrlGitApp {
                 cancelled: cancelled.to_string(),
                 stash: action_check::autostash_named(error),
                 note: ctrlgit_core::ops::note_of(error).map(str::to_string),
-                target: checkout.map(str::to_string),
+                target: checkout.cloned(),
+                failed: (!ctrlgit_core::git::exec::is_cancelled(error))
+                    .then(|| cancelled.to_string()),
             });
         }
         if !self.repo_busy(root) {
@@ -413,22 +416,43 @@ impl CtrlGitApp {
             .into_iter()
             .map(str::to_string)
             .collect();
-        if let Some(target) = half_done.target.clone()
+        if let Some(what) = half_done.target.clone()
             && !written.is_empty()
         {
             let from = repo
                 .branch
                 .clone()
                 .or_else(|| half_done.before.branch.clone());
-            self.offer_modal(
-                self.repo_root.clone(),
-                PromptModal::CheckoutCancelled(Box::new(super::half_done::CancelledCheckout {
-                    target,
-                    from,
-                    paths: written,
-                    stash: half_done.stash.clone(),
-                    autostash: self.config.checkout_autostash,
-                })),
+            let arrival = what.arrival(repo);
+            let mut form = super::half_done::CancelledCheckout {
+                what,
+                arrival,
+                from,
+                paths: written,
+                stash: half_done.stash.clone(),
+                autostash: self.config.checkout_autostash,
+                failed: half_done.failed.clone(),
+            };
+            let root = self.repo_root.clone();
+            if form.failed.is_none() {
+                self.offer_modal(root, PromptModal::CheckoutCancelled(Box::new(form)));
+                return;
+            }
+            // One that failed may have been refused before it wrote anything, and a file saved
+            // meanwhile is the user's: asked only when git's files are there.
+            let (arrival, paths) = (form.arrival.clone(), form.paths.clone());
+            self.read_then(
+                "files the checkout wrote",
+                move |root| ctrlgit_core::ops::written_by_a_failed_checkout(root, &arrival, &paths),
+                move |app, written| {
+                    if let Ok(written) = written
+                        && !written.is_empty()
+                        && !app.repo_busy(&root)
+                    {
+                        form.paths = written;
+                        app.offer_modal(root, PromptModal::CheckoutCancelled(Box::new(form)));
+                    }
+                },
             );
         }
     }

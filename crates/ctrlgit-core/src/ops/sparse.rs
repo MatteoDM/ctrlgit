@@ -202,6 +202,13 @@ fn cone_folders(folders: &[String]) -> AppResult<String> {
 pub fn sparse_checkout_set(root: &str, folders: &[String]) -> AppResult<Option<String>> {
     let input = cone_folders(folders)?;
     refuse_repositories_left_out(root, &input)?;
+    // git writes the settings first, and leaves the sparse checkout on, with no folder, when the
+    // index's lock then stops it (BIGREPO-5).
+    super::working_tree_guard::refuse_over_a_lock(
+        root,
+        "The sparse checkout was not changed",
+        "its settings are written",
+    )?;
     let (_, stderr) = crate::git::exec::git_exec_stdin_with_stderr(
         root,
         &["sparse-checkout", "set", "--cone", "--stdin"],

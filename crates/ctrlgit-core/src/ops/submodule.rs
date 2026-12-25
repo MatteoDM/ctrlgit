@@ -3778,6 +3778,8 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
     // Checked out, what `deinit -f` deletes for good goes there first too (code review
     // 2026-12-01b, M2; Matteo, 2026-12-01).
     let nothing_done = format!("Submodule '{path}' was not deleted");
+    // `deinit` empties the folder with no look at the index's lock, which stops the `rm` after it.
+    super::working_tree_guard::refuse_over_a_lock(root, &nothing_done, "its folder is emptied")?;
     let binned = if initialized {
         super::working_tree_guard::absorb_git_dirs(root, path)?;
         bin_work_deinit_deletes(root, path, true, &nothing_done)?
@@ -3788,8 +3790,15 @@ pub fn delete_submodule(root: &str, path: &str, name: &str, remove_clone: bool) 
         super::working_tree_guard::deinit_submodule(root, path, true)
             .map_err(|error| after_binning(&binned, error))?;
     }
-    super::working_tree_guard::remove_submodule_entry(root, path)
-        .map_err(|error| after_binning(&binned, error))?;
+    super::working_tree_guard::remove_submodule_entry(root, path).map_err(|error| {
+        if !initialized || !binned.is_empty() {
+            return after_binning(&binned, error);
+        }
+        AppError::PartlyDone(format!(
+            "The folder of submodule '{path}' was emptied, but then: {}. Delete it again to finish.",
+            git_message(&error).trim().trim_end_matches('.')
+        ))
+    })?;
     // What git leaves of it: `git rm` keeps the section of `.gitmodules` of a name with `]`
     // (`lib[1]`), and `deinit` its settings in `.git/config`; a submodule never checked out had
     // no `deinit`, and may have them from `git submodule init`. Taken out, `.gitmodules` staged

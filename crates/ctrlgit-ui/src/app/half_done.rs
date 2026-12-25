@@ -11,11 +11,151 @@
 
 use super::*;
 
-/// What the dialog was opened with, from the state read once the cancelled checkout ended.
+/// What an action that checks out does, kept with its job so that one stopped part way can be put
+/// back or done again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckingOut {
+    /// What HEAD is on once it is done.
+    pub target: String,
+    pub how: How,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum How {
+    /// `git checkout <target>`.
+    Switch,
+    /// `git checkout -b <target> <at>`: until it is done `target` names nothing.
+    Create { at: String },
+    /// *Reset Local to Here*: `target` checked out, then reset to `remote`.
+    ResetTo { remote: String },
+    /// `git stash branch <target> <stash>`: at the commit the stash was made on.
+    Stash(ctrlgit_core::ops::PickedStash),
+}
+
+impl CheckingOut {
+    pub fn switch(target: impl Into<String>) -> Self {
+        Self {
+            target: target.into(),
+            how: How::Switch,
+        }
+    }
+
+    pub fn branch_of_stash(name: &str, stash: &ctrlgit_core::ops::PickedStash) -> Self {
+        Self {
+            target: name.trim().to_string(),
+            how: How::Stash(stash.clone()),
+        }
+    }
+
+    /// Whether *Reset Local to Here* has switched to its branch in `repo` and not reset it yet.
+    pub fn waits_for_its_reset(&self, repo: &RepoState) -> bool {
+        let How::ResetTo { remote } = &self.how else {
+            return false;
+        };
+        repo.branch.as_ref() == Some(&self.target)
+            && repo
+                .remote_branches
+                .iter()
+                .find(|branch| branch.name == short_remote(remote))
+                .is_some_and(|remote| repo.head.as_ref() != Some(&remote.hash))
+    }
+
+    /// The commit whose files git was writing when it stopped, with HEAD as in `repo`.
+    pub fn arrival(&self, repo: &RepoState) -> String {
+        match &self.how {
+            How::Switch => self.target.clone(),
+            How::Create { at } => at.clone(),
+            How::Stash(stash) if stash.id.is_empty() => format!("{}^", stash.shown),
+            How::Stash(stash) => format!("{}^", stash.id),
+            How::ResetTo { remote } => {
+                let elsewhere = repo.branch.as_ref() != Some(&self.target);
+                if elsewhere && repo.branches.iter().any(|b| b.name == self.target) {
+                    format!("refs/heads/{}", self.target)
+                } else {
+                    format!("refs/remotes/{}", short_remote(remote))
+                }
+            }
+        }
+    }
+
+    /// The action, done now in the repository at `root`.
+    fn run(&self, root: &str, autostash: bool) -> Result<String, String> {
+        let target = self.target.as_str();
+        let through_a_stash =
+            |named: &str, run: &dyn Fn() -> ctrlgit_core::AppResult<String>| match autostash {
+                true => checkout_with_autostash(root, named, run).map(|(said, note)| match note {
+                    Some(note) => format!("{said}; {note}"),
+                    None => said,
+                }),
+                false => run(),
+            };
+        match &self.how {
+            How::Switch => through_a_stash(target, &|| checkout(root, target))
+                .map_err(|e| failed("Checkout failed", e)),
+            How::Create { at } => through_a_stash(target, &|| {
+                create_branch(root, target, at, true)
+                    .map(|()| format!("Created and checked out '{target}'"))
+            })
+            .map_err(|e| failed(&format!("Creating '{target}' failed"), e)),
+            How::ResetTo { remote } => {
+                through_a_stash(remote, &|| reset_branch_to_remote(root, remote))
+                    .map_err(|e| failed("Reset failed", e))
+            }
+            How::Stash(stash) => branch_from_picked_stash(root, target, stash)
+                .map(|()| format!("Created and checked out '{target}' from {}", stash.named()))
+                .map_err(|e| failed(&format!("Creating '{target}' failed"), e)),
+        }
+    }
+
+    fn label(&self) -> String {
+        match &self.how {
+            How::Switch => format!("Checking out '{}'", self.target),
+            How::Create { .. } | How::Stash(_) => format!("Creating '{}'", self.target),
+            How::ResetTo { remote } => format!("Resetting local branch to '{remote}'"),
+        }
+    }
+
+    /// The action as a queued job.
+    pub fn job(self, autostash: bool) -> Option<QueuedJob> {
+        let follow_up = Some(JobFollowUp::Checkout(self.clone()));
+        queue(self.label(), follow_up, move |root| {
+            self.run(root, autostash)
+        })
+    }
+
+    /// The dialog's words: whose version the files are, the button that goes on, what it does.
+    fn words(&self) -> (String, String, String) {
+        let target = &self.target;
+        match &self.how {
+            How::Switch => (
+                format!("'{target}'"),
+                format!("Finish Checking Out '{target}'"),
+                format!("checks out '{target}' again"),
+            ),
+            How::Create { .. } | How::Stash(_) => (
+                format!("the new branch '{target}'"),
+                format!("Finish Creating '{target}'"),
+                format!("creates '{target}' again"),
+            ),
+            How::ResetTo { remote } => (
+                format!("'{remote}'"),
+                format!("Finish Resetting '{target}'"),
+                format!("resets '{target}' to '{remote}' again"),
+            ),
+        }
+    }
+}
+
+fn short_remote(remote: &str) -> &str {
+    remote.strip_prefix("refs/remotes/").unwrap_or(remote)
+}
+
+/// What the dialog was opened with, from the state read once the checkout stopped.
 #[derive(Debug, Clone)]
 pub struct CancelledCheckout {
-    /// What was being checked out.
-    pub target: String,
+    pub what: CheckingOut,
+    /// The commit whose files git was writing ([`CheckingOut::arrival`]).
+    pub arrival: String,
     /// The branch HEAD is still on; `None` on a detached HEAD.
     pub from: Option<String>,
     /// The files git had already written (not listed before the checkout).
@@ -25,6 +165,8 @@ pub struct CancelledCheckout {
     pub stash: Option<ctrlgit_core::ops::AutostashName>,
     /// Whether a checkout goes through a stash when the user's changes are in the way.
     pub autostash: bool,
+    /// Its error, when it failed instead of being cancelled.
+    pub failed: Option<String>,
 }
 
 impl CancelledCheckout {
@@ -72,13 +214,14 @@ fn stash_gone(stash: Option<&ctrlgit_core::ops::AutostashName>, id: Option<&str>
 /// Puts back the files git wrote, as they were before the checkout, then the user's changes
 /// from the autostash, if any.
 fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
-    let (paths, from, target) = (form.paths.clone(), form.where_from(), form.target.clone());
+    let (paths, from, target) = (form.paths.clone(), form.where_from(), form.arrival.clone());
+    let named = form.what.words().0;
     let stash = form.stash.clone();
     queue(format!("Putting back {from}"), None, move |root| {
         let autostash = autostash_before(root, stash.as_ref())?;
         let done = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
-        let kept = kept_sentence(&done, &target);
+        let kept = kept_sentence(&done, &named);
         let with_kept = |message: String| match &kept {
             Some(kept) => format!("{message}. {kept}"),
             None => message,
@@ -137,12 +280,12 @@ fn kept_sentence(done: &ctrlgit_core::ops::PutBack, target: &str) -> Option<Stri
     let kept = &done.kept;
     let files = match kept.len() {
         1 => format!(
-            "'{first}' was left as it is: it is not the version of '{target}', so it may be a \
+            "'{first}' was left as it is: it is not the version of {target}, so it may be a \
              change of yours (Discard puts it back, to the bin)"
         ),
         n => format!(
             "{n} files were left as they are ('{first}'…): they are not the version of \
-             '{target}', so they may be changes of yours (Discard puts them back, to the bin)"
+             {target}, so they may be changes of yours (Discard puts them back, to the bin)"
         ),
     };
     Some(match repositories {
@@ -156,38 +299,24 @@ fn kept_sentence(done: &ctrlgit_core::ops::PutBack, target: &str) -> Option<Stri
 /// the cancelled checkout, if any, as that checkout would have. Asked about first as the
 /// toolbar's checkout is ([`CtrlGitApp::checkout_branch_in`]): the checkout of a remote branch
 /// fast-forwards its local branch, which `merge.autoStash` makes stash and reset first (the
-/// release review of 2026-12-07, what the fix of I2 left).
-fn finish_run(form: &CancelledCheckout) -> super::git_autostash::GitAutostashRun {
-    let (paths, target, autostash) = (form.paths.clone(), form.target.clone(), form.autostash);
-    let stash = form.stash.clone();
-    let label = format!("Checking out '{target}'");
-    let asked_target = target.clone();
+/// release review of 2026-12-07, what the fix of I2 left). The other actions ask nothing there.
+fn finish_run(form: &CancelledCheckout) -> Option<DialogRun> {
+    let (paths, what, autostash) = (form.paths.clone(), form.what.clone(), form.autostash);
+    let (stash, arrival) = (form.stash.clone(), form.arrival.clone());
     let job = move |root: &str| {
         let stash = stash.clone();
         let first_stash = autostash_before(root, stash.as_ref())?;
-        let put_back = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
+        let put_back = ctrlgit_core::ops::put_back_half_done(root, &arrival, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
         // A file of the user's left as it is goes with the checkout, as any change does, or
         // stops it: git says which.
-        let kept = kept_sentence(&put_back, &target);
-        let run = || checkout(root, &target);
-        let done = if autostash {
-            checkout_with_autostash(root, &target, run).map(|(message, note)| match note {
-                Some(note) => format!("{message}; {note}"),
-                None => message,
-            })
-        } else {
-            run()
-        };
+        let kept = kept_sentence(&put_back, &what.words().0);
         let still_kept = |stash: &ctrlgit_core::ops::AutostashName| {
             format!("Your own changes are still kept in the stash {stash}.")
         };
-        let done = done.map_err(|e| {
-            let failed = failed("Checkout failed", e);
-            match &stash {
-                Some(stash) if first_stash.is_some() => format!("{failed}\n{}", still_kept(stash)),
-                _ => failed,
-            }
+        let done = what.run(root, autostash).map_err(|failed| match &stash {
+            Some(stash) if first_stash.is_some() => format!("{failed}\n{}", still_kept(stash)),
+            _ => failed,
         })?;
         let with_kept = |message: String| match &kept {
             Some(kept) => format!("{message}. {kept}"),
@@ -220,19 +349,25 @@ fn finish_run(form: &CancelledCheckout) -> super::git_autostash::GitAutostashRun
             ))),
         }
     };
-    super::git_autostash::GitAutostashRun {
-        checkout: Some(asked_target.clone()),
-        ..super::git_autostash::GitAutostashRun::when(
-            super::git_autostash::Autostashes::Checkout {
-                target: asked_target,
-            },
-            label,
-            "checkout",
-            "Nothing was checked out",
-            false,
-            job,
-        )
+    let (label, asked) = (form.what.label(), form.what.clone());
+    if asked.how != How::Switch {
+        return DialogRun::job(queue(label, Some(JobFollowUp::Checkout(asked)), job));
     }
+    Some(DialogRun::GitAutostash(
+        super::git_autostash::GitAutostashRun {
+            checkout: Some(asked.clone()),
+            ..super::git_autostash::GitAutostashRun::when(
+                super::git_autostash::Autostashes::Checkout {
+                    target: asked.target,
+                },
+                label,
+                "checkout",
+                "Nothing was checked out",
+                false,
+                job,
+            )
+        },
+    ))
 }
 
 /// The dialog: what was left, then *Put Back*, *Finish Checking Out* and *Leave As Is* (the
@@ -250,6 +385,12 @@ pub(super) fn render_cancelled_checkout(
     let sentence = |ui: &mut egui::Ui, text: String, color: egui::Color32| {
         ui.add(egui::Label::new(egui::RichText::new(text).color(color)).wrap());
     };
+    if let Some(error) = &form.failed {
+        let said = ctrlgit_core::hooks::output_tail(error, 2).join(" ");
+        sentence(ui, said, text_secondary());
+        ui.add_space(4.0);
+    }
+    let (part_of, finish, does) = form.what.words();
     // With the autostash the user's changes are in the stash, not in these files.
     let mine = match (&form.stash, form.paths.len()) {
         (Some(_), _) => "",
@@ -289,12 +430,9 @@ pub(super) fn render_cancelled_checkout(
     sentence(
         ui,
         format!(
-            "Do not stage or commit them: they are part of '{}'. Put Back makes {} as it was \
-             before the checkout{and_stash}; Finish Checking Out puts them back and checks out \
-             '{}' again{then_stash}.",
-            form.target,
+            "Do not stage or commit them: they are part of {part_of}. Put Back makes {} as it was \
+             before the checkout{and_stash}; Finish puts them back and {does}{then_stash}.",
             form.where_from(),
-            form.target
         ),
         text_secondary(),
     );
@@ -316,7 +454,7 @@ pub(super) fn render_cancelled_checkout(
             *close = true;
         }
         if ui
-            .button(format!("Finish Checking Out '{}'", form.target))
+            .button(finish)
             .on_hover_text(if form.stash.is_some() {
                 "The same files put back, then git checkout again, then git stash pop"
             } else {
@@ -324,7 +462,7 @@ pub(super) fn render_cancelled_checkout(
             })
             .clicked()
         {
-            *run = Some(DialogRun::GitAutostash(finish_run(form)));
+            *run = finish_run(form);
             *close = true;
         }
         if super::prompt_modal::safe_choice(ui, "Leave As Is", focus_now) {

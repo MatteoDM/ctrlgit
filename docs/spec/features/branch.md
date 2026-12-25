@@ -318,28 +318,33 @@ Acceptance:
 - [ ] A checkout that skipped `dir/b.txt` is reported as an error naming it, never as *Checked out*.
 - [ ] A background fetch never opens the dialog.
 
-### `branch.cancelled-checkout` — A checkout cancelled halfway
+### `branch.cancelled-checkout` — A checkout stopped halfway
 
-A checkout stopped while git was writing files leaves HEAD where it was and the files git had written as changes; a
-dialog offers the way back or forward.
+A checkout cancelled, or failed, while git was writing files leaves HEAD where it was and the files git had written as
+changes; a dialog offers the way back or forward.
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::put_back_half_done(root, target, paths) -> AppResult<PutBack>`
-  (`ops/index.rs`), `ops::autostash_id`, `ops::pop_autostash_id`.
-- **Implemented in**: `crates/ctrlgit-ui/src/app/half_done.rs` (`render_cancelled_checkout`), dialog
-  `PromptModal::CheckoutCancelled`.
-- **Entry points**: opens by itself after **Cancel** stopped a checkout that had changed files.
-- **Asks**: **Checkout Cancelled**: **Put Back '<branch>'**, **Finish Checking Out '<other>'**, **Leave As Is**
-  (`Esc`).
+  (`ops/index.rs`), `ops::written_by_a_failed_checkout`, `ops::autostash_id`, `ops::pop_autostash_id`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/half_done.rs` (`CheckingOut`, `render_cancelled_checkout`), dialog
+  `PromptModal::CheckoutCancelled`; `HalfDone` in `app/action_check.rs`.
+- **Entry points**: opens by itself after **Cancel** stopped, or git failed, an action that checks out and had changed
+  files: `branch.checkout`, `branch.create`, `branch.reset-local-to-remote`, `stash.branch`.
+- **Reads**: after a failure, on a thread, which of the files that changed are git's (`git hash-object`, `git
+  cat-file`): none, and no dialog opens.
+- **Asks**: **Checkout Cancelled**, or **Checkout Not Finished** with git's error: **Put Back '<branch>'**; **Finish
+  Checking Out '<other>'**, **Finish Creating '<new>'** or **Finish Resetting '<branch>'**; **Leave As Is** (`Esc`).
 - **Plan**: *Put Back*: `git restore --worktree` and `git clean -fd` on the files git wrote that are still the target's
-  version, then the autostash applied again by its id; *Finish*: the same, then the checkout again (with autostash as
-  set).
+  version, then the autostash applied again by its id; *Finish*: the same, then the action again (with autostash as
+  set). The target is the commit whose files git was writing: a new branch's start, the remote branch of a reset.
 - **Thread**: background.
 - **Danger**: None: only files that are the version of the branch being checked out are put back; one saved meanwhile
   is left and named.
 - **Undo**: not undone; the autostash, when not applied, stays in STASHES under its id.
 - **After**: the status says *Checkout cancelled: git had already changed <n> files, which now show as changes on
-  '<branch>'. Discard them to go back to where you were (your changes listed before are not among them).*
+  '<branch>'. Discard them to go back to where you were (your changes listed before are not among them).* Cancelled once
+  git had switched, no dialog: *Checkout cancelled, but git had already switched to '<other>'. Your own changes are kept
+  in the stash <name>: apply it to have them back.* A failure keeps git's error in the status bar.
 - **Refuses**: an autostash dropped by hand: *Put Back* and *Finish* say it is gone and apply nothing.
 - **Uses**: `sync.cancel`, `branch.checkout-with-changes`, `stash.apply`.
 - **Tested by**: `e2e_tests/jobs.rs::e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed`,
@@ -347,7 +352,11 @@ dialog offers the way back or forward.
   `jobs.rs::e2e_finish_after_a_cancelled_autostash_checkout_brings_the_users_changes`,
   `jobs.rs::e2e_put_back_never_applies_an_older_stash_with_the_autostashs_message`,
   `crates/ctrlgit-core/tests/cancelled_checkout.rs::put_back_half_done_touches_only_the_files_git_wrote`,
-  `cancelled_checkout.rs::put_back_half_done_keeps_a_change_the_list_did_not_show_before`.
+  `cancelled_checkout.rs::put_back_half_done_keeps_a_change_the_list_did_not_show_before`,
+  `e2e_tests/half_done.rs::branch_create__e2e_one_cancelled_part_way_is_put_back_or_finished`,
+  `half_done.rs::branch_reset_to_remote__e2e_one_cancelled_part_way_is_put_back_or_finished`,
+  `half_done.rs::branch_checkout__e2e_cancelled_after_the_switch_names_the_stash`,
+  `half_done.rs::branch_checkout__e2e_one_that_fails_part_way_offers_to_put_back`.
 
 Acceptance:
 
@@ -355,6 +364,8 @@ Acceptance:
 - [ ] **Put Back** leaves only the user's own change as a change.
 - [ ] After an autostash checkout, **Finish Checking Out** ends on the other branch with the user's changes back.
 - [ ] An older stash with the same message is never applied.
+- [ ] A new branch cancelled halfway: **Put Back** leaves no file of git's, **Finish Creating** ends on the branch.
+- [ ] A checkout that fails halfway opens **Checkout Not Finished**; one git refused before writing opens nothing.
 
 ### `branch.create` — Create a branch
 

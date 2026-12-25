@@ -477,6 +477,18 @@ pub fn is_checkout_blocked_by_changes(error: &str) -> bool {
         || error.contains("not uptodate. Cannot merge")
 }
 
+/// What the message of a checkout's autostash starts with.
+const CHECKOUT_AUTOSTASH: &str = "CtrlGit autostash before checking out ";
+
+/// Whether `message`, as a stash is listed ("On main: …"), is a checkout's autostash
+/// ([`checkout_with_autostash`]).
+pub fn is_checkout_autostash(message: &str) -> bool {
+    message
+        .split_once(": ")
+        .map_or(message, |(_, message)| message)
+        .starts_with(CHECKOUT_AUTOSTASH)
+}
+
 /// Runs `checkout`, a step that switches to `target`, and when git refuses because uncommitted
 /// changes would be overwritten stashes them (untracked files too), runs the step again and
 /// applies them back on the branch it switched to, the staged ones staged. A step that still
@@ -507,7 +519,7 @@ pub fn checkout_with_autostash<T>(
     };
     let tip = || stash_tip().map(|tip| tip.trim().to_string());
     let before = tip();
-    let message = format!("CtrlGit autostash before checking out '{target}'");
+    let message = format!("{CHECKOUT_AUTOSTASH}'{target}'");
     // The stash git made, by its commit, once it is made: what is popped and named, never
     // another with the same message (code review 2026-11-25, A8).
     let made = || tip().filter(|now| !now.is_empty() && Some(now) != before.as_ref());

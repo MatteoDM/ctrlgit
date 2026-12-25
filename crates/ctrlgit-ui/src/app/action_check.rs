@@ -225,7 +225,9 @@ pub struct HalfDone {
     pub stash: Option<ctrlgit_core::ops::AutostashName>,
     /// What was being checked out, when the command stopped was a checkout: it can be put back
     /// or finished (`half_done`).
-    pub target: Option<String>,
+    pub target: Option<super::half_done::CheckingOut>,
+    /// The error of a checkout that failed on its own, not by *Cancel*: the status bar keeps it.
+    pub failed: Option<String>,
     /// What became of the changes git had set aside itself (`ops::note_of`): back in the files, or
     /// in the list of stashes.
     pub note: Option<String>,
@@ -243,10 +245,14 @@ impl HalfDone {
     ///   overwrite; *Discard Submodule Changes* puts them back and checks the recorded commit
     ///   out (plan after review 2026-11-25, phase 7).
     ///
-    /// When HEAD moved the command had done its part, and "cancelled" says the rest.
+    /// When HEAD moved the command had done its part, and "cancelled" says the rest; a checkout says
+    /// where it is, as "cancelled" reads as if nothing had been.
     pub fn left(&self, repo: &RepoState) -> Option<String> {
-        if repo.head != self.before.head {
+        if self.failed.is_some() {
             return None;
+        }
+        if self.moved(repo) {
+            return self.switched(repo);
         }
         let half_updated: Vec<String> = repo
             .submodules
@@ -334,6 +340,52 @@ impl HalfDone {
 }
 
 impl HalfDone {
+    /// Whether HEAD is where the command was to take it. Not yet when *Reset Local to Here* had
+    /// switched to its branch and not reset it.
+    fn moved(&self, repo: &RepoState) -> bool {
+        if repo.head == self.before.head && repo.branch == self.before.branch {
+            return false;
+        }
+        !self
+            .target
+            .as_ref()
+            .is_some_and(|what| what.waits_for_its_reset(repo))
+    }
+
+    /// What a checkout cancelled once git had switched says.
+    fn switched(&self, repo: &RepoState) -> Option<String> {
+        let what = self.target.as_ref()?;
+        let on = match &repo.branch {
+            Some(branch) => format!("'{branch}'"),
+            None => format!("'{}'", what.target),
+        };
+        let kept = match (&self.stash, &what.how) {
+            (Some(stash), _)
+                if repo
+                    .stashes
+                    .iter()
+                    .any(|kept| kept.hash.starts_with(&stash.id)) =>
+            {
+                format!(
+                    " Your own changes are kept in the stash {stash}: apply it to have them back."
+                )
+            }
+            (_, super::half_done::How::Stash(stash))
+                if repo.stashes.iter().any(|kept| kept.hash == stash.id) =>
+            {
+                format!(
+                    " The stash {} is still in the list: apply it to have its changes.",
+                    stash.named()
+                )
+            }
+            _ => String::new(),
+        };
+        Some(format!(
+            "{}, but git had already switched to {on}.{kept}",
+            self.cancelled
+        ))
+    }
+
     /// The paths listed as changed in `repo` that were not before, each once: what git had
     /// already written. None when HEAD moved. After a checkout with autostash every listed path
     /// counts, those listed before too: the stash took the user's changes, the files went back
@@ -341,7 +393,8 @@ impl HalfDone {
     /// still puts back only the files that are the target's version. Not what `git stash -u`
     /// never takes, which is still the user's: a nested repository, a submodule.
     pub fn written<'a>(&self, repo: &'a RepoState) -> Vec<&'a str> {
-        if repo.head != self.before.head {
+        // A failed checkout that applied the user's changes again in conflict: theirs to resolve.
+        if self.moved(repo) || (self.failed.is_some() && !repo.working.conflicts.is_empty()) {
             return Vec::new();
         }
         let mut seen = HashSet::new();
@@ -577,6 +630,7 @@ mod tests {
             cancelled: "Checkout cancelled".to_string(),
             stash: stash.cloned(),
             target: None,
+            failed: None,
             note: None,
         }
     }
@@ -806,6 +860,7 @@ mod tests {
             cancelled: "Checkout cancelled".to_string(),
             stash: None,
             target: None,
+            failed: None,
             note: None,
         };
         let started = std::time::Instant::now();

@@ -2409,6 +2409,7 @@ mod diffs;
 mod external_tools;
 mod file_views;
 mod graph;
+mod half_done;
 mod hidden_autostash;
 mod hooks;
 mod jobs;

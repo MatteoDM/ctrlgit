@@ -111,7 +111,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`branch.track-remote`](branch.md#branchtrack-remote--check-out-a-remote-branch-as-its-local-branch) | Check out a remote branch as its local branch | Operation | — | Documented |
 | [`branch.reset-local-to-remote`](branch.md#branchreset-local-to-remote--reset-the-local-branch-to-its-remote-branch) | Reset the local branch to its remote branch | Operation | — | Documented |
 | [`branch.file-in-use`](branch.md#branchfile-in-use--a-file-in-use-during-a-checkout) | A file in use during a checkout | View | — | Documented |
-| [`branch.cancelled-checkout`](branch.md#branchcancelled-checkout--a-checkout-cancelled-halfway) | A checkout cancelled halfway | Operation | — | Documented |
+| [`branch.cancelled-checkout`](branch.md#branchcancelled-checkout--a-checkout-stopped-halfway) | A checkout stopped halfway | Operation | — | Documented |
 | [`branch.create`](branch.md#branchcreate--create-a-branch) | Create a branch | Operation | — | Documented |
 | [`branch.rename`](branch.md#branchrename--rename-a-branch) | Rename a branch | Operation | — | Documented |
 | [`branch.delete`](branch.md#branchdelete--delete-a-local-branch) | Delete a local branch | Operation | — | Documented |

@@ -37,6 +37,17 @@ and stops if the section is missing.
 - **Discard Hunk, Apply Patch and Apply This File from Stash put every file back when Git fails halfway.** Git deletes the files
   of a patch before it writes them: one it could not write, held open by another program or for want of room, took the
   uncommitted changes of the ones after it with it.
+- **Put Back and Finish work after any checkout stopped halfway**: *Create & Check Out*, *Reset Local to Here* and a branch
+  from a stash too, where they did nothing or left Git's files. A checkout that fails on its own, not only by **Cancel**, asks
+  as well: tried again, it put Git's own files in a second stash.
+- **A checkout cancelled once Git had switched says so**, and names the stash your changes are in. It said only *Checkout
+  cancelled*. A stash left by a CtrlGit closed during a checkout is named when the repository opens.
+- **A discard whose `post-checkout` hook fails** says that the files are back. It said that Git had failed, and stopped
+  there with several files.
+- **A discard, a restore or a Hard Reset that stops part way** says which files were already put back, or that the branch has
+  not moved. A Trash on another disk that stopped inside a folder was said to have taken nothing.
+- **Delete Submodule and Sparse Checkout** wait for another Git at work before they begin: the first emptied the folder, then
+  failed; the second left the sparse checkout on with no folder.
 - **A save or an export that fails leaves the file as it was**: with the disk full, the editor, the merge tool, *Add to
   .gitignore*, *Export Patch* and *Save This Version As* cut the file already there, and the next save laid it to another program.
   *Export Archive* with a mistyped revision emptied the archive it was to replace.

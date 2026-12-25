@@ -2705,3 +2705,17 @@ dopo aver cominciato, i file tornano e quelli nuovi si tolgono.
 **Regola**: un `git apply` che scrive nel working tree passa da `held_files::hold`.
 
 Test: `tests/held_files.rs`.
+
+### 71. L'hook `post-checkout` gira anche per un ripristino (fase 2 del piano per radici, 25/12/2026)
+
+**git** (2.35.8–2.56): `git restore` e `git checkout -- <file>` fanno girare `post-checkout`, e il suo codice d'uscita diventa
+quello del comando, a file già scritti. Con i file divisi su più comandi, un hook che fallisce sempre li fa sembrare tutti falliti.
+
+**CtrlGit, prima**: *The Trash took the files to discard, then git failed*, con i file già tornati, e si fermava al primo gruppo.
+
+**Ora**: se l'hook c'è e un `git diff` dei file chiesti non trova più niente, il ripristino è fatto: va avanti e alla fine dice
+*The files were put back, but the post-checkout hook failed*. Se manca qualcosa dice quali file sono tornati e quali no.
+
+**Regola**: il codice d'uscita di un ripristino non dice se i file sono tornati: lo dicono i file.
+
+Test: `changes_discard__a_failed_post_checkout_is_still_a_discard` e i vicini in `tests/halfway.rs`.

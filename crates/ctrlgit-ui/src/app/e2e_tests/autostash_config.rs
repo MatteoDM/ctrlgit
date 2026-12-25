@@ -556,11 +556,13 @@ fn e2e_finish_checking_out_a_remote_branch_asks_first() {
             let root = d.app.repo_root.clone();
             let cancelled_checkout = || {
                 PromptModal::CheckoutCancelled(Box::new(crate::app::half_done::CancelledCheckout {
-                    target: "origin/feature".into(),
+                    what: crate::app::half_done::CheckingOut::switch("origin/feature"),
+                    arrival: "origin/feature".into(),
                     from: Some("main".into()),
                     paths: Vec::new(),
                     stash: None,
                     autostash: false,
+                    failed: None,
                 }))
             };
             d.app.open_dialog(root.clone(), cancelled_checkout());

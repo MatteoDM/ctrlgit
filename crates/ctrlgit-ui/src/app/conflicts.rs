@@ -260,6 +260,31 @@ impl CtrlGitApp {
         }
     }
 
+    /// The state just read of a repository opened (`before` is another one's, or none) has first in
+    /// its stashes one a checkout made for the user's changes: the CtrlGit that made it was closed or
+    /// killed before it applied it again. Said once; applying it is the user's.
+    pub(super) fn note_left_autostash(
+        &mut self,
+        before: Option<&ctrlgit_core::types::RepoState>,
+        now: &ctrlgit_core::types::RepoState,
+    ) {
+        let Some(stash) = now
+            .stashes
+            .first()
+            .filter(|stash| ctrlgit_core::ops::is_checkout_autostash(&stash.message))
+        else {
+            return;
+        };
+        let opened = before.is_none_or(|before| before.root != now.root);
+        if self.autostashes_seen.insert(stash.hash.clone()) && opened {
+            self.status_after_refresh = Some(self.after_read(format!(
+                "Uncommitted changes CtrlGit put aside for a checkout are still in the stash \
+                 {} ({}): apply it to have them back",
+                stash.r#ref, stash.message
+            )));
+        }
+    }
+
     /// Puts back the files set aside for a rebase in the repository [`Self::note_rebase_end`]
     /// noted, once nothing of CtrlGit's runs there: the action or job that ended a rebase puts
     /// them back itself and says what it kept, which a job queued behind it would cover with

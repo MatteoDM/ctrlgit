@@ -410,6 +410,18 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
     })
 }
 
+/// The files among `paths` a checkout of `target` that failed had written: those
+/// [`put_back_half_done`] would put back. The others are the user's.
+pub fn written_by_a_failed_checkout(
+    root: &str,
+    target: &str,
+    paths: &[String],
+) -> AppResult<Vec<String>> {
+    let kept = plan_put_back(root, target, paths)?.kept;
+    let written = paths.iter().filter(|path| !kept.contains(path));
+    Ok(written.cloned().collect())
+}
+
 /// What [`put_back_half_done`] would do, changing nothing.
 pub(crate) fn put_back_preview(
     root: &str,

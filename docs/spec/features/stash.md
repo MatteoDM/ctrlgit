@@ -71,6 +71,9 @@ section of the sidebar, each with the menu of what can be done to it.
 - **Reads**: the stash list with the repository's state, on the refresh's thread: in-process from the reflog of
   `refs/stash` (`git::inproc_state::stash_output`), else `git stash list -z --format=<STASH_FORMAT>`, parsed by
   `git::parse::parse_stashes`. Nothing is read per frame.
+- **After**: opened with a checkout's autostash first in the list (CtrlGit was closed before it applied it again), the
+  status bar names it once: *Uncommitted changes CtrlGit put aside for a checkout are still in the stash …: apply it to
+  have them back*.
 - **Thread**: window, drawing what the refresh read; rows are hand-painted, one per stash.
 - **Settings**: the hidden stashes are the graph's hidden refs (`graph.hide-ref`).
 - **Uses**: `graph.show`, `graph.hide-ref`, `stash.show`, `stash.apply`, `stash.pop`, `stash.drop`, `stash.clear`,
@@ -80,7 +83,8 @@ section of the sidebar, each with the menu of what can be done to it.
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_and_its_files_are_named_where_they_are_shown`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::flowb_an_autostash_with_the_message_of_another_stash_is_told_apart`,
   `ctrlgit-core/tests/test_stash_ops.rs::solo_mode_shows_the_stashes_made_on_its_history`,
-  `ctrlgit-core/tests/test_stash_ops.rs::an_autostash_kept_is_named_by_its_id_beside_one_with_the_same_message`.
+  `ctrlgit-core/tests/test_stash_ops.rs::an_autostash_kept_is_named_by_its_id_beside_one_with_the_same_message`,
+  `ctrlgit-ui/src/app/e2e_tests/half_done.rs::stash_list__e2e_an_autostash_left_by_a_closed_ctrlgit_is_said_on_opening`.
 
 Acceptance:
 
