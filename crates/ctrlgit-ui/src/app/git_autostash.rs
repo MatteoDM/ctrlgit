@@ -169,6 +169,23 @@ pub struct GitAutostashRun {
     /// whose second click is the same request ([`GitAutostashRun::same_as_alike`]).
     pub id: u64,
     pub job: super::hooks::JobAction,
+    /// The branch it is for ([`GitAutostashRun::only_on`]).
+    pub only_on: Option<OnlyOn>,
+}
+
+/// The branch on screen at the click, and the words of the refusal once another one is checked
+/// out ("merged", "merge": `submodule_push::still_shown`).
+#[derive(Clone)]
+pub struct OnlyOn {
+    branch: String,
+    done: &'static str,
+    again: &'static str,
+}
+
+impl OnlyOn {
+    fn check(&self, root: &str) -> Result<(), String> {
+        super::submodule_push::still_shown(Some(&self.branch), root, self.done, self.again)
+    }
 }
 
 impl std::fmt::Debug for GitAutostashRun {
@@ -202,6 +219,34 @@ impl GitAutostashRun {
             said: None,
             id: next_run_id(),
             job: Arc::new(job),
+            only_on: None,
+        }
+    }
+
+    /// This run going on only while `branch`, the one on screen at the click, is checked out: looked
+    /// at when the job starts, and before *Stash Anyway* puts anything in the Trash.
+    pub(crate) fn only_on(
+        self,
+        branch: Option<String>,
+        done: &'static str,
+        again: &'static str,
+    ) -> Self {
+        let Some(branch) = branch else {
+            return self;
+        };
+        let on = OnlyOn {
+            branch,
+            done,
+            again,
+        };
+        let (job, checked) = (self.job.clone(), on.clone());
+        Self {
+            job: Arc::new(move |root: &str| {
+                checked.check(root)?;
+                job(root)
+            }),
+            only_on: Some(on),
+            ..self
         }
     }
 
@@ -262,9 +307,12 @@ impl GitAutostashRun {
     /// the action; its message says what the Trash took, also when the action fails after it.
     pub(crate) fn asked(&self, shown: ctrlgit_core::ops::WorkingTreePreview) -> Self {
         let (job, label, nothing_done) = (self.job.clone(), self.label.clone(), self.nothing_done);
-        let resets = self.resets;
+        let (resets, only_on) = (self.resets, self.only_on.clone());
         Self {
             job: Arc::new(move |root: &str| {
+                if let Some(on) = &only_on {
+                    on.check(root)?;
+                }
                 let binned = match resets {
                     Resets::GitAutostash => {
                         ctrlgit_core::ops::git_autostash_asked(root, &shown, nothing_done)

@@ -68,6 +68,14 @@ pub struct WorkingTreePreview {
     /// ([`crate::git::extensions::unknown_extensions`]): git may throw away what this read does
     /// not name, so the question says its list may be incomplete. Never a refusal.
     pub unknown_extensions: Vec<String>,
+    /// Leaving a rebase git was stopped at before it began, or as it ended
+    /// ([`crate::git::gitdir::rebase_half_made`]): *Abort* only takes away what it left, and what
+    /// its autostash held goes to the stashes.
+    pub half_made_rebase: bool,
+    /// Of [`Self::lost`], with the bin off, what the last commit's `.gitignore` files ignore and
+    /// those on disk, which go with the discard, no longer do (a `.env`, a `node_modules/` named
+    /// whole): new files for the list of changes, which only counts them. Sorted.
+    pub no_longer_ignored: Vec<String>,
 }
 
 /// Something an action reaches and leaves as it is ([`WorkingTreePreview::kept`]).
@@ -263,11 +271,28 @@ impl WorkingTreePreview {
             return Some(refusal.clone());
         }
         let notes: Vec<String> = self
-            .kept_note(named)
+            .no_longer_ignored_note()
             .into_iter()
+            .chain(self.kept_note(named))
             .chain(self.extensions_note())
             .collect();
         (!notes.is_empty()).then(|| notes.join(" "))
+    }
+
+    /// The sentence that names [`Self::no_longer_ignored`]; `None` with nothing there.
+    fn no_longer_ignored_note(&self) -> Option<String> {
+        if self.no_longer_ignored.is_empty() {
+            return None;
+        }
+        let names: Vec<&String> = self.no_longer_ignored.iter().collect();
+        let one = names.len() == 1;
+        Some(format!(
+            "Lost for good too, with the {} off: {}, which the last commit's .gitignore ignores \
+             and the changed one does not. To keep {}, take the .gitignore back first.",
+            crate::trash::bin_name(),
+            super::working_tree_guard::quoted_names(&names),
+            if one { "it" } else { "them" },
+        ))
     }
 
     /// The sentence a question adds when the repository has extensions CtrlGit does not know
@@ -684,8 +709,20 @@ pub fn working_tree_preview(
             super::operation::leave_operation_preview(root, kind, *skip)
         }
     };
-    as_preview(previewed)
-        .map(|preview| with_unknown_extensions(root, refused_by_the_bin(root, preview)))
+    let discards = matches!(
+        action,
+        WorkingTreeAction::DiscardAll
+            | WorkingTreeAction::DiscardFiles(_)
+            | WorkingTreeAction::DiscardUnstagedFiles(_)
+            | WorkingTreeAction::DiscardUnstagedChanges(_)
+    );
+    as_preview(previewed).map(|mut preview| {
+        if discards && preview.refusal.is_none() && preview.to_trash.is_empty() {
+            preview.no_longer_ignored =
+                super::working_tree_guard::no_longer_ignored(root, &preview.lost);
+        }
+        with_unknown_extensions(root, refused_by_the_bin(root, preview))
+    })
 }
 
 /// `preview` with the extensions of the repository at `root` CtrlGit does not know

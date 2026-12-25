@@ -39,6 +39,8 @@ fn goes_back(root: &str, git_dir: &Path, kind: &str, skip: bool) -> GoesBack {
             .is_ok_and(|head| head.trim() != left)
     };
     match kind {
+        // Ended by `--quit`, which touches no file; `--skip` fails before it does.
+        "rebase" if crate::git::gitdir::rebase_half_made(git_dir) => GoesBack::Nowhere,
         "rebase" if skip => GoesBack::Hard(None),
         "rebase" => GoesBack::Hard(
             text("rebase-merge/orig-head").or_else(|| text("rebase-apply/orig-head")),
@@ -201,7 +203,7 @@ fn made_by_the_operation(
                 .map(|base| base.trim().to_string()),
         };
         let patched = base.and_then(|base| {
-            made_by_a_patch(root, mine, |patch| {
+            made_by_a_patch(root, git_dir, mine, |patch| {
                 let to = format!("--output={}", patch.display());
                 let mut args = vec!["diff", "--full-index"];
                 args.extend(super::patch::PATCH_OPTIONS);
@@ -215,7 +217,7 @@ fn made_by_the_operation(
     }
     if steps.is_empty()
         && !git_dir.join("rebase-apply/rebasing").exists()
-        && let Some((ids, left)) = made_by_a_patch(root, mine, |patch| {
+        && let Some((ids, left)) = made_by_a_patch(root, git_dir, mine, |patch| {
             std::fs::copy(git_dir.join("rebase-apply/patch"), patch).is_ok()
         })
     {
@@ -265,6 +267,7 @@ const PATCHED_ONE_BY_ONE: usize = 200;
 /// `None` when it can't be done.
 fn made_by_a_patch(
     root: &str,
+    git_dir: &Path,
     mine: &[(String, Changed)],
     write: impl FnOnce(&Path) -> bool,
 ) -> Option<(HashMap<String, String>, HashSet<String>)> {
@@ -272,7 +275,14 @@ fn made_by_a_patch(
     let (patch, index) = (folder.join("patch"), folder.join("index"));
     let index = index.to_string_lossy().into_owned();
     let env = [("GIT_INDEX_FILE", index.as_str())];
+    // For a file the patch adds and `HEAD` has, `--cached` or not, git looks at the one on disk, and
+    // writes it when it is gone: it is given an empty folder for the working tree.
+    let empty = folder.join("files");
+    let (git_dir, empty) = (std::path::absolute(git_dir).ok()?, empty.to_string_lossy());
+    let git_dir = git_dir.to_string_lossy();
+    let apart = [env[0], ("GIT_DIR", &*git_dir), ("GIT_WORK_TREE", &*empty)];
     let made = (|| {
+        std::fs::create_dir(&*empty).ok()?;
         if !write(&patch) {
             return None;
         }
@@ -281,7 +291,7 @@ fn made_by_a_patch(
         let differs = || raw_diff_with(root, &["--cached", "HEAD", "--"], &env).ok();
         // Fails when it leaves conflicts, which the index then has.
         let apply = ["apply", "--3way", "--cached"];
-        let whole = git_exec_env(root, &[&apply[..], &[&patch]].concat(), &env);
+        let whole = git_exec_env(&*empty, &[&apply[..], &[&patch]].concat(), &apart);
         let made = differs()?;
         if whole.is_ok() || !made.is_empty() {
             return Some(made);
@@ -295,7 +305,7 @@ fn made_by_a_patch(
                 }
                 only.push(c);
             }
-            let _ = git_exec_env(root, &[&apply[..], &[&only, &patch]].concat(), &env);
+            let _ = git_exec_env(&*empty, &[&apply[..], &[&only, &patch]].concat(), &apart);
         }
         differs()
     })();
@@ -531,7 +541,12 @@ fn plan<'r>(root: &'r str, kind: &str, skip: bool) -> AppResult<Guard<'r>> {
 /// changes and its conflicts, changing nothing
 /// ([`WorkingTreeAction::LeaveOperation`](super::WorkingTreeAction::LeaveOperation)).
 pub(crate) fn leaving_preview(root: &str, kind: &str, skip: bool) -> AppResult<WorkingTreePreview> {
-    Ok(plan(root, kind, skip)?.preview())
+    let mut preview = plan(root, kind, skip)?.preview();
+    preview.half_made_rebase = kind == "rebase" && super::operation::rebase_half_made(root);
+    if skip && preview.half_made_rebase {
+        preview.refusal = Some(super::operation::cannot_go_on("Nothing was skipped"));
+    }
+    Ok(preview)
 }
 
 /// Runs `leave`, git's `--abort` or `--skip` of operation `kind`, once what it throws away of the

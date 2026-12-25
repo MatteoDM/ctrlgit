@@ -239,12 +239,32 @@ pub fn is_partly_done(message: &str) -> bool {
         || message.contains(AUTOSTASH_CONFLICTED)
         || message.contains(POST_CHECKOUT_FAILED)
         || message.contains(SUBMODULES_NOT_UPDATED)
+        || message.contains(HALF_MADE_REBASE_ENDED)
+        || message.contains(HALF_MADE_REBASE_LEFT)
+        || message.contains(PRUNED_THE_OTHERS)
+        || message.contains(PULLED_NOT_THE_SUBMODULES)
         || set_aside_note(message)
 }
+
+/// *Abort* of a rebase git had not begun or had finished (`operation::end_half_made_rebase`), when
+/// its autostash held something: first what became of the changes, which the status bar has room
+/// for.
+pub const HALF_MADE_REBASE_ENDED: &str =
+    "The rebase was ended, and your uncommitted changes are in the stash";
+
+/// [`HALF_MADE_REBASE_ENDED`] with nothing set aside, and no branch checked out.
+pub const HALF_MADE_REBASE_LEFT: &str = "The rebase was ended, and no branch is checked out";
 
 /// A pull done, whose submodules are left as they were: one that came with it runs commands of its
 /// own, and nobody trusts it yet.
 pub(crate) const SUBMODULES_NOT_UPDATED: &str = "The submodules were not updated: ";
+
+/// *Prune Worktrees* that kept a worktree with work nothing else has (`worktree::worktree_prune`).
+pub(crate) const PRUNED_THE_OTHERS: &str = "Pruned the other worktrees whose folder is gone, but ";
+
+/// A pull done, whose submodules could not be fetched after it (their remote out of reach, or
+/// *Cancel*).
+pub(crate) const PULLED_NOT_THE_SUBMODULES: &str = "The submodules were not fetched: ";
 
 /// Whether the first line of `message` says a rebase ended but left files it set aside in the
 /// Git directory: an error of git's with such a note after it is still an error.

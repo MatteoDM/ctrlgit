@@ -51,8 +51,9 @@ and stops if the section is missing.
   cherry-pick aborted after *Stop Bisect* took the branch back to the commit under test.
 - **Undo and Redo of a checkout no longer throw away the changes of a folder or a file** with the name of a branch deleted
   since: they say that the branch is gone, and nothing changes. So does every checkout of a name that is no longer there.
-- **Commit and Push no longer pushes another branch**: when one is checked out before the push starts, that one was
-  pushed. Now nothing is pushed, and the status bar says so.
+- **Commit and Push, Push, Push To…, Pull and a branch menu's Merge never act on another branch**: when one was checked out
+  before they started (a checkout still running, or a switch in a terminal), that one was pushed, pulled or merged into.
+  They now act on the branch that was on screen at the click, or do nothing and say so in the status bar.
 - **Staging, unstaging or discarding single lines or hunks no longer changes the other bytes of a file that is not
   UTF-8**: it is off for the hunks that show such bytes, with the reason. The other hunks and the whole file are staged
   and discarded as before.
@@ -60,8 +61,8 @@ and stops if the section is missing.
 - **In a sparse checkout, a checkout, Undo and Redo no longer write over a file you had not added** where the commit has
   one: Git did it without a word. It is now kept as in any other repository: in a stash that the message names, or
   refused. When you check out a remote branch and your local one is behind it, the branch is checked out and, with such a
-  file in the way, not brought up to date: the message says so and names the file. A pull request that `gh`, `glab` or
-  `az` checks out is not looked at yet.
+  file in the way, not brought up to date: the message says so and names the file. The other actions that write files
+  are not looked at yet: see *Known issues*.
 - **The merge tool with picks not saved stays on screen** when you click *Graph* or a commit, or answer a question about
   something else: it went away, and the next click on a commit dropped the picks. The status bar says how to keep them or
   drop them.
@@ -70,8 +71,8 @@ and stops if the section is missing.
 - **Open in the external merge tool no longer drops the picks you had not saved**: it asks first, and a tool closed
   without saving leaves the picks, and the file in conflict. Before, a file with no marker left was marked as resolved
   even when the tool had saved nothing.
-- **Revert and Cherry-Pick of several commits are refused before they start when something is staged**: Git stopped at the
-  first one, and *Abort* threw the staged work away.
+- **Revert of several commits is refused before it starts when something is staged**, and so is Cherry-Pick when a merge
+  commit is among them: Git stopped at the first one, and *Abort* threw the staged work away.
 - **The Sparse Checkout window says that what Git ignores in the folders left out is deleted with them**, and is not in
   the bin. A repository, or a linked worktree, that would go with them is no longer deleted: the change is refused and
   names it.
@@ -84,14 +85,22 @@ and stops if the section is missing.
   file in the way, Git 2.38 and later resets the working tree as it refuses, and with it went the changes of a file marked
   *Assume Unchanged*, a folder made where a tracked file was, and changes outside a sparse checkout's folders. CtrlGit now
   refuses such a merge before Git starts, saying what is in the way. The merges Git makes run as before, with no question.
+  The changes in submodules are another matter: see *Known issues*.
 - **Remove Worktree and Prune Worktrees no longer delete commits of a submodule that were never sent**: a worktree has its
   own clones of its submodules, and they went with it. The removal is refused and names the commits and the stashes, and
-  the folder to push them from. A commit made on no branch that the submodule has since left, for another one, is not
+  the folder to push them from, with the command when the worktree's own folder is gone; *Prune Worktrees* still prunes
+  the other worktrees. A commit made on no branch that the submodule has since left, for another one, is not
   found: push it, or give it a branch, before you remove the worktree.
 - **Abort and Skip name the staged work that goes with them, and move it to the bin first**: Git throws away every staged
   change, also of files the merge had nothing to do with, and for a rebase the unstaged ones too. The question lists them.
 - **Discard no longer deletes ignored files**: when it took back or deleted the `.gitignore` that ignored them (a rule not
   committed yet, a new folder with its own), Git's clean deleted a `.env` with the rest, in no bin and named nowhere.
+  A file that a changed `.gitignore` no longer ignores is a new file, and is discarded: with the bin off, the question
+  now names it.
+- **A rebase stopped before it began no longer blocks the repository** (*Cancel* at its start, or CtrlGit
+  closed): *Continue*, *Skip* and *Abort* all failed, and the uncommitted changes were nowhere to be seen; with
+  `rebase.backend` set to `apply`, *Abort* deleted them. It now ends such a rebase, and says that the changes Git had set
+  aside are in the stash.
 - **Check Out Pull Request and Update Submodule no longer delete the folder of a submodule that is checked out where the
   incoming commit has a file**: git deleted the folder, with the work in it, and said only that it had checked out. Both are now refused before
   anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
@@ -115,7 +124,8 @@ and stops if the section is missing.
 - **Cancel on Linux and macOS waits for every git it stops, not only the first**: an *Update Submodule* cancelled
   while git wrote the submodule's files could leave that submodule's `index.lock`, because the git that held it was
   stopped by force before it could remove it. What was started now has the whole two seconds to end by itself, so a
-  Cancel takes up to two seconds when a program git started (a hook, a credential helper) ignores the request.
+  Cancel takes up to two seconds when a program git started (a credential helper) ignores the request, and up to twelve
+  when a hook does.
 - **The lock file a stopped git left in a submodule is offered for removal from the repository that has the
   submodule** (**Remove Git Lock File**), and so is one that stops a discard before it starts, as its message said:
   before, only a lock of the repository itself was found, and only after git had failed on it.
@@ -131,15 +141,26 @@ and stops if the section is missing.
 ### Security
 - **The check before *Trust This Repository?* reads a repository's submodules as Git does, in every case**, sparse
   checkouts and partial clones included, where it downloads nothing. Ordinary repositories are asked nothing more.
-- **A repository in one of the folders that becomes a submodule is looked at before Git enters it**: when it runs
-  commands of its own and a commit has its folder as a submodule, a checkout, a merge or a pull moves nothing and *Trust
-  This Repository?* is asked again. *Don't Open* closes the repository and leaves its branch as it is.
+- **A Git repository inside yours is looked at before Git enters it as a submodule**: when it runs commands of its own
+  and a commit has its folder as a submodule, a checkout, a merge or a pull moves nothing and *Trust This Repository?* is
+  asked again. *Don't Open* closes the repository and leaves its branch as it is. The check is made each time a
+  repository opens.
 - ***Fetch*, *Pull* and every other action that fetches leave such a submodule out**, and the status bar names it. The
   commits of your other submodules arrive as before. Once you trust the repository, Git does it all by itself.
 
 ### Known issues
-- **On macOS, `⌘Q` quits without asking about work that is not saved** (picks in the merge tool, a rebase plan, a message
-  being written). Close the window instead: that asks.
+- **On macOS, `⌘Q` quits without asking about work that is not saved** (picks in the merge tool, a rebase plan, the edited
+  message of a merge). Close the window instead: that asks.
+- **A commit message being written is lost, without a question, when its tab or CtrlGit is closed**, on every system.
+- **With `submodule.recurse` on, Git also resets the submodules** when it refuses a merge and on *Abort*: the changes in
+  them that are not committed go, in no bin. Commit them first.
+- **With a clone that has hooks or commands of its own in one of the folders, also an ignored one** (`tools/`,
+  `vendor/`), in a repository you have not trusted, a merge, a pull, a rebase or a cherry-pick does not follow a folder
+  that one side renamed: a file the other side added there stays in the old folder, where Git alone stops to ask or moves
+  it. With `submodule.recurse` on, a checkout leaves the submodules at the commit they were at: use *Update Submodule*
+  before you stage them. Keep such a clone out of the repository's folder, or run that merge in a terminal.
+- **In a sparse checkout, a merge, a pull, a rebase, a cherry-pick, a stash put back and a pull request that `gh`, `glab`
+  or `az` checks out still write over a file you had not added** where the commit has one, as Git does.
 
 ## [0.34.1] - 2026-12-22
 

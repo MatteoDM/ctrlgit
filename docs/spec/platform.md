@@ -68,7 +68,7 @@ The allocator is mimalloc on every platform (`#[global_allocator]` in `main.rs`)
 | Keychain | The Secret Service over D-Bus (`keyring` 4, `zbus-secret-service-keyring-store`): GNOME Keyring, KWallet. A keychain that cannot be reached keeps the secrets in memory for the session, and Settings says so. |
 | Bin | The freedesktop.org trash (`~/.local/share/Trash`, or the `.Trash-<uid>` of another drive), `trash` crate, feature `freedesktop`. A symbolic link does not go to a Trash on another file system (for example from a drive where the user cannot make `.Trash-<uid>`): links are moved first, so the discard is refused with every file where it was. |
 | Starting a process | `std::process::Command`; a git that may be cancelled runs in a process group of its own (`process_group(0)`); a git that may not ask runs in a session of its own (`setsid`), so ssh never reaches the terminal CtrlGit was started from. Terminals and editors are started detached: null standard streams, a process group of their own. |
-| Cancelling git | `SIGTERM` to the group, which git answers by removing its lock files; the whole group is waited for (a group seen empty gets no more signals), and `SIGKILL` goes to what is left after 2 s. Nothing is removed by CtrlGit after a stop on Unix. git 2.55 and later puts its fsmonitor daemon in a session of its own, so the stop spares it. |
+| Cancelling git | A git that may be running a hook first gets `SIGINT`, as `Ctrl+C` gives it, and 10 s to end on it. `SIGTERM` to the group, which git answers by removing its lock files; the whole group is waited for (a group seen empty gets no more signals), and `SIGKILL` goes to what is left after 2 s. Nothing is removed by CtrlGit after a stop on Unix. git 2.55 and later puts its fsmonitor daemon in a session of its own, so the stop spares it. |
 | Questions of git and ssh | A Unix socket in a folder created new with mode `0700`, and a random token. |
 | SSH agent | The `ssh` on `PATH` with the user's `SSH_AUTH_SOCK`. Private keys are written with mode `0600` in a `0700` folder. |
 | Opening a folder or a link | The `open` crate (`xdg-open` and the desktop's equivalents) *(not verified)*, on a thread. |
@@ -95,7 +95,7 @@ not seen.
 | Settings folder | `~/Library/Application Support/ctrlgit/`. |
 | Keychain | The macOS Keychain (`keyring` 4, `apple-native-keyring-store`). |
 | Bin | The Trash through `NSFileManager`, in process: the `trash` crate's default asks Finder through `osascript`, which needs the *Automation* permission and takes every path in one argument. Finder's *Put Back* is what this way loses. |
-| Starting and cancelling a process | As on Linux (process groups, `setsid`, `SIGTERM` then `SIGKILL`). Apple's git (2.50) does not move its fsmonitor daemon out of the group: a cancel stops it, and the next command starts it again. |
+| Starting and cancelling a process | As on Linux (process groups, `setsid`, `SIGINT` where a hook may run, `SIGTERM`, then `SIGKILL`). Apple's git (2.50) does not move its fsmonitor daemon out of the group: a cancel stops it, and the next command starts it again. |
 | Questions of git and ssh | A Unix socket in a `0700` folder and a random token, as on Linux. |
 | SSH agent | The `ssh` on `PATH` with `SSH_AUTH_SOCK`. |
 | Opening a folder or a link | The `open` crate (the `open` command) *(not verified)*. |

@@ -899,6 +899,24 @@ pub fn held_branches(root: &Path) -> Vec<(crate::types::HeldBranch, PathBuf, boo
         .collect()
 }
 
+/// Whether the rebase in Git directory `git_dir` lacks one of the files git reads first to continue,
+/// skip or abort (all three then fail): git was stopped before it had written them (its autostash
+/// comes earlier, and so does a `pre-rebase` hook) or while it deleted the folder, the rebase over.
+/// In either no commit is left to apply. With `rebase.backend = apply` it is told from a `git am` by
+/// the autostash, which only a rebase makes and `git am --abort` would delete, or by `rebasing`: git
+/// writes the three files only once its `git am` has stopped, so `HEAD` may be anywhere on the way.
+pub(crate) fn rebase_half_made(git_dir: &Path) -> bool {
+    let lacks_one = |folder: &Path| {
+        ["head-name", "onto", "orig-head"]
+            .iter()
+            .any(|name| fs::metadata(folder.join(name)).map_or(true, |file| file.len() == 0))
+    };
+    let (apply, merge) = (git_dir.join("rebase-apply"), git_dir.join("rebase-merge"));
+    (merge.is_dir() && lacks_one(&merge))
+        || ((apply.join("autostash").is_file() || apply.join("rebasing").is_file())
+            && lacks_one(&apply))
+}
+
 /// [`detect_operation`] in Git directory `git_dir`.
 fn operation_in(git_dir: &Path) -> Option<String> {
     if git_dir.join("rebase-merge").exists() {
@@ -907,6 +925,7 @@ fn operation_in(git_dir: &Path) -> Option<String> {
     if git_dir.join("rebase-apply").exists() {
         if git_dir.join("rebase-apply/rebasing").exists()
             || git_dir.join("rebase-apply/onto").exists()
+            || rebase_half_made(git_dir)
         {
             return Some("rebase".to_string());
         }

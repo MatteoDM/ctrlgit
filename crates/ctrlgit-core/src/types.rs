@@ -748,6 +748,10 @@ pub struct OperationDetail {
     /// (in a terminal): the bisect's answers and its end are not off (`bisect::step_off`).
     #[serde(default)]
     pub leaves_the_bisect_on: bool,
+    /// A rebase git was stopped at before it began, or as it ended: only *Abort* ends it
+    /// (`git::gitdir::rebase_half_made`).
+    #[serde(default)]
+    pub half_made: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

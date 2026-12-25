@@ -356,7 +356,11 @@ Tra parentesi, i client che ce l'hanno.
 
      *Discard all* di 5 000 file modificati e 1 000 nuovi, su Linux: 0,85 → 0,81 s, con un processo git in meno. Un *Cancel*
      normale resta sotto i 21 ms, anche con ssh e Git LFS.
-  5d. La revisione mirata di `v0.34.1..main`, dopo il 5c.
+  5d. ✅ La revisione mirata di `v0.34.1..main`, fatta il 25/12/2026, e le sue correzioni, approvate da Matteo lo stesso giorno:
+     [`reviews/REVISIONE_MIRATA_0.35.md`](reviews/REVISIONE_MIRATA_0.35.md) dice per ogni punto l'esito e il commit. Corretti il
+     bloccante B1 (un rebase interrotto a metà spegneva ogni checkout, e *Abort* non lo chiudeva), I1, I3–I9, i minori 1–6 e il
+     13. Fuori **I2**: la correzione provata non ha retto alla sua contro-revisione, e il limite è detto nella guida e nei
+     *Known issues* (voce *I minori della revisione mirata della 0.35*, sotto, numero 23).
   6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
 
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
@@ -388,6 +392,61 @@ Tra parentesi, i client che ce l'hanno.
     correzione che funziona git non va più avanti, resta solo *Stop Bisect*, e la vista può dire *First bad commit* per il commit
     sbagliato (come git; la guida lo dice). **Fatto quando** la scheda distingue i due commit e la risposta va a quello in prova.
     **S–M**.
+- [ ] **I minori della revisione mirata della 0.35** (25/12/2026; numeri e prove in
+  [`reviews/REVISIONE_MIRATA_0.35.md`](reviews/REVISIONE_MIRATA_0.35.md), *Minori*; i numeri 1–6 e il 13 sono chiusi nella 0.35;
+  23–26 vengono dalle correzioni). Nessuno perde lavoro, tranne i tre detti:
+  - 7. *Remove Worktree* e *Prune Worktrees* rifiutano commit già inviati quando il sottomodulo è un clone *shallow* di un solo
+    ramo, o dopo un push verso un riferimento che non è un ramo. **Fatto quando** quei commit non fermano la rimozione, o il
+    messaggio dice il motivo vero. **S–M**;
+  - 8. *Abort* e *Skip* in uno sparse checkout rifiutano per un file tolto dall'indice e rimasto su disco, dove git riesce.
+    **Fatto quando** riescono e il file resta. **S**;
+  - 9. nel merge tool un `<<<<<<<` dimenticato accanto a un conflitto ancora intero fa sparire il testo scritto a mano quando
+    si sceglie un lato (**perde lavoro**, ma si vede prima di salvare). Con CONFLICT-3, fase 8 del piano per radici. **Fatto
+    quando** il testo resta nell'*Output*, anche con `=======` e con diff3. **S–M**;
+  - 10. la domanda di *Abort* elenca come lavoro dell'utente un file rinominato da un lato e modificato dall'altro, che ha unito git
+    (`am`; con git 2.39 anche rebase). **Fatto quando** non è nominato né messo nel Cestino. **S–M**;
+  - 11. *Abort* di un merge fatto da terminale con `-X ours` può togliere un file in stage senza nominarlo (**perde lavoro**).
+    **Fatto quando** è nominato e va nel Cestino, o la domanda dice che non può saperlo. **S–M**;
+  - 12. *Cancel* aspetta dieci secondi un hook che ha avviato programmi in sottofondo dalla shell, senza dire perché. **Fatto
+    quando** la barra dice che aspetta l'hook, e un secondo *Cancel* dopo un paio di secondi lo ferma. **S**;
+  - 13 (il resto). a Cestino spento la domanda non nomina ancora i file che il commit ignora quando il `.gitignore` cambiato è in
+    stage e si scarta solo la lista *Unstaged*, quando è segnato *Assume Unchanged* o *Skip Worktree*, o con le letture in process
+    spente (**perde lavoro**, contato ma non nominato). **Fatto quando** li nomina anche lì. **S**;
+  - 14. *Resolve Conflicts (1)* non apre il merge tool dopo un clic su *Graph*, e dalla vista *Bisect* non lo apre nemmeno il
+    clic sul file. **Fatto quando** lo aprono tutti e due. **S**;
+  - 15. *Remove Worktree* senza *--force* su un worktree con sottomoduli riporta solo l'errore di git. **Fatto quando** il
+    messaggio dice di spuntare *--force*. **S**;
+  - 16. un `.git/info/exclude` o un file di esclusioni globale del tipo «tutto tranne» (`/*` e `!/src`) nasconde ogni file
+    nuovo, dove git lo elenca. **Fatto quando** la lista è uguale a quella di git, con un test per `/*`, `*` e `*/`. **S–M**;
+  - 17. con lo *sparse index*, il diff di un file modificato fuori dalle cartelle scelte è vuoto. **Fatto quando** è quello di
+    `git diff`. **S**;
+  - 18. un file `binary` solo secondo il `.gitattributes` su disco, o solo secondo quello in stage, ha un diff in stage diverso
+    da git. **Fatto quando** sono uguali. **S**;
+  - 19. in un clone `--filter=tree:0` con un clone annidato che ha comandi suoi, checkout, pull e stash sono rifiutati chiamando
+    *submodule* ciò che non lo è. **Fatto quando** il messaggio dice che la storia non è tutta qui, e *Trust and Open* basta, con
+    un test. **S**;
+  - 20. le righe **Differs** che mancano in `app.quit`, `merge.into-current`, `rebase.onto`, `conflict.resolve` e `sync.cancel`; la
+    riga QA dei tempi del Cestino citati dal changelog; un test della finestra per *Trust This Repository?* a repository
+    aperto. **Fatto quando** ci sono. **S**;
+  - 21. viste e non approfondite: i rifiuti tagliati nella barra di stato prima della via d'uscita; *Rebasing … onto* che nomina
+    un ramo creato durante il rebase; la ricerca degli annidati all'apertura che non guarda *Cancel* (disco di rete che non
+    risponde, solo letto). **Fatto quando** ognuna è provata, e corretta o accettata. **S**;
+  - 22. le azioni ancora non legate al ramo mostrato al clic (I9, la tabella): commit, *Amend* (riscrive il commit dell'altro
+    ramo), fixup e squash, *Pull From…*, *Merge* di un commit dal grafo e trascinando un ramo, *Rebase onto*, reset, fast-forward,
+    cherry-pick, revert, *Undo*; e il turno delle scritture nell'ordine dei clic (UIRACE-9), già provato. È la fase 13 del piano per
+    radici; *Amend* si può anticipare con la fase 12. **Fatto quando** ognuna rifiuta se il ramo è cambiato, con un test per
+    ordine, e un push cliccato dopo un commit parte dopo. **M**;
+  - 23. I2: con un clone che ha comandi o hook suoi in una cartella, anche ignorata, merge, pull, rebase e cherry-pick non seguono una
+    cartella rinominata, e con `submodule.recurse` un checkout lascia indietro i sottomoduli. La correzione di una condizione,
+    provata, non ha retto alla sua contro-revisione. **Fatto quando** quei comandi danno ciò che dà git, e la correzione passa una
+    contro-revisione sua. **M**;
+  - 24. *Cancel* può lasciare `.git/CHERRY_PICK_HEAD.lock` (2 volte su 300 in un repository minuscolo): *Abort* dice riuscito e non toglie
+    niente, e ogni checkout resta rifiutato. **Fatto quando** quel file è riconosciuto come un lock rimasto, e *Remove Git Lock
+    File* lo offre. **S**;
+  - 25. *Skip this commit* e *Continue* della palette restano accesi per un rebase interrotto a metà: rispondono con il motivo.
+    **Fatto quando** sono spenti con lo stesso motivo. **S**;
+  - 26. `SidebarAction::MergeBranch` non è più emessa da nessun menu: resta il suo codice, usato solo dai test. **Fatto quando**
+    non c'è più e i test passano dalla voce vera. **S**.
 - [ ] **La 0.36: ciò che perde lavoro in un gesto comune, e la ricerca corretta** (decisa da Matteo il 24/12/2026, al posto
   dei sei passi del giorno prima: la 1.0 non ammette perdite di dati note). È il blocco A1 di
   [`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), che dice per ogni fase che cosa cambia, i difetti che chiude

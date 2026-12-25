@@ -274,6 +274,7 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         // A reword of CtrlGit's whose amend failed stops on its `exec` line: a stop too.
         waits_for_user: kind == "rebase" && (reword.is_some() || rebase_waits_for_user(&git_dir)),
         leaves_the_bisect_on: crate::bisect::goes_on_beside(&git_dir),
+        half_made: kind == "rebase" && crate::git::gitdir::rebase_half_made(&git_dir),
     })
 }
 
@@ -587,6 +588,9 @@ fn continue_operation_with(
     message: Option<&str>,
     skip_hooks: bool,
 ) -> AppResult<()> {
+    if kind == "rebase" && rebase_half_made(root) {
+        return Err(AppError::Refused(cannot_go_on("Nothing was continued")));
+    }
     if matches!(kind, "rebase" | "cherry-pick" | "revert") {
         crate::over_repositories::before_going_on(root, kind, false)?;
     }
@@ -1270,12 +1274,30 @@ fn operation_kind<'a>(root: &str, kind: &'a str) -> &'a str {
     let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|d| d.git_dir);
     let is_am = kind == "am"
         || (kind == "rebase"
+            && git_dir
+                .as_ref()
+                .is_some_and(|d| !crate::git::gitdir::rebase_half_made(d))
             && git_dir.as_ref().is_some_and(|d| {
                 d.join("rebase-apply/applying").exists()
                     || (!d.join("rebase-apply/rebasing").exists()
                         && d.join("rebase-apply").exists())
             }));
     if is_am { "am" } else { kind }
+}
+
+/// [`crate::git::gitdir::rebase_half_made`] of the repository at `root`.
+pub(super) fn rebase_half_made(root: &str) -> bool {
+    crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .is_some_and(|dirs| crate::git::gitdir::rebase_half_made(&dirs.git_dir))
+}
+
+/// Why a rebase half made ([`rebase_half_made`]) neither continues nor skips, where git only says
+/// "could not read '.git/rebase-merge/head-name'".
+pub(super) fn cannot_go_on(nothing_done: &str) -> String {
+    format!(
+        "{nothing_done}: Git was stopped where this rebase can neither go on nor back. Abort ends it; \
+         changes Git had set aside go to the stash."
+    )
 }
 
 /// What *Abort* of operation `kind`, or *Skip* of its commit, would throw away that is not the
@@ -1313,9 +1335,60 @@ fn abort_operation_as(
     shown: Option<&WorkingTreePreview>,
 ) -> AppResult<bool> {
     let actual_kind = operation_kind(root, kind);
+    let half_made = actual_kind == "rebase" && rebase_half_made(root);
+    // A rebase of a terminal may have begun, or ended, since the question: what it said is no
+    // longer what *Abort* would do.
+    if shown.is_some_and(|shown| shown.half_made_rebase != half_made) {
+        return Err(AppError::Refused(
+            "Nothing was aborted: the rebase went on since the question, maybe in a terminal. \
+             Look at where it is now, then abort it again if you still want to."
+                .to_string(),
+        ));
+    }
+    if half_made {
+        return end_half_made_rebase(root).map(|()| false);
+    }
     super::leaving::leaving(root, actual_kind, false, shown, || {
         abort_now(root, actual_kind)
     })
+}
+
+/// *Abort* of a rebase git was stopped in before it wrote down what it goes back to, or while it
+/// cleaned up after the end ([`crate::git::gitdir::rebase_half_made`]): `--abort` fails on it, as `--continue` and `--skip`
+/// do. `git rebase --quit` takes the files left away, touches neither `HEAD` nor the working tree,
+/// and puts what git's autostash held in the list of stashes.
+///
+/// A rebase a terminal is running looks the same in its `pre-rebase` hook, and with `rebase.backend =
+/// apply` until it stops, and git leaves no sign of it: the question says so ([`WorkingTreePreview::half_made_rebase`]).
+fn end_half_made_rebase(root: &str) -> AppResult<()> {
+    let autostash = crate::git::gitdir::resolve_git_dirs(Path::new(root)).is_some_and(|dirs| {
+        ["rebase-merge", "rebase-apply"]
+            .iter()
+            .any(|folder| dirs.git_dir.join(folder).join("autostash").is_file())
+    });
+    let ended = git_exec(root, &["rebase", "--quit"]).map(|_| ());
+    crate::interactive_rebase::clean_rebase_work_dir(root);
+    putting_back(root, "rebase", ended, "The rebase was ended")?;
+    // With `rebase.backend = apply` git writes what it goes back to only once it stops by itself:
+    // stopped on the way before, it leaves `HEAD` and the files there, and so does `--quit`.
+    let on_the_way = checked_out(root).branch.is_none();
+    let way = "Git had been stopped before the end. If you had a branch checked out, it still has its \
+               commits: discard what the rebase left in the files, if anything, and check it out";
+    match (autostash, on_the_way) {
+        (false, false) => Ok(()),
+        (false, true) => Err(AppError::PartlyDone(format!(
+            "{}. {way} again.",
+            super::partial::HALF_MADE_REBASE_LEFT
+        ))),
+        (true, false) => Err(AppError::PartlyDone(format!(
+            "{} (its 'autostash' entry): apply it to have them back. Nothing else was touched.",
+            super::partial::HALF_MADE_REBASE_ENDED
+        ))),
+        (true, true) => Err(AppError::PartlyDone(format!(
+            "{} (its 'autostash' entry). No branch is checked out: {way}, then apply the stash.",
+            super::partial::HALF_MADE_REBASE_ENDED
+        ))),
+    }
 }
 
 fn abort_now(root: &str, actual_kind: &str) -> AppResult<()> {
@@ -1541,6 +1614,9 @@ fn skip_operation_as(
     shown: Option<&WorkingTreePreview>,
 ) -> AppResult<bool> {
     let actual_kind = operation_kind(root, kind);
+    if actual_kind == "rebase" && rebase_half_made(root) {
+        return Err(AppError::Refused(cannot_go_on("Nothing was skipped")));
+    }
     if matches!(actual_kind, "rebase" | "cherry-pick" | "revert" | "am") {
         // Before the bin takes anything: it may refuse.
         crate::over_repositories::before_going_on(root, actual_kind, true)?;

@@ -313,6 +313,21 @@ fn hooks_as_asked<T>(
 /// from one checked out since: run again without hooks after the branch was refused, or answered
 /// in *Submodule Commits Not Pushed*. Checked first, before the submodules' check or push.
 fn still_on_branch(on_branch: Option<&str>, root: &str) -> Result<(), String> {
+    still_shown(on_branch, root, "pushed", "push")
+}
+
+/// What every refusal of [`still_shown`] and of the core (`ops::no_longer_checked_out`) says: a
+/// warning, which the status bar shows whole.
+pub(crate) const NO_LONGER_CHECKED_OUT: &str = "' is no longer checked out. Check it out and ";
+
+/// Refuses an action of the branch checked out, asked with `on_branch` on screen, once another
+/// one is: "Nothing was <done>: 'main' is no longer checked out. Check it out and <again> again."
+pub(super) fn still_shown(
+    on_branch: Option<&str>,
+    root: &str,
+    done: &str,
+    again: &str,
+) -> Result<(), String> {
     let Some(branch) = on_branch else {
         return Ok(());
     };
@@ -320,7 +335,9 @@ fn still_on_branch(on_branch: Option<&str>, root: &str) -> Result<(), String> {
     if now == branch {
         Ok(())
     } else {
-        Err(ctrlgit_core::ops::no_longer_checked_out(branch).to_string())
+        Err(format!(
+            "Nothing was {done}: '{branch}{NO_LONGER_CHECKED_OUT}{again} again."
+        ))
     }
 }
 
@@ -332,7 +349,10 @@ impl CtrlGitApp {
     /// Returns whether it started (a job refused by the queue did not).
     pub(crate) fn start_push(&mut self, request: PushRequest, first: SubmodulesFirst) -> bool {
         let root = self.repo_root.clone();
-        self.start_push_on(&root, request, first, None)
+        // The branch on screen is the one the click means: with a checkout queued or running,
+        // the one checked out by then is another.
+        let on_branch = self.branch_shown();
+        self.start_push_on(&root, request, first, on_branch)
     }
 
     /// [`Self::start_push`], a push of the branch checked out going on only while `on_branch` is

@@ -540,7 +540,7 @@ impl CtrlGitApp {
                 self.queue_local_job("Pruning worktrees", None, move |root| {
                     worktree_prune(root)
                         .map(|_| "Pruned the worktrees whose folder is gone".to_string())
-                        .map_err(|e| format!("Prune failed: {e}"))
+                        .map_err(|e| failed("Prune failed", e))
                 });
             }
             SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
@@ -2196,7 +2196,7 @@ impl CtrlGitApp {
                 self.queue_local_job("Pruning worktrees", None, |root| {
                     worktree_prune(root)
                         .map(|_| "Pruned stale worktrees".to_string())
-                        .map_err(|e| format!("Error pruning worktrees: {e}"))
+                        .map_err(|e| failed("Error pruning worktrees", e))
                 });
             }
             PaletteCommand::OpenCompare => {
@@ -2712,7 +2712,7 @@ fn files_in_folder(folder: &std::path::Path) -> Option<String> {
 impl CtrlGitApp {
     /// *Merge into Current*: `git merge` of `name` into the branch checked out, asked about
     /// first when `merge.autoStash` would delete something (the release review of 2026-12-07,
-    /// I2).
+    /// I2). Into the branch on screen at the click, which the entry names, or nowhere.
     pub(super) fn merge_into_current(&mut self, root: &str, name: String) {
         let run = GitAutostashRun::when(
             Autostashes::Merge {
@@ -2729,7 +2729,8 @@ impl CtrlGitApp {
                     .map(|_| format!("Merged '{name}'"))
                     .map_err(|e| format!("Merge failed: {e}"))
             },
-        );
+        )
+        .only_on(self.branch_shown(), "merged", "merge");
         self.queue_asking_git_autostash(root, run);
     }
 

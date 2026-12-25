@@ -1059,8 +1059,10 @@ fn bisect_mark__e2e_off_with_the_reason_while_a_cherry_pick_is_stopped() {
                     d.click_label("Abort");
                     d.click_label("Abort cherry-pick");
                 }
+                // *Continue* itself over too: a refresh may see the end of the rebase before it.
                 d.run_until("the cherry-pick over", |app| {
                     jobs_and_their_refresh_done(app)
+                        && !app.git_action_running()
                         && app
                             .repo_state
                             .as_ref()

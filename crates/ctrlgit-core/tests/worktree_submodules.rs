@@ -318,20 +318,61 @@ fn worktree_prune__commits_of_submodules_never_sent_refuse_it_and_are_named() {
     // The folder is gone: where the clone is.
     let slashes = |path: &str| path.replace('\\', "/");
     assert!(slashes(&why).contains(&slashes(s(&clone))), "{why}");
-    // As the refusal says: pushed from there, then pruned.
-    git(
-        &clone,
-        &[
-            "--git-dir=.",
-            "--work-tree=.",
-            "push",
-            "-q",
-            "origin",
-            "HEAD:refs/heads/saved",
-        ],
-    );
+    // As the refusal says: its command run from there, then pruned.
+    let command = why.split('"').nth(1).expect("a command");
+    let command = command.replace("<a new name>", "saved");
+    let args: Vec<&str> = command.split(' ').skip(1).collect();
+    git(&clone, &args);
     worktree_prune(s(&tree.app)).expect("pruned");
     assert!(!tree.admin().exists());
+}
+
+/// Each stash not sent refuses it, not the newest alone: with one sent as the refusal says, the
+/// other would have gone with no word.
+#[test]
+fn worktree_prune__an_older_stash_refuses_it_once_the_newest_is_sent() {
+    let tree = Tree::new("prune_stashes");
+    // Nothing else is on none of its remotes.
+    git(&tree.lib, &["tag", "-d", "v1.0"]);
+    for text in ["older", "newest"] {
+        fs::write(tree.lib.join("lib.txt"), text).unwrap();
+        git(&tree.lib, &["stash", "push", "-q", "-m", text]);
+    }
+    fs::remove_dir_all(&tree.wt).unwrap();
+    let clone = tree.admin().join("modules/deps/lib");
+    for (left, name) in [("2 stashes", "one"), ("1 stash", "two")] {
+        let why = worktree_prune(s(&tree.app))
+            .expect_err("refused")
+            .to_string();
+        assert!(why.contains(left), "{why}");
+        let command = why.split('"').nth(1).expect("a command");
+        let command = command.replace("<a new name>", name);
+        let args: Vec<&str> = command.split(' ').skip(1).collect();
+        git(&clone, &args);
+    }
+    worktree_prune(s(&tree.app)).expect("both are sent");
+}
+
+/// One worktree with commits to send keeps only itself: the others go, and free their branches.
+#[test]
+fn worktree_prune__a_worktree_with_commits_to_send_does_not_keep_the_others() {
+    let tree = Tree::new("prune_others");
+    commit(&tree.lib, "lib.txt", "Fix the parser");
+    let other = tree.area.0.join("other");
+    worktree_add(s(&tree.app), s(&other), "main", Some("other")).unwrap();
+    fs::remove_dir_all(&other).unwrap();
+    fs::remove_dir_all(&tree.wt).unwrap();
+    let said = worktree_prune(s(&tree.app))
+        .expect_err("one is kept")
+        .to_string();
+    assert!(ctrlgit_core::ops::is_partly_done(&said), "{said}");
+    assert!(said.starts_with("Pruned the other worktrees"), "{said}");
+    assert!(said.contains("submodule 'deps/lib' has 1 commit"), "{said}");
+    assert!(tree.admin().join("modules/deps/lib").exists());
+    assert!(!tree.admin().join("locked").exists(), "no lock is left");
+    let list = git(&tree.app, &["worktree", "list", "--porcelain"]);
+    assert!(!list.contains("refs/heads/other"), "{list}");
+    git(&tree.app, &["checkout", "-q", "other"]);
 }
 
 /// A clone that can't be read may hold anything: refused, and said so.

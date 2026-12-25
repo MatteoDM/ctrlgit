@@ -488,7 +488,7 @@ pub fn keep_set_aside_of_pruned_worktrees(root: &str) -> AppResult<()> {
 /// The `.git` of the worktree a linked worktree's Git directory `admin` names in its `gitdir`
 /// file, a relative one (`worktree.useRelativePaths`) read from `admin` as git reads it; `None`
 /// when the file is missing or empty.
-fn worktree_named_by(admin: &Path) -> Option<PathBuf> {
+pub(super) fn worktree_named_by(admin: &Path) -> Option<PathBuf> {
     let named = std::fs::read_to_string(admin.join("gitdir")).ok()?;
     let named = named.trim_end_matches(['\r', '\n']);
     (!named.is_empty()).then(|| admin.join(named))

@@ -763,3 +763,51 @@ fn e2e_repository_management_title_bar_spans_the_window() {
         }
     );
 }
+
+/// A repository found to run nothing is looked at again when it opens again: its tab closed, or
+/// taken by another repository.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn repo_trust__e2e_a_repository_opened_again_is_looked_at_again() {
+    run_isolated!(
+        "repo_trust__e2e_a_repository_opened_again_is_looked_at_again",
+        |area| {
+            let mut paths = Vec::new();
+            for name in ["one", "two"] {
+                let folder = area.join(name);
+                fs::create_dir_all(&folder).unwrap();
+                paths.push(fixture_repo(&folder));
+            }
+            let mut d = Driver::open(&paths[0]);
+            let one = d.app.repo_root.clone();
+            let known = |app: &CtrlGitApp, path: &str| {
+                let start = format!("{path}\n");
+                app.trust_checked
+                    .iter()
+                    .any(|name| name.starts_with(&start))
+            };
+            assert!(known(&d.app, &one));
+            d.app
+                .open_repository_here(paths[1].to_string_lossy().into_owned());
+            d.run_until("the other repository", |app| {
+                app.repo_root != one && app.repo_state.is_some() && !app.is_refreshing
+            });
+            let two = d.app.repo_root.clone();
+            assert_eq!(
+                d.app.open_repo_tabs,
+                std::slice::from_ref(&two),
+                "in the same tab"
+            );
+            assert!(known(&d.app, &two) && !known(&d.app, &one));
+
+            d.app.open_repository(one.clone());
+            d.run_until("the first one again", |app| {
+                app.repo_root == one && app.repo_state.is_some() && !app.is_refreshing
+            });
+            assert!(known(&d.app, &one), "looked at again");
+            let at = d.app.open_repo_tabs.iter().position(|tab| *tab == two);
+            d.app.close_repo_tab(at.expect("its tab"));
+            assert!(!known(&d.app, &two) && known(&d.app, &one));
+        }
+    );
+}

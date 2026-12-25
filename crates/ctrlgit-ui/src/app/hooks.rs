@@ -553,8 +553,11 @@ impl CtrlGitApp {
         mode: ctrlgit_core::ops::PullMode,
         options: ctrlgit_core::ops::PullOptions,
     ) {
+        let shown = self.branch_shown();
+        let asked_on = shown.clone();
         let start = move |app: &mut CtrlGitApp| {
             app.run_git_action_retryable(mode.label(), move |root| {
+                super::submodule_push::still_shown(shown.as_deref(), &root, "pulled", "pull")?;
                 pull(&root, mode, options).map_err(|e| e.to_string())
             })
         };
@@ -567,6 +570,7 @@ impl CtrlGitApp {
                     .map(|left| left.after(format!("{label} completed")))
                     .map_err(|e| failed(&format!("{label} failed"), e))
             })
+            .only_on(asked_on, "pulled", "pull")
             .same_as_alike();
         let root = self.repo_root.clone();
         self.ask_git_autostash_then(&root, run, start);

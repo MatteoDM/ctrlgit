@@ -349,7 +349,10 @@ impl CtrlGitApp {
         // Nor for a rebase stopped at an `edit` (the commit to edit named) or a `break`.
         let stopped_for_the_user =
             crate::inspector::operation_panel::stopped_without_conflicts(repo);
+        // Nor for one that has not begun, or was ending: *Abort* alone ends it.
+        let half_made = crate::inspector::operation_panel::half_made(repo);
         let status = match conflict_count {
+            _ if half_made => "under way, or interrupted".to_string(),
             0 if hook_stopped => "stopped by a hook".to_string(),
             0 if stopped_for_the_user => {
                 match repo
@@ -370,7 +373,7 @@ impl CtrlGitApp {
             (Some((_, subtitle, _)), None) => format!("{subtitle} · {status}"),
             (None, _) => status,
         };
-        let tone = if conflict_count > 0 || hook_stopped {
+        let tone = if conflict_count > 0 || hook_stopped || half_made {
             warning()
         } else {
             success()
@@ -403,7 +406,12 @@ impl CtrlGitApp {
                         } else {
                             "Finish this step of the operation with the commit message in the panel"
                         };
-                        if ui.add(button).on_hover_text(hint).clicked() {
+                        let main = ui
+                            .add_enabled(!half_made, button)
+                            .on_disabled_hover_text(
+                                crate::inspector::operation_panel::NOTHING_TO_CONTINUE,
+                            );
+                        if main.on_hover_text(hint).clicked() {
                             if conflict_count > 0 {
                                 let next_conflict = self
                                     .inspector_state

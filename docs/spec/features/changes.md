@@ -277,7 +277,11 @@ cherry-pick or revert it also ends that operation.
   untracked files will be removed. …"* (*deleted* with the bin off), button *Discard all changes*; refused by the read,
   *"This discard can't run as things are, and nothing is changed."* with the reason, as `changes.discard`; during a merge, cherry-pick or revert *"Discard
   all uncommitted changes and end the merge in progress? …"* with *Discard all and end the merge* (always asked); during
-  a rebase or drop it says the operation stays in progress. The guard's read turns the button on.
+  a rebase or drop it says the operation stays in progress. The guard's read turns the button on. With the bin off it
+  names what the last commit's `.gitignore` files ignore and those on disk, taken back by the discard, no longer do:
+  *Lost for good too, with the <bin> off: '.env', 'node_modules/', which the last commit's .gitignore ignores and the
+  changed one does not. To keep them, take the .gitignore back first.* (`WorkingTreePreview::no_longer_ignored`, for the
+  other discards of files too; read in process, so not with `ctrlgit.git.inProcessReads` off).
 - **Plan**, the clean last, first or not at all as `changes.discard`:
   `git -c core.quotePath=false reset --no-quiet HEAD`, `git checkout --no-recurse-submodules -- .`, `git clean -fd`
   (repositories kept out), then `git submodule update --checkout -- <paths>`; before the first commit
@@ -301,6 +305,7 @@ cherry-pick or revert it also ends that operation.
 - **Settings**: `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard`, `operation.abort`.
 - **Tested by**: `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::changes_discard_all__keeps_the_files_a_gitignore_not_committed_ignores`,
+  `discard_keeps_ignored.rs::changes_discard_all__names_what_the_changed_gitignore_no_longer_ignores`,
   `discard_keeps_ignored.rs::changes_discard_all__keeps_what_a_new_folder_ignores_by_itself`,
   `discard_keeps_ignored.rs::changes_discard_all__takes_what_leaves_the_index_with_the_reset`,
   `discard_keeps_ignored.rs::changes_discard_all__before_the_first_commit_keeps_the_ignored_files`,
@@ -320,6 +325,7 @@ Acceptance:
 
 - [ ] `*.secret` added to `.gitignore` and not committed, with `keys.secret` on disk: *Discard all changes* takes the
       `.gitignore` back and leaves `keys.secret`, bin on or off.
+- [ ] `.env` taken out of a committed `.gitignore`, with `.env` on disk and the bin off: the confirmation names it.
 - [ ] After *Discard all changes...* and the confirmation, `git status --porcelain` is empty except for ignored files
       and repositories kept.
 - [ ] During a merge the question names it and the button reads *Discard all and end the merge*; afterwards

@@ -239,6 +239,17 @@ pub fn stopped_without_conflicts(repo: &RepoState) -> bool {
             .is_some_and(|detail| detail.waits_for_user && !detail.staged_are_resolutions)
 }
 
+/// Why *Continue* is off for a rebase [`half_made`].
+pub(crate) const NOTHING_TO_CONTINUE: &str = "There is nothing to continue: Abort ends it";
+
+/// Whether the rebase in `repo` is one git was stopped at before it began, or as it ended
+/// (`OperationDetail::half_made`): there is nothing to continue, and *Abort* ends it.
+pub(crate) fn half_made(repo: &RepoState) -> bool {
+    repo.operation_detail
+        .as_ref()
+        .is_some_and(|detail| detail.half_made)
+}
+
 /// Whether the step the operation in `repo` stopped at has nothing to resolve and never had: a
 /// hook stopped it ([`stopped_by_hook_without_conflicts`]), or a rebase stopped at an `edit` or
 /// a `break` ([`stopped_without_conflicts`]). Its staged files are the commit's changes.
@@ -656,9 +667,11 @@ pub fn render_operation_panel(
             // `horizontal`, as tall as its buttons: a `left_to_right` layout would take the
             // whole height left and keep the panel as tall as it ever was.
             let buttons = |ui: &mut egui::Ui| {
-                let can_finish = conflicts.is_empty() && !state.operation_summary.trim().is_empty();
+                let can_finish = conflicts.is_empty() && !half_made(repo) && !state.operation_summary.trim().is_empty();
                 let finish = primary_button(ui, &finish_label, can_finish, width).on_disabled_hover_text(
-                    if conflicts.is_empty() {
+                    if half_made(repo) {
+                        NOTHING_TO_CONTINUE
+                    } else if conflicts.is_empty() {
                         "Write a commit summary first"
                     } else {
                         "Resolve every conflicted file first"
@@ -741,7 +754,13 @@ pub fn render_operation_panel(
                     }
                     let conflicts_open = header.open;
                     // What is left to do stays said, the list closed or not.
-                    if conflicts.is_empty() && !stopped_by_hook {
+                    if half_made(repo) {
+                        ui.label(
+                            egui::RichText::new("Git has written down only a part of this rebase. If nothing is running it any more, Abort ends it.")
+                                .font(font_small())
+                                .color(warning()),
+                        );
+                    } else if conflicts.is_empty() && !stopped_by_hook {
                         ui.label(
                             egui::RichText::new(format!("\u{E182} All conflicts resolved. {finish_label} to finish."))
                                 .font(font_small())

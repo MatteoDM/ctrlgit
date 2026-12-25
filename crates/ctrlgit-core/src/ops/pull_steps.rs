@@ -181,7 +181,7 @@ fn in_steps(
                 return Some(Err(AppError::Refused(
                     "Fetched, and nothing was pulled into the branch: commits not pushed yet \
                      record submodule commits, and git does not rebase them with \
-                     submodule.recurse on. Pull with a merge, or push them first."
+                     submodule.recurse on. Pull with a merge instead."
                         .to_string(),
                 )));
             }
@@ -208,8 +208,9 @@ fn not_integrated(error: AppError) -> AppError {
     }
 }
 
-/// Whether a commit `head` has and `upstream` does not changes a submodule, which git does not
-/// rebase when it updates them after (`submodule_touches_in_range`).
+/// Whether a commit `head` has and `upstream` does not adds a submodule or moves it to another
+/// commit, which git does not rebase when it updates them after (`submodule_touches_in_range`: one
+/// that only takes a submodule away it does).
 fn changes_submodules(root: &str, upstream: &str, head: &str) -> bool {
     let range = format!("{upstream}..{head}");
     let args = [
@@ -225,7 +226,7 @@ fn changes_submodules(root: &str, upstream: &str, head: &str) -> bool {
         changes
             .split('\0')
             .filter_map(|change| change.trim_start().strip_prefix(':'))
-            .any(|change| change.split(' ').take(2).any(|mode| mode == "160000"))
+            .any(|change| change.split(' ').nth(1) == Some("160000"))
     })
 }
 

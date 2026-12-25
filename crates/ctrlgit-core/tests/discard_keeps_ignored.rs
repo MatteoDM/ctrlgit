@@ -150,6 +150,40 @@ fn changes_discard_all__keeps_the_files_a_gitignore_not_committed_ignores() {
     });
 }
 
+/// A changed `.gitignore` that ignores less: those files are new for the list, which only counts
+/// them. With the bin off the question names them.
+#[test]
+fn changes_discard_all__names_what_the_changed_gitignore_no_longer_ignores() {
+    with_the_bin_on_and_off(|bin| {
+        for in_process in [true, false] {
+            let reads = common::in_process_reads();
+            reads.set(in_process);
+            let repo = Repo::new();
+            repo.write(".gitignore", ".env\nbuild/\n*.log\n");
+            repo.write("a.txt", "a\n");
+            repo.git(&["add", "."]);
+            repo.git(&["commit", "-q", "-m", "base"]);
+            repo.write("app/.env", "the only copy\n");
+            repo.write("build/deep/x", "built\n");
+            repo.write("run.log", "log\n");
+            repo.write("new.txt", "new\n");
+            let shown = repo.shown(WorkingTreeAction::DiscardAll);
+            assert_eq!(
+                shown.no_longer_ignored, [""; 0],
+                "bin {bin}: no rule changed"
+            );
+            repo.write(".gitignore", "*.log\n");
+            let shown = repo.shown(WorkingTreeAction::DiscardAll);
+            let note = shown.note().unwrap_or_default();
+            let named = !bin && in_process;
+            let expected: &[&str] = if named { &["app/.env", "build/"] } else { &[] };
+            assert_eq!(shown.no_longer_ignored, expected, "bin {bin}");
+            assert_eq!(note.contains("'app/.env', 'build/'"), named, "{note}");
+            assert!(shown.loses("app/.env") && !shown.loses("run.log"));
+        }
+    });
+}
+
 #[test]
 fn changes_discard_all__keeps_what_a_new_folder_ignores_by_itself() {
     with_the_bin_on_and_off(|bin| {

@@ -162,15 +162,18 @@ fn why_refused(
     let Some(refusal) = refusal else {
         return Ok(None);
     };
-    let mut changed: Vec<String> = assumed_with_changes(root)?;
+    let there = |path: &String| {
+        (written.contains(path.as_str()) || deleted.contains(path.as_str()))
+            && std::fs::symlink_metadata(Path::new(root).join(path)).is_ok()
+    };
+    let mut hidden = assumed_with_changes(root)?;
+    hidden.retain(there);
+    let mut changed: Vec<String> = Vec::new();
     if !autostash {
         let more = git_exec_env(root, &["diff-files", "--name-only", "-z"], &env)?;
         changed.extend(more.split('\0').map(str::to_string));
     }
-    changed.retain(|path| {
-        (written.contains(path.as_str()) || deleted.contains(path.as_str()))
-            && std::fs::symlink_metadata(Path::new(root).join(path)).is_ok()
-    });
+    changed.retain(|path| there(path) && !hidden.contains(path));
     changed.sort();
     changed.dedup();
     let in_the_way = untracked_in_the_way(root, &written)?;
@@ -181,6 +184,14 @@ fn why_refused(
             quoted_names(&changed.iter().collect::<Vec<_>>()),
             is_it(changed.len()).0,
             is_it(changed.len()).1
+        ));
+    }
+    if !hidden.is_empty() {
+        let (is, it) = is_it(hidden.len());
+        why.push(format!(
+            "{} {is} changed here, which Assume Unchanged hides, and the merge changes {it} too. Turn \
+             Assume Unchanged off for {it} (Locally Ignored Files), then commit or stash the changes.",
+            quoted_names(&hidden.iter().collect::<Vec<_>>())
         ));
     }
     if !in_the_way.is_empty() {

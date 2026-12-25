@@ -1022,7 +1022,8 @@ per `LatestReader`, a fixed number of Compare readers, one Git action per reposi
 
 - **Cancel** in the action bar sets the cancel flag of the repository shown. The git running stops with what it
   started: on Unix its process group gets `SIGTERM` (git removes its lock files), then `SIGKILL` when
-  some process of it is still there two seconds later; on Windows the
+  some process of it is still there two seconds later (a git that may be running a hook gets `SIGINT` first, as
+  `Ctrl+C` gives it, and ten seconds to end on it: twelve in all); on Windows the
   processes of the job object git was started in are stopped, then `taskkill /T /F` stops git's process tree. Every
   write queued after it
   fails at once (`exec::cancellable`).

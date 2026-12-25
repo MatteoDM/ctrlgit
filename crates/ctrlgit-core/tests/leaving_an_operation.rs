@@ -543,6 +543,183 @@ impl Dice {
     }
 }
 
+/// What git leaves when it is stopped just after its autostash, before it wrote what it rebases:
+/// `rebase-merge` (`rebase-apply` with `rebase.backend = apply`) with the autostash alone, or
+/// nothing, and the files as in the last commit.
+fn a_rebase_half_made(repo: &Repo, folder: &str, autostash: bool) {
+    let folder = repo.0.join(".git").join(folder);
+    fs::create_dir_all(&folder).unwrap();
+    if autostash {
+        repo.write("mine.txt", "my changes\n");
+        let stash = repo.git(&["stash", "create"]);
+        fs::write(folder.join("autostash"), stash.trim_end()).unwrap();
+        repo.git(&["reset", "-q", "--hard"]);
+    }
+}
+
+/// No git ends such a rebase but with `--quit`: every checkout was refused, and *Abort*, *Continue*
+/// and *Skip* failed (review of 0.35, B1).
+#[test]
+fn operation_abort__a_rebase_stopped_before_it_began_ends_and_its_changes_are_in_the_stash() {
+    let _turn = bin(true);
+    for asked in [true, false] {
+        for (folder, autostash) in [
+            ("rebase-merge", true),
+            ("rebase-merge", false),
+            ("rebase-apply", true),
+        ] {
+            let case = format!("asked {asked}, {folder}, autostash {autostash}");
+            let repo = Repo::new();
+            a_rebase_half_made(&repo, folder, autostash);
+            assert_eq!(detect_operation(&repo.0).as_deref(), Some("rebase"));
+            let (head, files) = (repo.git(&["rev-parse", "HEAD"]), repo.files());
+            ctrlgit_core::ops::checkout(repo.root(), "side").expect_err("a rebase is there");
+            let ended = if asked {
+                let shown = repo.preview("rebase", false);
+                assert!(shown.half_made_rebase && shown.lost.is_empty(), "{case}");
+                abort_operation_asked(repo.root(), "rebase", &shown).map(|_| ())
+            } else {
+                abort_operation(repo.root(), "rebase")
+            };
+            if autostash {
+                let said = ended.expect_err(&case).to_string();
+                assert!(ctrlgit_core::ops::is_partly_done(&said), "{case}: {said}");
+                assert!(said.contains("are in the stash"), "{case}: {said}");
+                let stashed = repo.git(&["show", "stash@{0}:mine.txt"]);
+                assert_eq!(stashed, "my changes\n", "{case}");
+            } else {
+                ended.expect(&case);
+            }
+            assert_eq!(repo.git(&["rev-parse", "HEAD"]), head, "{case}");
+            assert_eq!(repo.files(), files, "{case}");
+            assert_eq!(detect_operation(&repo.0), None, "{case}");
+            ctrlgit_core::ops::checkout(repo.root(), "side").expect(&case);
+        }
+    }
+}
+
+/// With `rebase.backend = apply` git writes what it goes back to only once it stops by itself:
+/// stopped before, it is on the way, with no branch checked out, and *Abort* says so.
+#[test]
+fn operation_abort__a_rebase_stopped_on_the_way_says_that_no_branch_is_checked_out() {
+    let _turn = bin(true);
+    for autostash in [true, false] {
+        let repo = Repo::new();
+        a_rebase_half_made(&repo, "rebase-apply", autostash);
+        fs::write(repo.0.join(".git/rebase-apply/rebasing"), "").unwrap();
+        repo.git(&["checkout", "-q", "--detach", "side"]);
+        let main = repo.git(&["rev-parse", "main"]);
+        assert_eq!(detect_operation(&repo.0).as_deref(), Some("rebase"));
+        let said = repo.leave("rebase", false).expect_err("said").to_string();
+        assert!(ctrlgit_core::ops::is_partly_done(&said), "{said}");
+        assert!(said.contains("o branch is checked out"), "{said}");
+        assert_eq!(said.contains("are in the stash"), autostash, "{said}");
+        assert_eq!(repo.git(&["rev-parse", "main"]), main);
+        let stashes = repo.git(&["stash", "list"]).lines().count();
+        assert_eq!(stashes, usize::from(autostash));
+        ctrlgit_core::ops::checkout(repo.root(), "main").expect("nothing is in progress");
+    }
+}
+
+/// Git only says "could not read '.git/rebase-merge/head-name'".
+#[test]
+fn operation_skip__a_rebase_stopped_before_it_began_says_that_abort_ends_it() {
+    let repo = Repo::new();
+    a_rebase_half_made(&repo, "rebase-merge", true);
+    assert!(repo.preview("rebase", true).refusal.is_some());
+    let detail = ctrlgit_core::ops::operation_detail(repo.root(), "rebase").unwrap();
+    assert!(detail.half_made);
+    for error in [
+        ctrlgit_core::ops::skip_operation(repo.root(), "rebase"),
+        ctrlgit_core::ops::continue_operation(repo.root(), "rebase", None),
+    ] {
+        let said = error.expect_err("nothing to go on with").to_string();
+        assert!(said.contains("Abort ends it"), "{said}");
+    }
+    assert!(repo.0.join(".git/rebase-merge/autostash").exists());
+}
+
+/// A rebase of a terminal, still in its `pre-rebase` hook when the question was asked, has begun
+/// since; and the other way round. What the question said is no longer what *Abort* does.
+#[test]
+fn operation_abort__a_rebase_that_went_on_since_the_question_is_left_alone() {
+    let _turn = bin(true);
+    let repo = Repo::new();
+    a_rebase_half_made(&repo, "rebase-merge", false);
+    let half_made = repo.preview("rebase", false);
+    fs::remove_dir_all(repo.0.join(".git/rebase-merge")).unwrap();
+    repo.stop("rebase");
+    let stopped = repo.preview("rebase", false);
+    assert!(!stopped.half_made_rebase);
+    let error = abort_operation_asked(repo.root(), "rebase", &half_made).expect_err("refused");
+    assert!(
+        error.to_string().contains("went on since the question"),
+        "{error}"
+    );
+    assert!(repo.0.join(".git/rebase-merge/head-name").exists());
+    fs::remove_file(repo.0.join(".git/rebase-merge/head-name")).unwrap();
+    let error = abort_operation_asked(repo.root(), "rebase", &stopped).expect_err("refused");
+    assert!(
+        error.to_string().contains("went on since the question"),
+        "{error}"
+    );
+}
+
+/// The question's read used to write a file the user had deleted, both sides having added it, and
+/// *Abort* then refused for that file.
+#[test]
+fn operation_abort__the_question_leaves_a_deleted_file_deleted() {
+    let _turn = bin(true);
+    for how in ["pick", "revert", "rebase", "am"] {
+        let repo = Repo::new();
+        repo.git(&["checkout", "-q", "side"]);
+        repo.write("new.txt", "theirs\n");
+        repo.commit("adds new");
+        repo.git(&["checkout", "-q", "main"]);
+        repo.write("new.txt", "mine\n");
+        repo.commit("adds new too");
+        let kind = match how {
+            "am" => {
+                repo.git(&["format-patch", "-q", "-1", "side", "-o", ".git/patches"]);
+                let mut patches = fs::read_dir(repo.0.join(".git/patches")).unwrap();
+                let patch = patches.next().unwrap().unwrap().path();
+                repo.try_git(&["am", "-3", patch.to_str().unwrap()]);
+                "am"
+            }
+            "rebase" => {
+                repo.git(&["branch", "base", "side"]);
+                repo.git(&["checkout", "-q", "-b", "mine", "main~2"]);
+                repo.write("new.txt", "mine\n");
+                repo.commit("adds new too");
+                repo.try_git(&["rebase", "base"]);
+                "rebase"
+            }
+            "revert" => {
+                repo.git(&["rm", "-q", "new.txt"]);
+                repo.git(&["commit", "-qm", "gone"]);
+                repo.write("new.txt", "other\n");
+                repo.commit("back, other");
+                repo.try_git(&["revert", "--no-edit", "HEAD~1"]);
+                "revert"
+            }
+            _ => {
+                repo.try_git(&["cherry-pick", "side"]);
+                "cherry-pick"
+            }
+        };
+        assert_eq!(detect_operation(&repo.0).as_deref(), Some(kind), "{how}");
+        repo.git(&["rm", "-q", "-f", "--ignore-unmatch", "new.txt"]);
+        assert_eq!(repo.read("new.txt"), None, "{how}");
+        // Something of the user's, or the step is not made again.
+        repo.write("mine.txt", "staged\n");
+        repo.git(&["add", "mine.txt"]);
+        let shown = repo.preview(kind, false);
+        assert_eq!(repo.read("new.txt"), None, "{how}: the question wrote it");
+        abort_operation_asked(repo.root(), kind, &shown).expect(how);
+        assert_eq!(detect_operation(&repo.0), None, "{how}");
+    }
+}
+
 fn number(name: &str, default: u64) -> u64 {
     std::env::var(name)
         .ok()
