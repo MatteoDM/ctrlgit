@@ -190,9 +190,10 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   rebase in progress (`operation.*`). Failure *<label> failed: <message>*, with `hooks.retry-without-hooks` when a hook
   stopped it.
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: "A Git operation is
-  already running". Core, for a pull in steps, as git: *Fetched, and nothing was pulled into the branch: commits not
-  pushed yet record submodule commits, and git does not rebase them with submodule.recurse on. Pull with a merge, or push
-  them first.*
+  already running". The branch on screen at the click no longer checked out when the pull starts: *Nothing was pulled:
+  '<b>' is no longer checked out. Check it out and pull again.* Core, for a pull in steps, as git: *Fetched, and nothing
+  was pulled into the branch: commits not pushed yet record submodule commits, and git does not rebase them with
+  submodule.recurse on. Pull with a merge instead.* (not for a commit that only takes a submodule away).
 - **Settings**: `ctrlgit.pull.mode` (`gitConfig`, `merge`, `rebase`, `ffOnly`), `ctrlgit.pull.autostash`,
   `ctrlgit.fetch.autoPrune`.
 - **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`.
@@ -210,6 +211,8 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   `submodule_over_a_gitlink.rs::sync_pull__does_not_delete_a_repository_in_a_submodule_with_submodule_recurse`,
   `submodule_over_a_gitlink.rs::sync_pull__with_submodule_recurse_git_fetches_and_refuses_as_ever`.
 
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::sync_pull__e2e_a_pull_clicked_during_a_checkout_never_moves_the_other_branch`,
+  `remotes.rs::sync_pull__e2e_a_checkout_asked_right_after_never_changes_what_is_pulled`,
 Acceptance:
 
 - [ ] *Git: Pull (Rebase)* runs `git pull --rebase --autostash --prune` with both settings on.
@@ -223,6 +226,8 @@ Acceptance:
 ### `sync.pull-from` — Pull from another branch
 
 Pulls a branch of a remote that is not the upstream, leaving the upstream as it is.
+- [ ] *Pull* clicked on `main` while the checkout of `other` is queued or running: `other` does not move, and the status
+      says *Nothing was pulled: 'main' is no longer checked out…*, unless the pull ran first, into `main`.
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::pull_from(root, mode, options, remote, branch) -> AppResult<NotEntered>`
@@ -277,7 +282,9 @@ Pushes the branch checked out to where git pushes it; a branch without upstream 
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Core: *Cannot push from detached
   HEAD; check out a local branch first.*, *No remote is configured; add a remote before pushing.*, *This branch has no
   upstream and multiple remotes are configured. Set branch.<name>.pushRemote or remote.pushDefault.* Handler: "A Git
-  operation is already running".
+  operation is already running". The branch on screen at the click no longer checked out when the push starts (a checkout
+  queued or running, a switch in a terminal not read yet): *Nothing was pushed: '<b>' is no longer checked out. Check it
+  out and push again.*
 - **Uses**: `submodule.push-first`, `sync.push-refused`, `sync.where-to-push`, `hooks.retry-without-hooks`,
   `account.credential-prompt`, `ssh.passphrase-prompt`, `ssh.known-host-prompt`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::first_push_sets_upstream_and_later_shows_ahead_count`,
@@ -285,7 +292,9 @@ Pushes the branch checked out to where git pushes it; a branch without upstream 
   `test_push_ops.rs::push_without_any_remote_returns_clear_error`,
   `crates/ctrlgit-core/tests/current_branch_named_like_a_tag.rs::the_first_push_of_the_branch_sets_its_upstream`,
   `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::e2e_the_toolbar_counts_the_commits_to_pull_and_to_push`,
-  `remotes.rs::e2e_a_rejected_push_offers_pull_before_force`.
+  `remotes.rs::e2e_a_rejected_push_offers_pull_before_force`,
+  `remotes.rs::sync_push__e2e_a_push_clicked_during_a_checkout_never_sends_the_other_branch`,
+  `remotes.rs::sync_push__e2e_a_checkout_asked_right_after_never_changes_what_is_sent`.
 
 Acceptance:
 
@@ -302,6 +311,7 @@ Acceptance:
 Pushes the branch checked out to a remote and branch the user names, which may have another name.
 
 - **Kind**: Operation
+- [ ] *Push ↑1* clicked on `main` while the checkout of `other` is queued or running never sends `other`.
 - **Function**: `ctrlgit_core::ops::push_to(root, remote, remote_branch, set_upstream) -> AppResult<()>`
 - **Implemented in**: `CtrlGitApp::open_push_to(false)` (`crates/ctrlgit-ui/src/app.rs`), `PromptModal::PushTo`,
   `PushRequest::To` (`app/submodule_push.rs`).
@@ -317,12 +327,14 @@ Pushes the branch checked out to a remote and branch the user names, which may h
 - **After**: *Pushed to <remote>/<target>*; failure *Push to <remote>/<target> failed: <message>*. A tag
   `push.followTags` sent along is recorded as the remote's, as `sync.push-refused` says.
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: *Check out a branch to
-  push it*. Core: *Choose a remote to push to.*, *'<target>' is not a valid branch name.*
+  push it*; the branch the dialog names no longer checked out: *Nothing was pushed: '<b>' is no longer checked out. …*
+  Core: *Choose a remote to push to.*, *'<target>' is not a valid branch name.*
 - **Uses**: `submodule.push-first`, `hooks.retry-without-hooks`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::a_branch_whose_upstream_has_another_name_is_pushed_where_the_user_says`,
   `test_push_ops.rs::sync_push__the_tags_a_push_sends_are_recorded_with_one_git_process`,
   `crates/ctrlgit-core/tests/current_branch_named_like_a_tag.rs::a_push_to_a_branch_of_another_name_sends_the_branch_not_heads_slash_it`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_push_to_asks_about_a_commit_on_no_branch_and_pushes_anyway_on_request`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_push_to_asks_about_a_commit_on_no_branch_and_pushes_anyway_on_request`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::sync_push_to__e2e_the_branch_the_dialog_names_is_the_only_one_sent`.
 
 Acceptance:
 
@@ -336,6 +348,7 @@ Acceptance:
 When git refuses a plain push because the upstream's name is not the branch's (`push.default=simple`), CtrlGit asks
 where to push instead of showing the error.
 
+- [ ] With the dialog open on `main` and `other` checked out in a terminal, its button sends nothing.
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::is_upstream_name_mismatch(error)`, then `ops::push_to`.
 - **Implemented in**: the push's result in `crates/ctrlgit-ui/src/app/messages.rs`, `CtrlGitApp::open_push_to(true)`

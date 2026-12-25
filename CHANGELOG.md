@@ -51,8 +51,9 @@ and stops if the section is missing.
   cherry-pick aborted after *Stop Bisect* took the branch back to the commit under test.
 - **Undo and Redo of a checkout no longer throw away the changes of a folder or a file** with the name of a branch deleted
   since: they say that the branch is gone, and nothing changes. So does every checkout of a name that is no longer there.
-- **Commit and Push no longer pushes another branch**: when one is checked out before the push starts, that one was
-  pushed. Now nothing is pushed, and the status bar says so.
+- **Commit and Push, Push, Push To…, Pull and a branch menu's Merge never act on another branch**: when one was checked out
+  before they started (a checkout still running, or a switch in a terminal), that one was pushed, pulled or merged into.
+  They now act on the branch that was on screen at the click, or do nothing and say so in the status bar.
 - **Staging, unstaging or discarding single lines or hunks no longer changes the other bytes of a file that is not
   UTF-8**: it is off for the hunks that show such bytes, with the reason. The other hunks and the whole file are staged
   and discarded as before.

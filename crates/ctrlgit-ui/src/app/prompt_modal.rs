@@ -5148,7 +5148,8 @@ Commits on your local branches will not be affected."
                                 let button = if shown == push_label { button } else { button.on_hover_text(&push_label) };
                                 if button.clicked() || enter {
                                     let request = PushRequest::To { remote: remote.clone(), target: target.trim().to_string(), set_upstream: *set_upstream };
-                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check, on_branch: None });
+                                    // The branch the dialog names, never one checked out since it opened.
+                                    *run = Some(DialogRun::Push { root: None, request, first: SubmodulesFirst::Check, on_branch: Some(branch.clone()) });
                                     close = true;
                                 }
                             });

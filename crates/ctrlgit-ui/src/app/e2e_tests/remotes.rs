@@ -3599,7 +3599,7 @@ fn e2e_a_force_push_or_pull_asked_for_a_branch_never_acts_on_one_checked_out_sin
             git(&me, &["add", "mine.txt"]);
             git(&me, &["commit", "-qm", "my work"]);
             fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
-            write_hook(&me, "pre-push", "sleep 2");
+            write_hook(&me, "pre-push", "touch .git/push-started; sleep 2");
             let log_of = |rev: &str| git_stdout(&origin, &["log", "--format=%s", rev]);
             let feature_before = log_of("feature");
             let main_before = log_of("main");
@@ -3608,7 +3608,10 @@ fn e2e_a_force_push_or_pull_asked_for_a_branch_never_acts_on_one_checked_out_sin
             d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
             d.settle();
             d.click_label("Push ↑1");
-            d.run_until("the push running", |app| app.git_action_running());
+            // Its git at work, not only its thread started: the thread may reach the repository's
+            // lock after the checkout's.
+            let started = me.join(".git/push-started");
+            d.run_until("git push running", |_| started.exists());
             // While it runs, the user checks out `feature` (queued behind the push).
             d.app.checkout_branch("feature");
             d.run_until("Push Rejected", |app| {
@@ -3833,6 +3836,259 @@ fn tag_delete_remote__e2e_asks_then_deletes_only_the_tag_on_the_remote() {
                 git_stdout(&me, &["tag"]).trim(),
                 "v1",
                 "the local tag stays"
+            );
+        }
+    );
+}
+
+/// `main`, shown, and `other`, each with a commit of mine not pushed: `other`'s is a draft. A
+/// colleague has pushed to both.
+fn two_branches_ahead(area: &Path) -> (PathBuf, PathBuf) {
+    let (origin, me) = origin_and_clone(area, "me");
+    git(&me, &["checkout", "-q", "-b", "other"]);
+    git(&me, &["push", "-q", "-u", "origin", "other"]);
+    let commit = |file: &str, subject: &str| {
+        fs::write(me.join(file), "mine\n").expect("write");
+        git(&me, &["add", file]);
+        git(&me, &["commit", "-qm", subject]);
+    };
+    commit("draft.txt", "a draft");
+    git(&me, &["checkout", "-q", "main"]);
+    commit("mine.txt", "my work");
+    fs::write(me.join("scratch.txt"), "untracked\n").expect("write");
+    (origin, me)
+}
+
+/// The window on `me` just after a checkout of `other` that it has not read yet: it still shows
+/// `main`, and what is clicked now can only run on `other`.
+fn checked_out_other_unseen(me: &Path) -> Driver {
+    let mut d = Driver::open(me);
+    d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
+    d.settle();
+    d.app.checkout_branch("other");
+    // No frame is drawn meanwhile: the window reads nothing.
+    let until = std::time::Instant::now() + Duration::from_secs(60);
+    while fs::read_to_string(me.join(".git/HEAD"))
+        .expect("HEAD")
+        .trim()
+        != "ref: refs/heads/other"
+    {
+        assert!(std::time::Instant::now() < until, "the checkout");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(d.app.branch_shown().as_deref(), Some("main"));
+    d
+}
+
+/// Ends once the checkout and what was asked beside it are done, `other` checked out.
+fn until_on_other(d: &mut Driver) {
+    d.run_until("the checkout, and what was asked", |app| {
+        nothing_runs(app)
+            && app.local_jobs_pending == 0
+            && app.reads_pending == 0
+            && current_branch_is("other")(app)
+    });
+}
+
+/// Every message said since the window opened: a later one takes the status bar.
+fn all_said(d: &Driver) -> String {
+    let messages = d.app.console_state.messages.iter();
+    messages.map(|m| m.text.clone() + "\n").collect()
+}
+
+fn subjects_of(repo: &Path, rev: &str) -> String {
+    git_stdout(repo, &["log", "--format=%s", rev])
+}
+
+/// *Push* clicked while the window shows `main` and a checkout is on its way never publishes the
+/// branch checked out by the time it runs (review of 0.35, I9).
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_push__e2e_a_push_clicked_during_a_checkout_never_sends_the_other_branch() {
+    run_isolated!(
+        "sync_push__e2e_a_push_clicked_during_a_checkout_never_sends_the_other_branch",
+        |area| {
+            let (origin, me) = two_branches_ahead(area);
+            let mut d = checked_out_other_unseen(&me);
+            // What the button does: a click draws a frame, and the window may read `other` in it.
+            d.app.push_current();
+            until_on_other(&mut d);
+            assert!(
+                !subjects_of(&origin, "other").contains("a draft"),
+                "the draft was published"
+            );
+            let said = all_said(&d);
+            assert!(
+                said.contains("Nothing was pushed: 'main' is no longer checked out"),
+                "{said}"
+            );
+        }
+    );
+}
+
+/// The other order: *Push*, and at once a checkout, either of which may start first. It is `main`
+/// that goes, or nothing.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_push__e2e_a_checkout_asked_right_after_never_changes_what_is_sent() {
+    run_isolated!(
+        "sync_push__e2e_a_checkout_asked_right_after_never_changes_what_is_sent",
+        |area| {
+            let (origin, me) = two_branches_ahead(area);
+            let mut d = Driver::open(&me);
+            d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
+            d.settle();
+            d.click_label("Push ↑1");
+            d.app.checkout_branch("other");
+            until_on_other(&mut d);
+            assert!(
+                !subjects_of(&origin, "other").contains("a draft"),
+                "the draft was published"
+            );
+            let said = all_said(&d);
+            assert!(
+                subjects_of(&origin, "main").contains("my work")
+                    || said.contains("Nothing was pushed: 'main' is no longer checked out"),
+                "{said}"
+            );
+        }
+    );
+}
+
+/// *Push To…* sends the branch its dialog names, never one checked out since it opened.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_push_to__e2e_the_branch_the_dialog_names_is_the_only_one_sent() {
+    run_isolated!(
+        "sync_push_to__e2e_the_branch_the_dialog_names_is_the_only_one_sent",
+        |area| {
+            let (origin, me) = two_branches_ahead(area);
+            // `other` on top of `main`: sent to `origin/main` it would be taken.
+            git(&me, &["checkout", "-q", "other"]);
+            git(&me, &["rebase", "-q", "main"]);
+            git(&me, &["checkout", "-q", "main"]);
+            let before = subjects_of(&origin, "main");
+            let mut d = Driver::open(&me);
+            d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
+            d.settle();
+            d.app
+                .execute_palette_command(crate::modals::command_palette::PaletteCommand::PushTo);
+            d.settle();
+            git(&me, &["checkout", "-q", "other"]);
+            d.run_until("the window to see it", |app| {
+                nothing_runs(app) && current_branch_is("other")(app)
+            });
+            d.click_label("Push to origin/main");
+            d.run_until("the answer", |app| {
+                nothing_runs(app) && !status_text(app).is_empty()
+            });
+            assert_eq!(subjects_of(&origin, "main"), before, "origin/main moved");
+            let said = status_text(&d.app);
+            assert!(
+                said.contains("Nothing was pushed: 'main' is no longer checked out"),
+                "{said}"
+            );
+            assert!(crate::app::is_warning_status(&said), "read whole");
+        }
+    );
+}
+
+/// A colleague's commit on `main` and on `other`, not fetched here.
+fn a_colleague_on_both(area: &Path, origin: &Path) {
+    let them = clone_of(area, origin, "them");
+    for branch in ["main", "other"] {
+        git(&them, &["checkout", "-q", branch]);
+        fs::write(them.join(format!("theirs-{branch}.txt")), "t\n").expect("write");
+        git(&them, &["add", "."]);
+        git(&them, &["commit", "-qm", "theirs"]);
+        git(&them, &["push", "-q", "origin", branch]);
+    }
+}
+
+/// *Pull* clicked while a checkout is on its way brings nothing into the branch checked out by the
+/// time it runs.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_pull__e2e_a_pull_clicked_during_a_checkout_never_moves_the_other_branch() {
+    run_isolated!(
+        "sync_pull__e2e_a_pull_clicked_during_a_checkout_never_moves_the_other_branch",
+        |area| {
+            let (origin, me) = two_branches_ahead(area);
+            a_colleague_on_both(area, &origin);
+            let mut d = checked_out_other_unseen(&me);
+            let options = ctrlgit_core::ops::PullOptions {
+                autostash: true,
+                prune: false,
+            };
+            d.app
+                .start_pull(ctrlgit_core::ops::PullMode::Merge, options);
+            until_on_other(&mut d);
+            assert!(!subjects_of(&me, "other").contains("theirs"));
+            let said = all_said(&d);
+            assert!(
+                said.contains("Nothing was pulled: 'main' is no longer checked out"),
+                "{said}"
+            );
+        }
+    );
+}
+
+/// *Pull*, and at once a checkout, which may start first: the pull reads before it.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn sync_pull__e2e_a_checkout_asked_right_after_never_changes_what_is_pulled() {
+    run_isolated!(
+        "sync_pull__e2e_a_checkout_asked_right_after_never_changes_what_is_pulled",
+        |area| {
+            let (origin, me) = two_branches_ahead(area);
+            a_colleague_on_both(area, &origin);
+            let mut d = Driver::open(&me);
+            d.app.next_auto_fetch = std::time::Instant::now() + Duration::from_secs(3600);
+            d.settle();
+            let options = ctrlgit_core::ops::PullOptions {
+                autostash: true,
+                prune: false,
+            };
+            d.app
+                .start_pull(ctrlgit_core::ops::PullMode::Merge, options);
+            d.app.checkout_branch("other");
+            until_on_other(&mut d);
+            assert!(!subjects_of(&me, "other").contains("theirs"));
+            let said = all_said(&d);
+            assert!(
+                subjects_of(&me, "main").contains("theirs")
+                    || said.contains("Nothing was pulled: 'main' is no longer checked out"),
+                "{said}"
+            );
+        }
+    );
+}
+
+/// *Merge ... into* of a branch's menu goes into the branch on screen, never one checked out since.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn merge_into_current__e2e_a_merge_clicked_during_a_checkout_never_goes_into_the_other_branch() {
+    run_isolated!(
+        "merge_into_current__e2e_a_merge_clicked_during_a_checkout_never_goes_into_the_other_branch",
+        |area| {
+            let (_, me) = two_branches_ahead(area);
+            git(&me, &["checkout", "-q", "-b", "side", "main~1"]);
+            fs::write(me.join("side.txt"), "s\n").expect("write");
+            git(&me, &["add", "side.txt"]);
+            git(&me, &["commit", "-qm", "side work"]);
+            git(&me, &["checkout", "-q", "main"]);
+            let mut d = checked_out_other_unseen(&me);
+            let ctx = d.ctx.clone();
+            d.app.handle_branch_action(
+                &ctx,
+                crate::branch_menu::BranchAction::MergeIntoCurrent("side".into()),
+            );
+            until_on_other(&mut d);
+            assert!(!subjects_of(&me, "other").contains("side work"));
+            let said = all_said(&d);
+            assert!(
+                said.contains("Nothing was merged: 'main' is no longer checked out"),
+                "{said}"
             );
         }
     );

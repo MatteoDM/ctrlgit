@@ -7210,6 +7210,8 @@ fn warning_line(first: &str) -> bool {
         || ctrlgit_core::ops::only_post_checkout_hook_failed(first)
         || first.starts_with(ctrlgit_core::ops::HALF_MADE_REBASE_ENDED)
         || first.starts_with(ctrlgit_core::ops::HALF_MADE_REBASE_LEFT)
+        // Not beside a failure of another repository's (*Fetch failed (in alpha); Nothing …*).
+        || (first.contains(submodule_push::NO_LONGER_CHECKED_OUT) && !first.contains(" failed"))
         // A rebase done, with untracked files it set aside kept in the Git directory (a failed
         // restore said with it stays a failure).
         || (first.contains(ctrlgit_core::ops::SET_ASIDE_KEPT)
