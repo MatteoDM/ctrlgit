@@ -143,9 +143,10 @@ and stops if the section is missing.
 ### Security
 - **The check before *Trust This Repository?* reads a repository's submodules as Git does, in every case**, sparse
   checkouts and partial clones included, where it downloads nothing. Ordinary repositories are asked nothing more.
-- **A repository in one of the folders that becomes a submodule is looked at before Git enters it**: when it runs
-  commands of its own and a commit has its folder as a submodule, a checkout, a merge or a pull moves nothing and *Trust
-  This Repository?* is asked again. *Don't Open* closes the repository and leaves its branch as it is.
+- **A Git repository inside yours is looked at before Git enters it as a submodule**: when it runs commands of its own
+  and a commit has its folder as a submodule, a checkout, a merge or a pull moves nothing and *Trust This Repository?* is
+  asked again. *Don't Open* closes the repository and leaves its branch as it is. The check is made each time a
+  repository opens.
 - ***Fetch*, *Pull* and every other action that fetches leave such a submodule out**, and the status bar names it. The
   commits of your other submodules arrive as before. Once you trust the repository, Git does it all by itself.
 

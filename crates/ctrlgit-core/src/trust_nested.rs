@@ -17,8 +17,7 @@
 //! - a refresh reads nothing while the index has one there ([`commands_in_the_index`]).
 //!
 //! Both have *Trust This Repository?* asked. A fetch leaves such a submodule out
-//! (`ops::submodule_fetch`). A repository that comes to the working tree while the other is
-//! open (a clone, an archive unpacked there) is not looked for: the next opening does.
+//! (`ops::submodule_fetch`). The search is made each time the repository opens.
 
 use crate::error::{AppError, AppResult};
 use crate::git::gitdir::{FileStamp, list_folder, may_change_unseen};

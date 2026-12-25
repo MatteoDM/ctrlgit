@@ -1018,8 +1018,8 @@ them and asks.
   a merge of commits that add a submodule. In a partial clone without the trees of its history (`--filter=tree:0`) the
   commits cannot tell, so there the command is refused and the question asked: *'<folder>' cannot be looked into, and
   this partial clone does not have what tells whether a submodule is in it*. A repository the user embeds, or adds as a
-  submodule, in CtrlGit is not asked about: it was looked at then. One that comes to the working tree while the
-  repository is open is looked for at the next opening. No git of CtrlGit fetches inside the submodules by itself (`-c
+  submodule, in CtrlGit is not asked about: it was looked at then. The search is made each time the repository opens,
+  its tab closed and opened again included. No git of CtrlGit fetches inside the submodules by itself (`-c
   fetch.recurseSubmodules=false`): `sync.fetch` says how they are fetched. In a repository the user trusts nothing of
   this runs.
 - **Thread**: background (`ctrlgit-trust-check`, then `ctrlgit-trust-nested` for the nested repositories, waited for only
@@ -1037,6 +1037,7 @@ them and asks.
 - **Settings**: `ctrlgit.security.trustedRepositories`.
 - **Uses**: `repo.open`, `settings.open`.
 - **Tested by**: `e2e_tests/repos.rs::e2e_a_repository_that_runs_commands_opens_only_once_trusted`,
+  `e2e_tests/repo_management.rs::repo_trust__e2e_a_repository_opened_again_is_looked_at_again`,
   `e2e_tests/repos.rs::e2e_at_startup_a_repository_that_runs_commands_waits_to_be_trusted`,
   `e2e_tests/repos.rs::e2e_dont_open_at_startup_forgets_the_refused_repository`,
   `repo_trust.rs::an_ordinary_repository_runs_nothing`,

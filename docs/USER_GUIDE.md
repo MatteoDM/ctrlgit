@@ -834,7 +834,17 @@ may enter it is refused before anything moves, and **Trust This Repository?** co
 and Open** goes on, and you do it again; **Don't Open** closes the repository and leaves its files and its branch as they
 are. *Fetch* and *Pull* bring the commits of your submodules as Git does; that one is left out, and the status bar names
 it (*it was not fetched (open it and trust it first)*). In a repository you trust Git does all this by itself, as in a
-terminal. A repository you clone or unpack in one of its folders while it is open is looked at the next time it opens.
+terminal.
+
+While a repository that runs commands of its own is in one of the folders, also an ignored one (a clone with a
+`pre-commit` hook in `tools/`), and yours is not trusted, Git runs here without two of its settings. A merge, a pull, a
+rebase or a cherry-pick does not follow a folder that one side renamed: a file the other side added there stays in the
+old folder with no conflict, where Git alone stops to ask, or moves it (`merge.directoryRenames`). And with
+`submodule.recurse` on, a checkout leaves the submodules at the commit they were at, listed as changed: *Update
+Submodule* brings them to theirs. Keep such a clone out of the repository's folder, or run that merge in a terminal.
+
+This check is made each time the repository opens. After you add another repository in one of its folders, open yours
+again: close its tab and open it, or start CtrlGit again when it is the only one.
 
 A repository inside the one open that is not a submodule (a folder with its own `.git`) is a
 repository of its own: its panel in *Changes* reads its changes only once reading them runs no

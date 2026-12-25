@@ -164,6 +164,7 @@ impl CtrlGitApp {
                 // Its only tab: the window goes back to the first screen.
                 self.open_repo_tabs.clear();
                 self.repo_cache.retain(|c| c.root != path);
+                self.look_again_when_opened(path);
                 self.repo_work.forget(path);
                 ctrlgit_core::git::inproc::forget_repository(path);
                 self.repo_views.remove(path);
@@ -178,6 +179,12 @@ impl CtrlGitApp {
             }
         }
         closed
+    }
+
+    /// The repository at `path`, its tab closed, is looked at whole when it is opened again.
+    fn look_again_when_opened(&mut self, path: &str) {
+        self.trust_checked
+            .retain(|checked| !checked.starts_with(&format!("{path}\n")));
     }
 
     pub(super) fn remove_repository_confirmed(&mut self, path: String) {
@@ -210,6 +217,7 @@ impl CtrlGitApp {
         }
         let removed = self.open_repo_tabs.remove(index);
         self.repo_cache.retain(|c| c.root != removed);
+        self.look_again_when_opened(&removed);
         self.repo_work.forget(&removed);
         ctrlgit_core::git::inproc::forget_repository(&removed);
         self.repo_views.remove(&removed);
@@ -735,9 +743,7 @@ impl CtrlGitApp {
         if self.config.last_opened_repo.as_deref() == Some(path) {
             self.config.last_opened_repo = None;
         }
-        // Found to run nothing before the submodule came: looked at whole the next time.
-        self.trust_checked
-            .retain(|checked| !checked.starts_with(&format!("{path}\n")));
+        self.look_again_when_opened(path);
         self.remember_open_tabs();
         self.save_settings();
         let refused = format!("Closed, not trusted: {} ({path})", repo_display_name(path));
@@ -979,7 +985,10 @@ impl CtrlGitApp {
         }
         if !path.is_empty() && !self.open_repo_tabs.contains(&path) {
             match replaced {
-                Some(index) => self.open_repo_tabs[index] = path.clone(),
+                Some(index) => {
+                    let left = std::mem::replace(&mut self.open_repo_tabs[index], path.clone());
+                    self.look_again_when_opened(&left);
+                }
                 None => self.open_repo_tabs.push(path.clone()),
             }
         }
