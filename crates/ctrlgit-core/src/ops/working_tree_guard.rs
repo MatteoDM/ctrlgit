@@ -5582,7 +5582,7 @@ pub(super) fn go_back_from_a_written_index(root: &str, commit: &str) -> AppResul
     ];
     git_exec(root, &args).map(|_| ()).map_err(|error| {
         nothing(&format!(
-            "{}. Finish goes on with your changes in the files, once what stopped the checkout is solved",
+            "{}. Checking out again goes on with your changes in the files, once what stopped it is solved",
             git_message(&error).trim().trim_end_matches('.')
         ))
     })
