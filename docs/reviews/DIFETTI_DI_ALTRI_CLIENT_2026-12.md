@@ -149,7 +149,7 @@ passati alla caccia: per 2, 5, 6 e 14 le sue prime prove li riproducono già, e 
 - **Quanto è probabile**: basso. Per il primo un clone non basta: serve una cartella ricevuta in altro modo (un archivio,
   un disco condiviso).
 - **Correzione**: piccola per ciascuna, in `DELICATI.md`; quella del primo è una riga, provata con git.
-- **Come provarlo**: un test core per strada. Una è EDITOR-2 della caccia.
+- **Come provarlo**: un test core per strada.
 
 ### 6. Vista affiancata: le righe scelte finiscono in un ordine diverso da quello mostrato — medio, M, prima della 1.0
 

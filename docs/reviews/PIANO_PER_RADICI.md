@@ -5,7 +5,7 @@ Stato: del 24/12/2026; Matteo ha deciso lo stesso giorno che cosa entra nella 0.
 parte dopo la 0.35. Letto su `main` a `5afaa25b`: è
 provato solo ciò che è detto provato.
 
-**Perché.** Negli stessi giorni due sessioni hanno cercato difetti: la «Caccia alle perdite di dati», che li prova, e la
+**Perché.** Negli stessi giorni due sessioni hanno cercato difetti: la «[Caccia alle perdite di dati](CACCIA_PERDITE_DATI_0.35.md)», che li prova, e la
 lettura dei [difetti di altri client](DIFETTI_DI_ALTRI_CLIENT_2026-12.md). Tornano le stesse cause. Correggerli uno a uno
 costa di più e non impedisce il prossimo: qui ogni causa si chiude una volta, con un test che fallisce se si riapre.
 
@@ -213,13 +213,13 @@ per iscritto.
 
 ## Appendice: quale difetto in quale fase, e i test
 
-Gli identificativi sono quelli della caccia. La scheda di ognuno è nel suo rapporto,
-che entra nel repository dopo l'uscita della 0.35. I test sono i primi da scrivere; ogni difetto ha comunque il suo.
+Gli identificativi sono quelli della caccia. La scheda di ognuno è nel [suo
+rapporto](CACCIA_PERDITE_DATI_0.35.md), tranne quelle di sicurezza ancora aperte. I test sono i primi da scrivere; ogni difetto ha comunque il suo.
 I *bassi*, e i medi aggiunti alla fine delle righe, vengono dall'ultima parte della caccia.
 
 | Fase | Difetti | I primi test |
 | :--- | :--- | :--- |
-| 0.35 | UNDO-1, CHECKOUT-1, UNDO-4, CHECKOUT-3, CHECKOUT-4, PICKAPPLY-6, PICKAPPLY-7, UIRACE-1, CONFLICT-1, STAGELINES-1, DISCARD-1, OPERATION-1, WORKTREE-1, ALTRUI-1, ALTRUI-3b, ALTRUI-9, ALTRUI-15, FORGEHOOKS-1, FUZZFILES-2, FUZZREFS-1, USCITE-1, SCIMMIA-1, CINQUEB-1, di FUZZFILES-1 il checkout con *Undo* e *Redo*, e di BIGREPO-1 l'avviso con il rifiuto | nelle schede della caccia |
+| 0.35 | UNDO-1, CHECKOUT-1, UNDO-4, CHECKOUT-3, CHECKOUT-4, PICKAPPLY-6, PICKAPPLY-7, UIRACE-1, CONFLICT-1, STAGELINES-1, DISCARD-1, OPERATION-1, WORKTREE-1, ALTRUI-1, ALTRUI-3b, ALTRUI-9, ALTRUI-15, FORGEHOOKS-1, FUZZFILES-2, FUZZREFS-1, USCITE-1, SCIMMIA-1, CINQUEB-1, TESTI-1, di FUZZFILES-1 il checkout con *Undo* e *Redo*, e di BIGREPO-1 l'avviso con il rifiuto | nelle schede della caccia |
 | 1 | STAGELINES-5, STASHSAVE-2, STASHSAVE-3, RESET-3, OPERATION-2, OPERATION-3, ALTRUI-2, UIRACE-7, CHECKOUT-6, CANCEL-3, SUBMODULE-2, REBASE-1, DOMANDE-2, DOMANDE-3, GIORNATA-2, USCITE-4, USCITE-6; *bassi*: OPERATION-10, OPERATION-W1, USCITE-8 | `changes_unstage_all__keeps_the_merge_in_progress`, `stash_save__is_refused_during_a_merge`, `operation_skip__is_off_at_an_edit_stop_and_says_why`, `operation_abort__names_the_commits_made_at_the_stop`, `stash_save__asks_nothing_with_no_operation` |
 | 2 | STASHAPPLY-1, CANCEL-1, CANCEL-2, REBASE-2, MERGEPULL-1, MERGEPULL-2, FORGEHOOKS-2, FORGEHOOKS-4, PICKAPPLY-3, EDITOR-3, CONFLICT-7, STAGELINES-7, RESTOREFILE-7, DISCARD-6, LFS-1, SCIMMIA2-2, USCITE-5; *bassi*: BIGREPO-5, BIGREPO-8, EDITOR-5, EDITOR-6, FORGEHOOKS-9, LFS-3, OPERATION-11, RESET-8, RESTOREFILE-9, STASHAPPLY-W1, SUBMODULE-7, WINDOWS-5 | li dice lo studio; di certo `reflog_lost_commits__works_when_the_remote_head_dangles`, `sync_pull__stopped_midway_puts_the_changes_in_the_stash_list` |
 | 3 | ALTRUI-14, ALTRUI-8, RESET-1, REBASE-9, SETTINGS-3; *bassi*: FORMATS-2, RESET-10, SETTINGS-6 | `changes_discard_all__a_broken_branch_ref_is_refused_and_nothing_changes`, `changes_discard_all__before_the_first_commit_still_works`, `reset_hard__a_repository_without_its_git_folder_is_refused` |

@@ -469,6 +469,12 @@ Tra parentesi, i client che ce l'hanno.
   nella 0.37, prima del passo 4 della storia lunga (proposta, da confermare quando la 0.36 è uscita). Restano fuori dal piano
   quindici difetti, elencati lì, da correggere o accettare per iscritto prima della 1.0. **Fatto quando** ogni fase è unita o
   ha qui il motivo per cui non si fa. **L**.
+- [ ] **Il confine di sicurezza** (25/12/2026): cinque difetti della [caccia](reviews/CACCIA_PERDITE_DATI_0.35.md), EDITOR-2,
+  PICKAPPLY-5 e WINDOWS-1 (medi), ALTRUI-10 e RESTOREFILE-14 (bassi), con CINQUEB-5 (fase 5), WINDOWS-2 (fase 11) e le strade delicate dei casi 4 e 5 dei
+  [difetti di altri client](reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md). Il repository è pubblico: qui ci sono solo i numeri, i
+  dettagli e le correzioni proposte sono sul nodo Linux, fuori dal repository. Un lavoro suo, prima della 1.0. **Fatto
+  quando** ognuno è corretto, con un test che entra nel repository dopo l'uscita della release che lo corregge, e la sua
+  scheda torna nel documento della caccia. **M**.
 - [ ] **I casi trovati leggendo i difetti di altri client**
   ([`reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md`](reviews/DIFETTI_DI_ALTRI_CLIENT_2026-12.md), 24/12/2026; letti nel codice,
   non provati). Prima della 1.0, se una fase del piano per radici non li ha già chiusi: 2, 4, 6, 7, 8, 9, 10, 12, 13, 14, 15,
