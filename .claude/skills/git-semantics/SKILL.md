@@ -954,7 +954,8 @@ index or HEAD (`left_locks::writes_index`: checkout, reset, stash, pull, merge, 
 its `index.lock` and `HEAD.lock` removed at once, and, for a command that updates submodules,
 those of the submodules' Git directories written since it started. Not being there before is not
 enough (code review 2026-11-21, 2): a pull fetches for minutes without the lock, and a git in a
-terminal may take it then. So: on Unix git removes its locks on `SIGTERM` (the stop waits for the
+terminal may take it then. So: on Unix git removes its locks on `SIGTERM` (after a `SIGINT` and 10 s
+where a hook may be running, `HOOK_GRACE`; the stop waits for the
 whole process group, up to 2 s, before `SIGKILL`: `git submodule update`'s `git checkout` holds the
 submodule's lock and may end after its parent; GIT_SEMANTICS_AUDIT.md, 66; test
 `sync_cancel__what_git_started_gets_the_time_to_remove_its_lock`), and nothing is removed there, neither after

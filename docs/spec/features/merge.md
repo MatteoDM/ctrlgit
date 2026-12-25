@@ -41,7 +41,8 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   the checkout of `<into>` first (`branch.checkout`), then the merge.
 - **Thread**: *background*, on the repository's serial worker (`queue_local_job`); it can be cancelled from the
   action bar's **Cancel**.
-- **Danger**: None: nothing is thrown away; git refuses when uncommitted changes would be overwritten. A merge commit
+- **Danger**: None: no file of this repository is thrown away (with `submodule.recurse` on, git resets the submodules too
+  when it refuses, and on *Abort*: their uncommitted changes go); git refuses when uncommitted changes would be overwritten. A merge commit
   git refuses (something staged, a file changed or untracked where the merge writes) resets the working tree from Git
   2.38 on, and what git does not save goes: the changes of a file marked *Assume Unchanged*, what stands where the
   last commit has a file or a folder, the changes out of a sparse checkout's folders, or every change with
@@ -99,8 +100,8 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::merge_into_current__runs_where_the_other_branch_only_kept_the_file`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operations__run_no_git_more_than_before`,
   `app/e2e_tests/branches.rs::e2e_sidebar_merges_a_branch_into_the_current_one`,
-  `app/e2e_tests/branches.rs::e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches`,
   `app/e2e_tests/remotes.rs::merge_into_current__e2e_a_merge_clicked_during_a_checkout_never_goes_into_the_other_branch`,
+  `app/e2e_tests/branches.rs::e2e_dragging_a_sidebar_branch_onto_a_graph_label_merges_diverged_branches`,
   `app/e2e_tests/branches.rs::e2e_dropping_a_branch_merges_it_into_a_branch_not_checked_out`,
   `app/e2e_tests/palette.rs::e2e_the_palette_switches_and_merges_branches_in_two_steps`,
   `app/e2e_tests/autostash_config.rs::e2e_merge_into_current_with_merge_autostash_asks_first`,

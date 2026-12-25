@@ -79,10 +79,10 @@ resolution by picking lines and conflicts or by typing, then save it.
   whose text is not side A (resolved in another editor, or by rerere) opens with the Output as the file is on disk, no
   side ticked, and the line *'<path>' was changed after git wrote its conflict: the Output shows it as it is on disk.
   Save keeps it; tick A or B to replace it.*; a tick on A or B replaces that text, and **Reset Output** brings it
-  back. So does a file solved by hand with a marker forgotten in it, or with one conflict still open and the text
-  around it changed: the Output shows the file as it is, the line above adds *A conflict marker is left at line <n>
-  (<marker>): remove it to save, or tick A or B to replace the text.*, and **Save and mark resolved** is off until it
-  is gone. A file with no marker that is side A, as git leaves a path with the `-merge` attribute, opens with A
+  back. So does a file with every conflict solved by hand and a marker forgotten in it: the Output shows the file as it
+  is, the line above adds *A conflict marker is left at line <n> (<marker>): remove it to save, or tick A or B to replace
+  the text.*, and **Save and mark resolved** is off until it is gone. With a conflict still whole in the file, that one is
+  shown to solve and the text solved by hand stays around it, with no such line. A file with no marker that is side A, as git leaves a path with the `-merge` attribute, opens with A
   ticked.
 - **Commands**: `PaletteCommand::ResetMergeToolOutput` (*Git: Reset the Merge Tool's Output…*).
 - **Asks**: **Reset Output**: *Reset the Output of '<path>'? The lines picked and the text typed in it are removed,

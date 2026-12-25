@@ -182,6 +182,13 @@ fn merge_into_current__a_refused_one_keeps_the_changes_of_an_assume_unchanged_fi
     repo.write("a.txt", "mine\n");
     repo.refused("'a.txt' is changed here");
 
+    // The merge writes the marked file itself: "commit or stash" alone cannot be done.
+    let repo = Repo::new();
+    repo.assumed();
+    repo.git(&["update-index", "--assume-unchanged", "a.txt"]);
+    repo.write("a.txt", "mine\n");
+    repo.refused("'a.txt' is changed here, which Assume Unchanged hides");
+
     let repo = Repo::new();
     repo.assumed();
     repo.write("new.txt", "mine\n");
