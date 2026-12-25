@@ -323,8 +323,8 @@ Tra parentesi, i client che ce l'hanno.
        il changelog parla solo dei sottomoduli estratti (CINQUEB-2, solo il testo).
 
      **Restano fuori**, trovati lavorandoci:
-     - *Update Submodule* su un sottomodulo con un merge fermo lo fa dimenticare, come faceva il cambio di ramo. **Fatto
-       quando** quel sottomodulo è lasciato com'è e nominato. **S**;
+     - ✅ *Update Submodule* su un sottomodulo con un merge fermo lo faceva dimenticare: rifiutato e nominato dalla fase 1
+       della 0.36;
      - un merge che git interrompe per una causa che non si può sapere prima (un file bloccato da un altro programma, il disco
        pieno) perde ancora le modifiche di un file *Assume Unchanged*. **Fatto quando** quelle modifiche sono da qualche
        parte dopo l'errore, e il messaggio lo dice. **S**;
@@ -366,17 +366,13 @@ Tra parentesi, i client che ce l'hanno.
 
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
 
-- [ ] **I resti del passo 5c, dopo la 0.35** (verifica indipendente del 24/12/2026; nessuno è nato con le correzioni, tranne
-  V5C-5, che non perde niente):
+- [ ] **I resti del passo 5c, dopo la 0.35** (verifica indipendente del 24/12/2026; V5C-3 e V5C-5 chiusi con la
+  fase 1 della 0.36):
   - *Remove Worktree* e *Prune Worktrees* non vedono un commit di un sottomodulo fatto fuori da un ramo e poi lasciato
     (V5C-2). **Fatto quando** un commit che un ramo del progetto registra ancora, e che non è altrove, ferma la rimozione ed è
     nominato, e un commit rifatto con *amend* non la ferma. **M**;
-  - *Rebase … onto* resta acceso con un merge risolto e non concluso, e con `rebase.autoStash` lo chiude (V5C-3). **Fatto
-    quando** la voce è spenta con il motivo durante un'operazione, e il core rifiuta. **S**;
   - *Cancel* ferma subito, senza i dieci secondi, un hook definito nella configurazione di git (V5C-4). **Fatto quando** anche
     quegli hook hanno il tempo di rimettere le modifiche. **S**;
-  - *Abort* resta spento quando la lettura di ciò che andrebbe via fallisce, per esempio con un filtro rotto (V5C-5). **Fatto
-    quando** la domanda dice che non si sa che cosa va via, e lascia scegliere. **S**;
   - `Esc` in un campo di testo accanto al merge tool lo chiude e butta le scelte non salvate (V5C-7). **Fatto quando** lì `Esc`
     lascia solo il campo, e con il merge tool a fuoco chiude come oggi. **S**;
   - una pull request aperta da `gh`, `glab` o `az` in uno sparse checkout non è guardata prima, e può scrivere sopra un file non
@@ -394,7 +390,7 @@ Tra parentesi, i client che ce l'hanno.
     sbagliato (come git; la guida lo dice). **Fatto quando** la scheda distingue i due commit e la risposta va a quello in prova.
     **S–M**.
 - [ ] **I minori della revisione mirata della 0.35** (25/12/2026; numeri e prove in
-  [`reviews/REVISIONE_MIRATA_0.35.md`](reviews/REVISIONE_MIRATA_0.35.md), *Minori*; i numeri 1–6 e il 13 sono chiusi nella 0.35;
+  [`reviews/REVISIONE_MIRATA_0.35.md`](reviews/REVISIONE_MIRATA_0.35.md), *Minori*; i numeri 1–6 e il 13 sono chiusi nella 0.35, il 25 con la fase 1 della 0.36;
   23–26 vengono dalle correzioni). Nessuno perde lavoro, tranne i tre detti:
   - 7. *Remove Worktree* e *Prune Worktrees* rifiutano commit già inviati quando il sottomodulo è un clone *shallow* di un solo
     ramo, o dopo un push verso un riferimento che non è un ramo. **Fatto quando** quei commit non fermano la rimozione, o il
@@ -444,15 +440,13 @@ Tra parentesi, i client che ce l'hanno.
   - 24. *Cancel* può lasciare `.git/CHERRY_PICK_HEAD.lock` (2 volte su 300 in un repository minuscolo): *Abort* dice riuscito e non toglie
     niente, e ogni checkout resta rifiutato. **Fatto quando** quel file è riconosciuto come un lock rimasto, e *Remove Git Lock
     File* lo offre. **S**;
-  - 25. *Skip this commit* e *Continue* della palette restano accesi per un rebase interrotto a metà: rispondono con il motivo.
-    **Fatto quando** sono spenti con lo stesso motivo. **S**;
   - 26. `SidebarAction::MergeBranch` non è più emessa da nessun menu: resta il suo codice, usato solo dai test. **Fatto quando**
     non c'è più e i test passano dalla voce vera. **S**.
 - [ ] **La 0.36: ciò che perde lavoro in un gesto comune, e la ricerca corretta** (decisa da Matteo il 24/12/2026, al posto
   dei sei passi del giorno prima: la 1.0 non ammette perdite di dati note). È il blocco A1 di
   [`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), che dice per ogni fase che cosa cambia, i difetti che chiude
   e i primi test:
-  1. un merge o un rebase fermo non si chiude per sbaglio (**M–L**);
+  1. ✅ un merge o un rebase fermo non si chiude per sbaglio: fatta il 25/12/2026 (decisione D32);
   2. un'azione interrotta a metà rimette le modifiche, o dice dove sono (prima uno studio);
   3. chi scarta o riscrive si ferma se non ha potuto leggere (**M**);
   4. lo stage di righe non cambia un byte che non hai scelto (prima uno studio);
