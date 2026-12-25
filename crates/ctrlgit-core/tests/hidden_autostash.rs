@@ -8,13 +8,17 @@
 mod common;
 
 use ctrlgit_core::AppError;
+#[cfg(unix)]
 use ctrlgit_core::git::exec::{cancellable, is_cancelled};
 use ctrlgit_core::ops::{self, PullMode, PullOptions, note_of};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicU64, Ordering};
+#[cfg(unix)]
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::{Duration, Instant},
+};
 
 static NEXT: AtomicU64 = AtomicU64::new(0);
 
