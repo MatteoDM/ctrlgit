@@ -1,6 +1,7 @@
 //! Patches: hunks and selected lines staged, unstaged or discarded; patches and archives exported
 //! and applied.
 
+use super::held_files::HELD;
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,7 +40,8 @@ fn apply_in_reverse(root: &str, patch: &str) -> AppResult<()> {
     let paths = super::held_files::paths_of(patch);
     let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
     super::held_files::applying(&mut held, NOTHING_DONE, || {
-        git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch).map(|_| ())
+        let args = ["-c", HELD, "apply", "--reverse", "--recount", "-"];
+        git_exec_stdin(root, &args, patch).map(|_| ())
     })
     .map_err(|failed| failed.error)
 }
@@ -1014,7 +1016,7 @@ enum AppliedIn {
 /// `git am --3way` finds a patch already applied. One git command, only after the patch did not
 /// apply as it is.
 fn already_applied_in(root: &str, patch: &str, place: AppliedIn) -> bool {
-    let mut args = vec!["apply", "--reverse", "--check"];
+    let mut args = vec!["-c", HELD, "apply", "--reverse", "--check"];
     match place {
         AppliedIn::WorkingTree => {}
         AppliedIn::WorkingTreeAndIndex => args.push("--index"),
@@ -1057,7 +1059,7 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
     }
     let patch_str = patch.to_string_lossy();
     // `git am` applies through the index: a changed file it touches stops it.
-    let mut args = vec!["apply", "--check"];
+    let mut args = vec!["-c", HELD, "apply", "--check"];
     if how.index || how.as_commit {
         args.push("--index");
     }
@@ -1109,8 +1111,8 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
     if !how.three_way {
         return Err(direct);
     }
-    match crate::git::exec::git_exec_with_stderr(root, &["apply", "--check", "--3way", &patch_str])
-    {
+    let args = ["-c", HELD, "apply", "--check", "--3way", &patch_str];
+    match crate::git::exec::git_exec_with_stderr(root, &args) {
         Ok((stdout, stderr)) if left_conflicts(&stdout) || left_conflicts(&stderr) => {
             Err(AppError::GitError(format!(
                 "The patch applies only with conflicts to resolve:\n{}",
@@ -1156,7 +1158,7 @@ pub fn apply_patch(
     let patch = in_repository(root, patch_path);
     let patch_str = patch.to_string_lossy();
     let done = format!("Patch applied from {}", patch.display());
-    let mut args = vec!["apply"];
+    let mut args = vec!["-c", HELD, "apply"];
     if index {
         args.push("--index");
     }
@@ -1208,7 +1210,8 @@ pub fn apply_patch(
         unmerged_read.as_ref().is_ok_and(|paths| paths.is_empty()),
     );
     let unmerged_before = unmerged_read.unwrap_or_default();
-    match crate::git::exec::git_exec_with_stderr(root, &["apply", "--3way", &patch_str]) {
+    let args = ["-c", HELD, "apply", "--3way", &patch_str];
+    match crate::git::exec::git_exec_with_stderr(root, &args) {
         Ok((stdout, stderr)) => {
             if forget {
                 super::conflict::forget_old_resolutions(root);

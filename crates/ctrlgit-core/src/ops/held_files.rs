@@ -10,6 +10,11 @@
 use super::*;
 use crate::whole_files;
 
+/// With `-c`, before every `git apply` over held files, and those that look at them after: a second name
+/// moves the file's change time, and `--index` and `--3way`, which do not refresh the index, would take
+/// each file for a changed one ("does not match index"). Its size, content's time and inode still count.
+pub(crate) const HELD: &str = "core.trustctime=false";
+
 /// What was at each path of a patch.
 pub(crate) struct Held {
     root: PathBuf,

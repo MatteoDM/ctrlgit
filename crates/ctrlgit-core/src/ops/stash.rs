@@ -1,5 +1,6 @@
 //! The stash.
 
+use super::held_files::HELD;
 use super::*;
 
 pub fn stash_push(
@@ -1227,9 +1228,9 @@ pub fn stash_apply_file(
 
     let added = !untracked && file.status.starts_with('A');
     let apply: &[&str] = if added {
-        &["apply", "--index", "-"]
+        &["-c", HELD, "apply", "--index", "-"]
     } else {
-        &["apply", "-"]
+        &["-c", HELD, "apply", "-"]
     };
     const NOTHING_DONE: &str = "Nothing was applied";
     let paths: Vec<String> = std::iter::once(file.path.clone())
@@ -1255,7 +1256,7 @@ pub fn stash_apply_file(
         root,
         super::patch::unmerged_paths(root).is_ok_and(|paths| paths.is_empty()),
     );
-    match git_exec_stdin_raw(root, &["apply", "--3way", "-"], &patch) {
+    match git_exec_stdin_raw(root, &["-c", HELD, "apply", "--3way", "-"], &patch) {
         Ok(_) => {
             if forget {
                 super::conflict::forget_old_resolutions(root);

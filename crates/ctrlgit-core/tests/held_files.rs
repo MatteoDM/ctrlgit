@@ -297,6 +297,39 @@ fn stash_apply_file__a_file_git_cannot_write_is_as_it_was() {
     );
 }
 
+/// Holding a file moves its change time: git then took one indexed a second or more before for a
+/// changed one, and refused every patch applied to the index too or merged in three ways.
+#[test]
+fn patch_apply__files_indexed_a_while_ago_still_match_the_index() {
+    let repo = Repo::new("aged");
+    let both = repo.patch();
+    repo.write("held/b.txt", &lines(&[(3, "stashed")]));
+    repo.git(&["stash", "push", "-q"]);
+    let stash = repo.git(&["rev-parse", "stash@{0}"]).trim().to_string();
+    // git compares whole seconds.
+    let a_while = || std::thread::sleep(std::time::Duration::from_millis(1100));
+
+    a_while();
+    let how = ops::PatchApply {
+        index: true,
+        ..Default::default()
+    };
+    ops::check_patch(repo.root(), &both, how).unwrap();
+    ops::apply_patch(repo.root(), &both, false, true).unwrap();
+    assert_eq!(repo.read("z.txt"), lines(&[(3, "three")]));
+    assert_eq!(repo.git(&["diff", "--name-only"]), "");
+    repo.commit("applied");
+    a_while();
+    // Over a newer line 3, only the merge in three ways applies it.
+    let file = FileChange {
+        status: "M".into(),
+        path: "held/b.txt".into(),
+        old_path: None,
+    };
+    assert!(ops::stash_apply_file(repo.root(), &stash, &file, false).unwrap());
+    assert!(repo.read("held/b.txt").contains("stashed"));
+}
+
 /// Every `git apply` that writes the files of the working tree has them held: a new one without it
 /// loses what no commit has when git fails halfway.
 #[test]
@@ -318,6 +351,15 @@ fn every_git_apply_that_writes_files_holds_them_first() {
             }
             let text = fs::read_to_string(&path).unwrap();
             for (at, _) in text.match_indices("[\"apply\"") {
+                let line = &text[at..at + text[at..].find('\n').unwrap_or(0)];
+                if !["--cached", "--numstat"]
+                    .iter()
+                    .any(|option| line.contains(option))
+                {
+                    problems.push(format!("{name}, without `-c HELD`: {line}"));
+                }
+            }
+            for (at, _) in text.match_indices("HELD, \"apply\"") {
                 let line = &text[at..at + text[at..].find('\n').unwrap_or(0)];
                 let reads = ["--cached", "--check", "--numstat"]
                     .iter()
