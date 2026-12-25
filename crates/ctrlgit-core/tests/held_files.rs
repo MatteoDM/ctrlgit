@@ -334,23 +334,26 @@ fn patch_apply__files_indexed_a_while_ago_still_match_the_index() {
 /// one almost as long as a name can be.
 #[test]
 fn patch_apply__a_file_named_in_an_unusual_way_is_put_back_too() {
+    #[cfg(unix)]
     let long = "n".repeat(250);
-    let mut cases = vec![
+    let cases = [
         (
             PathBuf::from("z.txt"),
             "z.txt".to_string(),
             "  2020-01-01 00:00:00.000000000 +0000",
         ),
+        // Past the length of a whole path on Windows.
+        #[cfg(unix)]
         (PathBuf::from(&long), long.clone(), ""),
-    ];
-    #[cfg(target_os = "linux")]
-    cases.push((
-        PathBuf::from(
-            <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"caf\xe9.txt"),
+        #[cfg(target_os = "linux")]
+        (
+            PathBuf::from(
+                <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"caf\xe9.txt"),
+            ),
+            "caf\\351.txt".to_string(),
+            "",
         ),
-        "caf\\351.txt".to_string(),
-        "",
-    ));
+    ];
     for (path, name, date) in &cases {
         let repo = Repo::new("unusual");
         let file = repo.0.join(path);
