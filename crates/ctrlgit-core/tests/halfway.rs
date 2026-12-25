@@ -90,7 +90,11 @@ impl Repo {
     fn post_checkout(&self, script: &str) {
         let hook = self.0.join(".git/hooks/post-checkout");
         fs::create_dir_all(hook.parent().unwrap()).unwrap();
-        common::write_executable(&hook, format!("#!/bin/sh\n{script}\n"));
+        let script = format!("#!/bin/sh\n{script}\n");
+        #[cfg(unix)]
+        common::write_executable(&hook, script);
+        #[cfg(not(unix))]
+        fs::write(&hook, script).unwrap();
     }
 }
 
