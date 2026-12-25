@@ -232,3 +232,34 @@ fn large_repo_sparse_folders__a_lock_changes_nothing() {
         .unwrap();
     assert_ne!(String::from_utf8_lossy(&output.stdout).trim(), "true");
 }
+
+/// Windows, the bin off: git put back the files before the one held open and stopped, the conflict was gone
+/// from the index, and with the file closed there was *Nothing to undo*.
+#[cfg(windows)]
+#[test]
+fn stash_undo_apply__a_file_held_open_refuses_with_the_bin_off_too() {
+    use std::os::windows::fs::OpenOptionsExt;
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let repo = Repo::new("undo");
+    repo.write("a.txt", "from the stash\n");
+    repo.write("z.txt", "from the stash\n");
+    repo.git(&["stash", "push", "-q", "-m", "wip"]);
+    repo.write("a.txt", "committed since\n");
+    repo.commit("since");
+    assert!(ops::stash_apply(repo.root(), "stash@{0}").is_err());
+    let clash = repo.read("a.txt");
+    let in_use = fs::OpenOptions::new()
+        .read(true)
+        .share_mode(1)
+        .open(repo.0.join("z.txt"))
+        .unwrap();
+    let error = ops::undo_stash_apply(repo.root()).unwrap_err().to_string();
+    assert!(
+        error.starts_with("Nothing was undone") && error.contains("'z.txt' is open"),
+        "{error}"
+    );
+    assert_eq!(repo.read("a.txt"), clash);
+    drop(in_use);
+    ops::undo_stash_apply(repo.root()).expect("the undo, the file closed");
+    assert_eq!(repo.read("z.txt"), "two\n");
+}

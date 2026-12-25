@@ -1801,7 +1801,15 @@ fn abort_now(root: &str, actual_kind: &str) -> AppResult<()> {
 pub const STALE_LOCK_AGE: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The lock files a command that writes the index or `HEAD` takes in a Git directory.
-const LOCK_FILES: [&str; 2] = ["index.lock", "HEAD.lock"];
+/// A cherry-pick, a revert or a reset stopped as it wrote its own ref leaves that ref's lock, over which
+/// git refuses the checkouts and resets after it.
+const LOCK_FILES: [&str; 5] = [
+    "index.lock",
+    "HEAD.lock",
+    "CHERRY_PICK_HEAD.lock",
+    "REVERT_HEAD.lock",
+    "ORIG_HEAD.lock",
+];
 
 /// The lock file left by a Git command that was stopped midway, such as when CtrlGit was closed
 /// during a rebase: every later command that writes the index fails until it is removed. The one

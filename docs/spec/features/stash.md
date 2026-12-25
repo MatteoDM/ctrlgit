@@ -685,7 +685,7 @@ conflict: its files go back as in `HEAD`, the files changed since are kept, and 
   the stash was applied: undoing it now would take back other changes. Resolve the conflicts instead."; "These
   conflicts are no longer those the stash '<subject>' left: …"; "The stash '<subject>' is no longer in the stash list:
   undoing its apply would lose its changes. Resolve the conflicts instead."; a file it would put back is a folder now.
-  At the undo: "The stash's files changed since you were asked: nothing was undone. Undo the stash apply again to see
+  At the undo, on Windows, a file another program holds open, before anything changes, bin on or off; "The stash's files changed since you were asked: nothing was undone. Undo the stash apply again to see
   what it does now.". With a dialog open: "Nothing was undone: answer the dialog open first, then undo the stash apply
   again". With the bin on, where it may refuse (Windows), the plan is read with what the bin would take
   (`ops::undo_stash_apply_bin`): a bin that would not keep the files, or a read that fails, is said in the question
@@ -694,7 +694,8 @@ conflict: its files go back as in `HEAD`, the files changed since are kept, and 
   anything (*"Nothing was undone: '<file>' is open in another program, …"*).
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `stash.apply`, `stash.pop`, `conflict.list`.
-- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_applied_in_conflict_is_undone_from_the_bar`,
+- **Tested by**: `crates/ctrlgit-core/tests/halfway.rs::stash_undo_apply__a_file_held_open_refuses_with_the_bin_off_too` (Windows),
+  `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_applied_in_conflict_is_undone_from_the_bar`,
   `ctrlgit-core/tests/bin_read.rs::stash_undo_apply__the_bin_read_of_its_plan_says_its_refusal_before_the_undo`,
   `ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::stash_undo_apply__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
   `ctrlgit-ui/src/app/prompt_modal.rs::stash_undo_apply__the_bins_note_says_its_refusal_or_on_windows_its_time`,

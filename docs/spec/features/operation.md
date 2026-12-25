@@ -542,8 +542,9 @@ Acceptance:
 
 ### `operation.stale-lock-file` — Remove a stale Git lock file
 
-When a git command fails because `index.lock` or `HEAD.lock` is in the way, in the repository or in a submodule of it,
-and no git of CtrlGit runs there, offers to remove the lock file a stopped command left behind.
+When a git command fails because `index.lock`, `HEAD.lock` or the lock of `CHERRY_PICK_HEAD`, `REVERT_HEAD` or `ORIG_HEAD`
+is in the way, in the repository or in a submodule of it, and no git of CtrlGit runs there, offers to remove the lock
+file a stopped command left behind.
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::stale_lock_file(root, error) -> Option<(PathBuf, Duration)>` and
@@ -569,7 +570,7 @@ and no git of CtrlGit runs there, offers to remove the lock file a stopped comma
   *Remove it only if no other Git program is working on this repository right now.* (for a submodule's: *in a submodule
   of this repository*, *every change to that submodule fails*, *working on that submodule*); **Keep it** and **Remove
   lock file**.
-- **Reads**: the modification time of the lock file the error names, or of `index.lock` and `HEAD.lock` in the Git
+- **Reads**: the modification time of the lock file the error names, or of the same locks in the Git
   directory, after the failure only; the submodules are not searched.
 - **Plan**: the file is deleted (no git command).
 - **Thread**: *window*: a few looks at the disk after a failure, however many submodules there are, and one delete on
@@ -585,6 +586,7 @@ and no git of CtrlGit runs there, offers to remove the lock file a stopped comma
   `interrupted_ops.rs::operation_stale_lock_file__a_submodules_lock_is_the_one_the_error_names`,
   `interrupted_ops.rs::operation_stale_lock_file__nested_submodules_and_ones_with_their_own_git_folder_count`,
   `interrupted_ops.rs::operation_stale_lock_file__a_lock_of_another_repository_or_worktree_is_never_offered`,
+  `interrupted_ops.rs::operation_stale_lock_file__the_lock_of_a_cherry_picks_own_ref_is_offered`,
   `crates/ctrlgit-core/src/ops/tests.rs::operation_stale_lock_file__an_error_that_repeats_a_lock_names_it_once`,
   `app/e2e_tests/submodules.rs::operation_stale_lock_file__e2e_a_submodules_lock_is_offered_for_removal`,
   `submodules.rs::operation_stale_lock_file__e2e_nothing_is_offered_while_the_parent_repository_is_at_work`,

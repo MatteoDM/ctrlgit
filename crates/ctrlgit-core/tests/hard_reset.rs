@@ -1014,7 +1014,8 @@ fn ops_reset_refuses_a_hard_reset() {
 
 /// The reads a Hard Reset makes are few and do not grow with the files: a handful of git
 /// processes, whatever the size of the working tree. With in-process reads off (the setting, or
-/// `CTRLGIT_NO_INPROC`), the commit and `HEAD` are each one `git rev-parse` more, read twice.
+/// `CTRLGIT_NO_INPROC`), the commit and `HEAD` are each one `git rev-parse` more, read twice. One of
+/// them is git's own check of the commit, before the bin takes the changes (RESET-8).
 #[test]
 fn a_hard_reset_runs_a_handful_of_git_commands() {
     let repo = Repo::new(true);
@@ -1037,14 +1038,14 @@ fn a_hard_reset_runs_a_handful_of_git_commands() {
         .map(|entry| entry.command)
         .collect();
     let at_most = if ctrlgit_core::git::inproc::enabled() {
-        8
+        9
     } else {
-        10
+        11
     };
     assert!(
         commands.len() <= at_most,
         "at most {at_most} git commands expected (in-process reads {}), {} run: {commands:#?}",
-        if at_most == 8 { "on" } else { "off" },
+        if at_most == 9 { "on" } else { "off" },
         commands.len()
     );
     assert!(
@@ -1160,6 +1161,32 @@ fn on_an_unborn_branch_only_what_differs_from_the_commit_is_binned() {
     let binned = bin();
     assert_eq!(binned["edited.txt"], "edited on the orphan\n");
     assert!(!binned.contains_key("same.txt"), "{binned:?}");
+}
+
+/// RESET-8: a commit git refuses to write here (a name of NTFS's for `.git`) took the changes to the
+/// bin first, and then failed.
+#[test]
+fn reset_hard__a_commit_git_refuses_is_refused_before_the_bin() {
+    let repo = Repo::new(true);
+    repo.write("a.txt", "a1\n");
+    repo.commit("base");
+    let blob = repo.git(&["hash-object", "-w", "a.txt"]);
+    let entry = format!("100644,{},git~1", blob.trim());
+    let unprotected = ["-c", "core.protectNTFS=false"];
+    let run = |args: &[&str]| repo.git(&[&unprotected[..], args].concat());
+    run(&["update-index", "--add", "--cacheinfo", &entry]);
+    run(&["commit", "-qm", "odd"]);
+    let odd = repo.head();
+    run(&["reset", "-q", "--hard", "HEAD~1"]);
+    repo.write("a.txt", "work\n");
+    let before = repo.state();
+
+    let shown = preview(&repo, &odd);
+    let why = refusal(hard_reset_asked(repo.root(), &odd, &shown));
+
+    assert!(why.starts_with("Nothing was reset"), "{why}");
+    assert_eq!(repo.state(), before);
+    assert!(bin().is_empty(), "{:?}", bin());
 }
 
 /// A file another program holds open on Windows, without sharing its deletion (an office

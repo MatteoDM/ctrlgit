@@ -172,6 +172,32 @@ fn a_lock_file_is_stale_only_once_old_and_is_removed_on_request() {
     assert!(!is_lock_file_error("fatal: not a git repository"));
 }
 
+/// The lock of `CHERRY_PICK_HEAD` a cancelled cherry-pick left: git refused every checkout over it, and
+/// nothing offered to remove it.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn operation_stale_lock_file__the_lock_of_a_cherry_picks_own_ref_is_offered() {
+    let area = TestArea::new("stale_ref_lock");
+    let repo = area.repo("repo");
+    commit_file(&repo, "f.txt", "base\n", "base");
+    git(&repo, &["checkout", "-q", "-b", "side"]);
+    commit_file(&repo, "f.txt", "side\n", "side");
+    git(&repo, &["checkout", "-q", "main"]);
+    commit_file(&repo, "f.txt", "main\n", "main");
+    let lock = repo.join(".git/CHERRY_PICK_HEAD.lock");
+    let file = fs::File::create(&lock).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+    drop(file);
+    let error = ctrlgit_core::ops::cherry_pick(root(&repo), "side")
+        .expect_err("git cannot write CHERRY_PICK_HEAD")
+        .to_string();
+    eprintln!("{error}");
+    let (found, _) = stale_lock_file(root(&repo), &error).expect("offered");
+    remove_stale_lock_file(root(&repo), &found).unwrap();
+    assert!(!lock.exists());
+}
+
 /// A lock file a git stopped `age` ago left at `lock`.
 fn leave_lock(lock: &Path, age: Duration) {
     let file = fs::File::create(lock).expect("leave a lock file");

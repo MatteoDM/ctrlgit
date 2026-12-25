@@ -908,12 +908,9 @@ fn may_be_in_a_hook(root: &Path, args: &[&str]) -> bool {
     };
     // The flag that stopped the command would stop the read too.
     let cancel = CANCEL.with(|current| current.borrow_mut().take());
-    let hooks = crate::hooks::active_hooks(root);
+    let may = crate::hooks::may_run(root, runs);
     CANCEL.with(|current| *current.borrow_mut() = cancel);
-    match runs {
-        Some(hook) => hooks.has(hook),
-        None => !hooks.is_empty(),
-    }
+    may
 }
 
 /// Stops a console program started from the GUI from opening its own console window on

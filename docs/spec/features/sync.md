@@ -584,9 +584,11 @@ left.
   that may be in a hook of the repository (a commit, a merge, a pull, a rebase, a cherry-pick, a revert, `git am`, a
   checkout or a worktree where the repository has a hook that runs; a push where it has a `pre-push`) is interrupted
   first on Linux and macOS, as `Ctrl+C` does (SIGINT), and gets 10 seconds before SIGTERM: a hook that put the
-  unstaged changes aside (the pre-commit framework) puts them back then. What it had written is kept, everywhere. Then
+  unstaged changes aside (the pre-commit framework) puts them back then; a hook set in the settings
+  (`hook.<name>.command`) too. What it had written is kept, everywhere. Then
   only `index.lock` and `HEAD.lock` git left are removed: not one there before the command, not one another program
-  holds, not one found after a forced stop on Unix; a submodule's only after a command that updates submodules.
+  holds, not one found after a forced stop on Unix, not one born before a pull's fetch ended (a `git commit -a` waiting
+  for its editor in a terminal); a submodule's only after a command that updates submodules.
 - **Thread**: background; the window keeps drawing.
 - **Danger**: None. A checkout stopped while writing is `branch.cancelled-checkout`.
 - **Undo**: nothing to undo.
@@ -596,7 +598,9 @@ left.
   Console)*, with **Show Output** for a commit. A lock left is offered for removal 30 seconds later.
 - **Uses**: `branch.cancelled-checkout`, `operation.*`.
 - **Tested by**: `crates/ctrlgit-core/tests/cancelled_hooks.rs::commit_create__cancelled_in_a_hook_that_put_the_changes_aside_gives_them_back`,
+  `cancelled_hooks.rs::commit_create__cancelled_in_a_hook_of_the_settings_gives_the_changes_back`,
   `cancelled_hooks.rs::commit_create__cancelled_in_a_hook_keeps_what_it_wrote`,
+  `crates/ctrlgit-core/src/git/left_locks.rs::sync_cancel__a_lock_born_while_a_pull_fetched_is_never_removed`,
   `cancelled_hooks.rs::commit_create__cancelled_in_a_silent_hook_says_only_that`,
   `cancelled_hooks.rs::sync_push__cancelled_in_its_hook_gives_the_changes_back`,
   `cancelled_hooks.rs::sync_cancel__a_hook_that_ignores_the_interrupt_is_stopped_all_the_same`,

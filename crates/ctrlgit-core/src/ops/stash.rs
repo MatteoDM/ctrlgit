@@ -1048,6 +1048,14 @@ fn undo_as_planned(root: &str, plan: StashApplyUndoPlan) -> AppResult<StashApply
     // back to the commit recorded and lose the work inside), each file given exactly.
     let mut guard = super::working_tree_guard::Guard::new(root);
     guard.plan_a_restore("HEAD", &going, "Nothing was undone")?;
+    // The guard looks at them for the bin only. Stopped halfway the undo has nothing left to undo: the
+    // conflict is gone from the index, and a file stays.
+    super::working_tree_guard::refuse_held_open(
+        root,
+        &going,
+        "Nothing was undone",
+        "the undo would stop at it halfway",
+    )?;
     let done = guard
         .bin_planned("Nothing was undone")
         .and_then(|()| undo_guarded(root, plan, &mut guard));

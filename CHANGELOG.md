@@ -48,6 +48,11 @@ and stops if the section is missing.
   not moved. A Trash on another disk that stopped inside a folder was said to have taken nothing.
 - **Delete Submodule and Sparse Checkout** wait for another Git at work before they begin: the first emptied the folder, then
   failed; the second left the sparse checkout on with no folder.
+- **A Hard Reset to a commit Git refuses to write here** is refused before your changes go to the bin.
+- **Cancel** gives a hook set in Git's settings the time to put your changes back, as one of the hooks folder; and on Windows
+  a cancelled pull no longer takes away the lock of a commit whose editor waits in a terminal.
+- **Undo Stash Apply** on Windows, with the bin off, looks for files another program holds open before it begins.
+- **A `CHERRY_PICK_HEAD.lock` left by a cancelled cherry-pick**, over which Git refused every checkout, is offered for removal.
 - **A save or an export that fails leaves the file as it was**: with the disk full, the editor, the merge tool, *Add to
   .gitignore*, *Export Patch* and *Save This Version As* cut the file already there, and the next save laid it to another program.
   *Export Archive* with a mistyped revision emptied the archive it was to replace.

@@ -1541,7 +1541,7 @@ impl<'r> Guard<'r> {
         error: &AppError,
     ) -> bool {
         if crate::git::exec::is_cancelled(&error.to_string())
-            || !crate::hooks::active_hooks(self.root).has("post-checkout")
+            || !crate::hooks::may_run(self.root, Some("post-checkout"))
             || self
                 .not_put_back(how, batch)
                 .is_none_or(|left| !left.is_empty())
@@ -5371,13 +5371,23 @@ impl HardResetPlan<'_> {
         self.guard.check_asked(shown, NOTHING_RESET)?;
         // A file marked Skip Worktree or Assume Unchanged that the commit changes: git refuses
         // the reset when the file's stat data is not the index's, whatever it holds (a file only
-        // touched). Its own check, run without changing anything (`read-tree -n`), before the
-        // bin takes anything; one process, only when there is such a file.
-        if !self.marked_written.is_empty()
-            && let Err(error) = git_exec(root, &["read-tree", "-n", "--reset", "-u", &self.commit])
+        // touched); or a commit with a name git does not write here. Its own check, run without
+        // changing anything (`read-tree -n`), before the bin takes anything; one process, only when
+        // there is such a file or something for the bin.
+        let check = [
+            "-c",
+            "submodule.recurse=false",
+            "read-tree",
+            "-n",
+            "--reset",
+            "-u",
+            &self.commit,
+        ];
+        if (!self.marked_written.is_empty() || !self.guard.to_bin.is_empty())
+            && let Err(error) = git_exec(root, &check)
         {
             let said = git_message(&error).trim().trim_end_matches('.').to_string();
-            if !said.contains("not uptodate") {
+            if self.marked_written.is_empty() || !said.contains("not uptodate") {
                 // Another refusal of git's (another git at work, its `index.lock`): said as it is.
                 return Err(AppError::Refused(format!(
                     "{NOTHING_RESET}: git's own check before the reset failed ({said})."
