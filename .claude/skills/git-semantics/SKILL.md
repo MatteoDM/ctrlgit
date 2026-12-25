@@ -57,6 +57,16 @@ A `reset: moving to HEAD` that left HEAD on the same commit (a stash, Unstage Al
 is passed over (`last_head_action` returns the entry and its `HEAD@{n}`), never "undone".
 Tests in `tests/ops_workflows_e2e.rs`: `undo_refuses_*`, `undo_of_a_commit_keeps_*`; `tests/undo_reset.rs`.
 
+**A stopped operation** (decision D32). git's `reset`, `stash` and a rebase with an autostash forget a stopped merge,
+cherry-pick or revert and say nothing. What would end an operation, start another one or put its files aside is refused
+before git runs with the way out: `ops::refuse_during_an_operation(root, "stash")` at the top of the core function,
+`branch_menu::off_during_an_operation` for its entry in a menu, `OPERATION_FIRST` in the palette. Two exceptions: a
+bisect stops nothing, and at a stop of a rebase whose commit is in the branch (`ops::step_applied`: an `edit`, a
+`break`, a failed `exec`) a reset, an amend and a commit run (`refuse_but_at_an_applied_step`), while *Skip*, which would
+keep the commit and throw the changes away, is off. *Unstage All* names the staged files then, never a bare `git reset`.
+`tests/history_moves.rs` reads the sources and fails for a new command without the check; GIT_SEMANTICS_AUDIT.md, 67.
+Tests: `tests/operation_in_progress.rs`, `app/e2e_tests/stopped_operation.rs`.
+
 **Discard.** Discard from the *Unstaged* list restores the working tree **from the index**
 (`git restore --worktree`): what is staged stays staged. Only an explicit "discard staged too"
 goes back to `HEAD`. Test: `discard_unstaged_keeps_the_staged_part`. That includes *Discard

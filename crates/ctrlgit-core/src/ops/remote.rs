@@ -890,6 +890,7 @@ fn run_pull(
     remote: &str,
     from: Option<(&str, &str)>,
 ) -> AppResult<NotEntered> {
+    refuse_during_an_operation(root, "pull")?;
     let top = Path::new(root);
     // A pull that merges what git may refuse, at the cost of files here, is looked at too once
     // fetched (`ops::refused_merge`).
@@ -2357,6 +2358,9 @@ pub fn integrate_and_replace(
             "Nothing was integrated: '{branch}' is no longer checked out. Check it out and push again."
         ))));
     }
+    // Before the marker is written over: one of a series stopped here may be there.
+    super::refuse_during_an_operation(root, "integrate and push")
+        .map_err(IntegrateError::Picking)?;
     // Kept until the picks are done: a pick stopped at a conflict and resolved to nothing is
     // kept empty when continued, as the picks that did not stop ([`INTEGRATE_MARKER`]).
     let marker = crate::git::gitdir::resolve_git_dirs(std::path::Path::new(root))

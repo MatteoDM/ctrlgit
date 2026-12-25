@@ -263,7 +263,7 @@ fn a_stash_that_cannot_clean_the_files_says_it_was_saved() {
         .to_string();
     assert_eq!(
         error,
-        "The stash was saved, but git could not clean 'dir/b.txt' (in use by another program): your changes are both in the stash and in the files."
+        "The stash was saved, but git could not clean 'dir/b.txt' (in use by another program). What was saved is whole only in the stash (stash@{0}): in the files it may be gone, or there in part. Do not drop the stash before you have applied it. All your changes were saved: to have them back, discard what is left in the files, then apply the stash."
     );
     // Saved once, and the change is still in the file.
     assert_eq!(git(&repo, &["stash", "list"]).lines().count(), 1);
@@ -468,7 +468,7 @@ fn an_autostash_that_cannot_clean_the_files_says_where_the_changes_are() {
         .to_string();
     assert!(
         error.contains(
-            "The stash was saved, but git could not clean 'dir/b.txt' (in use by another program): your changes are both in the stash and in the files."
+            "The stash was saved, but git could not clean 'dir/b.txt' (in use by another program). What was saved is whole only in the stash (stash@{0}): in the files it may be gone, or there in part. Do not drop the stash before you have applied it. All your changes were saved: to have them back, discard what is left in the files, then apply the stash."
         ),
         "{error}"
     );

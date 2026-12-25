@@ -543,10 +543,94 @@ fn plan<'r>(root: &'r str, kind: &str, skip: bool) -> AppResult<Guard<'r>> {
 pub(crate) fn leaving_preview(root: &str, kind: &str, skip: bool) -> AppResult<WorkingTreePreview> {
     let mut preview = plan(root, kind, skip)?.preview();
     preview.half_made_rebase = kind == "rebase" && super::operation::rebase_half_made(root);
+    if kind == "rebase" && !skip && !preview.half_made_rebase {
+        preview.commits_made = commits_made_at_the_stops(root)?;
+    }
     if skip && preview.half_made_rebase {
         preview.refusal = Some(super::operation::cannot_go_on("Nothing was skipped"));
     }
     Ok(preview)
+}
+
+/// The commits made during the rebase in progress in `root` beside those it replayed, and still in
+/// `HEAD`: by hand at its stops, or by a command of its plan (`exec`). `git rebase --abort` takes
+/// them off the branch with no word. Newest first, `<short id> <subject>`.
+///
+/// The reflog tells them, back to the start of the rebase: git writes `rebase (pick): …` for its own
+/// and CtrlGit `rebase (reword): …` for the message of a reworded one; `commit: …`,
+/// `cherry-pick: …` are others'. Two git processes, only in the question of *Abort* and its answer.
+pub(super) fn commits_made_at_the_stops(root: &str) -> AppResult<Vec<String>> {
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
+        return Ok(Vec::new());
+    };
+    let folder = ["rebase-merge", "rebase-apply"]
+        .iter()
+        .map(|folder| dirs.git_dir.join(folder))
+        .find(|folder| folder.join("onto").is_file());
+    let Some(folder) = folder else {
+        return Ok(Vec::new());
+    };
+    let mut args = vec!["rev-list".to_string(), "HEAD".to_string()];
+    args.extend(
+        ["onto", "orig-head"]
+            .iter()
+            .filter_map(|name| read_small_text(&folder.join(name)))
+            .map(|id| format!("^{}", id.trim())),
+    );
+    args.push("--".to_string());
+    let on_the_way: HashSet<String> = git_exec(root, &args)?.lines().map(str::to_string).collect();
+    if on_the_way.is_empty() {
+        return Ok(Vec::new());
+    }
+    let began = std::fs::metadata(folder.join("onto"))
+        .and_then(|file| file.modified())
+        .ok()
+        .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |time| time.as_secs());
+    // No reflog (`core.logAllRefUpdates` off): nothing tells them apart, nor brings them back.
+    let reflog = git_exec(
+        root,
+        &[
+            "log",
+            "-g",
+            "--encoding=UTF-8",
+            "--date=unix",
+            "--format=%H%x00%h%x00%gd%x00%gs%x00%s",
+            "HEAD",
+            "--",
+        ],
+    )
+    .unwrap_or_default();
+    let mut seen = HashSet::new();
+    let mut made = Vec::new();
+    for entry in reflog.lines() {
+        let fields: Vec<&str> = entry.splitn(5, '\0').collect();
+        let [id, short, when, action, subject] = fields[..] else {
+            continue;
+        };
+        // `HEAD@{1798216076}`. The first step of a rebase may be left out of the reflog's `(start)`.
+        let when = when
+            .rsplit_once("@{")
+            .and_then(|(_, when)| when.trim_end_matches('}').parse::<u64>().ok())
+            .unwrap_or_default();
+        if when < began
+            || action
+                .split(':')
+                .next()
+                .unwrap_or_default()
+                .contains("(start)")
+        {
+            break;
+        }
+        let word = action.split([':', ' ']).next().unwrap_or_default();
+        if ["commit", "cherry-pick", "revert", "merge", "pull", "am"].contains(&word)
+            && on_the_way.contains(id)
+            && seen.insert(id)
+        {
+            made.push(format!("{short} {subject}"));
+        }
+    }
+    Ok(made)
 }
 
 /// Runs `leave`, git's `--abort` or `--skip` of operation `kind`, once what it throws away of the

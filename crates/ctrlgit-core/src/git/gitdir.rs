@@ -788,7 +788,13 @@ pub fn held_branches_in(git_dir: &Path, operation: Option<&str>) -> Vec<crate::t
             });
         }
     };
-    if operation == Some("rebase") {
+    // Also while a patch begun at one of its stops is the operation shown.
+    let rebase = match operation {
+        Some("rebase") => true,
+        Some("am") => probe(|| git_dir.join("rebase-merge").exists()),
+        _ => false,
+    };
+    if rebase {
         let name = ["rebase-merge/head-name", "rebase-apply/head-name"]
             .into_iter()
             .find_map(|file| first_line(git_dir.join(file)));
@@ -812,9 +818,7 @@ pub fn held_branches_in(git_dir: &Path, operation: Option<&str>) -> Vec<crate::t
             hold(name, HeldBy::Bisect);
         }
     }
-    if operation == Some("rebase")
-        && let Some(text) = text_of(git_dir.join("rebase-merge/update-refs"))
-    {
+    if rebase && let Some(text) = text_of(git_dir.join("rebase-merge/update-refs")) {
         // Three lines a branch: its full name, where it was, where it goes (zeros until then).
         for reference in text.lines().step_by(3) {
             if let Some(name) = reference.trim().strip_prefix("refs/heads/") {
@@ -906,30 +910,56 @@ pub fn held_branches(root: &Path) -> Vec<(crate::types::HeldBranch, PathBuf, boo
 /// the autostash, which only a rebase makes and `git am --abort` would delete, or by `rebasing`: git
 /// writes the three files only once its `git am` has stopped, so `HEAD` may be anywhere on the way.
 pub(crate) fn rebase_half_made(git_dir: &Path) -> bool {
-    let lacks_one = |folder: &Path| {
-        ["head-name", "onto", "orig-head"]
-            .iter()
-            .any(|name| fs::metadata(folder.join(name)).map_or(true, |file| file.len() == 0))
-    };
-    let (apply, merge) = (git_dir.join("rebase-apply"), git_dir.join("rebase-merge"));
-    (merge.is_dir() && lacks_one(&merge))
-        || ((apply.join("autostash").is_file() || apply.join("rebasing").is_file())
-            && lacks_one(&apply))
+    let merge = git_dir.join("rebase-merge");
+    (merge.is_dir() && lacks_a_file_to_go_on(&merge))
+        || rebase_half_made_in_apply(&git_dir.join("rebase-apply"))
+}
+
+fn rebase_half_made_in_apply(apply: &Path) -> bool {
+    (apply.join("autostash").is_file() || apply.join("rebasing").is_file())
+        && lacks_a_file_to_go_on(apply)
+}
+
+fn lacks_a_file_to_go_on(folder: &Path) -> bool {
+    ["head-name", "onto", "orig-head"]
+        .iter()
+        .any(|name| fs::metadata(folder.join(name)).map_or(true, |file| file.len() == 0))
+}
+
+/// Which of the two is in progress in Git directory `git_dir`: `git am`, and a rebase, at one of
+/// whose stops the `git am` may have begun. `rebase-apply` is the folder of both: a rebase with
+/// `rebase.backend = apply` marks it. Two looks when neither is.
+fn am_and_rebase(git_dir: &Path) -> (bool, bool) {
+    let apply = git_dir.join("rebase-apply");
+    let (merging, applying) = (git_dir.join("rebase-merge").exists(), apply.exists());
+    let am = applying
+        && !apply.join("rebasing").exists()
+        && !apply.join("onto").exists()
+        && !rebase_half_made_in_apply(&apply);
+    (am, merging || (applying && !am))
+}
+
+/// Whether a rebase is in progress in Git directory `git_dir`, a `git am` begun at one of its stops
+/// or not: what belongs to the rebase (the branch it holds, the files set aside for it) waits for
+/// its end, not for the patch's.
+pub(crate) fn rebase_in(git_dir: &Path) -> bool {
+    am_and_rebase(git_dir).1
+}
+
+/// [`rebase_in`] of the worktree at `root`.
+pub(crate) fn rebase_in_progress(root: &Path) -> bool {
+    resolve_git_dirs(root).is_some_and(|dirs| rebase_in(&dirs.git_dir))
 }
 
 /// [`detect_operation`] in Git directory `git_dir`.
+///
+/// A `git am` begun at a stop of a rebase comes first, as git tells it (`wt_status_check_rebase`):
+/// it is what *Continue*, *Skip* and *Abort* act on, and the rebase is there again once it ends.
 fn operation_in(git_dir: &Path) -> Option<String> {
-    if git_dir.join("rebase-merge").exists() {
-        return Some("rebase".to_string());
-    }
-    if git_dir.join("rebase-apply").exists() {
-        if git_dir.join("rebase-apply/rebasing").exists()
-            || git_dir.join("rebase-apply/onto").exists()
-            || rebase_half_made(git_dir)
-        {
-            return Some("rebase".to_string());
-        }
-        return Some("am".to_string());
+    match am_and_rebase(git_dir) {
+        (true, _) => return Some("am".to_string()),
+        (_, true) => return Some("rebase".to_string()),
+        _ => {}
     }
     if git_dir.join("MERGE_HEAD").exists() {
         return Some("merge".to_string());

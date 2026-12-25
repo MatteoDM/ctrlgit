@@ -736,6 +736,22 @@ pub struct OperationDetail {
     /// rebase that waits for the user: its conflicts resolved keeping the current side.
     #[serde(default)]
     pub staged_are_resolutions: bool,
+    /// A series of cherry-picks or reverts waits between two of its commits
+    /// (`ops::between_two_picks`): a stash runs there.
+    #[serde(default)]
+    pub between_two_picks: bool,
+    /// The commit the rebase stopped at is already in the branch (`ops::step_applied`: an `edit`, a
+    /// `break`, an `exec` that failed): there is nothing to skip.
+    #[serde(default)]
+    pub step_applied: bool,
+    /// A rebase stopped at a commit with nothing left in conflict and nothing staged, the commit not
+    /// made by hand either: going on leaves it out of the branch, and git says nothing.
+    #[serde(default)]
+    pub leaves_commit_out: bool,
+    /// At an `edit`, `HEAD` is no longer the commit stopped at (it was taken apart, amended or
+    /// followed by another): staged changes are committed before the rebase goes on.
+    #[serde(default)]
+    pub commit_split: bool,
     /// A rebase that waits for the user: stopped at an `edit` (git left `rebase-merge/amend`), at
     /// a `break` (the last command done), at a step git could not commit (`stopped-sha`, which a
     /// conflict stop has too, or a step put back on the todo list) or at a reword CtrlGit could

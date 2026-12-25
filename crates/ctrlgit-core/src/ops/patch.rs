@@ -927,6 +927,50 @@ fn refuse_staged_changes_for_am(root: &str) -> AppResult<()> {
     )))
 }
 
+/// Refuses, before git does, `git am` of a patch that changes a file with changes of the user's: git
+/// applies none of it ("does not match index") and leaves the am in progress, whose *Continue* then
+/// commits whatever is staged as the patch, with its author. Two git processes.
+fn refuse_changed_files_for_am(root: &str, patch: &Path) -> AppResult<()> {
+    let patch = patch.to_string_lossy();
+    // A patch git cannot read is refused by the am, in its words.
+    let Ok(listed) = git_exec(root, &["apply", "--numstat", "-z", "--", &patch]) else {
+        return Ok(());
+    };
+    // `<added>\t<deleted>\t<path>`; of a rename git gives the new name alone.
+    let touched: std::collections::HashSet<&str> = listed
+        .split('\0')
+        .filter_map(|line| line.splitn(3, '\t').nth(2))
+        .collect();
+    let changed = git_exec(
+        root,
+        &[
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-ext-diff",
+            "--no-relative",
+            "--ignore-submodules=all",
+        ],
+    )?;
+    let changed: Vec<String> = super::index::nul_separated(&changed)
+        .into_iter()
+        .filter(|path| touched.contains(path.as_str()))
+        .collect();
+    if changed.is_empty() {
+        return Ok(());
+    }
+    let names: Vec<&String> = changed.iter().collect();
+    let (has, them) = match changed.len() {
+        1 => ("has", "it"),
+        _ => ("have", "them"),
+    };
+    Err(AppError::Refused(format!(
+        "Nothing was applied: {} {has} changes of yours that are not committed, and the patch \
+         changes {them} too. Commit, stash or discard {them}, then apply the patch as a commit.",
+        super::working_tree_guard::quoted_names(&names)
+    )))
+}
+
 /// Where a patch is checked as already applied: the files of the working tree, those and the
 /// index (*Stage changes into index*), or the index alone, which is HEAD for a patch applied as
 /// a commit (staged changes are refused before `git am`).
@@ -978,8 +1022,10 @@ fn three_way_refusal(direct: AppError, three_way: AppError) -> AppError {
 pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<String> {
     let patch = in_repository(root, patch_path);
     if how.as_commit {
+        refuse_during_an_operation(root, "apply the patch")?;
         refuse_plain_diff_as_commit(&patch)?;
         refuse_staged_changes_for_am(root)?;
+        refuse_changed_files_for_am(root, &patch)?;
     }
     let patch_str = patch.to_string_lossy();
     // `git am` applies through the index: a changed file it touches stops it.
@@ -1208,8 +1254,10 @@ fn applied_with_conflicts(
 /// committed, not as git's "Applying: …" (plan after review 2026-11-25, phase 7).
 pub fn am_patch(root: &str, patch_path: &Path, three_way: bool) -> AppResult<String> {
     let patch = in_repository(root, patch_path);
+    refuse_during_an_operation(root, "apply the patch")?;
     refuse_plain_diff_as_commit(&patch)?;
     refuse_staged_changes_for_am(root)?;
+    refuse_changed_files_for_am(root, &patch)?;
     let mut args = vec!["am".to_string()];
     if three_way {
         args.push("--3way".to_string());

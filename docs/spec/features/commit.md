@@ -137,7 +137,9 @@ Replaces the last commit with one that has what is staged and the message in the
 - **After**: *Last commit amended* and the subject; *Amend* is unticked. Ticking fills an empty box with the last
   commit's message; unticking takes it back out if it was not edited. The palette command ticks it, puts the keyboard
   in the summary and says *Amend: edit the last commit's message, then commit*.
-- **Refuses**: palette *"The repository has no commit yet"*; *Could not read the last commit message: …*.
+- **Refuses**: palette *"The repository has no commit yet"*, *Finish or abort the operation in progress first*: while an
+  operation is stopped, but at a stop of a rebase whose commit is in the branch (an `edit`), an amend would take a
+  revert's changes, or a rebase's step, into the commit before (decision D32); *Could not read the last commit message: …*.
 - **Uses**: `commit.create`, `commit.commit-and-push`, `undo.undo`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_amend_starts_from_the_last_message_and_warns_when_pushed`,
   `tests/ops_workflows_e2e.rs::undo_of_an_amend_brings_back_the_amended_changes_staged`,

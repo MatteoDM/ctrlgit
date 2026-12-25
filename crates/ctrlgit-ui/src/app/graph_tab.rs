@@ -256,6 +256,13 @@ impl CtrlGitApp {
                                 InspectorAction::ContinueOperation { kind, message, skip_hooks } => {
                                     self.continue_operation(kind, message, skip_hooks);
                                 }
+                                InspectorAction::CommitAtTheStop(message) => {
+                                    self.queue_local_job("Commit", None, move |root| {
+                                        ctrlgit_core::ops::commit_changes(root, &message, false)
+                                            .map(|()| "Committed: the rebase waits where it was".to_string())
+                                            .map_err(|error| super::failed("Commit failed", error))
+                                    });
+                                }
                                 InspectorAction::SkipOperation(operation) => {
                                     self.ask_leaving_operation(operation, true);
                                 }

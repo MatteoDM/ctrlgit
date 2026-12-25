@@ -13,6 +13,7 @@ use super::*;
 /// (`ops::refused_merge`); no git process more where there is none.
 pub fn merge(root: &str, ref_name: &str) -> AppResult<()> {
     not_an_option(ref_name, "reference")?;
+    refuse_during_an_operation(root, "merge")?;
     let target = branch_revision(root, ref_name);
     super::refused_merge::before_merging(root, &target, None, None)?;
     git_exec(root, &["merge", &target])?;
@@ -180,6 +181,7 @@ pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<Vec<Str
     if let Some(value) = branch {
         not_an_option(value, "branch")?;
     }
+    refuse_during_an_operation(root, "rebase")?;
     let onto = branch_revision(root, onto);
     let onto = onto.as_str();
     // git checks out `<branch>` as the local branch of that name first, and rebases a commit
@@ -270,6 +272,7 @@ pub fn reset(root: &str, hash: &str, mode: &str) -> AppResult<()> {
             )));
         }
     };
+    refuse_but_at_an_applied_step(root, "reset")?;
     git_exec(root, &["reset", flag, hash])?;
     Ok(())
 }
@@ -346,6 +349,7 @@ fn hard_reset_as(
 
 pub fn cherry_pick(root: &str, hash: &str) -> AppResult<()> {
     not_an_option(hash, "revision")?;
+    refuse_during_an_operation(root, "cherry-pick")?;
     git_exec(root, &["cherry-pick", hash])?;
     Ok(())
 }
@@ -379,6 +383,7 @@ pub fn cherry_pick_recording_origin(root: &str, hashes: &[String]) -> AppResult<
 
 pub fn revert(root: &str, hash: &str) -> AppResult<()> {
     not_an_option(hash, "revision")?;
+    refuse_during_an_operation(root, "revert")?;
     git_exec(root, &["revert", "--no-edit", hash])?;
     Ok(())
 }
@@ -485,6 +490,7 @@ fn replay_commits(
     if hashes.is_empty() {
         return Ok(());
     }
+    refuse_during_an_operation(root, command)?;
     if hashes.len() > 1 {
         refuse_with_staged_changes(root, command)?;
     }

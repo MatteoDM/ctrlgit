@@ -2433,6 +2433,7 @@ mod settings;
 mod ssh;
 mod stash;
 mod stop_view;
+mod stopped_operation;
 mod submodules;
 mod switched;
 mod tools;

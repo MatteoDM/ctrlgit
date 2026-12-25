@@ -1123,6 +1123,7 @@ impl CtrlGitApp {
             has_upstream: repo
                 .is_some_and(|r| r.branches.iter().any(|b| b.current && b.upstream.is_some())),
             redo_available: self.redo_available,
+            operation: repo.and_then(|r| r.operation.clone()),
             ..PaletteContext::default()
         }
     }
@@ -1186,6 +1187,11 @@ impl CtrlGitApp {
             }),
             worktrees_unreadable: repo.is_some_and(|r| r.worktrees_error.is_some()),
             operation: repo.and_then(|r| r.operation.clone()),
+            step_applied: repo
+                .and_then(|r| r.operation_detail.as_ref())
+                .is_some_and(|detail| detail.step_applied),
+            stash_off: repo.is_some_and(|r| crate::branch_menu::stash_off(r).is_some()),
+            rebase_half_made: repo.is_some_and(crate::inspector::operation_panel::half_made),
             rebase_as: self.rebase_as(),
             has_conflicts: repo
                 .is_some_and(|r| !r.conflict_files.is_empty() || !r.working.conflicts.is_empty()),

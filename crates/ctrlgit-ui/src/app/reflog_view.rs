@@ -322,6 +322,10 @@ impl CtrlGitApp {
             .repo_state
             .as_ref()
             .is_some_and(|repo| repo.operation.is_some());
+        let no_reset = self
+            .repo_state
+            .as_ref()
+            .and_then(|repo| crate::branch_menu::off_but_at_an_applied_step(repo, "reset"));
         let no_checkout = self
             .repo_state
             .as_ref()
@@ -918,8 +922,10 @@ impl CtrlGitApp {
                             ui.separator();
                             // As from the graph: the branch checked out moves, and with none
                             // (HEAD detached) the reset is off and says why (B1, B6).
-                            let reset_why = (current_branch.is_none() && !operation_stopped)
-                                .then_some("HEAD is detached: check out a branch to reset it");
+                            let reset_why = no_reset.as_deref().or(
+                                (current_branch.is_none() && !operation_stopped)
+                                    .then_some("HEAD is detached: check out a branch to reset it"),
+                            );
                             crate::buttons::ui_or_why(ui, reset_why, |ui| {
                                 ui.menu_button(
                                     crate::labels::reset_to_this_entry(

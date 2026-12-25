@@ -407,10 +407,12 @@ fn leaves_a_trace(operation: HookedOperation, hook: &str, error: &str) -> bool {
 /// (`warning: execution failed: git commit --amend … --no-verify -F …`): with `--no-verify`, only
 /// `prepare-commit-msg` can make that amend fail, and git does not name it.
 fn reword_failed(error: &str) -> bool {
-    error.contains(&format!(
-        "execution failed: {}",
-        crate::interactive_rebase::REWORD_EXEC
-    ))
+    [
+        crate::interactive_rebase::REWORD_EXEC,
+        crate::interactive_rebase::REWORD_EXEC_BEFORE,
+    ]
+    .iter()
+    .any(|command| error.contains(&format!("execution failed: {command}")))
 }
 
 /// The hook git names in `error`: `error: 'prepare-commit-msg' hook failed` (the sequencer),

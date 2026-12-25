@@ -72,6 +72,9 @@ pub struct WorkingTreePreview {
     /// ([`crate::git::gitdir::rebase_half_made`]): *Abort* only takes away what it left, and what
     /// its autostash held goes to the stashes.
     pub half_made_rebase: bool,
+    /// *Abort* of a rebase: the commits made by hand at its stops (`<short id> <subject>`, newest
+    /// first), which go off the branch with those the rebase made. The reflog keeps them.
+    pub commits_made: Vec<String>,
     /// Of [`Self::lost`], with the bin off, what the last commit's `.gitignore` files ignore and
     /// those on disk, which go with the discard, no longer do (a `.env`, a `node_modules/` named
     /// whole): new files for the list of changes, which only counts them. Sorted.

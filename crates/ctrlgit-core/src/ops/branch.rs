@@ -385,6 +385,7 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
 /// commit, a tag, `refs/tags/<name>`) is passed as it is.
 pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
     not_an_option(target, "reference")?;
+    refuse_during_an_operation(root, "fast-forward")?;
     git_exec(
         root,
         &["merge", "--ff-only", &branch_revision(root, target)],
@@ -523,7 +524,7 @@ pub fn checkout_with_autostash<T>(
         if let Some(id) = made() {
             return Err(AppError::PartlyDone(format!(
                 "{} It is the stash {}; '{target}' was not checked out.",
-                stash_saved_but_not_cleaned(&git_message(&e)),
+                stash_saved_but_not_cleaned(&git_message(&e), true),
                 AutostashName::of(root, &message, &id)
             )));
         }

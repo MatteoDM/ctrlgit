@@ -142,7 +142,9 @@ Takes changes out of the index, leaving the files as they are.
 - **Commands**: `PaletteCommand::UnstageAll` (*Git: Unstage All Changes*).
 - **Offered when**: the Staged list has files.
 - **Plan**: `git reset HEAD -- :(literal)<path>…` (batched like `changes.stage`); Unstage All `git reset` (without
-  `HEAD`, which fails before the first commit).
+  `HEAD`, which fails before the first commit). While a merge, rebase, cherry-pick, revert or patch is stopped, Unstage
+  All names the staged files instead (`git diff-index --cached --name-only`, then `git reset HEAD -- <paths>`): a bare
+  `git reset` forgets the operation and its conflicts (decision D32).
 - **Thread**: *background*, the repository's job queue.
 - **Danger**: None.
 - **Undo**: not by `undo.undo`: the `reset: moving to HEAD` entry it leaves is passed over; `changes.stage` takes it
@@ -153,13 +155,17 @@ Takes changes out of the index, leaving the files as they are.
 - **Tested by**: `app/e2e_tests/changes.rs::e2e_changes_stage_all_then_unstage_all`,
   `app/e2e_tests/changes.rs::e2e_unstaging_a_rename_unstages_both_names`,
   `tests/ops_workflows_e2e.rs::a_staged_rename_is_unstaged_and_discarded_with_both_names`,
-  `tests/ops_workflows_e2e.rs::undo_passes_over_a_stash_an_unstage_or_a_discard_that_left_head_where_it_was`.
+  `tests/ops_workflows_e2e.rs::undo_passes_over_a_stash_an_unstage_or_a_discard_that_left_head_where_it_was`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::changes_unstage_all__keeps_the_operation_and_its_conflicts`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::changes_unstage_all__works_for_a_patch_on_a_branch_with_no_commit`.
 
 Acceptance:
 
 - [ ] Unstaging a staged rename `old.txt → new.txt` runs `git reset HEAD -- :(literal)new.txt :(literal)old.txt`
       and both names leave the Staged list.
 - [ ] *Git: Unstage All Changes* runs `git reset`, also before the first commit.
+- [ ] During a merge, *Git: Unstage All Changes* takes the files out of the index and the merge, its message and the
+      files still in conflict stay.
 - [ ] With nothing staged the command is dimmed with *Nothing is staged*.
 - [ ] After Unstage All, `Ctrl+Z` does not undo it and undoes the commit before it, if any.
 
@@ -294,6 +300,8 @@ cherry-pick or revert it also ends that operation.
   files of a repository it keeps (a broken one's, added with `git add -A`) leave the index and stay on disk with it:
   *Unstaged the files of 'tools/broken/', but 'tools/broken/' stayed: …*, or *Discarded the other changes and unstaged
   the files of 'tools/broken/', but …*, never *Nothing was discarded* once the index changed.
+  It ends a cherry-pick or a revert of several commits too (`git cherry-pick --quit`, `git revert --quit`): the reset
+  alone leaves git's list of the commits to go, and an *Abort* later would throw away what was staged since. A discard that is refused ends nothing.
 - **Refuses**: palette *"The working tree is clean"*; changes only inside submodules: *"Nothing was discarded: the
   changes listed are inside submodules. …"*; *Discard all failed: …* with git's or the guard's reason. A repository
   holding files of the last commit that the index no longer has there (a committed folder `d/` replaced by a clone
@@ -319,7 +327,8 @@ cherry-pick or revert it also ends that operation.
   `tests/discard_nested_repositories.rs::changes_discard_all__says_it_unstaged_the_files_of_a_repository_it_kept`,
   `tests/discard_nested_repositories.rs::changes_discard_all__says_it_unstaged_the_files_of_a_repository_kept_before_the_first_commit`,
   `tests/discard_nested_repositories.rs::changes_discard_all__says_it_unstaged_when_the_rest_was_refused`,
-  `tests/discard_nested_repositories.rs::changes_discard_all__discards_a_staged_change_of_a_file_tracked_beside_a_repository`.
+  `tests/discard_nested_repositories.rs::changes_discard_all__discards_a_staged_change_of_a_file_tracked_beside_a_repository`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::changes_discard_all__ends_a_revert_of_several_commits`.
 
 Acceptance:
 
@@ -336,6 +345,7 @@ Acceptance:
       says *This discard can't run as things are* naming `'d/'`, its button off; the clone's change stays.
 - [ ] With the files of a broken repository staged and nothing else changed, the status says *Unstaged the files of
       '<folder>/'*, not *Nothing was discarded*, and they are no longer staged.
+- [ ] A revert of two commits stopped on a conflict: *Discard all and end the revert* leaves no operation in progress.
 
 ### `changes.stage-lines` — Stage or unstage selected lines and hunks
 

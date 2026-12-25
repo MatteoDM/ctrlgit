@@ -65,7 +65,8 @@ can be reordered, reworded, squashed or dropped.
   for git: CtrlGit knows it by `rebase-merge/ctrlgit-cherry-pick` (`interactive_rebase::CHERRY_PICK_MARKER`, written
   when it stops, gone with git's folder), continues, skips and aborts it as a rebase, with a rebase's hooks, and a
   terminal goes on with `git rebase --continue` or `--abort`, not `git cherry-pick`.
-- **Refuses**: *Could not read the selected commits: <error>*; **Cannot cherry-pick: <error>** (*'<hash>' is not a
+- **Refuses**: while an operation is stopped (the menus say *A merge is in progress: Continue or Abort it first, then
+  cherry-pick*; decision D32); *Could not read the selected commits: <error>*; **Cannot cherry-pick: <error>** (*'<hash>' is not a
   commit of this repository.*); at Start: *Cannot cherry-pick: the plan was made for '<onto>', and '<now>' is checked
   out now. Open the editor again.*, *Finish or abort the operation in progress first.*; Start disabled while *Every
   commit is dropped: there is nothing to cherry-pick.* or another validation sentence of `rebase.interactive`; a
@@ -141,7 +142,8 @@ side to keep.
   revert commits.
 - **After**: **Reverted N commit(s)**; with a merge **Reverted N commit(s), keeping parent N**. A conflict stops it
   (`operation.panel`, *Revert in progress*, **Continue Revert**).
-- **Refuses**: several commits with something staged: *Nothing was reverted: '<path>' is staged, and git reverts
+- **Refuses**: while an operation is stopped, in the menus and in the core: *A merge is in progress: Continue or Abort it
+  first, then revert. Nothing was changed.* (decision D32); several commits with something staged: *Nothing was reverted: '<path>' is staged, and git reverts
   several commits only with nothing staged. Commit, stash or unstage it first.*; *Could not read the selected commits:
   <error>*; **Revert failed: <error>**, with *Commit <short hash> is a merge: choose which parent's side to keep to
   revert it.* or *Merge <short hash> has N parents, not M.*

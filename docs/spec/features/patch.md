@@ -48,7 +48,10 @@ commits it with its author and message (`git am`).
 - **Refuses**: "Failed to apply patch: …", among them "This patch has no author or commit message: it is a plain diff
   (git diff, a stash or the working changes exported), not a commit exported with git format-patch. Apply it to the
   working tree instead."; "Staged changes stop git am (<files>): commit, unstage or stash them, then apply the patch as
-  a commit."; a 3-way merge stopped by unstaged changes: "… The 3-way merge was not tried: it needs the files the patch
+  a commit."; as a commit, over a file with changes that the patch changes: *Nothing was applied: 'f.txt' has changes of
+  yours that are not committed, and the patch changes it too. Commit, stash or discard it, then apply the patch as a
+  commit.* (git applies nothing and leaves the am in progress, whose *Continue* commits whatever is staged as the patch);
+  as a commit, while an operation is stopped (decision D32); a 3-way merge stopped by unstaged changes: "… The 3-way merge was not tried: it needs the files the patch
   changes without unstaged changes. Stage or stash them, then apply the patch again."
 - **Uses**: `patch.check`, `conflict.list`, `conflict.restart`, `operation.skip`, `operation.abort`.
 - **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::patch_apply__reads_the_patches_of_any_mailbox`,
@@ -59,7 +62,9 @@ commits it with its author and message (`git am`).
   `ctrlgit-core/tests/patch_files.rs::a_3_way_merge_stopped_by_unstaged_changes_says_what_to_do`,
   `ctrlgit-core/tests/patch_files.rs::a_patch_already_applied_is_said_to_commit_nothing`,
   `ctrlgit-core/tests/conflict_sides.rs::patch_apply__a_refused_three_way_apply_keeps_the_resolve_undo_records`,
-  `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly`.
+  `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::patch_apply__as_a_commit_is_refused_over_a_changed_file_it_touches`,
+  `app/e2e_tests/stopped_operation.rs::patch_apply__e2e_a_patch_git_could_not_apply_is_never_said_resolved`.
 
 Acceptance:
 
@@ -70,6 +75,8 @@ Acceptance:
       author and message.
 - [ ] With `a.txt` staged, *Apply as Commit* is refused with "Staged changes stop git am (a.txt): commit, unstage or
       stash them, then apply the patch as a commit."
+- [ ] *Apply as Commit* of a patch that changes `f.txt`, changed here and not committed, is refused before `git am`
+      starts; a change to a file the patch does not touch is no reason.
 - [ ] A patch whose changes the files already have says *Nothing was applied from <path>: the files already have its
       changes (it applies in reverse)* and changes nothing.
 - [ ] A 3-way merge that clashes leaves the file unmerged and says *Resolve the conflicts, then stage the files.*

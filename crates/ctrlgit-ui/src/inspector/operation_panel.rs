@@ -239,8 +239,36 @@ pub fn stopped_without_conflicts(repo: &RepoState) -> bool {
             .is_some_and(|detail| detail.waits_for_user && !detail.staged_are_resolutions)
 }
 
+/// Commits what is staged at a stop of a rebase whose commit is in the branch, and stays there.
+pub(crate) const COMMIT_AT_THE_STOP: &str = "Commit staged changes, stay here";
+
 /// Why *Continue* is off for a rebase [`half_made`].
 pub(crate) const NOTHING_TO_CONTINUE: &str = "There is nothing to continue: Abort ends it";
+
+/// What is said instead of *All conflicts resolved* where that may be false. Whether git merged
+/// anything of a patch can't be told once nothing is in conflict (git keeps the records of
+/// resolutions committed before): what is staged, and what *Continue* does with it, can. A rebase's
+/// commit with nothing staged is left out of the branch by going on.
+pub(crate) fn not_resolved(repo: &RepoState) -> Option<String> {
+    let detail = repo.operation_detail.as_ref()?;
+    if detail.kind == "am" {
+        return Some(if repo.working.staged.is_empty() {
+            "Nothing of this patch is staged: Git could not apply it, or its changes were not kept. \
+             Skip it or Abort; or make its changes by hand and stage them, then Continue Patch."
+                .to_string()
+        } else {
+            "No conflict is left. Continue Patch commits the staged files as this patch, with its \
+             author and message."
+                .to_string()
+        });
+    }
+    detail.leaves_commit_out.then(|| {
+        format!(
+            "Nothing is staged for commit {}: going on leaves it out of the branch.",
+            detail.commit.as_deref().unwrap_or("it stopped at")
+        )
+    })
+}
 
 /// Whether the rebase in `repo` is one git was stopped at before it began, or as it ended
 /// (`OperationDetail::half_made`): there is nothing to continue, and *Abort* ends it.
@@ -589,8 +617,42 @@ pub fn render_operation_panel(
                     (_, Some(commit)) => format!("Skip commit {commit}"),
                     _ => "Skip this commit".to_string(),
                 };
-                let skip = ui
-                    .add(egui::Button::new(egui::RichText::new(label).font(font_small()).color(text_dim())).frame(false))
+                let detail = repo.operation_detail.as_ref();
+                let applied = detail.is_some_and(|d| d.step_applied);
+                // `git rebase --skip` there keeps the commit and throws the changes away.
+                let nothing = if half_made(repo) {
+                    Some(NOTHING_TO_CONTINUE.to_string())
+                } else {
+                    applied.then(|| ctrlgit_core::ops::nothing_to_skip(replayed.as_deref()))
+                };
+                // A commit split there is made of commits, with the rebase left where it is.
+                if applied {
+                    let why = if repo.working.staged.is_empty() {
+                        Some("Nothing is staged")
+                    } else if state.operation_summary.trim().is_empty() {
+                        Some("Write a commit summary first")
+                    } else {
+                        None
+                    };
+                    let commit = egui::Button::new(
+                        egui::RichText::new(COMMIT_AT_THE_STOP).font(font_small()).color(text_dim()),
+                    )
+                    .frame(false);
+                    if crate::buttons::add_or_why(ui, why, commit)
+                        .on_hover_text("Commit what is staged with the message above, and stay at this stop (git commit): a commit split in two is reset to the one before it, then committed in parts")
+                        .clicked()
+                    {
+                        action = Some(InspectorAction::CommitAtTheStop(full_message(
+                            &state.operation_summary,
+                            &state.operation_description,
+                        )));
+                    }
+                }
+                let skip = crate::buttons::add_or_why(
+                    ui,
+                    nothing.as_deref(),
+                    egui::Button::new(egui::RichText::new(label).font(font_small()).color(text_dim())).frame(false),
+                )
                     .on_hover_text(if kind == "am" {
                         "Drop this patch (and any resolution of its conflicts) and go on with the next one"
                     } else {
@@ -760,6 +822,8 @@ pub fn render_operation_panel(
                                 .font(font_small())
                                 .color(warning()),
                         );
+                    } else if let Some(said) = not_resolved(repo).filter(|_| conflicts.is_empty() && !stopped_by_hook) {
+                        ui.label(egui::RichText::new(said).font(font_small()).color(warning()));
                     } else if conflicts.is_empty() && !stopped_by_hook {
                         ui.label(
                             egui::RichText::new(format!("\u{E182} All conflicts resolved. {finish_label} to finish."))
@@ -805,7 +869,10 @@ pub fn render_operation_panel(
                         let open = section_header(ui, &repo.root, "Staged Files", repo.working.staged.len(), success(), None).open;
                         // A merge, a patch or a replayed commit alike: what finishing commits.
                         let said = if repo.working.staged.is_empty() {
-                            "(none)".to_string()
+                            not_resolved(repo).unwrap_or_else(|| "(none)".to_string())
+                        } else if repo.operation_detail.as_ref().is_some_and(|d| d.commit_split) {
+                            // git refuses to go on with them: it does not know which commit's they are.
+                            format!("Commit them first, with \"{COMMIT_AT_THE_STOP}\" below, then {finish_label}.")
                         } else {
                             format!("{finish_label} commits these changes.")
                         };

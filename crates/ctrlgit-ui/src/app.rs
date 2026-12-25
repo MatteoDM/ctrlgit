@@ -3649,16 +3649,26 @@ impl CtrlGitApp {
                         .repo_state
                         .as_ref()
                         .is_some_and(|repo| repo.own_changes() > 0);
-                    let stash_button = toolbar_button(ui, Codicon::Stash, "Stash", changes_exist, compact)
-                        .on_hover_text(if changes_exist {
-                            "Stash working tree changes (right-click for options)"
-                        } else {
-                            "Working tree is clean: nothing to stash"
+                    let no_stash = self
+                        .repo_state
+                        .as_ref()
+                        .and_then(crate::branch_menu::stash_off);
+                    let can_stash = changes_exist && no_stash.is_none();
+                    let stash_button = toolbar_button(ui, Codicon::Stash, "Stash", can_stash, compact)
+                        .on_hover_text(match no_stash {
+                            Some(why) => why,
+                            None if changes_exist => {
+                                "Stash working tree changes (right-click for options)".to_string()
+                            }
+                            None => "Working tree is clean: nothing to stash".to_string(),
                         });
                     if stash_button.clone().clicked() {
                         self.quick_stash();
                     }
                     crate::popup::context_menu(&stash_button, "toolbar-stash", |ui| {
+                        if !can_stash {
+                            ui.disable();
+                        }
                         if ui.button(crate::labels::QUICK_STASH).on_hover_text(crate::labels::QUICK_STASH_DOES).clicked() {
                             self.quick_stash();
                             crate::popup::close(ui);

@@ -109,7 +109,10 @@ or from the Stash Changes dialog with a message and the choice of including the 
   the sidebar's STASHES (*Stash changes...*); the command palette.
 - **Commands**: `PaletteCommand::StashSave`
 - **Offered when**: the working tree has changes of its own (`RepoState::own_changes`, a submodule's inner work does
-  not count); otherwise the toolbar button is disabled with *Working tree is clean: nothing to stash*.
+  not count); otherwise the toolbar button is disabled with *Working tree is clean: nothing to stash*. Off while a
+  merge, rebase, cherry-pick, revert or patch is stopped (never for a bisect, nor between two commits of a series of
+  cherry-picks or reverts, `ops::between_two_picks`), with *A merge is in progress: Continue or
+  Abort it first, then stash* (decision D32).
 - **Asks**: the dialog **Stash Changes**: *Stash Message (optional):* (empty), *Staged changes only (--staged)* (off,
   see `stash.save-staged`), *Include untracked files (--include-untracked)* (on); **Save Stash** or `Enter`. Then, only
   when the reset that ends the stash would delete files it does not save, **Stash Would Delete Files** naming them:
@@ -137,11 +140,15 @@ or from the Stash Changes dialog with a message and the choice of including the 
   changes back.
 - **After**: the status bar says *Stash completed* (quick stash) or *Saved changes to stash* (dialog); `HEAD` is
   selected.
-- **Refuses**: palette: "The working tree is clean". Before git: "Cannot stash while N file(s) have unresolved
+- **Refuses**: palette: "The working tree is clean", *Finish or abort the operation in progress first*. Before git, any
+  stash (all, staged only, chosen files) while an operation is stopped: *A merge is in progress: Continue or Abort it
+  first, then stash. Nothing was changed.* With files in conflict and no operation: "Cannot stash while N file(s) have unresolved
   conflicts. Resolve or abort the current operation first."; a Git repository the reset would delete: the dialog
   **Stash Can't Run**, starting with "Nothing was stashed". After git: "Git reported success but did not create a
-  stash; there may be no stashable changes."; a stash saved but files not cleaned (a file in use): the partly-done
-  message of `ops::stash_saved_but_not_cleaned`, so a retry does not stash twice. A second action while one runs: "A
+  stash; there may be no stashable changes."; a stash saved but files not cleaned (a file in use, *Cancel*):
+  the partly-done message of `ops::stash_saved_but_not_cleaned`, so a retry does not stash twice, which says that
+  what was saved is whole only in the stash (`ops::IN_THE_STASH`), and only for a stash of everything, untracked files too,
+  that what is left in the files may be discarded before applying it. A second action while one runs: "A
   Git operation is already running".
 - **Settings**: `ctrlgit.scm.stashButtons` (*Show Stash and Pop*: the **Stash** and **Pop** buttons),
   `ctrlgit.discard.moveToTrash`.
@@ -153,9 +160,13 @@ or from the Stash Changes dialog with a message and the choice of including the 
   `ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_stash_that_would_lose_an_assume_unchanged_change_asks_first`,
   `ctrlgit-ui/src/app/e2e_tests/autostash.rs::e2e_a_stash_clicked_twice_asks_once`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_push_reports_success_without_creating_a_stash`,
-  `ctrlgit-core/tests/file_in_use.rs::a_stash_that_cannot_clean_the_files_says_it_was_saved`.
+  `ctrlgit-core/tests/file_in_use.rs::a_stash_that_cannot_clean_the_files_says_it_was_saved`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__is_refused_while_an_operation_is_stopped`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__asks_nothing_with_no_operation_nor_during_a_bisect`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__of_chosen_files_never_says_that_the_rest_may_be_discarded`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::changes_discard_all__refused_leaves_the_series_where_it_was`.
 - **Differs**: the palette offers *Git: Stash Changes…* (and *Git: Stash Staged Changes Only*) while files are in
-  conflict, which `stash_push_with_options` refuses only once run: the prerequisite is not said before the action
+  conflict with no operation in progress (a stash applied in conflict), which `stash_push_with_options` refuses only once run: the prerequisite is not said before the action
   (`feature-completeness` rule 4), `crates/ctrlgit-ui/src/modals/command_palette.rs:998-1002` has no `has_conflicts`
   arm for them.
 
@@ -169,7 +180,9 @@ Acceptance:
 - [ ] A file marked *Assume Unchanged* with a local change makes the toolbar's Stash open **Stash Would Delete
       Files** naming it; **Cancel** leaves `git stash list` empty; **Stash Anyway** puts the file in the bin, then
       stashes.
-- [ ] With a file in conflict, the stash is refused with "Cannot stash while 1 file(s) have unresolved conflicts.
+- [ ] During a merge with its conflicts resolved, **Stash** is off with the reason; the core refuses it, and
+      `MERGE_HEAD`, the staged files and `git stash list` are as they were. During a bisect it runs.
+- [ ] With a file in conflict and no operation in progress, the stash is refused with "Cannot stash while 1 file(s) have unresolved conflicts.
       Resolve or abort the current operation first." and `git stash list` is unchanged.
 - [ ] With a clean working tree, *Git: Stash Changes…* is listed dimmed with "The working tree is clean".
 - [ ] With `ctrlgit.scm.stashButtons` off, the action bar has no **Stash** and no **Pop** button.
@@ -193,7 +206,8 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
 - **Danger**: None: the staged changes are saved, nothing else is touched; the would-delete question is never asked.
 - **Undo**: not by `undo.undo`; `stash.pop` brings the changes back.
 - **After**: *Stash staged changes completed* (menu and palette), *Saved changes to stash* (dialog).
-- **Refuses**: palette: "Nothing is staged". "Cannot stash while N file(s) have unresolved conflicts. Resolve or abort
+- **Refuses**: palette: "Nothing is staged", *Finish or abort the operation in progress first*; the core as
+  `stash.save` while an operation is stopped. "Cannot stash while N file(s) have unresolved conflicts. Resolve or abort
   the current operation first."; with Git older than 2.35: "Stashing only the staged changes needs Git 2.35 or newer;
   this is git version …".
 - **Uses**: `stash.save`.

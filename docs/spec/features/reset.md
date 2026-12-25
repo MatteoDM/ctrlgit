@@ -23,7 +23,9 @@ between the two stay staged (soft) or unstaged (mixed).
   two (`reflog.reset`).
 - **Offered when**: on every commit row of the graph and every reflog entry while a branch is checked out; with `HEAD`
   detached the submenu is greyed with *HEAD is detached: check out a branch to reset it* (interface review 0.33, B6),
-  but not while a rebase or another operation is stopped there (`git reset HEAD^` at an `edit` stop splits a commit).
+  but not at a stop of a rebase whose commit is already in the branch (an `edit`, a `break`, an `exec` that failed:
+  `git reset HEAD^` there splits a commit). At any other stop of an operation it is off with *A merge is in progress:
+  Continue or Abort it first, then reset*: git would forget the merge, cherry-pick or revert (decision D32).
 - **Asks**: nothing: it runs at once.
 - **Plan**: `git reset --soft <commit>` or `git reset --mixed <commit>`.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
@@ -32,13 +34,16 @@ between the two stay staged (soft) or unstaged (mixed).
 - **Undo**: `undo.undo` (*Undid the reset*): `git reset --keep HEAD@{1}`.
 - **After**: **Reset (soft) to <short hash>** / **Reset (mixed) to <short hash>**; the graph and the working changes
   refresh.
-- **Refuses**: **Reset failed: <error>**; in the core, a hash starting with `-`: *'<hash>' is not a valid revision:
+- **Refuses**: **Reset failed: <error>**; in the core, while an operation is stopped, as above, with *Nothing was
+  changed.*; a hash starting with `-`: *'<hash>' is not a valid revision:
   git would read it as an option.*, and a mode other than soft, mixed or keep: *'<mode>' is not a mode of git reset
   CtrlGit runs.*
 - **Uses**: `undo.undo`, `reflog.show`, `sync.force-push` (a reset branch already pushed).
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_graph_soft_reset_moves_the_branch_and_keeps_changes_staged`,
   `tests/ops_workflows_e2e.rs::history_operations_cover_cherry_pick_revert_rebase_merge_reset_and_undo`,
-  `tests/ops_workflows_e2e.rs::redo_restores_what_undo_reverted`.
+  `tests/ops_workflows_e2e.rs::redo_restores_what_undo_reverted`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::reset_to_commit__is_refused_while_an_operation_is_stopped`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::reset_to_commit__splits_the_commit_at_an_edit_stop`.
 
 Acceptance:
 
@@ -47,6 +52,8 @@ Acceptance:
 - [ ] **Mixed Reset (Keep Changes Unstaged)** runs `git reset --mixed <commit>` and leaves the changes unstaged, files
       untouched.
 - [ ] Neither asks a question.
+- [ ] During a merge, a cherry-pick, a revert, a patch or a conflict of a rebase both are refused and nothing changes; at
+      an `edit` stop **Mixed Reset** to the commit before runs, and the rebase is still there.
 - [ ] `Ctrl+Z` afterwards puts the branch back on its old tip and says *Undid the reset*.
 
 ### `reset.hard` — Hard reset the branch to a commit
@@ -64,8 +71,8 @@ what no commit holds goes to the system's bin first.
 - **Entry points**: a commit's right-click menu in the graph **Reset '<branch>' to Here** → **Hard Reset (Discard
   Changes)…** (red); a reflog entry's **Reset '<branch>' to This Entry** → the same.
 - **Offered when**: on every commit row of the graph and every reflog entry while a branch is checked out; with `HEAD`
-  detached the submenu is greyed with *HEAD is detached: check out a branch to reset it*, but not while an operation is
-  stopped there.
+  detached the submenu is greyed with *HEAD is detached: check out a branch to reset it*, but not at a stop
+  of a rebase whose commit is in the branch. At any other stop of an operation it is off, as `reset.to-commit`.
 - **Asks**: **Hard Reset**: *Hard reset the current branch to <short hash>? The branch, the staged changes and the
   files become that commit's: uncommitted changes are thrown away, and the commits after it leave the branch. Undo
   puts those commits back, not the changes thrown away.* followed by *The files as they are now go to the
@@ -86,7 +93,8 @@ what no commit holds goes to the system's bin first.
   reset*), not the changes thrown away: those are in the bin when it was on.
 - **After**: **Reset (hard) to <short hash>**, ending with *(in the Trash)* / *(in the Recycle Bin)* when files went
   there.
-- **Refuses**: with the question off: *Nothing was reset: it would throw away <names>, which no commit holds, and the
+- **Refuses**: while an operation is stopped, in the question too: *Nothing was reset: a merge is in progress: Continue
+  or Abort it first, then reset.* With the question off: *Nothing was reset: it would throw away <names>, which no commit holds, and the
   Hard Reset confirmation is off, so nothing was asked. Commit it, or stash it with the untracked files included,
   first; or turn the confirmation on (Settings → Confirmations → Hard Reset, the palette's Preferences: Confirmations)
   to see what goes and be asked.* (*them* for several). In the question (and in the status message with it off): a
@@ -106,6 +114,7 @@ what no commit holds goes to the system's bin first.
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away`,
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_refuses_what_changed_since_its_question`,
   `tests/hard_reset.rs::a_hard_reset_bins_the_work_of_the_tracked_files_and_nothing_a_commit_holds`,
+  `tests/hard_reset.rs::a_hard_reset_bins_a_file_in_conflict_but_never_ends_a_merge`,
   `tests/hard_reset.rs::reset_hard__a_file_held_open_refuses_before_anything_is_touched` (Windows).
 
 Acceptance:
@@ -119,6 +128,7 @@ Acceptance:
 - [ ] With `ctrlgit.confirm.hardReset` off and a modified file, nothing is reset and the status message starts with
       *Nothing was reset: it would throw away*; with a clean working tree the reset runs at once.
 - [ ] A nested Git repository in a folder the reset would delete refuses the reset in the question.
+- [ ] During a merge it is refused, and `MERGE_HEAD` stays.
 - [ ] `Ctrl+Z` after the reset puts the branch back on its old tip with that commit's files.
 
 ### `reset.checkout-commit` — Check out a commit (detached HEAD)
