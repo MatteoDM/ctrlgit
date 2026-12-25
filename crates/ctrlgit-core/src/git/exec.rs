@@ -3054,14 +3054,17 @@ mod tests {
 
     /// The end of what git started is seen as it comes, also of a process whose parent has gone,
     /// which another one collects: a cancel does not take the whole two seconds each time.
+    ///
+    /// The scripts that end on `SIGTERM` start nothing more once `ready` is there: on macOS a
+    /// process being started as the signal goes out may miss it, and is then stopped by force.
     #[cfg(unix)]
     #[test]
     #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
     fn sync_cancel__the_wait_ends_with_the_last_process_not_with_the_two_seconds() {
         for (script, by_force) in [
-            ("touch ready; sleep 30", false),
+            ("sleep 30 & touch ready; wait", false),
             (
-                "sleep 30 & (sh -c 'touch ready; exec sleep 30' &); sleep 30",
+                "sleep 30 & sleep 30 & (sh -c 'touch ready; exec sleep 30' &); wait",
                 false,
             ),
             (
@@ -3083,13 +3086,11 @@ mod tests {
             }
             let started = Instant::now();
             let tree = ProcessTree::of(&child, StopScope::Everything);
-            assert_eq!(
-                stop_process_tree(&mut child, &tree),
-                by_force,
-                "{script}: {:?}",
-                started.elapsed()
-            );
-            eprintln!("{script}: stopped in {:?}", started.elapsed());
+            let forced = stop_process_tree(&mut child, &tree);
+            let took = started.elapsed();
+            assert_eq!(forced, by_force, "{script}: {took:?}");
+            assert!(by_force || took < STOP_GRACE, "{script}: {took:?}");
+            eprintln!("{script}: stopped in {took:?}");
         }
     }
 

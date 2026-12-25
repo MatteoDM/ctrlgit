@@ -2006,6 +2006,18 @@ Pull request e CI (dallo stesso piano):
   è più corta, non assente (non provato). Su Linux nessuna prova è caduta nella finestra del lock:
   che `SIGTERM` lo tolga è atteso, non riprodotto. Non ferma la 1.0 (niente va perso, l'offerta dei 30 s lo toglie). **S.**
 
+- [ ] **Su macOS *Cancel* può mancare un processo che git sta avviando in quell'istante** (run
+  `51776616610` della CI, 25/12/2026, un rosso su quattro esecuzioni di
+  `sync_cancel__the_wait_ends_with_the_last_process_not_with_the_two_seconds`). Causa probabile, letta nei
+  sorgenti di Apple e non riprodotta (nessun Mac): il segnale a un gruppo va ai processi elencati un
+  attimo prima, e uno nato subito dopo non lo riceve. `exec::stop_group` manda `SIGTERM` una volta
+  sola: quel processo va avanti 2 s, poi riceve `SIGKILL` e può lasciare il suo `index.lock` (l'offerta
+  dei 30 s lo toglie). Anche `SIGKILL` parte una volta sola: un processo nato in quell'istante
+  potrebbe sopravvivere al *Cancel*. Il test ora aspetta che tutto sia avviato; il codice non è
+  cambiato. **Fatto quando** chi nasce durante il segnale viene fermato lo stesso, senza mandare due volte
+  `SIGTERM` a chi sta già togliendo i suoi lock o a un hook che rimette le modifiche, e dopo `SIGKILL`
+  si controlla che il gruppo sia vuoto. Non ferma la 1.0 (macOS ne è fuori, D19). **S.**
+
 - [ ] **Palette: dopo un comando a due passi `Ctrl+Shift+P` mette il cursore prima di `> `**
   (stessa revisione, minore 25; riprodotto due volte): quello che si scrive diventa una ricerca di
   file (`abc>`). **Fatto quando** `open()` porta il cursore in fondo e un e2e lo prova dopo

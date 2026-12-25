@@ -95,7 +95,7 @@ not seen.
 | Settings folder | `~/Library/Application Support/ctrlgit/`. |
 | Keychain | The macOS Keychain (`keyring` 4, `apple-native-keyring-store`). |
 | Bin | The Trash through `NSFileManager`, in process: the `trash` crate's default asks Finder through `osascript`, which needs the *Automation* permission and takes every path in one argument. Finder's *Put Back* is what this way loses. |
-| Starting and cancelling a process | As on Linux (process groups, `setsid`, `SIGINT` where a hook may run, `SIGTERM`, then `SIGKILL`). Apple's git (2.50) does not move its fsmonitor daemon out of the group: a cancel stops it, and the next command starts it again. |
+| Starting and cancelling a process | As on Linux (process groups, `setsid`, `SIGINT` where a hook may run, `SIGTERM`, then `SIGKILL`). A process being started as a signal goes out may miss it there: it is stopped by force 2 seconds later, and can leave its lock *(read from Apple's sources and one red run, not reproduced)*. Apple's git (2.50) does not move its fsmonitor daemon out of the group: a cancel stops it, and the next command starts it again. |
 | Questions of git and ssh | A Unix socket in a `0700` folder and a random token, as on Linux. |
 | SSH agent | The `ssh` on `PATH` with `SSH_AUTH_SOCK`. |
 | Opening a folder or a link | The `open` crate (the `open` command) *(not verified)*. |
