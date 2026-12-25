@@ -540,7 +540,7 @@ impl CtrlGitApp {
                 self.queue_local_job("Pruning worktrees", None, move |root| {
                     worktree_prune(root)
                         .map(|_| "Pruned the worktrees whose folder is gone".to_string())
-                        .map_err(|e| format!("Prune failed: {e}"))
+                        .map_err(|e| failed("Prune failed", e))
                 });
             }
             SidebarAction::AddWorktreePrompt(reference) => self.open_add_worktree(reference),
@@ -2196,7 +2196,7 @@ impl CtrlGitApp {
                 self.queue_local_job("Pruning worktrees", None, |root| {
                     worktree_prune(root)
                         .map(|_| "Pruned stale worktrees".to_string())
-                        .map_err(|e| format!("Error pruning worktrees: {e}"))
+                        .map_err(|e| failed("Error pruning worktrees", e))
                 });
             }
             PaletteCommand::OpenCompare => {

@@ -176,7 +176,8 @@ Deletes a linked worktree's folder and forgets it, optionally with its branch an
 - **Refuses**: with *--force*, or with the folder gone, a submodule checked out in the worktree with commits made
   there on none of its remotes, or with stashes: *Nothing was removed: submodule '<name>' has 2 commits on none of its
   remotes (<hash>, …) and 1 stash, in <folder>. The worktree's clones of its submodules would be deleted with it, and
-  those with them. Push them from there (or delete the branches and stashes you don't need), then … again.*; a clone
+  those with them. Push them from there (or delete the branches and stashes you don't need). Then remove the worktree
+  again.*, with the folder gone the clone's own folder and the command to push from there (`worktree.prune`); a clone
   that can't be read: refused too, naming it. A commit made on no branch that the submodule has since left (another
   one checked out there) is only in its reflog, and is not found. Commits fetched, on a remote's branch, or on a
   branch of the main worktree's clone of the submodule never refuse it; those of a branch squashed into the main one
@@ -267,15 +268,22 @@ Forgets the linked worktrees whose folder was deleted outside git.
 - **Plan**: `git worktree prune`.
 - **Thread**: background (the repository's job queue).
 - **Danger**: None: only git's records of worktrees whose folder is gone go; a locked one is kept. The clones of their
-  submodules are in those records: with commits or stashes sent nowhere, nothing is pruned.
+  submodules are in those records: a worktree with commits or stashes sent nowhere is kept, and named; the others are
+  pruned (it is locked, as `git worktree lock` does, while git prunes).
 - **Undo**: not by Undo.
 - **After**: from the palette *Pruned stale worktrees*; from the menu *Pruned the worktrees whose folder is gone*.
 - **Refuses**: a worktree whose submodules have commits or stashes sent nowhere, or can't be read, as
-  `worktree.remove`: *Nothing was pruned: …*, and no worktree is pruned; *Error pruning worktrees: <error>* (palette),
-  *Prune failed: <error>* (menu).
+  `worktree.remove`: *Nothing was pruned: the worktree <folder> is kept: submodule '<name>' has 1 commit on none of its
+  remotes (…), in <the clone>. … The submodule's folder is gone: send them with a terminal opened in that of
+  '<name>', as in "git --git-dir=. --work-tree=. push origin <id>:refs/heads/<a new name>". If you don't need them, "git
+  worktree remove --force <the worktree>" in a terminal of this repository deletes them. Then prune again.*, or, when others were pruned, *Pruned the other worktrees whose folder
+  is gone, but the worktree <folder> is kept: …*. Files set aside for a rebase in one of them refuse the whole prune.
+  *Error pruning worktrees: <error>* (palette), *Prune failed: <error>* (menu).
 - **Uses**: `worktree.list`.
 - **Tested by**: `crates/ctrlgit-core/tests/worktree_submodules.rs::worktree_prune__commits_of_submodules_never_sent_refuse_it_and_are_named`,
   `worktree_submodules.rs::worktree_prune__a_submodule_that_cannot_be_read_refuses_it`,
+  `worktree_submodules.rs::worktree_prune__a_worktree_with_commits_to_send_does_not_keep_the_others`,
+  `worktree_submodules.rs::worktree_prune__an_older_stash_refuses_it_once_the_newest_is_sent`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_the_palette_prunes_a_worktree_whose_folder_was_deleted`.
 - **Differs**: the palette and the menu run two copies of the job, with different messages (*Pruned stale worktrees*
   against *Pruned the worktrees whose folder is gone*), where the guide promises that every command runs what its
@@ -287,6 +295,8 @@ Acceptance:
       leaves the list.
 - [ ] A locked worktree whose folder is gone stays listed after the prune.
 - [ ] With nothing to prune, the command runs and changes nothing.
+- [ ] Two worktrees whose folder is gone, one with a submodule commit on no remote: the other goes, the first stays
+      listed and unlocked, and the message has the command that sends the commit.
 - [ ] Right-clicking the **WORKTREES** header offers *Prune Worktrees*, greyed while every worktree has its folder.
 
 ### `worktree.graph-badge` — Worktree badge on a commit

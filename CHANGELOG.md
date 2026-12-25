@@ -87,7 +87,8 @@ and stops if the section is missing.
   refuses such a merge before Git starts, saying what is in the way. The merges Git makes run as before, with no question.
 - **Remove Worktree and Prune Worktrees no longer delete commits of a submodule that were never sent**: a worktree has its
   own clones of its submodules, and they went with it. The removal is refused and names the commits and the stashes, and
-  the folder to push them from. A commit made on no branch that the submodule has since left, for another one, is not
+  the folder to push them from, with the command when the worktree's own folder is gone; *Prune Worktrees* still prunes
+  the other worktrees. A commit made on no branch that the submodule has since left, for another one, is not
   found: push it, or give it a branch, before you remove the worktree.
 - **Abort and Skip name the staged work that goes with them, and move it to the bin first**: Git throws away every staged
   change, also of files the merge had nothing to do with, and for a rebase the unstaged ones too. The question lists them.
