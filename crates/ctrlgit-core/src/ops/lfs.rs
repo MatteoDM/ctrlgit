@@ -538,7 +538,22 @@ pub fn lfs_install(root: &str) -> AppResult<String> {
 /// Deletes the local LFS objects nothing needs any more, keeping those of the checked-out
 /// commit, of unpushed commits, and of the commits of the last `keep_days` days on every branch
 /// (`lfs.fetchrecentrefsdays` and `lfs.fetchrecentcommitsdays`, which the prune also reads).
+///
+/// Refused while a merge, a pull or a rebase has uncommitted changes set aside: git-lfs keeps the
+/// objects of the stashes in the list, not of git's own autostash, and those of files changed and
+/// not committed are nowhere else (LFS-1 of the search for lost work).
 pub fn lfs_prune(root: &str, keep_days: u32) -> AppResult<String> {
+    if super::hidden_autostash::changes_set_aside_anywhere(root) {
+        let end_it = if crate::git::gitdir::detect_operation(Path::new(root)).is_some() {
+            " Continue or Abort it first."
+        } else {
+            ""
+        };
+        return Err(AppError::Refused(format!(
+            "Nothing was pruned: a merge, a pull or a rebase that stopped has uncommitted changes \
+             set aside, and their Git LFS files may be only here.{end_it}"
+        )));
+    }
     let days = keep_days.to_string();
     git_exec(
         root,

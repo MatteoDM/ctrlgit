@@ -1,6 +1,6 @@
 # Studio della fase 2 della 0.36: un'azione interrotta a metà
 
-Stato: 25/12/2026, in attesa delle risposte di Matteo. Nessuna riga dell'app è cambiata. È la fase 2 del [piano per radici](PIANO_PER_RADICI.md);
+Stato: deciso da Matteo il 25/12/2026, **sì ai quattro consigli** ([in fondo](#le-domande-per-matteo)); il codice è in corso, un commit per passo. È la fase 2 del [piano per radici](PIANO_PER_RADICI.md);
 le schede dei difetti sono nella [caccia](CACCIA_PERDITE_DATI_0.35.md). Codice letto e provato su `702190f6`. Una contro-revisione indipendente ha provato a smentirlo: ciò che ha trovato è
 già corretto qui (vedi [in fondo](#che-cosa-ha-cambiato-la-contro-revisione)).
 
@@ -305,6 +305,8 @@ essi hanno messo il lavoro.
 - *Cancel* su macOS che manca un processo appena nato: nessun Mac per provarlo.
 
 ## Le domande per Matteo
+
+✅ Il 25/12/2026 Matteo ha detto sì ai quattro consigli.
 
 1. **Dopo un pull fallito, le modifiche tornano nei file da sole?** Consiglio: **sì, quando i file sono puliti**; altrimenti vanno nella lista degli stash e il messaggio lo dice.
    L'alternativa è metterle sempre nella lista: più prevedibile, ma ogni volta devi applicarle tu.

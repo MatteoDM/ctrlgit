@@ -28,6 +28,10 @@ and stops if the section is missing.
   terminal. *Continue Rebase* said it would commit those changes, then Git refused.
 
 ### Fixed
+- **Find dropped stashes** works again after the server renamed its default branch, and in a repository with a damaged
+  reference: it lists what Git found and says that some may be missing. It listed nothing.
+- **Pruning the Git LFS cache**, by hand or automatically, waits while a merge, a pull or a rebase that stopped has your
+  uncommitted changes set aside. It deleted the changed LFS files, and nothing else had them.
 - **Unstage All during a merge, a cherry-pick or a revert** takes the files out of the staging area and leaves the
   operation, its message and its conflicts as they were. It ended the operation without a word.
 - **Skip at a rebase's *Edit* stop** is off and says why. It kept the commit, threw your uncommitted changes away and said

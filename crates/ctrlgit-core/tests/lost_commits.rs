@@ -1,6 +1,8 @@
 //! Commits nothing reaches any more, found with `git fsck`: a dropped stash put back in the list,
 //! the commit of a deleted branch whose reflog expired, and what is not lost.
 
+#![allow(non_snake_case)]
+
 mod common;
 
 use ctrlgit_core::ops::{lost_commits, stash_store};
@@ -78,7 +80,7 @@ fn a_dropped_stash_is_found_as_a_stash_and_put_back_in_the_list() {
     repo.git(&["stash", "drop", "-q"]);
     assert_eq!(repo.git(&["stash", "list"]), "");
 
-    let lost = lost_commits(repo.root(), &not_cancelled()).unwrap();
+    let lost = lost_commits(repo.root(), &not_cancelled()).unwrap().commits;
 
     let found = lost
         .iter()
@@ -101,6 +103,7 @@ fn a_dropped_stash_is_found_as_a_stash_and_put_back_in_the_list() {
     assert!(
         lost_commits(repo.root(), &not_cancelled())
             .unwrap()
+            .commits
             .is_empty()
     );
 }
@@ -118,7 +121,7 @@ fn the_commit_of_a_deleted_branch_whose_reflog_expired_is_found() {
     repo.git(&["branch", "-q", "-D", "topic"]);
     repo.git(&["reflog", "expire", "--expire=now", "--all"]);
 
-    let lost = lost_commits(repo.root(), &not_cancelled()).unwrap();
+    let lost = lost_commits(repo.root(), &not_cancelled()).unwrap().commits;
 
     assert_eq!(lost.len(), 1, "{lost:?}");
     assert_eq!(lost[0].hash, topic);
@@ -137,7 +140,59 @@ fn a_commit_a_reflog_still_holds_is_not_lost() {
     assert!(
         lost_commits(repo.root(), &not_cancelled())
             .unwrap()
+            .commits
             .is_empty()
+    );
+}
+
+/// STASHAPPLY-1: git names what is lost, then exits with an error for a reference that points to
+/// nothing, as `origin/HEAD` does once the server renamed its default branch.
+#[test]
+fn reflog_lost_commits__works_when_the_remote_head_dangles() {
+    let repo = Repo::new("remote_head");
+    repo.git(&[
+        "symbolic-ref",
+        "refs/remotes/origin/HEAD",
+        "refs/remotes/origin/master",
+    ]);
+    repo.write("base.txt", "changed\n");
+    repo.git(&["stash", "push", "-q", "-m", "a week of work"]);
+    let stash = repo.git(&["rev-parse", "stash@{0}"]);
+    repo.git(&["stash", "drop", "-q"]);
+
+    let found = lost_commits(repo.root(), &not_cancelled()).unwrap();
+
+    assert_eq!(found.commits.len(), 1, "{found:?}");
+    assert_eq!(found.commits[0].hash, stash);
+    assert!(found.commits[0].stash);
+    let why = found.incomplete.expect("some may be missing");
+    assert!(why.contains("refs/remotes/origin/HEAD"), "{why}");
+    assert!(why.contains("git remote set-head origin --auto"), "{why}");
+}
+
+/// The file of a branch emptied by a power cut: another error, the same answer, and nothing lost
+/// is not said for sure.
+#[test]
+fn reflog_lost_commits__a_broken_branch_with_nothing_lost_is_said_unsure() {
+    let repo = Repo::new("empty_ref");
+    repo.git(&["branch", "side"]);
+    fs::write(repo.0.join(".git/refs/heads/side"), "").unwrap();
+
+    let found = lost_commits(repo.root(), &not_cancelled()).unwrap();
+
+    assert!(found.commits.is_empty(), "{found:?}");
+    let why = found.incomplete.expect("some may be missing");
+    assert!(why.contains("refs/heads/side"), "{why}");
+}
+
+#[test]
+fn reflog_lost_commits__a_sound_repository_misses_nothing() {
+    let repo = Repo::new("sound");
+    assert_eq!(
+        lost_commits(repo.root(), &not_cancelled())
+            .unwrap()
+            .incomplete,
+        None
     );
 }
 
