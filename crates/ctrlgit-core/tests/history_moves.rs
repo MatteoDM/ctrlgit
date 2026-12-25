@@ -189,7 +189,7 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
     (
         "ops/branch.rs",
         "switched_to",
-        3,
+        4,
         "inside `checkout`, which checks first",
     ),
     (

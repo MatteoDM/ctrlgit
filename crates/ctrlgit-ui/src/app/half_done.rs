@@ -252,22 +252,27 @@ fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
         let done = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
         // The user's changes were made on the branch of before: back there first.
-        if let Some(switched) = &switched {
-            checkout(root, &switched.back).map_err(|e| {
+        let mut hook = String::new();
+        if let Some(switched) = &switched
+            && let Err(e) = checkout(root, &switched.back)
+        {
+            // There, and only its hook failed.
+            if !ctrlgit_core::ops::only_post_checkout_hook_failed(&e.to_string()) {
                 let kept = match &stash {
                     Some(stash) => format!(" Your own changes are kept in the stash {stash}."),
                     None => String::new(),
                 };
-                format!(
+                return Err(format!(
                     "Put back {} file(s), but {from} could not be checked out again: {e}{kept}",
                     done.put_back
-                )
-            })?;
+                ));
+            }
+            hook = format!(". {e}");
         }
         let kept = kept_sentence(&done, &named);
         let with_kept = |message: String| match &kept {
-            Some(kept) => format!("{message}. {kept}"),
-            None => message,
+            Some(kept) => format!("{message}. {kept}{hook}"),
+            None => format!("{message}{hook}"),
         };
         let (Some(id), Some(stash)) = (autostash.as_deref(), stash.as_ref()) else {
             let gone = stash_gone(stash.as_ref(), autostash.as_deref());

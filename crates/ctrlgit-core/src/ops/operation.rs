@@ -879,6 +879,15 @@ pub(crate) fn cut_at(root: &str, git_dir: &Path) -> Option<CutAt> {
     }
     let read = |name: &str| std::fs::read_to_string(merge.join(name)).unwrap_or_default();
     let (done, todo) = (read("done"), read("git-rebase-todo"));
+    let next = todo_commands(&todo).next().map(|(_, next)| next.trim());
+    let again = |last: &str| next.is_some_and(|next| same_step(last, next));
+    // Put back by git, which could not start it.
+    if todo_commands(&done)
+        .last()
+        .is_some_and(|(_, last)| again(last.trim()))
+    {
+        return None;
+    }
     if never_at_the_base(root, &merge, &done, &todo) {
         return Some(CutAt::TheBase);
     }
@@ -888,12 +897,9 @@ pub(crate) fn cut_at(root: &str, git_dir: &Path) -> Option<CutAt> {
     let (_, last) = todo_commands(&done).last()?;
     let last = last.trim();
     let command = last.split_whitespace().next()?;
-    let again = todo_commands(&todo)
-        .next()
-        .is_some_and(|(_, next)| same_step(last, next.trim()));
-    if again {
-        return None;
-    }
+    let could_not_start = |commit: &str| {
+        own_ref(root, git_dir, "REBASE_HEAD").is_some_and(|stopped| same_commit(&stopped, commit))
+    };
     let Some((_, commit)) = pick_of(last) else {
         let cannot_be_told = matches!(
             command,
@@ -901,18 +907,20 @@ pub(crate) fn cut_at(root: &str, git_dir: &Path) -> Option<CutAt> {
         );
         // Done, it leaves its own mark: a squash, a fixup or a merge git makes again, its commit among
         // those rewritten.
+        // Or git could not start it, and the user took it off the list, where it had put it back: a merge
+        // or a reset leaves no `REBASE_HEAD`, but the list is then written after `done`.
+        let commit = last
+            .split_whitespace()
+            .skip(1)
+            .find(|word| !word.starts_with('-'));
         let rewritten = !matches!(command, "reset" | "t")
-            && last
-                .split_whitespace()
-                .skip(1)
-                .find(|word| !word.starts_with('-'))
-                .is_some_and(|commit| is_rewritten(&merge, commit));
-        return (cannot_be_told && !rewritten).then(|| CutAt::Step(command.to_string()));
+            && commit.is_some_and(|commit| is_rewritten(&merge, commit) || could_not_start(commit));
+        let taken_off = matches!(command, "reset" | "t" | "merge" | "m")
+            && written_after(&merge.join("git-rebase-todo"), &merge.join("done"));
+        return (cannot_be_told && !rewritten && !taken_off)
+            .then(|| CutAt::Step(command.to_string()));
     };
-    let could_not_start = || {
-        own_ref(root, git_dir, "REBASE_HEAD").is_some_and(|stopped| same_commit(&stopped, commit))
-    };
-    if is_rewritten(&merge, commit) || could_not_start() || is_made(root, &merge, commit) {
+    if is_rewritten(&merge, commit) || could_not_start(commit) || is_made(root, &merge, commit) {
         return None;
     }
     Some(CutAt::Commit(
@@ -959,7 +967,10 @@ fn never_at_the_base(root: &str, merge: &Path, done: &str, todo: &str) -> bool {
             .unwrap_or_default()
     };
     let last = todo_commands(done).last().map(|(_, line)| line);
-    if last.is_some_and(|line| pick_of(line).is_none()) {
+    // Commits picked onto where `HEAD` is: it is at the base from the start.
+    if last.is_some_and(|line| pick_of(line).is_none())
+        || (last.is_some() && same_commit(&id("onto"), &id("orig-head")))
+    {
         return false;
     }
     let Some(head) = super::checked_out(root).tip else {
@@ -969,6 +980,16 @@ fn never_at_the_base(root: &str, merge: &Path, done: &str, todo: &str) -> bool {
         None => !same_commit(&head, &id("onto")),
         Some((_, passed)) => same_commit(&head, &id("orig-head")) && !same_commit(&head, passed),
     }
+}
+
+/// Whether the file `a` was written after `b`.
+fn written_after(a: &Path, b: &Path) -> bool {
+    let when = |file: &Path| {
+        std::fs::metadata(file)
+            .and_then(|file| file.modified())
+            .ok()
+    };
+    matches!((when(a), when(b)), (Some(a), Some(b)) if a > b)
 }
 
 /// The commit a ref git keeps for itself names (`REBASE_HEAD`), in Git directory `git_dir`: a file, or,
@@ -1014,7 +1035,8 @@ fn same_step(a: &str, b: &str) -> bool {
 /// Whether the pick of `commit`, the last step git wrote in `done`, is in the branch all the same: git was
 /// stopped after it (in a `post-commit` hook, say), before it wrote it down; or the user committed it.
 /// `HEAD` is then no commit the rebase had written down before, and it is `commit` replayed (its author,
-/// its date and its subject, which a `reword` changes only after it), or it moved after `done` was written. The reflog has
+/// its date, its subject, which a `reword` changes only after it, and no file `commit` does not change: two
+/// commits of a script have all the rest the same), or it moved after `done` was written. The reflog has
 /// whole seconds, so that alone misses the first, which git does in the same one.
 fn is_made(root: &str, merge: &Path, commit: &str) -> bool {
     let read = |name: &str| std::fs::read_to_string(merge.join(name)).unwrap_or_default();
@@ -1042,14 +1064,25 @@ fn is_made(root: &str, merge: &Path, commit: &str) -> bool {
         "log",
         "--no-walk=unsorted",
         "--date=raw",
-        "--format=%an%x00%ae%x00%ad%x00%s",
+        "--no-renames",
+        "--name-only",
+        "--format=%x01%an%x00%ae%x00%ad%x00%s",
         &head,
         commit,
     ];
     let same = git_exec(root, &args);
     let replayed = same.is_ok_and(|said| {
-        let mut lines = said.lines();
-        matches!((lines.next(), lines.next()), (Some(head), Some(commit)) if head == commit)
+        let mut commits = said.split('\u{1}').skip(1).map(|commit| {
+            let (who, files) = commit.split_once('\n').unwrap_or((commit, ""));
+            let files: std::collections::HashSet<&str> =
+                files.lines().filter(|file| !file.is_empty()).collect();
+            (who, files)
+        });
+        matches!(
+            (commits.next(), commits.next()),
+            (Some((head, its)), Some((who, files)))
+                if head == who && its.is_subset(&files) && its.is_empty() == files.is_empty()
+        )
     });
     replayed || moved_since(root, &merge.join("done"))
 }
@@ -1142,7 +1175,7 @@ fn go_on_from_where_it_was_cut(root: &str, nothing_done: &str) -> AppResult<()> 
         return Ok(());
     };
     let Some(cut) = cut_at(root, &dirs.git_dir) else {
-        return name_again(&dirs.git_dir.join("rebase-merge"));
+        return name_again(root, &dirs.git_dir);
     };
     if let Some(why) = cut_for_good(&cut) {
         return Err(AppError::Refused(format!("{nothing_done}: {why}")));
@@ -1202,8 +1235,17 @@ fn back_on_the_list(
 
 /// A last step that only gives a name to where `HEAD` is (`label`, `update-ref`) is done again: nothing
 /// says whether git did it, and doing it twice is doing it once. Left out, a stacked branch was deleted,
-/// or a merge took the commits of before.
-fn name_again(merge: &Path) -> AppResult<()> {
+/// or a merge took the commits of before. Not at a stop of git's own: up to 2.42 git writes the step before
+/// the one it stops at in `done` once more, and `HEAD` is somewhere else by now.
+fn name_again(root: &str, git_dir: &Path) -> AppResult<()> {
+    let merge = &git_dir.join("rebase-merge");
+    let stopped = ["stopped-sha", "message", "amend"]
+        .iter()
+        .any(|name| merge.join(name).exists())
+        || own_ref(root, git_dir, "REBASE_HEAD").is_some_and(|id| !is_rewritten(merge, &id));
+    if stopped {
+        return Ok(());
+    }
     let read = |name: &str| std::fs::read_to_string(merge.join(name)).unwrap_or_default();
     let (done, todo) = (read("done"), read("git-rebase-todo"));
     let Some((at, line)) = todo_commands(&done).last() else {

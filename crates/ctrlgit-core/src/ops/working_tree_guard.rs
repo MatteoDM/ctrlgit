@@ -1540,9 +1540,7 @@ impl<'r> Guard<'r> {
         batch: &[String],
         error: &AppError,
     ) -> bool {
-        let said = error.to_string();
-        if crate::git::exec::is_cancelled(&said)
-            || super::is_lock_file_error(&said)
+        if crate::git::exec::is_cancelled(&error.to_string())
             || !crate::hooks::may_run(self.root, Some("post-checkout"))
             || self
                 .not_put_back(how, batch)
@@ -1622,6 +1620,26 @@ impl<'r> Guard<'r> {
         let same = super::index::same_as_in_commit(self.root, rev, &there).ok()?;
         left.extend(there.into_iter().filter(|path| !same.contains(path)));
         left.extend(gone);
+        // A file the revision has not, which git takes off the index and may fail to delete: no diff shows
+        // it any more.
+        if let Restore::From(rev) = how {
+            let there: Vec<String> = named
+                .iter()
+                .filter(|path| {
+                    std::fs::symlink_metadata(Path::new(self.root).join(path))
+                        .is_ok_and(|meta| !meta.is_dir())
+                })
+                .map(|path| path.to_string())
+                .collect();
+            for batch in command_line_batches(&there) {
+                let mut args = vec!["ls-tree", "-z", "--name-only", rev, "--"];
+                args.extend(batch.iter().map(String::as_str));
+                let has: BTreeSet<String> = nul_separated(&git_exec(self.root, &args).ok()?)
+                    .into_iter()
+                    .collect();
+                left.extend(batch.iter().filter(|path| !has.contains(*path)).cloned());
+            }
+        }
         Some(left.into_iter().collect())
     }
 

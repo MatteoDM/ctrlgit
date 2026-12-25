@@ -338,7 +338,8 @@ changes; a dialog offers the way back or forward.
   version, then the autostash applied again by its id; *Finish*: the same, then the action again (with autostash as
   set). The target is the commit whose files git was writing: a new branch's start, the remote branch of a reset, the local
   branch of a remote one that has it. After a *Reset Local to Here* that had switched branch, *Put Back* checks out the
-  branch of before, then applies the autostash.
+  branch of before, then applies the autostash. Where git had written the index too (it makes a new branch last), the
+  files go back to `HEAD` in both.
 - **Thread**: background.
 - **Danger**: None: only files that are the version of the branch being checked out are put back; one saved meanwhile
   is left and named.
@@ -362,7 +363,10 @@ changes; a dialog offers the way back or forward.
   `half_done.rs::branch_checkout__e2e_one_refused_says_nothing_of_a_file_the_user_deleted`,
   `half_done.rs::branch_reset_to_remote__e2e_put_back_returns_to_the_branch_of_before`,
   `half_done.rs::branch_track_remote__e2e_one_that_fails_part_way_leaves_only_the_users_changes`,
-  `half_done.rs::branch_track_remote__e2e_put_back_with_the_local_branch_behind_leaves_no_file`.
+  `half_done.rs::branch_track_remote__e2e_put_back_with_the_local_branch_behind_leaves_no_file`,
+  `half_done.rs::branch_reset_to_remote__e2e_put_back_goes_on_after_a_failed_hook`,
+  `crates/ctrlgit-core/tests/halfway.rs::branch_track_remote__put_back_takes_the_index_back_too`,
+  `halfway.rs::stash_pop__is_kept_while_one_of_its_changes_is_not_in_the_files`.
 
 Acceptance:
 

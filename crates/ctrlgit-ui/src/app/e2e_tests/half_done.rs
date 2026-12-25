@@ -303,6 +303,31 @@ fn branch_reset_to_remote__e2e_cancelled_after_the_switch_says_it_was_not_reset(
     );
 }
 
+/// The hook of the checkout back to `main` fails: `HEAD` is there, and the changes are to come back all
+/// the same.
+#[test]
+fn branch_reset_to_remote__e2e_put_back_goes_on_after_a_failed_hook() {
+    run_isolated!(
+        "branch_reset_to_remote__e2e_put_back_goes_on_after_a_failed_hook",
+        |area| {
+            let repo = slow_repo(area);
+            git(&repo, &["branch", "feat", "main~1"]);
+            remote_branch(&repo, "feat", "slow");
+            let mut d = open(&repo);
+            slow_down(&repo);
+            dialog(&mut d, reset_feat(), "Reset Local to Here");
+            cancel_when_writing(&mut d, &repo);
+            super::hooks::hook(&repo, "post-checkout", "test \"$3\" = 0; exit $?");
+            answer(&mut d, "Put Back 'main'");
+            let said = status_text(&d.app);
+            assert_eq!(branch(&repo), "main", "{said}");
+            assert_eq!(read(&repo, "a.txt"), "MY WORK\none\ntwo\n", "{said}");
+            assert_eq!(stashes(&repo), 0, "{said}");
+            assert!(said.contains("the post-checkout hook failed"), "{said}");
+        }
+    );
+}
+
 /// The filter fails at the twenty-first file of a remote branch with no local one: tried again without
 /// `--track`, git's own files went in the user's stash. With a new file of the user's, which the first
 /// apply had put back, the second one stopped on it and kept the stash.

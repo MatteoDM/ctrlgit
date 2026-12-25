@@ -290,6 +290,114 @@ fn changes_discard__a_failure_of_gits_is_not_put_on_the_hook() {
     assert!(!error.contains("were put back"), "{error}");
 }
 
+/// The new file is back already, from an earlier apply; one that git cannot write is not: the stash is the
+/// only copy of its change.
+#[cfg(unix)]
+#[test]
+fn stash_pop__is_kept_while_one_of_its_changes_is_not_in_the_files() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("only_copy");
+    fs::create_dir_all(repo.0.join("ro")).unwrap();
+    repo.write("ro/b.txt", "one\n");
+    repo.commit("a folder");
+    for path in ["a.txt", "ro/b.txt", "new.txt"] {
+        repo.write(path, "MINE\n");
+    }
+    repo.git(&["stash", "push", "-q", "-u"]);
+    let id = repo.git(&["rev-parse", "stash@{0}"]);
+    repo.write("new.txt", "MINE\n");
+    let mode = |mode| {
+        let folder = repo.0.join("ro");
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o555);
+    let popped = ops::pop_autostash_id(repo.root(), &id);
+    mode(0o755);
+
+    assert!(
+        !matches!(popped, Ok(ops::AutostashPopped::Applied)),
+        "{popped:?}"
+    );
+    assert_eq!(repo.git(&["stash", "list", "--format=%H"]), id);
+
+    // With nothing in the way, and the files as they were, it is applied and goes.
+    repo.git(&["reset", "-q", "--hard"]);
+    let popped = ops::pop_autostash_id(repo.root(), &id).unwrap();
+    assert_eq!(popped, ops::AutostashPopped::Applied);
+    assert_eq!(repo.read("ro/b.txt"), "MINE\n");
+    assert_eq!(repo.git(&["stash", "list"]), "");
+}
+
+/// git took it off the index and could not delete it: with a hook that fails too, it was said put back.
+#[cfg(unix)]
+#[test]
+fn changes_discard__a_new_file_git_cannot_delete_is_not_said_put_back() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("not_deleted");
+    repo.post_checkout("exit 1");
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    fs::create_dir_all(repo.0.join("ro")).unwrap();
+    repo.write("ro/new.txt", "new\n");
+    repo.git(&["add", "-A"]);
+    let mode = |mode| {
+        let folder = repo.0.join("ro");
+        fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    mode(0o555);
+    let done = ops::discard_files(repo.root(), &paths(&["ro/new.txt"]));
+    mode(0o755);
+    let error = done.unwrap_err().to_string();
+    assert!(!error.contains("were put back"), "{error}");
+}
+
+/// A tracking ref two remotes write can be checked out, not tracked: git says so in words of its own.
+#[test]
+fn branch_track_remote__a_ref_two_remotes_write_is_checked_out() {
+    let repo = Repo::new("ambiguous");
+    repo.git(&["update-ref", "refs/remotes/origin/feat", "HEAD~1"]);
+    for name in ["origin", "other"] {
+        repo.git(&["remote", "add", name, "https://example.invalid/r.git"]);
+        let key = format!("remote.{name}.fetch");
+        repo.git(&["config", &key, "+refs/heads/*:refs/remotes/origin/*"]);
+    }
+    ops::checkout(repo.root(), "origin/feat").unwrap();
+    assert_eq!(repo.git(&["branch", "--show-current"]), "feat");
+    assert_eq!(repo.read("a.txt"), "one\n");
+}
+
+/// git makes the branch last: when it cannot, the files and the index are already the target's.
+#[test]
+fn branch_track_remote__put_back_takes_the_index_back_too() {
+    let repo = Repo::new("index");
+    repo.git(&["branch", "feat"]);
+    repo.git(&["checkout", "-q", "-b", "far"]);
+    repo.write("added.txt", "far\n");
+    repo.write("a.txt", "far\n");
+    repo.git(&["rm", "-q", "z.txt"]);
+    repo.commit("far");
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["update-ref", "refs/remotes/origin/feat/x", "far"]);
+    repo.git(&["remote", "add", "origin", "https://example.invalid/r.git"]);
+
+    ops::checkout(repo.root(), "origin/feat/x").unwrap_err();
+    let all = paths(&["a.txt", "added.txt", "z.txt"]);
+    let written = ops::written_by_a_failed_checkout(repo.root(), "origin/feat/x", &all).unwrap();
+    assert_eq!(written, all);
+    repo.write("a.txt", "saved since\n");
+    let done = ops::put_back_half_done(repo.root(), "origin/feat/x", &all).unwrap();
+
+    assert_eq!(done.kept, ["a.txt"]);
+    assert_eq!(done.put_back, 2);
+    assert!(!repo.0.join("added.txt").exists());
+    assert_eq!(repo.read("z.txt"), "two\n");
+    assert_eq!(repo.read("a.txt"), "saved since\n");
+    let status = repo.git(&["status", "--porcelain"]);
+    assert!(
+        status.ends_with("a.txt") && status.lines().count() == 1,
+        "{status}"
+    );
+}
+
 /// Windows, the bin off: git put back the files before the one held open and stopped, the conflict was gone
 /// from the index, and with the file closed there was *Nothing to undo*.
 #[cfg(windows)]

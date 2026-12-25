@@ -246,10 +246,15 @@ pub fn export_with<E: From<io::Error>>(
 ) -> Result<(), E> {
     // Through a link: the file it leads to, there or not.
     let target = std::fs::canonicalize(destination).unwrap_or_else(|_| {
-        match (std::fs::read_link(destination), destination.parent()) {
-            (Ok(to), Some(folder)) => folder.join(to),
-            _ => destination.to_path_buf(),
+        let mut target = destination.to_path_buf();
+        // As many as Linux follows.
+        for _ in 0..40 {
+            match (std::fs::read_link(&target), target.parent()) {
+                (Ok(to), Some(folder)) => target = folder.join(to),
+                _ => break,
+            }
         }
+        target
     });
     let there = std::fs::metadata(&target).ok();
     // A rename goes over a read-only file, which a write does not.

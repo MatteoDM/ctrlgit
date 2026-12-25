@@ -390,10 +390,12 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
     let PutBackPlan {
         mut guard,
         restore,
+        staged,
         clean,
         mut kept,
     } = plan_put_back(root, target, paths)?;
     guard.restore(Restore::Worktree, &restore)?;
+    guard.restore(Restore::From("HEAD"), &staged)?;
     guard.clean(Clean::Untracked, &clean)?;
     // In the order the list showed them.
     let order: std::collections::HashMap<&str, usize> = paths
@@ -403,7 +405,7 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
         .collect();
     kept.sort_by_key(|path| order.get(path.as_str()).copied());
     Ok(PutBack {
-        put_back: restore.len() + clean.len(),
+        put_back: restore.len() + staged.len() + clean.len(),
         kept,
         repositories: guard.kept_paths(),
         repositories_note: guard.kept_note(),
@@ -447,6 +449,8 @@ struct PutBackPlan<'r> {
     guard: Guard<'r>,
     /// The tracked paths written back from the index.
     restore: Vec<String>,
+    /// Those git had written in the index too, back as `HEAD` has them in both.
+    staged: Vec<String>,
     /// The untracked paths deleted.
     clean: Vec<String>,
     /// The paths left as they are.
@@ -466,9 +470,41 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
     )
     .map_err(|_| AppError::General(format!("'{target}' names no commit any more")))?;
     let commit = commit.trim();
+    // git writes the index after the files and the branch last: a checkout that failed on the branch (one
+    // of its name with a `/` more) has done both, and going back to the index would change nothing.
+    let mut staged = std::collections::BTreeSet::new();
+    let literal = literal_pathspecs(paths);
+    let differ = |from: &str, batch: &[String]| -> AppResult<Vec<String>> {
+        let mut args = vec![
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=all",
+            from,
+            "--",
+        ];
+        args.extend(batch.iter().map(String::as_str));
+        Ok(nul_separated(&git_exec(root, &args)?))
+    };
+    for batch in command_line_batches(&literal) {
+        // None before the first commit.
+        staged.extend(differ("HEAD", batch).unwrap_or_default());
+        if !staged.is_empty() {
+            for path in differ(commit, batch)? {
+                staged.remove(&path);
+            }
+        }
+    }
+    let rest: Vec<String> = paths
+        .iter()
+        .filter(|path| !staged.contains(*path))
+        .cloned()
+        .collect();
     let Split {
         tracked, untracked, ..
-    } = split_tracked(root, paths, true)?;
+    } = split_tracked(root, &rest, true)?;
     let plain = |literal: &String| {
         literal
             .strip_prefix(":(literal)")
@@ -514,6 +550,7 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
     // Which files are the target's version: their content hashed as git would store it (with
     // the attributes' filters), against the target's blob at the same path.
     let mut to_compare: Vec<String> = tracked.iter().map(plain).collect();
+    to_compare.extend(staged.iter().cloned());
     for path in untracked.iter().map(plain) {
         to_compare.extend(files_under(&path));
     }
@@ -535,20 +572,14 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
         .collect();
     let mut changes = std::collections::HashSet::new();
     for batch in command_line_batches(&missing) {
-        let mut args = vec![
-            "diff",
-            "--cached",
-            "--name-only",
-            "-z",
-            "--no-renames",
-            "--ignore-submodules=all",
-            commit,
-            "--",
-        ];
-        args.extend(batch.iter().map(String::as_str));
-        changes.extend(nul_separated(&git_exec(root, &args)?));
+        changes.extend(differ(commit, batch)?);
     }
     let mut kept = Vec::new();
+    // One changed since stays, in the index too.
+    let (staged, changed_since): (Vec<String>, Vec<String>) = staged
+        .into_iter()
+        .partition(|path| targets_version.contains(path) || gone(path));
+    kept.extend(changed_since);
     let mut restore = Vec::new();
     for literal in &tracked {
         let path = plain(literal);
@@ -572,16 +603,23 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
     }
     // A file or a link of the user's where the folder of one of them goes stays, with that path
     // (the guard keeps it out of the restore: code review 2026-11-26, section 13, R2).
+    let staged = literal_pathspecs(&staged);
     guard.look_in_the_way(&restore);
+    guard.look_in_the_way(&staged);
     let (left, restore): (Vec<String>, Vec<String>) = restore
         .into_iter()
         .partition(|literal| guard.leaves(&plain(literal)));
     kept.extend(left.iter().map(plain));
-    lost.extend(restore.iter().map(plain));
+    let (left, staged): (Vec<String>, Vec<String>) = staged
+        .into_iter()
+        .partition(|literal| guard.leaves(&plain(literal)));
+    kept.extend(left.iter().map(plain));
+    lost.extend(restore.iter().chain(&staged).map(plain));
     guard.also_lost(&lost);
     Ok(PutBackPlan {
         guard,
         restore,
+        staged,
         clean,
         kept,
     })

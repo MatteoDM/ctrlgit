@@ -157,18 +157,24 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
             Err(stop @ (AppError::PartlyDone(_) | AppError::Refused(_))) => return Err(stop),
             // Any other failure would be met again, over the files git had written by then: refused for
             // them, the checkout put them in the user's stash.
-            Err(error) if !error.to_string().contains("tracking information") => return Err(error),
+            Err(error)
+                if !["tracking information", "not tracking:"]
+                    .iter()
+                    .any(|words| error.to_string().contains(words)) =>
+            {
+                return Err(error);
+            }
             Err(_) => {}
         }
-        // A remote-tracking ref whose remote is not configured cannot be tracked.
-        checkout_step(
-            root,
-            &["checkout", "-b", branch_name, &remote],
-            &[],
-            switched_to(branch_name),
-            "branch's",
-            None,
-        )?;
+        // A remote-tracking ref whose remote is not configured, or that two remotes write, cannot be
+        // tracked.
+        // It makes the branch first, or not yet: there now, it is of the try before.
+        let args: &[&str] = if reference_exists(root, &local) {
+            &["checkout", branch_name]
+        } else {
+            &["checkout", "-b", branch_name, &remote]
+        };
+        checkout_step(root, args, &[], switched_to(branch_name), "branch's", None)?;
         return Ok(format!("Checked out '{branch_name}' from '{ref_name}'"));
     }
 
@@ -838,7 +844,12 @@ fn pop_listed_autostash(root: &str, id: &str, at: usize, untracked: bool) -> Res
                 && e.contains("could not restore untracked files")
                 && tracked_changes_applied(root, id, &stashed, &before) =>
         {
-            if untracked_files_are_there(root, id)
+            // git had put them back before, with an earlier pop: with nothing of the stash missing in the
+            // files, and its index put back too, git would have dropped it.
+            if !e.contains("Index was not unstashed")
+                && every_change_is_in_the_files(root, id, &stashed)
+                // Where it is now: one made meanwhile is never dropped for it.
+                && let Ok(Some((at, _))) = listed_stash(root, id)
                 && git_exec(root, &["stash", "drop", &format!("stash@{{{at}}}")]).is_ok()
             {
                 return Ok(());
@@ -849,23 +860,53 @@ fn pop_listed_autostash(root: &str, id: &str, at: usize, untracked: bool) -> Res
     }
 }
 
-/// Whether every untracked file of the stash `id` is on disk as the stash has it: a pop git refused for
-/// the tracked files had restored them before, and the next one stops on them.
-fn untracked_files_are_there(root: &str, id: &str) -> bool {
+/// Whether the files are the stash `id`'s to the last byte and mode: the tracked ones it changed (`stashed`)
+/// and its untracked ones. No when it cannot be told: the stash may be the only copy.
+fn every_change_is_in_the_files(root: &str, id: &str, stashed: &[String]) -> bool {
+    if stashed.is_empty() || !fit_as_pathspecs(stashed) {
+        return false;
+    }
+    let mut args = vec!["diff", "--quiet", "--no-ext-diff", id, "--"];
+    args.extend(stashed.iter().map(String::as_str));
+    if git_exec_env(root, &args, &[("GIT_LITERAL_PATHSPECS", "1")]).is_err() {
+        return false;
+    }
     let untracked = format!("{id}^3");
-    let Ok(listed) = git_exec(root, &["ls-tree", "-r", "-z", "--name-only", &untracked]) else {
+    let Ok(listed) = git_exec(root, &["ls-tree", "-r", "-z", &untracked]) else {
         return false;
     };
-    let files = super::index::nul_separated(&listed);
-    // A name git reads a line at a time.
-    !files
-        .iter()
-        .any(|file| file.contains(['\n', '\r', '\u{FFFD}']))
-        && files.iter().all(|file| {
-            std::fs::symlink_metadata(Path::new(root).join(file)).is_ok_and(|meta| meta.is_file())
-        })
-        && super::index::same_as_in_commit(root, &untracked, &files)
-            .is_ok_and(|same| same.len() == files.len())
+    let mut files = Vec::new();
+    for entry in super::index::nul_separated(&listed) {
+        // `100755 blob <id>\t<path>`; git reads the names a line at a time.
+        let Some((of, path)) = entry.split_once('\t') else {
+            return false;
+        };
+        let there = std::fs::symlink_metadata(Path::new(root).join(path));
+        let Some(there) = there.ok().filter(|there| there.is_file()) else {
+            return false;
+        };
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt;
+            there.permissions().mode() & 0o100 != 0
+        };
+        #[cfg(not(unix))]
+        let executable = {
+            let _ = there;
+            of.starts_with("100755")
+        };
+        let as_saved = match of.split(' ').next() {
+            Some("100755") => executable,
+            Some("100644") => !executable,
+            _ => false,
+        };
+        if !as_saved || path.contains(['\n', '\r', '\u{FFFD}']) {
+            return false;
+        }
+        files.push(path.to_string());
+    }
+    super::index::same_as_in_commit(root, &untracked, &files)
+        .is_ok_and(|same| same.len() == files.len())
 }
 
 fn has_unmerged_files(root: &str) -> bool {

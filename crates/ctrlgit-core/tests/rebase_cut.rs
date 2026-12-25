@@ -615,3 +615,124 @@ fn operation_continue__is_refused_before_the_first_commit_without_a_branch_too()
     repo.discard_all();
     refused(repo.go_on());
 }
+
+/// Commits picked onto where `HEAD` is (*Cherry-pick* through the editor) are at the base from the start.
+#[test]
+fn operation_continue__the_first_of_the_commits_picked_onto_head_is_applied_again() {
+    let repo = Repo::new("onto_head");
+    repo.three_commits();
+    let bin = repo.git(&["rev-parse", "topic~1"]);
+    repo.git(&["checkout", "-q", "main"]);
+    let list = format!("sh -c 'echo pick {bin} > \"$1\"' sh");
+    repo.filter(false);
+    let output = common::git()
+        .args(["rebase", "-i", "HEAD"])
+        .env("GIT_SEQUENCE_EDITOR", list)
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert!(!output.status.success() && repo.rebasing(), "{output:?}");
+    repo.filter(true);
+
+    assert!(matches!(repo.cut_at(), Some(CutAt::Commit(_))));
+    repo.discard_all();
+    repo.go_on().unwrap();
+    assert_eq!(repo.subjects("main"), ["bin", "main moves", "base"]);
+}
+
+/// As a pick: git could not start it, and the user took it off.
+#[test]
+fn operation_continue__a_squash_the_user_dropped_at_a_stop_stays_out() {
+    let repo = Repo::new("dropped_squash");
+    repo.three_commits();
+    let hook = repo.0.join(".git/hooks/post-commit");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = "#!/bin/sh\ntest -f f1.txt && test ! -f f.bin && echo mine > f.bin\nexit 0\n";
+    #[cfg(unix)]
+    common::write_executable(&hook, script);
+    #[cfg(not(unix))]
+    fs::write(&hook, script).unwrap();
+    repo.stop("sed -i.bak '2s/^pick/squash/'", &[]);
+    fs::remove_file(&hook).unwrap();
+    let edited = common::git()
+        .args(["rebase", "--edit-todo"])
+        .env("GIT_SEQUENCE_EDITOR", "sed -i.bak 1d")
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert!(edited.status.success());
+    fs::remove_file(repo.0.join("f.bin")).unwrap();
+
+    assert_eq!(repo.cut_at(), None);
+    repo.go_on().unwrap();
+    assert_eq!(
+        repo.subjects("topic"),
+        ["last", "first", "main moves", "base"]
+    );
+}
+
+/// Two commits of a script, the same but for their files, the first amended since: the second is not it.
+#[test]
+fn operation_continue__a_twin_with_other_files_is_applied_again() {
+    let repo = Repo::new("other_files");
+    for file in ["a1.txt", "a2.txt"] {
+        repo.write(file, "x\n");
+        repo.git(&["add", "-A"]);
+        let made = common::git()
+            .args(["commit", "-q", "-m", "wip"])
+            .env("GIT_AUTHOR_DATE", "1700000000 +0000")
+            .current_dir(&repo.0)
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+    repo.stop("sed -i.bak '1a\\\nbreak'", &[]);
+    repo.git(&["commit", "-q", "--amend", "--no-edit", "--no-verify"]);
+    repo.write("a1.txt", "x\namended\n");
+    repo.git(&["commit", "-qa", "--amend", "--no-edit"]);
+    repo.killed_in_the_next_step();
+    // Written once the amend was: what the reflog's whole seconds tell is not looked at here.
+    let done = fs::File::options()
+        .write(true)
+        .open(repo.0.join(".git/rebase-merge/done"))
+        .unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    done.set_modified(later).unwrap();
+
+    assert!(matches!(repo.cut_at(), Some(CutAt::Commit(_))));
+    repo.go_on().unwrap();
+    assert_eq!(repo.subjects("topic"), ["wip", "wip", "main moves", "base"]);
+}
+
+/// Git up to 2.42 writes the step before the refused one in `done` once more: a `label` done again at
+/// this stop moved it, and the merge after it was left out.
+#[test]
+fn operation_continue__a_pick_refused_after_a_label_keeps_the_merge() {
+    let repo = Repo::new("label");
+    repo.write("a1.txt", "x\n");
+    repo.commit("first");
+    repo.git(&["checkout", "-q", "-b", "side"]);
+    repo.write("s.txt", "x\n");
+    repo.commit("side");
+    repo.git(&["checkout", "-q", "topic"]);
+    repo.write("b.txt", "x\n");
+    repo.commit("second");
+    repo.git(&["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+    let hook = repo.0.join(".git/hooks/prepare-commit-msg");
+    fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    let script = "#!/bin/sh\ngrep -q ^side \"$1\" && exit 1\nexit 0\n";
+    #[cfg(unix)]
+    common::write_executable(&hook, script);
+    #[cfg(not(unix))]
+    fs::write(&hook, script).unwrap();
+    repo.stop("true", &["--rebase-merges"]);
+    fs::remove_file(&hook).unwrap();
+
+    // Git 2.39 commits it, then picks it again: empty, and *Skip* goes on.
+    if repo.go_on().is_err() {
+        ops::skip_operation(repo.root(), "rebase").unwrap();
+    }
+    assert!(!repo.rebasing());
+    assert_eq!(repo.subjects("topic")[0], "merged");
+    assert_eq!(repo.git(&["rev-list", "--merges", "--count", "topic"]), "1");
+}

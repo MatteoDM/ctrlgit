@@ -202,6 +202,18 @@ fn export_patch__where_a_plain_write_works_it_works_and_where_not_it_does_not() 
     assert!(folder.join("link").symlink_metadata().unwrap().is_symlink());
     assert_eq!(fs::read(folder.join("there.patch")).unwrap(), b"new");
 
+    std::os::unix::fs::symlink(folder.join("second"), folder.join("first")).unwrap();
+    std::os::unix::fs::symlink("last.patch", folder.join("second")).unwrap();
+    export(&folder.join("first"), b"new").unwrap();
+    assert!(
+        folder
+            .join("second")
+            .symlink_metadata()
+            .unwrap()
+            .is_symlink()
+    );
+    assert_eq!(fs::read(folder.join("last.patch")).unwrap(), b"new");
+
     let kept = folder.join("kept/f.patch");
     fs::write(&kept, "old").unwrap();
     mode(&folder.join("kept"), 0o555);
