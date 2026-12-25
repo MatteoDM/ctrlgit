@@ -372,12 +372,15 @@ fn branch_track_remote__put_back_takes_the_index_back_too() {
     fs::create_dir_all(repo.0.join("d")).unwrap();
     repo.write("d/x.txt", "x\n");
     fs::create_dir_all(repo.0.join("d2")).unwrap();
+    fs::create_dir_all(repo.0.join("m")).unwrap();
+    repo.write("m/f.txt", "two\n");
     repo.write("d2/x.txt", "x\n");
     repo.commit("a folder");
     repo.git(&["branch", "feat"]);
     repo.git(&["checkout", "-q", "-b", "far"]);
     repo.write("added.txt", "far\n");
     repo.write("a.txt", "far\n");
+    repo.write("m/f.txt", "far\n");
     repo.git(&["rm", "-q", "z.txt", "d/x.txt", "d2/x.txt"]);
     // A folder where `main` has a file.
     fs::create_dir_all(repo.0.join("z.txt")).unwrap();
@@ -394,6 +397,7 @@ fn branch_track_remote__put_back_takes_the_index_back_too() {
         "added.txt",
         "d/x.txt",
         "d2/x.txt",
+        "m/f.txt",
         "z.txt",
         "z.txt/in.txt",
     ]);
@@ -419,10 +423,48 @@ fn branch_track_remote__put_back_takes_the_index_back_too() {
         }
     }
 
+    // A folder the user moved away and linked.
+    #[cfg(unix)]
+    {
+        fs::rename(repo.0.join("m"), repo.0.join("ignored")).unwrap();
+        std::os::unix::fs::symlink("ignored", repo.0.join("m")).unwrap();
+        put_back().unwrap_err();
+        assert!(repo.0.join("m").symlink_metadata().unwrap().is_symlink());
+        fs::remove_file(repo.0.join("m")).unwrap();
+        fs::rename(repo.0.join("ignored"), repo.0.join("m")).unwrap();
+    }
+
+    // One only touched since is no change.
+    let touched = fs::File::options()
+        .write(true)
+        .open(repo.0.join("a.txt"))
+        .unwrap();
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(5);
+    touched.set_modified(later).unwrap();
+    drop(touched);
     assert_eq!(put_back().unwrap().kept, Vec::<String>::new());
     assert_eq!(repo.git(&["status", "--porcelain"]), "");
     assert_eq!(repo.read("a.txt"), "two\n");
     assert_eq!(repo.read("z.txt"), "two\n");
+}
+
+/// Stopped in the files, the index not written: one of git's files the user staged is the user's now.
+#[test]
+fn branch_checkout__put_back_leaves_a_file_the_user_staged_since() {
+    let repo = Repo::new("staged_since");
+    repo.git(&["checkout", "-q", "-b", "far"]);
+    for path in ["a.txt", "z.txt"] {
+        repo.write(path, "far\n");
+    }
+    repo.commit("far");
+    repo.git(&["checkout", "-q", "main"]);
+    for path in ["a.txt", "z.txt"] {
+        repo.write(path, "far\n");
+    }
+    repo.git(&["add", "a.txt"]);
+    let done = ops::put_back_half_done(repo.root(), "far", &paths(&["a.txt", "z.txt"])).unwrap();
+    assert_eq!((done.put_back, done.kept), (1, vec!["a.txt".to_string()]));
+    assert_eq!(repo.git(&["status", "--porcelain"]), "M  a.txt");
 }
 
 /// Windows, the bin off: git put back the files before the one held open and stopped, the conflict was gone

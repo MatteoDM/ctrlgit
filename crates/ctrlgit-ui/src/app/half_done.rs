@@ -354,8 +354,14 @@ fn finish_run(form: &CancelledCheckout) -> Option<DialogRun> {
     let job = move |root: &str| {
         let stash = stash.clone();
         let first_stash = autostash_before(root, stash.as_ref())?;
-        let put_back = ctrlgit_core::ops::put_back_half_done(root, &arrival, &paths)
-            .map_err(|e| format!("Could not put the files back: {e}"))?;
+        // Refused over a file of the user's where git had written the index too: that checkout is all but
+        // done, and going on carries the file, with no stash, which would take git's too.
+        let (put_back, autostash) =
+            match ctrlgit_core::ops::put_back_half_done(root, &arrival, &paths) {
+                Ok(done) => (done, autostash),
+                Err(ctrlgit_core::AppError::Refused(_)) => (Default::default(), false),
+                Err(e) => return Err(format!("Could not put the files back: {e}")),
+            };
         // A file of the user's left as it is goes with the checkout, as any change does, or
         // stops it: git says which.
         let kept = kept_sentence(&put_back, &what.words().0);

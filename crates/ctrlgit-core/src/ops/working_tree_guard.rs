@@ -5522,23 +5522,25 @@ pub(super) fn go_back_from_a_written_index(root: &str, commit: &str) -> AppResul
         return Err(nothing("a submodule is among what changes."));
     }
     // What stands where `HEAD` has a file that `commit` has not: only `commit`'s own files may.
-    let only_in = |a: &str, b: &str| {
+    let names = |filter: &str, a: &str, b: &str| {
         let args = [
             "diff-tree",
             "-r",
             "-z",
             "--name-only",
             "--no-renames",
-            "--diff-filter=D",
+            filter,
             a,
             b,
             "--",
         ];
         git_exec(root, &args).map(|out| nul_separated(&out).into_iter().collect::<BTreeSet<_>>())
     };
-    let its_own = only_in(commit, "HEAD")?;
+    let its_own = names("--diff-filter=D", commit, "HEAD")?;
+    let new_there = names("--diff-filter=D", "HEAD", commit)?;
     let mut in_the_way = BTreeSet::new();
-    for path in only_in("HEAD", commit)? {
+    // For the others, only a file or a link where one of their folders was.
+    for path in names("--diff-filter=d", commit, "HEAD")? {
         let ends = path.match_indices('/').map(|(at, _)| at);
         for end in ends.chain([path.len()]) {
             let at = &path[..end];
@@ -5546,10 +5548,12 @@ pub(super) fn go_back_from_a_written_index(root: &str, commit: &str) -> AppResul
             match full.symlink_metadata() {
                 Err(_) => break,
                 Ok(there) if !there.is_dir() => {
-                    in_the_way.insert(at.to_string());
+                    if end < path.len() || new_there.contains(&path) {
+                        in_the_way.insert(at.to_string());
+                    }
                     break;
                 }
-                Ok(_) if end == path.len() => {
+                Ok(_) if end == path.len() && new_there.contains(&path) => {
                     in_the_way.extend(files_inside(&full).iter().filter_map(|file| {
                         let file = file.strip_prefix(root).ok()?;
                         Some(file.to_string_lossy().replace('\\', "/"))
@@ -5564,6 +5568,9 @@ pub(super) fn go_back_from_a_written_index(root: &str, commit: &str) -> AppResul
             "'{first}' stands where git would write. Move it away, then try again."
         )));
     }
+    // `read-tree` looks at the times alone: a file only touched since would stop it. Fails when one did
+    // change, which it then says.
+    let _ = git_exec(root, &["update-index", "-q", "--refresh"]);
     let args = [
         "-c",
         "submodule.recurse=false",
@@ -5573,9 +5580,12 @@ pub(super) fn go_back_from_a_written_index(root: &str, commit: &str) -> AppResul
         commit,
         "HEAD",
     ];
-    git_exec(root, &args)
-        .map(|_| ())
-        .map_err(|error| nothing(&git_message(&error)))
+    git_exec(root, &args).map(|_| ()).map_err(|error| {
+        nothing(&format!(
+            "{}. Finish goes on with your changes in the files, once what stopped the checkout is solved",
+            git_message(&error).trim().trim_end_matches('.')
+        ))
+    })
 }
 
 /// `error` of a `git reset --hard <commit>` that stopped part way: git moves the branch last, so the files

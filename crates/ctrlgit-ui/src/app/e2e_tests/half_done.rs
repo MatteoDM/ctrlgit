@@ -358,6 +358,31 @@ fn branch_track_remote__e2e_one_that_fails_part_way_leaves_only_the_users_change
     );
 }
 
+/// git makes the branch last, and could not: all of it is there but the branch, and the user's changes,
+/// applied again, are mixed with it. *Finish* goes on with them.
+#[test]
+fn branch_track_remote__e2e_finish_after_the_index_was_written_keeps_the_users_changes() {
+    run_isolated!(
+        "branch_track_remote__e2e_finish_after_the_index_was_written_keeps_the_users_changes",
+        |area| {
+            let repo = slow_repo(area);
+            remote_branch(&repo, "feat/x", "slow");
+            git(&repo, &["branch", "feat"]);
+            let mut d = open(&repo);
+            d.app.checkout_branch("origin/feat/x");
+            d.run_until("the dialog", |app| idle(app) && app.prompt_modal.is_some());
+            d.settle();
+            git(&repo, &["branch", "-D", "feat"]);
+            answer(&mut d, "Finish Checking Out 'origin/feat/x'");
+            let said = status_text(&d.app);
+            assert_eq!(branch(&repo), "feat/x", "{said}");
+            assert_eq!(written(&repo), FILES, "{said}");
+            assert!(read(&repo, "a.txt").contains("MY WORK"), "{said}");
+            assert_eq!(stashes(&repo), 0, "{said}");
+        }
+    );
+}
+
 /// The local branch, behind the remote one, is checked out first: the files are its.
 #[test]
 fn branch_track_remote__e2e_put_back_with_the_local_branch_behind_leaves_no_file() {

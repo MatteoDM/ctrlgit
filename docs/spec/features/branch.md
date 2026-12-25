@@ -340,7 +340,7 @@ changes; a dialog offers the way back or forward.
   branch of a remote one that has it. After a *Reset Local to Here* that had switched branch, *Put Back* checks out the
   branch of before, then applies the autostash. Where git had written the index too (it makes a new branch last), git
   itself goes back, `git read-tree -m -u <target> HEAD`, refused with nothing changed over a file saved since, or one in the
-  way, ignored or not.
+  way, ignored or not; *Finish* then goes on with the files as they are.
 - **Thread**: background.
 - **Danger**: None: only files that are the version of the branch being checked out are put back; one saved meanwhile
   is left and named.

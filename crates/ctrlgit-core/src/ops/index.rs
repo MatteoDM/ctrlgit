@@ -501,9 +501,22 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
             }
         }
     }
+    // git writes the index whole: with a file of the target's not in it, those that are, the user staged.
+    let mut staged_by_the_user = Vec::new();
+    if !staged.is_empty() {
+        let args = ["diff-tree", "-r", "-z", "--name-only", "HEAD", commit, "--"];
+        let changes: std::collections::HashSet<String> =
+            nul_separated(&git_exec(root, &args)?).into_iter().collect();
+        if differ(commit, &[])?
+            .iter()
+            .any(|path| changes.contains(path))
+        {
+            staged_by_the_user = std::mem::take(&mut staged).into_iter().collect();
+        }
+    }
     let rest: Vec<String> = paths
         .iter()
-        .filter(|path| !staged.contains(*path))
+        .filter(|path| !staged.contains(*path) && !staged_by_the_user.contains(path))
         .cloned()
         .collect();
     let Split {
@@ -577,7 +590,7 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
     for batch in command_line_batches(&missing) {
         changes.extend(differ(commit, batch)?);
     }
-    let mut kept = Vec::new();
+    let mut kept = staged_by_the_user;
     let mut restore = Vec::new();
     for literal in &tracked {
         let path = plain(literal);
