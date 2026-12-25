@@ -36,6 +36,11 @@ jobs:
   # Stage 1: the release is only built when the tests pass on every platform.
   test:
     name: Test (${{ matrix.os }})
+    # The commit of a release is only a version and a date, and its tag, pushed right after, runs
+    # the same jobs on the same commit: on `main` they would run twice.
+    if: >-
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && startsWith(github.event.head_commit.message, 'chore: release v'))
     runs-on: ${{ matrix.os }}
     env:
       # Every test binary links egui and wgpu; with full debug info they filled the runner's
@@ -82,6 +87,10 @@ jobs:
   # the tests above but not linted.
   lint:
     name: Lint
+    # As `test`: the tag of a release runs it.
+    if: >-
+      !(github.event_name == 'push' && github.ref == 'refs/heads/main'
+      && startsWith(github.event.head_commit.message, 'chore: release v'))
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -312,7 +321,22 @@ jobs:
         run: |
           set -euo pipefail
           mount="$RUNNER_TEMP/ctrlgit-dmg"
-          hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/ctrlgit-*.dmg
+          # A runner can refuse to mount an image: the x86_64 one of v0.35.0 failed with `Resource
+          # temporarily unavailable`, and the one the job built when it ran again was mounted. Only
+          # that and `Resource busy` are tried again, five times in all; any other error stops here.
+          for try in 1 2 3 4 5; do
+            if output=$(hdiutil attach -nobrowse -readonly -mountpoint "$mount" dist/ctrlgit-*.dmg 2>&1); then
+              echo "$output"
+              break
+            fi
+            echo "$output" >&2
+            if [[ "$output" != *"Resource busy"* && "$output" != *"Resource temporarily unavailable"* ]] \
+              || [[ $try -eq 5 ]]; then
+              echo "hdiutil could not mount the disk image (attempt $try)" >&2
+              exit 1
+            fi
+            sleep $((try * 5))
+          done
           test -x "$mount/CtrlGit.app/Contents/MacOS/ctrlgit"
           test -s "$mount/CtrlGit.app/Contents/Resources/THIRD_PARTY_LICENSES.txt"
           test -L "$mount/Applications"
@@ -364,7 +388,7 @@ jobs:
             echo "CHANGELOG.md has no section for ${TAG#v}" >&2
             exit 1
           fi
-          # Then the part every release page has: SmartScreen and SHA256SUMS.txt.
+          # Then the part every release page has: SmartScreen, the macOS preview and SHA256SUMS.txt.
           sed "s/{version}/${TAG#v}/g" packaging/release-notes.md >> notes.md
           if ! gh release view "$TAG" >/dev/null 2>&1; then
             gh release create "$TAG" --title "CtrlGit $TAG" --notes-file notes.md \

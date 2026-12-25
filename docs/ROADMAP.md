@@ -361,7 +361,8 @@ Tra parentesi, i client che ce l'hanno.
      bloccante B1 (un rebase interrotto a metà spegneva ogni checkout, e *Abort* non lo chiudeva), I1, I3–I9, i minori 1–6 e il
      13. Fuori **I2**: la correzione provata non ha retto alla sua contro-revisione, e il limite è detto nella guida e nei
      *Known issues* (voce *I minori della revisione mirata della 0.35*, sotto, numero 23).
-  6. La release da GitHub Actions, con gli installer macOS (voce *CI e release di nuovo su GitHub Actions*, sezione 4).
+  6. ✅ La release da GitHub Actions, con gli installer macOS: la 0.35.0 è uscita il 25/12/2026 con 12 pacchetti (voce *CI e
+     release di nuovo su GitHub Actions*, sezione 4). **Resta** la PR #21 di Dependabot (`libc` 0.2.192), arrivata dopo.
 
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
 
@@ -2769,15 +2770,11 @@ Accettati durante le revisioni, con il motivo. Si riaprono se diventano un probl
 
 ## 4. Test e infrastruttura
 
-Finché GitHub Actions è ferma per la fatturazione (`CLAUDE.md`): le release si fanno in locale
-(skill `release`, *Release without Actions*) e non si producono gli installer macOS: il `README.md`
-lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg` va aggiornato.
-
-- [ ] **CI e release di nuovo su GitHub Actions** (16/12/2026: il repository è pubblico, e su un repository pubblico i
+- [x] **CI e release di nuovo su GitHub Actions** (16/12/2026: il repository è pubblico, e su un repository pubblico i
   runner standard sono gratuiti). **La parte della CI è fatta** (fase 1d del piano 0.34, 16/12/2026): il blocco per la
   fatturazione non vale più, *CI and Release* fa girare i test sui tre sistemi e il lint su Linux, e i 16 test rossi
   del primo run (`49901199056`) sono corretti (da confermare col run sul ramo della fase); `AGENTS.md`, la skill `verify`, `code-rules.md` e `platform.md` dicono che la CI
-  gira. **Resta la release**: la skill `release` (sezione *Release without Actions*), la decisione D18 e
+  gira. **Restava la release** (fatta con la 0.35.0, in fondo a questa voce): la skill `release` (sezione *Release without Actions*), la decisione D18 e
   `testing.md` (i controlli dei pacchetti) dicono ancora la release locale, e mancano gli installer macOS. **Fatto
   quando** una release esce da Actions con i pacchetti dei tre sistemi (la prossima release). **S**.
   **Prova del 21/12/2026** (la 0.34.0 è uscita in locale; run manuale `50782036004` sul suo commit): test e Lint verdi, 11
@@ -2798,6 +2795,12 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   --failed` quando ci sono runner macOS; il job `release` trova la release e fa solo `gh release upload --clobber`
   (aggiunge i due `.dmg`, sostituisce gli altri 10 file e `SHA256SUMS.txt` con quelli di Actions), poi
   `gh release edit v0.34.1 --notes-file …` per togliere la riga *macOS builds are not included*.
+  **La 0.35.0 (25/12/2026): uscita da Actions**, run `51798697290`, 12 pacchetti e `SHA256SUMS.txt` verificati dopo averli
+  scaricati. Tre tentativi: nel primo nessun Mac per i due `.dmg` (annullati dopo 15 minuti), nel secondo l'immagine x86_64
+  non si è montata (`Resource temporarily unavailable`), nel terzo tutto verde; i test non sono stati rifatti. Da qui la
+  decisione D31, il controllo del `.dmg` che riprova quell'errore, e il commit di release che su `main` non fa più girare i
+  test (li fa il tag). Il rilancio della 0.34.1 non serve più. **Non ancora visto girare**: le due modifiche al workflow,
+  fino alla prossima release.
 
 - [ ] **`scripts/test-guard-with-git.sh` risolve una cartella relativa dalla radice del repository, non
   da dove lo si lancia** ([`reviews/REVISIONE_RELEASE_0.31.0.md`](reviews/REVISIONE_RELEASE_0.31.0.md), minore 24, solo lettura): fa `cd "$(dirname "$0")/.."` prima di
@@ -2835,7 +2838,7 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
 - [ ] **Due modi di spezzare la riga di comando**: `ops::index::command_line_batches` e
   `git::exec::command_line_runs` (passata Windows) hanno lo stesso limite e stime diverse per
   argomento (+16 e +3): unificarli.
-- [ ] **Clippy per Linux prima di una release fatta da Windows**: finché Actions è ferma, va lanciato
+- [ ] **Clippy per Linux prima di una release fatta da Windows**: senza Actions va lanciato
   in Docker `rust:1-trixie`. Fatto: il passo scritto nella skill `release`, sezione *Release without
   Actions*.
 - [ ] **Il binario `ctrlgit` fuori da clippy per macOS** (`mimalloc` vuole un compilatore C per
@@ -2846,8 +2849,8 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
   (*First launch warnings*) e la pagina di ogni release (`packaging/release-notes.md`, aggiunto alle note
   dalla skill `release` e dal workflow) dicono che cosa mostra SmartScreen, *More info → Run anyway* e come
   verificare il file con `SHA256SUMS.txt`. Restano fuori, con il perché:
-  - **Gatekeeper**: nessun testo, perché le release non hanno un `.dmg` (D19) e chi compila dai sorgenti
-    non lo incontra. Quando torna un `.dmg` (Actions o un Mac), i passi si scrivono dopo averli visti su un
+  - **Gatekeeper**: dalla 0.35.0 le release hanno i `.dmg`, e README, guida e `packaging/release-notes.md` dicono solo che
+    macOS ferma l'app al primo avvio. I passi per aprirla si scrivono dopo averli visti su un
     Mac vero (il CHANGELOG della 0.15.0 diceva *Privacy & Security → Open Anyway* dal macOS 15);
   - **l'avviso del browser al download** (Edge può dire che il file *isn't commonly downloaded* e chiedere
     *Keep*): non scritto, perché non l'abbiamo visto con un installer di CtrlGit e le voci cambiano con le
@@ -2856,10 +2859,7 @@ lo dice dal 06/12/2026, con la compilazione dal sorgente; quando tornano i `.dmg
     Microsoft usa, non da una schermata nostra (la fase 8 ha copiato i file via SSH, senza il segno del
     download). Si prova sul nodo Windows: il segno con `Set-Content -Stream Zone.Identifier` (`ZoneId=3`)
     sull'installer, poi aprirlo dal desktop; se le parole differiscono, i tre testi cambiano insieme.
-    Smart App Control (Windows 11) è scritto nella guida senza averlo visto, per lo stesso motivo;
-  - **la riga aggiunta al workflow** (`sed … packaging/release-notes.md >> notes.md`) è provata a mano sul
-    nodo Linux, non da un giro di Actions, che è bloccata: si guarda la prima pagina di release fatta da
-    Actions.
+    Smart App Control (Windows 11) è scritto nella guida senza averlo visto, per lo stesso motivo.
   **Fatto quando** l'installer è firmato e SmartScreen non avvisa più; allora i tre testi cambiano insieme.
 - [ ] **`chrono` non più mantenuto** (RUSTSEC-2026-0543, 22/11/2026): nessuna versione corretta,
   ignorato in `deny.toml` con il motivo. Passare a `jiff`, già nell'albero delle dipendenze

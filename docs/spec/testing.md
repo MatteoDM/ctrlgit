@@ -27,9 +27,8 @@ program installed).
 | The real window | GPU, windowing, native pickers, external programs, what the eye checks | the app on a virtual screen (Linux) or the desk agent (Windows) | the `run-app` skill (below) |
 
 There is no `benches/` folder and no benchmark framework: a benchmark is an ignored test that prints its numbers.
-macOS is tested only by the *CI and Release* workflow (`macos-latest`), which does not run while GitHub Actions is
-blocked; until it runs again, the macOS code is only linted from Linux (`cargo clippy … --target
-aarch64-apple-darwin`) and read.
+macOS is tested only by the *CI and Release* workflow (`macos-latest`); before a push, the macOS code is only linted
+from Linux (`cargo clippy … --target aarch64-apple-darwin`) and read.
 
 ## Throwaway resources
 
@@ -213,7 +212,7 @@ The checklist, for a change that touches them and before a release:
       action).
 - [ ] A file held open by another program during a checkout, a rebase or a discard (`--hold`).
 - [ ] The packages install and start on each platform: the release workflow's smoke tests, or the `release` skill's
-      local ones while Actions is blocked.
+      local ones when a release is built without Actions.
 - [ ] macOS (out of the 1.0, decision D19): no machine of the setup runs CtrlGit there; a change under
       `cfg(target_os = "macos")` is said as not run.
 

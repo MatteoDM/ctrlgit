@@ -402,13 +402,13 @@ commands.
   --all --check`, clippy with `-D warnings`), and for a change that can behave differently on Windows (paths,
   processes, line endings, locking, `cfg(windows)`) `scripts/win.sh test` and `scripts/win.sh clippy`. What ran and its
   numbers are reported, Linux and Windows apart. *Source: `AGENTS.md`; the verify skill.* *Enforced: those commands
-  fail; running them is the verify skill's step before every commit (the CI's Test and Lint jobs once Actions runs).*
+  fail; running them is the verify skill's step before every commit (the CI's Test and Lint jobs run them again after a push).*
 - **R13.2** A commit message starts with its kind (`fix:`, `feat:`, `docs:`, `test:`, `perf:`, `refactor:`, `chore:`)
   and says the change in a sentence; a branch merged into `main` gets a `Merge:` commit that says what it brings.
   *Source: the history (`git log`).* *Followed.*
 - **R13.3** Claude commits only when Matteo asks. Pushing a tag, creating or changing a GitHub release, and force
-  pushing are asked first; a release starts only from `/release` typed by Matteo, and is built locally while Actions
-  is blocked. *Source: `AGENTS.md`, *Rules*; decision D18.* *Enforced for the commands: the `ask` rules of
+  pushing are asked first; a release starts only from `/release` typed by Matteo, and is built by Actions.
+  *Source: `AGENTS.md`, *Rules*; decision D31.* *Enforced for the commands: the `ask` rules of
   `.claude/settings.json` (`git push *--force*`, `git push *--tags*`, `gh release create *`, …) make them prompt.*
 
 ## 14. Secrets and untrusted input
@@ -474,7 +474,7 @@ Everything not in this table is checked by review.
 
 | Check | Command | Who runs it today | Rules |
 | --- | --- | --- | --- |
-| Tests (unit, core integration, e2e, source scans) | `cargo test --workspace --locked --no-fail-fast` | verify skill (Linux); `scripts/win.sh test` (Windows); the Test jobs once Actions runs | R2.3, R3.7, R4.3, R7.1, R7.3, R9.5, R10.2–R10.5, R10.7, R10.8, R10.11–R10.13, R14.1, R14.3–R14.5, R15.1, R15.2 |
+| Tests (unit, core integration, e2e, source scans) | `cargo test --workspace --locked --no-fail-fast` | verify skill (Linux); `scripts/win.sh test` (Windows); the CI's Test jobs | R2.3, R3.7, R4.3, R7.1, R7.3, R9.5, R10.2–R10.5, R10.7, R10.8, R10.11–R10.13, R14.1, R14.3–R14.5, R15.1, R15.2 |
 | Formatting | `cargo fmt --all --check` | verify skill; the Lint job; the rustfmt hook formats on write | R12.1 |
 | Lints | `cargo clippy --workspace --all-targets --locked -- -D warnings` (with `clippy.toml`, `[workspace.lints]`); cross clippy for Windows and macOS; `scripts/win.sh clippy` | verify skill; the Lint job (Linux only) | R6.1, R10.9, R12.2 |
 | Lockfile | `--locked` on every cargo command | verify skill | R1.2 |

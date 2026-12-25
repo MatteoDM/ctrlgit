@@ -1,6 +1,6 @@
 ---
 name: release
-description: Cut a CtrlGit release — bump the workspace version, verify, commit, tag vX.Y.Z and push so the CI and Release workflow builds the Linux/Windows/macOS installers and publishes the GitHub release; while Actions cannot build every package, build the Windows and Linux packages on the Windows node from the Linux node (scripts/win.sh) and publish them with gh; also covers fixing a failed release run. Use when asked to release, publish, tag, bump the version, or package binaries.
+description: Cut a CtrlGit release — bump the workspace version, verify, commit, tag vX.Y.Z and push so the CI and Release workflow builds the Linux/Windows/macOS installers and publishes the GitHub release; when Actions cannot be used, build the Windows and Linux packages on the Windows node from the Linux node (scripts/win.sh) and publish them with gh; also covers fixing a failed release run. Use when asked to release, publish, tag, bump the version, or package binaries.
 disable-model-invocation: true
 model: sonnet
 ---
@@ -51,18 +51,11 @@ publishing.
    cargo test --workspace --locked
    ```
 4. Commit: `chore: release vX.Y.Z` with `Cargo.toml`, `Cargo.lock` and `CHANGELOG.md`.
-5. **Check that Actions can publish**: read the last manual run of the workflow
-   (`gh run list --workflow release.yml --event workflow_dispatch --limit 1`). Runs `50782036004` and `50804198445`
-   (21/12/2026) built 11 packages of 12: the macOS arm64 `.dmg` failed (`docs/ROADMAP.md`, *CI e release di nuovo
-   su GitHub Actions*). While the last manual run has a failed `build` job, skip steps 5–7 and follow
-   [Release without Actions](#release-without-actions) after step 4; a manual run on `main` is also how a packaging
-   fix is tested.
-   Otherwise push `main` and **dry-run the build**: *Actions → CI and Release → Run workflow* on `main`
-   (or `gh workflow run release.yml --ref main`). It runs tests, `prepare` and all five `build`
-   jobs but not `release`. Only a fully green dry run means the tag will publish; the build
-   stage only runs on tags or manual runs, so a green push CI says nothing about packaging.
-   Optionally download the Windows artifact and check that `ctrlgit.exe` opens without a
-   console window.
+5. Push `main`. The commit's message must start with `chore: release v`: the workflow then leaves the tests to the tag
+   instead of running them twice. A **dry run** (*Actions → CI and Release → Run workflow* on `main`, or
+   `gh workflow run release.yml --ref main`: tests, `prepare` and the five `build` jobs, not `release`) is needed only
+   when `packaging/`, `scripts/package.*`, the workflow or a native dependency changed since the last release: check
+   with `git diff --stat v<previous>..HEAD -- .github packaging scripts Cargo.lock`. 0.35.0 went out without one.
 6. **Ask the user before tagging** — pushing a tag publishes a public release. Then:
    ```bash
    git tag vX.Y.Z
@@ -70,9 +63,11 @@ publishing.
    ```
 7. Follow the run with `gh run list --workflow release.yml --limit 3` /
    `gh run watch <id>`; when it finishes, `gh release view vX.Y.Z` should list 12 files (2 Windows,
-   2 macOS, 4 per Linux architecture) plus `SHA256SUMS.txt`.
+   2 macOS, 4 per Linux architecture) plus `SHA256SUMS.txt`. Download them and run `sha256sum -c SHA256SUMS.txt`.
 
 ## Release without Actions
+
+Only when Actions cannot be used at all (decision D18: the releases up to 0.34.1).
 
 Claude works on the Linux node and builds the packages on the Windows node through `scripts/win.sh` (`windows-node`
 skill): the Windows setup and zip with `package.ps1`, the Linux packages in Docker Desktop there. macOS is not built
@@ -112,7 +107,8 @@ scratchpad, `$S` below.
    info → Run anyway*, and how to check a download against `SHA256SUMS.txt` (`Get-FileHash` or `certutil -hashfile`
    (`(Get-FileHash …).Hash`) on Windows, `sha256sum -c --ignore-missing` on Linux, `shasum -a 256 -c --ignore-missing` on macOS). Its file
    names and commands follow the README's *First launch warnings* and the guide's *Installing and First Launch*:
-   change the three together. Read `notes.md` before publishing: no `{version}` may be left in it.
+   change the three together. Read `notes.md` before publishing: no `{version}` may be left in it, and the
+   paragraph *The macOS packages are a preview* goes, as there are none.
 7. **Ask before publishing.** With the OK: push `main` and the tag (`git push origin main vX.Y.Z`; the tag push starts
    a CI run that now reaches its end, and its `release` job would replace the packages built here: cancel it at once
    with `gh run list --workflow release.yml --limit 1` and `gh run cancel <id>`), then (`gh` is authenticated on the
@@ -145,6 +141,11 @@ scripts/win.sh fetch "$S/dry" --dry-run     # then sha256sum as in step 5
 
 ## When a release run fails
 
+- **No macOS machine** (*The job was not acquired by Runner of type hosted*, the job cancelled after 15 minutes with no
+  steps): `gh run rerun <id> --failed` tries only the failed jobs and keeps the other packages (artifacts for 14 days).
+  For 0.35.0 the second try found one. If none comes for hours, ask Matteo whether to publish the Windows and Linux
+  packages from the run's artifacts (`gh run download <id>`), with the line about macOS in the notes
+  in place of the paragraph *The macOS packages are a preview*.
 - **Version mismatch in `prepare`**: the tag doesn't match `Cargo.toml`. Delete the tag only with
   the user's OK (`git push origin :refs/tags/vX.Y.Z && git tag -d vX.Y.Z`), fix, retag.
 - **Test failure on one OS**: fix on `main`, then move the tag to the fixed commit (again with

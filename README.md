@@ -286,10 +286,11 @@ Download the file for your system from the [latest release](https://github.com/M
 
 Linux packages are built for `x86_64` and `aarch64`, and install `ctrlgit` in `/usr/bin` with a menu entry and icon.
 
-**macOS.** There are no macOS packages yet: the releases are built without a Mac and have no `.dmg`. The
-CI builds CtrlGit and runs its tests on macOS for every push to `main` and every pull request, but nobody
-has tried the app's window on a Mac, so building it from source there is up to you ([Building &
-Running](#-building--running); the Xcode Command Line Tools give the compiler, `xcode-select --install`).
+**macOS, a preview.** From 0.35.0 a release has a `.dmg` for Apple silicon (`ctrlgit-vX.Y.Z-macos-arm64.dmg`) and one
+for Intel (`ctrlgit-vX.Y.Z-macos-x86_64.dmg`): open it and drag CtrlGit to *Applications*. The tests run on macOS and
+each image is checked to open, but nobody has tried the app's window on a Mac yet. The app is not notarized by Apple,
+so macOS stops it at the first start. You can also build it from source ([Building & Running](#-building--running); the
+Xcode Command Line Tools give the compiler, `xcode-select --install`).
 
 **First launch warnings.** The Windows installer is not signed with a paid certificate yet, so Microsoft
 Defender SmartScreen may stop it with *Windows protected your PC* and only a **Don't run** button: click **More
@@ -351,15 +352,11 @@ The `CI and Release` workflow (`.github/workflows/release.yml`) runs on every pu
 read); the `Specification` workflow (`.github/workflows/spec.yml`) runs `docs/spec/check.sh` on every push to `main`
 and every pull request. Binaries are built only when the tests pass on Linux, Windows and macOS.
 
-For now the tests run on Actions but the releases are built locally (`scripts/release_linux.sh` for the Linux
-packages, `scripts/package.ps1` on Windows) after the suite passes on Linux and Windows, with no macOS package;
-the steps below are the workflow the releases will go back to.
-
 To publish a release:
-1. Bump `version` in the workspace `Cargo.toml` (the version shown in Settings follows it) and rename the `[Unreleased]` section of [`CHANGELOG.md`](CHANGELOG.md) to `## [X.Y.Z] - YYYY-MM-DD`; that section, followed by [`packaging/release-notes.md`](packaging/release-notes.md) (SmartScreen and `SHA256SUMS.txt`), becomes the release notes, and the release stops if it is missing.
-2. Commit with `Cargo.lock` and push `main`.
-3. Dry run: in *Actions → CI and Release → Run workflow* start the workflow on `main`. It runs the tests and builds the five platform builds without publishing anything; they are kept as run artifacts for 14 days.
-4. When the dry run is green, tag and push:
+1. Bump `version` in the workspace `Cargo.toml` (the version shown in Settings follows it) and rename the `[Unreleased]` section of [`CHANGELOG.md`](CHANGELOG.md) to `## [X.Y.Z] - YYYY-MM-DD`; that section, followed by [`packaging/release-notes.md`](packaging/release-notes.md) (SmartScreen, the macOS preview and `SHA256SUMS.txt`), becomes the release notes, and the release stops if it is missing.
+2. Commit with `Cargo.lock` as `chore: release vX.Y.Z` and push `main`: with that message the workflow leaves the tests to the tag.
+3. When the packaging, the workflow or a dependency with native code changed since the last release, a dry run: in *Actions → CI and Release → Run workflow* start the workflow on `main`. It runs the tests and builds the five platform builds without publishing anything; they are kept as run artifacts for 14 days.
+4. Tag and push (after a green dry run, if there was one):
 ```bash
 git tag vX.Y.Z
 git push origin vX.Y.Z
@@ -368,8 +365,7 @@ Tags containing a `-` (for example `v0.3.0-rc.1`) are published as prereleases.
 The tag must match the Cargo version, otherwise the release stops before building. The workflow publishes
 a GitHub release with the files listed under [Installation](#-installation) and a `SHA256SUMS.txt`:
 - Windows: the Inno Setup installer built from `packaging/windows/ctrlgit.iss` and a portable zip
-- macOS: a `.dmg` per architecture with `CtrlGit.app` (ad-hoc signed, not notarized); the releases
-  built locally while GitHub Actions is unavailable have none (see [Installation](#-installation))
+- macOS: a `.dmg` per architecture with `CtrlGit.app` (ad-hoc signed, not notarized)
 - Linux: `.deb`, `.rpm`, `.pkg.tar.zst` (from `packaging/linux/nfpm.yaml`) and `.AppImage`, per architecture
 
 Every package ships `THIRD_PARTY_LICENSES.txt` next to `LICENSE`: the license notices of the crates

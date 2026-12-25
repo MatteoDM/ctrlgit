@@ -38,8 +38,9 @@ This guide provides an exhaustive walkthrough of all features, interactions, and
 The files of every version are on the [releases page](https://github.com/MatteoDM/ctrlgit/releases/latest): for
 Windows the installer `ctrlgit-vX.Y.Z-windows-x86_64-setup.exe` and the portable `…-portable.zip`, for Linux a
 `.deb`, an `.rpm`, a `.pkg.tar.zst` and an `.AppImage` per architecture. The README's
-[Installation](../README.md#-installation) says how to install each one. There are no macOS downloads for now:
-on a Mac, CtrlGit is built from the source, as the README says. CtrlGit runs the `git` command, which must be
+[Installation](../README.md#-installation) says how to install each one. For macOS there is a `.dmg` per
+architecture, a preview: nobody has tried CtrlGit's window on a Mac yet, and macOS stops the app at the first start,
+because it is not notarized by Apple. CtrlGit runs the `git` command, which must be
 installed (see *Git check* in [Workbench Overview](#1-workbench-overview)).
 
 ### SmartScreen on Windows

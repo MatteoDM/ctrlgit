@@ -139,7 +139,7 @@ sources), not traded for any of the above; the shape of features is the subject 
 
 | # | When | What must happen | The measure | Checked by |
 | --- | --- | --- | --- | --- |
-| QA57 | Before every commit | Build, the workspace suite, clippy and formatting pass | 0 failures, 0 clippy warnings (`-D warnings`), `cargo fmt --all --check` clean | the `verify` skill's commands, run by hand (the CI that would run them is blocked, D18) |
+| QA57 | Before every commit | Build, the workspace suite, clippy and formatting pass | 0 failures, 0 clippy warnings (`-D warnings`), `cargo fmt --all --check` clean | the `verify` skill's commands, run by hand; the CI runs them again after a push |
 | QA58 | A dialog of the main window opened anywhere but `open_dialog`, or an answer that writes `prompt_modal` | The suite fails | 0 such places | test: `crates/ctrlgit-ui/tests/dialog_openings.rs`, `dialog_actions_root.rs`, `background_answers_open_dialogs_only_through_offer_modal` |
 | QA59 | A user-facing feature added | It has its palette command, setup path and tests, a `CHANGELOG.md` line and the user docs in the same commit | the `feature-completeness` checklist | partly by tests (QA13, QA40); the docs and changelog: no test |
 | QA60 | The full test suite after a build | Runs in about one to two minutes | 1–2 min | no test |
@@ -151,5 +151,5 @@ sources), not traded for any of the above; the shape of features is the subject 
 | QA61 | The suite on Windows | Passes natively, as on Linux | 0 failures | `scripts/win.sh test`, by hand on the Windows node |
 | QA62 | A diff tool that is a `.cmd` or `.bat` file, and a file name with `&` | The tool starts with its arguments quoted for `cmd.exe`; nothing else runs | 0 commands injected | test: `tests/diff_tool_batch.rs` |
 | QA63 | *Open in Diff Tool* on many selected files, Windows | The tool starts | **fails above 834 paths of 28 characters** (about 460 of 60) | benchmark `bench_difftool_paths`; roadmap, *Bassa priorità* |
-| QA64 | macOS | The libraries pass clippy for `aarch64-apple-darwin` | the binary is not built nor opened | clippy cross-check, by hand; no test of the binary (D19) |
+| QA64 | macOS | The libraries pass clippy for `aarch64-apple-darwin` | Actions builds the binary for each release and its tests run there; nobody has opened it | clippy cross-check, by hand; no test of the binary (D19) |
 | QA65 | Display scale at 125 % and 150 %, Windows 10 and 11 | The window and its text fit | live checks of criterion 4 of the 1.0 | by hand; no test |

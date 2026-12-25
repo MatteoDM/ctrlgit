@@ -104,7 +104,7 @@ not seen.
 | File watcher | `notify`'s `RecommendedWatcher` (FSEvents) *(not verified)*. |
 | Integrated terminal | `portable-pty`'s Unix pseudo-terminal with the user's shell *(not verified)*. |
 | File pickers | `rfd` (the system's panels). |
-| Packages | A `.dmg` for arm64 and one for x86_64, ad-hoc signed, not notarized, `LSMinimumSystemVersion` 11.0 (`scripts/package.sh`). |
+| Packages | A `.dmg` for arm64 and one for x86_64, ad-hoc signed, not notarized, `LSMinimumSystemVersion` 11.0 (`scripts/package.sh`); in every release from 0.35.0, as a preview (D31). |
 
 ## Cross-cutting
 

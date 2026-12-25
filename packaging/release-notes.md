@@ -8,6 +8,9 @@ names the file (`ctrlgit-v{version}-windows-x86_64-setup.exe`) and *Publisher: U
 **Run anyway**. The portable `ctrlgit.exe` may show the same window the first time it starts. A window that
 names *Smart App Control* (Windows 11) offers no way past it: see the user guide.
 
+**The macOS packages are a preview.** The tests run on macOS and each `.dmg` is checked to open, but nobody has
+tried CtrlGit's window on a Mac yet. The app is not notarized by Apple, so macOS stops it at the first start.
+
 **Check the file you downloaded** against `SHA256SUMS.txt`, in this release's *Assets*: one line per file, its
 SHA-256 hash, two spaces and the file's name. In the folder where you saved the file and `SHA256SUMS.txt`:
 

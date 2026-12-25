@@ -69,8 +69,8 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 - GitHub Actions runs again since the repository became public (16/12/2026): *CI and Release* runs the tests on
   Linux, Windows and macOS and the *Lint* job on every push to `main` and every pull request that touches more than
   documents, *Specification* runs `docs/spec/check.sh` on all of them. A red run is a finding, as a local one is.
-  Releases are still built locally (`release` skill, section *Release without Actions*) until the next release moves
-  them back to Actions (`docs/ROADMAP.md`, *CI e release di nuovo su GitHub Actions*).
+  Releases are built and published by Actions from the tag since 0.35.0 (decision D31); the commit of a release
+  (`chore: release v…`) runs no test on `main`, its tag does.
 - The `release` and `revisione-completa` skills start only when Matteo types them (`/release`, …):
   when he asks for one in words, tell him the command. A session started for a release gets `/release` as the
   first line of its prompt.

@@ -303,6 +303,8 @@ della 2.45" (decision of 2026-12-08).*
 
 ## D18 — Releases are built locally on the two nodes while GitHub Actions is blocked
 
+*Replaced by D31.*
+
 The tests, clippy and the packages run on the Linux node and, through `scripts/win.sh`, on the Windows node (the Linux
 packages in Docker Desktop there). The tag is made locally after asking and pushed only once the packages are built.
 The workflow files stay in the repository.
@@ -319,7 +321,7 @@ overwritten at each sync.
 ## D19 — The 1.0 is for Windows and Linux, unsigned
 
 macOS stays out of the 1.0: there is no Mac, its licence allows a virtual machine only on Apple hardware, and the
-macOS runners of Actions are blocked. The Windows installer ships unsigned; the guide explains SmartScreen's warning
+macOS runners of Actions were blocked (they run again since 16/12/2026: D31). The Windows installer ships unsigned; the guide explains SmartScreen's warning
 and `SHA256SUMS.txt`.
 
 Why: no hardware for macOS and no budget for a signing certificate (about 100 a month).
@@ -527,6 +529,24 @@ not know where the messages went).
 Cost: each commit reads the history file once more.
 
 *Matteo, 18/12/2026 (0.34 plan, phase 3b; was Q6).*
+
+## D31 — Releases are built and published by GitHub Actions, macOS as a preview
+
+A `vX.Y.Z` tag runs the tests on Linux, Windows and macOS, builds the 12 packages, checks them (all but the
+Windows portable zip) and publishes the release with the version's section of the changelog. The commit of a release
+runs no tests on `main`: its tag, pushed right after, runs the same jobs on the same commit. The two macOS packages are
+published, and the README, the guide and `packaging/release-notes.md` say that nobody has tried them on a Mac; macOS stays out of the 1.0 (D19).
+
+Why: the repository is public since 16/12/2026, so the runners are free, and nothing is copied by hand between the two
+nodes.
+
+Rejected: publishing without macOS when its packages are ready and only the machine was missing; building on the two
+nodes as D18 did, kept in the `release` skill for when Actions cannot be used.
+
+Cost: nothing is published until GitHub has a macOS machine free. For 0.35.0 the two macOS builds were cancelled once for
+want of one, then one could not mount its image; built again, it did.
+
+*Matteo, 21/12/2026 (Actions from 0.35) and 25/12/2026 (0.35.0 waited for macOS; the tests run once).*
 
 ## Open questions
 

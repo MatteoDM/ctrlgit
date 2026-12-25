@@ -780,7 +780,7 @@ All tests use the real `git` binary on temporary repositories and never touch th
 - `crates/ctrlgit-ui/tests/`: public-API UI tests, the merge tool's, and tests that read the sources of `ctrlgit-ui`
   (action names, where dialogs open, the root a dialog's action runs in, a reason on every control turned off).
 
-CI (`.github/workflows/release.yml`) runs `cargo test --workspace --locked --no-fail-fast` on Linux, Windows and macOS for every push to `main` and every pull request, and before any release build. For now the releases are built without it: the suite runs on the Linux node and, through `scripts/win.sh test`, on the Windows node, and the packages are built there (`release` skill, *Release without Actions*).
+CI (`.github/workflows/release.yml`) runs `cargo test --workspace --locked --no-fail-fast` on Linux, Windows and macOS for every push to `main` and every pull request, and before any release build. A `v*` tag builds the packages of the three systems, checks them and publishes the release; the commit of a release (`chore: release v…`) runs no tests on `main`, because its tag does.
 
 ---
 
