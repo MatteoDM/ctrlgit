@@ -65,7 +65,7 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 
 | Fase | Che cosa | Radice | Taglia | Stato |
 | :--- | :--- | :--- | :--- | :--- |
-| 1 | Un merge o un rebase fermo non si chiude per sbaglio | R6, R5 | M–L | da fare |
+| 1 | Un merge o un rebase fermo non si chiude per sbaglio | R6, R5 | M–L | fatta: 25/12/2026, vedi sotto |
 | 2 | Un'azione interrotta a metà rimette le modifiche, o dice dove sono | a sé | da studiare | da fare |
 | 3 | Chi scarta o riscrive si ferma se non ha potuto leggere | R2 | M | da fare |
 | 4 | Lo stage di righe non cambia un byte che non hai scelto | a sé | da studiare | da fare |
@@ -77,6 +77,19 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 - *Dopo*: le prime due rifiutano e dicono come uscirne, *Unstage All* toglie solo i file in stage, *Skip* lì è spento, *Abort* nomina
   anche i commit fatti durante la fermata. Si corregge la frase «both in the stash and in the files».
 - *Guardiano*: ogni comando che muove la storia passa dal controllo, o sta fra le eccezioni.
+- *Fatta il 25/12/2026*: chiusi tutti i difetti della riga 1 dell'appendice, più V5C-3, V5C-5 e il minore 25 della revisione
+  mirata della 0.35. Restano in roadmap i minori 8, 10 e 11, che sono un altro pezzo di codice (come si distingue il lavoro di git
+  da quello dell'utente). Decisioni prese lavorando:
+  - il rifiuto (D32) vale per tutto ciò che chiude un'operazione, ne avvia un'altra o mette via i file: anche pull, merge,
+    rebase, cherry-pick, revert, patch come commit, *Amend* e `fixup!`, non solo *Stash* e *Reset*;
+  - a una fermata *Edit* *Reset*, *Amend* e il commit **restano**: la guida li indica per dividere un commit, e lì git non
+    chiude niente. *Stash* rifiuta anche lì, come deciso;
+  - per dividere un commit serviva un terminale: nel pannello c'è *Commit staged changes, stay here* (GIORNATA-2);
+  - *Continue* di un rebase con niente in stage chiede come *Skip* (DOMANDE-3);
+  - fra due commit di una serie di cherry-pick o revert *Stash* resta: git non dimentica niente, ed è ciò che consiglia lui.
+    *Continue* lì rifiuta e nomina il commit non applicato, che git salterebbe in silenzio (OPERATION-4, era nella fase 14);
+  - una patch avviata dentro un rebase è l'operazione mostrata finché non finisce, come per git (OPERATION-10).
+  Il guardiano è `crates/ctrlgit-core/tests/history_moves.rs`.
 
 **Fase 2, azione interrotta.** Prima uno studio, perché le cause sono vicine ma non una sola.
 - *Oggi*: un pull fermato o un rebase che non parte lasciano le modifiche fuori dai file, senza dire dove

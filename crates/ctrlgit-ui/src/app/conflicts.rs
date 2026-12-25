@@ -364,6 +364,20 @@ impl CtrlGitApp {
                     None => "nothing to resolve".to_string(),
                 }
             }
+            0 if repo
+                .operation_detail
+                .as_ref()
+                .is_some_and(|d| d.kind == "am") =>
+            {
+                "no conflict left".to_string()
+            }
+            0 if repo
+                .operation_detail
+                .as_ref()
+                .is_some_and(|d| d.leaves_commit_out) =>
+            {
+                "nothing staged for this commit".to_string()
+            }
             0 => "all conflicts resolved".to_string(),
             1 => "1 conflicted file".to_string(),
             n => format!("{n} conflicted files"),
@@ -518,6 +532,19 @@ impl CtrlGitApp {
         };
         if self.git_action_running() {
             self.set_status("A Git operation is already running");
+            return;
+        }
+        // Nothing staged for the commit the rebase stopped at (its changes discarded, or resolved
+        // to nothing): git goes on without it and says nothing. Asked as the *Skip* it is.
+        let leaves_out = |detail: &ctrlgit_core::types::OperationDetail| detail.leaves_commit_out;
+        if kind == "rebase"
+            && self
+                .repo_state
+                .as_ref()
+                .and_then(|repo| repo.operation_detail.as_ref())
+                .is_some_and(leaves_out)
+        {
+            self.ask_leaving_operation(kind, true);
             return;
         }
         self.inspector_state.conflict_editor = None;

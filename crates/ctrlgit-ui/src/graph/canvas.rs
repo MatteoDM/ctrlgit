@@ -2289,7 +2289,10 @@ fn several_commits_menu(
     let all_on_branch = !worktree && answers.iter().all(|answer| *answer == Some(true));
     let branch = repo.branch.as_deref().unwrap_or_default();
     // Why the selection can't be rewritten on the branch: shared by Squash and Drop.
-    let rewrite_why = if worktree {
+    let off = |then: &str| crate::branch_menu::off_during_an_operation(repo, then);
+    let rewrite_why = if let Some(why) = off("rewrite its commits") {
+        Some(why)
+    } else if worktree {
         Some("The working tree row is selected: select only commits".to_string())
     } else if repo.branch.is_none() {
         Some("Check out a branch to rewrite its commits".to_string())
@@ -2308,17 +2311,17 @@ fn several_commits_menu(
     let stash_selected = hashes
         .iter()
         .any(|hash| state.stashes_by_hash.contains_key(hash));
-    let none_why = if n == 0 {
-        Some("Only the working tree row is selected")
-    } else {
-        stash_selected.then_some("A stash is selected: apply it from STASHES")
+    let none_why = |then: &str| {
+        if n == 0 {
+            Some("Only the working tree row is selected".to_string())
+        } else if stash_selected {
+            Some("A stash is selected: apply it from STASHES".to_string())
+        } else {
+            off(then)
+        }
     };
     let cherry_pick = egui::Button::new(format!("\u{E830} Cherry-Pick {n} commit(s)..."));
-    if ui
-        .add_enabled(none_why.is_none(), cherry_pick)
-        .on_disabled_hover_text(none_why.unwrap_or_default())
-        .clicked()
-    {
+    if crate::buttons::add_or_why(ui, none_why("cherry-pick").as_deref(), cherry_pick).clicked() {
         *requested_action = Some(GraphAction::CherryPick(hashes.clone()));
         crate::popup::close(ui);
     }
@@ -2327,11 +2330,7 @@ fn several_commits_menu(
         "\u{E08A} Revert {n} commit(s){}",
         if has_merge { "..." } else { "" }
     ));
-    if ui
-        .add_enabled(none_why.is_none(), revert)
-        .on_disabled_hover_text(none_why.unwrap_or_default())
-        .clicked()
-    {
+    if crate::buttons::add_or_why(ui, none_why("revert").as_deref(), revert).clicked() {
         *requested_action = Some(GraphAction::Revert(hashes.clone()));
         crate::popup::close(ui);
     }
@@ -2366,10 +2365,13 @@ fn several_commits_menu(
         crate::popup::close(ui);
     }
     if all_on_branch
-        && ui
-            .button(format!("\u{E3B4} Edit messages of {n} commits..."))
-            .on_hover_text("Reword the selected commits together in the interactive rebase editor")
-            .clicked()
+        && crate::buttons::add_or_why(
+            ui,
+            off("edit the messages").as_deref(),
+            egui::Button::new(format!("\u{E3B4} Edit messages of {n} commits...")),
+        )
+        .on_hover_text("Reword the selected commits together in the interactive rebase editor")
+        .clicked()
     {
         *requested_action = Some(GraphAction::RewordCommits(hashes.clone()));
         crate::popup::close(ui);
@@ -3174,17 +3176,19 @@ pub fn render_graph_canvas(
                         ui.set_min_width(230.0);
                         // A submodule listed for the work inside it is not stashed, exported
                         // or discarded here.
+                        let no_stash = crate::branch_menu::stash_off(repo);
+                        let no_stash = no_stash.as_deref();
                         if repo.own_changes() > 0 {
-                            if ui.button(format!("\u{E00C} {}", labels::QUICK_STASH)).on_hover_text(labels::QUICK_STASH_DOES).clicked() {
+                            if crate::buttons::add_or_why(ui, no_stash, egui::Button::new(format!("\u{E00C} {}", labels::QUICK_STASH))).on_hover_text(labels::QUICK_STASH_DOES).clicked() {
                                 requested_action = Some(GraphAction::StashChanges);
                                 crate::popup::close(ui);
                             }
                             if !repo.working.staged.is_empty()
-                                && ui.button(format!("\u{E00C} {}", labels::STASH_STAGED_ONLY)).on_hover_text("Stash only the staged changes (git stash --staged)").clicked() {
+                                && crate::buttons::add_or_why(ui, no_stash, egui::Button::new(format!("\u{E00C} {}", labels::STASH_STAGED_ONLY))).on_hover_text("Stash only the staged changes (git stash --staged)").clicked() {
                                     requested_action = Some(GraphAction::StashStaged);
                                     crate::popup::close(ui);
                                 }
-                            if ui.button(format!("\u{E00C} {}", labels::STASH_CHANGES)).on_hover_text("Stash with a message, and choose what goes in").clicked() {
+                            if crate::buttons::add_or_why(ui, no_stash, egui::Button::new(format!("\u{E00C} {}", labels::STASH_CHANGES))).on_hover_text("Stash with a message, and choose what goes in").clicked() {
                                 requested_action = Some(GraphAction::StashPrompt);
                                 crate::popup::close(ui);
                             }
@@ -3587,6 +3591,8 @@ pub fn render_graph_canvas(
                         requested_action = Some(GraphAction::Checkout(row.hash.clone()));
                         crate::popup::close(ui);
                     }
+                    // What git would do over a stopped operation, forgetting it, is off.
+                    let off = |then: &str| crate::branch_menu::off_during_an_operation(repo, then);
                     // Fast-Forward Actions
                     if let Some(ref current) = repo.branch
                         && !is_stash_row
@@ -3596,7 +3602,7 @@ pub fn render_graph_canvas(
                             head != row.hash && state.is_ancestor(repo, head, &row.hash) != Some(false)
                         });
                         if can_fast_forward
-                            && ui.button(format!("\u{E6A6} Fast-forward '{}' to this commit", current)).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked()
+                            && crate::buttons::add_or_why(ui, off("fast-forward").as_deref(), egui::Button::new(format!("\u{E6A6} Fast-forward '{}' to this commit", current))).on_hover_text("Fast-forward merge current branch to this commit (git merge --ff-only)").clicked()
                         {
                             requested_action = Some(GraphAction::FastForward(row.hash.clone()));
                             crate::popup::close(ui);
@@ -3609,7 +3615,7 @@ pub fn render_graph_canvas(
                                 });
                                 if short_name == current
                                     && ahead_of_branch
-                                    && ui.button(format!("\u{E6A6} Fast-forward '{}' to '{}'", current, rb.name)).on_hover_text("Align local branch with remote commits").clicked()
+                                    && crate::buttons::add_or_why(ui, off("fast-forward").as_deref(), egui::Button::new(format!("\u{E6A6} Fast-forward '{}' to '{}'", current, rb.name))).on_hover_text("Align local branch with remote commits").clicked()
                                 {
                                     requested_action = Some(GraphAction::FastForward(crate::branch_menu::branch_revision(repo, &rb.name, true)));
                                     crate::popup::close(ui);
@@ -3639,7 +3645,9 @@ pub fn render_graph_canvas(
                     // with why when it is not on the branch (or not known yet).
                     let to_drop: Vec<String> = vec![row.hash.clone()];
                     let drop_shown = repo.branch.is_some() && maybe_on_branch;
-                    let drop_why_not = if drop_shown {
+                    let drop_why_not = if let Some(why) = off("drop the commit").filter(|_| drop_shown) {
+                        Some(why)
+                    } else if drop_shown {
                         let answers: Vec<Option<bool>> = to_drop
                             .iter()
                             .map(|hash| if hash == "WORKTREE" { Some(false) } else { on_head(hash) })
@@ -3677,11 +3685,11 @@ pub fn render_graph_canvas(
                         && !contained
                         && !is_stash_row
                     {
-                        if ui.button(format!("\u{E280} Merge into '{}'", current)).clicked() {
+                        if crate::buttons::add_or_why(ui, off("merge").as_deref(), egui::Button::new(format!("\u{E280} Merge into '{}'", current))).clicked() {
                             requested_action = Some(GraphAction::Merge(row.hash.clone()));
                             crate::popup::close(ui);
                         }
-                        if ui.button(format!("\u{E026} Rebase '{}' onto this", current)).clicked() {
+                        if crate::buttons::add_or_why(ui, off("rebase").as_deref(), egui::Button::new(format!("\u{E026} Rebase '{}' onto this", current))).clicked() {
                             requested_action = Some(GraphAction::Rebase(row.hash.clone()));
                             crate::popup::close(ui);
                         }
@@ -3697,27 +3705,29 @@ pub fn render_graph_canvas(
                             .rows
                             .iter()
                             .any(|row| row.parents.len() > 1 && selection.contains(&row.hash));
-                        if ui.button(format!("\u{E830} Cherry-Pick {} commit(s)...", selection.len())).clicked() {
+                        if crate::buttons::add_or_why(ui, off("cherry-pick").as_deref(), egui::Button::new(format!("\u{E830} Cherry-Pick {} commit(s)...", selection.len()))).clicked() {
                             requested_action = Some(GraphAction::CherryPick(selection.clone()));
                             crate::popup::close(ui);
                         }
                         let revert_label = format!("\u{E08A} Revert {} commit(s){}", selection.len(), if has_merge { "..." } else { "" });
-                        if ui.button(revert_label).clicked() {
+                        if crate::buttons::add_or_why(ui, off("revert").as_deref(), egui::Button::new(revert_label)).clicked() {
                             requested_action = Some(GraphAction::Revert(selection.clone()));
                             crate::popup::close(ui);
                         }
                     }
                     // Reset moves the branch checked out: with none (HEAD detached) it is off, and says
-                    // why (interface review 0.33, B6). Not while a rebase or another operation is
-                    // stopped there: `git reset HEAD^` at an `edit` stop is how a commit is split.
-                    let reset_why = (repo.branch.is_none() && repo.operation.is_none())
-                        .then_some("HEAD is detached: check out a branch to reset it");
+                    // why (interface review 0.33, B6). Nor while an operation is stopped, which git
+                    // would forget; but at a rebase's `edit`, `git reset HEAD^` is how a commit is split.
+                    let reset_why = crate::branch_menu::off_but_at_an_applied_step(repo, "reset").or(
+                        (repo.branch.is_none() && repo.operation.is_none())
+                            .then(|| "HEAD is detached: check out a branch to reset it".to_string()),
+                    );
                     let reset_title = format!(
                         "\u{E038} {}",
                         labels::reset_to_here(repo.branch.as_deref().unwrap_or("HEAD"))
                     );
                     if !is_stash_row {
-                    crate::buttons::ui_or_why(ui, reset_why, |ui| {
+                    crate::buttons::ui_or_why(ui, reset_why.as_deref(), |ui| {
                         ui.menu_button(reset_title, |ui| {
                             if ui.button(labels::SOFT_RESET).on_hover_text("git reset --soft: the changes of the commits after it stay staged").clicked() {
                                 requested_action = Some(GraphAction::Reset { hash: row.hash.clone(), mode: "soft".into() });
@@ -3747,9 +3757,9 @@ pub fn render_graph_canvas(
                     }
                     if maybe_on_branch
                         && ui
-                            .add_enabled(on_branch, egui::Button::new("\u{E026} Interactive rebase from here..."))
+                            .add_enabled(on_branch && repo.operation.is_none(), egui::Button::new("\u{E026} Interactive rebase from here..."))
                             .on_hover_text("Reorder, reword, squash or drop the commits from this one to HEAD")
-                            .on_disabled_hover_text(CHECKING_ON_HEAD)
+                            .on_disabled_hover_text(off("rebase").unwrap_or_else(|| CHECKING_ON_HEAD.to_string()))
                             .clicked()
                     {
                         requested_action = Some(GraphAction::InteractiveRebase(row.hash.clone()));
@@ -3775,16 +3785,17 @@ pub fn render_graph_canvas(
                     }
                     if on_branch {
                         if !repo.working.staged.is_empty() {
-                            if ui
-                                .button("\u{E2DE} Create fixup! Commit for This")
+                            // `git commit` would end a merge with it, and the merge's message is gone.
+                            let no_fixup = crate::branch_menu::off_but_at_an_applied_step(repo, "commit for another one");
+                            let no_fixup = no_fixup.as_deref();
+                            if crate::buttons::add_or_why(ui, no_fixup, egui::Button::new("\u{E2DE} Create fixup! Commit for This"))
                                 .on_hover_text("Commit the staged changes as a fixup of this commit (git commit --fixup)")
                                 .clicked()
                             {
                                 requested_action = Some(GraphAction::CreateFixupCommit(row.hash.clone()));
                                 crate::popup::close(ui);
                             }
-                            if ui
-                                .button("\u{E466} Create squash! Commit for This...")
+                            if crate::buttons::add_or_why(ui, no_fixup, egui::Button::new("\u{E466} Create squash! Commit for This..."))
                                 .on_hover_text("Commit the staged changes as a squash of this commit, with a message (git commit --squash)")
                                 .clicked()
                             {
@@ -3792,8 +3803,7 @@ pub fn render_graph_canvas(
                                 crate::popup::close(ui);
                             }
                         }
-                        if ui
-                            .button("\u{E2DE} Autosquash Rebase from Here...")
+                        if crate::buttons::add_or_why(ui, off("rebase").as_deref(), egui::Button::new("\u{E2DE} Autosquash Rebase from Here..."))
                             .on_hover_text("Rebase onto parent with automatic fixup! and squash! melding")
                             .clicked()
                         {

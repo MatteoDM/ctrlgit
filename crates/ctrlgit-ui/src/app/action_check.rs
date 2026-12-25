@@ -292,11 +292,11 @@ impl HalfDone {
         if let Some(stash) = self.stash.as_ref().filter(|_| written == 0) {
             parts.push(format!("Your own changes are kept in the stash {stash}."));
         } else if self.stash.is_none() && repo.stashes.len() > self.before.stashes {
-            parts.push(
-                "git had already saved your changes in a stash (stash@{0}) and had not finished \
-                 putting the files back: your changes are both in the stash and in the files."
-                    .to_string(),
-            );
+            parts.push(format!(
+                "git had already saved your changes in a stash and had not finished putting \
+                     the files back. {}",
+                ctrlgit_core::ops::IN_THE_STASH
+            ));
         }
         if !half_updated.is_empty() {
             let (submodule, stays, it, its) = match half_updated.as_slice() {
@@ -733,9 +733,10 @@ mod tests {
         assert_eq!(
             stopped.left(&after).as_deref(),
             Some(
-                "Stash cancelled: git had already saved your changes in a stash (stash@{0}) and \
-                 had not finished putting the files back: your changes are both in the stash and \
-                 in the files."
+                "Stash cancelled: git had already saved your changes in a stash and had not finished \
+                 putting the files back. What was saved is whole only in the stash (stash@{0}): in \
+                 the files it may be gone, or there in part. Do not drop the stash before you have \
+                 applied it."
             )
         );
     }

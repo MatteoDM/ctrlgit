@@ -153,6 +153,9 @@ pub enum InspectorAction {
     },
     /// Skip the commit the rebase, cherry-pick or revert stopped at.
     SkipOperation(String),
+    /// At a stop of a rebase whose commit is in the branch: what is staged committed with this
+    /// message, the rebase left where it is (a commit split in two).
+    CommitAtTheStop(String),
     AbortOperation(String),
     /// Stage these conflicted files as they are on disk.
     MarkResolved(Vec<String>),

@@ -245,7 +245,25 @@ pub fn unstage_files(root: &str, paths: &[String]) -> AppResult<()> {
     git_exec_paths(root, &["reset", "HEAD"], &literal_pathspecs(paths))
 }
 
+/// Takes everything out of the index, the files as they are. While an operation is stopped only the
+/// staged files, named one by one: a bare `git reset` forgets the merge, cherry-pick or revert, and
+/// takes the files in conflict for resolved. One git process more, there alone.
 pub fn unstage_all(root: &str) -> AppResult<()> {
+    if stopped_operation(root).is_some() {
+        let unmerged: std::collections::HashSet<String> =
+            get_unresolved_conflict_paths(root)?.into_iter().collect();
+        let staged: Vec<String> = super::replay::staged_files(root)?
+            .into_iter()
+            .filter(|path| !unmerged.contains(path))
+            .collect();
+        if !staged.is_empty() {
+            return unstage_files(root, &staged);
+        }
+        // With no commit yet (a `git am` there) nothing was read, and a bare reset ends no patch.
+        if super::submodule::head_of(root).is_some() {
+            return Ok(());
+        }
+    }
     // Without `HEAD`: `git reset HEAD` fails before the first commit, a bare reset empties
     // the index there.
     git_exec(root, &["reset"])?;
@@ -1326,8 +1344,34 @@ pub fn discard_all_asked(root: &str, shown: &WorkingTreePreview) -> AppResult<Di
 
 fn discard_all_as(root: &str, shown: Option<&WorkingTreePreview>) -> AppResult<Discarded> {
     let everything = [".".to_string()];
-    let discarded =
-        super::working_tree_guard::plan_changes_in(root, true, &everything)?.run(shown)?;
+    let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root)).map(|dirs| dirs.git_dir);
+    let picks = || {
+        crate::git::gitdir::detect_operation(Path::new(root))
+            .filter(|kind| matches!(kind.as_str(), "cherry-pick" | "revert"))
+    };
+    let at_a_commit = || {
+        git_dir.as_ref().is_some_and(|git_dir| {
+            ["CHERRY_PICK_HEAD", "REVERT_HEAD"]
+                .iter()
+                .any(|head| git_dir.join(head).exists())
+        })
+    };
+    let (stopped, was_at_a_commit) = (picks(), at_a_commit());
+    let discarded = super::working_tree_guard::plan_changes_in(root, true, &everything)?.run(shown);
+    // The reset ends a cherry-pick or a revert of one commit; of several, git keeps the list of the
+    // commits left, and an *Abort* days later would throw away what was staged since. Ended here,
+    // as the question says: the commits already made stay. Not when nothing was discarded.
+    let done = matches!(discarded, Ok(_) | Err(AppError::PartlyDone(_)))
+        || (was_at_a_commit && !at_a_commit());
+    if let Some(kind) = stopped.filter(|_| done)
+        && picks().as_deref() == Some(kind.as_str())
+    {
+        let ended = git_exec(root, &[kind.as_str(), "--quit"]);
+        if discarded.is_ok() {
+            ended?;
+        }
+    }
+    let discarded = discarded?;
     let embedded = super::nested::embedded_left(root, &everything);
     let binned = discarded.binned();
     let (put_back, anything_else) = super::submodule::put_back_discarded_submodules_in(
@@ -1387,6 +1431,11 @@ fn commit_with(
     gpg_sign: Option<bool>,
     extra: &[&str],
 ) -> AppResult<()> {
+    // A commit is how a merge ends, and a step of a rebase; an amend there takes a revert's changes
+    // into the commit before it, or a rebase's step into the one it follows.
+    if amend {
+        refuse_but_at_an_applied_step(root, "amend the last commit")?;
+    }
     let mut args = vec!["commit", "--cleanup=whitespace", "-m", message];
     args.extend_from_slice(extra);
     if amend {
@@ -1421,6 +1470,7 @@ pub(super) fn has_staged_changes(root: &str) -> bool {
 /// user's back.
 pub fn create_fixup_commit(root: &str, target_hash: &str) -> AppResult<String> {
     not_an_option(target_hash, "revision")?;
+    refuse_but_at_an_applied_step(root, "commit for another one")?;
     if !has_staged_changes(root) {
         return Err(AppError::General(
             "Nothing is staged: stage the changes that belong in the fixup commit first."
@@ -1441,6 +1491,7 @@ pub fn create_squash_commit(
     custom_message: Option<&str>,
 ) -> AppResult<String> {
     not_an_option(target_hash, "revision")?;
+    refuse_but_at_an_applied_step(root, "commit for another one")?;
     if !has_staged_changes(root) {
         return Err(AppError::General(
             "Nothing is staged: stage the changes that belong in the squash commit first."

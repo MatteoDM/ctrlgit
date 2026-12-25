@@ -4304,6 +4304,7 @@ Right-click for options",
             stashes_collapsing.set_open(state.stashes_open);
         }
         let mut add_stash_clicked = false;
+        let no_stash = crate::branch_menu::stash_off(repo);
         let mut stashes_title_clicked = false;
         let any_stash_muted = state.hide_stashes || !state.muted_stashes.is_empty();
         let eye_state = Some((
@@ -4317,7 +4318,10 @@ Right-click for options",
                 Codicon::Stash,
                 "STASHES",
                 Some(repo.stashes.len()),
-                &[HeaderButton::add("Stash changes...")],
+                &[HeaderButton {
+                    disabled: no_stash.as_deref(),
+                    ..HeaderButton::add("Stash changes...")
+                }],
                 eye_state,
             );
             add_stash_clicked |= header.add_clicked;
@@ -4791,11 +4795,18 @@ fn submodule_menu(
     } else {
         format!("\u{E20C} Initialize {name}")
     };
+    // Moved to another commit, a merge in it is forgotten and a rebase loses commits.
+    let no_update = sub.operation.as_deref().map(|kind| {
+        format!(
+            "{} is in progress in it: open it and Continue or Abort it first",
+            ctrlgit_core::ops::an_operation(kind)
+        )
+    });
     entry(
         ui,
-        true,
+        no_update.is_none(),
         &update_label,
-        None,
+        no_update.as_deref(),
         SidebarAction::UpdateSubmodule {
             path: sub.path.clone(),
             recursive: config.submodules_recurse,
@@ -4803,9 +4814,9 @@ fn submodule_menu(
     );
     entry(
         ui,
-        true,
+        no_update.is_none(),
         &format!("\u{E1AC} Update {name} from Its Remote Branch"),
-        None,
+        no_update.as_deref(),
         SidebarAction::UpdateSubmoduleFromRemote(sub.path.clone()),
     );
     entry(

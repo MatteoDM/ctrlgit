@@ -548,6 +548,35 @@ want of one, then one could not mount its image; built again, it did.
 
 *Matteo, 21/12/2026 (Actions from 0.35) and 25/12/2026 (0.35.0 waited for macOS; the tests run once).*
 
+## D32 — A stopped operation is ended only by Continue, Skip or Abort
+
+While a merge, rebase, cherry-pick, revert or `git am` is stopped, what would end it by the way, start another one over it
+or put its files aside is refused before git runs, and says how to get out: *A merge is in progress: Continue or Abort it
+first, then stash*. So for a stash (of everything, of what is staged, of chosen files), a reset, a pull, a merge, a
+fast-forward, a rebase, a drop, a cherry-pick, a revert, a patch applied as a commit, an amend and a `fixup!` or `squash!`
+commit, as already for a checkout; and for the update of a submodule with one stopped in it. *Unstage All* takes the files
+out of the index and leaves the operation. One check in the core (`ops/in_progress.rs`), the menus and the palette saying
+the same before the click; `tests/history_moves.rs` fails when a command that moves the history skips it.
+
+Three things are not refused. A **bisect** is made of checkouts and stops nothing. **Between two commits of a series** of
+cherry-picks or reverts a stash runs: git forgets nothing, and says itself to stash the changes in the way of the next one (whose
+*Continue* CtrlGit refuses, as git would leave that commit out).
+At a **stop of a rebase whose commit is already in the branch** (an `edit`, a `break`, an `exec` that failed, a commit made
+by hand at a conflict; never a `squash` or a `fixup` in conflict) a reset, an amend and a commit run: that is what the
+stop is for, `git reset HEAD^` is how a commit is split, and git forgets nothing there. *Discard all changes* ends a
+merge, a cherry-pick or a revert because its question says so.
+
+Why: `git reset`, `git stash` and a rebase with an autostash forget a merge, a cherry-pick or a revert and say nothing;
+the commit made after has one parent, or the wrong author, and at a conflict of a rebase the commit it stopped at leaves
+the branch at the next *Continue* (roots R5 and R6 of `docs/reviews/PIANO_PER_RADICI.md`).
+
+Rejected: asking (one more question answered without reading); git's own behaviour, which is silent; refusing at an
+`edit` stop too (the guide's way to split a commit would be gone).
+
+Cost: stricter than git: a stash in the middle of a merge, or of a rebase stopped to edit, needs a terminal.
+
+*Matteo, 24/12/2026 (plan by roots, question 3; phase 1 of the 0.36).*
+
 ## Open questions
 
 - **Q1** — Why is every HTTP request a `curl` process rather than a Rust HTTP client in the process? Each request pays

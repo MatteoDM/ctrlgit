@@ -2630,3 +2630,25 @@ un'offerta solo dove l'offerta c'è.
 Test: `sync_cancel__what_git_started_gets_the_time_to_remove_its_lock` e i due vicini in `git/exec.rs`,
 `operation_stale_lock_file__*` in `tests/interrupted_ops.rs`,
 `operation_stale_lock_file__e2e_a_submodules_lock_is_offered_for_removal`.
+
+### 67. Un'operazione ferma chiusa per sbaglio (fase 1 del piano per radici, 25/12/2026)
+
+**git** (2.35.8 e 2.56, uguali salvo dove detto), con un merge, un cherry-pick o un revert fermo e il conflitto risolto:
+`git reset` (anche `--mixed HEAD~1`, e con un cherry-pick o un revert `--soft` e `--keep`), `git stash`, `git stash
+--staged`, `git reset --hard` e un `git rebase` con `rebase.autoStash` **dimenticano l'operazione e non lo dicono**; `git
+commit --fixup` la conclude con il suo messaggio. `git reset HEAD -- <percorsi>` la lascia. Di una serie di commit resta
+`sequencer/todo`: l'operazione sembra ancora ferma, e *Abort* va indietro da lì. Con un rebase fermo niente la chiude, ma
+dopo uno stash o un reset il *Continue* lascia fuori il commit, in silenzio. `git rebase --skip` a una fermata `edit`
+tiene il commit e fa `reset --hard`. `git am` avviato dentro un rebase è l'operazione su cui git agisce.
+
+**CtrlGit, prima**: faceva lo stesso, e in qualche punto diceva il contrario (*Skipped commit*, *All conflicts resolved*,
+*both in the stash and in the files*).
+
+**Ora** (decisione D32): si rifiuta prima di git, con la via d'uscita; un controllo solo, `ops/in_progress.rs`. A una
+fermata il cui commit è già nel ramo (`edit`, `break`, un `exec` fallito) *Reset*, *Amend* e commit restano: è come si
+divide un commit. Un bisect non ferma niente.
+
+**Regola**: un comando che muove la storia passa da `refuse_during_an_operation`, o sta fra le eccezioni motivate di
+`tests/history_moves.rs`.
+
+Test: `tests/operation_in_progress.rs`, `app/e2e_tests/stopped_operation.rs`, `tests/history_moves.rs`.

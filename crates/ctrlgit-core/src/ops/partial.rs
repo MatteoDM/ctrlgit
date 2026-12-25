@@ -224,6 +224,15 @@ fn left_behind(
 /// only in part: [`is_partly_done`].
 const CHECKOUT_LEFT_FILES: &str = " could not be updated: another program may have ";
 const STASH_SAVED: &str = "The stash was saved, but git could not clean ";
+/// Where the changes are once git saved a stash and was stopped, or stopped by itself, before it had
+/// put the files back. Never that all the changes are there: a stash of chosen files, of what is
+/// staged or without the untracked files saves only those.
+pub const IN_THE_STASH: &str = "What was saved is whole only in the stash (stash@{0}): in the files \
+     it may be gone, or there in part. Do not drop the stash before you have applied it.";
+
+/// After [`IN_THE_STASH`], when the stash saved everything: a discard then loses nothing.
+const ALL_WAS_SAVED: &str = " All your changes were saved: to have them back, discard what is left \
+     in the files, then apply the stash.";
 /// A checkout done, whose `post-checkout` hook then failed: git exits with the hook's code.
 pub const POST_CHECKOUT_FAILED: &str = ", but the post-checkout hook failed";
 
@@ -540,9 +549,11 @@ pub(crate) fn git_message(error: &AppError) -> String {
 }
 
 /// What a `git stash push` that failed says when it saved the stash all the same: git could not
-/// clean the files (`error`, git's message), so the changes are both in the stash and in the
-/// files, and trying again would stash them twice.
-pub(crate) fn stash_saved_but_not_cleaned(error: &str) -> AppError {
+/// clean the files (`error`, git's message). The stash has every change; the files may still have
+/// some, as git stops at the first one it cannot put back, or goes on past it: which is not known
+/// here, and never promised ([`IN_THE_STASH`]). `everything`: the stash was of all the changes,
+/// untracked files too, so what is left in the files may be discarded.
+pub(crate) fn stash_saved_but_not_cleaned(error: &str, everything: bool) -> AppError {
     let files = files_git_could_not_update(error);
     let what = if files.is_empty() {
         let reason = error
@@ -555,7 +566,8 @@ pub(crate) fn stash_saved_but_not_cleaned(error: &str) -> AppError {
         format!("{} (in use by another program)", named(&files))
     };
     AppError::PartlyDone(format!(
-        "{STASH_SAVED}{what}: your changes are both in the stash and in the files."
+        "{STASH_SAVED}{what}. {IN_THE_STASH}{}",
+        if everything { ALL_WAS_SAVED } else { "" }
     ))
 }
 
@@ -631,8 +643,11 @@ Switched to branch 'other'
         assert!(message(5).contains("'f1', 'f2', 'f3' and 2 more files could not"));
         assert!(is_partly_done(&format!("Checkout failed: {}", message(2))));
         assert!(is_partly_done(
-            &stash_saved_but_not_cleaned("fatal: Could not reset index file to revision 'HEAD'.")
-                .to_string()
+            &stash_saved_but_not_cleaned(
+                "fatal: Could not reset index file to revision 'HEAD'.",
+                true
+            )
+            .to_string()
         ));
         assert!(!is_partly_done(
             "Checkout failed: Git error: pathspec 'x' did not match"
@@ -672,9 +687,12 @@ Switched to branch 'other'
     #[test]
     fn a_stash_saved_without_a_file_named_gives_gits_reason() {
         assert_eq!(
-            stash_saved_but_not_cleaned("\nfatal: Could not reset index file to revision 'HEAD'.")
-                .to_string(),
-            "The stash was saved, but git could not clean the working tree (fatal: Could not reset index file to revision 'HEAD'.): your changes are both in the stash and in the files."
+            stash_saved_but_not_cleaned(
+                "\nfatal: Could not reset index file to revision 'HEAD'.",
+                false
+            )
+            .to_string(),
+            "The stash was saved, but git could not clean the working tree (fatal: Could not reset index file to revision 'HEAD'.). What was saved is whole only in the stash (stash@{0}): in the files it may be gone, or there in part. Do not drop the stash before you have applied it."
         );
     }
 }

@@ -18,6 +18,7 @@ pub fn stash_push_with_options(
     include_untracked: bool,
     message: Option<&str>,
 ) -> AppResult<()> {
+    refuse_a_stash_during_an_operation(root)?;
     let unresolved = get_unresolved_conflict_paths(root)?;
     if !unresolved.is_empty() {
         return Err(AppError::GitError(format!(
@@ -62,7 +63,10 @@ pub fn stash_push_with_options(
         // Saved, then the files could not be cleaned (one in use by another program): said, so
         // that trying again does not stash the changes twice.
         if latest_stash(root).is_ok_and(|now| now.trim() != previous_stash.trim()) {
-            return Err(stash_saved_but_not_cleaned(&git_message(&error)));
+            return Err(stash_saved_but_not_cleaned(
+                &git_message(&error),
+                !has_paths && !staged && include_untracked,
+            ));
         }
         return Err(needs_newer_git(
             root,

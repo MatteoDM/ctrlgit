@@ -1,0 +1,411 @@
+//! While a merge, a rebase, a cherry-pick, a revert or a patch is stopped, what would end it or
+//! start another one is off and says why (decision D32); and what *Skip*, *Continue* and *Abort*
+//! say is what they do.
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
+use super::*;
+
+fn operation(app: &CtrlGitApp) -> Option<&str> {
+    app.repo_state.as_ref()?.operation.as_deref()
+}
+
+fn quiet(app: &CtrlGitApp) -> bool {
+    app.reads_pending == 0 && jobs_and_their_refresh_done(app) && !app.git_action_running()
+}
+
+/// `main` with three commits (`one.txt`, `two.txt`, `three.txt`) over a `base.txt`.
+fn three_commits(area: &Path) -> PathBuf {
+    let repo = area.join("three");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "t"]);
+    git(&repo, &["config", "user.email", "t@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    for name in ["base", "one", "two", "three"] {
+        commit(&repo, name);
+    }
+    repo
+}
+
+fn commit(repo: &Path, name: &str) {
+    let file = format!("{name}.txt");
+    fs::write(repo.join(&file), format!("{name}\n")).unwrap();
+    git(repo, &["add", &file]);
+    git(repo, &["commit", "-q", "-m", name]);
+}
+
+/// [`three_commits`], a rebase stopped to edit `one`.
+fn stopped_to_edit(area: &Path) -> PathBuf {
+    let repo = three_commits(area);
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rebase", "-i", "HEAD~3"])
+        .env("GIT_SEQUENCE_EDITOR", "sed -i.bak -e 1s/^pick/edit/")
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    fs::write(repo.join("notes.txt"), "a change of its own\n").unwrap();
+    repo
+}
+
+fn on_the_working_tree(d: &mut Driver) {
+    d.app.selected_hashes = ["WORKTREE".to_string()].into_iter().collect();
+    d.settle();
+}
+
+fn subjects(repo: &Path) -> String {
+    git_stdout(repo, &["log", "--format=%s"])
+        .trim()
+        .replace('\n', " ")
+}
+
+#[test]
+fn operation_banner__e2e_what_would_end_a_merge_is_off_with_the_reason() {
+    run_isolated!(
+        "operation_banner__e2e_what_would_end_a_merge_is_off_with_the_reason",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            fs::write(repo.join("conflict.txt"), "before\nboth\nafter\n").unwrap();
+            git(&repo, &["add", "conflict.txt"]);
+            fs::write(repo.join("mine.txt"), "mine\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge", |app| operation(app) == Some("merge"));
+            d.settle();
+            // The toolbar's *Stash*, dimmed: its reason is its description.
+            assert!(
+                d.has("A merge is in progress: Continue or Abort it first, then stash"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.click_label("Stash");
+            assert_eq!(git_stdout(&repo, &["stash", "list"]), "");
+            let context = d.app.palette_context();
+            for command in [
+                PaletteCommand::StashSave,
+                PaletteCommand::StashStaged,
+                PaletteCommand::MergeIntoCurrent,
+                PaletteCommand::RebaseCurrentOnto,
+                PaletteCommand::AmendLastCommit,
+            ] {
+                assert_eq!(
+                    command.unavailable(&context),
+                    Some("Finish or abort the operation in progress first"),
+                    "{command:?}"
+                );
+            }
+            let remote = PaletteContext {
+                has_remotes: true,
+                has_upstream: true,
+                ..context
+            };
+            for command in [PaletteCommand::Pull, PaletteCommand::PullFrom] {
+                assert!(command.unavailable(&remote).is_some(), "{command:?}");
+            }
+            // The commit's own menu, from its row.
+            let head = head_hash(&repo);
+            let row = d
+                .commit_row(&head[..7], "current change")
+                .expect("the row of HEAD");
+            d.click_with(row, PointerButton::Secondary);
+            for label in [
+                "Create fixup! Commit for This",
+                "Create squash! Commit for This...",
+                "Revert 1 commit(s)",
+                "Cherry-Pick 1 commit(s)...",
+                "Reset 'main' to Here",
+            ] {
+                let shown = d
+                    .visible_labels()
+                    .into_iter()
+                    .find(|shown| shown.ends_with(label))
+                    .unwrap_or_else(|| panic!("{label}: {:?}", d.visible_labels()));
+                assert_eq!(d.enabled(&shown), Some(false), "{label}");
+            }
+            d.key(Key::Escape, Modifiers::default());
+            // The double of the toolbar's button, reached from code: refused, the merge there.
+            d.app.quick_stash();
+            d.run_until("the refusal", |app| {
+                status_text(app).contains("Continue or Abort it first, then stash") && quiet(app)
+            });
+            assert!(repo.join(".git/MERGE_HEAD").exists());
+            assert_eq!(git_stdout(&repo, &["stash", "list"]), "");
+            // Unstage All takes the files out of the index, and the merge stays.
+            d.app.execute_palette_command(PaletteCommand::UnstageAll);
+            d.run_until("unstaged", |app| {
+                status_text(app).contains("nstaged") && quiet(app)
+            });
+            assert!(repo.join(".git/MERGE_HEAD").exists());
+            assert_eq!(operation(&d.app), Some("merge"));
+            assert_eq!(git_stdout(&repo, &["diff", "--cached", "--name-only"]), "");
+        }
+    );
+}
+
+/// The same entries with nothing in progress: on.
+#[test]
+fn operation_banner__e2e_with_nothing_in_progress_the_same_entries_run() {
+    run_isolated!(
+        "operation_banner__e2e_with_nothing_in_progress_the_same_entries_run",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["add", "-A"]);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let context = d.app.palette_context();
+            for command in [
+                PaletteCommand::StashSave,
+                PaletteCommand::StashStaged,
+                PaletteCommand::AmendLastCommit,
+                PaletteCommand::MergeIntoCurrent,
+            ] {
+                assert_eq!(command.unavailable(&context), None, "{command:?}");
+            }
+            d.click_label("Stash");
+            d.run_until("the stash", |app| {
+                app.repo_state.as_ref().is_some_and(|r| r.changes == 0) && quiet(app)
+            });
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
+        }
+    );
+}
+
+/// *Edit*, *Mixed Reset* to the commit before, a commit for each half, *Continue Rebase*: the way
+/// the guide says, all in the window.
+#[test]
+fn operation_skip__e2e_is_off_at_an_edit_stop_and_the_commit_is_split_there() {
+    run_isolated!(
+        "operation_skip__e2e_is_off_at_an_edit_stop_and_the_commit_is_split_there",
+        |area| {
+            let repo = stopped_to_edit(area);
+            let stopped = git_stdout(&repo, &["rev-parse", "--short", "HEAD"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the stop", |app| operation(app) == Some("rebase"));
+            on_the_working_tree(&mut d);
+            let skip = format!("Skip commit {}", stopped.trim());
+            assert_eq!(d.enabled(&skip), Some(false), "{:?}", d.visible_labels());
+            assert_eq!(
+                PaletteCommand::SkipCommit.unavailable(&d.app.palette_context()),
+                Some("Nothing to skip: this commit is already in the branch. Continue goes on")
+            );
+            const COMMIT: &str = "Commit staged changes, stay here";
+            assert_eq!(d.enabled(COMMIT), Some(false), "nothing staged");
+            // The reset of a split, as the commit's menu runs it.
+            let before = git_stdout(&repo, &["rev-parse", "HEAD~1"]);
+            git(&repo, &["reset", "-q", before.trim()]);
+            fs::write(repo.join("half.txt"), "half\n").unwrap();
+            git(&repo, &["add", "one.txt"]);
+            d.app.refresh_incremental();
+            d.run_until("the first half staged", |app| {
+                quiet(app)
+                    && app.repo_state.as_ref().is_some_and(|r| {
+                        r.working.staged.len() == 1
+                            && r.operation_detail.as_ref().is_some_and(|d| d.commit_split)
+                    })
+            });
+            d.settle();
+            assert!(
+                d.has_text_starting_with("Commit them first, with "),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.app.inspector_state.operation_summary = "one, first half".to_string();
+            d.settle();
+            d.click_label(COMMIT);
+            d.run_until("the first commit", |app| {
+                status_text(app).starts_with("Committed: the rebase waits") && quiet(app)
+            });
+            assert_eq!(operation(&d.app), Some("rebase"));
+            git(&repo, &["add", "half.txt"]);
+            d.app.refresh_incremental();
+            d.run_until("the second half staged", |app| {
+                quiet(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.staged.len() == 1)
+            });
+            d.app.inspector_state.operation_summary = "one, second half".to_string();
+            d.settle();
+            d.click_label(COMMIT);
+            d.run_until("the second commit", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|r| r.working.staged.is_empty())
+                    && quiet(app)
+            });
+            d.click_label("Continue Rebase");
+            d.run_until("the end", |app| operation(app).is_none() && quiet(app));
+            assert_eq!(
+                subjects(&repo),
+                "three two one, second half one, first half base"
+            );
+        }
+    );
+}
+
+#[test]
+fn operation_abort__e2e_the_question_names_the_commits_made_at_the_stop() {
+    run_isolated!(
+        "operation_abort__e2e_the_question_names_the_commits_made_at_the_stop",
+        |area| {
+            let repo = stopped_to_edit(area);
+            commit(&repo, "mine");
+            let mine = git_stdout(&repo, &["rev-parse", "--short", "HEAD"]);
+            let mut d = Driver::open(&repo);
+            d.run_until("the stop", |app| operation(app) == Some("rebase"));
+            on_the_working_tree(&mut d);
+            d.click_label("Abort Rebase");
+            d.run_until("the read", |app| app.reads_pending == 0);
+            d.settle();
+            let said = d.visible_labels().join("\n");
+            assert!(
+                said.contains("1 commit made during the rebase, beside those it replayed, goes off the branch too")
+                    && said.contains(&format!("{} mine", mine.trim())),
+                "{said}"
+            );
+            d.click_label("Abort rebase");
+            d.run_until("aborted", |app| operation(app).is_none() && quiet(app));
+            assert_eq!(subjects(&repo), "three two one base");
+        }
+    );
+}
+
+/// *Discard All* at a conflict of a rebase, then *Continue Rebase*: the commit would be left out
+/// with no word (DOMANDE-3).
+#[test]
+fn operation_continue__e2e_with_nothing_staged_asks_before_leaving_the_commit_out() {
+    run_isolated!(
+        "operation_continue__e2e_with_nothing_staged_asks_before_leaving_the_commit_out",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            git(&repo, &["merge", "--abort"]);
+            let incoming = git_stdout(&repo, &["for-each-ref", "--format=%(refname:short)"]);
+            let other = incoming.lines().find(|name| *name != "main").unwrap();
+            assert!(!git_output_ok(&repo, &["rebase", other]));
+            git(&repo, &["reset", "-q", "--hard"]);
+            fs::write(repo.join("notes.txt"), "a change of its own\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.run_until("the stop", |app| operation(app) == Some("rebase"));
+            on_the_working_tree(&mut d);
+            assert!(
+                d.has_text_starting_with("Nothing is staged for commit "),
+                "{:?}",
+                d.visible_labels()
+            );
+            let before = head_hash(&repo);
+            d.click_label("Continue Rebase");
+            d.run_until("the question", |app| app.reads_pending == 0);
+            d.settle();
+            assert_eq!(d.dialog_title().as_deref(), Some("Skip Commit"));
+            assert!(
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("leaves it out of the branch. Skip it?"))
+            );
+            d.click_label("Keep commit");
+            d.settle();
+            assert_eq!(operation(&d.app), Some("rebase"));
+            assert_eq!(head_hash(&repo), before);
+        }
+    );
+}
+
+/// *Abort* when what goes with it can't be read (a filter that fails): said, and still a choice
+/// (V5C-5).
+#[test]
+fn operation_abort__e2e_an_unreadable_working_tree_leaves_the_choice() {
+    run_isolated!(
+        "operation_abort__e2e_an_unreadable_working_tree_leaves_the_choice",
+        |area| {
+            let repo = merge_conflict_repo(area);
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge", in_merge_with_conflicts);
+            on_the_working_tree(&mut d);
+            // A filter required for a file changed on disk, which fails.
+            fs::write(
+                repo.join(".git/info/attributes"),
+                "other.dat filter=broken\n",
+            )
+            .unwrap();
+            git(&repo, &["config", "filter.broken.clean", "false"]);
+            git(&repo, &["config", "filter.broken.required", "true"]);
+            git(
+                &repo,
+                &[
+                    "update-index",
+                    "--add",
+                    "--cacheinfo",
+                    "100644",
+                    "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391",
+                    "other.dat",
+                ],
+            );
+            fs::write(repo.join("other.dat"), "changed\n").unwrap();
+            d.click_label("Abort Merge");
+            d.run_until("the read", |app| app.reads_pending == 0);
+            d.settle();
+            let said = d.visible_labels();
+            assert!(
+                said.iter()
+                    .any(|label| label.starts_with("Could not check what goes with it: work")),
+                "{said:?}"
+            );
+            assert!(d.has("Abort merge anyway"), "{said:?}");
+            assert!(!d.has("Abort merge"));
+        }
+    );
+}
+
+#[test]
+fn patch_apply__e2e_a_patch_git_could_not_apply_is_never_said_resolved() {
+    run_isolated!(
+        "patch_apply__e2e_a_patch_git_could_not_apply_is_never_said_resolved",
+        |area| {
+            let repo = three_commits(area);
+            git(&repo, &["checkout", "-q", "-b", "side"]);
+            fs::write(repo.join("base.txt"), "base\nthe fix\n").unwrap();
+            git(&repo, &["commit", "-q", "-am", "the fix"]);
+            let patch = git_stdout(&repo, &["format-patch", "-1", "--stdout"]);
+            fs::write(area.join("fix.patch"), patch).unwrap();
+            git(&repo, &["checkout", "-q", "main"]);
+            fs::write(repo.join("base.txt"), "something else\n").unwrap();
+            git(&repo, &["commit", "-q", "-am", "another line"]);
+            let file = area.join("fix.patch");
+            assert!(!git_output_ok(&repo, &["am", file.to_str().unwrap()]));
+            fs::write(repo.join("notes.txt"), "a change of its own\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.run_until("the patch", |app| operation(app) == Some("am"));
+            on_the_working_tree(&mut d);
+            let resolved = |d: &Driver| {
+                d.visible_labels()
+                    .iter()
+                    .any(|label| label.contains("onflicts resolved"))
+            };
+            assert!(
+                d.has_text_starting_with("Nothing of this patch is staged"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!resolved(&d), "{:?}", d.visible_labels());
+            // Work of the user's staged: said for what *Continue* does with it.
+            fs::write(repo.join("mine.txt"), "mine\n").unwrap();
+            git(&repo, &["add", "mine.txt"]);
+            d.app.refresh_incremental();
+            d.run_until("staged", |app| {
+                quiet(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|r| r.working.staged.len() == 1)
+            });
+            d.settle();
+            assert!(
+                d.has_text_starting_with("No conflict is left. Continue Patch commits"),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!resolved(&d), "{:?}", d.visible_labels());
+        }
+    );
+}

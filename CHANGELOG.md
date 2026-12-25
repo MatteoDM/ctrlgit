@@ -13,6 +13,42 @@ and stops if the section is missing.
 
 ## [Unreleased]
 
+### Changed
+- **A merge, a rebase, a cherry-pick, a revert or a patch that is stopped is no longer ended by something else.**
+  *Stash*, *Reset* (soft, mixed and hard), *Pull*, *Merge*, *Rebase*, *Fast-forward*, *Cherry-Pick*, *Revert*, *Apply as
+  Commit*, *Amend* and *Create fixup!* or *squash! Commit* are off while one is stopped, and say how to get out: *A merge
+  is in progress: Continue or Abort it first, then stash*. Git runs most of them, forgets the merge and says nothing: the
+  commit made after had one parent, or the wrong author. A bisect stops none of them. At a rebase's *Edit* stop *Reset*
+  and *Amend* still run, to change or split the commit.
+- **Update a submodule** waits too while a merge or a rebase is stopped inside it: it was forgotten, and *Continue* in the
+  submodule then took commits off its branch.
+
+### Added
+- **Commit staged changes, stay here**, in the panel of a rebase stopped at an *Edit*: the way to split a commit without a
+  terminal. *Continue Rebase* said it would commit those changes, then Git refused.
+
+### Fixed
+- **Unstage All during a merge, a cherry-pick or a revert** takes the files out of the staging area and leaves the
+  operation, its message and its conflicts as they were. It ended the operation without a word.
+- **Skip at a rebase's *Edit* stop** is off and says why. It kept the commit, threw your uncommitted changes away and said
+  *Skipped commit*.
+- **Abort Rebase names the commits made during the rebase beside those it replayed**, such as yours at an *Edit* stop, which
+  go off the branch with it, and says that the Reflog keeps them.
+- **Continue Rebase with nothing staged for the commit it stopped at** (after *Discard all changes*, say) asks first: the
+  commit left the branch without a word.
+- **Continue of several cherry-picks or reverts** no longer leaves out, without a word, a commit that a changed file kept from
+  starting: it names it and asks to skip it or abort.
+- **Skipping a commit set to *Reword*** no longer gives its new message to the commit before it.
+- **Discard all and end the revert** (or the cherry-pick) of several commits really ends it: *Abort Revert* was still
+  there, and later threw away what you had staged since.
+- **A stopped patch is no longer said to have its conflicts resolved** when Git had applied nothing of it, and *Apply as Commit* is refused beforehand over a file
+  with changes that the patch changes too. *Continue Patch* committed your own work with the patch's author.
+- **Abort of a patch begun during a rebase** says that the patch is aborted, not the rebase.
+- **A stash that could not put the files back** (a file open in another program, or *Cancel*) no longer says that your
+  changes are also in the files: what was saved is whole only in the stash.
+- **Abort is no longer stuck** when a filter of the repository fails on a file: the question says that what would be lost is
+  not known, and leaves the choice.
+
 ## [0.35.0] - 2026-12-25
 
 ### Changed

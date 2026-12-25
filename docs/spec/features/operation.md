@@ -37,7 +37,12 @@ go on or abort.
 - **Uses**: `operation.panel`, `operation.continue-operation`, `operation.abort`, `conflict.resolve`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_rebase_in_progress_shows_a_bar_to_resolve_or_abort_it`,
   `app/e2e_tests/rewrite.rs::e2e_a_drop_stopped_by_a_conflict_says_so_in_the_operation_panel`,
-  `app/e2e_tests/stop_view.rs::operation_panel__a_rebase_stopped_at_an_edit_or_a_break_says_no_conflict`.
+  `app/e2e_tests/stop_view.rs::operation_panel__a_rebase_stopped_at_an_edit_or_a_break_says_no_conflict`,
+  `app/e2e_tests/stopped_operation.rs::operation_banner__e2e_what_would_end_a_merge_is_off_with_the_reason`,
+  `app/e2e_tests/stopped_operation.rs::operation_banner__e2e_with_nothing_in_progress_the_same_entries_run`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_banner__nothing_else_starts_while_an_operation_is_stopped`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_banner__git_itself_forgets_a_merge_with_a_reset_or_a_stash`,
+  `crates/ctrlgit-core/tests/history_moves.rs::every_command_that_moves_the_history_goes_through_the_check_of_a_stopped_operation`.
 
 Acceptance:
 
@@ -45,6 +50,9 @@ Acceptance:
       Conflicts (1)**.
 - [ ] Once the file is marked resolved, the button reads **Continue Rebase…**.
 - [ ] A drop stopped on a conflict reads **Drop in progress**, and **Abort**'s hover speaks of the drop.
+- [ ] While it shows, what would end the operation or start another (stash, reset, pull, merge, rebase, cherry-pick,
+      revert, a patch as a commit, *Create fixup! Commit*, *Amend*) is off with the way out (decision D32); a commit and
+      a reset at an `edit` stop are not, and nothing is for a bisect.
 - [ ] With no operation and no conflict, no banner is drawn.
 - [ ] A rebase stopped at an `edit` reads *… · stopped at <hash>*, at a `break` *… · nothing to resolve*, never
       *all conflicts resolved*.
@@ -90,7 +98,11 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   into <target>*, *Rebasing <source> onto <target>*, *Dropping commits from <source>: replaying the ones after them
   onto <target>*, *Applying patch: <source>*, *Reverting <source> on <target>*, *Picking <source> onto <target>*; step
   *Commit i of n* / *Patch i of n*; the message boxes under **Message of commit <hash>** (rebase, cherry-pick, revert),
-  **Commit Message** (merge) or **Patch Commit Message**; **Skip commit <hash>** / **Skip this commit** / **Skip this
+  **Commit Message** (merge) or **Patch Commit Message**; at a stop whose commit is in the branch, **Commit staged
+  changes, stay here** (`git commit` with the message above; the rebase stays: a commit split in two is made of such
+  commits), and once `HEAD` is no longer the commit stopped at, *Commit them first, with "Commit staged changes, stay here" below, then Continue Rebase.* under the
+  staged files; for a patch, never *All conflicts resolved*, which git does not tell: *Nothing of this patch is staged: …*,
+  or *No conflict is left. Continue Patch commits the staged files as this patch, with its author and message.*; **Skip commit <hash>** / **Skip this commit** / **Skip this
   patch** (not for a merge, `operation.skip`); the lists **Conflicted Files** (*Mark all resolved*, *Open in Merge
   Editor*, *Mark resolved*), **Resolved Files** (*Restart conflicts*), **Unstaged Files** (*Stage all*); the finish
   button (**Commit and Merge**, **Continue Rebase**, **Continue Drop**, **Continue Patch**, **Continue Revert**,
@@ -150,6 +162,8 @@ Acceptance:
 - [ ] A `git rebase --continue` in a terminal that a `prepare-commit-msg` hook refuses shows the panel once read.
 - [ ] A file resolved with rerere on and resolutions recorded: the line *rerere: active (N cached)* is read with no
       read of the disk on the window's thread.
+- [ ] A patch `git am` could not apply says *Nothing of this patch is staged*, and with files staged by hand *No conflict
+      is left. Continue Patch commits the staged files as this patch, with its author and message.*
 - [ ] The banner's finish button with no summary typed, the working changes shown, keeps the file open in the centre.
 
 ### `operation.continue-operation` — Continue the operation
@@ -168,7 +182,8 @@ message typed in the panel.
   merge *Git: Commit and Merge*, otherwise *Git: Continue Rebase*, *Git: Continue Drop*, …).
 - **Offered when**: an operation is in progress and no file is left in conflict; the panel's button also needs a
   summary for a merge.
-- **Asks**: nothing.
+- **Asks**: nothing, but at a commit of a rebase with nothing in conflict and nothing staged (its changes discarded, or
+  resolved to nothing): git would leave it out of the branch without a word, so it asks what `operation.skip` asks.
 - **Plan**: a merge: `git commit --cleanup=whitespace -F -` with the typed message on standard input, or `git commit
   --no-edit` (git's `MERGE_MSG`) without one. A rebase or drop: the typed message written to `rebase-merge/message`,
   then `git rebase --continue` (`GIT_EDITOR=true`); at an `edit` stop with nothing staged, where git's continue reads
@@ -206,7 +221,9 @@ message typed in the panel.
   emptied commit: *Nothing is left to commit once the conflicts were resolved: skip this commit, or abort*; a lock
   file: *<label> failed: a Git lock file is in the way* with `operation.stale-lock-file`; a hook: its note, with
   `operation.continue-without-hooks`.
-- **Refuses**: palette: *No merge, rebase, cherry-pick or revert in progress*, *Resolve the conflicts first, then
+- **Refuses**: at a commit of a series of cherry-picks or reverts that was not applied (a changed file kept it from
+  starting, its changes were discarded, or it has nothing left to change; not one a hook refused, which waits staged): *Nothing was continued: commit <hash> is not applied (…), and git would leave
+  it out without a word. Skip it to go on without it, or Abort and start again.*; palette: *No merge, rebase, cherry-pick or revert in progress*, *Resolve the conflicts first, then
   mark them resolved*. Core, a rebase half made (`operation.abort`): *Nothing was continued: Git was stopped where this
   rebase can neither go on nor back. Abort ends it; changes Git had set aside go to the
   stash.* Handler: *A Git operation is already running*; a failure: **<label> failed: <error>** (*Commit
@@ -233,7 +250,12 @@ message typed in the panel.
   `tests/rebase_edit_stop_message.rs::operation_continue_operation__an_edit_stop_with_its_message_unchanged_keeps_the_commit`,
   `tests/rebase_edit_stop_message.rs::operation_continue_operation__changes_not_staged_at_an_edit_stop_leave_the_commit_until_git_goes_on`,
   `tests/rebase_edit_stop_message.rs::operation_continue_operation__a_hook_that_refuses_a_message_changed_at_an_edit_stop_leaves_the_stop`,
-  `crates/ctrlgit-core/tests/rebase_edit_stop_message.rs::operation_continue_operation__an_edit_stop_with_its_message_unchanged_keeps_the_commit_whatever_the_log_prints`.
+  `crates/ctrlgit-core/tests/rebase_edit_stop_message.rs::operation_continue_operation__an_edit_stop_with_its_message_unchanged_keeps_the_commit_whatever_the_log_prints`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::reset_to_commit__splits_the_commit_at_an_edit_stop`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_continue_operation__staged_after_a_squash_made_by_hand_is_committed_first`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_continue_operation__never_leaves_out_a_commit_of_a_series_in_silence`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_continue_operation__a_series_of_reverts_a_hook_stopped_goes_on`,
+  `app/e2e_tests/stopped_operation.rs::operation_continue__e2e_with_nothing_staged_asks_before_leaving_the_commit_out`.
 
 Acceptance:
 
@@ -248,6 +270,10 @@ Acceptance:
       continue*.
 - [ ] The palette shows *Git: Commit and Merge* during a merge, *Git: Continue Rebase* during a rebase, and is
       dimmed with *Resolve the conflicts first, then mark them resolved* while a file is in conflict.
+- [ ] *Discard all changes* at a conflict of a rebase, then **Continue Rebase**: asks **Skip Commit** first; **Keep
+      commit** leaves the rebase where it was.
+- [ ] At an `edit` stop, after a reset to the commit before, with something staged: refused with *Commit them, then
+      Continue*; once committed it goes on.
 - [ ] A second Continue while the first runs says *A Git operation is already running*.
 - [ ] With every Git from 2.39, a rebase step a `prepare-commit-msg` hook refused is committed once by Continue after
       the hook is gone, also after a `git rebase --continue` refused in a terminal, and with a fix staged on a file
@@ -306,18 +332,26 @@ goes on with the next one.
 - **Commands**: `PaletteCommand::SkipCommit` (*Git: Skip the Commit the Operation Stopped At…*; during a rebase *Git:
   Skip the Commit the Rebase Stopped At…*; while patches are applied, *Git: Skip Patch…*, targeted review of 0.33,
   minor 16).
-- **Offered when**: a rebase, cherry-pick, revert or `am` is in progress (not a merge).
+- **Offered when**: a rebase, cherry-pick, revert or `am` is in progress (not a merge). Off, with the reason, at a stop
+  of a rebase whose commit is already in the branch (`ops::step_applied`: an `edit`, a `break`, an `exec` that failed, or
+  a commit made by hand at a conflict; never a `squash` or `fixup` in conflict, for which git writes the files of an `edit`
+  too): *Nothing to skip: commit <hash> is already in the branch. Continue goes on and keeps it (Continue without hooks,
+  when one refused it); to take it out, reset to the
+  commit before it, then Continue*; and for a rebase half made.
 - **Asks**: **Skip Commit**: *Skip commit <hash> and go on with the <rebase|drop|cherry-pick|revert>? Its changes, and
   how you resolved its conflicts, are dropped.* (*Skip this commit …* without a hash); then what goes with it that is
   not the commit's, as `operation.abort`; **Keep commit** (or `Esc`) and **Skip commit**. For `am`, **Skip Patch**:
   *Skip this patch and go on with the next one? Its changes, and how you resolved its conflicts, are dropped.*, **Keep
-  patch** and **Skip patch**; the link's hover says *Drop this patch …*.
+  patch** and **Skip patch**; the link's hover says *Drop this patch …*. Asked by *Continue* too when nothing is staged for
+  the commit a rebase stopped at: *Nothing is staged for commit <hash>: going on with the rebase leaves it out of the
+  branch. Skip it?*
 - **Plan**: `git rebase --skip`, `git cherry-pick --skip`, `git revert --skip` or `git am --skip` (`GIT_EDITOR=true`;
   a drop keeps `GIT_REFLOG_ACTION=ctrlgit-drop`). A rebase step a hook or a failed signature refused, which git before
   2.56 puts back at the top of the todo list (where `--skip` alone picks it again, and the hook stops it again), has
   its line taken off the todo list first: only that step, recognized as `operation.continue-operation` does (nothing
   staged needed), never a second pick of the same commit next. Left to git: with Git 2.39, after a `git rebase
-  --continue` refused in a terminal, the step is not recognized and `--skip` picks it again.
+  --continue` refused in a terminal, the step is not recognized and `--skip` picks it again. The reword of a commit
+  skipped goes with it (its `exec` line is taken off the todo list), or it would amend the commit before.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
 - **Danger**: Destructive, because the commit's changes and their resolution are dropped, and with them the changes
   `operation.abort` names, which go to the bin first; always asked. Refused as `operation.continue-operation` where a
@@ -327,8 +361,9 @@ goes on with the next one.
 - **After**: **Skipped commit <hash>** (*Skipped this commit*, *Skipped this patch*); the next stop, if any, is shown: with the merge tool
   open on the skipped commit's file, the tool goes to the next stop's first conflicted file (it stays on that file
   when it is in conflict again, with the new conflict), beside the panel or filling the window.
-- **Refuses**: palette: *No rebase, cherry-pick or revert stopped at a commit*. Core: *A <kind> has no commit to
-  skip.*; a failure: **Could not skip commit <hash>: <error>**.
+- **Refuses**: palette: *No rebase, cherry-pick or revert stopped at a commit*, *Nothing to skip: this commit is already
+  in the branch. Continue goes on*, *There is nothing to continue: Abort ends it*. Core: *A <kind> has no commit to
+  skip.*, and *Nothing to skip: …* as above; a failure: **Could not skip commit <hash>: <error>**.
 - **Uses**: `operation.panel`.
 - **Tested by**: `crates/ctrlgit-core/tests/leaving_an_operation.rs::operation_skip__one_that_stops_at_the_next_commit_is_no_failed_discard`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_skip__looks_at_what_it_goes_back_to`,
@@ -344,13 +379,21 @@ goes on with the next one.
   `app/e2e_tests/rewrite.rs::e2e_a_cherry_pick_left_empty_by_its_resolution_is_skipped`,
   `app/e2e_tests/stop_view.rs::operation_skip__with_the_merge_tool_open_opens_the_next_stops_file`,
   `app/e2e_tests/hooks.rs::e2e_a_skip_that_stops_on_the_same_file_shows_its_new_conflict`,
-  `app/e2e_tests/stop_view.rs::operation_skip__a_patch_is_skipped_as_a_patch`.
+  `app/e2e_tests/stop_view.rs::operation_skip__a_patch_is_skipped_as_a_patch`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_skip__is_refused_at_an_edit_stop_and_keeps_the_changes`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_skip__a_skipped_reword_leaves_the_commit_before_it_alone`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_skip__a_fixup_in_conflict_is_skipped_and_never_taken_for_an_edit_stop`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_skip__a_commit_made_by_hand_at_a_conflict_is_in_the_branch`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_skip__an_exec_that_amends_just_before_a_conflict_is_not_a_commit_by_hand`,
+  `app/e2e_tests/stopped_operation.rs::operation_skip__e2e_is_off_at_an_edit_stop_and_the_commit_is_split_there`.
 
 Acceptance:
 
 - [ ] A rebase stopped on its second commit, skipped with **Skip commit**, ends without that commit's changes and
       with the third applied.
 - [ ] **Keep commit** changes nothing.
+- [ ] At an `edit` stop with a file changed, **Skip commit <hash>** is off with the reason, and the file keeps its change.
+- [ ] A commit set to *Reword* that stops in conflict, skipped: the commit before it keeps its message and its id.
 - [ ] During a merge the palette command is dimmed with *No rebase, cherry-pick or revert stopped at a commit*, and
       the core refuses *A merge has no commit to skip.*
 - [ ] A cherry-pick left empty by its resolution is skipped and the rest applied.
@@ -385,7 +428,13 @@ Stops the operation and puts the branch, the index and the files back as they we
   (1 file). It goes to the <bin> first as it is now, where you can restore it.* and the files, or *With Move discarded
   files to the <bin> off, it is lost for good.* For a merge, cherry-pick, revert or patch they are the changes staged
   since it stopped or before it; for a rebase every change; for all, an ignored file where git writes one back. The
-  files the operation merged by itself are not named: running it again gives them back; **Keep operation** and **Abort
+  files the operation merged by itself are not named: running it again gives them back. For a rebase, the commits made during
+  it beside those it replayed, by hand at its stops or by an `exec` of its plan: *1 commit made during the rebase, beside
+  those it replayed, goes off the branch too. The Reflog keeps it:* and its id and subject
+  (`WorkingTreePreview::commits_made`, from the reflog, where a reword of the plan reads *rebase (reword)*; two git
+  commands). When the read fails (a filter that
+  fails on a file): *Could not check what goes with it: work that no commit holds may be lost for good, and nothing goes to
+  the bin first: …*, and **Abort <name> anyway** (`ops::abort_operation_unread`); **Keep operation** and **Abort
   <name>**. The read writes nothing in the working tree. For a rebase git was stopped in where it
   can neither go on nor back (`rebase-merge` without `head-name`, `onto` or `orig-head`, or a `rebase-apply` of a rebase
   without them: *Cancel* at its start, CtrlGit closed; with `rebase.backend = apply` anywhere on the way, as git writes
@@ -409,12 +458,15 @@ Stops the operation and puts the branch, the index and the files back as they we
   changes are in the stash (its 'autostash' entry): apply it to have them back. Nothing else was touched.*; stopped on the
   way, *… No branch is checked out: Git had been stopped before the end. If you had a branch checked out, it still has its
   commits: discard what the rebase left in the files, if anything, and check it out, then apply the stash.*; in the colour of a warning.
-- **Refuses**: changes staged since the question was read: *Nothing was aborted: the working tree changed since the
+- **Refuses**: a commit made at the stop since the question: *Nothing was aborted: a commit was made at this stop since the
+  question. Abort again to see it named.*; changes staged since the question was read: *Nothing was aborted: the working tree changed since the
   question. …*; a rebase half made at the question and begun since, or the other way round: *Nothing was aborted: the
   rebase went on since the question, maybe in a terminal. …*; a file staged and changed again, or one not tracked where git writes one back, which git does not go
   over (*Nothing was aborted: 'keep.txt' is not tracked, and git, which writes files back there, refuses to write over
   it. Move it away, then try again.*): before the bin takes anything; palette: *No merge, rebase, cherry-pick or
   revert in progress*. Core: *No <kind> in progress to abort.*; a failure: **Could not abort <name>: <error>**.
+  A `git am` stopped inside a stop of a rebase is the operation shown, and the one aborted; the rebase is there again
+  after it, as for git.
 - **Uses**: `operation.panel`, `operation.banner`.
 - **Tested by**: `crates/ctrlgit-core/tests/leaving_an_operation.rs::operation_abort__on_generated_repositories_loses_only_what_it_named`,
   `leaving_an_operation.rs::operation_abort__what_was_staged_meanwhile_is_named_and_goes_to_the_bin`,
@@ -435,7 +487,14 @@ Stops the operation and puts the branch, the index and the files back as they we
   `app/e2e_tests/conflicts.rs::e2e_aborting_closes_the_open_conflict_editor`,
   `app/e2e_tests/conflicts.rs::e2e_apply_patch_conflict_shows_patch_operation_and_aborts_cleanly`,
   `app/e2e_tests/palette.rs::e2e_the_palette_continues_or_aborts_a_merge_stopped_at_conflicts`,
-  `tests/test_conflict_ops.rs::merge_can_be_aborted_after_conflicts`.
+  `tests/test_conflict_ops.rs::merge_can_be_aborted_after_conflicts`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_abort__names_the_commits_made_at_the_stop`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_abort__a_reworded_commit_is_not_one_made_at_the_stop`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_abort__a_reword_a_hook_changed_is_still_the_rebases`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_abort__a_commit_fast_forwarded_to_is_not_one_made_during_the_rebase`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_abort__a_patch_inside_a_rebase_is_the_operation_until_it_ends`,
+  `app/e2e_tests/stopped_operation.rs::operation_abort__e2e_the_question_names_the_commits_made_at_the_stop`,
+  `app/e2e_tests/stopped_operation.rs::operation_abort__e2e_an_unreadable_working_tree_leaves_the_choice`.
 
 Acceptance:
 
@@ -447,6 +506,10 @@ Acceptance:
 - [ ] Aborting closes the merge tool open on a conflicted file.
 - [ ] A rebase with `rebase.autoStash` cancelled before `rebase-merge/head-name` is written: **Abort** ends it, the
       changes are in STASHES, and a checkout works again.
+- [ ] A commit made at an `edit` stop: **Abort Rebase** names it with its id; one the rebase made, reworded ones included,
+      is not named.
+- [ ] With a filter that fails on a changed file, the question says that what goes is not known and offers **Abort merge
+      anyway**.
 - [ ] With nothing in progress, the palette command is dimmed with *No merge, rebase, cherry-pick or revert in
       progress*.
 

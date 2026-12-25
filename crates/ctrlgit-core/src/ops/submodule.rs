@@ -90,6 +90,9 @@ pub(crate) fn before_an_update(
     if !look.files.is_empty() {
         return Err(files_refused(&look.files));
     }
+    if let Some(why) = look.stopped_message() {
+        return Err(AppError::Refused(format!("Nothing was updated: {why}")));
+    }
     if !look.deleted.is_empty() {
         let message = look.deleted_message();
         return Err(AppError::Refused(format!("Nothing was updated: {message}")));
@@ -110,6 +113,9 @@ pub(crate) fn refuse_what_a_recursive_move_deletes(root: &str, target: &str) -> 
     let free = crate::trust_nested::is_free(Path::new(root));
     let mut look = Look::new(root, Mover::Checkout, free);
     look.level(root, "", None, None, Some(target), 0)?;
+    if let Some(why) = look.stopped_message() {
+        return Err(AppError::Refused(format!("Nothing was changed: {why}")));
+    }
     if look.deleted.is_empty() {
         return Ok(look.seen);
     }
@@ -206,6 +212,8 @@ struct Look<'a> {
     /// Each submodule not checked out, with what its folder holds (paths from the top).
     files: Vec<(String, Vec<String>)>,
     deleted: Vec<Deleted>,
+    /// Each submodule git would move with an operation stopped in it, and that operation.
+    stopped: Vec<(String, String)>,
     seen: Seen,
 }
 
@@ -217,8 +225,25 @@ impl<'a> Look<'a> {
             free,
             files: Vec::new(),
             deleted: Vec::new(),
+            stopped: Vec::new(),
             seen: Seen::All,
         }
+    }
+
+    /// Why nothing moves while a merge, a rebase or another operation is stopped in a submodule git
+    /// would move: a merge would be forgotten, and a rebase go on from another commit, losing those
+    /// it had replayed.
+    fn stopped_message(&self) -> Option<String> {
+        let (path, kind) = self.stopped.first()?;
+        let more = match self.stopped.len() - 1 {
+            0 => String::new(),
+            n => format!(" (and in {n} more)"),
+        };
+        let operation = an_operation(kind).replacen('A', "a", 1);
+        Some(format!(
+            "{operation} is in progress in submodule '{path}'{more}. Open it and Continue or Abort \
+             it first, then update."
+        ))
     }
 
     /// The submodules of the repository at `root`, whose paths start with `prefix` from the top
@@ -319,6 +344,12 @@ impl<'a> Look<'a> {
             }
             let head = head_of(&sub);
             let mut moved = id.clone().filter(|id| head.as_ref() != Some(id));
+            if (moved.is_some() || remote)
+                && let Some(kind) = stopped_operation(&sub)
+            {
+                self.stopped.push((shown, kind));
+                continue;
+            }
             let there = if moved.is_some() || remote {
                 repositories_at_gitlinks(&sub)
             } else {

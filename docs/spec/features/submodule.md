@@ -184,7 +184,11 @@ submodule, for all of them, or after a checkout.
 - **Undo**: not by Undo; `submodule.discard` puts a submodule back at its recorded commit.
 - **After**: *Submodule '<path>' is at its recorded commit*; all: *Updated all submodules (recursive)*; the files git
   could not update are named.
-- **Refuses**: before git runs, from the row or *Edit Submodule*: *Not initialized: submodule '<path>' is not checked
+- **Refuses**: off in the row's menu while an operation is stopped in the submodule: *A rebase is in progress in it:
+  open it and Continue or Abort it first*; from the job, when git would move it: *Nothing was updated: a rebase is in
+  progress in submodule 'lib'. Open it and Continue or Abort it first, then update.* (its merge would be forgotten, and
+  its rebase go on from another commit; decision D32), at any depth, and for a checkout with `submodule.recurse`.
+  Before git runs, from the row or *Edit Submodule*: *Not initialized: submodule '<path>' is not checked
   out, and its folder holds files of yours (<names>), which git would write over where the submodule has a file of the
   same name. Move them elsewhere first (Delete This Submodule… names them too)*; from the job: *Nothing was updated:
   submodule '<path>' is not checked out, and its folder holds files of yours (…), which git would write over where the
@@ -214,7 +218,8 @@ submodule, for all of them, or after a checkout.
   `submodule_over_a_gitlink.rs::submodule_update__an_ordinary_update_runs_one_git_command`,
   `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_submodule_not_checked_out_is_initialized_from_the_palette_and_edit`,
   `submodules.rs::e2e_initialize_never_writes_over_a_users_file_named_like_a_tracked_one`,
-  `submodules.rs::e2e_a_submodule_update_cancelled_halfway_names_what_it_left`.
+  `submodules.rs::e2e_a_submodule_update_cancelled_halfway_names_what_it_left`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::submodule_update__is_refused_while_an_operation_is_stopped_in_it`.
 
 Acceptance:
 
@@ -226,6 +231,8 @@ Acceptance:
       and the status bar names `README.md`; the file is unchanged.
 - [ ] With work in the submodule `inner` of `lib`, and a recorded commit of `lib` that has a file `inner`: **Update lib**
       moves nothing, the work stays, and the status bar names `lib/inner/`.
+- [ ] A rebase stopped in `lib`, and another commit recorded for it: **Update lib** moves nothing, and the rebase
+      continues as if nothing had been asked. With `lib` at the commit recorded the update runs.
 - [ ] Without submodules, the palette shows *Git: Update All Submodules* dimmed with *No submodules*.
 - [ ] With `ctrlgit.submodules.updateAfterCheckout` off (the default), a checkout runs no `git submodule update`.
 
@@ -244,7 +251,7 @@ commit.
 - **Danger**: None (the new commit is not recorded until committed here).
 - **Undo**: not by Undo; `submodule.discard` puts it back at the recorded commit.
 - **After**: *Submodule '<path>' is at the tip of its remote branch: commit it here to record it*.
-- **Refuses**: files of the user's in the folder of a submodule not checked out: *Not updated: submodule '<path>' is
+- **Refuses**: while an operation is stopped in it, as `submodule.update`; files of the user's in the folder of a submodule not checked out: *Not updated: submodule '<path>' is
   not checked out, and its folder holds files of yours (…)…*; a repository in it where the tip has a file, as
   `submodule.update`, after a `git fetch` in the submodule; git's failure as *Submodule update from its remote failed:
   <error>*.

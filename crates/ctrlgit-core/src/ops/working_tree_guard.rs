@@ -1020,6 +1020,7 @@ impl<'r> Guard<'r> {
             unknown_extensions: Vec::new(),
             // Filled by the question of *Abort* (`leaving::leaving_preview`).
             half_made_rebase: false,
+            commits_made: Vec::new(),
             // Filled by the question's read, with the bin off.
             no_longer_ignored: Vec::new(),
         }
@@ -4776,6 +4777,8 @@ pub(crate) fn autostash_preview(root: &str) -> AppResult<WorkingTreePreview> {
 /// The checkout's autostash: `git stash push --include-untracked -m <message>`, run once
 /// [`autostash_refusal`] said nothing stands in its way.
 pub(crate) fn autostash_push(root: &str, message: &str) -> AppResult<String> {
+    // The checkout it makes way for was refused already: a last look, before anything moves.
+    refuse_during_an_operation(root, "check out")?;
     git_exec(
         root,
         &["stash", "push", "--include-untracked", "-m", message],
@@ -5101,6 +5104,13 @@ pub(crate) struct HardResetPlan<'r> {
 /// other name with one `git rev-parse` more than the guard's read.
 pub(crate) fn plan_hard_reset<'r>(root: &'r str, commit: &str) -> AppResult<HardResetPlan<'r>> {
     not_an_option(commit, "revision")?;
+    refuse_but_at_an_applied_step(root, "reset").map_err(|refusal| {
+        let why = refusal.to_string().replacen('A', "a", 1);
+        AppError::Refused(format!(
+            "{NOTHING_RESET}: {}",
+            why.trim_end_matches(" Nothing was changed.")
+        ))
+    })?;
     let in_process = (crate::git::inproc::enabled()
         && crate::git::inproc_cache::is_object_id(commit))
     .then(|| crate::git::inproc::resolve_commit(root, commit).ok())

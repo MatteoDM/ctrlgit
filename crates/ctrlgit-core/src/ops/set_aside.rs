@@ -310,7 +310,7 @@ fn restore_unlocked(root: &str) -> AppResult<Restored> {
     let Some(base) = set_aside_base(root) else {
         return Ok(Restored::default());
     };
-    if !base.is_dir() || crate::git::gitdir::detect_operation(top).as_deref() == Some("rebase") {
+    if !base.is_dir() || crate::git::gitdir::rebase_in_progress(top) {
         return Ok(Restored::default());
     }
     let mut put_back = 0;

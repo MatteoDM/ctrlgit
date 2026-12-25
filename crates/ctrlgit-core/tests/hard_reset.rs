@@ -278,10 +278,10 @@ fn a_hard_reset_bins_the_work_of_the_tracked_files_and_nothing_a_commit_holds() 
     );
 }
 
-/// A file in conflict goes to the bin, as the files a reset out of a merge throws away, and the
-/// merge ends (git deletes `MERGE_HEAD`).
+/// While the merge is stopped the reset, which would end it, is refused (decision D32). A file in
+/// conflict with no operation in progress goes to the bin.
 #[test]
-fn a_hard_reset_bins_a_file_in_conflict_and_ends_the_merge() {
+fn a_hard_reset_bins_a_file_in_conflict_but_never_ends_a_merge() {
     let repo = Repo::new(true);
     repo.write("f.txt", "base\n");
     let base = repo.commit("base");
@@ -300,10 +300,16 @@ fn a_hard_reset_bins_a_file_in_conflict_and_ends_the_merge() {
     let in_conflict = repo.read("f.txt").expect("the file");
     repo.write("f.txt", &format!("{in_conflict}half resolved\n"));
 
+    let refused = hard_reset(repo.root(), &ours).expect_err("a merge is stopped");
+    assert_eq!(
+        refused.to_string(),
+        "Nothing was reset: a merge is in progress: Continue or Abort it first, then reset."
+    );
+    assert!(repo.path().join(".git/MERGE_HEAD").exists());
+    repo.git(&["merge", "--quit"]);
     assert_eq!(preview(&repo, &ours).lost, ["f.txt"]);
     hard_reset(repo.root(), &ours).expect("the reset");
     assert_eq!(repo.read("f.txt").as_deref(), Some("ours\n"));
-    assert!(!repo.path().join(".git/MERGE_HEAD").exists());
     assert!(bin()["f.txt"].ends_with("half resolved\n"));
     let _ = base;
 }

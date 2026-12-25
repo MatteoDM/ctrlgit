@@ -919,6 +919,30 @@ pub fn checkout_off(repo: &RepoState) -> Option<String> {
     operation_called(repo).map(ctrlgit_core::ops::no_checkout_during)
 }
 
+/// Why `then` ("stash", "pull", "merge") does not run in `repo` now: an operation is stopped, and
+/// git would forget it, or start another one over it (`ops::not_during`). Never a bisect.
+pub fn off_during_an_operation(repo: &RepoState, then: &str) -> Option<String> {
+    operation_called(repo).map(|kind| ctrlgit_core::ops::not_during(kind, then))
+}
+
+/// [`off_during_an_operation`] for a stash, which runs between two commits of a series of
+/// cherry-picks or reverts: git says to stash the changes that stop the next one.
+pub fn stash_off(repo: &RepoState) -> Option<String> {
+    let between = |detail: &ctrlgit_core::types::OperationDetail| detail.between_two_picks;
+    off_during_an_operation(repo, "stash")
+        .filter(|_| !repo.operation_detail.as_ref().is_some_and(between))
+}
+
+/// [`off_during_an_operation`] for a reset and a commit for another one, which run at a stop of a
+/// rebase whose commit is in the branch: there a commit is split.
+pub fn off_but_at_an_applied_step(repo: &RepoState, then: &str) -> Option<String> {
+    let applied = repo
+        .operation_detail
+        .as_ref()
+        .is_some_and(|detail| detail.step_applied);
+    off_during_an_operation(repo, then).filter(|_| !applied)
+}
+
 /// Why the bisect in `repo` takes no answer and does not end now: a merge, a rebase or another
 /// operation begun during it is stopped (`bisect::step_off`).
 pub fn bisect_off(repo: &RepoState) -> Option<String> {
@@ -993,37 +1017,61 @@ pub fn remote_branch_menu(
         let behind = head != hash && ancestry(head, hash) != Some(false);
         let contained = ancestry(hash, head) == Some(true);
         if behind {
-            item(
+            crate::buttons::ui_or_why(
                 ui,
-                format!("\u{E6A6} Fast-forward '{current}' to '{name}'").into(),
-                "git merge --ff-only",
-                BranchAction::FastForwardCurrent(revision.clone()),
+                off_during_an_operation(repo, "fast-forward").as_deref(),
+                |ui| {
+                    item(
+                        ui,
+                        format!("\u{E6A6} Fast-forward '{current}' to '{name}'").into(),
+                        "git merge --ff-only",
+                        BranchAction::FastForwardCurrent(revision.clone()),
+                    );
+                },
             );
         }
         if !contained {
-            item(
+            crate::buttons::ui_or_why(
                 ui,
-                format!("\u{E280} Merge '{name}' into '{current}'").into(),
-                "",
-                BranchAction::MergeIntoCurrent(revision.clone()),
+                off_during_an_operation(repo, "merge").as_deref(),
+                |ui| {
+                    item(
+                        ui,
+                        format!("\u{E280} Merge '{name}' into '{current}'").into(),
+                        "",
+                        BranchAction::MergeIntoCurrent(revision.clone()),
+                    );
+                },
             );
             if !behind {
-                item(
+                crate::buttons::ui_or_why(
                     ui,
-                    format!("\u{E026} Rebase '{current}' onto '{name}'").into(),
-                    "",
-                    BranchAction::RebaseCurrentOnto(revision.clone()),
+                    off_during_an_operation(repo, "rebase").as_deref(),
+                    |ui| {
+                        item(
+                            ui,
+                            format!("\u{E026} Rebase '{current}' onto '{name}'").into(),
+                            "",
+                            BranchAction::RebaseCurrentOnto(revision.clone()),
+                        );
+                    },
                 );
             }
         }
         // The current branch's commits the remote branch lacks, rewritten onto it: its own
         // since the remote branch too.
         if head != hash && ancestry(head, hash) != Some(true) {
-            item(
+            crate::buttons::ui_or_why(
                 ui,
-                format!("\u{E026} Interactive Rebase '{current}' onto '{name}'…").into(),
-                "git rebase -i",
-                BranchAction::InteractiveRebaseCurrentOnto(revision.clone()),
+                off_during_an_operation(repo, "rebase").as_deref(),
+                |ui| {
+                    item(
+                        ui,
+                        format!("\u{E026} Interactive Rebase '{current}' onto '{name}'…").into(),
+                        "git rebase -i",
+                        BranchAction::InteractiveRebaseCurrentOnto(revision.clone()),
+                    );
+                },
             );
         }
         if !contained {
@@ -2106,11 +2154,13 @@ pub fn local_branch_menu(
     if branch.current {
         if branch.upstream.is_some() {
             let pull = ctrlgit_core::ops::PullMode::from_setting(&repo.default_pull);
-            item(
-                ui,
-                format!("\u{E20C} {}", pull.label()).into(),
-                BranchAction::Pull,
-            );
+            crate::buttons::ui_or_why(ui, off_during_an_operation(repo, "pull").as_deref(), |ui| {
+                item(
+                    ui,
+                    format!("\u{E20C} {}", pull.label()).into(),
+                    BranchAction::Pull,
+                );
+            });
         }
         let push_label = branch.upstream.as_ref().map_or_else(
             || "\u{E4C0} Push and set upstream".to_string(),
@@ -2161,10 +2211,16 @@ pub fn local_branch_menu(
             let current_behind = ancestry(head, &branch.hash);
             let merged = ancestry(&branch.hash, head);
             if current_behind != Some(false) && head != branch.hash {
-                item(
+                crate::buttons::ui_or_why(
                     ui,
-                    format!("\u{E6A6} Fast-forward '{current}' to '{name}'").into(),
-                    BranchAction::FastForwardCurrent(name.clone()),
+                    off_during_an_operation(repo, "fast-forward").as_deref(),
+                    |ui| {
+                        item(
+                            ui,
+                            format!("\u{E6A6} Fast-forward '{current}' to '{name}'").into(),
+                            BranchAction::FastForwardCurrent(name.clone()),
+                        );
+                    },
                 );
             }
             // The current branch's commits the branch lacks, rewritten onto it: offered when
@@ -2173,23 +2229,41 @@ pub fn local_branch_menu(
             let interactive_label =
                 format!("\u{E026} Interactive Rebase '{current}' onto '{name}'…");
             if merged != Some(true) {
-                item(
+                crate::buttons::ui_or_why(
                     ui,
-                    format!("\u{E280} Merge '{name}' into '{current}'").into(),
-                    BranchAction::MergeIntoCurrent(name.clone()),
+                    off_during_an_operation(repo, "merge").as_deref(),
+                    |ui| {
+                        item(
+                            ui,
+                            format!("\u{E280} Merge '{name}' into '{current}'").into(),
+                            BranchAction::MergeIntoCurrent(name.clone()),
+                        );
+                    },
                 );
                 if current_behind != Some(true) {
-                    item(
+                    crate::buttons::ui_or_why(
                         ui,
-                        format!("\u{E026} Rebase '{current}' onto '{name}'").into(),
-                        BranchAction::RebaseCurrentOnto(name.clone()),
+                        off_during_an_operation(repo, "rebase").as_deref(),
+                        |ui| {
+                            item(
+                                ui,
+                                format!("\u{E026} Rebase '{current}' onto '{name}'").into(),
+                                BranchAction::RebaseCurrentOnto(name.clone()),
+                            );
+                        },
                     );
                 }
                 if interactive {
-                    item(
+                    crate::buttons::ui_or_why(
                         ui,
-                        interactive_label.into(),
-                        BranchAction::InteractiveRebaseCurrentOnto(name.clone()),
+                        off_during_an_operation(repo, "rebase").as_deref(),
+                        |ui| {
+                            item(
+                                ui,
+                                interactive_label.into(),
+                                BranchAction::InteractiveRebaseCurrentOnto(name.clone()),
+                            );
+                        },
                     );
                 }
                 preview_action = preview_conflicts_item(ui, name);
@@ -2200,10 +2274,16 @@ pub fn local_branch_menu(
                         .color(text_dim()),
                 );
                 if interactive {
-                    item(
+                    crate::buttons::ui_or_why(
                         ui,
-                        interactive_label.into(),
-                        BranchAction::InteractiveRebaseCurrentOnto(name.clone()),
+                        off_during_an_operation(repo, "rebase").as_deref(),
+                        |ui| {
+                            item(
+                                ui,
+                                interactive_label.into(),
+                                BranchAction::InteractiveRebaseCurrentOnto(name.clone()),
+                            );
+                        },
                     );
                 }
             }

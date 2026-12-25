@@ -191,7 +191,10 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   stopped it. When the branch moved and the submodules were then not fetched, or not updated, their remote out of reach
   or *Cancel*: *Pulled. The submodules were not fetched: <message>*, *Pulled. The submodules were not updated:
   <message>*, never *failed* or *cancelled* (*Already up to date.* in place of *Pulled.* when nothing was new).
-- **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: "A Git operation is
+- **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch", "Finish or abort the operation in
+  progress first". Core, before anything is fetched, while an operation is stopped: *A git am is in progress: Continue or
+  Abort it first, then pull. Nothing was changed.* (git merges inside a stopped patch, whose *Continue* then commits the
+  merge under its name; decision D32). Handler: "A Git operation is
   already running". The branch on screen at the click no longer checked out when the pull starts: *Nothing was pulled:
   '<b>' is no longer checked out. Check it out and pull again.* Core, for a pull in steps, as git: *Fetched, and nothing
   was pulled into the branch: commits not pushed yet record submodule commits, and git does not rebase them with
@@ -214,7 +217,8 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   `remotes.rs::sync_pull__e2e_a_checkout_asked_right_after_never_changes_what_is_pulled`,
   `pull_steps_as_git.rs::sync_pull__the_steps_of_a_pull_leave_what_git_pull_leaves`,
   `submodule_over_a_gitlink.rs::sync_pull__does_not_delete_a_repository_in_a_submodule_with_submodule_recurse`,
-  `submodule_over_a_gitlink.rs::sync_pull__with_submodule_recurse_git_fetches_and_refuses_as_ever`.
+  `submodule_over_a_gitlink.rs::sync_pull__with_submodule_recurse_git_fetches_and_refuses_as_ever`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_banner__nothing_else_starts_while_an_operation_is_stopped`.
 
 Acceptance:
 
@@ -223,6 +227,7 @@ Acceptance:
       `--no-rebase`; with nothing set it adds `--no-rebase`.
 - [ ] *Git: Pull (Fast-forward Only)* on a diverged branch fails with *Pull (fast-forward only) failed: …* and changes
       nothing.
+- [ ] With a patch or another operation stopped, no pull is offered and the core fetches nothing.
 - [ ] A pull whose autostash would delete an ignored file opens **Autostash Would Delete Files** before git runs.
 - [ ] On a detached HEAD the four commands are dimmed with "HEAD is not on a branch".
 - [ ] *Pull* clicked on `main` while the checkout of `other` is queued or running: `other` does not move, and the status

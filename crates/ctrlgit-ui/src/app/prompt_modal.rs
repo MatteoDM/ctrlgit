@@ -342,6 +342,35 @@ const HALF_MADE_REBASE: &str = "Git was stopped where this rebase can neither go
      the stash.\nIf a terminal is still running this rebase, or its pre-rebase hook, let it finish \
      instead: aborting takes away what it works with.";
 
+/// The commits made during a rebase beside those it replayed, which *Abort* takes off the branch.
+fn commits_that_go(made: &[String]) -> Option<String> {
+    if made.is_empty() {
+        return None;
+    }
+    let mut said = if made.len() == 1 {
+        "1 commit made during the rebase, beside those it replayed, goes off the branch too. The \
+         Reflog keeps it:"
+            .to_string()
+    } else {
+        format!(
+            "{} commits made during the rebase, beside those it replayed, go off the branch too. \
+             The Reflog keeps them:",
+            made.len()
+        )
+    };
+    for commit in made.iter().take(HARD_RESET_NAMED) {
+        said.push_str("\n    ");
+        said.push_str(commit);
+    }
+    if made.len() > HARD_RESET_NAMED {
+        said.push_str(&format!(
+            "\n    \u{2026} and {} more",
+            made.len() - HARD_RESET_NAMED
+        ));
+    }
+    Some(said)
+}
+
 /// What *Abort* and *Skip* add to their question: the work that is not the operation's and goes
 /// with it (staged meanwhile, or before a revert; in a rebase not staged too), by name and where it
 /// goes, or why git would not go back. `None` when nothing goes: the question then says all.
@@ -351,6 +380,7 @@ fn leaving_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<Strin
         if preview.half_made_rebase {
             parts.push(HALF_MADE_REBASE.to_string());
         }
+        parts.extend(commits_that_go(&preview.commits_made));
         parts.extend(preview.note_besides(&[]));
         parts.join("\n")
     });
@@ -444,8 +474,9 @@ impl GuardRead {
     }
 
     /// What the read of an *Abort* or a *Skip* says, under their question: the note
-    /// ([`leaving_note`]), that it is still reading, or why it could not.
-    fn say_what_goes(&self, ui: &mut egui::Ui, room: f32) {
+    /// ([`leaving_note`]), that it is still reading, or why it could not (`may_go_on`: an *Abort*
+    /// may run all the same, [`Self::unread`]).
+    fn say_what_goes(&self, ui: &mut egui::Ui, room: f32, may_go_on: bool) {
         ui.add_space(8.0);
         match self {
             GuardRead::NotAsked => {}
@@ -471,7 +502,12 @@ impl GuardRead {
             GuardRead::Read(Err(error)) => {
                 ui.label(
                     egui::RichText::new(format!(
-                        "Could not check what goes with it, so it can't run: {error}"
+                        "{}: {error}",
+                        if may_go_on {
+                            "Could not check what goes with it: work that no commit holds may be lost for good, and nothing goes to the bin first"
+                        } else {
+                            "Could not check what goes with it, so it can't run"
+                        }
                     ))
                     .color(danger()),
                 );
@@ -485,6 +521,11 @@ impl GuardRead {
             GuardRead::Reading(_) => "Checking the working tree for what goes with it",
             _ => "It can't run as it is: the note above says why",
         }
+    }
+
+    /// The read failed (never a refusal, which the preview carries): what goes is not known.
+    fn unread(&self) -> bool {
+        matches!(self, GuardRead::Read(Err(_)))
     }
 
     /// The preview read, once it is here and the discard may run as it says.
@@ -3206,7 +3247,7 @@ pub(super) fn render_prompt_modal(
                             })
                             .color(text_secondary()),
                         );
-                        read.say_what_goes(ui, (ctx.content_rect().height() - DIALOG_CHROME_HEIGHT - 60.0).max(60.0));
+                        read.say_what_goes(ui, (ctx.content_rect().height() - DIALOG_CHROME_HEIGHT - 60.0).max(60.0), true);
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
                             if safe_choice(ui, "Keep operation", focus_now) {
@@ -3216,6 +3257,20 @@ pub(super) fn render_prompt_modal(
                                 egui::Layout::right_to_left(egui::Align::Center),
                                 |ui| {
                                     let shown = read.ready().cloned();
+                                    if read.unread() {
+                                        // git may go back where the read could not: a choice, said as one.
+                                        if ui.add(solid_button(format!("{btn_label} anyway"), Tone::Danger)).clicked() {
+                                            let operation = operation.clone();
+                                            let op_name = name.to_string();
+                                            *run = DialogRun::job(queue(format!("Aborting {op_name}"), None, move |root| {
+                                                ctrlgit_core::ops::abort_operation_unread(root, &operation)
+                                                    .map(|()| format!("{op_name} aborted"))
+                                                    .map_err(|error| super::failed(&format!("Could not abort {op_name}"), error))
+                                            }));
+                                            close = true;
+                                        }
+                                        return;
+                                    }
                                     let abort = ui
                                         .add_enabled(shown.is_some(), solid_button(btn_label, Tone::Danger))
                                         .on_disabled_hover_text(read.why_not_yet());
@@ -4132,7 +4187,15 @@ pub(super) fn render_prompt_modal(
                         } else {
                             commit.as_deref().map(|hash| format!("commit {hash}")).unwrap_or_else(|| "this commit".to_string())
                         };
-                        let question = if patch {
+                        let left_out = !patch
+                            && repo
+                                .and_then(|repo| repo.operation_detail.as_ref())
+                                .is_some_and(|detail| detail.leaves_commit_out);
+                        let question = if left_out {
+                            format!(
+                                "Nothing is staged for {what}: going on with the {operation_name} leaves it out of the branch. Skip it?"
+                            )
+                        } else if patch {
                             "Skip this patch and go on with the next one? Its changes, and how you resolved its conflicts, are dropped.".to_string()
                         } else {
                             format!(
@@ -4140,7 +4203,7 @@ pub(super) fn render_prompt_modal(
                             )
                         };
                         ui.label(egui::RichText::new(question).color(text_secondary()));
-                        read.say_what_goes(ui, (ctx.content_rect().height() - DIALOG_CHROME_HEIGHT - 60.0).max(60.0));
+                        read.say_what_goes(ui, (ctx.content_rect().height() - DIALOG_CHROME_HEIGHT - 60.0).max(60.0), false);
                         ui.add_space(12.0);
                         let (keep, skip) = if patch { ("Keep patch", "Skip patch") } else { ("Keep commit", "Skip commit") };
                         ui.horizontal(|ui| {
@@ -5980,7 +6043,8 @@ Commits on your local branches will not be affected."
                             if ui.radio(!*as_commit, "Apply to the Working Tree (git apply)").on_hover_text("Any patch: a plain diff (git diff, a stash or the working changes exported) or a commit's").clicked() {
                                 *as_commit = false;
                             }
-                            if ui.radio(*as_commit, "Apply as Commit (git am)").on_hover_text("A commit exported with git format-patch: committed again with its author and message").clicked() {
+                            let off = repo.and_then(|repo| crate::branch_menu::off_during_an_operation(repo, "apply the patch"));
+                            if crate::buttons::add_or_why(ui, off.as_deref(), egui::RadioButton::new(*as_commit, "Apply as Commit (git am)")).on_hover_text("A commit exported with git format-patch: committed again with its author and message").clicked() {
                                 *as_commit = true;
                             }
                         });

@@ -207,7 +207,10 @@ fn conflict_versions_can_be_selected_and_stash_explains_blocker() {
 
     let stash_error = stash_push(root, None, false, Some("blocked stash"))
         .expect_err("cannot stash unresolved conflicts");
-    assert!(stash_error.to_string().contains("unresolved conflicts"));
+    assert_eq!(
+        stash_error.to_string(),
+        "A merge is in progress: Continue or Abort it first, then stash. Nothing was changed."
+    );
 
     resolve_conflict_with_side(root, "conflict.txt", true).expect("choose current side");
     assert_eq!(

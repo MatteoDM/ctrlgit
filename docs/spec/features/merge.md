@@ -68,7 +68,7 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   '<into>'**). On conflicts the merge is left in progress, the first conflicted file opens in the merge tool and the
   status message says *Stopped on 1 conflicted file: resolve them (Resolve Conflicts), then continue, or abort*; the
   operation banner and panel take over (`operation.panel`).
-- **Refuses**: as git would, before it starts, where its refusal would lose files: *Merge failed: Nothing was merged:
+- **Refuses**: while an operation is stopped, in the menus, the palette and the core (decision D32); as git would, before it starts, where its refusal would lose files: *Merge failed: Nothing was merged:
   '<path>' is staged, and git makes a merge commit only with nothing staged. Commit, stash or unstage it first.*, *…
   '<path>' is changed here, and the merge changes it too. Commit or stash the changes first.* (one marked *Assume
   Unchanged*: *… is changed here, which Assume Unchanged hides, and the merge changes it too. Turn Assume Unchanged off

@@ -124,6 +124,12 @@ pub struct PaletteContext {
     pub worktrees_unreadable: bool,
     /// The operation in progress (`merge`, `rebase`, `cherry-pick`, `revert`, `am`).
     pub operation: Option<String>,
+    /// The commit the rebase stopped at is already in the branch (`OperationDetail::step_applied`).
+    pub step_applied: bool,
+    /// No stash runs while the operation is stopped (`branch_menu::stash_off`).
+    pub stash_off: bool,
+    /// The rebase has nothing to continue nor to skip: *Abort* ends it.
+    pub rebase_half_made: bool,
     /// What the rebase in progress is to the user: the commands say "Drop" or "Cherry-pick" for
     /// a drop or a cherry-pick of the graph.
     pub rebase_as: RebaseAs,
@@ -264,6 +270,9 @@ pub struct PaletteContext {
     /// Why the Performance Report can't start now (`CtrlGitApp::perf_report_blocked`).
     pub perf_report_blocked: Option<&'static str>,
 }
+
+/// Why nothing that would end the operation in progress, or start another, runs (decision D32).
+const OPERATION_FIRST: &str = "Finish or abort the operation in progress first";
 
 /// Why something that acts on a repository can't run with none open: the palette's reason, and
 /// the menus' and buttons' when they are off for it.
@@ -1185,6 +1194,12 @@ impl PaletteCommand {
             {
                 Some(DETACHED)
             }
+            // git would forget a merge, or merge under a patch's name (decision D32).
+            Pull | PullMerge | PullRebase | PullFastForwardOnly | PullFrom if in_operation => {
+                Some(OPERATION_FIRST)
+            }
+            StashSave | StashStaged if c.stash_off => Some(OPERATION_FIRST),
+            AmendLastCommit if in_operation && !c.step_applied => Some(OPERATION_FIRST),
             // `git pull` would only say "There is no tracking information for the current
             // branch" after the click (interface review of 0.33, X5).
             Pull | PullMerge | PullRebase | PullFastForwardOnly if !c.has_upstream => {
@@ -1248,9 +1263,7 @@ impl PaletteCommand {
             PreviewConflicts if !c.other_refs => Some("No other branch"),
             DropSelectedCommits if !c.has_commits => Some(NO_COMMITS),
             DropSelectedCommits if !c.on_branch => Some(DETACHED),
-            DropSelectedCommits if in_operation => {
-                Some("Finish or abort the operation in progress first")
-            }
+            DropSelectedCommits if in_operation => Some(OPERATION_FIRST),
             // A stash applied in conflict: git refuses the drop (code review of 2026-11-25, M7).
             DropSelectedCommits if c.has_conflicts => Some("Resolve or undo the conflicts first"),
             DropSelectedCommits if c.worktree_selected => {
@@ -1302,16 +1315,23 @@ impl PaletteCommand {
             MergeIntoCurrent | RebaseCurrentOnto | InteractiveRebaseCurrentOnto | SwitchBranch
                 if in_operation =>
             {
-                Some("Finish or abort the operation in progress first")
+                Some(OPERATION_FIRST)
+            }
+            // `git rebase --skip` there keeps the commit and throws the changes away.
+            SkipCommit if c.step_applied => {
+                Some("Nothing to skip: this commit is already in the branch. Continue goes on")
+            }
+            SkipCommit | ContinueOperation | ContinueWithoutHooks if c.rebase_half_made => {
+                Some(crate::inspector::operation_panel::NOTHING_TO_CONTINUE)
             }
             RerereRun if !c.has_conflicts => Some("No conflicts to resolve"),
             BisectStart if c.bisecting => Some("A bisect is already running"),
-            BisectStart if in_operation => Some("Finish or abort the operation in progress first"),
+            BisectStart if in_operation => Some(OPERATION_FIRST),
             BisectGood | BisectBad | BisectSkip | BisectStop if !c.bisecting => {
                 Some("No bisect is running")
             }
             BisectGood | BisectBad | BisectSkip | BisectStop if c.bisect_off => {
-                Some("Finish or abort the operation in progress first")
+                Some(OPERATION_FIRST)
             }
             RefreshCiStatus if !c.has_remotes => Some(NO_REMOTE),
             RefreshCiStatus if !c.forge_remote => {
@@ -2589,6 +2609,9 @@ mod tests {
             removable_worktrees: true,
             worktrees_unreadable: false,
             operation: Some("rebase".to_string()),
+            stash_off: false,
+            step_applied: false,
+            rebase_half_made: false,
             rebase_as: Default::default(),
             has_conflicts: false,
             conflicts_restartable: true,

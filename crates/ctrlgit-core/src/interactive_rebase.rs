@@ -582,8 +582,20 @@ pub const CHERRY_PICK_MARKER: &str = "rebase-merge/ctrlgit-cherry-pick";
 /// The command of the `exec` line that gives a reworded commit its new message, before the
 /// message file's path. `--no-verify` skips `pre-commit` and `commit-msg`, as git's own `reword`
 /// does not run `pre-commit`; `prepare-commit-msg` still runs, as for `git commit -F`.
-pub(crate) const REWORD_EXEC: &str =
+pub(crate) const REWORD_EXEC: &str = "GIT_REFLOG_ACTION='rebase (reword)' git commit --amend --allow-empty --cleanup=whitespace --no-verify -F ";
+
+/// The same, as CtrlGit up to 0.35 wrote it: a rebase it began may still be stopped. The reflog
+/// then read `commit (amend)`, as an amend made by hand.
+pub(crate) const REWORD_EXEC_BEFORE: &str =
     "git commit --amend --allow-empty --cleanup=whitespace --no-verify -F ";
+
+/// What follows [`REWORD_EXEC`] in `line` of a todo list, the quoted file of the message.
+fn reword_file(line: &str) -> Option<&str> {
+    let command = line.trim().strip_prefix("exec ")?;
+    command
+        .strip_prefix(REWORD_EXEC)
+        .or_else(|| command.strip_prefix(REWORD_EXEC_BEFORE))
+}
 
 /// The reflog action of the rebase in progress in `root` when it is a drop's
 /// ([`is_drop_in_progress`]), for the `git rebase --continue` or `--skip` that finishes it: its
@@ -603,7 +615,7 @@ fn stopped_at_reword(rebase_dir: &Path) -> Option<(String, PathBuf)> {
         .rev()
         .find(|line| !line.trim().is_empty())?
         .trim();
-    let file = last.strip_prefix("exec ")?.strip_prefix(REWORD_EXEC)?;
+    let file = reword_file(last)?;
     let path = PathBuf::from(file.trim().trim_matches('\'').replace("'\\''", "'"));
     let ours = path
         .parent()
@@ -672,6 +684,35 @@ pub(crate) fn reschedule_failed_reword(root: &str, rebase_dir: &Path) {
         return;
     }
     let _ = std::fs::write(&todo_path, format!("{line}\n{todo}"));
+}
+
+/// The reword of a commit that does not go on the branch goes with it: its `exec` line, next on the
+/// todo list, would amend the commit before, one the plan never named (a commit of the branch
+/// rebased onto, maybe pushed). Called before a *Skip*, and before a *Continue* with nothing staged,
+/// which git takes for a commit dropped. Not when the commit is there already, committed by hand at
+/// the stop, nor for a command of the user's own.
+pub(crate) fn drop_the_reword_of_a_commit_left_out(root: &str, rebase_dir: &Path) {
+    let read = |name: &str| std::fs::read_to_string(rebase_dir.join(name)).unwrap_or_default();
+    let done = read("done");
+    let stopped = done.lines().map(str::trim).rfind(|line| !line.is_empty());
+    if !stopped.is_some_and(|line| line.starts_with("pick ") || line.starts_with("p ")) {
+        return;
+    }
+    let todo = read("git-rebase-todo");
+    let Some(line) = todo
+        .split_inclusive('\n')
+        .find(|line| !line.trim().is_empty() && !line.trim_start().starts_with('#'))
+    else {
+        return;
+    };
+    let ours = reword_file(line).is_some();
+    if !ours || crate::ops::stopped_commit_is_head(root, rebase_dir) {
+        return;
+    }
+    let _ = std::fs::write(
+        rebase_dir.join("git-rebase-todo"),
+        todo.replacen(line, "", 1),
+    );
 }
 
 /// What dropping some commits of the current branch does, read before asking: what the
@@ -913,6 +954,7 @@ pub fn drop_planned(root: &str, plan: &DropPlan) -> AppResult<RebaseOutcome> {
 }
 
 fn run_drop(root: &str, plan: &DropPlan) -> AppResult<RebaseOutcome> {
+    crate::ops::refuse_during_an_operation(root, "drop the commits")?;
     if plan.resets() {
         let base = plan.base.as_deref().unwrap_or_default();
         let count = plan.dropped.len();
@@ -1126,9 +1168,7 @@ pub fn clean_rebase_work_dir(root: &str) {
         return;
     };
     let work_dir = git_dir.join("ctrlgit-rebase");
-    if work_dir.exists()
-        && crate::git::gitdir::detect_operation(Path::new(root)).as_deref() != Some("rebase")
-    {
+    if work_dir.exists() && !crate::git::gitdir::rebase_in(&git_dir) {
         let _ = std::fs::remove_dir_all(&work_dir);
     }
 }
@@ -1344,8 +1384,7 @@ fn run_interactive_rebase_as(
     };
     let (result, kept) =
         crate::ops::with_files_set_aside(root, &replay, || git_exec_env(root, &args, &env));
-    let in_progress =
-        || crate::git::gitdir::detect_operation(Path::new(root)).as_deref() == Some("rebase");
+    let in_progress = || crate::git::gitdir::rebase_in_progress(Path::new(root));
     if let (Some(marker), Some(git_dir)) = (&marker, work_dir.parent())
         && in_progress()
     {
@@ -1731,7 +1770,7 @@ mod tests {
         let lines: Vec<&str> = todo.lines().collect();
         assert_eq!(lines[0], "pick aaa");
         assert_eq!(lines[1], "pick bbb");
-        assert!(lines[2].starts_with("exec git commit --amend"));
+        assert!(reword_file(lines[2]).is_some());
         assert!(lines[2].ends_with("message-1'"));
         assert_eq!(lines[3], "squash ccc");
         assert_eq!(lines[4], "drop ddd");

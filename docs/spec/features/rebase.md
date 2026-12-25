@@ -51,7 +51,9 @@ Replays the commits of the branch checked out on top of another branch or a comm
   'b'.*; from the graph **Rebased onto <short hash>.<stacked>**; from a drop **Rebased '<branch>' onto
   '<onto>'.<stacked>**. On conflicts the rebase stops (`operation.panel`).
 - **Refuses**: palette: *Open a repository first*, *The repository has no commit yet*, *HEAD is not on a branch*,
-  *Finish or abort the operation in progress first*. Handler: **Rebase failed: <error>**; a set-aside file that cannot
+  *Finish or abort the operation in progress first*; the menus of a branch and of a commit say *A merge is in progress:
+  Continue or Abort it first, then rebase*. Core, the same with *Nothing was changed.* (with `rebase.autoStash` git would
+  forget a merge; decision D32). Handler: **Rebase failed: <error>**; a set-aside file that cannot
   be put back: *The rebase finished, but …*; a `pre-rebase` hook refusal: a note with **Retry without pre-rebase**
   (`hooks.retry-without-hooks`).
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying` (run without the repository's hooks); git's `rebase.updateRefs`
@@ -66,7 +68,8 @@ Replays the commits of the branch checked out on top of another branch or a comm
   `tests/stacked_branches.rs::a_rebase_moves_the_branches_stacked_on_its_commits`,
   `tests/stacked_branches.rs::a_branch_checked_out_in_another_worktree_stays`,
   `app/e2e_tests/autostash_config.rs::e2e_the_graph_menu_merge_rebase_and_fast_forward_with_autostash_ask_first`,
-  `tests/ops_workflows_e2e.rs::rebase_abort_continue_and_worktree_lifecycle_are_end_to_end`.
+  `tests/ops_workflows_e2e.rs::rebase_abort_continue_and_worktree_lifecycle_are_end_to_end`,
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_banner__nothing_else_starts_while_an_operation_is_stopped`.
 
 Acceptance:
 
@@ -74,6 +77,7 @@ Acceptance:
       branches end on top of `main`, and the status message says **Rebased onto 'main'. 'part1', stacked on its
       commits, moved with them. The remote branch may need a force push.**
 - [ ] With `rebase.updateRefs=false`, the command has no `--update-refs` and `part1` stays where it was.
+- [ ] During a merge with its conflicts resolved and `rebase.autoStash` on, the rebase is refused and the merge stays.
 - [ ] With Git 2.37, no `--update-refs` is passed.
 - [ ] A branch checked out in another worktree is not moved.
 - [ ] Dropping `feature` on `origin/main` with `main` checked out checks out `feature`, then rebases it.

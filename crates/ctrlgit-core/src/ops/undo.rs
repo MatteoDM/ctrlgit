@@ -721,10 +721,7 @@ pub fn an_operation(kind: &str) -> String {
 /// Why nothing is checked out while operation `kind` is stopped, and the way out: what the menus
 /// say on an entry that is off, and [`refuse_checkout_during_operation`] when one gets that far.
 pub fn no_checkout_during(kind: &str) -> String {
-    format!(
-        "{} is in progress: Continue or Abort it first, then check out",
-        an_operation(kind)
-    )
+    super::not_during(kind, "check out")
 }
 
 /// The operation stopped in `root` as the window calls it: a cherry-pick of the graph, which git
@@ -744,13 +741,7 @@ pub fn stopped_operation(root: &str) -> Option<String> {
 /// the branch just checked out. `git switch` refuses, as this does. Never for a bisect, which is
 /// made of checkouts and from which git goes back to its branch. A few probes, no git process.
 pub(crate) fn refuse_checkout_during_operation(root: &str) -> AppResult<()> {
-    match stopped_operation(root) {
-        Some(kind) => Err(AppError::Refused(format!(
-            "{}. Nothing was changed.",
-            no_checkout_during(&kind)
-        ))),
-        None => Ok(()),
-    }
+    refuse_during_an_operation(root, "check out")
 }
 
 /// `" (it is already on origin/main: pushing it again needs a force push)"` when `commit` is
