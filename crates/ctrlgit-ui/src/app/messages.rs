@@ -297,7 +297,10 @@ impl CtrlGitApp {
             let result = result.map_err(cancelled_message);
             let cancelled = result.as_ref().err().cloned().unwrap_or_default();
             // What was left is said after "… cancelled" alone.
-            let cancelled = match cancelled.split_once(HAD_WRITTEN) {
+            let cancelled = match cancelled
+                .split_once(HAD_WRITTEN)
+                .or_else(|| cancelled.split_once(SET_ASIDE_NOTE))
+            {
                 Some((cancelled, _)) => cancelled.to_string(),
                 None => cancelled,
             };

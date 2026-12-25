@@ -910,18 +910,22 @@ fn run_pull(
     let mut rebased = false;
     let mut done = false;
     let (pulled, left) = with_submodules(root, prune_too(options.prune), || {
-        let pulled = if in_steps {
-            let how = super::pull_steps::Pull {
-                mode,
-                options,
-                args: &args,
-                from,
-                updates,
-            };
-            super::pull_steps::pull_in_steps(root, how, &mut rebased)
-        } else {
-            git_exec(root, &args)
-        };
+        let words = ("Pulled", "pulled");
+        let pulled =
+            super::hidden_autostash::with_the_changes_back(root, words, "FETCH_HEAD", || {
+                if in_steps {
+                    let how = super::pull_steps::Pull {
+                        mode,
+                        options,
+                        args: &args,
+                        from,
+                        updates,
+                    };
+                    super::pull_steps::pull_in_steps(root, how, &mut rebased)
+                } else {
+                    git_exec(root, &args)
+                }
+            });
         list_remote_tags_after_pull(root, remote, before, &pulled);
         done = pulled.is_ok();
         pulled

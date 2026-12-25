@@ -1,6 +1,6 @@
 # The catalog of features
 
-Every feature, one card each, 335 in all. The template and the rules of the cards are in the
+Every feature, one card each, 336 in all. The template and the rules of the cards are in the
 feature contract. This index is written by `catalog.py --index`: change a status here in the commit that
 earns it, and run the script again after adding or renaming a card; the statuses are kept. A card with a
 **Differs** line is *Differs*; when the line goes, it becomes *Documented*. The milestone is the roadmap's.
@@ -36,7 +36,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [reset.md](reset.md) | Reset | 3 |
 | [settings.md](settings.md) | Settings | 12 |
 | [ssh.md](ssh.md) | SSH keys, connections, passphrases and known hosts | 8 |
-| [stash.md](stash.md) | Stashes | 13 |
+| [stash.md](stash.md) | Stashes | 14 |
 | [submodule.md](submodule.md) | Submodules | 17 |
 | [sync.md](sync.md) | Fetch, pull and push | 12 |
 | [tag.md](tag.md) | Tags | 8 |
@@ -467,6 +467,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 
 | Feature | Title | Kind | Milestone | Status |
 | --- | --- | --- | --- | --- |
+| [`stash.autostash-left`](stash.md#stashautostash-left--changes-a-stopped-pull-or-merge-left-aside) | Changes a stopped pull or merge left aside | Operation | — | Documented |
 | [`stash.list`](stash.md#stashlist--stash-rows-and-the-stashes-section) | Stash rows and the STASHES section | View | — | Documented |
 | [`stash.show`](stash.md#stashshow--the-stash-in-the-inspector) | The stash in the inspector | View | — | Documented |
 | [`stash.save`](stash.md#stashsave--stash-the-working-changes) | Stash the working changes | Operation | M5 | Differs |

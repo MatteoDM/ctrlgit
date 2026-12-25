@@ -856,6 +856,13 @@ uptodate"; the stash leaves its change, git would refuse again; seed `0xaf7fdfeb
 `branch_checkout_with_changes__a_skip_worktree_change_the_branch_changes_is_refused_before_the_stash`). A checkout that
 fails after the stash and cannot put the changes back is `AppError::PartlyDone`, the stash named.
 
+**git's autostash after a failure.** A merge or a rebase stopped before it began leaves the changes in `MERGE_AUTOSTASH`
+or `rebase-merge/autostash`, which no list shows. Every merge, pull and rebase CtrlGit runs goes through
+`ops::hidden_autostash` (`with_the_changes_back`, `after_a_rebase`; `keeping_the_autostash` for *Abort*): `--quit`, then
+the stash back in the files when those tracked are as `HEAD` has them, else left in the list, and the message says which
+(`note_of`). `tests/history_moves.rs` fails for one that does not; GIT_SEMANTICS_AUDIT.md, 68. Tests:
+`tests/hidden_autostash.rs`.
+
 **The file system monitor.** `core.fsmonitor` is a cache: with it on, git only looks at the files
 its monitor reports changed, and a change the monitor missed (seen with Git for Windows' daemon,
 in a submodule) is invisible to `git add` (exits 0, stages nothing), `git restore`, `git stash`,

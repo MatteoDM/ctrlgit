@@ -1620,6 +1620,20 @@ pub fn cancellable<T>(cancel: std::sync::Arc<AtomicBool>, f: impl FnOnce() -> T)
     f()
 }
 
+/// Runs `f` with the git commands of this thread out of the reach of the *Cancel* that may have
+/// stopped the one before them: what puts the user's work back after it.
+pub(crate) fn not_cancelled<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::sync::Arc<AtomicBool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            CANCEL.with(|current| *current.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(CANCEL.with(|current| current.borrow_mut().take()));
+    f()
+}
+
 /// From here to the end of the [`cancellable`] run on this thread, *Cancel* no longer stops its
 /// git commands: what the run did before cannot be left half done. A discard whose files the
 /// bin already took runs its restore, or they stay deleted from the working tree with nothing in

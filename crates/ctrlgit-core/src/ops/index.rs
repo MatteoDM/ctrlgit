@@ -556,7 +556,7 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
 /// The files of `files` (regular files, paths from the top of the working tree) whose content
 /// is the blob `commit` has at the same path: `git hash-object --stdin-paths` (no `-w`: nothing
 /// is written) against `git cat-file --batch-check`.
-fn same_as_in_commit(
+pub(super) fn same_as_in_commit(
     root: &str,
     commit: &str,
     files: &[String],

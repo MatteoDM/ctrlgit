@@ -1542,7 +1542,9 @@ fn end_half_made_rebase(root: &str) -> AppResult<()> {
 fn abort_now(root: &str, actual_kind: &str) -> AppResult<()> {
     match actual_kind {
         "merge" | "rebase" | "cherry-pick" | "revert" | "am" => {
-            let res = git_exec(root, &[actual_kind, "--abort"]);
+            let res = super::hidden_autostash::keeping_the_autostash(root, || {
+                git_exec(root, &[actual_kind, "--abort"])
+            });
             if let Err(ref e) = res
                 && e.to_string().contains("'git am' is in progress")
                 && actual_kind != "am"
@@ -1829,8 +1831,9 @@ pub fn rebase_abort(root: &str) -> AppResult<()> {
 }
 
 pub fn merge_abort(root: &str) -> AppResult<()> {
-    git_exec(root, &["merge", "--abort"])?;
-    Ok(())
+    super::hidden_autostash::keeping_the_autostash(root, || {
+        git_exec(root, &["merge", "--abort"]).map(|_| ())
+    })
 }
 
 pub fn merge_continue(root: &str) -> AppResult<()> {

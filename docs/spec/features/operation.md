@@ -464,7 +464,9 @@ Stops the operation and puts the branch, the index and the files back as they we
   rebase went on since the question, maybe in a terminal. …*; a file staged and changed again, or one not tracked where git writes one back, which git does not go
   over (*Nothing was aborted: 'keep.txt' is not tracked, and git, which writes files back there, refuses to write over
   it. Move it away, then try again.*): before the bin takes anything; palette: *No merge, rebase, cherry-pick or
-  revert in progress*. Core: *No <kind> in progress to abort.*; a failure: **Could not abort <name>: <error>**.
+  revert in progress*. Core: *No <kind> in progress to abort.*; a failure: **Could not abort <name>: <error>**. A merge git refuses to abort has already
+  forgotten the changes it had set aside: CtrlGit gives them back to it (`git update-ref MERGE_AUTOSTASH`) and adds *Your
+  uncommitted changes from before the merge are still set aside: they come back when it ends.*
   A `git am` stopped inside a stop of a rebase is the operation shown, and the one aborted; the rebase is there again
   after it, as for git.
 - **Uses**: `operation.panel`, `operation.banner`.

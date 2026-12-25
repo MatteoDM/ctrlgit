@@ -97,6 +97,7 @@ ctrlgit/
     │   │   │   ├── lost.rs       # Commits nothing reaches any more (git fsck), dropped stashes
     │   │   │   ├── nested.rs     # Folders that are Git repositories of their own, not submodules: their panel, what staging one needs
     │   │   │   ├── operation.rs  # The operation in progress: continue, abort, skip; stale lock files
+    │   │   │   ├── hidden_autostash.rs # The changes git set aside for a pull, merge or rebase that then failed: back in the files, or in the list
     │   │   │   ├── partial.rs    # Actions git did in part: a checkout or submodule update with a file in use, a stash saved but not cleaned
     │   │   │   ├── patch.rs      # Hunks and selected lines staged, unstaged or discarded; patches and archives
     │   │   │   ├── preview.rs    # Conflict preview of a merge or a rebase (git merge-tree --write-tree)
@@ -165,6 +166,7 @@ ctrlgit/
         │   │   ├── git_view.rs   # The note on git's out-of-date view and Repair Git's File Status
         │   │   ├── graph_search.rs # Graph search (Ctrl+F) and the path filter
         │   │   ├── graph_tab.rs  # The Graph tab: the inspector and the central view
+        │   │   ├── hidden_autostash.rs # The note about changes a stopped pull left aside: Put Them in the Stash List
         │   │   ├── half_done.rs  # A checkout stopped halfway by Cancel: Put Back, or Finish Checking Out
         │   │   ├── hooks.rs      # A hook that stopped an operation: its note in line and the retry without it, per repository
         │   │   ├── large_repo.rs # Large repositories: health read on a thread, the note, the Sparse Checkout window

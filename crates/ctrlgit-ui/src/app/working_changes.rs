@@ -370,6 +370,7 @@ impl CtrlGitApp {
                 before: before.clone(),
                 cancelled: cancelled.to_string(),
                 stash: action_check::autostash_named(error),
+                note: ctrlgit_core::ops::note_of(error).map(str::to_string),
                 target: checkout.map(str::to_string),
             });
         }

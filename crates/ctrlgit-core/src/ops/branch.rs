@@ -235,7 +235,12 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         root, &remote, ref_name,
     )
     .and_then(|()| super::sparse::refuse_a_fast_forward_over_untracked(root, &remote))
-    .and_then(|()| git_exec(root, &["merge", "--ff-only", &remote]));
+    .and_then(|()| {
+        let words = ("Fast-forwarded", "fast-forwarded");
+        super::hidden_autostash::with_the_changes_back(root, words, &remote, || {
+            git_exec(root, &["merge", "--ff-only", &remote])
+        })
+    });
     match fast_forwarded {
         Ok(_) => Ok(format!(
             "Checked out '{branch_name}' and fast-forwarded it to '{ref_name}'"
@@ -386,11 +391,11 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
 pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
     not_an_option(target, "reference")?;
     refuse_during_an_operation(root, "fast-forward")?;
-    git_exec(
-        root,
-        &["merge", "--ff-only", &branch_revision(root, target)],
-    )?;
-    Ok(())
+    let target = branch_revision(root, target);
+    let words = ("Fast-forwarded", "fast-forwarded");
+    super::hidden_autostash::with_the_changes_back(root, words, &target, || {
+        git_exec(root, &["merge", "--ff-only", &target]).map(|_| ())
+    })
 }
 
 /// Fast-forwards local `branch` to `to` (a branch, remote branch or commit, named as

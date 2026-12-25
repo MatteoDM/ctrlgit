@@ -6999,9 +6999,17 @@ fn cancelled_message(message: String) -> String {
 /// Before what a cancelled command had written, in its status ([`with_what_it_wrote`]).
 const HAD_WRITTEN: &str = ". Before it stopped it wrote: ";
 
+/// Before what became of the changes git had set aside for a cancelled command
+/// (`ops::note_of`), in its status.
+const SET_ASIDE_NOTE: &str = ". ";
+
 /// `cancelled` ("Commit cancelled") with the line of `error` that says where a hook, or git, had
 /// put the user's changes (`exec::written_before_cancel`), and where the rest is.
 fn with_what_it_wrote(cancelled: String, error: &str) -> String {
+    // What CtrlGit did with the changes git had set aside, instead of git's word that it had.
+    if let Some(note) = ctrlgit_core::ops::note_of(error) {
+        return format!("{cancelled}{SET_ASIDE_NOTE}{note}");
+    }
     match ctrlgit_core::git::exec::written_before_cancel(error) {
         Some(line) => format!("{cancelled}{HAD_WRITTEN}{line} (all of it in the Git Console)"),
         None => cancelled,
@@ -8388,6 +8396,7 @@ mod git_view;
 mod graph_search;
 mod graph_tab;
 mod half_done;
+mod hidden_autostash;
 mod hooks;
 mod large_repo;
 mod latest;

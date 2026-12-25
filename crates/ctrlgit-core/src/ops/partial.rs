@@ -114,7 +114,7 @@ fn without_reason(text: &str) -> &str {
 
 /// The files of `stderr`, quoted and joined for a sentence: `'a'`, `'a' and 'b'`, `'a', 'b' and
 /// 'c'`, `'a', 'b', 'c' and 2 more files`.
-fn named(files: &[String]) -> String {
+pub(super) fn named(files: &[String]) -> String {
     const SHOWN: usize = 3;
     let quoted: Vec<String> = files.iter().map(|file| format!("'{file}'")).collect();
     match quoted.len() {
@@ -250,6 +250,7 @@ pub fn is_partly_done(message: &str) -> bool {
         || message.contains(SUBMODULES_NOT_UPDATED)
         || message.contains(HALF_MADE_REBASE_ENDED)
         || message.contains(HALF_MADE_REBASE_LEFT)
+        || message.contains(super::hidden_autostash::STOPPED_AFTER_IT)
         || message.contains(PRUNED_THE_OTHERS)
         || message.contains(PULLED_NOT_THE_SUBMODULES)
         || set_aside_note(message)

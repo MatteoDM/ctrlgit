@@ -59,6 +59,8 @@ pub use diff::*;
 pub use git_view::*;
 pub use gitignore::*;
 pub use grep::*;
+pub use hidden_autostash::{PUT_IN_THE_STASH_LIST, list_the_autostash, note_of};
+pub(crate) use hidden_autostash::{after_a_rebase, left_by_a_merge, with_the_changes_back};
 pub use history::*;
 pub use in_progress::*;
 pub use index::*;

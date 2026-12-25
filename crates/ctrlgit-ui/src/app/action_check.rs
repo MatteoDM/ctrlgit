@@ -226,6 +226,9 @@ pub struct HalfDone {
     /// What was being checked out, when the command stopped was a checkout: it can be put back
     /// or finished (`half_done`).
     pub target: Option<String>,
+    /// What became of the changes git had set aside itself (`ops::note_of`): back in the files, or
+    /// in the list of stashes.
+    pub note: Option<String>,
 }
 
 impl HalfDone {
@@ -291,7 +294,10 @@ impl HalfDone {
         }
         if let Some(stash) = self.stash.as_ref().filter(|_| written == 0) {
             parts.push(format!("Your own changes are kept in the stash {stash}."));
-        } else if self.stash.is_none() && repo.stashes.len() > self.before.stashes {
+        } else if self.stash.is_none()
+            && self.note.is_none()
+            && repo.stashes.len() > self.before.stashes
+        {
             parts.push(format!(
                 "git had already saved your changes in a stash and had not finished putting \
                      the files back. {}",
@@ -320,7 +326,10 @@ impl HalfDone {
                  checks out the commit recorded."
             ));
         }
-        (!parts.is_empty()).then(|| format!("{}: {}", self.cancelled, parts.join(" ")))
+        (!parts.is_empty()).then(|| {
+            parts.extend(self.note.clone());
+            format!("{}: {}", self.cancelled, parts.join(" "))
+        })
     }
 }
 
@@ -568,6 +577,7 @@ mod tests {
             cancelled: "Checkout cancelled".to_string(),
             stash: stash.cloned(),
             target: None,
+            note: None,
         }
     }
 
@@ -796,6 +806,7 @@ mod tests {
             cancelled: "Checkout cancelled".to_string(),
             stash: None,
             target: None,
+            note: None,
         };
         let started = std::time::Instant::now();
         assert_eq!(cancelled.left(&listed), None);

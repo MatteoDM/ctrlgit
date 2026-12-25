@@ -819,6 +819,10 @@ pub struct RepoState {
     pub operation: Option<String>,
     #[serde(rename = "operationDetail", default)]
     pub operation_detail: Option<OperationDetail>,
+    /// A pull or a merge was stopped before it began and git keeps the uncommitted changes it had
+    /// set aside where no list shows them (`MERGE_AUTOSTASH` with no merge in progress).
+    #[serde(rename = "changesSetAside", default)]
+    pub changes_set_aside: bool,
     pub bisect: Option<Bisect>,
     pub identity: Identity,
     pub filter: Option<Filter>,

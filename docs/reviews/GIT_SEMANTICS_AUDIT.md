@@ -2652,3 +2652,22 @@ divide un commit. Un bisect non ferma niente.
 `tests/history_moves.rs`.
 
 Test: `tests/operation_in_progress.rs`, `app/e2e_tests/stopped_operation.rs`, `tests/history_moves.rs`.
+
+### 68. L'autostash di un pull fermato, che nessuna lista mostra (fase 2 del piano per radici, 25/12/2026)
+
+**git** (2.35.8–2.56, uguali salvo dove detto): `git pull --autostash` e `git merge --autostash` tengono le modifiche in
+`MERGE_AUTOSTASH`, un rebase in `rebase-merge/autostash`. Se il merge si ferma prima di cominciare (un file tenuto
+aperto, un filtro che fallisce, `Ctrl+C`) restano lì. Fino alla 2.43 il pull dopo ci scrive sopra; dalla 2.44 fallisce
+con *cannot lock ref*. `git merge --abort` dimentica `MERGE_AUTOSTASH` prima di accorgersi che non può finire: il secondo
+*Abort* riesce e le modifiche non tornano. `git merge --quit` le mette nella lista, anche senza un merge in corso.
+
+**CtrlGit, prima**: riportava l'errore di git e non diceva dove fossero.
+
+**Ora**: `ops/hidden_autostash.rs`. Dopo un errore `--quit`, poi lo stash torna nei file se quelli tracciati sono come
+l'ultimo commit, altrimenti resta nella lista. Un pull su un autostash già rimasto è rifiutato. L'*Abort* rifiutato
+rimette il riferimento. All'apertura si dice e si offre, non si fa: un terminale può avere un pull in corso.
+
+**Regola**: chi lancia un merge, un pull o un rebase passa da `with_the_changes_back` (o `after_a_rebase`), o sta fra le
+eccezioni motivate di `tests/history_moves.rs`.
+
+Test: `tests/hidden_autostash.rs`, `app/e2e_tests/hidden_autostash.rs`, `tests/history_moves.rs`.

@@ -24,10 +24,17 @@ and stops if the section is missing.
   submodule then took commits off its branch.
 
 ### Added
+- **A note above the graph when a pull or a merge that was stopped left your uncommitted changes aside**, in no list: one of
+  a terminal's, or CtrlGit closed during one. **Put Them in the Stash List** brings them where you can apply them.
 - **Commit staged changes, stay here**, in the panel of a rebase stopped at an *Edit*: the way to split a commit without a
   terminal. *Continue Rebase* said it would commit those changes, then Git refused.
 
 ### Fixed
+- **A pull, a merge or a rebase that fails before it begins gives your uncommitted changes back**: a file another program
+  holds open, a filter that fails, **Cancel**. They go back in the files, or in the list of stashes when Git had already
+  changed some, and the message says which. Git had set them aside where no list shows them, and nothing said so.
+- **Abort Merge refused by Git** no longer makes the next one forget the changes the pull had set aside.
+- **A pull cancelled while its `post-merge` hook ran** says that it pulled. It said *cancelled*.
 - **Find dropped stashes** works again after the server renamed its default branch, and in a repository with a damaged
   reference: it lists what Git found and says that some may be missing. It listed nothing.
 - **Pruning the Git LFS cache**, by hand or automatically, waits while a merge, a pull or a rebase that stopped has your
