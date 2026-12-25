@@ -869,7 +869,8 @@ the stash back in the files when those tracked are as `HEAD` has them, else left
 **A rebase git was stopped in.** git writes a step in `rebase-merge/done` before it does it: killed in the middle (*Cancel*,
 CtrlGit closed), its `--continue` leaves the commit out, or a merge with all its side, and says it succeeded.
 `ops::cut_at` tells it from a stop of git's own by its files; `continue_operation` puts a `pick` back on the todo list,
-and refuses inside a `squash`, `fixup`, `merge` or `reset` and before the base is reached (*Skip* too). GIT_SEMANTICS_AUDIT.md,
+and refuses inside a `squash`, `fixup`, `merge` or `reset`, before the base is reached and with a step in neither list (*Skip*
+too). A step already made (`is_made`), one the user dropped at a stop (`REBASE_HEAD`) and a branch made at a stop are no cut. GIT_SEMANTICS_AUDIT.md,
 69. Tests: `tests/rebase_cut.rs`.
 
 **The file system monitor.** `core.fsmonitor` is a cache: with it on, git only looks at the files

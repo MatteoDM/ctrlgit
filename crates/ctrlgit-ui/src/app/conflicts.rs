@@ -278,8 +278,8 @@ impl CtrlGitApp {
         let opened = before.is_none_or(|before| before.root != now.root);
         if self.autostashes_seen.insert(stash.hash.clone()) && opened {
             self.status_after_refresh = Some(self.after_read(format!(
-                "Uncommitted changes CtrlGit put aside for a checkout are still in the stash \
-                 {} ({}): apply it to have them back",
+                "A stash CtrlGit made for a checkout is still in the list, {} ({}): if your changes of \
+                 then are not in the files, apply it",
                 stash.r#ref, stash.message
             )));
         }

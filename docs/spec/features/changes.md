@@ -250,6 +250,7 @@ staged stays staged.
   `ctrlgit-core/src/trash.rs::changes_discard__a_name_the_shell_could_mistake_moves_nothing` (Windows),
   `ctrlgit-core/src/trash.rs::changes_discard__links_go_to_the_trash_before_the_files` (Linux),
   `tests/halfway.rs::changes_discard__a_failed_post_checkout_is_still_a_discard`,
+  `tests/halfway.rs::changes_discard__a_failure_of_gits_is_not_put_on_the_hook`,
   `ops/working_tree_guard.rs::changes_discard_all__a_bin_that_stops_inside_a_folder_names_what_it_took`.
 
 Acceptance:

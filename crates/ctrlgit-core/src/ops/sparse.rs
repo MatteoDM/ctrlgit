@@ -94,14 +94,19 @@ pub(crate) fn is_true(value: &str) -> bool {
 
 /// `line` as git C-quotes a path (`"a\\b"`, `"caf\303\251"`), unquoted; any other line as it is.
 pub(crate) fn c_unquoted(line: &str) -> String {
+    String::from_utf8_lossy(&c_unquoted_bytes(line.as_bytes())).into_owned()
+}
+
+/// [`c_unquoted`] of a name in any bytes.
+pub(crate) fn c_unquoted_bytes(line: &[u8]) -> Vec<u8> {
     let Some(inner) = line
-        .strip_prefix('"')
-        .and_then(|rest| rest.strip_suffix('"'))
+        .strip_prefix(b"\"")
+        .and_then(|rest| rest.strip_suffix(b"\""))
     else {
-        return line.to_string();
+        return line.to_vec();
     };
     let mut bytes = Vec::with_capacity(inner.len());
-    let mut chars = inner.bytes().peekable();
+    let mut chars = inner.iter().copied().peekable();
     while let Some(byte) = chars.next() {
         if byte != b'\\' {
             bytes.push(byte);
@@ -129,7 +134,7 @@ pub(crate) fn c_unquoted(line: &str) -> String {
             None => bytes.push(b'\\'),
         }
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    bytes
 }
 
 /// `name` as a line of `--stdin`, which git C-unquotes when it starts with `"`: quoted when it

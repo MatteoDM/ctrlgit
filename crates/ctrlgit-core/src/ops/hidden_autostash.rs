@@ -134,7 +134,8 @@ pub(crate) fn after_a_rebase<T>(root: &str, result: AppResult<T>) -> AppResult<T
 /// what became of them said first. They go back in the files when those are as the last commit has
 /// them; else they are put in the list of stashes, never mixed with what git had already written.
 ///
-/// Nothing while an operation is in progress: its end puts them back. A rebase that never began
+/// Nothing while an operation is in progress: its end puts them back. A rebase (`moved` and `target` `None`)
+/// has its own place for them: a `MERGE_AUTOSTASH` there is an earlier pull's, with its note above the graph. A rebase that never began
 /// ([`crate::git::gitdir::rebase_half_made`]) is ended, with a branch still checked out. Four git
 /// commands, only after such an error, and not stopped by the *Cancel* that caused it.
 fn bring_back(
@@ -151,7 +152,11 @@ fn bring_back(
         let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
             return error;
         };
-        let note = if let Some(id) = left_in(&dirs.git_dir).or_else(|| in_a_reftable(root, &dirs)) {
+        let of_a_merge = target
+            .is_some()
+            .then(|| left_in(&dirs.git_dir).or_else(|| in_a_reftable(root, &dirs)))
+            .flatten();
+        let note = if let Some(id) = of_a_merge {
             match git_exec(root, &["merge", "--quit"]) {
                 Ok(_) => Some(put_back(root, &id)),
                 Err(_) => None,
@@ -208,8 +213,14 @@ fn end_a_rebase_never_begun(root: &str, git_dir: &Path) -> Option<String> {
 /// The stash `id`, just put in the list, back in the files when no tracked file is changed; what
 /// became of it.
 fn put_back(root: &str, id: &str) -> String {
-    let as_committed = git_exec(root, &["status", "--porcelain", "--untracked-files=no"])
-        .is_ok_and(|changed| changed.trim().is_empty());
+    // No stash holds the work inside a submodule, nor does applying one touch it.
+    let args = [
+        "status",
+        "--porcelain",
+        "--untracked-files=no",
+        "--ignore-submodules=all",
+    ];
+    let as_committed = git_exec(root, &args).is_ok_and(|changed| changed.trim().is_empty());
     if !as_committed {
         return format!(
             "{LISTED}: discard what is left in the files, then apply it to have them back."

@@ -698,7 +698,8 @@ pub enum CutAt {
     TheBase,
     /// Applying this commit (its short id), which is not in the branch: *Continue* applies it again.
     Commit(String),
-    /// In a step that cannot be done again for sure (`squash`, `fixup`, `merge`, `reset`): the command.
+    /// In a step that cannot be done again for sure (`squash`, `fixup`, `merge`, `reset`): the command. Empty:
+    /// between two steps, one of them in neither list.
     Step(String),
 }
 

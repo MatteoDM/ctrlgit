@@ -2677,14 +2677,17 @@ Test: `tests/hidden_autostash.rs`, `app/e2e_tests/hidden_autostash.rs`, `tests/h
 **git** (2.35.8–2.56, uguali) scrive un passo in `rebase-merge/done` **prima** di farlo. Ucciso in mezzo, o uscito per un
 filtro che fallisce, `--continue` parte dal passo dopo: il commit esce dal ramo senza una parola. Dentro un `merge -C`
 (`pull.rebase=merges`) escono il merge e tutto il suo lato. Ucciso mentre porta i file alla base, `--continue` dice
-*Successfully rebased* e il ramo è dov'era. A una fermata sua scrive invece `message`, `stopped-sha` o `amend`, o rimette
-la riga in cima alla lista.
+*Successfully rebased* e il ramo è dov'era. Dentro un `update-ref` cancella il ramo impilato, dentro un `label` il merge
+dopo prende il lato vecchio. A una fermata sua scrive invece `message`, `stopped-sha` o `amend`, o rimette la riga in cima
+alla lista e la nomina in `REBASE_HEAD`.
 
 **CtrlGit, prima**: *All conflicts resolved*, e *Continue rebase completed*.
 
 **Ora**: `ops::cut_at` lo riconosce dai file. Un `pick`, un `edit` o un `reword` torna in cima alla lista e git lo riapplica;
-dentro uno `squash`, un `fixup`, un `merge` o un `reset`, o prima della base, *Continue* e *Skip* sono spenti e resta
-*Abort* (decisione di Matteo).
+un `label` o un `update-ref` si rifà; dentro uno `squash`, un `fixup`, un `merge` o un `reset`, prima della base, o fra due
+passi con uno che non è in nessuna lista, *Continue* e *Skip* sono spenti e resta *Abort* (decisione di Matteo). Provato
+uccidendo git prima di ogni scrittura di dieci rebase, su quattro versioni: resta un solo punto, fra le due liste subito
+dopo un `exec`, che non si distingue da un passo tolto a mano (in roadmap).
 
 **Regola**: un'operazione ferma non è per forza una fermata di git: prima di continuare si guarda se l'ultimo passo è stato
 fatto.

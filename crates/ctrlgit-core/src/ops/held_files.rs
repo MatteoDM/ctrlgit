@@ -20,7 +20,7 @@ pub(crate) struct Held {
     root: PathBuf,
     /// Deleted when dropped, unless a file could not go back.
     folder: Option<PathBuf>,
-    files: Vec<(String, Before)>,
+    files: Vec<(PathBuf, Before)>,
     /// The folders above them that were not there, the deepest first.
     new_folders: Vec<PathBuf>,
 }
@@ -50,7 +50,7 @@ pub(crate) enum PutBackNow {
 impl Held {
     /// Holds the files at `paths` of the working tree at `root`. An error, with nothing done, when one
     /// cannot be: no second name can be made of it there, and there is no room for a copy.
-    pub(crate) fn of(root: &str, paths: &[String]) -> std::io::Result<Self> {
+    pub(crate) fn of(root: &str, paths: &[PathBuf]) -> std::io::Result<Self> {
         let mut held = Self {
             root: PathBuf::from(root),
             folder: None,
@@ -80,8 +80,8 @@ impl Held {
                             folder
                         }
                     };
-                    let name = full.file_name().unwrap_or_default().to_string_lossy();
-                    let kept = folder.join(format!("{at}-{name}"));
+                    // Not with its name: a long one would be too long.
+                    let kept = folder.join(at.to_string());
                     if std::fs::hard_link(&full, &kept).is_err() {
                         super::set_aside::copy_to_new(&full, &kept, &meta)?;
                     }
@@ -124,6 +124,7 @@ impl Held {
             };
             changed = true;
             if let Err(error) = done {
+                let path = path.display();
                 left.push(match before {
                     Before::File(kept) => {
                         format!(
@@ -213,61 +214,81 @@ fn is_same_file(kept: &Path, full: &Path) -> bool {
     size(kept) == size(full) && read(kept).is_some_and(|kept| Some(kept) == read(full))
 }
 
-/// The paths `patch` names, as git reads them with `-p1`: rather one more (a line of a hunk that looks
-/// like a header) than one less.
-pub(crate) fn paths_of(patch: &str) -> Vec<String> {
+/// The paths `patch` names, as git reads them with `-p1`, bytes that are not UTF-8 included: rather one
+/// more (a line of a hunk that looks like a header) than one less, as one that is not there costs a look.
+pub(crate) fn paths_of(patch: &[u8]) -> Vec<PathBuf> {
     let mut paths = std::collections::BTreeSet::new();
-    let mut add = |name: &str, strip: bool| {
-        let name = super::sparse::c_unquoted(name);
-        let path = if strip {
-            match name.split_once('/') {
-                Some((_, path)) => path.to_string(),
+    let mut add = |name: &[u8], strip: bool| {
+        let name = super::sparse::c_unquoted_bytes(name);
+        let name = if strip {
+            match name.iter().position(|byte| *byte == b'/') {
+                Some(at) => &name[at + 1..],
                 None => return,
             }
         } else {
-            name
+            &name[..]
         };
+        let path = path_of_bytes(name);
         // Never out of the working tree: git refuses such a patch.
-        let inside = Path::new(&path)
+        let inside = path
             .components()
             .all(|part| matches!(part, std::path::Component::Normal(_)));
-        if inside && !path.is_empty() {
+        if inside && !name.is_empty() {
             paths.insert(path);
         }
     };
-    for line in patch.lines() {
-        let line = line.trim_end_matches('\r');
-        if let Some(name) = line
-            .strip_prefix("--- ")
-            .or_else(|| line.strip_prefix("+++ "))
-        {
-            let name = name.split('\t').next().unwrap_or(name);
-            if name != "/dev/null" {
-                add(name, true);
+    for line in patch.split(|byte| *byte == b'\n') {
+        let line = line.strip_suffix(b"\r").unwrap_or(line);
+        let starts = |starts: &[&str]| {
+            starts
+                .iter()
+                .find_map(|start| line.strip_prefix(start.as_bytes()))
+        };
+        if let Some(name) = starts(&["--- ", "+++ "]) {
+            let whole = name.split(|byte| *byte == b'\t').next().unwrap_or(name);
+            if whole == b"/dev/null" {
+                continue;
             }
-        } else if let Some(name) = ["rename from ", "rename to ", "copy from ", "copy to "]
-            .iter()
-            .find_map(|start| line.strip_prefix(start))
+            add(whole, true);
+            // The date `diff -u` writes after the name follows a tab, or spaces: git tells one from a
+            // name by its form, here every place it may start at.
+            if whole.len() == name.len() && !name.starts_with(b"\"") {
+                for (at, _) in name.iter().enumerate().filter(|(_, byte)| **byte == b' ') {
+                    add(&name[..at], true);
+                }
+            }
+        } else if let Some(name) = starts(&["rename from ", "rename to ", "copy from ", "copy to "])
         {
             add(name, false);
-        } else if let Some(names) = line.strip_prefix("diff --git ") {
+        } else if let Some(names) = starts(&["diff --git "]) {
             // The only name of a binary file, of an empty one or of a change of mode: twice the same.
-            if let Some(quoted) = names.strip_prefix('"') {
+            if let Some(quoted) = names.strip_prefix(b"\"") {
                 let mut escaped = false;
-                let end = quoted.find(|c| {
-                    let ends = c == '"' && !escaped;
-                    escaped = c == '\\' && !escaped;
+                let end = quoted.iter().position(|byte| {
+                    let ends = *byte == b'"' && !escaped;
+                    escaped = *byte == b'\\' && !escaped;
                     ends
                 });
                 if let Some(end) = end {
                     add(&names[..end + 2], true);
                 }
-            } else if names.len() % 2 == 1 && names.is_char_boundary(names.len() / 2) {
+            } else if names.len() % 2 == 1 {
                 add(&names[..names.len() / 2], true);
             }
         }
     }
     paths.into_iter().collect()
+}
+
+fn path_of_bytes(name: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(name))
+    }
+    // git takes names for UTF-8 there.
+    #[cfg(not(unix))]
+    PathBuf::from(String::from_utf8_lossy(name).into_owned())
 }
 
 /// Runs `git apply` (`run`) with the files of `paths` held. When it fails after it began to write, they
@@ -306,7 +327,7 @@ pub(crate) struct Failed {
 }
 
 /// Holds the files at `paths`, or says why nothing was done.
-pub(crate) fn hold(root: &str, paths: &[String], nothing_done: &str) -> AppResult<Held> {
+pub(crate) fn hold(root: &str, paths: &[PathBuf], nothing_done: &str) -> AppResult<Held> {
     Held::of(root, paths).map_err(|error| {
         AppError::Refused(format!(
             "{nothing_done}: the files could not be kept aside first ({error})."
@@ -328,7 +349,7 @@ mod tests {
             diff --git a/caf\u{e9} b/caf\u{e9}\nnew file mode 100644\n--- /dev/null\r\n+++ b/caf\u{e9}\r\n\
             --- a/../out\n";
         assert_eq!(
-            paths_of(patch),
+            paths_of(patch.as_bytes()),
             [
                 "caf\u{e9}",
                 "dir/a b.txt",
@@ -338,6 +359,15 @@ mod tests {
                 "pic.bin",
                 "t\tab"
             ]
+            .map(PathBuf::from)
+        );
+        // A date after spaces, and a name that is not UTF-8.
+        let dated = paths_of(b"--- a/my file.c  2020-01-01 00:00:00.0 +0000\n");
+        assert!(dated.contains(&PathBuf::from("my file.c")), "{dated:?}");
+        #[cfg(unix)]
+        assert_eq!(
+            paths_of(b"--- \"a/caf\\351\"\n+++ b/caf\xe9\n"),
+            [path_of_bytes(b"caf\xe9")]
         );
     }
 }

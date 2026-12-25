@@ -63,7 +63,20 @@ impl CheckingOut {
     /// The commit whose files git was writing when it stopped, with HEAD as in `repo`.
     pub fn arrival(&self, repo: &RepoState) -> String {
         match &self.how {
-            How::Switch => self.target.clone(),
+            // A remote branch: its local one is checked out first, then brought up to it.
+            How::Switch => {
+                let remote = repo
+                    .remote_branches
+                    .iter()
+                    .any(|b| b.name == short_remote(&self.target));
+                let local = local_name_of_remote_branch(short_remote(&self.target));
+                let is_a_branch = |name: &str| repo.branches.iter().any(|b| b.name == name);
+                if remote && !is_a_branch(&self.target) && is_a_branch(local) {
+                    format!("refs/heads/{local}")
+                } else {
+                    self.target.clone()
+                }
+            }
             How::Create { at } => at.clone(),
             How::Stash(stash) if stash.id.is_empty() => format!("{}^", stash.shown),
             How::Stash(stash) => format!("{}^", stash.id),
@@ -156,8 +169,10 @@ pub struct CancelledCheckout {
     pub what: CheckingOut,
     /// The commit whose files git was writing ([`CheckingOut::arrival`]).
     pub arrival: String,
-    /// The branch HEAD is still on; `None` on a detached HEAD.
+    /// The branch HEAD was on, and still is but for `switched`; `None` on a detached HEAD.
     pub from: Option<String>,
+    /// *Reset Local to Here* had switched to its branch: that branch, and what *Put Back* checks out again.
+    pub switched: Option<Switched>,
     /// The files git had already written (not listed before the checkout).
     pub paths: Vec<String>,
     /// The stash holding the user's own changes, after a checkout with autostash, by the id git
@@ -169,7 +184,22 @@ pub struct CancelledCheckout {
     pub failed: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Switched {
+    pub to: String,
+    /// The branch HEAD was on before, or its commit.
+    pub back: String,
+}
+
 impl CancelledCheckout {
+    /// Where the files git wrote are.
+    fn on(&self) -> String {
+        match &self.switched {
+            Some(switched) => format!("'{}', which it had checked out", switched.to),
+            None => self.where_from(),
+        }
+    }
+
     fn where_from(&self) -> String {
         match &self.from {
             Some(branch) => format!("'{branch}'"),
@@ -216,11 +246,24 @@ fn stash_gone(stash: Option<&ctrlgit_core::ops::AutostashName>, id: Option<&str>
 fn put_back_job(form: &CancelledCheckout) -> Option<QueuedJob> {
     let (paths, from, target) = (form.paths.clone(), form.where_from(), form.arrival.clone());
     let named = form.what.words().0;
-    let stash = form.stash.clone();
+    let (stash, switched) = (form.stash.clone(), form.switched.clone());
     queue(format!("Putting back {from}"), None, move |root| {
         let autostash = autostash_before(root, stash.as_ref())?;
         let done = ctrlgit_core::ops::put_back_half_done(root, &target, &paths)
             .map_err(|e| format!("Could not put the files back: {e}"))?;
+        // The user's changes were made on the branch of before: back there first.
+        if let Some(switched) = &switched {
+            checkout(root, &switched.back).map_err(|e| {
+                let kept = match &stash {
+                    Some(stash) => format!(" Your own changes are kept in the stash {stash}."),
+                    None => String::new(),
+                };
+                format!(
+                    "Put back {} file(s), but {from} could not be checked out again: {e}{kept}",
+                    done.put_back
+                )
+            })?;
+        }
         let kept = kept_sentence(&done, &named);
         let with_kept = |message: String| match &kept {
             Some(kept) => format!("{message}. {kept}"),
@@ -402,7 +445,7 @@ pub(super) fn render_cancelled_checkout(
         format!(
             "git had already changed {} on {}. {mine}",
             form.files(),
-            form.where_from()
+            form.on()
         )
         .trim_end()
         .to_string(),

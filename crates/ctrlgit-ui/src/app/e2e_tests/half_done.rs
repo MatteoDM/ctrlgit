@@ -221,6 +221,179 @@ fn branch_checkout__e2e_one_that_fails_part_way_offers_to_put_back() {
     );
 }
 
+/// `origin/<name>` at `at`.
+fn remote_branch(repo: &Path, name: &str, at: &str) {
+    if git_stdout(repo, &["remote"]).trim().is_empty() {
+        let add = ["remote", "add", "origin", "https://example.invalid/r.git"];
+        git(repo, &add);
+    }
+    let of = format!("refs/remotes/origin/{name}");
+    git(repo, &["update-ref", &of, at]);
+}
+
+fn reset_feat() -> PromptModal {
+    PromptModal::ResetLocalToRemote {
+        branch: "feat".into(),
+        remote_branch: "origin/feat".into(),
+        ahead: 0,
+        behind: 1,
+        current: false,
+    }
+}
+
+fn branch(repo: &Path) -> String {
+    git_stdout(repo, &["branch", "--show-current"])
+        .trim()
+        .to_string()
+}
+
+/// *Reset Local to Here* of another branch, cancelled in its reset: the user is on that branch, and was
+/// told it was as before, with the changes of `main` in it. *Put Back* goes back to `main`.
+#[test]
+fn branch_reset_to_remote__e2e_put_back_returns_to_the_branch_of_before() {
+    run_isolated!(
+        "branch_reset_to_remote__e2e_put_back_returns_to_the_branch_of_before",
+        |area| {
+            let repo = slow_repo(area);
+            git(&repo, &["branch", "feat", "main~1"]);
+            remote_branch(&repo, "feat", "slow");
+            let mut d = open(&repo);
+            slow_down(&repo);
+            dialog(&mut d, reset_feat(), "Reset Local to Here");
+            cancel_when_writing(&mut d, &repo);
+            assert_eq!(branch(&repo), "feat");
+            let said = status_text(&d.app);
+            assert!(
+                said.contains("on 'feat', which it had checked out"),
+                "{said}"
+            );
+            answer(&mut d, "Put Back 'main'");
+            let said = status_text(&d.app);
+            assert_eq!(branch(&repo), "main", "{said}");
+            assert_eq!(written(&repo), 0, "{said}");
+            assert_eq!(read(&repo, "a.txt"), "MY WORK\none\ntwo\n", "{said}");
+            assert_eq!(stashes(&repo), 0, "{said}");
+        }
+    );
+}
+
+#[test]
+fn branch_reset_to_remote__e2e_cancelled_after_the_switch_says_it_was_not_reset() {
+    run_isolated!(
+        "branch_reset_to_remote__e2e_cancelled_after_the_switch_says_it_was_not_reset",
+        |area| {
+            let repo = slow_repo(area);
+            git(&repo, &["checkout", "-q", "--", "a.txt"]);
+            git(&repo, &["branch", "feat", "main~1"]);
+            remote_branch(&repo, "feat", "slow");
+            let ran = repo.join(".git/hook-ran");
+            super::hooks::hook(&repo, "post-checkout", ": > .git/hook-ran; exec sleep 60");
+            let mut d = open(&repo);
+            dialog(&mut d, reset_feat(), "Reset Local to Here");
+            d.run_until("the hook", |_| ran.exists());
+            d.click_label("Cancel");
+            d.run_until("the cancel", idle);
+            d.settle();
+            let said = status_text(&d.app);
+            assert!(
+                said.contains("git had already switched to 'feat', and had not reset it"),
+                "{said}"
+            );
+        }
+    );
+}
+
+/// The filter fails at the twenty-first file of a remote branch with no local one: tried again without
+/// `--track`, git's own files went in the user's stash. With a new file of the user's, which the first
+/// apply had put back, the second one stopped on it and kept the stash.
+#[test]
+fn branch_track_remote__e2e_one_that_fails_part_way_leaves_only_the_users_changes() {
+    run_isolated!(
+        "branch_track_remote__e2e_one_that_fails_part_way_leaves_only_the_users_changes",
+        |area| {
+            let repo = slow_repo(area);
+            fs::write(repo.join("mine.txt"), "mine\n").unwrap();
+            remote_branch(&repo, "feat", "slow");
+            let mut d = open(&repo);
+            git(&repo, &["config", "filter.slow.smudge", "false"]);
+            git(&repo, &["config", "filter.slow.required", "true"]);
+            git(&repo, &["config", "filter.slow.clean", "cat"]);
+            let one = "many/f20.txt filter=slow\n";
+            fs::write(repo.join(".git/info/attributes"), one).unwrap();
+            d.app.checkout_branch("origin/feat");
+            d.run_until("the dialog", |app| idle(app) && app.prompt_modal.is_some());
+            d.settle();
+            answer(&mut d, "Put Back 'main'");
+            let said = status_text(&d.app);
+            assert_eq!(written(&repo), 0, "{said}");
+            assert_eq!(read(&repo, "a.txt"), "MY WORK\none\ntwo\n", "{said}");
+            assert_eq!(read(&repo, "mine.txt"), "mine\n", "{said}");
+            assert_eq!(stashes(&repo), 0, "{said}");
+        }
+    );
+}
+
+/// The local branch, behind the remote one, is checked out first: the files are its.
+#[test]
+fn branch_track_remote__e2e_put_back_with_the_local_branch_behind_leaves_no_file() {
+    run_isolated!(
+        "branch_track_remote__e2e_put_back_with_the_local_branch_behind_leaves_no_file",
+        |area| {
+            let repo = slow_repo(area);
+            git(&repo, &["branch", "feat", "slow"]);
+            git(&repo, &["stash", "-q"]);
+            git(&repo, &["checkout", "-q", "slow"]);
+            for i in 0..FILES {
+                fs::write(repo.join(format!("many/f{i:02}.txt")), "newer\n").unwrap();
+            }
+            git(&repo, &["commit", "-qam", "newer"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["stash", "pop", "-q"]);
+            remote_branch(&repo, "feat", "slow");
+            git(
+                &repo,
+                &["branch", "-q", "--set-upstream-to=origin/feat", "feat"],
+            );
+            let mut d = open(&repo);
+            slow_down(&repo);
+            d.app.checkout_branch("origin/feat");
+            cancel_when_writing(&mut d, &repo);
+            answer(&mut d, "Put Back 'main'");
+            let said = status_text(&d.app);
+            assert_eq!(written(&repo), 0, "{said}");
+            assert_eq!(read(&repo, "a.txt"), "MY WORK\none\ntwo\n", "{said}");
+        }
+    );
+}
+
+/// git refused it before it wrote anything, and a file the user deleted in a terminal was said git's.
+#[test]
+fn branch_checkout__e2e_one_refused_says_nothing_of_a_file_the_user_deleted() {
+    run_isolated!(
+        "branch_checkout__e2e_one_refused_says_nothing_of_a_file_the_user_deleted",
+        |area| {
+            let repo = slow_repo(area);
+            git(&repo, &["stash", "-q"]);
+            fs::write(repo.join("same.txt"), "same\n").unwrap();
+            git(&repo, &["add", "same.txt"]);
+            git(&repo, &["commit", "-qm", "same"]);
+            git(&repo, &["checkout", "-q", "slow"]);
+            git(&repo, &["checkout", "-q", "main", "--", "same.txt"]);
+            git(&repo, &["commit", "-qm", "same too"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["stash", "pop", "-q"]);
+            let mut d = open(&repo);
+            d.app.config.checkout_autostash = false;
+            // The same in both commits, and not in the list the window read.
+            fs::remove_file(repo.join("same.txt")).unwrap();
+            d.app.checkout_branch("slow");
+            d.run_until("the refusal", |app| idle(app) && app.reads_pending == 0);
+            d.settle();
+            assert!(d.dialog_title().is_none(), "{:?}", d.dialog_title());
+        }
+    );
+}
+
 /// CtrlGit was closed between a checkout's autostash and its pop: the list of stashes was the only
 /// place that said it.
 #[test]
@@ -237,7 +410,7 @@ fn stash_list__e2e_an_autostash_left_by_a_closed_ctrlgit_is_said_on_opening() {
             d.settle();
             let said = status_text(&d.app);
             assert!(said.contains(message), "{said}");
-            assert!(said.contains("apply it to have them back"), "{said}");
+            assert!(said.contains("are not in the files, apply it"), "{said}");
         }
     );
 }

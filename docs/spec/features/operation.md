@@ -215,10 +215,13 @@ message typed in the panel.
   A rebase git was stopped in, not by itself (*Cancel*, CtrlGit closed, a crash, a filter that makes git exit): git
   writes a step in `rebase-merge/done` before it does it and would go on with the next one, leaving the commit out of the
   branch without a word (2.35 to 2.56). Known from its files (`ops::cut_at`, `OperationDetail::cut_at`): none of
-  `stopped-sha`, `message` and `amend`, and the last step neither rewritten nor put back on the todo list by git. A
+  `stopped-sha`, `message` and `amend`, and the last step neither rewritten nor one git could not start (put back on
+  the todo list, or `REBASE_HEAD`, when the user then took it off). A
   `pick`, `edit` or `reword` goes back at the top of the todo list, and git applies the commit again; merged and staged
-  already (a hook was running), it becomes the stop git makes of a refused commit. Not one committed by hand since (`HEAD`
-  moved after `done` was written: one `git log -g -1`).
+  already (a hook was running), it becomes the stop git makes of a refused commit. Not one already made (`HEAD` is that
+  commit replayed, by its author, date and subject, and none git had written down) nor committed by hand since (`HEAD` moved
+  after `done` was written): two `git log`, only there. A `label` or `update-ref`, which only names where `HEAD` is, is done
+  again.
 - **Danger**: None. A repository where a commit still to apply has a file refuses it before anything is committed, as
   `merge.into-current`.
 - **Undo**: not by `undo.undo`: the operation's entries are refused, except the end of a drop, which Undo takes back
@@ -232,7 +235,8 @@ message typed in the panel.
 - **Refuses**: a rebase cut where it can't go on safely: *Nothing was continued: Git was stopped in the middle of a 'merge'
   step of this rebase, and it can't go on safely. Abort goes back to where the rebase started.* (a `squash`, `fixup`,
   `merge` or `reset`), or *… Git was stopped before it had applied any commit. Abort ends the rebase and gives the
-  uncommitted changes it had set aside back; …* (the branch still checked out); the button is off. With files changed
+  uncommitted changes it had set aside back; …*, or *… Git was stopped between two steps of this rebase, and one of them is
+  in neither of its lists: …* (told by the count git keeps, but after an `exec` or a `break`); the button is off. With files changed
   where it is to apply a commit again: *Nothing was continued: commit <hash> is to be applied again, and files are
   changed. Discard them first: …*. At a commit of a series of cherry-picks or reverts that was not applied (a changed file kept it from
   starting, its changes were discarded, or it has nothing left to change; not one a hook refused, which waits staged): *Nothing was continued: commit <hash> is not applied (…), and git would leave
@@ -255,6 +259,11 @@ message typed in the panel.
   `rebase_cut.rs::operation_continue__is_refused_inside_a_merge_step`,
   `rebase_cut.rs::operation_continue__is_refused_before_the_first_commit`,
   `rebase_cut.rs::operation_continue__a_stop_of_gits_own_is_not_a_cut`,
+  `rebase_cut.rs::operation_continue__a_step_the_user_dropped_at_a_stop_stays_out`,
+  `rebase_cut.rs::operation_continue__a_commit_already_made_is_not_applied_again`,
+  `rebase_cut.rs::operation_continue__a_stacked_branch_git_was_moving_is_moved`,
+  `rebase_cut.rs::operation_continue__is_refused_with_a_step_in_neither_list`,
+  `rebase_cut.rs::operation_continue__is_refused_before_the_first_commit_without_a_branch_too`,
   `crates/ctrlgit-ui/src/app/e2e_tests/stopped_operation.rs::operation_continue__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again`,
   `stopped_operation.rs::operation_continue__e2e_is_off_where_a_rebase_cannot_go_on`,
   `tests/rebase_rescheduled_step.rs::operation_continue_operation__keeps_a_second_pick_of_the_commit_stopped_on`,

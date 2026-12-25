@@ -484,3 +484,70 @@ fn sync_pull__cancelled_in_its_post_merge_hook_says_it_pulled() {
     assert_eq!(read(&area.me, "b.txt"), "theirs\n");
     assert_eq!(read(&area.me, "a.txt"), MINE);
 }
+
+/// Changes an earlier pull left aside are not the rebase's: stopped on a conflict, it put them in the
+/// stash list and spoke of them; refused by a hook, it put them in the files.
+#[test]
+fn rebase_onto__leaves_what_an_earlier_pull_set_aside() {
+    for conflict in [true, false] {
+        let area = Area::new("earlier");
+        let me = &area.me;
+        git(me, &["checkout", "-q", "-b", "topic"]);
+        write(me, "d/x.txt", "topic\n");
+        commit(me, "topic");
+        git(me, &["checkout", "-q", "main"]);
+        write(me, if conflict { "d/x.txt" } else { "n.bin" }, "main\n");
+        commit(me, "main moves");
+        git(me, &["checkout", "-q", "topic"]);
+        write(me, "a.txt", MINE);
+        let earlier = git(me, &["stash", "create"]);
+        git(me, &["checkout", "-q", "--", "a.txt"]);
+        git(me, &["update-ref", "MERGE_AUTOSTASH", &earlier]);
+        if !conflict {
+            // It cannot get to the base.
+            area.filter("false");
+        }
+
+        let error = ops::rebase(area.root(), "main", None)
+            .unwrap_err()
+            .to_string();
+
+        assert!(note_of(&error).is_none(), "{error}");
+        assert!(area.set_aside(), "{error}");
+        assert_eq!(area.stashes(), "", "{error}");
+        assert_eq!(read(me, "a.txt"), "one\ntwo\n", "{error}");
+    }
+}
+
+/// A submodule with work inside shows as changed, and no stash holds it: the changes were not put back,
+/// and the message advised to discard it.
+#[test]
+fn sync_pull__puts_the_changes_back_beside_the_work_in_a_submodule() {
+    let area = Area::new("submodule");
+    let (me, lib) = (&area.me, area.dir.join("lib"));
+    fs::create_dir_all(&lib).unwrap();
+    git(&lib, &["init", "-q", "-b", "main"]);
+    git(&lib, &["config", "user.name", "t"]);
+    git(&lib, &["config", "user.email", "t@example.invalid"]);
+    write(&lib, "lib.txt", "lib\n");
+    commit(&lib, "lib");
+    let add = ["submodule", "add", "-q", lib.to_str().unwrap(), "lib"];
+    git(
+        me,
+        &[&["-c", "protocol.file.allow=always"][..], &add].concat(),
+    );
+    commit(me, "a submodule");
+    git(me, &["push", "-q"]);
+    git(&area.them, &["pull", "-q"]);
+    area.pushed(&[("b.bin", "theirs\n")]);
+    write(me, "lib/lib.txt", "work inside\n");
+    write(me, "a.txt", MINE);
+    area.filter("false");
+
+    let error = area.pull(PullMode::Merge).unwrap_err().to_string();
+
+    assert_eq!(read(me, "a.txt"), MINE, "{error}");
+    assert_eq!(read(me, "lib/lib.txt"), "work inside\n");
+    assert_eq!(area.stashes(), "", "{error}");
+    assert!(!error.contains("discard what is left"), "{error}");
+}

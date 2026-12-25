@@ -72,8 +72,8 @@ section of the sidebar, each with the menu of what can be done to it.
   `refs/stash` (`git::inproc_state::stash_output`), else `git stash list -z --format=<STASH_FORMAT>`, parsed by
   `git::parse::parse_stashes`. Nothing is read per frame.
 - **After**: opened with a checkout's autostash first in the list (CtrlGit was closed before it applied it again), the
-  status bar names it once: *Uncommitted changes CtrlGit put aside for a checkout are still in the stash …: apply it to
-  have them back*.
+  status bar names it once: *A stash CtrlGit made for a checkout is still in the list, …: if your changes of then are not
+  in the files, apply it*.
 - **Thread**: window, drawing what the refresh read; rows are hand-painted, one per stash.
 - **Settings**: the hidden stashes are the graph's hidden refs (`graph.hide-ref`).
 - **Uses**: `graph.show`, `graph.hide-ref`, `stash.show`, `stash.apply`, `stash.pop`, `stash.drop`, `stash.clear`,

@@ -434,3 +434,184 @@ fn operation_continue__a_commit_cancelled_in_its_hook_is_not_left_out() {
         );
     }
 }
+
+impl Repo {
+    /// `git rebase -i <args> main` with `edit` run on its todo list, which stops by itself.
+    fn stop(&self, edit: &str, args: &[&str]) {
+        let output = common::git()
+            .args(["rebase", "-i"])
+            .args(args)
+            .arg("main")
+            .env("GIT_SEQUENCE_EDITOR", edit)
+            .env("GIT_EDITOR", "true")
+            .current_dir(&self.0)
+            .output()
+            .unwrap();
+        assert!(self.rebasing(), "it was to stop: {output:?}");
+    }
+
+    /// The lines of a list of the rebase git keeps, changed: the state of one killed there.
+    fn list(&self, name: &str, change: impl FnOnce(&mut Vec<String>)) {
+        let path = self.0.join(".git/rebase-merge").join(name);
+        let text = fs::read_to_string(&path).unwrap();
+        let mut lines: Vec<String> = text
+            .lines()
+            .filter(|line| !line.trim().is_empty() && !line.starts_with('#'))
+            .map(str::to_string)
+            .collect();
+        change(&mut lines);
+        lines.push(String::new());
+        fs::write(&path, lines.join("\n")).unwrap();
+    }
+
+    /// Stopped at a `break`, made the state of a git killed as it did the step after it.
+    fn killed_in_the_next_step(&self) {
+        let mut next = String::new();
+        self.list("git-rebase-todo", |todo| next = todo.remove(0));
+        self.list("done", |done| {
+            done.pop();
+            done.push(next);
+        });
+        self.count_the_steps();
+    }
+
+    /// Without the `break`, as git writes how many there are.
+    fn count_the_steps(&self) {
+        let mut steps = 0;
+        self.list("done", |done| steps += done.len());
+        self.list("git-rebase-todo", |todo| steps += todo.len());
+        fs::write(self.0.join(".git/rebase-merge/end"), format!("{steps}\n")).unwrap();
+    }
+}
+
+/// git could not start the step, put it back on the list, and the user took it off, as git advises.
+#[test]
+fn operation_continue__a_step_the_user_dropped_at_a_stop_stays_out() {
+    let repo = Repo::new("dropped");
+    repo.three_commits();
+    repo.stop("sed -i.bak '1a\\\nexec echo mine > f.bin'", &[]);
+    let edited = common::git()
+        .args(["rebase", "--edit-todo"])
+        .env("GIT_SEQUENCE_EDITOR", "sed -i.bak 1d")
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert!(edited.status.success());
+    fs::remove_file(repo.0.join("f.bin")).unwrap();
+
+    assert_eq!(repo.cut_at(), None);
+    repo.go_on().unwrap();
+    assert_eq!(
+        repo.subjects("topic"),
+        ["last", "first", "main moves", "base"]
+    );
+}
+
+/// Killed in a `post-commit` hook: the commit is made, in the same second as the step was written, and
+/// not written down.
+#[test]
+fn operation_continue__a_commit_already_made_is_not_applied_again() {
+    let repo = Repo::new("made");
+    repo.write("f1.txt", "x\n");
+    repo.commit("first");
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "trigger CI"]);
+    repo.write("l.txt", "x\n");
+    repo.commit("last");
+    repo.stop("sed -i.bak '2a\\\nbreak'", &[]);
+    repo.list("done", |done| drop(done.pop()));
+    repo.count_the_steps();
+    repo.list("rewritten-list", |list| drop(list.pop()));
+
+    assert_eq!(repo.cut_at(), None);
+    repo.go_on().unwrap();
+    assert_eq!(
+        repo.subjects("topic"),
+        ["last", "trigger CI", "first", "main moves", "base"]
+    );
+}
+
+/// The commit before is its twin: author, date and subject. That one is written down.
+#[test]
+fn operation_continue__a_twin_of_the_commit_before_is_applied_again() {
+    let repo = Repo::new("twin");
+    for _ in 0..2 {
+        let made = common::git()
+            .args(["commit", "-q", "--allow-empty", "-m", "trigger CI"])
+            .env("GIT_AUTHOR_DATE", "1700000000 +0000")
+            .current_dir(&repo.0)
+            .status()
+            .unwrap();
+        assert!(made.success());
+    }
+    repo.stop("sed -i.bak '1a\\\nbreak'", &[]);
+    repo.killed_in_the_next_step();
+
+    assert!(matches!(repo.cut_at(), Some(CutAt::Commit(_))));
+    repo.go_on().unwrap();
+    assert_eq!(
+        repo.subjects("topic"),
+        ["trigger CI", "trigger CI", "main moves", "base"]
+    );
+}
+
+#[test]
+fn operation_continue__a_branch_made_at_a_stop_does_not_turn_it_off() {
+    let repo = Repo::new("look");
+    repo.three_commits();
+    repo.stop("sed -i.bak '1a\\\nexec false'", &[]);
+    repo.git(&["checkout", "-q", "-b", "look"]);
+
+    assert_eq!(repo.cut_at(), None);
+    repo.go_on().unwrap();
+    assert!(!repo.rebasing());
+}
+
+/// A step that only names where `HEAD` is: left out, git deleted the stacked branch at the end.
+#[test]
+fn operation_continue__a_stacked_branch_git_was_moving_is_moved() {
+    let repo = Repo::new("stacked");
+    repo.three_commits();
+    repo.git(&["branch", "stacked", "topic~1"]);
+    repo.stop("sed -i.bak '2a\\\nbreak'", &["--update-refs"]);
+    repo.killed_in_the_next_step();
+
+    repo.go_on().unwrap();
+    assert!(!repo.rebasing());
+    assert_eq!(
+        repo.git(&["rev-parse", "stacked"]),
+        repo.git(&["rev-parse", "topic~1"])
+    );
+}
+
+/// Killed between the two lists: one step is in neither, and which cannot be told.
+#[test]
+fn operation_continue__is_refused_with_a_step_in_neither_list() {
+    let repo = Repo::new("neither");
+    repo.three_commits();
+    let before = repo.git(&["rev-parse", "topic"]);
+    repo.stop("sed -i.bak '1a\\\nbreak'", &[]);
+    repo.killed_in_the_next_step();
+    repo.list("done", |done| drop(done.pop()));
+
+    assert_eq!(repo.cut_at(), Some(CutAt::Step(String::new())));
+    let why = refused(repo.go_on());
+    assert!(why.contains("in neither of its lists"), "{why}");
+    ops::abort_operation(repo.root(), "rebase").unwrap();
+    assert_eq!(repo.git(&["rev-parse", "topic"]), before);
+}
+
+/// With no branch checked out: git was still on its way to the base, and *Continue* said it was done.
+#[test]
+fn operation_continue__is_refused_before_the_first_commit_without_a_branch_too() {
+    let repo = Repo::new("detached");
+    repo.three_commits();
+    repo.git(&["checkout", "-q", "main"]);
+    repo.write("base.bin", "x\n");
+    repo.commit("a file of the filter");
+    repo.git(&["checkout", "-q", "--detach", "topic"]);
+    repo.cut("true", &[]);
+
+    assert_eq!(repo.cut_at(), Some(CutAt::TheBase));
+    repo.discard_all();
+    refused(repo.go_on());
+}

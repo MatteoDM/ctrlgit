@@ -252,7 +252,11 @@ impl HalfDone {
             return None;
         }
         if self.moved(repo) {
-            return self.switched(repo);
+            return self.switched(repo, "");
+        }
+        let elsewhere = repo.branch != self.before.branch && self.target.is_some();
+        if elsewhere && self.written(repo).is_empty() {
+            return self.switched(repo, ", and had not reset it");
         }
         let half_updated: Vec<String> = repo
             .submodules
@@ -268,8 +272,14 @@ impl HalfDone {
         let mut parts = Vec::new();
         if written > 0 {
             let on = match repo.branch.as_ref().or(self.before.branch.as_ref()) {
+                Some(branch) if elsewhere => format!("on '{branch}', which it had checked out"),
                 Some(branch) => format!("on '{branch}'"),
                 None => "on the commit checked out".to_string(),
+            };
+            let back = if elsewhere {
+                "have it as it was"
+            } else {
+                "go back to where you were"
             };
             let (files, it, mine) = if written == 1 {
                 (
@@ -289,12 +299,11 @@ impl HalfDone {
                 // too: what the list shows now is git's, wherever it was listed before.
                 Some(stash) => format!(
                     "git had already changed {files} {on}. Your own changes are kept in the \
-                     stash {stash}: Discard {it} and apply the stash to go back to where you \
-                     were."
+                     stash {stash}: Discard {it} and apply the stash to {back}."
                 ),
                 None => format!(
-                    "git had already changed {files} {on}. Discard {it} to go back to where you \
-                     were ({mine})."
+                    "git had already changed {files} {on}. Discard {it} to {back} \
+                     ({mine})."
                 ),
             });
         }
@@ -353,7 +362,7 @@ impl HalfDone {
     }
 
     /// What a checkout cancelled once git had switched says.
-    fn switched(&self, repo: &RepoState) -> Option<String> {
+    fn switched(&self, repo: &RepoState, and: &str) -> Option<String> {
         let what = self.target.as_ref()?;
         let on = match &repo.branch {
             Some(branch) => format!("'{branch}'"),
@@ -381,7 +390,7 @@ impl HalfDone {
             _ => String::new(),
         };
         Some(format!(
-            "{}, but git had already switched to {on}.{kept}",
+            "{}, but git had already switched to {on}{and}.{kept}",
             self.cancelled
         ))
     }

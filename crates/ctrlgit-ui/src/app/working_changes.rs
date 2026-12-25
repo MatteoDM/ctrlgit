@@ -419,15 +419,28 @@ impl CtrlGitApp {
         if let Some(what) = half_done.target.clone()
             && !written.is_empty()
         {
-            let from = repo
+            let before = &half_done.before;
+            let switched = repo
                 .branch
-                .clone()
-                .or_else(|| half_done.before.branch.clone());
+                .as_ref()
+                .filter(|to| Some(*to) != before.branch.as_ref())
+                .filter(|_| what.waits_for_its_reset(repo))
+                .and_then(|to| {
+                    Some(super::half_done::Switched {
+                        to: to.clone(),
+                        back: before.branch.clone().or_else(|| before.head.clone())?,
+                    })
+                });
+            let from = match &switched {
+                Some(_) => before.branch.clone(),
+                None => repo.branch.clone().or_else(|| before.branch.clone()),
+            };
             let arrival = what.arrival(repo);
             let mut form = super::half_done::CancelledCheckout {
                 what,
                 arrival,
                 from,
+                switched,
                 paths: written,
                 stash: half_done.stash.clone(),
                 autostash: self.config.checkout_autostash,

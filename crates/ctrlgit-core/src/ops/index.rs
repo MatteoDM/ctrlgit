@@ -525,12 +525,34 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
     to_compare.retain(|path| !path.contains(['\n', '\r']) && is_regular_file(path));
     let targets_version = same_as_in_commit(root, commit, &to_compare)?;
 
+    // git takes a file away to write the target's version, or because the target has none: one the target
+    // has as it was before is missing because the user deleted it.
+    let gone = |path: &String| std::fs::symlink_metadata(Path::new(root).join(path)).is_err();
+    let missing: Vec<String> = tracked
+        .iter()
+        .filter(|path| gone(&plain(path)))
+        .cloned()
+        .collect();
+    let mut changes = std::collections::HashSet::new();
+    for batch in command_line_batches(&missing) {
+        let mut args = vec![
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=all",
+            commit,
+            "--",
+        ];
+        args.extend(batch.iter().map(String::as_str));
+        changes.extend(nul_separated(&git_exec(root, &args)?));
+    }
     let mut kept = Vec::new();
     let mut restore = Vec::new();
     for literal in &tracked {
         let path = plain(literal);
-        let missing = std::fs::symlink_metadata(Path::new(root).join(&path)).is_err();
-        if missing || targets_version.contains(&path) {
+        if changes.contains(&path) || targets_version.contains(&path) {
             restore.push(literal.clone());
         } else {
             kept.push(path);

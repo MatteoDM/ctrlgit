@@ -336,7 +336,9 @@ changes; a dialog offers the way back or forward.
   Checking Out '<other>'**, **Finish Creating '<new>'** or **Finish Resetting '<branch>'**; **Leave As Is** (`Esc`).
 - **Plan**: *Put Back*: `git restore --worktree` and `git clean -fd` on the files git wrote that are still the target's
   version, then the autostash applied again by its id; *Finish*: the same, then the action again (with autostash as
-  set). The target is the commit whose files git was writing: a new branch's start, the remote branch of a reset.
+  set). The target is the commit whose files git was writing: a new branch's start, the remote branch of a reset, the local
+  branch of a remote one that has it. After a *Reset Local to Here* that had switched branch, *Put Back* checks out the
+  branch of before, then applies the autostash.
 - **Thread**: background.
 - **Danger**: None: only files that are the version of the branch being checked out are put back; one saved meanwhile
   is left and named.
@@ -344,7 +346,7 @@ changes; a dialog offers the way back or forward.
 - **After**: the status says *Checkout cancelled: git had already changed <n> files, which now show as changes on
   '<branch>'. Discard them to go back to where you were (your changes listed before are not among them).* Cancelled once
   git had switched, no dialog: *Checkout cancelled, but git had already switched to '<other>'. Your own changes are kept
-  in the stash <name>: apply it to have them back.* A failure keeps git's error in the status bar.
+  in the stash <name>: apply it to have them back.* (*…, and had not reset it.* for a reset). A failure keeps git's error in the status bar.
 - **Refuses**: an autostash dropped by hand: *Put Back* and *Finish* say it is gone and apply nothing.
 - **Uses**: `sync.cancel`, `branch.checkout-with-changes`, `stash.apply`.
 - **Tested by**: `e2e_tests/jobs.rs::e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed`,
@@ -356,7 +358,11 @@ changes; a dialog offers the way back or forward.
   `e2e_tests/half_done.rs::branch_create__e2e_one_cancelled_part_way_is_put_back_or_finished`,
   `half_done.rs::branch_reset_to_remote__e2e_one_cancelled_part_way_is_put_back_or_finished`,
   `half_done.rs::branch_checkout__e2e_cancelled_after_the_switch_names_the_stash`,
-  `half_done.rs::branch_checkout__e2e_one_that_fails_part_way_offers_to_put_back`.
+  `half_done.rs::branch_checkout__e2e_one_that_fails_part_way_offers_to_put_back`,
+  `half_done.rs::branch_checkout__e2e_one_refused_says_nothing_of_a_file_the_user_deleted`,
+  `half_done.rs::branch_reset_to_remote__e2e_put_back_returns_to_the_branch_of_before`,
+  `half_done.rs::branch_track_remote__e2e_one_that_fails_part_way_leaves_only_the_users_changes`,
+  `half_done.rs::branch_track_remote__e2e_put_back_with_the_local_branch_behind_leaves_no_file`.
 
 Acceptance:
 

@@ -155,6 +155,9 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
             // Created and checked out: only the files are missing. Refused before git ran: a
             // repository in the way, which the same checkout without `--track` would meet too.
             Err(stop @ (AppError::PartlyDone(_) | AppError::Refused(_))) => return Err(stop),
+            // Any other failure would be met again, over the files git had written by then: refused for
+            // them, the checkout put them in the user's stash.
+            Err(error) if !error.to_string().contains("tracking information") => return Err(error),
             Err(_) => {}
         }
         // A remote-tracking ref whose remote is not configured cannot be tracked.
@@ -835,10 +838,34 @@ fn pop_listed_autostash(root: &str, id: &str, at: usize, untracked: bool) -> Res
                 && e.contains("could not restore untracked files")
                 && tracked_changes_applied(root, id, &stashed, &before) =>
         {
+            if untracked_files_are_there(root, id)
+                && git_exec(root, &["stash", "drop", &format!("stash@{{{at}}}")]).is_ok()
+            {
+                return Ok(());
+            }
             Err(PopFailed::UntrackedKept(e))
         }
         Err(e) => Err(PopFailed::NotApplied(e)),
     }
+}
+
+/// Whether every untracked file of the stash `id` is on disk as the stash has it: a pop git refused for
+/// the tracked files had restored them before, and the next one stops on them.
+fn untracked_files_are_there(root: &str, id: &str) -> bool {
+    let untracked = format!("{id}^3");
+    let Ok(listed) = git_exec(root, &["ls-tree", "-r", "-z", "--name-only", &untracked]) else {
+        return false;
+    };
+    let files = super::index::nul_separated(&listed);
+    // A name git reads a line at a time.
+    !files
+        .iter()
+        .any(|file| file.contains(['\n', '\r', '\u{FFFD}']))
+        && files.iter().all(|file| {
+            std::fs::symlink_metadata(Path::new(root).join(file)).is_ok_and(|meta| meta.is_file())
+        })
+        && super::index::same_as_in_commit(root, &untracked, &files)
+            .is_ok_and(|same| same.len() == files.len())
 }
 
 fn has_unmerged_files(root: &str) -> bool {

@@ -183,6 +183,47 @@ fn export_patch__in_a_folder_replaces_the_one_of_its_name() {
     assert_eq!(fs::read_dir(&out).unwrap().count(), 1);
 }
 
+/// What a plain write does, it does too: through a link to a file not there yet, over a file in a folder
+/// that takes no new one, with a name as long as they go; and not over a read-only file.
+#[cfg(unix)]
+#[test]
+fn export_patch__where_a_plain_write_works_it_works_and_where_not_it_does_not() {
+    use ctrlgit_core::whole_files::export;
+    use std::os::unix::fs::PermissionsExt;
+    let folder = std::env::temp_dir().join(format!("ctrlgit_export_{}", std::process::id()));
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(folder.join("kept")).unwrap();
+    let mode = |path: &Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+
+    std::os::unix::fs::symlink(folder.join("there.patch"), folder.join("link")).unwrap();
+    export(&folder.join("link"), b"new").unwrap();
+    assert!(folder.join("link").symlink_metadata().unwrap().is_symlink());
+    assert_eq!(fs::read(folder.join("there.patch")).unwrap(), b"new");
+
+    let kept = folder.join("kept/f.patch");
+    fs::write(&kept, "old").unwrap();
+    mode(&folder.join("kept"), 0o555);
+    let done = export(&kept, b"new");
+    mode(&folder.join("kept"), 0o755);
+    done.unwrap();
+    assert_eq!(fs::read(&kept).unwrap(), b"new");
+
+    let long = folder.join("n".repeat(255));
+    export(&long, b"new").unwrap();
+    export(&long, b"again").unwrap();
+    assert_eq!(fs::read(&long).unwrap(), b"again");
+
+    mode(&kept, 0o444);
+    // The superuser writes it all the same.
+    if fs::OpenOptions::new().write(true).open(&kept).is_err() {
+        export(&kept, b"over it").unwrap_err();
+        assert_eq!(fs::read(&kept).unwrap(), b"new");
+    }
+    let _ = fs::remove_dir_all(&folder);
+}
+
 /// Runs the test `name` of this file again in a process of its own, where no file may grow past
 /// 8 KiB; true in that process.
 #[cfg(unix)]

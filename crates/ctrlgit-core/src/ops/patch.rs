@@ -37,7 +37,7 @@ pub fn discard_hunk(root: &str, patch: &str) -> AppResult<()> {
 /// already made of it ([`super::held_files`]).
 fn apply_in_reverse(root: &str, patch: &str) -> AppResult<()> {
     const NOTHING_DONE: &str = "Nothing was discarded";
-    let paths = super::held_files::paths_of(patch);
+    let paths = super::held_files::paths_of(patch.as_bytes());
     let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
     super::held_files::applying(&mut held, NOTHING_DONE, || {
         let args = ["-c", HELD, "apply", "--reverse", "--recount", "-"];
@@ -1166,7 +1166,7 @@ pub fn apply_patch(
     // The files it touches, held: git deletes them all before it writes the first one.
     const NOTHING_DONE: &str = "Nothing was applied";
     let text = std::fs::read(&patch).unwrap_or_default();
-    let paths = super::held_files::paths_of(&String::from_utf8_lossy(&text));
+    let paths = super::held_files::paths_of(&text);
     let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
     let direct = match super::held_files::applying(&mut held, NOTHING_DONE, || {
         crate::git::exec::git_exec_with_stderr(root, &args)

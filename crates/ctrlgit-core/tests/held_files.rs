@@ -330,6 +330,62 @@ fn patch_apply__files_indexed_a_while_ago_still_match_the_index() {
     assert!(repo.read("held/b.txt").contains("stashed"));
 }
 
+/// A name git reads and the patch writes in another way: a date after spaces, bytes that are not UTF-8, or
+/// one almost as long as a name can be.
+#[test]
+fn patch_apply__a_file_named_in_an_unusual_way_is_put_back_too() {
+    let long = "n".repeat(250);
+    let mut cases = vec![
+        (
+            PathBuf::from("z.txt"),
+            "z.txt".to_string(),
+            "  2020-01-01 00:00:00.000000000 +0000",
+        ),
+        (PathBuf::from(&long), long.clone(), ""),
+    ];
+    #[cfg(target_os = "linux")]
+    cases.push((
+        PathBuf::from(
+            <std::ffi::OsStr as std::os::unix::ffi::OsStrExt>::from_bytes(b"caf\xe9.txt"),
+        ),
+        "caf\\351.txt".to_string(),
+        "",
+    ));
+    for (path, name, date) in &cases {
+        let repo = Repo::new("unusual");
+        let file = repo.0.join(path);
+        fs::write(&file, lines(&[])).unwrap();
+        repo.write(".gitattributes", "*.txt filter=held\nnnn* filter=held\n");
+        repo.commit("the file");
+        let mine = lines(&[(18, "MINE")]);
+        fs::write(&file, &mine).unwrap();
+        repo.git(&["config", "filter.held.clean", "cat"]);
+        repo.git(&["config", "filter.held.required", "true"]);
+        repo.git(&["config", "filter.held.smudge", "false"]);
+        let named = |side: &str| match name.contains('\\') {
+            true => format!("\"{side}/{name}\""),
+            false => format!("{side}/{name}{date}"),
+        };
+        let patch = repo.0.join(".git/one.patch");
+        let hunk = "@@ -2,3 +2,3 @@\n 2\n-3\n+three\n 4\n";
+        fs::write(
+            &patch,
+            format!("--- {}\n+++ {}\n{hunk}", named("a"), named("b")),
+        )
+        .unwrap();
+
+        let error = ops::apply_patch(repo.root(), &patch, false, false)
+            .unwrap_err()
+            .to_string();
+        assert_eq!(
+            fs::read_to_string(&file).unwrap_or_default(),
+            mine,
+            "{name}: {error}"
+        );
+        assert!(error.contains("every file is as it was"), "{name}: {error}");
+    }
+}
+
 /// Every `git apply` that writes the files of the working tree has them held: a new one without it
 /// loses what no commit has when git fails halfway.
 #[test]

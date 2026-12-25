@@ -143,6 +143,12 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
         "`merge --quit` of a merge that never began",
     ),
     (
+        "ops/operation.rs",
+        "go_on_from_where_it_was_cut",
+        1,
+        "part of *Continue*: deletes the `CHERRY_PICK_HEAD` of the commit to apply again",
+    ),
+    (
         "ops/hidden_autostash.rs",
         "keeping_the_autostash",
         1,

@@ -178,7 +178,10 @@ fn reset_hard__one_that_stops_part_way_says_the_branch_has_not_moved() {
         .to_string();
     assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
     assert!(error.contains("the branch has not moved"), "{error}");
-    assert!(error.contains("as changed now"), "{error}");
+    assert!(
+        error.contains("'a.txt' is already as that commit has it"),
+        "{error}"
+    );
 }
 
 /// The lock stopped `git rm` once `deinit` had emptied the folder.
@@ -235,6 +238,56 @@ fn large_repo_sparse_folders__a_lock_changes_nothing() {
         .output()
         .unwrap();
     assert_ne!(String::from_utf8_lossy(&output.stdout).trim(), "true");
+}
+
+/// git never began: the change there is the user's, and was said written by git, to be discarded.
+#[test]
+fn reset_hard__one_that_never_began_names_no_change_of_the_users() {
+    let repo = Repo::new("never");
+    repo.git(&["config", "core.hooksPath", "/nowhere"]);
+    repo.write("a.txt", "work\n");
+    // No other test here looks at the bin.
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    fs::write(repo.0.join(".git/index.lock"), "").unwrap();
+    let error = ops::hard_reset(repo.root(), "HEAD~1").unwrap_err();
+    assert!(matches!(error, AppError::Refused(_)), "{error:?}");
+    fs::remove_file(repo.0.join(".git/index.lock")).unwrap();
+
+    repo.write("z.txt", "one\n");
+    repo.git(&["config", "filter.held.smudge", "false"]);
+    let error = ops::hard_reset(repo.root(), "HEAD~1")
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("'m.bin'"), "{error}");
+    assert!(error.contains("'z.txt'"), "{error}");
+}
+
+/// A hook that is only there is not what failed: git did not do what was asked.
+#[test]
+fn changes_discard__a_failure_of_gits_is_not_put_on_the_hook() {
+    let repo = Repo::new("not_the_hook");
+    repo.post_checkout("exit 0");
+    // Only staged, the file as the last commit has it; and another git at work.
+    repo.write("a.txt", "staged\n");
+    repo.git(&["add", "a.txt"]);
+    repo.write("a.txt", "two\n");
+    fs::write(repo.0.join(".git/index.lock"), "").unwrap();
+    let error = ops::discard_files(repo.root(), &paths(&["a.txt"]))
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("were put back"), "{error}");
+    assert!(ops::is_lock_file_error(&error), "{error}");
+    fs::remove_file(repo.0.join(".git/index.lock")).unwrap();
+    repo.git(&["reset", "-q", "--hard"]);
+
+    // Marked, so that no diff shows it, and its filter fails: git has deleted it.
+    repo.git(&["update-index", "--assume-unchanged", "m.bin"]);
+    repo.write("m.bin", "mine\n");
+    repo.git(&["config", "filter.held.smudge", "false"]);
+    let error = ops::restore_files_from(repo.root(), "HEAD", &paths(&["m.bin"]), false)
+        .unwrap_err()
+        .to_string();
+    assert!(!error.contains("were put back"), "{error}");
 }
 
 /// Windows, the bin off: git put back the files before the one held open and stopped, the conflict was gone

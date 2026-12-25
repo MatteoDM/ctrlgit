@@ -1540,7 +1540,9 @@ impl<'r> Guard<'r> {
         batch: &[String],
         error: &AppError,
     ) -> bool {
-        if crate::git::exec::is_cancelled(&error.to_string())
+        let said = error.to_string();
+        if crate::git::exec::is_cancelled(&said)
+            || super::is_lock_file_error(&said)
             || !crate::hooks::may_run(self.root, Some("post-checkout"))
             || self
                 .not_put_back(how, batch)
@@ -1552,10 +1554,11 @@ impl<'r> Guard<'r> {
         true
     }
 
-    /// The files under `pathspecs` that are not as the restore `how` makes them; `None` when git
-    /// cannot say. Not a submodule, which a restore leaves, nor a file in conflict one leaves.
+    /// The files under `pathspecs` that are not as the restore `how` makes them, in the index too when it
+    /// writes it; `None` when git cannot say. Not a submodule, which a restore leaves, nor a file in
+    /// conflict one leaves.
     fn not_put_back(&self, how: Restore<'_>, pathspecs: &[String]) -> Option<Vec<String>> {
-        let mut args = vec![
+        let args = [
             "diff",
             "--name-only",
             "-z",
@@ -1564,17 +1567,31 @@ impl<'r> Guard<'r> {
             "--no-relative",
             "--ignore-submodules=all",
         ];
-        match how {
-            Restore::From(rev) => args.push(rev),
-            Restore::WorktreeKeepingConflicts => args.push("--diff-filter=u"),
-            Restore::Worktree | Restore::CheckoutIndex => {}
-        }
-        let mut left = Vec::new();
+        let looks: Vec<Vec<&str>> = match how {
+            Restore::From(rev) => vec![
+                [&args[..], &[rev]].concat(),
+                [&args[..], &["--cached", rev]].concat(),
+            ],
+            Restore::WorktreeKeepingConflicts => {
+                vec![[&args[..], &["--diff-filter=u"]].concat()]
+            }
+            Restore::Worktree | Restore::CheckoutIndex => vec![args.to_vec()],
+        };
+        let mut left = BTreeSet::new();
+        let mut marked = Vec::new();
         for batch in command_line_batches(pathspecs) {
-            let mut args = args.clone();
-            args.push("--");
-            args.extend(batch.iter().map(String::as_str));
-            left.extend(nul_separated(&git_exec(self.root, &args).ok()?));
+            let of_these = |look: &[&str]| {
+                let mut args = look.to_vec();
+                args.push("--");
+                args.extend(batch.iter().map(String::as_str));
+                git_exec(self.root, &args)
+                    .map(|out| nul_separated(&out))
+                    .ok()
+            };
+            for look in &looks {
+                left.extend(of_these(look)?);
+            }
+            marked.extend(of_these(&["ls-files", "-v", "-z"])?);
         }
         left.retain(|path| {
             !self.in_kept(path)
@@ -1584,7 +1601,28 @@ impl<'r> Guard<'r> {
                     .as_ref()
                     .is_some_and(|assumed| assumed.contains(path))
         });
-        Some(left)
+        // No `git diff` shows a file marked *Assume Unchanged*: one named, which the restore writes, is
+        // compared by its content.
+        let named: BTreeSet<&str> = pathspecs.iter().map(|pathspec| plain(pathspec)).collect();
+        let marked: Vec<String> = marked
+            .iter()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(tag, path)| {
+                tag.starts_with(|tag: char| tag.is_ascii_lowercase()) && named.contains(path)
+            })
+            .map(|(_, path)| path.to_string())
+            .collect();
+        let (there, gone): (Vec<String>, Vec<String>) = marked.into_iter().partition(|path| {
+            std::fs::symlink_metadata(Path::new(self.root).join(path)).is_ok_and(|m| m.is_file())
+        });
+        let rev = match how {
+            Restore::From(rev) => rev,
+            _ => "",
+        };
+        let same = super::index::same_as_in_commit(self.root, rev, &there).ok()?;
+        left.extend(there.into_iter().filter(|path| !same.contains(path)));
+        left.extend(gone);
+        Some(left.into_iter().collect())
     }
 
     /// `error` with the files a restore stopped part way had already written, and those it had not:
@@ -5417,6 +5455,8 @@ impl HardResetPlan<'_> {
             "the reset would stop at it halfway",
         )?;
         self.guard.bin_planned(NOTHING_RESET)?;
+        // With nothing for the bin nobody has looked yet.
+        refuse_while_git_is_at_work(root, NOTHING_RESET)?;
         // `submodule.recurse` off: with it on, git would force every submodule to the commit
         // recorded and throw away the work inside it, with nothing in the bin.
         git_exec(
@@ -5435,8 +5475,9 @@ impl HardResetPlan<'_> {
     }
 }
 
-/// `error` of a `git reset --hard <commit>` that stopped part way: git moves the branch last, so the files it had
-/// written show as changes of a branch that has not moved (RESET-8). One `git diff`, only then.
+/// `error` of a `git reset --hard <commit>` that stopped part way: git moves the branch last, so the files
+/// it had written show as changes of a branch that has not moved (RESET-8). Named are only those that are
+/// the commit's version, never a change of the user's. A few git commands, only then.
 fn half_reset(root: &str, commit: &str, error: AppError) -> AppError {
     let said = git_message(&error).trim().to_string();
     if crate::git::exec::is_cancelled(&said)
@@ -5444,28 +5485,43 @@ fn half_reset(root: &str, commit: &str, error: AppError) -> AppError {
     {
         return error;
     }
-    let args = [
-        "diff",
-        "--name-only",
-        "-z",
-        "--no-renames",
-        "--no-ext-diff",
-        "--ignore-submodules=all",
-        "HEAD",
-        "--",
-    ];
-    let changed = git_exec(root, &args).map_or(0, |out| nul_separated(&out).len());
-    if changed == 0 {
+    let differ = |deleted: &str| -> Vec<String> {
+        let args = [
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=all",
+            deleted,
+            "HEAD",
+            commit,
+            "--",
+        ];
+        let there = |path: &str| std::fs::symlink_metadata(Path::new(root).join(path)).is_ok();
+        let listed = git_exec(root, &args).map(|out| nul_separated(&out));
+        listed
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|path| !path.contains(['\n', '\r']))
+            .filter(|path| there(path) == (deleted == "--diff-filter=d"))
+            .collect()
+    };
+    let same = super::index::same_as_in_commit(root, commit, &differ("--diff-filter=d"));
+    let mut written: Vec<String> = same.unwrap_or_default().into_iter().collect();
+    written.extend(differ("--diff-filter=D"));
+    if written.is_empty() {
         return error;
     }
+    written.sort();
+    let (are, them) = match written.len() {
+        1 => ("is", "it"),
+        _ => ("are", "them"),
+    };
     AppError::GitError(format!(
-        "git stopped part way: the branch has not moved, and {} now, some written by git: Discard all \
-         puts them back as the last commit has them. {said}",
-        if changed == 1 {
-            "1 file shows as changed".to_string()
-        } else {
-            format!("{changed} files show as changed")
-        }
+        "git stopped part way: the branch has not moved, and {} {are} already as that commit has \
+         {them}. Reset again once this is solved, or discard {them}: {said}",
+        super::partial::named(&written)
     ))
 }
 

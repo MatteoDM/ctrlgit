@@ -107,8 +107,9 @@ what no commit holds goes to the system's bin first.
   bin: *Nothing was reset: '<file>' is open in another program, which keeps Windows from moving, deleting or replacing
   it, and the reset would stop at it halfway. Close it (or the program), then try again.*, bin on or off; a program
   that opens the file after that look, or a running program of the repository (its `.exe`), can still stop git
-  halfway, which the message then says: *git stopped part way: the branch has not moved, and <n> files show as changed
-  now, some written by git: Discard all puts them back as the last commit has them*. Failures: **Reset failed: <error>**.
+  halfway, which the message then says: *git stopped part way: the branch has not moved, and 'a.txt' is already as that
+  commit has it. Reset again once this is solved, or discard it* (the files that are the commit's version, never a change of
+  the user's). Failures: **Reset failed: <error>**.
 - **Settings**: `ctrlgit.confirm.hardReset`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard` (the same guard and bin), `undo.undo`, `reflog.show`, `sync.force-push`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_hard_reset_is_cancelled_and_then_confirmed`,
@@ -120,7 +121,8 @@ what no commit holds goes to the system's bin first.
   `tests/hard_reset.rs::a_hard_reset_bins_a_file_in_conflict_but_never_ends_a_merge`,
   `tests/hard_reset.rs::reset_hard__a_file_held_open_refuses_before_anything_is_touched` (Windows),
   `tests/halfway.rs::reset_hard__one_that_stops_part_way_says_the_branch_has_not_moved`,
-  `tests/hard_reset.rs::reset_hard__a_commit_git_refuses_is_refused_before_the_bin`.
+  `tests/hard_reset.rs::reset_hard__a_commit_git_refuses_is_refused_before_the_bin`,
+  `tests/halfway.rs::reset_hard__one_that_never_began_names_no_change_of_the_users`.
 
 Acceptance:
 

@@ -559,6 +559,7 @@ fn e2e_finish_checking_out_a_remote_branch_asks_first() {
                     what: crate::app::half_done::CheckingOut::switch("origin/feature"),
                     arrival: "origin/feature".into(),
                     from: Some("main".into()),
+                    switched: None,
                     paths: Vec::new(),
                     stash: None,
                     autostash: false,

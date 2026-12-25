@@ -117,7 +117,9 @@ impl Copy {
             return Ok(None);
         };
         let folder = dirs.git_dir.join(COPIES);
+        // The end of a long name goes: with the numbers it would be too long for the disk.
         let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let name: String = name.chars().take(50).collect();
         let copy = folder.join(format!(
             "{}-{}-{name}",
             std::process::id(),
@@ -242,19 +244,42 @@ pub fn export_with<E: From<io::Error>>(
     destination: &Path,
     write: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
-    // Through a link: the file it leads to.
-    let target = std::fs::canonicalize(destination).unwrap_or_else(|_| destination.to_path_buf());
+    // Through a link: the file it leads to, there or not.
+    let target = std::fs::canonicalize(destination).unwrap_or_else(|_| {
+        match (std::fs::read_link(destination), destination.parent()) {
+            (Ok(to), Some(folder)) => folder.join(to),
+            _ => destination.to_path_buf(),
+        }
+    });
     let there = std::fs::metadata(&target).ok();
+    // A rename goes over a read-only file, which a write does not.
+    if there.as_ref().is_some_and(|meta| meta.is_file()) {
+        OpenOptions::new().write(true).open(&target)?;
+    }
     if there.as_ref().is_some_and(|meta| !meta.is_file()) {
         // A device or a pipe has no content to lose; a folder is refused as ever.
         return write(&target);
     }
-    let name = target.file_name().unwrap_or_default().to_string_lossy();
-    let beside = target.with_file_name(format!(
-        ".{name}.ctrlgit-{}-{}",
+    let name = format!(
+        ".ctrlgit-{}-{}",
         std::process::id(),
         NEXT.fetch_add(1, Ordering::Relaxed)
-    ));
+    );
+    let mut beside = target.with_file_name(&name);
+    let mut elsewhere = None;
+    // A folder that takes no new file: from another one, over the file there.
+    if there.is_some() {
+        match private().open(&beside) {
+            Ok(_) => std::fs::remove_file(&beside)?,
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {
+                let folder = crate::mergetool::private_temp_dir("ctrlgit-export")
+                    .map_err(|error| io::Error::other(error.to_string()))?;
+                beside = folder.join(&name);
+                elsewhere = Some(folder);
+            }
+            Err(_) => {}
+        }
+    }
     let done = write(&beside).and_then(|()| {
         if let Some(there) = &there {
             #[cfg(unix)]
@@ -266,6 +291,9 @@ pub fn export_with<E: From<io::Error>>(
     });
     if done.is_err() {
         let _ = std::fs::remove_file(&beside);
+    }
+    if let Some(folder) = elsewhere {
+        let _ = std::fs::remove_dir_all(folder);
     }
     done
 }

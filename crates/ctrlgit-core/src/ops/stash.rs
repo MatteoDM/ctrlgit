@@ -1241,8 +1241,9 @@ pub fn stash_apply_file(
         &["-c", HELD, "apply", "-"]
     };
     const NOTHING_DONE: &str = "Nothing was applied";
-    let paths: Vec<String> = std::iter::once(file.path.clone())
-        .chain(file.old_path.clone())
+    let paths: Vec<PathBuf> = std::iter::once(&file.path)
+        .chain(&file.old_path)
+        .map(PathBuf::from)
         .collect();
     let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
     let error = match super::held_files::applying(&mut held, NOTHING_DONE, || {
