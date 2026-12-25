@@ -281,8 +281,8 @@ impl CtrlGitApp {
         // been changed since.
         if let Some(copy) = ctrlgit_core::whole_files::left(&root).first() {
             self.status_after_refresh = Some(self.after_read(format!(
-                "CtrlGit was closed while it saved a file, which may not be whole: what it was \
-                 saving is in '{}'. Delete that copy once you have looked",
+                "CtrlGit was closed while it was writing a file, which may not be whole: a copy is \
+                 in '{}'. Delete it once you have looked",
                 copy.display()
             )));
         }

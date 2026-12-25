@@ -820,7 +820,9 @@ neighbours.
 **Patches.** Paths in `---`/`+++` lines are written as git writes them (`ops::patch_path`: C
 quotes for tabs, newlines, control characters, `"` and `\`), and so is a path starting with `"`
 fed to `--stdin-paths`. Test:
-`lines_of_a_file_with_a_tab_in_its_name_are_staged`. `git apply --3way` stages what it applies
+`lines_of_a_file_with_a_tab_in_its_name_are_staged`. `git apply` deletes every file of the patch before it writes the first one: each one that writes the working tree has them
+held first (`ops::held_files`, hard links), back when git fails halfway, the new ones taken away; GIT_SEMANTICS_AUDIT.md, 70,
+`tests/held_files.rs`. `git apply --3way` stages what it applies
 (the merge works in the index): with *Stage changes* off the message says so; it prints "with
 conflicts" while checking and may still apply nothing (a file "does not match index"), so it is
 "applied with conflicts" only when the index has unmerged entries on the patch's paths

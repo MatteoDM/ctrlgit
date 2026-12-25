@@ -2690,3 +2690,18 @@ dentro uno `squash`, un `fixup`, un `merge` o un `reset`, o prima della base, *C
 fatto.
 
 Test: `tests/rebase_cut.rs`, `operation_continue__e2e_*` in `app/e2e_tests/stopped_operation.rs`.
+
+### 70. `git apply` che cancella prima di scrivere (fase 2 del piano per radici, 25/12/2026)
+
+**git** (2.35.8–2.56, anche `--index` e `--3way`): toglie tutti i file della patch, poi li scrive uno a uno. Se uno non si può
+scrivere (aperto da un altro programma, disco pieno, filtro che fallisce) resta vuoto o tronco, quelli dopo non ci sono più, e i
+file nuovi già creati restano. *Applied patch to 'z.txt' cleanly* lo dice anche del file sparito.
+
+**CtrlGit, prima**: riportava l'errore, e per un file da uno stash diceva che non si applicava.
+
+**Ora**: `ops/held_files.rs` tiene ogni file con un secondo nome (hard link, senza copiare) finché git ha finito; se git fallisce
+dopo aver cominciato, i file tornano e quelli nuovi si tolgono.
+
+**Regola**: un `git apply` che scrive nel working tree passa da `held_files::hold`.
+
+Test: `tests/held_files.rs`.

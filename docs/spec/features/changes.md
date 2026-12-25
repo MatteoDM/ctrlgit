@@ -419,13 +419,15 @@ Throws away only the selected lines (or one hunk) of the working-tree file.
 - **Danger**: Destructive, because the lines are lost and not moved to the bin; `ctrlgit.confirm.discardSelectedLines`.
 - **Undo**: none.
 - **After**: *Discarded selected changes in <path>* / *Discarded hunk in <path>*; the diff is read again.
-- **Refuses**: a hunk that shows bytes that are not UTF-8, as `changes.stage-lines`; *"No valid changes selected to
+- **Refuses**: when git fails once it has begun to write the file (a filter that fails, a full disk): *Nothing was
+  discarded, and every file is as it was. <git's error>* (`ops::held_files`). a hunk that shows bytes that are not UTF-8, as `changes.stage-lines`; *"No valid changes selected to
   discard"*; a submodule's or embedded repository's commit line: *"Nothing was discarded: '<path>' is a repository
   recorded at a commit (a submodule, or an embedded repository), and its change is the commit it is at, not lines.
   …"*; git's error as *Discard selected failed: …*.
 - **Settings**: `ctrlgit.confirm.discardSelectedLines`.
 - **Uses**: `changes.selected-patch`.
-- **Tested by**: `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
+- **Tested by**: `ctrlgit-core/tests/held_files.rs::changes_discard_hunk__a_failed_filter_keeps_the_file`,
+  `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
   `tests/ops_workflows_e2e.rs::lines_that_look_like_file_headers_are_staged_and_discarded_like_the_others`,
   `src/ops/tests.rs::test_build_selected_patch_discard_partial`,
   `src/ops/tests.rs::test_live_selected_patch_operations`.

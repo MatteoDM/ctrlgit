@@ -97,6 +97,7 @@ ctrlgit/
     │   │   │   ├── lost.rs       # Commits nothing reaches any more (git fsck), dropped stashes
     │   │   │   ├── nested.rs     # Folders that are Git repositories of their own, not submodules: their panel, what staging one needs
     │   │   │   ├── operation.rs  # The operation in progress: continue, abort, skip; stale lock files
+    │   │   │   ├── held_files.rs # The files a git apply writes, held under a second name while it runs: back when it fails halfway
     │   │   │   ├── hidden_autostash.rs # The changes git set aside for a pull, merge or rebase that then failed: back in the files, or in the list
     │   │   │   ├── partial.rs    # Actions git did in part: a checkout or submodule update with a file in use, a stash saved but not cleaned
     │   │   │   ├── patch.rs      # Hunks and selected lines staged, unstaged or discarded; patches and archives

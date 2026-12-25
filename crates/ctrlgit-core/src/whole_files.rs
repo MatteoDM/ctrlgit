@@ -45,14 +45,12 @@ pub fn create(path: &Path, mut file: File, bytes: &[u8]) -> io::Result<()> {
 /// `file`, open for reading and writing at `path` in the working tree at `root`, made `bytes`: the
 /// file that was opened, whatever has its name since. See the module.
 pub fn overwrite(root: &str, path: &Path, file: &mut File, bytes: &[u8]) -> io::Result<()> {
-    let mut old = Vec::new();
-    file.rewind()?;
-    file.read_to_end(&mut old)?;
+    let old = Overwritten::of(file, bytes.len())?;
     let copy = Copy::of(root, path, bytes)?;
-    let Err(error) = put(file, bytes) else {
+    let Err(error) = put(file, bytes, bytes.len() as u64) else {
         return Ok(());
     };
-    if put(file, &old).is_ok() {
+    if old.back_in(file).is_ok() {
         return Err(as_it_was(&error));
     }
     Err(match copy.and_then(Copy::kept) {
@@ -70,12 +68,38 @@ pub fn overwrite(root: &str, path: &Path, file: &mut File, bytes: &[u8]) -> io::
     })
 }
 
-/// Written over what is there, cut to length last: what was there needs no room more to come back.
-fn put(file: &mut File, bytes: &[u8]) -> io::Result<()> {
+/// Written over what is there, made `len` long last: what was there needs no room more to come back.
+fn put(file: &mut File, bytes: &[u8], len: u64) -> io::Result<()> {
     file.rewind()?;
     file.write_all(bytes)?;
-    file.set_len(bytes.len() as u64)?;
+    file.set_len(len)?;
     file.flush()
+}
+
+/// What a write of `len` bytes goes over in a file: its first `len` bytes, no more (a file of any size
+/// may be in conflict), and how long it was.
+struct Overwritten {
+    bytes: Vec<u8>,
+    len: u64,
+}
+
+impl Overwritten {
+    fn of(file: &mut File, len: usize) -> io::Result<Self> {
+        let mut bytes = Vec::new();
+        file.rewind()?;
+        Read::by_ref(file)
+            .take(len as u64)
+            .read_to_end(&mut bytes)?;
+        Ok(Self {
+            bytes,
+            len: file.metadata()?.len(),
+        })
+    }
+
+    /// The rest was never touched: the file is cut to length last.
+    fn back_in(&self, file: &mut File) -> io::Result<()> {
+        put(file, &self.bytes, self.len)
+    }
 }
 
 fn as_it_was(error: &io::Error) -> io::Error {
@@ -170,6 +194,20 @@ fn same_disk(a: &Path, b: &Path) -> bool {
     }
 }
 
+/// A new, empty folder beside the copies, for files held while git writes them
+/// (`ops::held_files`): one a CtrlGit killed meanwhile leaves is found with them ([`left`]).
+pub(crate) fn new_folder(root: &str) -> io::Result<PathBuf> {
+    let dirs = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no Git directory"))?;
+    let folder = dirs.git_dir.join(COPIES).join(format!(
+        "{}-{}-files",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&folder)?;
+    Ok(folder)
+}
+
 /// The copies a CtrlGit killed as it wrote a file left in the Git directory of `root`: each has the
 /// text whole, the file may not. One look at a folder that is not there.
 pub fn left(root: &str) -> Vec<PathBuf> {
@@ -242,10 +280,9 @@ fn take_the_place(beside: &Path, target: &Path) -> io::Result<()> {
         return Err(error);
     };
     let bytes = std::fs::read(beside)?;
-    let mut old = Vec::new();
-    file.read_to_end(&mut old)?;
-    if let Err(error) = put(&mut file, &bytes) {
-        return Err(match put(&mut file, &old) {
+    let old = Overwritten::of(&mut file, bytes.len())?;
+    if let Err(error) = put(&mut file, &bytes, bytes.len() as u64) {
+        return Err(match old.back_in(&mut file) {
             Ok(()) => as_it_was(&error),
             Err(_) => error,
         });

@@ -776,7 +776,7 @@ fn diff_edit_file__e2e_the_copy_of_a_save_cut_by_a_crash_is_said_on_opening() {
             fs::write(repo.join(".git/ctrlgit-saving/1-0-b.txt"), "whole\n").unwrap();
             let mut d = Driver::open(&repo);
             d.run_until("the message", |app| {
-                status_text(app).starts_with("CtrlGit was closed while it saved a file")
+                status_text(app).starts_with("CtrlGit was closed while it was writing a file")
             });
             assert!(status_text(&d.app).contains("1-0-b.txt"));
         }

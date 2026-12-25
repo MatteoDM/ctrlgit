@@ -29,8 +29,19 @@ pub fn unstage_hunk(root: &str, patch: &str) -> AppResult<()> {
 pub fn discard_hunk(root: &str, patch: &str) -> AppResult<()> {
     refuse_submodule_patch(root, patch)?;
     super::diff::refuse_patch_of_other_bytes(root, patch, false)?;
-    git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch)?;
-    Ok(())
+    apply_in_reverse(root, patch)
+}
+
+/// Takes `patch` back from the working tree: the file is as it was when git fails, whatever git had
+/// already made of it ([`super::held_files`]).
+fn apply_in_reverse(root: &str, patch: &str) -> AppResult<()> {
+    const NOTHING_DONE: &str = "Nothing was discarded";
+    let paths = super::held_files::paths_of(patch);
+    let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
+    super::held_files::applying(&mut held, NOTHING_DONE, || {
+        git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch).map(|_| ())
+    })
+    .map_err(|failed| failed.error)
 }
 
 /// A discard of the lines of a gitlink (a submodule's entry, or an embedded repository's: a
@@ -147,8 +158,7 @@ pub fn unstage_selected_patch(root: &str, patch: &str) -> AppResult<()> {
 pub fn discard_selected_patch(root: &str, patch: &str) -> AppResult<()> {
     refuse_submodule_patch(root, patch)?;
     super::diff::refuse_patch_of_other_bytes(root, patch, false)?;
-    git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch)?;
-    Ok(())
+    apply_in_reverse(root, patch)
 }
 
 fn parse_hunk_header_starts(header: &str) -> (usize, usize) {
@@ -1151,9 +1161,18 @@ pub fn apply_patch(
         args.push("--index");
     }
     args.push(&patch_str);
-    let direct = match crate::git::exec::git_exec_with_stderr(root, &args) {
+    // The files it touches, held: git deletes them all before it writes the first one.
+    const NOTHING_DONE: &str = "Nothing was applied";
+    let text = std::fs::read(&patch).unwrap_or_default();
+    let paths = super::held_files::paths_of(&String::from_utf8_lossy(&text));
+    let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
+    let direct = match super::held_files::applying(&mut held, NOTHING_DONE, || {
+        crate::git::exec::git_exec_with_stderr(root, &args)
+    }) {
         Ok((stdout, stderr)) => return Ok(patch_outcome(&stdout, &stderr, done)),
-        Err(error) => error,
+        // It applies: what stopped it is a file it could not write, and would stop the merge too.
+        Err(failed) if failed.had_begun => return Err(failed.error),
+        Err(failed) => failed.error,
     };
     // `--3way` would say "Applied patch to 'x' cleanly." and change nothing (code review
     // 2026-11-26, M6).
@@ -1212,7 +1231,13 @@ pub fn apply_patch(
                 git_message(&error).trim()
             ))
         }
-        Err(error) => Err(three_way_refusal(direct, error)),
+        Err(error) => Err(
+            match super::held_files::applying(&mut held, NOTHING_DONE, || Err::<(), _>(error)) {
+                Err(failed) if !failed.had_begun => three_way_refusal(direct, failed.error),
+                Err(failed) => failed.error,
+                Ok(()) => direct,
+            },
+        ),
     }
 }
 

@@ -1231,8 +1231,18 @@ pub fn stash_apply_file(
     } else {
         &["apply", "-"]
     };
-    let Err(error) = git_exec_stdin_raw(root, apply, &patch) else {
-        return Ok(false);
+    const NOTHING_DONE: &str = "Nothing was applied";
+    let paths: Vec<String> = std::iter::once(file.path.clone())
+        .chain(file.old_path.clone())
+        .collect();
+    let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
+    let error = match super::held_files::applying(&mut held, NOTHING_DONE, || {
+        git_exec_stdin_raw(root, apply, &patch)
+    }) {
+        Ok(_) => return Ok(false),
+        // The change applies to the file: it could not be written (a full disk).
+        Err(failed) if failed.had_begun => return Err(failed.error),
+        Err(failed) => failed.error,
     };
     // A new file has nothing to merge with: it already exists, or the index differs.
     if added || untracked {
@@ -1255,6 +1265,14 @@ pub fn stash_apply_file(
         Err(merge_error) => {
             let unmerged = git_exec(root, &["ls-files", "--unmerged", "--", &pathspecs[0]])?;
             if unmerged.trim().is_empty() {
+                let failed = super::held_files::applying(&mut held, NOTHING_DONE, || {
+                    Err::<(), _>(merge_error)
+                });
+                let merge_error = match failed {
+                    Err(failed) if failed.had_begun => return Err(failed.error),
+                    Err(failed) => failed.error,
+                    Ok(()) => return Ok(false),
+                };
                 Err(AppError::GitError(format!(
                     "The stashed changes of '{}' do not apply to the file as it is now. {merge_error}",
                     file.path

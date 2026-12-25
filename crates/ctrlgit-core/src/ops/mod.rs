@@ -17,6 +17,7 @@ mod diff;
 mod git_view;
 mod gitignore;
 mod grep;
+mod held_files;
 mod hidden_autostash;
 mod history;
 mod in_progress;

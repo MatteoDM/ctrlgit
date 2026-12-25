@@ -34,6 +34,9 @@ and stops if the section is missing.
   on with the next one, said *completed*, and the commit was only in the Reflog. It now applies that commit again. Where
   that is not safe (inside a squash, a fixup or a merge the rebase makes again) *Continue* and *Skip* are off, and *Abort*
   goes back. *Continue* also said *completed* for a rebase stopped before its first commit, which had moved nothing.
+- **Discard Hunk, Apply Patch and Apply This File from Stash put every file back when Git fails halfway.** Git deletes the files
+  of a patch before it writes them: one it could not write, held open by another program or for want of room, took the
+  uncommitted changes of the ones after it with it.
 - **A save or an export that fails leaves the file as it was**: with the disk full, the editor, the merge tool, *Add to
   .gitignore*, *Export Patch* and *Save This Version As* cut the file already there, and the next save laid it to another program.
   *Export Archive* with a mistyped revision emptied the archive it was to replace.

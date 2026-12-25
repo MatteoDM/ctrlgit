@@ -30,7 +30,9 @@ commits it with its author and message (`git am`).
   - to the working tree: `git apply [--index] <patch>`; when it does not apply and the patch applies in reverse,
     nothing; otherwise, with the fallback, `git apply --3way <patch>`, then, only when it applied (cleanly or with
     conflicts) and with no operation in progress and nothing unmerged before it, `git update-index
-    --clear-resolve-undo`: a 3-way merge that refuses keeps the record of a resolution not committed yet;
+    --clear-resolve-undo`: a 3-way merge that refuses keeps the record of a resolution not committed yet. The files the
+    patch names (read from it, no git process) are held first under a second name in the Git directory
+    (`ops::held_files`, a hard link: no copy, no room), as git deletes them all before it writes the first one;
   - as a commit: `git am [--3way] <patch>`.
 - **Thread**: background, a queued job (*Applying patch from <path>*).
 - **Danger**: None: git refuses a patch that does not fit, and a 3-way merge leaves conflicts to resolve.
@@ -45,7 +47,9 @@ commits it with its author and message (`git am`).
   then stage the files.*; *Patch committed from <path>*; *Nothing was applied from <path>: the files already have its
   changes (it applies in reverse)*; *Nothing was committed from <path>: the patch's changes are already in this branch
   (git: No changes -- Patch already applied)*.
-- **Refuses**: "Failed to apply patch: …", among them "This patch has no author or commit message: it is a plain diff
+- **Refuses**: when git fails once it has begun to write (a file another program holds open, a full disk, a filter that
+  fails), every file goes back and the new ones git made go: *Nothing was applied, and every file is as it was. <git's
+  error>*, and the 3-way merge is not tried. "Failed to apply patch: …", among them "This patch has no author or commit message: it is a plain diff
   (git diff, a stash or the working changes exported), not a commit exported with git format-patch. Apply it to the
   working tree instead."; "Staged changes stop git am (<files>): commit, unstage or stash them, then apply the patch as
   a commit."; as a commit, over a file with changes that the patch changes: *Nothing was applied: 'f.txt' has changes of
@@ -54,7 +58,11 @@ commits it with its author and message (`git am`).
   as a commit, while an operation is stopped (decision D32); a 3-way merge stopped by unstaged changes: "… The 3-way merge was not tried: it needs the files the patch
   changes without unstaged changes. Stage or stash them, then apply the patch again."
 - **Uses**: `patch.check`, `conflict.list`, `conflict.restart`, `operation.skip`, `operation.abort`.
-- **Tested by**: `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::patch_apply__reads_the_patches_of_any_mailbox`,
+- **Tested by**: `crates/ctrlgit-core/tests/held_files.rs::patch_apply__stopped_midway_puts_every_file_back_and_takes_the_new_ones_away`,
+  `held_files.rs::patch_apply__one_that_does_not_apply_says_only_why`,
+  `held_files.rs::patch_apply__conflicts_stay_in_the_files`,
+  `held_files.rs::every_git_apply_that_writes_files_holds_them_first`,
+  `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::patch_apply__reads_the_patches_of_any_mailbox`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::patch_apply__refuses_a_patch_with_a_file_where_a_repository_is`,
   `ctrlgit-core/tests/patch_files.rs::a_plain_diff_applied_as_a_commit_is_refused_before_git_am_runs`,
   `ctrlgit-core/tests/patch_files.rs::a_commit_applied_with_changes_staged_is_refused_before_git_am_starts`,

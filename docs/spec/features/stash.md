@@ -441,10 +441,12 @@ time.
 - **Undo**: not by `undo.undo`; in conflict, `conflict.restart` restarts this apply's conflict alone.
 - **After**: *Applied '<path>' from stash*, or *Applied '<path>' from stash with conflicts to resolve*.
 - **Refuses**: "Apply file from stash failed: '<path>' has no changes in this stash"; "Apply file from stash failed:
-  The stashed changes of '<path>' do not apply to the file as it is now. …"; git's refusal for an untracked file of
+  The stashed changes of '<path>' do not apply to the file as it is now. …"; when git could not write the file (a full
+  disk, a filter that fails): *Nothing was applied, and every file is as it was. …* (`ops::held_files`); git's refusal for an untracked file of
   that name already there.
 - **Uses**: `stash.show`, `conflict.resolve`.
-- **Tested by**: `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_brings_back_one_file_and_keeps_the_stash`,
+- **Tested by**: `ctrlgit-core/tests/held_files.rs::stash_apply_file__a_file_git_cannot_write_is_as_it_was`,
+  `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_brings_back_one_file_and_keeps_the_stash`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_refuses_local_changes_in_the_way`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_leaves_a_conflict_against_a_newer_commit`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_restores_added_and_untracked_files`,
