@@ -68,6 +68,14 @@ pub struct WorkingTreePreview {
     /// ([`crate::git::extensions::unknown_extensions`]): git may throw away what this read does
     /// not name, so the question says its list may be incomplete. Never a refusal.
     pub unknown_extensions: Vec<String>,
+    /// Leaving a rebase git was stopped at before it began, or as it ended
+    /// ([`crate::git::gitdir::rebase_half_made`]): *Abort* only takes away what it left, and what
+    /// its autostash held goes to the stashes.
+    pub half_made_rebase: bool,
+    /// Of [`Self::lost`], with the bin off, what the last commit's `.gitignore` files ignore and
+    /// those on disk, which go with the discard, no longer do (a `.env`, a `node_modules/` named
+    /// whole): new files for the list of changes, which only counts them. Sorted.
+    pub no_longer_ignored: Vec<String>,
 }
 
 /// Something an action reaches and leaves as it is ([`WorkingTreePreview::kept`]).

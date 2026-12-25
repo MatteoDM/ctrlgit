@@ -25,7 +25,8 @@ go on or abort.
 - **After**: the title is **Drop in progress**, **Merge in progress**, **Rebase in progress**, **Patch in progress
   (am)**, **Revert in progress**, **Cherry-pick in progress**, or **Conflicts in the working tree** (no operation, as
   after a stash apply); the detail is *<subtitle> · <step> · <status>*, the status *1 conflicted file*, *N conflicted
-  files*, *all conflicts resolved* or *stopped by a hook*; a rebase stopped at an `edit` *stopped at <hash>*, at a
+  files*, *all conflicts resolved* or *stopped by a hook*; a rebase half made (`operation.abort`) *under way, or
+  interrupted*, with **Continue Rebase…** off (*There is nothing to continue: Abort ends it*); a rebase stopped at an `edit` *stopped at <hash>*, at a
   `break` *nothing to resolve*. Buttons: **Resolve Conflicts (N)** (opens the next
   conflicted file), or, with none left, **<finish>…** (*Commit and Merge…*, *Continue Rebase…*, …), which continues
   with the panel's message (`operation.continue-operation`) or says *Enter a commit summary in the panel to continue*
@@ -206,7 +207,9 @@ message typed in the panel.
   file: *<label> failed: a Git lock file is in the way* with `operation.stale-lock-file`; a hook: its note, with
   `operation.continue-without-hooks`.
 - **Refuses**: palette: *No merge, rebase, cherry-pick or revert in progress*, *Resolve the conflicts first, then
-  mark them resolved*. Handler: *A Git operation is already running*; a failure: **<label> failed: <error>** (*Commit
+  mark them resolved*. Core, a rebase half made (`operation.abort`): *Nothing was continued: Git was stopped where this
+  rebase can neither go on nor back. Abort ends it; changes Git had set aside go to the
+  stash.* Handler: *A Git operation is already running*; a failure: **<label> failed: <error>** (*Commit
   merge failed: …*).
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying` (the commit of the stopped step and the rest run without hooks,
   except a merge).
@@ -383,9 +386,16 @@ Stops the operation and puts the branch, the index and the files back as they we
   files to the <bin> off, it is lost for good.* For a merge, cherry-pick, revert or patch they are the changes staged
   since it stopped or before it; for a rebase every change; for all, an ignored file where git writes one back. The
   files the operation merged by itself are not named: running it again gives them back; **Keep operation** and **Abort
-  <name>**.
+  <name>**. The read writes nothing in the working tree. For a rebase git was stopped in where it
+  can neither go on nor back (`rebase-merge` without `head-name`, `onto` or `orig-head`, or a `rebase-apply` of a rebase
+  without them: *Cancel* at its start, CtrlGit closed; with `rebase.backend = apply` anywhere on the way, as git writes
+  them only once it stops by itself): *Git was stopped where this rebase can neither go on nor back. Aborting ends it there: no
+  commit and no file is touched, and changes Git had set aside go to the stash. If a terminal is still running this
+  rebase, or its pre-rebase hook, let it finish instead: aborting takes away what it works with.* (git leaves nothing
+  that tells the two apart).
 - **Plan**: `git merge --abort`, `git rebase --abort`, `git cherry-pick --abort`, `git revert --abort` or `git am
-  --abort`; after a rebase, the untracked files set aside are put back.
+  --abort`; after a rebase, the untracked files set aside are put back. A rebase half made, which `--abort` cannot end:
+  `git rebase --quit`, which puts git's autostash in the list of stashes.
 - **Thread**: *background*, on the repository's serial worker; cancellable.
 - **Danger**: Destructive, because the resolutions made so far are discarded, and with them every staged change
   (`git reset --merge`; for a rebase every change): always asked, with no setting; what is not the operation's is
@@ -395,9 +405,13 @@ Stops the operation and puts the branch, the index and the files back as they we
   bin.
 - **After**: **<name> aborted** (*merge aborted*, *drop aborted*), with *; the changes that were not its own are in
   the <bin>* when the bin took some; the merge tool closes; files set aside that cannot be put back: *The rebase was
-  aborted, but …*.
+  aborted, but …*. A rebase half made, when git had set changes aside: *The rebase was ended, and your uncommitted
+  changes are in the stash (its 'autostash' entry): apply it to have them back. Nothing else was touched.*; stopped on the
+  way, *… No branch is checked out: Git had been stopped before the end. If you had a branch checked out, it still has its
+  commits: discard what the rebase left in the files, if anything, and check it out, then apply the stash.*; in the colour of a warning.
 - **Refuses**: changes staged since the question was read: *Nothing was aborted: the working tree changed since the
-  question. …*; a file staged and changed again, or one not tracked where git writes one back, which git does not go
+  question. …*; a rebase half made at the question and begun since, or the other way round: *Nothing was aborted: the
+  rebase went on since the question, maybe in a terminal. …*; a file staged and changed again, or one not tracked where git writes one back, which git does not go
   over (*Nothing was aborted: 'keep.txt' is not tracked, and git, which writes files back there, refuses to write over
   it. Move it away, then try again.*): before the bin takes anything; palette: *No merge, rebase, cherry-pick or
   revert in progress*. Core: *No <kind> in progress to abort.*; a failure: **Could not abort <name>: <error>**.
@@ -410,7 +424,12 @@ Stops the operation and puts the branch, the index and the files back as they we
   `leaving_an_operation.rs::operation_abort__a_file_not_tracked_in_the_way_refuses_it_before_the_bin`,
   `leaving_an_operation.rs::operation_abort__what_any_step_made_is_not_named`,
   `leaving_an_operation.rs::operation_abort__with_the_bin_off_the_files_are_named_all_the_same`,
+  `leaving_an_operation.rs::operation_abort__a_rebase_stopped_before_it_began_ends_and_its_changes_are_in_the_stash`,
+  `leaving_an_operation.rs::operation_abort__a_rebase_stopped_on_the_way_says_that_no_branch_is_checked_out`,
+  `leaving_an_operation.rs::operation_abort__a_rebase_that_went_on_since_the_question_is_left_alone`,
+  `leaving_an_operation.rs::operation_abort__the_question_leaves_a_deleted_file_deleted`,
   `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::operation_abort__e2e_names_the_staged_work_and_moves_it_to_the_bin`,
+  `app/e2e_tests/conflicts.rs::operation_abort__e2e_a_rebase_stopped_before_it_began_is_ended`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::operation_continue__skip_and_abort_look_at_what_is_left`,
   `app/e2e_tests/conflicts.rs::e2e_merge_can_be_aborted_from_the_conflicts_panel`,
   `app/e2e_tests/conflicts.rs::e2e_aborting_closes_the_open_conflict_editor`,
@@ -426,6 +445,8 @@ Acceptance:
 - [ ] **Abort merge** runs `git merge --abort`, says **merge aborted**, and `MERGE_HEAD` is gone.
 - [ ] Aborting a drop puts the branch back with the commits that were being dropped.
 - [ ] Aborting closes the merge tool open on a conflicted file.
+- [ ] A rebase with `rebase.autoStash` cancelled before `rebase-merge/head-name` is written: **Abort** ends it, the
+      changes are in STASHES, and a checkout works again.
 - [ ] With nothing in progress, the palette command is dimmed with *No merge, rebase, cherry-pick or revert in
       progress*.
 

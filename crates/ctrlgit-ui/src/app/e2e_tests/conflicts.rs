@@ -4592,3 +4592,70 @@ fn conflict_resolve__e2e_without_picks_the_graph_shows_as_ever() {
         }
     );
 }
+
+/// A rebase git was stopped in before it began (*Cancel* at its start): the panel says that only
+/// *Abort* ends it, the question what that does, and the changes git had set aside are in the stash.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn operation_abort__e2e_a_rebase_stopped_before_it_began_is_ended() {
+    run_isolated!(
+        "operation_abort__e2e_a_rebase_stopped_before_it_began_is_ended",
+        |area| {
+            let repo = fixture_repo(area);
+            // As git leaves it: the autostash made, nothing else written yet.
+            let stash = git_stdout(&repo, &["stash", "create"]);
+            git(&repo, &["reset", "-q", "--hard"]);
+            let folder = repo.join(".git/rebase-merge");
+            fs::create_dir_all(&folder).unwrap();
+            fs::write(folder.join("autostash"), stash.trim_end()).unwrap();
+            fs::write(repo.join("scratch.txt"), "untracked\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.operation.is_some())
+            });
+            d.settle();
+            let says = |d: &Driver, words: &str| d.texts.iter().any(|hit| hit.text.contains(words));
+            assert!(
+                says(
+                    &d,
+                    "Git has written down only a part of this rebase. If nothing is running it any more, Abort ends it."
+                ),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert!(!says(&d, "ll conflicts resolved"));
+            for button in ["Continue Rebase", "Continue Rebase…"] {
+                assert_eq!(d.enabled(button), Some(false), "{button}");
+            }
+            d.click_label("Abort Rebase");
+            d.run_until("the read", |app| {
+                app.reads_pending == 0 && app.prompt_modal.is_some()
+            });
+            d.settle();
+            assert!(says(&d, "changes Git had set aside go to the stash"));
+            assert!(says(&d, "If a terminal is still running this rebase"));
+            d.click_label("Abort rebase");
+            d.run_until("the rebase to end", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.operation.is_none())
+            });
+            let said = status_text(&d.app);
+            assert!(
+                said.starts_with(
+                    "The rebase was ended, and your uncommitted changes are in the stash"
+                ),
+                "{said}"
+            );
+            assert!(crate::app::is_warning_status(&said));
+            assert_eq!(git_stdout(&repo, &["stash", "list"]).lines().count(), 1);
+        }
+    );
+}

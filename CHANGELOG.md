@@ -97,6 +97,10 @@ and stops if the section is missing.
   anything moves, naming the repository, as a checkout has been since 0.34: a pull request whether `gh`, `glab`, `az` or
   git checks it out, a submodule at any depth, from the sidebar, after a checkout, from its remote branch, and with
   `submodule.recurse` on, where a pull brings the commits and leaves the submodules. In a repository with a submodule
+- **A rebase stopped before it began no longer blocks the repository** (*Cancel* at its start, or CtrlGit
+  closed): *Continue*, *Skip* and *Abort* all failed, and the uncommitted changes were nowhere to be seen; with
+  `rebase.backend` set to `apply`, *Abort* deleted them. It now ends such a rebase, and says that the changes Git had set
+  aside are in the stash.
   checked out, CtrlGit asks `gh`, `glab` or `az` for the pull request's commit before they check it out.
 - **A merge, a pull, a rebase, a cherry-pick, a revert, a stash put back, a patch or a bisect no longer deletes the folder
   of a submodule that is checked out where a commit on the way has a file**: git deleted it with the work in it, without a word, also where a later commit

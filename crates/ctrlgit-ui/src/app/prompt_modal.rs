@@ -335,12 +335,22 @@ fn thrown_away(preview: &ctrlgit_core::ops::WorkingTreePreview, too: &str) -> Ve
     parts
 }
 
+/// What *Abort* of a rebase half made says ([`ctrlgit_core::ops::WorkingTreePreview::half_made_rebase`]).
+/// One a terminal is running, still in its hook say, can't be told from it.
+const HALF_MADE_REBASE: &str = "Git was stopped where this rebase can neither go on nor back. \
+     Aborting ends it there: no commit and no file is touched, and changes Git had set aside go to \
+     the stash.\nIf a terminal is still running this rebase, or its pre-rebase hook, let it finish \
+     instead: aborting takes away what it works with.";
+
 /// What *Abort* and *Skip* add to their question: the work that is not the operation's and goes
 /// with it (staged meanwhile, or before a revert; in a rebase not staged too), by name and where it
 /// goes, or why git would not go back. `None` when nothing goes: the question then says all.
 fn leaving_note(preview: &ctrlgit_core::ops::WorkingTreePreview) -> Option<String> {
     let note = preview.refusal.clone().unwrap_or_else(|| {
         let mut parts = thrown_away(preview, " too");
+        if preview.half_made_rebase {
+            parts.push(HALF_MADE_REBASE.to_string());
+        }
         parts.extend(preview.note_besides(&[]));
         parts.join("\n")
     });

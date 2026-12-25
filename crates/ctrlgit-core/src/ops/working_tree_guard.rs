@@ -1018,6 +1018,10 @@ impl<'r> Guard<'r> {
             refused_by_the_bin: false,
             // Filled by the question's read (`with_unknown_extensions`).
             unknown_extensions: Vec::new(),
+            // Filled by the question of *Abort* (`leaving::leaving_preview`).
+            half_made_rebase: false,
+            // Filled by the question's read, with the bin off.
+            no_longer_ignored: Vec::new(),
         }
         .without_assumed_that_go()
     }
