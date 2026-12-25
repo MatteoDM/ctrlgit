@@ -245,7 +245,8 @@ pub fn export_with<E: From<io::Error>>(
     write: impl FnOnce(&Path) -> Result<(), E>,
 ) -> Result<(), E> {
     // Through a link: the file it leads to, there or not.
-    let target = std::fs::canonicalize(destination).unwrap_or_else(|_| {
+    // Not in the form Windows gives (`\\?\C:\…`), which git does not open.
+    let target = crate::git::discover::canonical_path(destination).unwrap_or_else(|_| {
         let mut target = destination.to_path_buf();
         // As many as Linux follows.
         for _ in 0..40 {

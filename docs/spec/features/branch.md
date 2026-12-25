@@ -338,8 +338,9 @@ changes; a dialog offers the way back or forward.
   version, then the autostash applied again by its id; *Finish*: the same, then the action again (with autostash as
   set). The target is the commit whose files git was writing: a new branch's start, the remote branch of a reset, the local
   branch of a remote one that has it. After a *Reset Local to Here* that had switched branch, *Put Back* checks out the
-  branch of before, then applies the autostash. Where git had written the index too (it makes a new branch last), the
-  files go back to `HEAD` in both.
+  branch of before, then applies the autostash. Where git had written the index too (it makes a new branch last), git
+  itself goes back, `git read-tree -m -u <target> HEAD`, refused with nothing changed over a file saved since, or one in the
+  way, ignored or not.
 - **Thread**: background.
 - **Danger**: None: only files that are the version of the branch being checked out are put back; one saved meanwhile
   is left and named.
@@ -348,7 +349,8 @@ changes; a dialog offers the way back or forward.
   '<branch>'. Discard them to go back to where you were (your changes listed before are not among them).* Cancelled once
   git had switched, no dialog: *Checkout cancelled, but git had already switched to '<other>'. Your own changes are kept
   in the stash <name>: apply it to have them back.* (*…, and had not reset it.* for a reset). A failure keeps git's error in the status bar.
-- **Refuses**: an autostash dropped by hand: *Put Back* and *Finish* say it is gone and apply nothing.
+- **Refuses**: an autostash dropped by hand: *Put Back* and *Finish* say it is gone and apply nothing. *Could not put the
+  files back: Nothing was put back: git had written '<commit>' in the staging area too, and going back is refused: …*.
 - **Uses**: `sync.cancel`, `branch.checkout-with-changes`, `stash.apply`.
 - **Tested by**: `e2e_tests/jobs.rs::e2e_a_checkout_cancelled_halfway_says_what_git_had_already_changed`,
   `jobs.rs::e2e_put_back_after_a_cancelled_checkout_leaves_only_the_users_change`,

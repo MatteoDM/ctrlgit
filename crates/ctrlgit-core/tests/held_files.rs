@@ -408,7 +408,8 @@ fn every_git_apply_that_writes_files_holds_them_first() {
             if !name.ends_with(".rs") || name.ends_with("tests.rs") {
                 continue;
             }
-            let text = fs::read_to_string(&path).unwrap();
+            // A checkout on Windows has `\r\n`.
+            let text = fs::read_to_string(&path).unwrap().replace("\r\n", "\n");
             for (at, _) in text.match_indices("[\"apply\"") {
                 let line = &text[at..at + text[at..].find('\n').unwrap_or(0)];
                 if !["--cached", "--numstat"]

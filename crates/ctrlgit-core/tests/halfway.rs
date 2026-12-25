@@ -369,33 +369,60 @@ fn branch_track_remote__a_ref_two_remotes_write_is_checked_out() {
 #[test]
 fn branch_track_remote__put_back_takes_the_index_back_too() {
     let repo = Repo::new("index");
+    fs::create_dir_all(repo.0.join("d")).unwrap();
+    repo.write("d/x.txt", "x\n");
+    fs::create_dir_all(repo.0.join("d2")).unwrap();
+    repo.write("d2/x.txt", "x\n");
+    repo.commit("a folder");
     repo.git(&["branch", "feat"]);
     repo.git(&["checkout", "-q", "-b", "far"]);
     repo.write("added.txt", "far\n");
     repo.write("a.txt", "far\n");
-    repo.git(&["rm", "-q", "z.txt"]);
+    repo.git(&["rm", "-q", "z.txt", "d/x.txt", "d2/x.txt"]);
+    // A folder where `main` has a file.
+    fs::create_dir_all(repo.0.join("z.txt")).unwrap();
+    repo.write("z.txt/in.txt", "far\n");
     repo.commit("far");
     repo.git(&["checkout", "-q", "main"]);
     repo.git(&["update-ref", "refs/remotes/origin/feat/x", "far"]);
-    repo.git(&["remote", "add", "origin", "https://example.invalid/r.git"]);
+    let url = "https://example.invalid/r.git";
+    repo.git(&["remote", "add", "origin", url]);
 
     ops::checkout(repo.root(), "origin/feat/x").unwrap_err();
-    let all = paths(&["a.txt", "added.txt", "z.txt"]);
-    let written = ops::written_by_a_failed_checkout(repo.root(), "origin/feat/x", &all).unwrap();
-    assert_eq!(written, all);
-    repo.write("a.txt", "saved since\n");
-    let done = ops::put_back_half_done(repo.root(), "origin/feat/x", &all).unwrap();
+    let all = paths(&[
+        "a.txt",
+        "added.txt",
+        "d/x.txt",
+        "d2/x.txt",
+        "z.txt",
+        "z.txt/in.txt",
+    ]);
+    let put_back = || ops::put_back_half_done(repo.root(), "origin/feat/x", &all);
 
-    assert_eq!(done.kept, ["a.txt"]);
-    assert_eq!(done.put_back, 2);
-    assert!(!repo.0.join("added.txt").exists());
+    // A file saved since, or one, also ignored, where git would write: refused, with nothing changed.
+    fs::write(repo.0.join(".git/info/exclude"), "ignored\n*.log\nd2\n").unwrap();
+    for (path, text) in [
+        ("a.txt", "saved since\n"),
+        ("d", "mine\n"),
+        ("d2", "mine, ignored\n"),
+        ("z.txt/mine.log", "mine, ignored\n"),
+    ] {
+        let before = fs::read(repo.0.join(path)).ok();
+        repo.write(path, text);
+        let error = put_back().unwrap_err();
+        assert!(matches!(&error, AppError::Refused(_)), "{error:?}");
+        assert_eq!(repo.read(path), text);
+        assert!(repo.0.join("added.txt").exists());
+        match before {
+            Some(before) => fs::write(repo.0.join(path), before).unwrap(),
+            None => fs::remove_file(repo.0.join(path)).unwrap(),
+        }
+    }
+
+    assert_eq!(put_back().unwrap().kept, Vec::<String>::new());
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    assert_eq!(repo.read("a.txt"), "two\n");
     assert_eq!(repo.read("z.txt"), "two\n");
-    assert_eq!(repo.read("a.txt"), "saved since\n");
-    let status = repo.git(&["status", "--porcelain"]);
-    assert!(
-        status.ends_with("a.txt") && status.lines().count() == 1,
-        "{status}"
-    );
 }
 
 /// Windows, the bin off: git put back the files before the one held open and stopped, the conflict was gone

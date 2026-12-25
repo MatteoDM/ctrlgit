@@ -897,8 +897,13 @@ pub(crate) fn cut_at(root: &str, git_dir: &Path) -> Option<CutAt> {
     let (_, last) = todo_commands(&done).last()?;
     let last = last.trim();
     let command = last.split_whitespace().next()?;
+    // git puts such a step back on the list once it is in `done`; a `REBASE_HEAD` older than the step is
+    // of a try before.
+    let list_since = written_after(&merge.join("git-rebase-todo"), &merge.join("done"));
     let could_not_start = |commit: &str| {
-        own_ref(root, git_dir, "REBASE_HEAD").is_some_and(|stopped| same_commit(&stopped, commit))
+        list_since
+            && own_ref(root, git_dir, "REBASE_HEAD")
+                .is_some_and(|stopped| same_commit(&stopped, commit))
     };
     let Some((_, commit)) = pick_of(last) else {
         let cannot_be_told = matches!(
@@ -908,7 +913,8 @@ pub(crate) fn cut_at(root: &str, git_dir: &Path) -> Option<CutAt> {
         // Done, it leaves its own mark: a squash, a fixup or a merge git makes again, its commit among
         // those rewritten.
         // Or git could not start it, and the user took it off the list, where it had put it back: a merge
-        // or a reset leaves no `REBASE_HEAD`, but the list is then written after `done`.
+        // or a reset leaves no `REBASE_HEAD`, but the list git copies before each edit started with it.
+        // An edit after a cut writes the list too, whatever the user does in it.
         let commit = last
             .split_whitespace()
             .skip(1)
@@ -916,7 +922,10 @@ pub(crate) fn cut_at(root: &str, git_dir: &Path) -> Option<CutAt> {
         let rewritten = !matches!(command, "reset" | "t")
             && commit.is_some_and(|commit| is_rewritten(&merge, commit) || could_not_start(commit));
         let taken_off = matches!(command, "reset" | "t" | "merge" | "m")
-            && written_after(&merge.join("git-rebase-todo"), &merge.join("done"));
+            && list_since
+            && todo_commands(&read("git-rebase-todo.backup"))
+                .next()
+                .is_some_and(|(_, first)| same_step(last, first.trim()));
         return (cannot_be_told && !rewritten && !taken_off)
             .then(|| CutAt::Step(command.to_string()));
     };

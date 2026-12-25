@@ -284,6 +284,9 @@ fn operation_continue__is_refused_inside_a_merge_step() {
     repo.filter(true);
 
     assert_eq!(repo.cut_at(), Some(CutAt::Step("merge".into())));
+    // The list looked at in a terminal, and left as it is: git writes it again.
+    repo.git(&["-c", "sequence.editor=true", "rebase", "--edit-todo"]);
+    assert_eq!(repo.cut_at(), Some(CutAt::Step("merge".into())));
     repo.discard_all();
     refused(repo.go_on());
     ops::abort_operation(repo.root(), "rebase").unwrap();

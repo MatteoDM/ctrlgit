@@ -461,6 +461,11 @@ Tra parentesi, i client che ce l'hanno.
   - *Continue* di un rebase ucciso fra le due liste di git subito dopo un `exec` o un `break` (con git 2.39 anche in un rebase con
     merge o rami impilati) lascia fuori un passo senza dirlo: è una finestra di pochi microsecondi, e lo stato è uguale a quello
     di chi ha tolto il passo a mano. **Fatto quando** è riconosciuto, o la domanda dice che un passo può mancare. **S–M**;
+  - uno stash con una modifica solo in stage, tolta poi dai file, e il ramo andato avanti su quel file: se la parte in stage non si
+    può rimettere, CtrlGit applica il resto e toglie lo stash (**perde lavoro**, resta in *Find dropped stashes*; c'era già prima
+    della fase 2, trovato dalla contro-revisione). **Fatto quando** lo stash resta, ed è detto. **S**;
+  - due commit fatti dallo stesso script nello stesso secondo, con lo stesso titolo e sugli stessi file, il primo corretto con
+    *amend* prima che git fosse ucciso nel secondo: *Continue* lascia fuori il secondo. **Fatto quando** è riapplicato. **S**;
   - dentro uno `squash` o un merge del rebase, *Abort* può chiedere di spostare un file che ha scritto git. **Fatto quando** quel file,
     se è uguale a quello del commit, non ferma *Abort*. **S**;
   - un rebase ucciso proprio alla fine, mentre sposta i rami impilati, non continua finché le modifiche rimesse nei file non sono

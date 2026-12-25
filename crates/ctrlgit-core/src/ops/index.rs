@@ -390,12 +390,15 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
     let PutBackPlan {
         mut guard,
         restore,
+        index_of,
         staged,
         clean,
         mut kept,
     } = plan_put_back(root, target, paths)?;
+    if !staged.is_empty() {
+        super::working_tree_guard::go_back_from_a_written_index(root, &index_of)?;
+    }
     guard.restore(Restore::Worktree, &restore)?;
-    guard.restore(Restore::From("HEAD"), &staged)?;
     guard.clean(Clean::Untracked, &clean)?;
     // In the order the list showed them.
     let order: std::collections::HashMap<&str, usize> = paths
@@ -449,7 +452,8 @@ struct PutBackPlan<'r> {
     guard: Guard<'r>,
     /// The tracked paths written back from the index.
     restore: Vec<String>,
-    /// Those git had written in the index too, back as `HEAD` has them in both.
+    /// The paths git had written in the index too, and the commit they are of: git itself goes back.
+    index_of: String,
     staged: Vec<String>,
     /// The untracked paths deleted.
     clean: Vec<String>,
@@ -550,7 +554,6 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
     // Which files are the target's version: their content hashed as git would store it (with
     // the attributes' filters), against the target's blob at the same path.
     let mut to_compare: Vec<String> = tracked.iter().map(plain).collect();
-    to_compare.extend(staged.iter().cloned());
     for path in untracked.iter().map(plain) {
         to_compare.extend(files_under(&path));
     }
@@ -575,11 +578,6 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
         changes.extend(differ(commit, batch)?);
     }
     let mut kept = Vec::new();
-    // One changed since stays, in the index too.
-    let (staged, changed_since): (Vec<String>, Vec<String>) = staged
-        .into_iter()
-        .partition(|path| targets_version.contains(path) || gone(path));
-    kept.extend(changed_since);
     let mut restore = Vec::new();
     for literal in &tracked {
         let path = plain(literal);
@@ -603,23 +601,19 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
     }
     // A file or a link of the user's where the folder of one of them goes stays, with that path
     // (the guard keeps it out of the restore: code review 2026-11-26, section 13, R2).
-    let staged = literal_pathspecs(&staged);
     guard.look_in_the_way(&restore);
-    guard.look_in_the_way(&staged);
     let (left, restore): (Vec<String>, Vec<String>) = restore
         .into_iter()
         .partition(|literal| guard.leaves(&plain(literal)));
     kept.extend(left.iter().map(plain));
-    let (left, staged): (Vec<String>, Vec<String>) = staged
-        .into_iter()
-        .partition(|literal| guard.leaves(&plain(literal)));
-    kept.extend(left.iter().map(plain));
-    lost.extend(restore.iter().chain(&staged).map(plain));
+    lost.extend(restore.iter().map(plain));
+    lost.extend(staged.iter().cloned());
     guard.also_lost(&lost);
     Ok(PutBackPlan {
         guard,
         restore,
-        staged,
+        index_of: commit.to_string(),
+        staged: staged.into_iter().collect(),
         clean,
         kept,
     })

@@ -1520,6 +1520,9 @@ impl<'r> Guard<'r> {
             if self.only_the_hook_failed(how, batch, &error) {
                 continue;
             }
+            if batch.len() == 1 {
+                return Err(self.with_what_was_put_back(how, pathspecs, error));
+            }
             for path in batch {
                 let path = std::slice::from_ref(path);
                 let Err(error) = run(path) else {
@@ -5491,6 +5494,88 @@ impl HardResetPlan<'_> {
         .map_err(|error| half_reset(root, &self.commit, error))?;
         Ok(self.guard.binned())
     }
+}
+
+/// The files and the index back from `commit`, which a checkout had written in both without moving `HEAD`,
+/// to `HEAD`: `git read-tree -m -u`, as a checkout goes from one commit to another. git refuses, with
+/// nothing changed, over a file changed since or one it does not track. Refused here over an ignored one,
+/// which git takes for nothing, and where one of the two has a repository, whose folder it may delete.
+pub(super) fn go_back_from_a_written_index(root: &str, commit: &str) -> AppResult<()> {
+    super::refuse_during_an_operation(root, "put the files back")?;
+    let nothing = |why: &str| {
+        AppError::Refused(format!(
+            "Nothing was put back: git had written '{}' in the staging area too, and going back is \
+             refused: {}",
+            super::operation::short_hash(root, commit).unwrap_or_else(|| commit.to_string()),
+            why.trim()
+        ))
+    };
+    let between = git_exec(
+        root,
+        &["diff-tree", "-r", "--raw", "-z", commit, "HEAD", "--"],
+    )?;
+    let gitlink = between
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix(':'))
+        .any(|entry| entry.split(' ').take(2).any(|mode| mode == "160000"));
+    if gitlink {
+        return Err(nothing("a submodule is among what changes."));
+    }
+    // What stands where `HEAD` has a file that `commit` has not: only `commit`'s own files may.
+    let only_in = |a: &str, b: &str| {
+        let args = [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--no-renames",
+            "--diff-filter=D",
+            a,
+            b,
+            "--",
+        ];
+        git_exec(root, &args).map(|out| nul_separated(&out).into_iter().collect::<BTreeSet<_>>())
+    };
+    let its_own = only_in(commit, "HEAD")?;
+    let mut in_the_way = BTreeSet::new();
+    for path in only_in("HEAD", commit)? {
+        let ends = path.match_indices('/').map(|(at, _)| at);
+        for end in ends.chain([path.len()]) {
+            let at = &path[..end];
+            let full = Path::new(root).join(at);
+            match full.symlink_metadata() {
+                Err(_) => break,
+                Ok(there) if !there.is_dir() => {
+                    in_the_way.insert(at.to_string());
+                    break;
+                }
+                Ok(_) if end == path.len() => {
+                    in_the_way.extend(files_inside(&full).iter().filter_map(|file| {
+                        let file = file.strip_prefix(root).ok()?;
+                        Some(file.to_string_lossy().replace('\\', "/"))
+                    }));
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+    if let Some(first) = in_the_way.difference(&its_own).next() {
+        return Err(nothing(&format!(
+            "'{first}' stands where git would write. Move it away, then try again."
+        )));
+    }
+    let args = [
+        "-c",
+        "submodule.recurse=false",
+        "read-tree",
+        "-m",
+        "-u",
+        commit,
+        "HEAD",
+    ];
+    git_exec(root, &args)
+        .map(|_| ())
+        .map_err(|error| nothing(&git_message(&error)))
 }
 
 /// `error` of a `git reset --hard <commit>` that stopped part way: git moves the branch last, so the files
