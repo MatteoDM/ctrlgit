@@ -432,6 +432,74 @@ fn sync_pull__a_rebase_of_recorded_submodules_is_refused_as_git_does() {
     );
     let theirs = try_git(&repo, &["pull", "-q", "--rebase"]).expect_err("git refuses it too");
     assert!(theirs.contains("submodule modifications"), "{theirs}");
+
+    // A commit that only takes the submodule away is rebased, by git too.
+    git(&repo, &["reset", "-q", "--hard", "origin/main"]);
+    // With another one still here, or the pull is git's own.
+    let add = ["submodule", "--quiet", "add", &url(&lib_bare), "other"];
+    git(&up, &add);
+    git(&up, &["commit", "-qm", "other"]);
+    git(&up, &["push", "-q", "origin", "main"]);
+    git(&repo, &["pull", "-q"]);
+    git(&repo, &["submodule", "--quiet", "update", "--init"]);
+    git(&repo, &["rm", "-q", "-f", "lib"]);
+    git(&repo, &["commit", "-qm", "no lib"]);
+    commit(&up, "up.txt", "theirs, a third time");
+    git(&up, &["push", "-q", "origin", "main"]);
+    ops::pull(s(&repo), PullMode::Rebase, MERGE).expect("rebased");
+    let subjects = git(&repo, &["log", "-2", "--format=%s"]);
+    assert_eq!(subjects, "no lib\ntheirs, a third time");
+}
+
+/// The submodules are fetched after the branch moved: a commit of theirs that is nowhere is said
+/// beside what was pulled, never as a pull that failed.
+#[test]
+fn sync_pull__submodules_not_fetched_are_said_beside_what_was_pulled() {
+    for from in [false, true] {
+        let area = area("not_fetched");
+        let dir = &area.dir;
+        let (_, lib_bare) = with_remote(dir, "lib");
+        let (up, up_bare) = with_remote(dir, "up");
+        let add = ["submodule", "--quiet", "add", &url(&lib_bare), "lib"];
+        git(&up, &add);
+        git(&up, &["commit", "-qm", "lib"]);
+        git(&up, &["push", "-q", "origin", "main"]);
+        let repo = dir.join("repo");
+        let clone = ["clone", "-q", "--recurse-submodules", &url(&up_bare)];
+        git(dir, &[&clone[..], &[s(&repo)]].concat());
+        // A colleague sent the project and not the submodule's commit.
+        commit(&up.join("lib"), "lib.txt", "never sent");
+        git(&up, &["commit", "-qam", "lib moved"]);
+        git(&up, &["push", "-q", "origin", "main"]);
+        let said = if from {
+            ops::pull_from(s(&repo), PullMode::Merge, MERGE, "origin", "main")
+        } else {
+            ops::pull(s(&repo), PullMode::Merge, MERGE)
+        }
+        .expect_err("a submodule is not all here")
+        .to_string();
+        assert!(ops::is_partly_done(&said), "{said}");
+        assert!(
+            said.starts_with("Pulled. The submodules were not fetched: "),
+            "{said}"
+        );
+        assert_eq!(git(&repo, &["log", "-1", "--format=%s"]), "lib moved");
+
+        // Asked every time, with nothing new: the branch is where it was.
+        git(&repo, &["config", "fetch.recurseSubmodules", "true"]);
+        let nowhere = url(&dir.join("nowhere"));
+        git(
+            &repo.join("lib"),
+            &["remote", "set-url", "origin", &nowhere],
+        );
+        let said = ops::pull(s(&repo), PullMode::Merge, MERGE)
+            .expect_err("no such remote")
+            .to_string();
+        assert!(
+            said.starts_with("Already up to date. The submodules were not fetched: "),
+            "{said}"
+        );
+    }
 }
 
 /// A sparse checkout with ordinary submodules in and out of its cone asks nothing.

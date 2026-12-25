@@ -904,7 +904,10 @@ fn run_pull(
     let updates = in_steps && updates_submodules(root);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     let before = fetch_head_written(root);
+    let tip = || super::checked_out(root).tip;
+    let was_at = tip();
     let mut rebased = false;
+    let mut done = false;
     let (pulled, left) = with_submodules(root, prune_too(options.prune), || {
         let pulled = if in_steps {
             let how = super::pull_steps::Pull {
@@ -919,14 +922,49 @@ fn run_pull(
             git_exec(root, &args)
         };
         list_remote_tags_after_pull(root, remote, before, &pulled);
+        done = pulled.is_ok();
         pulled
     });
-    pulled?;
+    // The branch moved before the submodules were fetched, and before they are updated: said, never
+    // "failed" or "cancelled".
+    let pulled_or_not = || {
+        if tip() == was_at {
+            "Already up to date."
+        } else {
+            "Pulled."
+        }
+    };
+    let pulled_but = |what: &str, cancelled: &str, error: AppError| {
+        let why = git_message(&error).trim().to_string();
+        let why = if crate::git::exec::is_cancelled(&why) {
+            cancelled.to_string()
+        } else {
+            why
+        };
+        AppError::PartlyDone(format!("{} {what}{why}", pulled_or_not()))
+    };
+    pulled.map_err(|error| {
+        if !done {
+            return error;
+        }
+        pulled_but(
+            super::partial::PULLED_NOT_THE_SUBMODULES,
+            "the fetch was cancelled. Fetch in them, or update them, when you need their commits.",
+            error,
+        )
+    })?;
     if updates {
         super::working_tree_guard::update_submodules_pulled(root, rebased).map_err(|error| {
             match error {
-                AppError::Refused(message) => AppError::PartlyDone(format!("Pulled. {message}")),
-                error => error,
+                AppError::Refused(message) => {
+                    AppError::PartlyDone(format!("{} {message}", pulled_or_not()))
+                }
+                error @ AppError::PartlyDone(_) => error,
+                error => pulled_but(
+                    super::partial::SUBMODULES_NOT_UPDATED,
+                    "the update was cancelled. Update them when you need their files.",
+                    error,
+                ),
             }
         })?;
     }

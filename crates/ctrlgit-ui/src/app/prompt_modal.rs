@@ -5214,7 +5214,7 @@ Commits on your local branches will not be affected."
                                     let job = move |root: &str| {
                                         pull_from(root, mode, options, &remote, &branch)
                                             .map(|left| left.after(format!("Pulled {remote}/{branch}")))
-                                            .map_err(|e| format!("Pull from {remote}/{branch} failed: {e}"))
+                                            .map_err(|e| super::failed(&format!("Pull from {remote}/{branch} failed"), e))
                                     };
                                     *run = Some(DialogRun::GitAutostash(super::git_autostash::GitAutostashRun::pull(
                                         pull_label, mode, options, false, job,

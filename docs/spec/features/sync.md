@@ -188,7 +188,9 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   of commits can be undone. Use Reset on a commit of the graph to move the branch.* (`reset.to-commit`).
 - **After**: *<label> completed*; with files the bin took, *…; '<path>' is in the Trash*; a conflict opens the merge or
   rebase in progress (`operation.*`). Failure *<label> failed: <message>*, with `hooks.retry-without-hooks` when a hook
-  stopped it.
+  stopped it. When the branch moved and the submodules were then not fetched, or not updated, their remote out of reach
+  or *Cancel*: *Pulled. The submodules were not fetched: <message>*, *Pulled. The submodules were not updated:
+  <message>*, never *failed* or *cancelled* (*Already up to date.* in place of *Pulled.* when nothing was new).
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch". Handler: "A Git operation is
   already running". The branch on screen at the click no longer checked out when the pull starts: *Nothing was pulled:
   '<b>' is no longer checked out. Check it out and pull again.* Core, for a pull in steps, as git: *Fetched, and nothing
@@ -207,12 +209,13 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
   `crates/ctrlgit-core/tests/refresh_ops.rs::tag_remote_tags__a_pull_lists_the_remotes_tags`,
   `crates/ctrlgit-core/tests/ordinary_submodules.rs::sync_pull__a_rebase_of_recorded_submodules_is_refused_as_git_does`,
+  `ordinary_submodules.rs::sync_pull__submodules_not_fetched_are_said_beside_what_was_pulled`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::sync_pull__e2e_a_pull_clicked_during_a_checkout_never_moves_the_other_branch`,
+  `remotes.rs::sync_pull__e2e_a_checkout_asked_right_after_never_changes_what_is_pulled`,
   `pull_steps_as_git.rs::sync_pull__the_steps_of_a_pull_leave_what_git_pull_leaves`,
   `submodule_over_a_gitlink.rs::sync_pull__does_not_delete_a_repository_in_a_submodule_with_submodule_recurse`,
   `submodule_over_a_gitlink.rs::sync_pull__with_submodule_recurse_git_fetches_and_refuses_as_ever`.
 
-  `crates/ctrlgit-ui/src/app/e2e_tests/remotes.rs::sync_pull__e2e_a_pull_clicked_during_a_checkout_never_moves_the_other_branch`,
-  `remotes.rs::sync_pull__e2e_a_checkout_asked_right_after_never_changes_what_is_pulled`,
 Acceptance:
 
 - [ ] *Git: Pull (Rebase)* runs `git pull --rebase --autostash --prune` with both settings on.
@@ -222,12 +225,14 @@ Acceptance:
       nothing.
 - [ ] A pull whose autostash would delete an ignored file opens **Autostash Would Delete Files** before git runs.
 - [ ] On a detached HEAD the four commands are dimmed with "HEAD is not on a branch".
+- [ ] *Pull* clicked on `main` while the checkout of `other` is queued or running: `other` does not move, and the status
+      says *Nothing was pulled: 'main' is no longer checked out…*, unless the pull ran first, into `main`.
+- [ ] A pull whose new commit records a submodule commit that is on no remote says *Pulled. The submodules were not
+      fetched: …*, and the branch is at that commit.
 
 ### `sync.pull-from` — Pull from another branch
 
 Pulls a branch of a remote that is not the upstream, leaving the upstream as it is.
-- [ ] *Pull* clicked on `main` while the checkout of `other` is queued or running: `other` does not move, and the status
-      says *Nothing was pulled: 'main' is no longer checked out…*, unless the pull ran first, into `main`.
 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::pull_from(root, mode, options, remote, branch) -> AppResult<NotEntered>`
@@ -242,7 +247,8 @@ Pulls a branch of a remote that is not the upstream, leaving the upstream as it 
 - **Thread**: background; cancellable.
 - **Danger**: None.
 - **Undo**: not undone, as `sync.pull`.
-- **After**: *Pulled <remote>/<branch>*; failure *Pull from <remote>/<branch> failed: <message>*.
+- **After**: *Pulled <remote>/<branch>*; failure *Pull from <remote>/<branch> failed: <message>*; *Pulled. The
+  submodules were not fetched: …* as `sync.pull`.
 - **Refuses**: palette: "This repository has no remote". Handler: *No remote is configured*. Core: *Choose a remote and
   a branch to pull from.*, *'<remote> <branch>' is not a remote branch.* (a name starting with `-`).
 - **Settings**: `ctrlgit.pull.mode`, `ctrlgit.pull.autostash`, `ctrlgit.fetch.autoPrune`.
@@ -305,13 +311,13 @@ Acceptance:
       are configured. Set branch.<name>.pushRemote or remote.pushDefault.*
 - [ ] A push without remotes says *No remote is configured; add a remote before pushing.*
 - [ ] A push rejected for a colleague's commit opens **Push Rejected** with **Pull** as the main button.
+- [ ] *Push ↑1* clicked on `main` while the checkout of `other` is queued or running never sends `other`.
 
 ### `sync.push-to` — Push to another branch
 
 Pushes the branch checked out to a remote and branch the user names, which may have another name.
 
 - **Kind**: Operation
-- [ ] *Push ↑1* clicked on `main` while the checkout of `other` is queued or running never sends `other`.
 - **Function**: `ctrlgit_core::ops::push_to(root, remote, remote_branch, set_upstream) -> AppResult<()>`
 - **Implemented in**: `CtrlGitApp::open_push_to(false)` (`crates/ctrlgit-ui/src/app.rs`), `PromptModal::PushTo`,
   `PushRequest::To` (`app/submodule_push.rs`).
@@ -342,13 +348,13 @@ Acceptance:
 - [ ] Ticking *Make it the upstream of 'feature'* adds `--set-upstream`.
 - [ ] The status says *Pushed to origin/review/feature*.
 - [ ] On a detached HEAD *Git: Push To…* is dimmed with "HEAD is not on a branch".
+- [ ] With the dialog open on `main` and `other` checked out in a terminal, its button sends nothing.
 
 ### `sync.where-to-push` — Where to push a branch whose upstream has another name
 
 When git refuses a plain push because the upstream's name is not the branch's (`push.default=simple`), CtrlGit asks
 where to push instead of showing the error.
 
-- [ ] With the dialog open on `main` and `other` checked out in a terminal, its button sends nothing.
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::is_upstream_name_mismatch(error)`, then `ops::push_to`.
 - **Implemented in**: the push's result in `crates/ctrlgit-ui/src/app/messages.rs`, `CtrlGitApp::open_push_to(true)`
