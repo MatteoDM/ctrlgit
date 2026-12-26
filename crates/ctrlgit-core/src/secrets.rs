@@ -257,8 +257,10 @@ impl SecretStore {
         let known = !from.secrets_pending;
         let mut session: BTreeMap<String, String> = BTreeMap::new();
         for (account, default_host) in accounts(&from.integrations) {
+            // An empty one says "removed" only of a server these settings had a token for.
             if let Some(entry) = server_account(account, default_host)
-                && (known || !account.token.trim().is_empty())
+                && ((known && from.servers_had.contains(&entry))
+                    || !account.token.trim().is_empty())
             {
                 // The first account of a server, as `save` keeps it.
                 session
@@ -582,8 +584,14 @@ pub(crate) fn remember_servers_named(config: &mut AppConfig) {
 
 /// *Remove Server* of `host` in Settings: the next save takes its token out of the keychain, also one
 /// these settings never had (the file had lost the server, and it was added again without its token).
+/// Called once the server is out of `config`: another account of the same server keeps it.
 pub fn server_removed(config: &mut AppConfig, host: &str) {
-    config.servers_had.extend(forge_account(host));
+    let removed = forge_account(host);
+    let still_named = accounts(&config.integrations)
+        .any(|(account, default_host)| server_account(account, default_host) == removed);
+    if !still_named {
+        config.servers_had.extend(removed);
+    }
 }
 
 /// The keychain entries (`forge:<host>`, `ai:<provider>`) whose secret `config` holds, not
@@ -909,11 +917,38 @@ mod tests {
             .custom_hosts
             .push(custom("git.corp.example", ""));
         store.save(&lost);
+        // Twice: one of the two removed takes nothing away.
+        let again = custom("https://git.corp.example", "");
+        lost.integrations.custom_hosts.push(again);
+        lost.integrations.custom_hosts.remove(0);
         server_removed(&mut lost, "git.corp.example");
+        store.save(&lost);
+        store.flush(WAIT);
+        assert!(keychain.get("forge:git.corp.example").is_some());
         lost.integrations.custom_hosts.clear();
+        server_removed(&mut lost, "git.corp.example");
         store.save(&lost);
         store.flush(WAIT);
         assert_eq!(keychain.get("forge:git.corp.example"), None);
+    }
+
+    /// *Retry* of a file not read at the start: a server added again meanwhile with no token has the
+    /// file's, as the keychain keeps it; one whose token was cleared here stays cleared.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn settings_read__a_retry_takes_no_token_the_session_never_had() {
+        let mut session = AppConfig::default();
+        session
+            .integrations
+            .custom_hosts
+            .push(custom("git.corp.internal", ""));
+        session.integrations.github.token = "typed".into();
+        remember_servers(&mut session);
+        session.integrations.github.token.clear();
+        let mut file = configured();
+        SecretStore::carry_secrets(&session, &mut file);
+        assert_eq!(file.integrations.custom_hosts[0].token, "corp-secret");
+        assert_eq!(file.integrations.github.token, "");
     }
 
     /// A server removed in Settings while the keychain was still being read.

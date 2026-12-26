@@ -769,7 +769,7 @@ Tests: `tests/rebase_untracked_in_the_way.rs`; GIT_SEMANTICS_AUDIT.md, 53.
 
 **Where a shallow clone stops.** To git the commits listed in `shallow` have no parents: an amend or a `--root` rebase of one
 cuts the history there, a revert deletes every file that came before, with exit code 0. What rewrites, reverts or applies
-a commit calls `ops::refuse_where_history_stops` first; "no parent" read from git is never "the first commit" by itself.
+a commit calls `ops::refuse_where_history_stops` first (not a pull with rebase yet: roadmap); "no parent" read from git is never "the first commit" by itself.
 GIT_SEMANTICS_AUDIT.md, 76. Tests: `tests/shallow_cut.rs`.
 
 **Dropping commits** (`interactive_rebase::drop_commits`, the graph's *Drop Commit…*, `Delete`,

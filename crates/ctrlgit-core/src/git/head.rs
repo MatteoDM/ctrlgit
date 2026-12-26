@@ -101,10 +101,10 @@ fn looked_up(root: &str) -> LookedUp {
     let mut named = match named_by(&head) {
         Ok(Named::Reference(name)) => name,
         Ok(Named::Commit(id)) => return LookedUp::Commit(id),
-        Ok(Named::Nothing) => return LookedUp::Unknown,
+        Ok(Named::Nothing) => return LookedUp::Unread(head_damaged(&head)),
         Err(why) => return LookedUp::Unread(cannot_be_read("HEAD", &head, &why)),
     };
-    for _ in 0..MOST_NAMES {
+    for hop in 0..MOST_NAMES {
         let shown_name = named.to_str_lossy();
         let shown_name = shown_name
             .strip_prefix("refs/heads/")
@@ -114,12 +114,14 @@ fn looked_up(root: &str) -> LookedUp {
             // Its branches in another format or folder (`extensions.refStorage`): git's own mark.
             BranchInFiles::Missing if named == "refs/heads/.invalid" => return LookedUp::Reftable,
             BranchInFiles::PackedEmpty => return LookedUp::Unread(packed_refs_damaged(root)),
-            BranchInFiles::Missing if gix::validate::reference::name(named.as_bstr()).is_err() => {
-                return LookedUp::Unread(format!(
-                    "HEAD can't be read, so CtrlGit does not know what is committed: '{}' is cut or \
-                 damaged, and names no branch. Write 'ref: refs/heads/<branch>' in it, then try again.",
-                    shown(&head)
-                ));
+            // Cut in the branch's name: git ends the file with a line break, and keeps no branch but
+            // in `refs/heads/`.
+            BranchInFiles::Missing
+                if gix::validate::reference::name(named.as_bstr()).is_err()
+                    || !named.starts_with(b"refs/heads/")
+                    || (hop == 0 && cut(&head)) =>
+            {
+                return LookedUp::Unread(head_damaged(&head));
             }
             // A branch deleted loses its log too: one that has a log and is nowhere was lost.
             BranchInFiles::Missing => {
@@ -206,6 +208,21 @@ fn cannot_be_read(what: &str, file: &Path, why: &str) -> String {
         "{what} can't be read, so CtrlGit does not know what is committed: '{}' ({why}). Close the \
          program that holds it open, if any, and try again.",
         shown(file)
+    )
+}
+
+/// Whether the file does not end with a line break, as every one git writes does.
+fn cut(file: &Path) -> bool {
+    crate::contained::read_small_file(file, crate::git::gitdir::SMALL_FILE_LIMIT)
+        .is_ok_and(|bytes| !bytes.ends_with(b"\n"))
+}
+
+fn head_damaged(head: &Path) -> String {
+    format!(
+        "HEAD can't be read, so CtrlGit does not know what is committed: '{}' is cut or damaged, and \
+         names no branch there is. Write 'ref: refs/heads/<branch>' and a line break in it, then try \
+         again.",
+        shown(head)
     )
 }
 

@@ -531,7 +531,16 @@ fn changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit()
         assert!(!repo.branch_file().exists());
         repo.0.join(".git/packed-refs")
     }
-    let harms: [(&str, Harm); 7] = [
+    let harms: [(&str, Harm); 10] = [
+        ("HEAD cut inside the name", |repo| {
+            fs::write(repo.0.join(".git/HEAD"), "ref: refs/heads/ma").unwrap();
+        }),
+        ("HEAD cut before the name", |repo| {
+            fs::write(repo.0.join(".git/HEAD"), "ref: refs/hea").unwrap();
+        }),
+        ("HEAD empty", |repo| {
+            fs::write(repo.0.join(".git/HEAD"), "").unwrap();
+        }),
         ("packed-refs empty, and no log", |repo| {
             let file = packed(repo);
             fs::remove_dir_all(repo.0.join(".git/logs")).unwrap();
@@ -593,6 +602,7 @@ fn changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit()
                 fs::remove_file(repo.0.join(".git/packed-refs")).unwrap();
             }
             if what.starts_with("HEAD") {
+                assert!(said.contains("HEAD'"), "{what}: {said}");
                 fs::write(repo.0.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
             } else {
                 assert!(said.contains("refs/heads/main'"), "{what}: {said}");

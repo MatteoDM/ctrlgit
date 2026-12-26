@@ -2184,10 +2184,18 @@ fn strip_secrets(file: &mut serde_json::Map<String, serde_json::Value>) -> bool 
     held
 }
 
-/// The text of a config file without its secrets, when it had any, also where a value of the wrong
+/// The text of a config file without its secrets, when it had any.
+fn without_secrets(content: &str) -> Option<String> {
+    let serde_json::Value::Object(mut file) = serde_json::from_str(content).ok()? else {
+        return None;
+    };
+    strip_secrets(&mut file).then(|| serde_json::to_string_pretty(&file).ok())?
+}
+
+/// [`without_secrets`] of a file written by hand while CtrlGit runs, also where a value of the wrong
 /// type holds them (`custom_hosts` written as one server). `None` too for a file that is not JSON,
 /// whose secrets can't be told.
-fn without_secrets(content: &str) -> Option<String> {
+fn without_any_secret(content: &str) -> Option<String> {
     fn take(value: &mut serde_json::Value, secret: &str) -> bool {
         match value {
             serde_json::Value::Object(object) => {
@@ -2207,7 +2215,7 @@ fn without_secrets(content: &str) -> Option<String> {
     let serde_json::Value::Object(mut file) = serde_json::from_str(content).ok()? else {
         return None;
     };
-    let mut held = strip_secrets(&mut file);
+    let mut held = false;
     for (key, secret) in [("ctrlgit.integrations", "token"), (AI_KEY, "api_key")] {
         held |= file.get_mut(key).is_some_and(|value| take(value, secret));
     }
@@ -2605,13 +2613,14 @@ pub fn save_config(config: &mut AppConfig) -> AppResult<()> {
 /// next start. Refused, the file and the keychain untouched, while the file could not be read
 /// ([`AppConfig::file_unread`], decision Q5).
 pub fn save_config_at(path: &Path, config: &mut AppConfig) -> AppResult<()> {
+    // Also of a save refused: a token typed and then cleared is one removed, for *Retry*.
+    crate::secrets::remember_servers(config);
     if let Some(why) = &config.file_unread {
         return Err(AppError::Refused(format!(
             "The settings are not saved: {} could not be read ({why}).",
             path.display()
         )));
     }
-    crate::secrets::remember_servers(config);
     crate::secrets::save(config);
     {
         let mut saves = SAVES.lock().unwrap_or_else(|e| e.into_inner());
@@ -2645,7 +2654,7 @@ pub fn save_config_at(path: &Path, config: &mut AppConfig) -> AppResult<()> {
                 let not_utf8 = matches!(content, std::borrow::Cow::Owned(_));
                 if not_utf8 || theirs.as_ref().is_none_or(|(_, lost)| *lost) {
                     // Without the secrets of a file that can be read, as when it is loaded.
-                    let stripped = without_secrets(&content);
+                    let stripped = without_any_secret(&content);
                     let kept = stripped.as_deref().map_or(&bytes[..], str::as_bytes);
                     let backup = write_dated_backup(path, kept).map_err(|error| {
                         AppError::General(format!(
@@ -4655,8 +4664,11 @@ mod tests {
         let (mut config, _) = load_config_at(&path);
         config.integrations.custom_hosts.push(ForgeAccountConfig {
             host: "retry-typed.example.invalid".to_string(),
+            token: "typed-again".to_string(),
             ..ForgeAccountConfig::default()
         });
+        assert!(save_config_at(&path, &mut config).is_err(), "not read");
+        config.integrations.custom_hosts[0].token.clear();
         drop(held);
         assert_eq!(retry_reading_config_at(&path, &mut config), Ok(None));
         assert_eq!(config.integrations.custom_hosts[0].token, "", "signed out");
