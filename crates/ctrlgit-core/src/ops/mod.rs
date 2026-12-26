@@ -14,6 +14,7 @@ mod branch;
 mod clone;
 mod conflict;
 mod diff;
+mod ended;
 mod git_view;
 mod gitignore;
 mod grep;

@@ -467,6 +467,27 @@ fn branch_checkout__put_back_leaves_a_file_the_user_staged_since() {
     assert_eq!(repo.git(&["status", "--porcelain"]), "M  a.txt");
 }
 
+/// The index written, and one of the files changed and staged since: git refuses, and it is said. All of
+/// git's files were taken for the user's, and left.
+#[test]
+fn branch_checkout__put_back_over_a_written_index_says_why_it_is_refused() {
+    let repo = Repo::new("written");
+    repo.git(&["checkout", "-q", "-b", "far"]);
+    for path in ["a.txt", "z.txt"] {
+        repo.write(path, "far\n");
+    }
+    repo.commit("far");
+    // git stopped before `HEAD`.
+    repo.git(&["symbolic-ref", "HEAD", "refs/heads/main"]);
+    repo.write("a.txt", "mine\n");
+    repo.git(&["add", "a.txt"]);
+    let all = paths(&["a.txt", "z.txt"]);
+    let error = ops::put_back_half_done(repo.root(), "far", &all).unwrap_err();
+    assert!(matches!(&error, AppError::Refused(_)), "{error:?}");
+    assert!(error.to_string().contains("a.txt"), "{error}");
+    assert_eq!(repo.read("a.txt"), "mine\n");
+}
+
 /// Windows, the bin off: git put back the files before the one held open and stopped, the conflict was gone
 /// from the index, and with the file closed there was *Nothing to undo*.
 #[cfg(windows)]

@@ -784,6 +784,9 @@ pub struct OperationDetail {
     /// a crash): its *Continue* then leaves a step out and says nothing.
     #[serde(rename = "cutAt", default)]
     pub cut_at: Option<CutAt>,
+    /// A merge or a rebase git had done, and was stopped in as it cleaned up: *Continue* only ends it.
+    #[serde(default)]
+    pub done: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

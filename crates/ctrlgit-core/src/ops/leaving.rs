@@ -322,6 +322,55 @@ fn made_by_a_patch(
     Some((made, conflicts))
 }
 
+/// The files of the step a rebase was cut in (a squash, a merge) that git had written, not yet in the index,
+/// and that are as *Abort* writes them: it refuses over them as over the user's
+/// ([`track_what_a_cut_step_wrote`]).
+fn written_by_a_cut_step(root: &str) -> Vec<String> {
+    let found = || {
+        let git_dir = crate::git::gitdir::resolve_git_dirs(Path::new(root))?.git_dir;
+        let cut = super::operation::cut_at(root, &git_dir)?;
+        super::operation::cut_for_good(&cut)?;
+        let start = read_small_text(&git_dir.join("rebase-merge/orig-head"))?;
+        let start = start.trim();
+        let args = [
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--diff-filter=D",
+            start,
+            "--",
+        ];
+        let written = git_exec(root, &args).ok()?;
+        let written: std::collections::BTreeSet<&str> = written
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .collect();
+        let there = super::refused_merge::untracked_in_the_way(root, &written).ok()?;
+        let there: Vec<String> = there
+            .into_iter()
+            .filter(|path| written.contains(path.as_str()) && !path.contains(['\n', '\r']))
+            .filter(|path| {
+                std::fs::symlink_metadata(Path::new(root).join(path))
+                    .is_ok_and(|meta| meta.is_file())
+            })
+            .collect();
+        let same = super::index::same_as_in_commit(root, start, &there).ok()?;
+        Some(same.into_iter().collect::<Vec<_>>())
+    };
+    found().unwrap_or_default()
+}
+
+/// Before *Abort* of a rebase cut in a step: git's own files of it are tracked, and git goes over them.
+pub(super) fn track_what_a_cut_step_wrote(root: &str) -> AppResult<()> {
+    let files = written_by_a_cut_step(root);
+    if files.is_empty() {
+        return Ok(());
+    }
+    git_exec_paths(root, &["add"], &literal_pathspecs(&files))
+}
+
 /// Refuses when git would refuse to go back, as it does before it changes anything: over a file it
 /// does not track, nor ignores, where it writes one of `written`. Asked before the bin takes the
 /// user's files, which would then be gone with the operation still stopped.
@@ -331,7 +380,11 @@ fn refuse_what_git_refuses(
     nothing_done: &str,
 ) -> AppResult<()> {
     let written = written.iter().map(|(path, _)| path.as_str()).collect();
-    let in_the_way = super::refused_merge::untracked_in_the_way(root, &written)?;
+    let mut in_the_way = super::refused_merge::untracked_in_the_way(root, &written)?;
+    if !in_the_way.is_empty() {
+        let its_own = written_by_a_cut_step(root);
+        in_the_way.retain(|path| !its_own.contains(path));
+    }
     if in_the_way.is_empty() {
         return Ok(());
     }

@@ -501,16 +501,15 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
             }
         }
     }
-    // git writes the index whole: with a file of the target's not in it, those that are, the user staged.
+    // git writes the index whole: with a file still as `HEAD` has it there, those that are the target's
+    // the user staged. (One that is neither, the user staged since: git then refuses to go back.)
     let mut staged_by_the_user = Vec::new();
     if !staged.is_empty() {
         let args = ["diff-tree", "-r", "-z", "--name-only", "HEAD", commit, "--"];
         let changes: std::collections::HashSet<String> =
             nul_separated(&git_exec(root, &args)?).into_iter().collect();
-        if differ(commit, &[])?
-            .iter()
-            .any(|path| changes.contains(path))
-        {
+        let written: std::collections::HashSet<String> = differ("HEAD", &[])?.into_iter().collect();
+        if !changes.is_subset(&written) {
             staged_by_the_user = std::mem::take(&mut staged).into_iter().collect();
         }
     }

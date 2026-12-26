@@ -501,3 +501,61 @@ fn operation_continue__e2e_is_off_where_a_rebase_cannot_go_on() {
         }
     );
 }
+
+/// A merge git had made, stopped as it put the changes back: the panel says it, and ends it with no other
+/// commit and no message to write.
+#[test]
+fn operation_continue__e2e_a_merge_git_had_made_is_ended() {
+    run_isolated!(
+        "operation_continue__e2e_a_merge_git_had_made_is_ended",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "."]);
+            git(&repo, &["checkout", "-q", "-b", "side"]);
+            fs::write(repo.join("side.txt"), "side\n").unwrap();
+            git(&repo, &["add", "side.txt"]);
+            git(&repo, &["commit", "-qm", "side"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+            let merged = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            let side = git_stdout(&repo, &["rev-parse", "side"]);
+            fs::write(repo.join(".git/MERGE_HEAD"), side).unwrap();
+            fs::write(repo.join(".git/MERGE_MSG"), "merged\n").unwrap();
+            fs::write(repo.join("a.txt"), "MINE\n").unwrap();
+            let stash = git_stdout(&repo, &["stash", "create"]);
+            git(&repo, &["checkout", "-q", "--", "a.txt"]);
+            git(&repo, &["update-ref", "MERGE_AUTOSTASH", stash.trim()]);
+            fs::write(repo.join("scratch.txt"), "untracked\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.operation.is_some())
+            });
+            d.settle();
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text.contains("Git had already done this merge")),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.enabled("Abort Merge"), Some(false));
+            d.click_label("End Merge");
+            d.run_until("the end", |app| {
+                jobs_and_their_refresh_done(app)
+                    && !app.git_action_running()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.operation.is_none())
+            });
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), merged);
+            assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "MINE\n");
+            assert_eq!(git_stdout(&repo, &["stash", "list"]), "");
+        }
+    );
+}

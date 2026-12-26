@@ -286,6 +286,7 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         waits_for_user: kind == "rebase" && (reword.is_some() || rebase_waits_for_user(&git_dir)),
         leaves_the_bisect_on: crate::bisect::goes_on_beside(&git_dir),
         half_made: kind == "rebase" && crate::git::gitdir::rebase_half_made(&git_dir),
+        done: matches!(kind, "merge" | "rebase") && super::ended::is_done(root, &git_dir),
         cut_at,
     })
 }
@@ -604,8 +605,20 @@ fn merge_side_labels(root: &str) -> (String, String) {
 /// `rebase-merge/message` (rebase) or `MERGE_MSG` (cherry-pick, revert) when continuing.
 pub fn continue_operation(root: &str, kind: &str, message: Option<&str>) -> AppResult<()> {
     let actual_kind = operation_kind(root, kind);
-    let result = continue_operation_with(root, actual_kind, message, false);
+    let result = continue_operation_with(root, actual_kind, message, false)
+        .or_else(|error| end_what_git_had_done(root, actual_kind, error));
     putting_back(root, actual_kind, result, "The rebase finished")
+}
+
+/// `error` of a *Continue* git was stopped in once it had done all of it: the rest is done here.
+fn end_what_git_had_done(root: &str, kind: &str, error: AppError) -> AppResult<()> {
+    if matches!(error, AppError::Refused(_)) {
+        return Err(error);
+    }
+    match crate::git::exec::not_cancelled(|| super::ended::clean_up(root)) {
+        Ok(Some(note)) => super::ended::said(kind, note),
+        _ => Err(error),
+    }
 }
 
 /// After a command that may end a rebase: the untracked files set aside for it go back
@@ -655,6 +668,9 @@ fn continue_operation_with(
 ) -> AppResult<()> {
     if kind == "rebase" && rebase_half_made(root) {
         return Err(AppError::Refused(cannot_go_on("Nothing was continued")));
+    }
+    if let Some(note) = super::ended::clean_up(root)? {
+        return super::ended::said(kind, note);
     }
     if kind == "rebase" {
         go_on_from_where_it_was_cut(root, "Nothing was continued")?;
@@ -1913,6 +1929,16 @@ fn abort_operation_as(
     if half_made {
         return end_half_made_rebase(root).map(|()| false);
     }
+    // git's own would leave the merge there too, and throw the changes in the files away.
+    if actual_kind == "merge"
+        && let Some(note) = super::ended::clean_up(root)?
+    {
+        let note = note.map(|note| format!(" {note}")).unwrap_or_default();
+        return Err(AppError::PartlyDone(format!(
+            "Git had already made this merge, which stays: only what was left to clean up is done. Reset \
+             the branch to go back.{note}"
+        )));
+    }
     if actual_kind == "rebase"
         && let Some(shown) = shown
     {
@@ -1977,6 +2003,9 @@ fn abort_now(root: &str, actual_kind: &str) -> AppResult<()> {
             let base = (actual_kind == "rebase")
                 .then(|| base_never_reached(root))
                 .flatten();
+            if actual_kind == "rebase" {
+                super::leaving::track_what_a_cut_step_wrote(root)?;
+            }
             let res = super::hidden_autostash::keeping_the_autostash(root, || {
                 git_exec(root, &[actual_kind, "--abort"])
             });
@@ -2219,6 +2248,11 @@ fn skip_operation_as(
     let actual_kind = operation_kind(root, kind);
     if actual_kind == "rebase" && rebase_half_made(root) {
         return Err(AppError::Refused(cannot_go_on("Nothing was skipped")));
+    }
+    if actual_kind == "rebase"
+        && let Some(note) = super::ended::clean_up(root)?
+    {
+        return super::ended::said(actual_kind, note).map(|()| false);
     }
     if actual_kind == "rebase"
         && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))

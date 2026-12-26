@@ -387,6 +387,9 @@ impl CtrlGitApp {
         let half_made = crate::inspector::operation_panel::half_made(repo);
         let status = match conflict_count {
             _ if half_made => "under way, or interrupted".to_string(),
+            0 if crate::inspector::operation_panel::already_done(repo) => {
+                "done, still to be ended".to_string()
+            }
             0 if hook_stopped => "stopped by a hook".to_string(),
             0 if let Some(commit) = crate::inspector::operation_panel::applied_again(repo) => {
                 format!("stopped while applying {commit}")

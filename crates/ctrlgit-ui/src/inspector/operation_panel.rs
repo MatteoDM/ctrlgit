@@ -263,6 +263,13 @@ pub(crate) fn not_resolved(repo: &RepoState) -> Option<String> {
                 .to_string()
         });
     }
+    if already_done(repo) {
+        return Some(format!(
+            "Git had already done this {}, and was stopped as it put your uncommitted changes back. End it: \
+             no other commit is made.",
+            detail.kind
+        ));
+    }
     if let Some(commit) = applied_again(repo) {
         return Some(if repo.working.staged.is_empty() {
             format!(
@@ -296,6 +303,14 @@ pub(crate) fn half_made(repo: &RepoState) -> bool {
 fn cut_for_good(repo: &RepoState) -> Option<String> {
     let cut = repo.operation_detail.as_ref()?.cut_at.as_ref()?;
     ctrlgit_core::ops::cut_for_good(cut)
+}
+
+/// Whether git had done the merge or the rebase in `repo`, and was stopped as it cleaned up after it
+/// (`OperationDetail::done`): all that is left is to end it.
+pub(crate) fn already_done(repo: &RepoState) -> bool {
+    repo.operation_detail
+        .as_ref()
+        .is_some_and(|detail| detail.done)
 }
 
 /// The commit git was stopped in as it applied it, which *Continue* applies again.
@@ -377,7 +392,15 @@ pub fn render_operation_panel(
     kind: &str,
 ) -> Option<InspectorAction> {
     let mut action = None;
-    let (mut title, subtitle, finish_label) = operation_texts(repo, kind);
+    let (mut title, subtitle, mut finish_label) = operation_texts(repo, kind);
+    if already_done(repo) {
+        finish_label = if kind == "merge" {
+            "End Merge"
+        } else {
+            "End Rebase"
+        }
+        .to_string();
+    }
     let conflicts = &repo.working.conflicts;
     // A hook stopped it, not a conflict.
     let stopped_by_hook = state.hook_stop.is_some() && conflicts.is_empty();
@@ -758,7 +781,8 @@ pub fn render_operation_panel(
             // whole height left and keep the panel as tall as it ever was.
             let buttons = |ui: &mut egui::Ui| {
                 // A commit applied again keeps its message: none to write.
-                let needs_message = applied_again(repo).is_none() || !repo.working.staged.is_empty();
+                let needs_message = !already_done(repo)
+                    && (applied_again(repo).is_none() || !repo.working.staged.is_empty());
                 let can_finish = conflicts.is_empty()
                     && !half_made(repo)
                     && (!needs_message || !state.operation_summary.trim().is_empty());
@@ -779,7 +803,12 @@ pub fn render_operation_panel(
                         skip_hooks: false,
                     });
                 }
-                if danger_button(ui, &abort_label, width)
+                // git's own would leave the merge, and take the changes out of the files.
+                let made = kind == "merge" && already_done(repo);
+                if ui
+                    .add_enabled_ui(!made, |ui| danger_button(ui, &abort_label, width))
+                    .inner
+                    .on_disabled_hover_text("The merge is made: end it, then reset the branch to go back")
                     .on_hover_text("Stop it and go back to the commit it started from; it asks first, and says what goes with it")
                     .clicked()
                 {

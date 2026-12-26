@@ -289,6 +289,8 @@ fn operation_continue__is_refused_inside_a_merge_step() {
     assert_eq!(repo.cut_at(), Some(CutAt::Step("merge".into())));
     repo.discard_all();
     refused(repo.go_on());
+    // git had written the side's file, and the index not yet: its own does not stop *Abort*.
+    repo.write("f.bin", "x\n");
     ops::abort_operation(repo.root(), "rebase").unwrap();
     assert_eq!(
         repo.subjects("topic"),

@@ -60,6 +60,23 @@ fn left_in(git_dir: &Path) -> Option<String> {
     merge_autostash(git_dir).filter(|_| !git_dir.join("MERGE_HEAD").exists())
 }
 
+/// What a merge git had made had set aside ([`super::ended`]), its `MERGE_HEAD` there or not.
+pub(super) fn set_aside_for_a_merge(
+    root: &str,
+    dirs: &crate::git::gitdir::GitDirs,
+) -> Option<String> {
+    merge_autostash(&dirs.git_dir).or_else(|| {
+        dirs.common_dir.join("reftable").is_dir().then_some(())?;
+        let id = git_exec(root, &["rev-parse", "--verify", "-q", "MERGE_AUTOSTASH"]).ok()?;
+        Some(id.trim().to_string()).filter(|id| !id.is_empty())
+    })
+}
+
+/// Whether `note` ([`put_back`]) says that the changes are back, with nothing left to do.
+pub(super) fn are_back(note: &str) -> bool {
+    note == format!("{BACK}.")
+}
+
 /// The button that runs [`list_the_autostash`].
 pub const PUT_IN_THE_STASH_LIST: &str = "Put Them in the Stash List";
 
@@ -149,6 +166,12 @@ fn bring_back(
     }
     crate::git::exec::not_cancelled(|| {
         let cancelled = crate::git::exec::is_cancelled(&error.to_string());
+        // Done, and stopped as it cleaned up.
+        if let Ok(Some(note)) = super::ended::clean_up(root) {
+            let done = moved.as_ref().map_or("Rebased", |(done, _)| done);
+            let note = note.map(|note| format!(" {note}")).unwrap_or_default();
+            return AppError::PartlyDone(format!("{done}{STOPPED_AFTER_IT}{note}"));
+        }
         let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
             return error;
         };
@@ -212,7 +235,7 @@ fn end_a_rebase_never_begun(root: &str, git_dir: &Path) -> Option<String> {
 
 /// The stash `id`, just put in the list, back in the files when no tracked file is changed; what
 /// became of it.
-fn put_back(root: &str, id: &str) -> String {
+pub(super) fn put_back(root: &str, id: &str) -> String {
     // No stash holds the work inside a submodule, nor does applying one touch it.
     let args = [
         "status",
@@ -221,6 +244,10 @@ fn put_back(root: &str, id: &str) -> String {
         "--ignore-submodules=all",
     ];
     let as_committed = git_exec(root, &args).is_ok_and(|changed| changed.trim().is_empty());
+    // git was stopped with all of them back in the files, before it forgot the stash.
+    if !as_committed && super::branch::already_in_the_files(root, id) {
+        return format!("{BACK}.");
+    }
     if !as_committed {
         return format!(
             "{LISTED}: discard what is left in the files, then apply it to have them back."

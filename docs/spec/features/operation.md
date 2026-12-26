@@ -222,6 +222,11 @@ message typed in the panel.
   commit replayed, by its author, date and subject, and none git had written down) nor committed by hand since (`HEAD` moved
   after `done` was written): two `git log`, only there. A `label` or `update-ref`, which only names where `HEAD` is, is done
   again.
+  One git had **done**, and was stopped in as it put the uncommitted changes back (`ops/ended.rs`, `OperationDetail::done`:
+  the parents of `HEAD` are those of `MERGE_HEAD`; no step left and the branch moved by the end of the rebase, as its
+  reflog says) is only ended, **End Merge** or **End Rebase**: no other commit, the stacked branches moved, the changes
+  back in the files once, or in the list of stashes when only part of them are back. A pull, a merge or a rebase of
+  CtrlGit's stopped there ends itself.
 - **Danger**: None. A repository where a commit still to apply has a file refuses it before anything is committed, as
   `merge.into-current`.
 - **Undo**: not by `undo.undo`: the operation's entries are refused, except the end of a drop, which Undo takes back
@@ -260,6 +265,11 @@ message typed in the panel.
   `rebase_cut.rs::operation_continue__is_refused_before_the_first_commit`,
   `rebase_cut.rs::operation_continue__a_stop_of_gits_own_is_not_a_cut`,
   `rebase_cut.rs::operation_continue__a_step_the_user_dropped_at_a_stop_stays_out`,
+  `crates/ctrlgit-core/tests/ended.rs::operation_continue__a_merge_git_had_made_ends_with_no_other_commit`,
+  `ended.rs::operation_continue__a_merge_git_had_made_keeps_changes_half_back_in_the_stash`,
+  `ended.rs::operation_continue__a_rebase_git_had_done_is_ended`,
+  `ended.rs::operation_continue__a_rebase_git_had_done_moves_the_stacked_branches`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/stopped_operation.rs::operation_continue__e2e_a_merge_git_had_made_is_ended`,
   `rebase_cut.rs::operation_continue__a_commit_already_made_is_not_applied_again`,
   `rebase_cut.rs::operation_continue__a_stacked_branch_git_was_moving_is_moved`,
   `rebase_cut.rs::operation_continue__is_refused_with_a_step_in_neither_list`,
@@ -492,7 +502,8 @@ Stops the operation and puts the branch, the index and the files back as they we
   changes are in the stash (its 'autostash' entry): apply it to have them back. Nothing else was touched.*; stopped on the
   way, *… No branch is checked out: Git had been stopped before the end. If you had a branch checked out, it still has its
   commits: discard what the rebase left in the files, if anything, and check it out, then apply the stash.*; in the colour of a warning.
-- **Refuses**: a commit made at the stop since the question: *Nothing was aborted: a commit was made at this stop since the
+- **Refuses**: a merge git had already made (the button is off: *The merge is made: end it, then reset the branch to go
+  back*); a commit made at the stop since the question: *Nothing was aborted: a commit was made at this stop since the
   question. Abort again to see it named.*; changes staged since the question was read: *Nothing was aborted: the working tree changed since the
   question. …*; a rebase half made at the question and begun since, or the other way round: *Nothing was aborted: the
   rebase went on since the question, maybe in a terminal. …*; a file staged and changed again, or one not tracked where git writes one back, which git does not go
@@ -504,7 +515,8 @@ Stops the operation and puts the branch, the index and the files back as they we
   A `git am` stopped inside a stop of a rebase is the operation shown, and the one aborted; the rebase is there again
   after it, as for git.
 - **Uses**: `operation.panel`, `operation.banner`.
-- **Tested by**: `crates/ctrlgit-core/tests/leaving_an_operation.rs::operation_abort__on_generated_repositories_loses_only_what_it_named`,
+- **Tested by**: `crates/ctrlgit-core/tests/ended.rs::operation_abort__a_merge_git_had_made_stays_and_the_changes_too`,
+  `crates/ctrlgit-core/tests/leaving_an_operation.rs::operation_abort__on_generated_repositories_loses_only_what_it_named`,
   `leaving_an_operation.rs::operation_abort__what_was_staged_meanwhile_is_named_and_goes_to_the_bin`,
   `leaving_an_operation.rs::operation_abort__names_nothing_when_only_the_operation_changed_files`,
   `leaving_an_operation.rs::operation_abort__changes_not_staged_are_named_only_for_a_rebase`,

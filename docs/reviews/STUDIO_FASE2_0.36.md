@@ -343,11 +343,14 @@ Due contro-revisori indipendenti, in due giri, hanno trovato difetti che i test 
 - con un hook `post-checkout` presente, un ripristino fallito era detto fatto;
 - la correzione di uno di questi toglieva uno stash che teneva l'unica copia di una modifica: trovato al secondo giro.
 
+Poi la regia ha fermato merge, rebase e checkout in un istante a caso, migliaia di volte: restava la **fine** di un merge e di un
+rebase, quando git ha già finito e sta rimettendo le modifiche. *Continue* faceva un secondo commit di merge, a volte con dentro il
+lavoro non committato, o falliva per sempre. Ora CtrlGit lo riconosce e chiude (`ops/ended.rs`).
+
 Tutti corretti, quasi tutti con un test. Il rebase è provato uccidendo git prima di ogni sua scrittura, in dieci rebase diversi e con
 quattro versioni di git (2.39, 2.42, 2.45, 2.56).
 
-**Resta, in [roadmap](../ROADMAP.md)**: un punto di pochi microsecondi subito dopo un `exec`, due strade in cui *Abort* o *Continue* si
-fermano senza perdere niente, BIGREPO-8 e LFS-3.
+**Resta, in [roadmap](../ROADMAP.md)**: un punto di pochi microsecondi subito dopo un `exec`, due casi rari, BIGREPO-8 e LFS-3.
 
 ## Che cosa ha cambiato la contro-revisione
 

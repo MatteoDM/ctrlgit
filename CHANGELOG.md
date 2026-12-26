@@ -53,6 +53,8 @@ and stops if the section is missing.
   a cancelled pull no longer takes away the lock of a commit whose editor waits in a terminal.
 - **Undo Stash Apply** on Windows, with the bin off, looks for files another program holds open before it begins.
 - **A `CHERRY_PICK_HEAD.lock` left by a cancelled cherry-pick**, over which Git refused every checkout, is offered for removal.
+- **Continue of a merge or a rebase Git had already done** only ends it. Git stopped as it put your changes back left it looking
+  in progress: *Continue* made a second merge commit, now and then with your uncommitted changes in it, or failed for good.
 - **A save or an export that fails leaves the file as it was**: with the disk full, the editor, the merge tool, *Add to
   .gitignore*, *Export Patch* and *Save This Version As* cut the file already there, and the next save laid it to another program.
   *Export Archive* with a mistyped revision emptied the archive it was to replace.

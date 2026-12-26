@@ -2722,3 +2722,20 @@ quello del comando, a file già scritti. Con i file divisi su più comandi, un h
 **Regola**: il codice d'uscita di un ripristino non dice se i file sono tornati: lo dicono i file.
 
 Test: `changes_discard__a_failed_post_checkout_is_still_a_discard` e i vicini in `tests/halfway.rs`.
+
+### 72. Un merge o un rebase già finito, che sembra ancora in corso (fase 2 del piano per radici, 26/12/2026)
+
+**git** (2.39–2.56): fatto il commit del merge, rimette l'autostash e solo dopo toglie `MERGE_HEAD`; spostato il ramo del rebase,
+rimette l'autostash, sposta i rami impilati e solo dopo toglie `rebase-merge/`. Ucciso lì, l'operazione sembra in corso: `git commit`
+fa un secondo commit di merge, con dentro le modifiche se in quell'attimo erano in stage; `git rebase --continue` dice *You must edit
+all merge conflicts*, poi *cannot lock ref … is at X but expected Y*, per sempre.
+
+**CtrlGit, prima**: *Continue* faceva lo stesso (39 volte su 200 un commit di troppo, 5 con il lavoro dell'utente).
+
+**Ora**: `ops/ended.rs` lo riconosce (i genitori di `HEAD` sono quelli di `MERGE_HEAD`; nessun passo rimasto e il ramo spostato dalla
+fine del rebase, lo dice il suo reflog) e fa ciò che restava: `--quit`, i rami impilati, le modifiche nei file una volta sola, o nella
+lista degli stash se ne era tornata solo una parte.
+
+**Regola**: un'operazione «in corso» può essere già fatta: prima di *Continue* si guarda dov'è il ramo.
+
+Test: `tests/ended.rs`, `operation_continue__e2e_a_merge_git_had_made_is_ended`.

@@ -860,6 +860,76 @@ fn pop_listed_autostash(root: &str, id: &str, at: usize, untracked: bool) -> Res
     }
 }
 
+/// An autostash of git's (`id`, no untracked file in it) git had applied over `HEAD` and not yet dropped:
+/// when the files are what applying it makes, to the last byte, and nothing else is changed, the index is
+/// left as git leaves it (only new files staged) and the stash goes. Whether it was so.
+pub(super) fn already_in_the_files(root: &str, id: &str) -> bool {
+    let Some(stashed) =
+        stash_tracked_paths(root, id).filter(|paths| !paths.is_empty() && fit_as_pathspecs(paths))
+    else {
+        return false;
+    };
+    // Applied over other commits, a file is the merge of the two (git 2.40; before it, the stash's).
+    let base = format!("--merge-base={id}^1");
+    let made = git_exec(root, &["merge-tree", "--write-tree", &base, "HEAD", id])
+        .map(|tree| tree.trim().to_string())
+        .unwrap_or_else(|_| id.to_string());
+    let literal = [("GIT_LITERAL_PATHSPECS", "1")];
+    let of_these = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.push("--");
+        args.extend(stashed.iter().map(String::as_str));
+        git_exec_env(root, &args, &literal)
+    };
+    if of_these(&["diff", "--quiet", "--no-ext-diff", &made]).is_err() {
+        return false;
+    }
+    let changed = |how: &[&str]| -> Option<Vec<String>> {
+        let args = [
+            &[
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=all",
+            ][..],
+            how,
+            &["--"],
+        ];
+        Some(super::index::nul_separated(
+            &git_exec(root, &args.concat()).ok()?,
+        ))
+    };
+    let (Some(in_the_files), Some(staged), Some(new)) = (
+        changed(&["HEAD"]),
+        changed(&["--cached", "HEAD"]),
+        changed(&["--cached", "--diff-filter=A", "HEAD"]),
+    ) else {
+        return false;
+    };
+    if !in_the_files
+        .iter()
+        .chain(&staged)
+        .all(|path| stashed.contains(path))
+    {
+        return false;
+    }
+    let unstage: Vec<&str> = staged
+        .iter()
+        .filter(|path| !new.contains(path))
+        .map(String::as_str)
+        .collect();
+    if !unstage.is_empty() {
+        let mut args = vec!["reset", "-q", "HEAD", "--"];
+        args.extend(unstage);
+        if git_exec_env(root, &args, &literal).is_err() {
+            return false;
+        }
+    }
+    matches!(listed_stash(root, id), Ok(Some((at, _)))
+        if git_exec(root, &["stash", "drop", &format!("stash@{{{at}}}")]).is_ok())
+}
+
 /// Whether the files are the stash `id`'s to the last byte and mode: the tracked ones it changed (`stashed`)
 /// and its untracked ones. No when it cannot be told: the stash may be the only copy.
 fn every_change_is_in_the_files(root: &str, id: &str, stashed: &[String]) -> bool {

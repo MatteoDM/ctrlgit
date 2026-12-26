@@ -47,6 +47,11 @@ const BROUGHT_BACK: &[&str] = &[
 /// `(file, function, why)`: a merge, a pull or a rebase written with none of [`BROUGHT_BACK`].
 const NOT_BROUGHT_BACK: &[(&str, &str, &str)] = &[
     (
+        "ops/ended.rs",
+        "clean_up",
+        "`--quit` of one git had done, which puts them back itself",
+    ),
+    (
         "ops/hidden_autostash.rs",
         "list_the_autostash",
         "`merge --quit`: puts them in the list",
@@ -147,6 +152,24 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
         "go_on_from_where_it_was_cut",
         1,
         "part of *Continue*: deletes the `CHERRY_PICK_HEAD` of the commit to apply again",
+    ),
+    (
+        "ops/ended.rs",
+        "clean_up",
+        2,
+        "part of *Continue*: `--quit` of a merge or a rebase git had done",
+    ),
+    (
+        "ops/ended.rs",
+        "move_the_stacked_branches",
+        1,
+        "part of *Continue* of a rebase git had done: where git was to move them",
+    ),
+    (
+        "ops/branch.rs",
+        "already_in_the_files",
+        1,
+        "takes the files of an autostash off the index, as git does once it applied it",
     ),
     (
         "ops/hidden_autostash.rs",

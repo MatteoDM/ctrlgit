@@ -873,6 +873,11 @@ and refuses inside a `squash`, `fixup`, `merge` or `reset`, before the base is r
 too). A step already made (`is_made`), one the user dropped at a stop (`REBASE_HEAD`) and a branch made at a stop are no cut. GIT_SEMANTICS_AUDIT.md,
 69. Tests: `tests/rebase_cut.rs`.
 
+**An operation git had done.** Killed as it puts the autostash back, git leaves `MERGE_HEAD` beside the merge commit, or
+`rebase-merge/` with the branch moved: `git commit` makes a second merge commit, `rebase --continue` fails for good.
+`ops/ended.rs` tells it (`is_done`) and does the rest; *Continue*, *Skip* and an action of CtrlGit's stopped there go through it.
+GIT_SEMANTICS_AUDIT.md, 72. Tests: `tests/ended.rs`.
+
 **The file system monitor.** `core.fsmonitor` is a cache: with it on, git only looks at the files
 its monitor reports changed, and a change the monitor missed (seen with Git for Windows' daemon,
 in a submodule) is invisible to `git add` (exits 0, stages nothing), `git restore`, `git stash`,
