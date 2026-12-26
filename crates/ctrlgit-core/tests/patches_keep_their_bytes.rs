@@ -5,6 +5,8 @@
 //! Every other `git apply` of the sources, and every other text written as a patch, fails here or is
 //! listed with its count and its reason.
 
+mod common;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 

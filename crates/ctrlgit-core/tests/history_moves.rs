@@ -279,6 +279,12 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
         "`stash pop` moves no history and keeps the operation",
     ),
     (
+        "ops/twin_blocks.rs",
+        "stash_staged",
+        1,
+        "what `stash push --staged` does, called by `stash_push_with_options` after its check",
+    ),
+    (
         "ops/stash.rs",
         "stash_apply",
         1,

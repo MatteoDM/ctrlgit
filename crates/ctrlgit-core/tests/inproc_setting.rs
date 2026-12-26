@@ -268,7 +268,7 @@ fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git
         &["for-each-ref"],
         &["stash", "list"],
         &["ls-files", "--unmerged"],
-        &["show", ":2:both.txt"],
+        &["cat-file", "blob"],
         &["rev-parse", "--short"],
         &["symbolic-ref"],
         &["rev-parse", "--verify", "v1^{commit}"],
@@ -287,8 +287,8 @@ fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git
         &["for-each-ref"],
         &["stash", "list"],
         &["ls-files", "--unmerged"],
-        &["show", ":2:both.txt"],
-        &["show", ":3:both.txt"],
+        // The versions of a conflict, in their bytes.
+        &["cat-file", "blob"],
         &["rev-parse", "--short"],
         &["rev-parse", "--verify", "v1^{commit}"],
     ] {
