@@ -606,11 +606,30 @@ fn body(message: &BStr) -> &BStr {
     message[offset..].as_bstr()
 }
 
+/// Whether `head` names a branch with no commit yet. gitoxide says so also of a branch whose file
+/// Windows refuses to open (held by another program): looked for again in the files, and an error
+/// when it is there.
+fn unborn(repo: &gix::Repository, head: &gix::Head<'_>) -> InprocResult<bool> {
+    use crate::git::gitdir::{BranchInFiles, GitDirs, branch_in_files};
+    if !head.is_unborn() {
+        return Ok(false);
+    }
+    let branch = head.referent_name().ok_or("a HEAD that names nothing")?;
+    let dirs = GitDirs {
+        git_dir: repo.git_dir().to_path_buf(),
+        common_dir: repo.common_dir().to_path_buf(),
+    };
+    match branch_in_files(&dirs, &branch.as_bstr().to_str_lossy()) {
+        BranchInFiles::Missing => Ok(true),
+        _ => Err("the branch checked out can't be read".into()),
+    }
+}
+
 /// `git rev-parse --verify --quiet HEAD`: the checked-out commit, `None` on an unborn branch.
 pub fn head_commit(root: &str) -> InprocResult<Option<String>> {
     let repo = open(root)?;
     let mut head = repo.head().map_err(err)?;
-    if head.is_unborn() {
+    if unborn(&repo, &head)? {
         return Ok(None);
     }
     Ok(Some(head.peel_to_commit().map_err(err)?.id.to_string()))
@@ -777,7 +796,7 @@ pub fn worktree_output(root: &str) -> InprocResult<String> {
     let path = crate::git::discover::canonical_path(workdir).map_err(err)?;
     let path = path.to_str().ok_or("non-UTF-8 path")?.replace('\\', "/");
     let mut head = repo.head().map_err(err)?;
-    let id = match head.is_unborn() {
+    let id = match unborn(&repo, &head)? {
         true => gix::ObjectId::null(repo.object_hash()),
         false => head.peel_to_commit().map_err(err)?.id,
     };
@@ -1460,7 +1479,7 @@ pub fn gitlinks(
 ) -> InprocResult<std::collections::HashMap<String, String>> {
     let repo = open(root)?;
     let mut head = repo.head().map_err(err)?;
-    if head.is_unborn() {
+    if unborn(&repo, &head)? {
         return Ok(Default::default());
     }
     let tree = head.peel_to_commit().map_err(err)?.tree().map_err(err)?;

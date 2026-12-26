@@ -336,7 +336,7 @@ fn repositories_out_of_the_cone(
     let cancel = crate::git::exec::current_cancel();
     let folders = match tree_folders(root, "HEAD") {
         // No commit yet: no folder of one to leave out.
-        Err(_) if git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() => {
+        Err(_) if commit_checked_out(root, "The folders were not changed")?.is_none() => {
             return Ok(Vec::new());
         }
         read => read?,

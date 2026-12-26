@@ -703,7 +703,6 @@ pub fn has_no_commit_yet(root: &Path) -> bool {
 /// told: `commondir`, `HEAD` and the ref (five before review 2026-11-26, B11, and one more for
 /// the `.git`); the reftable check and `packed-refs` come only when the ref is not a file.
 pub(crate) fn has_no_commit_yet_with(root: &Path, dot_git_is_dir: Option<bool>) -> bool {
-    use std::io::BufRead;
     let Some(dirs) = resolve_git_dirs_with(root, dot_git_is_dir) else {
         return false;
     };
@@ -719,23 +718,61 @@ pub(crate) fn has_no_commit_yet_with(root: &Path, dot_git_is_dir: Option<bool>) 
     else {
         return false;
     };
+    matches!(branch_in_files(&dirs, reference), BranchInFiles::Missing)
+}
+
+/// Where the files of a repository keep a branch ([`branch_in_files`]).
+pub(crate) enum BranchInFiles {
+    /// Nowhere: it has no commit yet.
+    Missing,
+    /// In a file of its own, whatever it holds.
+    Loose(PathBuf),
+    /// In `packed-refs`, with what its line gives as the id.
+    Packed(String),
+    /// In a table only git reads.
+    Reftable,
+    /// This file, which may have it, can't be read, and why: never taken for a missing one.
+    Unread(PathBuf, String),
+}
+
+/// Looks for `reference` (`refs/heads/main`) in the shared folder of `dirs`, as git does: a file,
+/// then `packed-refs`. A folder in the place of the file is none, as for git (`refs/heads/a/`, left
+/// empty when `a/b` was deleted). One probe when it has a file of its own.
+pub(crate) fn branch_in_files(dirs: &GitDirs, reference: &str) -> BranchInFiles {
+    use std::io::{BufRead, ErrorKind};
     // The loose ref first: a reftable repository has none (its `HEAD` names `refs/heads/.invalid`,
     // under a `refs/heads` that is a file), so asking it before the reftable folder loses nothing.
-    if probe(|| fs::symlink_metadata(dirs.common_dir.join(reference))).is_ok()
-        || probe(|| dirs.common_dir.join("reftable").exists())
-    {
-        return false;
+    let loose = dirs.common_dir.join(reference);
+    match probe(|| fs::symlink_metadata(&loose)) {
+        Ok(meta) if !meta.is_dir() => return BranchInFiles::Loose(loose),
+        Ok(_) => {}
+        Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
+        Err(error) => return BranchInFiles::Unread(loose, error.to_string()),
     }
-    match probe(|| crate::contained::open_regular(&dirs.common_dir.join("packed-refs"), true)) {
-        Ok((file, _)) => !std::io::BufReader::new(file).lines().any(|line| {
-            line.is_err()
-                || line.is_ok_and(|line| {
-                    line.split_once(' ')
-                        .is_some_and(|(_, name)| name.trim_end() == reference)
-                })
-        }),
-        Err(refusal) => refusal == crate::contained::Refusal::Missing,
+    if probe(|| dirs.common_dir.join("reftable").exists()) {
+        return BranchInFiles::Reftable;
     }
+    let packed = dirs.common_dir.join("packed-refs");
+    let file = match probe(|| crate::contained::open_regular(&packed, true)) {
+        Ok((file, _)) => file,
+        Err(crate::contained::Refusal::Missing) => return BranchInFiles::Missing,
+        Err(refusal) => return BranchInFiles::Unread(packed, refusal.why()),
+    };
+    // Bytes: another branch's name may not be UTF-8.
+    for line in std::io::BufReader::new(file).split(b'\n') {
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => return BranchInFiles::Unread(packed, error.to_string()),
+        };
+        let line = line.trim_ascii_end();
+        if let Some(id) = line
+            .strip_suffix(reference.as_bytes())
+            .and_then(|before| before.strip_suffix(b" "))
+        {
+            return BranchInFiles::Packed(String::from_utf8_lossy(id).into_owned());
+        }
+    }
+    BranchInFiles::Missing
 }
 
 /// Detects an operation in progress (rebase, merge, cherry-pick, revert) from the marker

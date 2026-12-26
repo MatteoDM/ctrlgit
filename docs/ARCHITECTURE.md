@@ -62,6 +62,7 @@ ctrlgit/
     │   │   │   ├── exec.rs       # Git CLI execution, environment, cancellation, the command log
     │   │   │   ├── extensions.rs # Repository extensions (`extensions.*`) CtrlGit does not know, read in process for the guard's question
     │   │   │   ├── gitdir.rs     # A repository's Git directories and the history fingerprint read from files
+    │   │   │   ├── head.rs       # Whether the branch checked out has a commit: yes, no, or it could not be read
     │   │   │   ├── inproc.rs     # In-process reads (gix): status, commit details, file diffs
     │   │   │   ├── inproc_cache.rs # Results of in-process reads that cannot change (by full object id)
     │   │   │   ├── inproc_push.rs # In-process reads of the check before a push: gitlinks the pushed commits change, submodule commits no remote has
@@ -1062,6 +1063,7 @@ per `LatestReader`, a fixed number of Compare readers, one Git action per reposi
 | A question or a confirmation | `app/prompt_modal.rs` (`PromptModal`, `DestructiveAction`), `app/open_dialog.rs`, `app/dialog_runs.rs` |
 | What happens when a thread answers | `app/messages.rs` |
 | Anything that deletes or rewrites working-tree files | `ops/working_tree_guard.rs`, and only there (`tests/working_tree_rewrites.rs`) |
+| Whether there is a commit yet | `git/head.rs`, and only there (`tests/head_reads.rs`) |
 | Undo and Redo | `ops/undo.rs` (`git-semantics` skill) |
 | A setting | `config.rs` (`AppConfig`), `settings/<section>.rs` (`add-setting` skill) |
 | A file CtrlGit keeps between runs | `config.rs`, `commit_message.rs`, `window_state.rs`, `avatars.rs`, `remote_tags.rs` ([stored data](spec/data.md)) |

@@ -431,8 +431,8 @@ fn hash_lines(hashes: &[String]) -> String {
 }
 
 /// The files staged, one added with `git add -N` too; none on a branch with no commit yet, where
-/// git says by itself what it refuses.
-pub(super) fn staged_files(root: &str) -> AppResult<Vec<String>> {
+/// git says by itself what it refuses. `nothing_done` starts the refusal when that can't be read.
+pub(super) fn staged_files(root: &str, nothing_done: &str) -> AppResult<Vec<String>> {
     let staged = git_exec(
         root,
         &[
@@ -446,10 +446,11 @@ pub(super) fn staged_files(root: &str) -> AppResult<Vec<String>> {
         ],
     );
     let staged = match staged {
-        Err(_) if git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() => {
-            return Ok(Vec::new());
-        }
-        staged => staged?,
+        Ok(staged) => staged,
+        Err(error) => match commit_checked_out(root, nothing_done)? {
+            Some(_) => return Err(error),
+            None => return Ok(Vec::new()),
+        },
     };
     Ok(staged
         .split('\0')
@@ -464,14 +465,14 @@ pub(super) fn staged_files(root: &str) -> AppResult<Vec<String>> {
 /// staged before it: the work is gone, with nothing replayed. With one commit git refuses and
 /// leaves nothing behind. A file added with `git add -N` counts, as for git.
 fn refuse_with_staged_changes(root: &str, command: &str) -> AppResult<()> {
-    let staged = staged_files(root)?;
-    if staged.is_empty() {
-        return Ok(());
-    }
     let (done, does) = match command {
         "revert" => ("reverted", "reverts"),
         _ => ("cherry-picked", "cherry-picks"),
     };
+    let staged = staged_files(root, &format!("Nothing was {done}"))?;
+    if staged.is_empty() {
+        return Ok(());
+    }
     let (is, them) = match staged.len() {
         1 => ("is", "it"),
         _ => ("are", "them"),

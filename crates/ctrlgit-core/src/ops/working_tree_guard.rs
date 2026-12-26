@@ -4268,7 +4268,7 @@ pub(crate) fn plan_changes_in<'r>(
     // as a discard of files deletes them (`reset` alone would leave them untracked, and a clean
     // keeps an ignored one, B4). The same command lists the other staged files, whose staged
     // version the `reset` throws away, and tells whether there is a `HEAD`: it fails without one
-    // (then `rev-parse` says so).
+    // (then the branch itself is looked for: a failure alone never says "no commit").
     let added_to_head = || {
         git_exec(
             root,
@@ -4281,21 +4281,22 @@ pub(crate) fn plan_changes_in<'r>(
                 "--ignore-submodules=all",
                 "--ita-visible-in-index",
                 "HEAD",
+                // A file named `HEAD` is not taken for it when there is no commit.
+                "--",
             ],
         )
     };
     let (has_head, added_in_head) = if !restore_tracked {
-        (
-            git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok(),
-            None,
-        )
+        // The untracked files alone: nothing goes back to a commit.
+        (true, None)
     } else {
         match added_to_head() {
             Ok(added) => (true, Some(added)),
-            Err(_) if git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok() => {
-                (true, Some(added_to_head()?))
-            }
-            Err(_) => (false, None),
+            Err(error) if crate::git::exec::is_cancelled(&error.to_string()) => return Err(error),
+            Err(_) => match commit_checked_out(root, "Nothing was discarded")? {
+                Some(_) => (true, Some(added_to_head()?)),
+                None => (false, None),
+            },
         }
     };
     // `<status>\0<path>\0`, one pair a file.
@@ -5051,15 +5052,13 @@ pub(crate) fn autostash_push(root: &str, message: &str) -> AppResult<String> {
 /// find something in their way (`true` with a gitlink): the deleted files, those of another type
 /// (a gitlink whose folder is a file now), those in conflict. One `git diff`; nothing without a
 /// commit (git has no autostash then).
-fn written_by_git_autostash(root: &str) -> AppResult<Vec<(String, bool)>> {
+fn written_by_git_autostash(root: &str, nothing_done: &str) -> AppResult<Vec<(String, bool)>> {
     match worktree_diff(root, Some("HEAD"), &[".".to_string()], true) {
         Ok(diff) => Ok(written_by(&diff, Conflicts::Restored)),
-        Err(error) => {
-            if git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
-                return Ok(Vec::new());
-            }
-            Err(error)
-        }
+        Err(error) => match commit_checked_out(root, nothing_done)? {
+            Some(_) => Err(error),
+            None => Ok(Vec::new()),
+        },
     }
 }
 
@@ -5160,7 +5159,7 @@ impl Guard<'_> {
             );
             (repositories, aside)
         } else {
-            in_the_way_of_a_reset(root, &written_by_git_autostash(root)?)
+            in_the_way_of_a_reset(root, &written_by_git_autostash(root, nothing_done)?)
         };
         if !repositories.is_empty() {
             repositories.sort();
@@ -5270,7 +5269,7 @@ pub(crate) fn git_autostash_preview(
     let written = match written {
         Some(written) => written,
         None => {
-            read = written_by_git_autostash(root)?;
+            read = written_by_git_autostash(root, nothing_done)?;
             &read
         }
     };
@@ -5293,7 +5292,7 @@ pub(crate) fn git_autostash_asked(
     nothing_done: &str,
 ) -> AppResult<Vec<String>> {
     crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || {
-        let written = written_by_git_autostash(root)?;
+        let written = written_by_git_autostash(root, nothing_done)?;
         let mut guard = Guard::new(root);
         guard.plan_git_autostash(&written, nothing_done)?;
         guard.check_asked(Some(shown), nothing_done)?;
@@ -5713,12 +5712,7 @@ impl Guard<'_> {
         let everything = [".".to_string()];
         let meta = |path: &str| std::fs::symlink_metadata(Path::new(root).join(path)).ok();
         let a_file_on_disk = |path: &str| meta(path).is_some_and(|meta| !meta.is_dir());
-        let has_head = match crate::git::inproc::enabled()
-            .then(|| crate::git::inproc_state::head_commit(root))
-        {
-            Some(Ok(head)) => head.is_some(),
-            _ => git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok(),
-        };
+        let has_head = commit_checked_out(root, NOTHING_RESET)?.is_some();
         // Before the first commit (an unborn branch) the commit itself is what holds a file: one
         // of the index with its content is no work to lose (counter-review of phase 2a).
         let base = if has_head { "HEAD" } else { commit };

@@ -2739,3 +2739,19 @@ lista degli stash se ne era tornata solo una parte.
 **Regola**: un'operazione «in corso» può essere già fatta: prima di *Continue* si guarda dov'è il ramo.
 
 Test: `tests/ended.rs`, `operation_continue__e2e_a_merge_git_had_made_is_ended`.
+
+### 73. Il ramo che non si legge, preso per un ramo senza commit (fase 3 del piano per radici, 26/12/2026)
+
+**git** (2.56): con il file del ramo vuoto, di zeri o illeggibile, `git status` dà ogni file come nuovo, `git reset --hard` li
+cancella tutti ed esce con 0, `git reset` svuota l'indice, `git merge` scrive i file e poi fallisce sul ramo. `git update-ref`
+rifiuta (*reference broken*): si ripara scrivendo l'id nel file. Per git una cartella vuota al posto del file è «nessun ramo».
+
+**CtrlGit, prima**: sette punti chiedevano `git rev-parse HEAD`, e un errore valeva «nessun commit»: *Discard all changes* toglieva
+anche i file committati mai toccati. gitoxide su Windows risponde lo stesso per un file che il sistema non lascia aprire.
+
+**Ora**: `git::head::commit_checked_out`, letto dai file senza processi git, con tre esiti; il terzo è rifiutato prima di toccare
+file, indice o Cestino, con il file e il commit che dà il reflog.
+
+**Regola**: «non c'è ancora un commit» si dice solo quando il ramo non è da nessuna parte; un comando fallito non lo dice.
+
+Test: `tests/read_before_discarding.rs`, `tests/head_reads.rs`.

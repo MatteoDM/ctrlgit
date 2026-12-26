@@ -100,7 +100,8 @@ what no commit holds goes to the system's bin first.
   first; or turn the confirmation on (Settings → Confirmations → Hard Reset, the palette's Preferences: Confirmations)
   to see what goes and be asked.* (*them* for several). In the question (and in the status message with it off): a
   Git repository in a folder the reset would delete or write into, a file marked Skip Worktree or Assume Unchanged
-  with local changes the commit changes; a commit git refuses to write here (a file name this system can't have), before
+  with local changes the commit changes; the branch checked out can't be read (`changes.discard-all`: *Nothing was reset:
+  branch 'main' can't be read, …*), as what no commit holds can't be told; a commit git refuses to write here (a file name this system can't have), before
   the bin; a change since the question that it did not name: the reset stops with
   nothing touched, saying *the working tree changed since the question*. On Windows, a file the reset would move to
   the bin, write or delete that another program holds open without sharing its deletion, looked at just before the

@@ -5,6 +5,7 @@ use crate::error::{AppError, AppResult};
 use crate::git::exec::{
     git_exec, git_exec_bytes, git_exec_env, git_exec_stdin, git_exec_stdin_raw, git_exec_stream,
 };
+use crate::git::head::commit_checked_out;
 use crate::git::parse::*;
 use crate::types::*;
 use std::path::{Path, PathBuf};

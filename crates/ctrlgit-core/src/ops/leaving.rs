@@ -441,7 +441,7 @@ fn plan<'r>(root: &'r str, kind: &str, skip: bool) -> AppResult<Guard<'r>> {
         |commit: &str| raw_diff(root, &["--cached", "--ita-visible-in-index", commit, "--"]);
     let staged = staged_against("HEAD").or_else(|error| {
         // `git am` on a branch with no commit yet: against nothing.
-        if git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok() {
+        if commit_checked_out(root, nothing_done)?.is_some() {
             return Err(error);
         }
         let empty = git_exec_stdin(root, &["hash-object", "-t", "tree", "--stdin"], "")?;

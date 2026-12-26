@@ -30,6 +30,9 @@ and stops if the section is missing.
   terminal. *Continue Rebase* said it would commit those changes, then Git refused.
 
 ### Fixed
+- **A branch that can't be read no longer counts as one with no commit.** With the file of the branch left empty by a power
+  cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage* and *Hard
+  Reset* are now refused before anything is touched, and say which file it is and the commit to write in it.
 - **Continue Rebase after Cancel no longer leaves a commit out.** When Git was stopped as it applied a commit, *Continue* went
   on with the next one, said *completed*, and the commit was only in the Reflog. It now applies that commit again. Where
   that is not safe (inside a squash, a fixup or a merge the rebase makes again) *Continue* and *Skip* are off, and *Abort*

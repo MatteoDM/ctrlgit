@@ -241,7 +241,9 @@ pub fn stage_all_keeping(root: &str, kept: &[String]) -> AppResult<Vec<String>> 
 
 /// Takes `paths` out of the index. A staged rename is undone by passing both of its paths.
 pub fn unstage_files(root: &str, paths: &[String]) -> AppResult<()> {
-    // `git reset HEAD -- <paths>` also works before the first commit: it empties those entries.
+    // `git reset HEAD -- <paths>` also works before the first commit: it empties those entries, and
+    // with a branch git can't read, where every file would look new.
+    commit_checked_out(root, "Nothing was unstaged")?;
     git_exec_paths(root, &["reset", "HEAD"], &literal_pathspecs(paths))
 }
 
@@ -252,7 +254,7 @@ pub fn unstage_all(root: &str) -> AppResult<()> {
     if stopped_operation(root).is_some() {
         let unmerged: std::collections::HashSet<String> =
             get_unresolved_conflict_paths(root)?.into_iter().collect();
-        let staged: Vec<String> = super::replay::staged_files(root)?
+        let staged: Vec<String> = super::replay::staged_files(root, "Nothing was unstaged")?
             .into_iter()
             .filter(|path| !unmerged.contains(path))
             .collect();
@@ -260,10 +262,11 @@ pub fn unstage_all(root: &str) -> AppResult<()> {
             return unstage_files(root, &staged);
         }
         // With no commit yet (a `git am` there) nothing was read, and a bare reset ends no patch.
-        if super::submodule::head_of(root).is_some() {
+        if commit_checked_out(root, "Nothing was unstaged")?.is_some() {
             return Ok(());
         }
     }
+    commit_checked_out(root, "Nothing was unstaged")?;
     // Without `HEAD`: `git reset HEAD` fails before the first commit, a bare reset empties
     // the index there.
     git_exec(root, &["reset"])?;
@@ -493,8 +496,14 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
         Ok(nul_separated(&git_exec(root, &args)?))
     };
     for batch in command_line_batches(&literal) {
-        // None before the first commit.
-        staged.extend(differ("HEAD", batch).unwrap_or_default());
+        match differ("HEAD", batch) {
+            Ok(paths) => staged.extend(paths),
+            Err(error) if commit_checked_out(root, "Nothing was put back")?.is_some() => {
+                return Err(error);
+            }
+            // None before the first commit.
+            Err(_) => break,
+        }
         if !staged.is_empty() {
             for path in differ(commit, batch)? {
                 staged.remove(&path);
@@ -734,11 +743,7 @@ struct FilesPlan<'r> {
 }
 
 fn plan_discard_files<'r>(root: &'r str, paths: &[String]) -> AppResult<FilesPlan<'r>> {
-    let has_head =
-        match crate::git::inproc::enabled().then(|| crate::git::inproc_state::head_commit(root)) {
-            Some(Ok(head)) => head.is_some(),
-            _ => git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok(),
-        };
+    let has_head = commit_checked_out(root, "Nothing was discarded")?.is_some();
     // A path removed from the index but still in `HEAD` (the old name of a staged rename)
     // counts as tracked: it is restored.
     let split = split_tracked(root, paths, has_head)?;
