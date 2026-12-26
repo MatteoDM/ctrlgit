@@ -366,7 +366,8 @@ fn plan_restore_files<'r>(
 
 /// Saves `path` as `rev` has it to `destination`, as a checkout would write it
 /// (`git cat-file --filters`: line endings and `smudge` filters such as Git LFS's, so an LFS
-/// file is saved with its content, not its pointer). Nothing in the repository changes.
+/// file is saved with its content, not its pointer). A pointer all the same, with Git LFS missing or
+/// set not to download (`git lfs install --skip-smudge`), is refused. Nothing in the repository changes.
 pub fn save_file_at_revision(
     root: &str,
     rev: &str,
@@ -386,6 +387,16 @@ pub fn save_file_at_revision(
         }
     }
     let bytes = git_exec_bytes(root, &["cat-file", "--filters", &format!("{rev}:{path}")])?;
+    if crate::repo::lfs_pointer_oid(&bytes).is_some() {
+        let args = ["check-attr", "-z", "filter", "--", path];
+        let filter = git_exec(root, &args)?;
+        if filter.split('\0').nth(2) == Some("lfs") {
+            return Err(AppError::Refused(format!(
+                "Nothing was saved: Git gave the Git LFS pointer of '{path}', not its content. Git LFS is \
+                 not installed for this repository, or is set not to download files (--skip-smudge)."
+            )));
+        }
+    }
     crate::whole_files::export(destination, &bytes)
         .map_err(|e| AppError::General(format!("Could not write '{}': {e}", destination.display())))
 }

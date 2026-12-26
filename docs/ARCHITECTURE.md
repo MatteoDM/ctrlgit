@@ -102,6 +102,7 @@ ctrlgit/
     │   │   │   ├── hidden_autostash.rs # The changes git set aside for a pull, merge or rebase that then failed: back in the files, or in the list
     │   │   │   ├── partial.rs    # Actions git did in part: a checkout or submodule update with a file in use, a stash saved but not cleaned
     │   │   │   ├── patch.rs      # Patches and archives exported and applied
+    │   │   │   ├── permissions.rs # The permissions git does not keep, given back to a file it writes again
     │   │   │   ├── picked_lines.rs # Hunks and selected lines staged, unstaged or discarded, in the file's own bytes
     │   │   │   ├── preview.rs    # Conflict preview of a merge or a rebase (git merge-tree --write-tree)
     │   │   │   ├── range_diff.rs # Two versions of a branch compared (git range-diff)

@@ -1084,3 +1084,89 @@ fn patch_export_archive__a_relative_destination_is_written_under_the_repository(
     assert_eq!(written, repo.path(&folder).join("x.zip"));
     assert!(fs::metadata(&written).unwrap().len() > 0);
 }
+
+/// CONFIGURAZIONI-8: with `diff.context=0` the patch exported had no line around its changes, and `git
+/// apply` refuses such a patch.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn patch_export__the_settings_of_git_diff_leave_a_patch_that_applies() {
+    let repo = Repo::new("context");
+    let changed = lines(&[(3, "three"), (15, "fifteen")]);
+    for (key, value) in [("diff.context", "0"), ("diff.interHunkContext", "3")] {
+        repo.git(&["config", key, value]);
+    }
+    repo.write("f.txt", &changed);
+    let out = repo.path(".git/out.patch");
+    for which in [WorkingPatch::Tracked, WorkingPatch::Staged] {
+        if which == WorkingPatch::Staged {
+            repo.git(&["add", "f.txt"]);
+        }
+        export_working_patch(repo.root(), which, &out).unwrap();
+        repo.git(&["reset", "-q", "--hard"]);
+        apply_patch(repo.root(), &out, false, false).unwrap();
+        assert_eq!(repo.read("f.txt"), changed, "{which:?}");
+    }
+    repo.git(&["commit", "-qam", "changed"]);
+    export_commit_patch(repo.root(), "HEAD", &out).unwrap();
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    am_patch(repo.root(), &out, false).unwrap();
+    assert_eq!(repo.read("f.txt"), changed);
+}
+
+fn pointer(digit: char) -> String {
+    let oid = digit.to_string().repeat(64);
+    format!("version https://git-lfs.github.com/spec/v1\noid sha256:{oid}\nsize 12\n")
+}
+
+/// LFS-9: the patch of a file in Git LFS has its pointer: the export says which.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn patch_export__names_the_files_of_which_it_has_only_the_pointer() {
+    let repo = Repo::new("pointers");
+    repo.write("a dir/art.psd", &pointer('1'));
+    repo.write("gone.psd", &pointer('2'));
+    repo.write("notes.md", "one\n");
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "files"]);
+    repo.write("a dir/art.psd", &pointer('3'));
+    repo.write("new.psd", &pointer('4'));
+    fs::remove_file(repo.path("gone.psd")).unwrap();
+    // A text that quotes one is a text.
+    repo.write("notes.md", &format!("one\nA pointer:\n{}", pointer('5')));
+    let out = repo.path(".git/out.patch");
+    export_working_patch(repo.root(), WorkingPatch::WithUntracked, &out).unwrap();
+    let named = ctrlgit_core::ops::lfs_files_in_patch(&out);
+    assert_eq!(named, ["a dir/art.psd", "gone.psd", "new.psd"]);
+    repo.git(&["reset", "-q", "--hard"]);
+    repo.write("notes.md", "one\ntwo\n");
+    export_working_patch(repo.root(), WorkingPatch::Tracked, &out).unwrap();
+    assert_eq!(ctrlgit_core::ops::lfs_files_in_patch(&out), [""; 0]);
+}
+
+/// LFS-9: *Save This Version As…* where Git LFS does not give the content. Not refused: a pointer that is
+/// just a text file.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn changes_save_version_as__a_pointer_is_never_saved_for_its_file() {
+    let repo = Repo::new("save_pointer");
+    repo.write(
+        ".gitattributes",
+        "*.psd filter=lfs diff=lfs merge=lfs -text\n",
+    );
+    repo.write("art.psd", &pointer('1'));
+    repo.write("example.txt", &pointer('1'));
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "files"]);
+    let out = repo.path(".git/saved");
+    fs::write(&out, "mine\n").unwrap();
+    let save =
+        |path: &str| ctrlgit_core::ops::save_file_at_revision(repo.root(), "HEAD", path, &out);
+    let why = save("art.psd").unwrap_err().to_string();
+    assert!(
+        why.starts_with("Nothing was saved: Git gave the Git LFS pointer of 'art.psd'"),
+        "{why}"
+    );
+    assert_eq!(fs::read_to_string(&out).unwrap(), "mine\n");
+    save("example.txt").unwrap();
+    assert_eq!(fs::read_to_string(&out).unwrap(), pointer('1'));
+}

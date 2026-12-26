@@ -897,25 +897,38 @@ fn line_endings(text: &str) -> Vec<bool> {
 
 /// `text` (lines ending in `\n`) written with line endings that change only where the edit
 /// did: a line found unchanged in `saved`, the text whose lines ended as `endings` say, keeps its
-/// own (lines matched in order, each to the first unused equal one after the last match: linear
-/// in the lines, unlike a full diff); a line the edit wrote takes the ending most of the file has.
+/// own; a line the edit wrote takes the ending most of the file has. The lines equal from the top and
+/// from the bottom are the same ones; between them, lines are matched in order, each to the first unused
+/// equal one after the last match: linear in the lines, unlike a full diff.
 fn with_endings(saved: &str, endings: &[bool], text: &str) -> String {
     let old: Vec<&str> = saved.split_inclusive('\n').collect();
+    let new: Vec<&str> = text.split_inclusive('\n').collect();
+    let same = |(old, new): &(&&str, &&str)| old == new;
+    let top = old.iter().zip(&new).take_while(same).count();
+    let below = old[top..].iter().rev().zip(new[top..].iter().rev());
+    let bottom = below.take_while(same).count();
     let most = endings.iter().filter(|crlf| **crlf).count() * 2 >= endings.len();
     let mut at: std::collections::HashMap<&str, std::collections::VecDeque<usize>> =
         std::collections::HashMap::new();
-    for (index, line) in old.iter().enumerate() {
+    for (index, line) in old.iter().enumerate().take(old.len() - bottom).skip(top) {
         at.entry(line).or_default().push_back(index);
     }
     let mut next = 0;
     let mut out = String::with_capacity(text.len() + text.len() / 16);
-    for line in text.split_inclusive('\n') {
+    for (place, line) in new.iter().enumerate() {
         let Some(body) = line.strip_suffix('\n') else {
             out.push_str(line);
             continue;
         };
         let mut crlf = most;
-        if let Some(indices) = at.get_mut(line) {
+        let from_the_end = new.len() - place;
+        let unchanged = match place < top {
+            true => Some(place),
+            false => (from_the_end <= bottom).then(|| old.len() - from_the_end),
+        };
+        if let Some(index) = unchanged {
+            crlf = endings.get(index).copied().unwrap_or(most);
+        } else if let Some(indices) = at.get_mut(line) {
             while indices.front().is_some_and(|index| *index < next) {
                 indices.pop_front();
             }
@@ -1476,6 +1489,28 @@ mod tests {
         assert_eq!(mixed.contents(), "Xone\r\ntwo\nthree\r\nfour\n");
         mixed.text = mixed.text.replace("three\n", "three\nadded\n");
         assert_eq!(mixed.contents(), "Xone\r\ntwo\nthree\r\nadded\r\nfour\n");
+
+        // EDITOR-4: an empty line added above another one is not that one, and the lines between keep
+        // theirs; the same for a line taken away, and for one repeated.
+        let text = "title\r\nalpha\nbeta\ngamma\n\r\nmore\r\nend\r\nlast\r\n";
+        for (from, to, want) in [
+            (
+                "title\n",
+                "title\n\n",
+                text.replacen("title\r\n", "title\r\n\r\n", 1),
+            ),
+            ("beta\n", "", text.replacen("beta\n", "", 1)),
+            (
+                "alpha\n",
+                "alpha\nend\n",
+                text.replacen("alpha\n", "alpha\nend\r\n", 1),
+            ),
+            ("last\n", "last\nalpha\n", format!("{text}alpha\r\n")),
+        ] {
+            let mut mixed = CodeEditor::from_text("m.txt", text);
+            mixed.text = mixed.text.replacen(from, to, 1);
+            assert_eq!(mixed.contents(), want, "{from:?} to {to:?}");
+        }
 
         let mut bom = CodeEditor::from_text("b.txt", "\u{feff}one\r\ntwo\r\n");
         assert!(

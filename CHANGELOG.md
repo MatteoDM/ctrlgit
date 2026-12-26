@@ -73,6 +73,13 @@ and stops if the section is missing.
   not UTF-8 (UTF-16, Latin-1) saved `�` for its letters: such a file now offers *Use current version* and *Use incoming
   version*, which Git writes. *Overwrite* took the executable permission off a script. On Windows, a script the other branch
   had made executable lost that in the commit.
+- **A private file stays private** (Linux and macOS): a checkout that sets your changes aside, *Discard Hunk*, *Apply Patch*
+  and *Apply This File from Stash* gave a file of permissions `0600` back as `0644`, readable by everyone.
+- **A patch exported with `diff.context=0` in the Git configuration can be applied**: it had no line around its changes.
+- **A patch says which files of Git LFS it has only the pointer of**, and *Save This Version As…* no longer saves a pointer in
+  place of the file.
+- **A new empty line in a file with mixed line endings** no longer changes the line endings of the lines below it, in the
+  editor.
 - **Lines and hunks work again in files that are not UTF-8** (Latin-1, Shift-JIS…), and in a diff read in another
   encoding. They were off since 0.35.
 - **Lines of a file whose name ends like a date** (`backup 2026-12-24`) can be staged: Git took the end of the name for the

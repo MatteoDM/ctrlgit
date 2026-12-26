@@ -43,9 +43,11 @@ pub fn is_gitlink_diff(diff: &str) -> bool {
 /// Options that make the patch git writes the same whatever the user's configuration: binary
 /// changes included, no colors (`color.ui=always`), no external diff program or textconv
 /// filter, the `a/` and `b/` prefixes `git apply` expects (not `diff.noprefix` or
-/// `diff.mnemonicPrefix`), paths from the top of the repository (not `diff.relative`), and a
-/// submodule as the commit it points to (not `diff.submodule=log`, which nothing applies).
-pub(super) const PATCH_OPTIONS: [&str; 8] = [
+/// `diff.mnemonicPrefix`), paths from the top of the repository (not `diff.relative`), a
+/// submodule as the commit it points to (not `diff.submodule=log`, which nothing applies), and
+/// three lines around each change (not `diff.context`: `git apply` refuses a patch with none).
+pub(super) const PATCH_OPTIONS: [&str; 9] = [
+    "-U3",
     "--binary",
     "--no-color",
     "--no-ext-diff",
@@ -412,6 +414,40 @@ pub fn export_working_patch(
         ));
     }
     write_patch(&output_path, &patch)
+}
+
+/// The files of the patch at `patch` that has their Git LFS pointer in place of their content, which
+/// whoever keeps it as a copy of their work would not have.
+pub fn lfs_files_in_patch(patch: &Path) -> Vec<String> {
+    const POINTER: &[u8] = b"version https://git-lfs.github.com/spec/";
+    let patch = std::fs::read(patch).unwrap_or_default();
+    if !patch.windows(POINTER.len()).any(|there| there == POINTER) {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&patch);
+    let mut starts: Vec<usize> = text
+        .match_indices("diff --git ")
+        .map(|(at, _)| at)
+        .collect();
+    starts.retain(|at| *at == 0 || text.as_bytes()[at - 1] == b'\n');
+    starts.push(text.len());
+    let name = |file: &str| {
+        let header = file.lines().take_while(|line| !line.starts_with("@@"));
+        // The new name last: of a deleted file, the old one.
+        header
+            .filter_map(|line| line.strip_prefix("--- ").or(line.strip_prefix("+++ ")))
+            .filter_map(|name| {
+                let name = super::sparse::c_unquoted(name.trim_end_matches('\t'));
+                let name = name.strip_prefix("a/").or(name.strip_prefix("b/"))?;
+                Some(name.to_string())
+            })
+            .last()
+    };
+    let files = starts.windows(2).map(|ends| &text[ends[0]..ends[1]]);
+    files
+        .filter(|file| crate::hex_diff::is_lfs_pointer_diff(file))
+        .filter_map(name)
+        .collect()
 }
 
 /// How a patch file is applied: the choices of the Apply Patch dialog.

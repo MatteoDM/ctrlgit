@@ -927,10 +927,13 @@ repository changes.
 - **Undo**: nothing in the repository to undo; a file written over outside it is not given back.
 - **After**: *Saved '<path>' as <rev> has it to <destination>*.
 - **Refuses**: the palette's *Open a file of a commit, or a commit of a file's history, first*; *'<rev>' has no file
-  '<path>'.*; *'<path>' is not a file in '<rev>'.*; *Could not save '<path>': <error>*; a place chosen after another
+  '<path>'.*; *'<path>' is not a file in '<rev>'.*; *Could not save '<path>': <error>*; a file of Git LFS whose content Git
+  LFS does not give: *Nothing was saved: Git gave the Git LFS pointer of '<path>', not its content. Git LFS is not
+  installed for this repository, or is set not to download files (--skip-smudge).*; a place chosen after another
   repository was shown: *'<path>' was not saved: it was asked in <repository>, which is no longer shown*.
 - **Uses**: `changes.restore-file`, `history.file-history`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/restore.rs::e2e_the_palette_saves_and_restores_the_version_shown`,
+  `ctrlgit-core/tests/patch_files.rs::changes_save_version_as__a_pointer_is_never_saved_for_its_file`,
   `ctrlgit-core/tests/restore_file.rs::a_saved_version_goes_through_the_filters_and_changes_nothing_here`,
   `…/restore_file.rs::a_saved_version_of_a_path_with_spaces_and_accents`,
   `ctrlgit-ui/src/app/restore_file.rs::a_saved_version_is_offered_under_a_name_that_says_the_revision`.

@@ -1420,6 +1420,22 @@ fn e2e_the_working_changes_export_says_and_lets_untracked_files_out() {
                 "M dir/b.txt\n?? untracked.txt",
                 "the export changed nothing"
             );
+
+            // Of a file in Git LFS it has only the pointer, and says so.
+            let oid = "1".repeat(64);
+            let pointer = "version https://git-lfs.github.com/spec/v1";
+            let pointer = format!("{pointer}\noid sha256:{oid}\nsize 12\n");
+            fs::write(repo.join("art.psd"), pointer).expect("write");
+            d.app.open_export_working_patch_prompt(false);
+            d.settle();
+            let with_pointer = area.join("pointer.patch");
+            export_to(&mut d, &with_pointer);
+            d.click_label("Export Patch");
+            d.run_until("the pointer to be named", |app| {
+                let said = app.status_message.as_ref().map(|(said, _)| said.as_str());
+                let names = "only the Git LFS pointer of 'art.psd', not the content";
+                app.local_jobs_pending == 0 && said.is_some_and(|said| said.contains(names))
+            });
         }
     );
 }

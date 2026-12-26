@@ -33,6 +33,7 @@ mod nested;
 mod operation;
 mod partial;
 mod patch;
+mod permissions;
 mod picked_lines;
 mod preview;
 mod pull_steps;

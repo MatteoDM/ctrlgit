@@ -185,13 +185,14 @@ staging or changing anything.
   destination file path:* (`working.patch` in the repository's top folder); **Export Patch**.
 - **Reads**: `git ls-files --others --exclude-standard -z` (the untracked files, to name and count them).
 - **Plan**: a scratch index (`GIT_INDEX_FILE`, a copy of the index), `git add --intent-to-add -- . ':(exclude,literal)
-  <nested repository or the patch file>'` in it when untracked files go, then `git diff --binary --no-color
+  <nested repository or the patch file>'` in it when untracked files go, then `git diff -U3 --binary --no-color
   --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --no-relative --submodule=short HEAD --` (the empty tree
   without a commit).
 - **Thread**: background, a queued job.
 - **Danger**: None: the real index is left as it was.
 - **Undo**: nothing to undo in the repository.
-- **After**: *Exported patch to <path>*.
+- **After**: *Exported patch to <path>*; with files tracked by Git LFS, *. It has only the Git LFS pointer of '<path>', not
+  the content: keep those files apart* (`ops::lfs_files_in_patch`; five names, then how many more).
 - **Refuses**: palette: "The working tree is clean". "Failed to export patch: The working tree is clean: there is no
   change to export"; "No tracked file changed: there is no change to export (untracked files were left out)"; no file
   is written then.
@@ -199,6 +200,8 @@ staging or changing anything.
 - **Tested by**: `ctrlgit-core/tests/patch_files.rs::the_working_tree_patch_has_the_untracked_files_and_leaves_the_index_alone`,
   `ctrlgit-core/tests/patch_files.rs::nothing_to_export_is_said_and_no_empty_file_is_written`,
   `ctrlgit-core/tests/patch_files.rs::a_nested_repository_is_left_out_of_the_working_tree_patch`,
+  `ctrlgit-core/tests/patch_files.rs::patch_export__the_settings_of_git_diff_leave_a_patch_that_applies`,
+  `ctrlgit-core/tests/patch_files.rs::patch_export__names_the_files_of_which_it_has_only_the_pointer`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_the_working_changes_export_says_and_lets_untracked_files_out`.
 
 Acceptance:
@@ -209,6 +212,8 @@ Acceptance:
 - [ ] With only untracked files and the box off, the export is refused with "No tracked file changed: there is no
       change to export (untracked files were left out)" and no file is written.
 - [ ] A folder that is a Git repository of its own is left out and named in the dialog.
+- [ ] With `diff.context=0` set, the patch still has three lines around each change and *Apply Patch* applies it.
+- [ ] With a changed file in Git LFS, the status bar names it as only a pointer in the patch.
 - [ ] With a clean working tree, *Git: Export Working Changes as Patch…* is dimmed with "The working tree is clean".
 
 ### `patch.export-archive` — Export a commit as an archive

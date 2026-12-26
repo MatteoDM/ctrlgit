@@ -484,6 +484,7 @@ Throws away only the selected lines (or one hunk) of the working-tree file.
 - **Tested by**: `ctrlgit-core/tests/held_files.rs::changes_discard_hunk__a_failed_filter_keeps_the_file`,
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__takes_the_one_clicked_of_the_equal_ones`,
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__what_was_not_shown_is_never_discarded`,
+  `tests/permissions_kept.rs::changes_discard_lines__the_file_keeps_its_permissions`,
   `ctrlgit-ui/src/app/e2e_tests/diffs.rs::changes_discard_lines__e2e_a_file_changed_since_is_refused_and_shown_again`,
   `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
   `tests/ops_workflows_e2e.rs::lines_that_look_like_file_headers_are_staged_and_discarded_like_the_others`,
@@ -495,6 +496,7 @@ Acceptance:
 - [ ] Discarding one added line of three removes that line from the file and leaves the two others.
 - [ ] Of four equal blocks changed alike, below lines added above them, the hunk clicked is the one discarded.
 - [ ] The file saved with another line while the question is open: nothing goes, and the diff shows that line.
+- [ ] A file with permissions `0600` still has them after a discard of one of its lines.
 - [ ] The question says *This cannot be undone.* whatever `ctrlgit.discard.moveToTrash` says.
 - [ ] With `ctrlgit.confirm.discardSelectedLines` off, the lines go at once.
 - [ ] A discard of a gitlink's `Subproject commit` lines is refused with *Nothing was discarded: '<path>' is a

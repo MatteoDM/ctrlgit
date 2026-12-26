@@ -1249,7 +1249,20 @@ fn export_patch_job(source: PatchSource, out: String) -> Option<QueuedJob> {
             ),
             PatchSource::Commit(rev) => ctrlgit_core::ops::export_commit_patch(root, rev, path),
         }
-        .map(|p| format!("Exported patch to {}", p.display()))
+        .map(|p| {
+            let pointers = match source {
+                PatchSource::Commit(_) => Vec::new(),
+                _ => ctrlgit_core::ops::lfs_files_in_patch(&p),
+            };
+            let mut said = format!("Exported patch to {}", p.display());
+            if !pointers.is_empty() {
+                said.push_str(&format!(
+                    ". It has only the Git LFS pointer of {}, not the content: keep those files apart",
+                    some_quoted(&pointers)
+                ));
+            }
+            said
+        })
         .map_err(|e| format!("Failed to export patch: {e}"))
     })
 }
