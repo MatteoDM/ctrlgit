@@ -117,6 +117,7 @@ ctrlgit/
     │   │   │   ├── submodule_push.rs # Before a push: the submodule commits it records that no remote of the submodule has
     │   │   │   ├── tag.rs        # Tags, their signatures, tags on remotes
     │   │   │   ├── tools.rs      # External tools: terminal and editor
+    │   │   │   ├── twin_blocks.rs # A change that fits more than one place of a file: merged as git stash apply merges it
     │   │   │   ├── undo.rs       # Undo and redo of the last action that moved HEAD
     │   │   │   ├── worktree.rs   # Linked worktrees
     │   │   │   ├── working_tree_guard.rs # The one place that throws away or rewrites working-tree files (see below)

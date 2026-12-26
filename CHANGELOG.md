@@ -65,6 +65,10 @@ and stops if the section is missing.
   - with `x[1].txt` and `x1.txt` both changed, the change of the second could be staged for the first;
   - a file shown through a `textconv` program got the program's text in the commit: there lines and hunks are now off, with
     the reason.
+- **Apply This File from Stash and Stash Staged Changes Only no longer change another block that looks the same.** In a file
+  of equal blocks (YAML, JSON, tests) the first one that looked right was taken, and nothing said so. The change now goes
+  where `git stash apply` puts it (with Git 2.38 or newer), and where that can't be told the stash of staged changes is
+  refused before anything is touched. A file merged this way is no longer staged.
 - **Lines and hunks work again in files that are not UTF-8** (Latin-1, Shift-JIS…), and in a diff read in another
   encoding. They were off since 0.35.
 - **Lines of a file whose name ends like a date** (`backup 2026-12-24`) can be staged: Git took the end of the name for the

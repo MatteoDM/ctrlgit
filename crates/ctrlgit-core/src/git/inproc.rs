@@ -1098,12 +1098,17 @@ pub fn unmerged_entries(root: &str, path: &str) -> InprocResult<Vec<(u8, String,
 /// The contents of the blobs `ids`, as `git show` prints them: as stored, no filters or
 /// text conversion.
 pub fn blob_texts(root: &str, ids: &[&str]) -> InprocResult<Vec<String>> {
+    let blobs = blob_bytes(root, ids)?;
+    Ok(blobs.into_iter().map(text_of).collect())
+}
+
+/// The contents of the blobs `ids` as stored.
+pub(crate) fn blob_bytes(root: &str, ids: &[&str]) -> InprocResult<Vec<Vec<u8>>> {
     let repo = open(root)?;
     ids.iter()
         .map(|id| {
             let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
-            let blob = repo.find_blob(id).map_err(err)?;
-            Ok(String::from_utf8_lossy(&blob.data).into_owned())
+            Ok(repo.find_blob(id).map_err(err)?.detach().data)
         })
         .collect()
 }
@@ -1681,6 +1686,41 @@ pub(crate) fn worktree_file_diff_bytes(
     }
     let raw_worktree = which == WorktreeDiff::Untracked;
     blob_diff(&repo, path, old, new, raw_worktree, context)
+}
+
+/// The file at `path` on disk as git would store it (`autocrlf`, `eol`, clean filters), as `git diff`
+/// compares it. A binary file is left to git.
+pub(crate) fn file_as_stored(root: &str, path: &str) -> InprocResult<Vec<u8>> {
+    let repo = open(root)?;
+    let workdir = repo.workdir().ok_or("no working tree")?.to_path_buf();
+    let raw = std::fs::read(workdir.join(path)).map_err(err)?;
+    let roots = gix::diff::blob::pipeline::WorktreeRoots {
+        old_root: None,
+        new_root: Some(workdir),
+    };
+    let mut cache = repo
+        .diff_resource_cache(gix::diff::blob::pipeline::Mode::ToGit, roots)
+        .map_err(err)?;
+    let on_disk = gix::ObjectId::null(repo.object_hash());
+    for (id, side) in [
+        (None, gix::diff::blob::ResourceKind::OldOrSource),
+        (
+            Some(on_disk),
+            gix::diff::blob::ResourceKind::NewOrDestination,
+        ),
+    ] {
+        let path: &BStr = path.as_bytes().as_bstr();
+        cache
+            .set_resource(id, EntryKind::Blob, path, side, &repo.objects)
+            .map_err(err)?;
+    }
+    let prepared = cache.prepare_diff().map_err(err)?;
+    let stored = prepared.new.data.as_slice().ok_or("a binary file")?;
+    if stored != raw && index_has_cr(&repo, path)? {
+        // As in [`blob_diff`]: git leaves the CRLF of such a file alone.
+        return Err("CRLF in the indexed version".into());
+    }
+    Ok(stored.to_vec())
 }
 
 fn index_has_cr(repo: &gix::Repository, path: &str) -> InprocResult<bool> {
@@ -2988,6 +3028,20 @@ pub(crate) fn unified_hunks(
     UnifiedDiff::new(&diff, &input, sink, ContextSize::symmetrical(context))
         .consume()
         .map_err(err)
+}
+
+/// The hunks between two versions of a file, with `context` lines around each change.
+pub(crate) fn hunks_between(
+    old: &[u8],
+    new: &[u8],
+    context: u32,
+) -> crate::error::AppResult<Vec<u8>> {
+    let options = HunkOptions {
+        indent_heuristic: true,
+        suppress_blank_empty: false,
+    };
+    let algorithm = gix::diff::blob::Algorithm::Histogram;
+    unified_hunks(algorithm, options, old, new, context).map_err(crate::error::AppError::General)
 }
 
 /// The settings that change how git computes and prints hunks.

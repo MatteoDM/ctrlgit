@@ -51,6 +51,7 @@ mod submodule_fetch;
 mod submodule_push;
 mod tag;
 mod tools;
+mod twin_blocks;
 mod undo;
 mod working_tree_guard;
 mod working_tree_preview;

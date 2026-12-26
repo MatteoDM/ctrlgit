@@ -28,6 +28,9 @@ pub fn stash_push_with_options(
     }
 
     let has_paths = paths.is_some_and(|p| !p.is_empty());
+    if staged && !has_paths && super::twin_blocks::stash_staged(root, message)?.is_some() {
+        return Ok(());
+    }
     let mut args = vec!["stash", "push"];
     if staged && !has_paths {
         args.push("--staged");
@@ -1240,9 +1243,29 @@ pub fn stash_apply_file(
         .chain(&file.old_path)
         .map(PathBuf::from)
         .collect();
+    // Where the change goes, when the block it changes is there more than once.
+    let placed = match added || untracked {
+        true => super::twin_blocks::Placed::Certain,
+        false => super::twin_blocks::place(root, &file.path, &patch)?,
+    };
+    let patch = match &placed {
+        super::twin_blocks::Placed::At(placed) => placed,
+        super::twin_blocks::Placed::Certain => &patch,
+        super::twin_blocks::Placed::Clash(clash) => {
+            let forget = super::conflict::may_forget_old_resolutions(
+                root,
+                super::patch::unmerged_paths(root).is_ok_and(|paths| paths.is_empty()),
+            );
+            clash.leave(root, NOTHING_DONE)?;
+            if forget {
+                super::conflict::forget_old_resolutions(root);
+            }
+            return Ok(true);
+        }
+    };
     let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
     let error = match super::held_files::applying(&mut held, NOTHING_DONE, || {
-        git_exec_stdin_raw(root, &apply, &patch)
+        git_exec_stdin_raw(root, &apply, patch)
     }) {
         Ok(_) => return Ok(false),
         // The change applies to the file: it could not be written (a full disk).
@@ -1261,7 +1284,7 @@ pub fn stash_apply_file(
         super::patch::unmerged_paths(root).is_ok_and(|paths| paths.is_empty()),
     );
     let three_way = super::picked_lines::own_apply(&["--3way"]);
-    match git_exec_stdin_raw(root, &three_way, &patch) {
+    match git_exec_stdin_raw(root, &three_way, patch) {
         Ok(_) => {
             if forget {
                 super::conflict::forget_old_resolutions(root);

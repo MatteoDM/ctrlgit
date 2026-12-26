@@ -240,7 +240,14 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
 - **Commands**: `PaletteCommand::StashStaged`
 - **Offered when**: something is staged (the WIP menu entry shows only then).
 - **Asks**: nothing from the menu and the palette; the dialog asks its message.
+- **Reads**: `git status --porcelain=v1 -z --untracked-files=no --ignore-submodules=all --no-renames`: the files with
+  changes both staged and not. Git takes the staged change back from such a file with `git apply -R`, in the first block
+  that looks like it; with Git 2.38 or newer CtrlGit looks for a change whose block is there more than once
+  (`ops/twin_blocks.rs`).
 - **Plan**: `git stash push --staged -m "CtrlGit staged stash"` (the dialog: `git stash push --staged [-m <message>]`).
+  With such a block, the same stash step by step: `git merge-tree --write-tree` says what the file is without the staged
+  change; `git write-tree` and two `git commit-tree` make the stash; `git apply` changes the files, at the exact place;
+  `git stash store`, then `git reset -q`.
 - **Thread**: background (`run_git_action_async`, cancellable; the dialog's as a queued job).
 - **Danger**: None: the staged changes are saved, nothing else is touched; the would-delete question is never asked.
 - **Undo**: not by `undo.undo`; `stash.pop` brings the changes back.
@@ -248,10 +255,15 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
 - **Refuses**: palette: "Nothing is staged", *Finish or abort the operation in progress first*; the core as
   `stash.save` while an operation is stopped. "Cannot stash while N file(s) have unresolved conflicts. Resolve or abort
   the current operation first."; with Git older than 2.35: "Stashing only the staged changes needs Git 2.35 or newer;
-  this is git version …".
+  this is git version …". Before anything is done, when such a file's staged and other changes touch the same lines:
+  *Nothing was stashed: in '<path>' the staged changes and the others touch the same lines, or a block that is there more
+  than once, and git could take the wrong one away. Stage the rest of the file too, or stash all the changes.*
 - **Uses**: `stash.save`.
 - **Tested by**: `ctrlgit-core/tests/ops_workflows_e2e.rs::stash_operations_restore_drop_branch_and_clear` (the core
-  call only: no test runs the menu entry or the palette command).
+  call only: no test runs the menu entry or the palette command),
+  `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__the_same_line_elsewhere_stays`,
+  `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__changes_that_clash_are_refused_before_anything`,
+  `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_change_with_one_place_is_gits_own_stash`.
 - **Differs**: as `stash.save`, offered by the palette while files are in conflict
   (`crates/ctrlgit-ui/src/modals/command_palette.rs:998`).
 
@@ -262,6 +274,8 @@ Acceptance:
 - [ ] With nothing staged the command is listed dimmed with "Nothing is staged", and the WIP menu has no *Stash staged
       changes only*.
 - [ ] An untracked file stays on disk after a staged-only stash.
+- [ ] The line `log` added in two functions and staged in the first: after the stash it is still in the second, and
+      *Pop* brings the first back.
 
 ### `stash.save-files` — Stash chosen files
 
@@ -436,20 +450,27 @@ time.
   *Apply This File from Stash*.
 - **Offered when**: the inspector shows a stash.
 - **Plan**: the file's patch: `git diff-tree -p --binary --full-index --no-commit-id --no-renames <stash>^1 <stash> --
-  ':(literal)<path>'` (an untracked file: `--root <stash>^3`); then `git apply -` (a file the stash added: `git apply
-  --index -`); when it does not apply, `git apply --3way -`, then, only when it applied (cleanly or with conflicts)
+  ':(literal)<path>'` (an untracked file: `--root <stash>^3`); then `git apply --whitespace=nowarn
+  --no-ignore-whitespace -` (a file the stash added: with `--index`). When the block it changes is not in the file, and in
+  the version it was made from, exactly once, `git merge-tree --write-tree` merges it first, as `git stash apply` does
+  (Git 2.38 or newer), and the patch is of what the merge gives; where the two clash, the file is left in conflict. With
+  an older Git, when it does not apply, `git apply --3way -`, then, only when it applied (cleanly or with conflicts)
   and with no operation in progress and nothing unmerged before it, `git update-index --clear-resolve-undo`: a 3-way
   merge that refuses keeps the record of a resolution not committed yet, for `conflict.restart`.
 - **Thread**: background, a queued job of the repository.
 - **Danger**: None: a change that does not fit the file's uncommitted changes changes nothing.
 - **Undo**: not by `undo.undo`; in conflict, `conflict.restart` restarts this apply's conflict alone.
 - **After**: *Applied '<path>' from stash*, or *Applied '<path>' from stash with conflicts to resolve*.
-- **Refuses**: "Apply file from stash failed: '<path>' has no changes in this stash"; "Apply file from stash failed:
+- **Refuses**: "Apply file from stash failed: '<path>' has no changes in this stash"; *Nothing was applied: '<path>'
+  already has the stashed changes.*; "Apply file from stash failed:
   The stashed changes of '<path>' do not apply to the file as it is now. …"; when git could not write the file (a full
   disk, a filter that fails): *Nothing was applied, and every file is as it was. …* (`ops::held_files`); git's refusal for an untracked file of
   that name already there.
 - **Uses**: `stash.show`, `conflict.resolve`.
 - **Tested by**: `ctrlgit-core/tests/held_files.rs::stash_apply_file__a_file_git_cannot_write_is_as_it_was`,
+  `ctrlgit-core/tests/twin_blocks.rs::stash_apply_file__the_change_goes_where_git_stash_apply_puts_it`,
+  `ctrlgit-core/tests/twin_blocks.rs::stash_apply_file__generated_files_of_twin_blocks_match_git_stash_apply`,
+  `ctrlgit-core/tests/lines_keep_their_bytes.rs::stash_apply_file__the_settings_of_git_apply_change_no_line`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_brings_back_one_file_and_keeps_the_stash`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_refuses_local_changes_in_the_way`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_leaves_a_conflict_against_a_newer_commit`,
@@ -465,6 +486,8 @@ Acceptance:
 - [ ] A file changed by a newer commit is merged in three ways; a clash leaves it under **Conflicts** and the status
       says *with conflicts to resolve*.
 - [ ] A file with uncommitted changes the stashed ones do not fit is left as it was, and the status says why.
+- [ ] In a file of equal blocks, with one more above since the stash, the change goes in its own block; applied again, it
+      goes in no other.
 
 ### `stash.drop` — Drop one or several stashes
 

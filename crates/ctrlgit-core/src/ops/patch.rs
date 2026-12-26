@@ -241,6 +241,14 @@ fn export_named_by_git(root: &str, hash: &str, folder: &Path) -> AppResult<Optio
 pub(super) struct ScratchIndex(pub(super) PathBuf);
 
 impl ScratchIndex {
+    /// The name of a new one, beside `index`: git makes it, empty.
+    pub(super) fn empty(index: &Path) -> Self {
+        static NEXT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let name = format!("index.ctrlgit-merge-{}-{n}", std::process::id());
+        Self(index.with_file_name(name))
+    }
+
     /// A copy of `index`, beside it (git finds a split index's shared part there), or a new,
     /// empty index when there is none yet (a repository where nothing was ever staged).
     pub(super) fn copy_of(index: &Path) -> AppResult<Self> {

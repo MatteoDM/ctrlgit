@@ -257,7 +257,7 @@ pub(super) fn is_commit_line(line: &str) -> bool {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Kind {
+pub(super) enum Kind {
     Context,
     Removed,
     Added,
@@ -265,9 +265,9 @@ enum Kind {
 
 /// A line of a hunk, without its marker and its `\n`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Line<'a> {
-    kind: Kind,
-    text: &'a [u8],
+pub(super) struct Line<'a> {
+    pub(super) kind: Kind,
+    pub(super) text: &'a [u8],
     /// `false` for the last line of a file with no line break at its end.
     ended: bool,
     /// Its number in the old and in the new version, from 1: in the one it is not in, the number of
@@ -290,29 +290,29 @@ impl Line<'_> {
     }
 }
 
-struct Hunk<'a> {
+pub(super) struct Hunk<'a> {
     /// Its first line in each version, from 1; of an empty side, the line it would be.
     old: usize,
     new: usize,
-    lines: Vec<Line<'a>>,
+    pub(super) lines: Vec<Line<'a>>,
 }
 
 /// The diff of one file, borrowed from its bytes.
 #[derive(Default)]
-struct Diff<'a> {
+pub(super) struct Diff<'a> {
     /// `diff --git` headers: two for a file that became a link.
-    sections: usize,
+    pub(super) sections: usize,
     /// The mode of a file the change creates, or deletes.
     created: Option<String>,
     deleted: Option<String>,
-    link: bool,
-    hunks: Vec<Hunk<'a>>,
+    pub(super) link: bool,
+    pub(super) hunks: Vec<Hunk<'a>>,
 }
 
 impl<'a> Diff<'a> {
     /// Lines end at `\n` only: a `\r` before it is the file's. What a hunk holds is told by the
     /// counts of its header, so a line of the file that looks like a header is a line.
-    fn read(diff: &'a [u8]) -> Self {
+    pub(super) fn read(diff: &'a [u8]) -> Self {
         let mut read = Self::default();
         let (mut old_left, mut new_left) = (0usize, 0usize);
         let (mut old, mut new) = (0, 0);
@@ -687,6 +687,31 @@ fn patch_of(
     let mut patch = patch.into_bytes();
     patch.extend_from_slice(&hunks);
     Some(patch)
+}
+
+/// The patch that makes the file at `path`, as git stores it, `to` in place of `from`: every change at
+/// its place, whatever looks like it elsewhere. `modes`: the permission too.
+pub(super) fn whole_patch(
+    path: &str,
+    from: &[u8],
+    to: &[u8],
+    modes: Option<(&str, &str)>,
+) -> AppResult<Vec<u8>> {
+    let hunks = crate::git::inproc::hunks_between(from, to, 3)?;
+    let diff = Diff::read(&hunks);
+    let all: Picked = diff.numbered().map(|(at, _)| at).collect();
+    let mode = |mode: &str| mode.to_string();
+    let action = LineAction::Stage;
+    let patch = patch_of(&diff, path, &all, &HashMap::new(), action, mode).unwrap_or_default();
+    let Some((old, new)) = modes else {
+        return Ok(patch);
+    };
+    let (a, b) = (patch_path("a/", path), patch_path("b/", path));
+    let header = format!("diff --git {a} {b}\n");
+    let rest = patch.strip_prefix(header.as_bytes()).unwrap_or_default();
+    let mut with_mode = format!("{header}old mode {old}\nnew mode {new}\n").into_bytes();
+    with_mode.extend_from_slice(rest);
+    Ok(with_mode)
 }
 
 /// A line of a patch: its text, and what follows it.
