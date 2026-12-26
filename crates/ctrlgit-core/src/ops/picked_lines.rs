@@ -29,8 +29,8 @@ impl LineAction {
     }
 
     /// The kind of the lines that are in the version the action leaves alone: the file for a stage,
-    /// `HEAD` for an unstage, the index for a discard. Their numbers there stay the same whatever was
-    /// staged, unstaged or discarded since the diff was drawn.
+    /// `HEAD` for an unstage, the index for a discard. While that version is the same ([`Diff::still_id`])
+    /// so are their numbers there, however many lines the same action took since the diff was drawn.
     fn still(self) -> Kind {
         match self {
             Self::Stage => Kind::Added,
@@ -48,8 +48,8 @@ pub struct PickedLines {
     diff: Arc<[u8]>,
     /// `(hunk, line)`, counted from 0 and without the `\ No newline at end of file` lines.
     lines: Picked,
-    /// By hunk, its lines in the order they are shown side by side ([`Self::shown_side_by_side`]).
-    rows: HashMap<usize, Vec<usize>>,
+    /// By hunk, the rows it is shown in side by side ([`Self::shown_side_by_side`]).
+    rows: Vec<(usize, Vec<Option<usize>>)>,
 }
 
 type Picked = HashSet<(usize, usize)>;
@@ -94,40 +94,48 @@ impl PickedLines {
             file: file.clone(),
             diff,
             lines,
-            rows: HashMap::new(),
+            rows: Vec::new(),
         })
     }
 
-    /// The rows the lines were picked in, side by side: the lines of the hunk `hunk` from the top row
-    /// down, the left one of a row before the right one; `None` for a row shown unchanged because only
+    /// The rows the lines were picked in, side by side: for each hunk they are in, its lines from the top
+    /// row down, the left one of a row before the right one; `None` for a row shown unchanged because only
     /// whitespace changed in it (`text_diff::HiddenWhitespaceMap`). A line of a hunk picked in part goes
     /// where its row is. Without them the lines are paired as [`inline_block_diff`] pairs them.
     ///
     /// [`inline_block_diff`]: crate::inline_diff::inline_block_diff
-    pub fn shown_side_by_side(mut self, hunk: usize, rows: &[Option<usize>]) -> Self {
-        let read = Diff::read(&self.diff);
-        let Some(read) = read.hunks.get(hunk) else {
-            return self;
-        };
-        let shown: HashSet<usize> = rows.iter().flatten().copied().collect();
-        let hidden = |kind: Kind| {
-            let lines = read.lines.iter().enumerate();
-            lines
-                .filter(move |(_, line)| line.kind == kind)
-                .map(|(at, _)| at)
-                .filter(|at| !shown.contains(at))
-        };
-        let (mut removed, mut added) = (hidden(Kind::Removed), hidden(Kind::Added));
-        let mut order = Vec::with_capacity(read.lines.len());
-        for row in rows {
-            match row {
-                Some(line) => order.push(*line),
-                None => order.extend(removed.next().into_iter().chain(added.next())),
-            }
-        }
-        drop((removed, added));
-        self.rows.insert(hunk, order);
+    pub fn shown_side_by_side(mut self, rows: Vec<(usize, Vec<Option<usize>>)>) -> Self {
+        self.rows = rows;
         self
+    }
+
+    /// The place of each line of `diff`, the one shown, among the rows of its hunk.
+    fn places(&self, diff: &Diff) -> Vec<((usize, usize), usize)> {
+        let mut places = Vec::new();
+        for (number, rows) in &self.rows {
+            let Some(hunk) = diff.hunks.get(*number) else {
+                continue;
+            };
+            let shown: HashSet<usize> = rows.iter().flatten().copied().collect();
+            let hidden = |kind: Kind| {
+                let lines = hunk.lines.iter().enumerate();
+                lines
+                    .filter(move |(_, line)| line.kind == kind)
+                    .map(|(at, _)| at)
+                    .filter(|at| !shown.contains(at))
+            };
+            let (mut removed, mut added) = (hidden(Kind::Removed), hidden(Kind::Added));
+            let mut order = Vec::with_capacity(hunk.lines.len());
+            for row in rows {
+                match row {
+                    Some(line) => order.push(*line),
+                    None => order.extend(removed.next().into_iter().chain(added.next())),
+                }
+            }
+            let lines = order.into_iter().enumerate();
+            places.extend(lines.map(|(place, line)| ((*number, line), place)));
+        }
+        places
     }
 }
 
@@ -144,30 +152,34 @@ pub fn apply_picked_lines(root: &str, picked: &PickedLines) -> AppResult<()> {
     if action == LineAction::Discard {
         refuse_a_repository(root, path, &now)?;
     }
-    if now.sections > 1 {
+    // A renamed file with enough of it unstaged is two files again: other changes than those shown.
+    if now.sections > 1 && picked.file.old_path.is_none() {
         return Err(AppError::Refused(format!(
             "{nothing_done}. {LINES_OF_TWO_KINDS}"
         )));
     }
     let shown = Diff::read(&picked.diff);
-    let Some(found) = find_again(&shown, &picked.lines, &now, action) else {
-        return Err(AppError::Refused(format!(
+    let changed = || {
+        AppError::Refused(format!(
             "{nothing_done}: '{path}' changed since its changes were read. They are shown again: \
              choose the lines again."
-        )));
+        ))
     };
+    let found = find_again(&shown, &picked.lines, &now, action).ok_or_else(changed)?;
     let lines: Picked = found
         .iter()
         .filter(|(shown, _)| picked.lines.contains(shown))
         .map(|(_, now)| *now)
         .collect();
-    // The place of each line among the rows shown.
-    let mut rows = HashMap::new();
-    for (hunk, order) in &picked.rows {
-        for (row, line) in order.iter().enumerate() {
-            rows.extend(found.get(&(*hunk, *line)).map(|now| (*now, row)));
-        }
-    }
+    // Each line in the order of the rows, where the hunks are picked in part.
+    let rows = (!picked.rows.is_empty()).then(|| {
+        let places = picked.places(&shown).into_iter();
+        places
+            .filter_map(|(line, place)| Some((*found.get(&line)?, place)))
+            .collect()
+    });
+    // Another click since paired them otherwise: where the rows are now, only the diff read again says.
+    let orders = in_rows(&now, &lines, rows.as_ref()).ok_or_else(changed)?;
     if now.link && !now.all_picked(&lines, |_| true) {
         return Err(AppError::Refused(format!(
             "{nothing_done}: '{path}' is a symbolic link, which leads to one place: choose the whole \
@@ -183,7 +195,7 @@ pub fn apply_picked_lines(root: &str, picked: &PickedLines) -> AppResult<()> {
             mode.to_string()
         }
     };
-    let Some(patch) = patch_of(&now, path, &lines, &rows, action, mode_of_new) else {
+    let Some(patch) = patch_of(&now, path, &lines, &orders, action, mode_of_new) else {
         return Ok(());
     };
     match action {
@@ -206,15 +218,9 @@ pub fn apply_picked_lines(root: &str, picked: &PickedLines) -> AppResult<()> {
 /// is given). Every `git apply` but those of a user's patch goes through here
 /// (`tests/patches_keep_their_bytes.rs`).
 pub(super) fn own_apply<'a>(flags: &[&'a str]) -> Vec<&'a str> {
-    let mut args = vec![
-        "-c",
-        HELD,
-        "apply",
-        "--whitespace=nowarn",
-        "--no-ignore-whitespace",
-    ];
+    let mut args = vec!["-c", HELD, "apply"];
     args.extend(flags);
-    args.push("-");
+    args.extend(["--whitespace=nowarn", "--no-ignore-whitespace", "-"]);
     args
 }
 
@@ -292,7 +298,7 @@ impl Line<'_> {
 
 pub(super) struct Hunk<'a> {
     /// Its first line in each version, from 1; of an empty side, the line it would be.
-    old: usize,
+    pub(super) old: usize,
     new: usize,
     pub(super) lines: Vec<Line<'a>>,
 }
@@ -306,6 +312,8 @@ pub(super) struct Diff<'a> {
     created: Option<String>,
     deleted: Option<String>,
     pub(super) link: bool,
+    /// The blobs of the two versions, cut as git cuts them.
+    ids: Option<(String, String)>,
     pub(super) hunks: Vec<Hunk<'a>>,
 }
 
@@ -373,10 +381,24 @@ impl<'a> Diff<'a> {
             self.created = Some(mode.to_string());
         } else if let Some(mode) = line.strip_prefix("deleted file mode ") {
             self.deleted = Some(mode.to_string());
-        } else if !line.starts_with("index ") {
+        } else if let Some(index) = line.strip_prefix("index ") {
+            let ids = index.split(' ').next().unwrap_or_default();
+            self.ids = ids
+                .split_once("..")
+                .map(|(old, new)| (old.to_string(), new.to_string()));
+        } else {
             return;
         }
         self.link |= line.ends_with(" 120000");
+    }
+
+    /// The blob of the version `action` leaves alone.
+    fn still_id(&self, action: LineAction) -> Option<&str> {
+        let (old, new) = self.ids.as_ref()?;
+        Some(match action {
+            LineAction::Stage => new,
+            LineAction::Unstage | LineAction::Discard => old,
+        })
     }
 
     /// Whether `lines` has every changed line of the kinds `of`.
@@ -417,6 +439,37 @@ fn hunk_header(line: &[u8]) -> Option<(Side, Side)> {
     Some((old, new))
 }
 
+/// The part of `diff` that is the file copied, `diff` itself when it has none.
+pub(super) fn section_of_the_copy(diff: &[u8]) -> &[u8] {
+    let mut starts = Vec::new();
+    let (mut old_left, mut new_left) = (0usize, 0usize);
+    let (mut at, mut copy) = (0, None);
+    for line in diff.split_inclusive(|byte| *byte == b'\n') {
+        match line.first() {
+            Some(b'\\') => {}
+            first if (old_left, new_left) != (0, 0) => {
+                old_left -= usize::from(first != Some(&b'+') && old_left > 0);
+                new_left -= usize::from(first != Some(&b'-') && new_left > 0);
+            }
+            _ => {
+                if let Some(((_, old), (_, new))) = hunk_header(line) {
+                    (old_left, new_left) = (old, new);
+                } else if line.starts_with(b"diff --git ") {
+                    starts.push(at);
+                } else if line.starts_with(b"copy to ") {
+                    copy = starts.len().checked_sub(1);
+                }
+            }
+        }
+        at += line.len();
+    }
+    let Some(copy) = copy else {
+        return diff;
+    };
+    let end = starts.get(copy + 1).copied().unwrap_or(diff.len());
+    &diff[starts[copy]..end]
+}
+
 /// How many files, or versions of one, `diff` has a header for.
 pub(super) fn sections(diff: &[u8]) -> usize {
     Diff::read(diff).sections
@@ -441,16 +494,24 @@ pub(super) fn same_lines(diff: &[u8], text: &str) -> bool {
     }
 }
 
-/// The lines of `now` that the changed lines of the hunks `lines` are in are: the same text at the same place of the version the
-/// action leaves alone, among the same lines. Another click since moved nothing there, so two quick ones
-/// on two hunks both find theirs. `None` when one of `lines` is not there, or it can't be told which one
-/// it is.
+/// The lines of `now` that the changed lines of the hunks `lines` are in are: the same text at the same
+/// place of the version the action leaves alone, which must be the one the diff was read from. Another
+/// click of the same action since moved nothing there, so two quick ones on two blocks both find theirs.
+/// `None` when it is another version (a file saved, a discard before a stage: a block like the one picked
+/// could be at its place), when one of `lines` is not there, or it can't be told which one it is.
 fn find_again(
     shown: &Diff,
     lines: &Picked,
     now: &Diff,
     action: LineAction,
 ) -> Option<HashMap<(usize, usize), (usize, usize)>> {
+    if let (Some(before), Some(after)) = (shown.still_id(action), now.still_id(action)) {
+        // Cut at a length git chooses.
+        let length = before.len().min(after.len());
+        if before[..length] != after[..length] {
+            return None;
+        }
+    }
     let still = action.still();
     let stays = |line: &Line| line.kind == Kind::Context || line.kind == still;
     // The lines that version has, in order of their number, as the diff has them; and the others, by the
@@ -507,21 +568,49 @@ fn find_again(
                 None => {}
             }
         }
+        // The block of changes a line was picked in is all there: once some of its lines are staged, the
+        // others are paired otherwise, and only the diff read again says where they go.
+        let mut block = 0..0;
+        for (at, line) in read.lines.iter().enumerate() {
+            if line.kind != Kind::Context {
+                block.end = at + 1;
+                if at + 1 < read.lines.len() {
+                    continue;
+                }
+            }
+            if block.clone().any(picked) && !block.clone().all(|at| found.contains_key(&(hunk, at)))
+            {
+                return None;
+            }
+            block = at + 1..at + 1;
+        }
     }
     Some(found)
 }
 
-/// The lines of the hunk number `number` in the order the patch has them. In a run of removed lines and
-/// the added lines after it what is picked or left of a row goes where the row is, not after the rest of
-/// the run: the rows of `rows` when it has them all, else those of [`inline_block_diff`].
+/// The lines of each hunk in the order the patch has them. In a run of removed lines and the added lines
+/// after it what is picked or left of a row goes where the row is, not after the rest of the run: the
+/// place each line has in `rows`, `None` when one has none there; without `rows`, as [`inline_block_diff`]
+/// pairs them.
 ///
 /// [`inline_block_diff`]: crate::inline_diff::inline_block_diff
 fn in_rows(
+    diff: &Diff,
+    picked: &Picked,
+    rows: Option<&HashMap<(usize, usize), usize>>,
+) -> Option<Vec<Vec<usize>>> {
+    let hunks = diff.hunks.iter().enumerate();
+    hunks
+        .map(|(number, hunk)| hunk_in_rows(number, &hunk.lines, picked, rows))
+        .collect()
+}
+
+fn hunk_in_rows(
     number: usize,
     lines: &[Line],
     picked: &Picked,
-    rows: &HashMap<(usize, usize), usize>,
-) -> Vec<usize> {
+    rows: Option<&HashMap<(usize, usize), usize>>,
+) -> Option<Vec<usize>> {
     let mut order = Vec::with_capacity(lines.len());
     let mut at = 0;
     while at < lines.len() {
@@ -543,14 +632,14 @@ fn in_rows(
         if added == at || added == end || [0, end - at].contains(&of_the_run().count()) {
             order.extend(at..end);
         } else {
-            order.extend(
-                as_shown(number, at..added, added..end, rows)
-                    .unwrap_or_else(|| paired(lines, at..added, added..end)),
-            );
+            order.extend(match rows {
+                Some(rows) => as_shown(number, at..added, added..end, rows)?,
+                None => paired(lines, at..added, added..end),
+            });
         }
         at = end;
     }
-    order
+    Some(order)
 }
 
 /// The lines of a run in the order of the rows they are shown in: `None` when one is in none, or they are
@@ -602,7 +691,7 @@ fn patch_of(
     diff: &Diff,
     path: &str,
     lines: &Picked,
-    rows: &HashMap<(usize, usize), usize>,
+    orders: &[Vec<usize>],
     action: LineAction,
     mode_of_new: impl Fn(&str) -> String,
 ) -> Option<Vec<u8>> {
@@ -623,7 +712,7 @@ fn patch_of(
     let mut grown = 0isize;
     for (at, hunk) in diff.hunks.iter().enumerate() {
         let mut kept: Vec<(Kind, &Line)> = Vec::new();
-        for line in in_rows(at, &hunk.lines, lines, rows) {
+        for &line in &orders[at] {
             let read = &hunk.lines[line];
             let picked = lines.contains(&(at, line));
             kept.push(match read.kind {
@@ -702,7 +791,8 @@ pub(super) fn whole_patch(
     let all: Picked = diff.numbered().map(|(at, _)| at).collect();
     let mode = |mode: &str| mode.to_string();
     let action = LineAction::Stage;
-    let patch = patch_of(&diff, path, &all, &HashMap::new(), action, mode).unwrap_or_default();
+    let orders = in_rows(&diff, &all, None).unwrap_or_default();
+    let patch = patch_of(&diff, path, &all, &orders, action, mode).unwrap_or_default();
     let Some((old, new)) = modes else {
         return Ok(patch);
     };
@@ -799,6 +889,7 @@ pub(super) fn patch_of_text(
     let picked = PickedLines::of(action, &file, Arc::from(diff.as_bytes()), picked)?;
     let mode = |mode: &str| mode.to_string();
     let diff = Diff::read(&picked.diff);
-    let patch = patch_of(&diff, path, &picked.lines, &HashMap::new(), action, mode)?;
+    let orders = in_rows(&diff, &picked.lines, None)?;
+    let patch = patch_of(&diff, path, &picked.lines, &orders, action, mode)?;
     Some(String::from_utf8(patch).expect("a patch of text"))
 }

@@ -1250,10 +1250,7 @@ fn export_patch_job(source: PatchSource, out: String) -> Option<QueuedJob> {
             PatchSource::Commit(rev) => ctrlgit_core::ops::export_commit_patch(root, rev, path),
         }
         .map(|p| {
-            let pointers = match source {
-                PatchSource::Commit(_) => Vec::new(),
-                _ => ctrlgit_core::ops::lfs_files_in_patch(&p),
-            };
+            let pointers = ctrlgit_core::ops::lfs_files_in_patch(&p);
             let mut said = format!("Exported patch to {}", p.display());
             if !pointers.is_empty() {
                 said.push_str(&format!(

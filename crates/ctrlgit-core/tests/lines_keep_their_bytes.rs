@@ -193,7 +193,8 @@ fn changes_stage_lines__another_byte_drawn_the_same_is_a_change() {
     repo.write("f.txt", b"perch\xe9\n");
     let shown = repo.shown(Stage, "f.txt", "M");
     repo.write("f.txt", b"perch\xe8\n");
-    assert_eq!(repo.shown(Stage, "f.txt", "M").text, shown.text);
+    let lines = |shown: &ShownDiff| shown.text.split_once("@@").unwrap().1.to_string();
+    assert_eq!(lines(&repo.shown(Stage, "f.txt", "M")), lines(&shown));
     let before = repo.state("f.txt");
     let picked = pick_hunk(Stage, "f.txt", "M", &shown, 0);
     ops::apply_picked_lines(repo.root(), &picked).expect_err("another letter");
@@ -359,6 +360,9 @@ fn changes_stage_lines__a_name_that_ends_like_a_date_is_the_whole_name() {
     for name in ["backup 2026-12-24", "log 2026-12-24 12.30.00 +0100", "a b"] {
         repo.commit(name, "one\ntwo\n");
         repo.write(name, "one\nTWO\n");
+        repo.lines(Stage, name, "M", &["-two"]).unwrap();
+        assert_eq!(repo.index(name).1, b"one\n", "{name}");
+        repo.git(&["reset", "-q"]);
         repo.hunk(Stage, name, "M", 0)
             .unwrap_or_else(|e| panic!("{name}: {e}"));
         assert_eq!(repo.index(name).1, b"one\nTWO\n", "{name}");
@@ -502,6 +506,95 @@ fn changes_discard_lines__what_was_not_shown_is_never_discarded() {
     repo.write("f.txt", "a\nb\nshown\nshown\nc\n");
     ops::apply_picked_lines(repo.root(), &picked).expect_err("two of them");
     assert_eq!(repo.file("f.txt"), b"a\nb\nshown\nshown\nc\n");
+}
+
+/// Another action since moved the version the lines are looked for in: a block like the one picked is at its
+/// place there. Refused, whichever came first.
+#[test]
+fn changes_discard_lines__another_action_since_is_refused() {
+    let block = "{\n  1\n  2\n  3\n  4\n  5\n  c\n  6\n  7\n  8\n  9\n  10\n}\n";
+    let more = block.replace("  c\n", "  c\n  NEW\n");
+    let head = format!("first\n{}", "between\n".repeat(12));
+    let base = format!("{head}{}", block.repeat(6));
+    for (first, second) in [(Stage, Discard), (Discard, Stage)] {
+        // As many lines added above as a block has in the version the first action changes.
+        let long = if first == Stage { block } else { &more }.lines().count();
+        let top: String = (0..long).map(|n| format!("new {n}\n")).collect();
+        let edited = format!("{top}{head}{}", more.repeat(6));
+        let repo = Repo::new(&format!("other_action_{first:?}"));
+        repo.commit("f.txt", &base);
+        repo.write("f.txt", &edited);
+        let shown = repo.shown(Stage, "f.txt", "M");
+        let click = |action: LineAction, hunk: usize| {
+            let picked = pick_hunk(action, "f.txt", "M", &shown, hunk);
+            ops::apply_picked_lines(repo.root(), &picked)
+        };
+        click(first, 0).unwrap();
+        let before = repo.state("f.txt");
+        let why = click(second, 5).unwrap_err().to_string();
+        assert!(
+            why.contains("'f.txt' changed since its changes were read"),
+            "{why}"
+        );
+        assert_eq!(repo.state("f.txt"), before, "{first:?} then {second:?}");
+    }
+}
+
+/// A new file staged since from the same row: its lines are staged, not new any more, and a discard of
+/// them deleted the file.
+#[test]
+fn changes_discard_lines__a_new_file_staged_since_is_not_deleted() {
+    let repo = Repo::new("staged_since");
+    repo.commit("a.txt", "a\n");
+    repo.write("new.txt", "one\ntwo\n");
+    let shown = repo.shown(Stage, "new.txt", "?");
+    let click = |action: LineAction| {
+        let picked = pick_hunk(action, "new.txt", "?", &shown, 0);
+        ops::apply_picked_lines(repo.root(), &picked)
+    };
+    click(Stage).unwrap();
+    for again in [Discard, Stage] {
+        let why = click(again).unwrap_err().to_string();
+        assert!(
+            why.contains("'new.txt' changed since its changes were read"),
+            "{why}"
+        );
+        assert_eq!(repo.file("new.txt"), b"one\ntwo\n");
+        assert_eq!(repo.index("new.txt").1, b"one\ntwo\n");
+    }
+}
+
+/// `diff.renames=copies`: a copy is listed with the file it is of, which changed too. Its diff is its own.
+#[test]
+fn changes_stage_lines__the_lines_of_a_copy_are_its_own() {
+    let text: String = (0..20).map(|n| format!("line {n}\n")).collect();
+    let repo = Repo::new("copies");
+    repo.commit("a.txt", &text);
+    repo.git(&["config", "diff.renames", "copies"]);
+    repo.write("a.txt", format!("{text}of a\n"));
+    repo.write("b.txt", text.replace("line 3\n", "line 3\nmore\n"));
+    repo.git(&["add", "-A"]);
+    let listed = repo.git(&["diff", "--cached", "--name-status"]);
+    assert!(
+        String::from_utf8_lossy(&listed).contains("\ta.txt\tb.txt"),
+        "a copy"
+    );
+    let file = FileChange {
+        status: "C".into(),
+        path: "b.txt".into(),
+        old_path: Some("a.txt".into()),
+    };
+    let shown = ops::read_shown_diff(repo.root(), &DiffSource::Staged, &file, None).unwrap();
+    assert_eq!(shown.lines_off, None);
+    assert!(
+        shown.text.contains("+more") && !shown.text.contains("+of a"),
+        "{}",
+        shown.text
+    );
+    let hunk = PickedLines::of_hunk(Unstage, &file, bytes_of(&shown), 0).unwrap();
+    ops::apply_picked_lines(repo.root(), &hunk).unwrap();
+    assert_eq!(repo.index("b.txt").1, text.as_bytes());
+    assert_eq!(repo.index("a.txt").1, format!("{text}of a\n").as_bytes());
 }
 
 /// What is not refused: a click on another hunk before the diff is read again, for each action and from
@@ -664,7 +757,7 @@ fn changes_stage_lines__a_line_goes_in_the_row_it_is_seen_in() {
     let shown = repo.shown(Stage, "f.txt", "M");
     let rows = [0, 2, 1, 3, 4].map(Some);
     let picked = pick(Stage, "f.txt", "M", &shown, &["+fn one(a: u8) {}"]);
-    let picked = picked.shown_side_by_side(0, &rows);
+    let picked = picked.shown_side_by_side(vec![(0, rows.to_vec())]);
     ops::apply_picked_lines(repo.root(), &picked).unwrap();
     let staged = b"fn one() {}\nfn two() {}\nfn one(a: u8) {}\n";
     assert_eq!(repo.index("f.txt").1, staged);
@@ -679,7 +772,7 @@ fn changes_stage_lines__a_hidden_change_keeps_its_row() {
     let shown = repo.shown(Stage, "f.txt", "M");
     // 0-2 removed, 3-5 added; on screen ` first`, `-second | +changed`, ` third`.
     let picked = pick(Stage, "f.txt", "M", &shown, &["-second", "+changed"]);
-    let picked = picked.shown_side_by_side(0, &[None, Some(1), Some(4), None]);
+    let picked = picked.shown_side_by_side(vec![(0, vec![None, Some(1), Some(4), None])]);
     ops::apply_picked_lines(repo.root(), &picked).unwrap();
     assert_eq!(repo.index("f.txt").1, b"first\nchanged\nthird\n");
 }

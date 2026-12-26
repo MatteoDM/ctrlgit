@@ -783,6 +783,7 @@ pub fn apply_patch(
     let args = ["-c", HELD, "apply", "--3way", &patch_str];
     match crate::git::exec::git_exec_with_stderr(root, &args) {
         Ok((stdout, stderr)) => {
+            held.keep_permissions();
             if forget {
                 super::conflict::forget_old_resolutions(root);
             }

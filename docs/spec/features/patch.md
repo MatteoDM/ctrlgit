@@ -136,14 +136,14 @@ commits again), a merge as its changes against its first parent, a stash as its 
   repository's top folder; **Browse...**); **Export Patch**.
 - **Reads**: `git rev-list --no-walk --parents <rev> --` (one parent, a merge or a stash).
 - **Plan**:
-  - a commit: `git format-patch -1 --no-cover-letter --no-attach --binary --no-color --no-ext-diff --no-textconv
+  - a commit: `git format-patch -1 --no-cover-letter --no-attach -U3 --binary --no-color --no-ext-diff --no-textconv
     --src-prefix=a/ --dst-prefix=b/ --no-relative --submodule=short --stdout <id>`, written to the file;
   - a merge: `git diff <the same options> <first parent> <id> --`;
   - a stash: `git stash show --patch --include-untracked <the same options> <id>`.
 - **Thread**: background, a queued job.
 - **Danger**: None (a file of that name is overwritten); nothing changes in the repository.
 - **Undo**: nothing to undo in the repository.
-- **After**: *Exported patch to <path>*.
+- **After**: *Exported patch to <path>*, and the files of which it has only the Git LFS pointer, as `patch.export-working`.
 - **Refuses**: "Failed to export patch: …", among them "Commit revision cannot be empty", "The merge <id> changes
   nothing against its first parent: there is no patch to write" (no file is written).
 - **Uses**: `patch.apply`, `stash.export-patch`, `reflog.show`.

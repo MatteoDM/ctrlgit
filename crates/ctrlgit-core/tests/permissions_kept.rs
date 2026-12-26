@@ -143,3 +143,34 @@ fn patch_apply__a_change_of_the_executable_bit_is_applied() {
         repo.mode("run.sh")
     );
 }
+
+/// Only the file itself: where the branch checked out has a link in its path, the one it leads to is left.
+#[test]
+fn branch_checkout__the_permissions_go_to_no_other_file() {
+    let repo = Repo::new("links");
+    let outside = repo.0.with_extension("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("key"), "KEY\n").unwrap();
+    let private = std::fs::Permissions::from_mode(0o600);
+    std::fs::set_permissions(outside.join("key"), private).unwrap();
+    repo.write("a.txt", "one\n", 0o644);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "base"]);
+    repo.git(&["checkout", "-q", "-b", "other"]);
+    std::os::unix::fs::symlink(&outside, repo.0.join("conf")).unwrap();
+    repo.write("a.txt", "other\n", 0o644);
+    repo.git(&["add", "-A"]);
+    repo.git(&["commit", "-qm", "other"]);
+    repo.git(&["checkout", "-q", "main"]);
+    std::fs::create_dir(repo.0.join("conf")).unwrap();
+    repo.write("conf/key", "mine\n", 0o644);
+    repo.write("a.txt", "mine\n", 0o644);
+    let _ =
+        ops::checkout_with_autostash(repo.root(), "other", || ops::checkout(repo.root(), "other"));
+    let mode = std::fs::metadata(outside.join("key"))
+        .unwrap()
+        .permissions()
+        .mode();
+    let _ = std::fs::remove_dir_all(&outside);
+    assert_eq!(mode & 0o777, 0o600, "{mode:o}");
+}

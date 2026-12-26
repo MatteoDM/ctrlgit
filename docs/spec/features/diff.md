@@ -928,7 +928,7 @@ repository changes.
 - **After**: *Saved '<path>' as <rev> has it to <destination>*.
 - **Refuses**: the palette's *Open a file of a commit, or a commit of a file's history, first*; *'<rev>' has no file
   '<path>'.*; *'<path>' is not a file in '<rev>'.*; *Could not save '<path>': <error>*; a file of Git LFS whose content Git
-  LFS does not give: *Nothing was saved: Git gave the Git LFS pointer of '<path>', not its content. Git LFS is not
+  LFS does not give, tracked by it now or in that version (Git 2.40 or newer): *Nothing was saved: Git gave the Git LFS pointer of '<path>', not its content. Git LFS is not
   installed for this repository, or is set not to download files (--skip-smudge).*; a place chosen after another
   repository was shown: *'<path>' was not saved: it was asked in <repository>, which is no longer shown*.
 - **Uses**: `changes.restore-file`, `history.file-history`.

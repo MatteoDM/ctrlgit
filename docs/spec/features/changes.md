@@ -396,8 +396,8 @@ rest where it is.
   above 0).
 - **Reads**: on the job's thread, the change of the file again in its own bytes (in process; `git diff --no-textconv`
   where the diff on screen is git's too). The lines picked are found in it: the same bytes at the same place of the
-  version the action leaves alone (the file for a stage, `HEAD` for an unstage), so a second click before the diff is
-  read again finds its own.
+  version the action leaves alone (the file for a stage, `HEAD` for an unstage), which must be the blob the diff was read
+  from. So a second click of the same action on another block of changes, before the diff is read again, finds its own.
 - **Plan**: `git -c core.trustctime=false apply --whitespace=nowarn --no-ignore-whitespace --cached -`, the patch of
   `changes.selected-patch` on standard input.
 - **Thread**: *background*, the repository's job queue.
@@ -405,7 +405,9 @@ rest where it is.
 - **Undo**: not by `undo.undo`; the opposite action takes it back.
 - **After**: *Staged selected changes in <path>* / *Unstaged selected changes in <path>* (*Staged hunk in <path>*);
   the same diff is read again without those lines and closes when nothing is left.
-- **Refuses**: with nothing changed and the diff read again, lines that are not there any more: *Nothing was staged:
+- **Refuses**: with nothing changed and the diff read again, lines that are not there any more, a file saved meanwhile
+  wherever it changed, and before the diff is read again a second click on the same block of changes, or a discard and
+  then a stage: *Nothing was staged:
   '<path>' changed since its changes were read. They are shown again: choose the lines again.*; one of the two lines of
   a symbolic link: *Nothing was staged: '<path>' is a symbolic link, which leads to one place: choose the whole hunk.*
   The buttons and the menu entries of the whole diff are off, with the reason, when it shows what the file's `textconv`
@@ -421,6 +423,7 @@ rest where it is.
   `lines_keep_their_bytes.rs::changes_stage_lines__a_name_like_a_pattern_names_one_file`,
   `lines_keep_their_bytes.rs::changes_stage_lines__a_file_changed_since_the_diff_was_drawn_is_refused`,
   `lines_keep_their_bytes.rs::changes_stage_lines__two_quick_clicks_both_work`,
+  `lines_keep_their_bytes.rs::changes_stage_lines__the_lines_of_a_copy_are_its_own`,
   `crates/ctrlgit-core/tests/patches_keep_their_bytes.rs::a_patch_is_made_in_one_place`,
   `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::changes_stage_lines__e2e_a_file_not_utf8_keeps_its_bytes`,
   `app/e2e_tests/diffs.rs::changes_stage_lines__e2e_off_with_the_reason_when_the_diff_is_converted`,
@@ -484,6 +487,8 @@ Throws away only the selected lines (or one hunk) of the working-tree file.
 - **Tested by**: `ctrlgit-core/tests/held_files.rs::changes_discard_hunk__a_failed_filter_keeps_the_file`,
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__takes_the_one_clicked_of_the_equal_ones`,
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__what_was_not_shown_is_never_discarded`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__another_action_since_is_refused`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_new_file_staged_since_is_not_deleted`,
   `tests/permissions_kept.rs::changes_discard_lines__the_file_keeps_its_permissions`,
   `ctrlgit-ui/src/app/e2e_tests/diffs.rs::changes_discard_lines__e2e_a_file_changed_since_is_refused_and_shown_again`,
   `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
@@ -507,8 +512,8 @@ Acceptance:
 The patch `git apply` takes to stage, unstage or discard exactly the lines selected in a diff.
 
 - **Kind**: Derivation
-- **Function**: private to `ctrlgit_core::ops::apply_picked_lines`: `patch_of(diff, path, lines, action, mode_of_new) ->
-  Option<Vec<u8>>` (`crates/ctrlgit-core/src/ops/picked_lines.rs`), from the change read again in the file's bytes,
+- **Function**: private to `ctrlgit_core::ops::apply_picked_lines`: `patch_of(diff, path, lines, orders, action, mode_of_new)
+  -> Option<Vec<u8>>` (`crates/ctrlgit-core/src/ops/picked_lines.rs`), from the change read again in the file's bytes,
   never from the text shown.
 - **Implemented in**: `crates/ctrlgit-core/src/ops/picked_lines.rs`; every `git apply` of a patch CtrlGit makes has the
   options of its `own_apply`.

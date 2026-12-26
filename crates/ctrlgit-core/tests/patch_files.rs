@@ -1167,6 +1167,13 @@ fn changes_save_version_as__a_pointer_is_never_saved_for_its_file() {
         "{why}"
     );
     assert_eq!(fs::read_to_string(&out).unwrap(), "mine\n");
+    // Tracked by Git LFS in that version, not any more now.
+    let git = repo.git(&["--version"]);
+    let version = ctrlgit_core::ops::parse_git_version(&git).unwrap();
+    repo.write(".gitattributes", "\n");
+    if version >= (2, 40, 0) {
+        save("art.psd").unwrap_err();
+    }
     save("example.txt").unwrap();
     assert_eq!(fs::read_to_string(&out).unwrap(), pointer('1'));
 }

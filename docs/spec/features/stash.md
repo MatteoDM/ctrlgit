@@ -242,11 +242,11 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
 - **Asks**: nothing from the menu and the palette; the dialog asks its message.
 - **Reads**: `git status --porcelain=v1 -z --untracked-files=no --ignore-submodules=all --no-renames`: the files with
   changes both staged and not. Git takes the staged change back from such a file with `git apply -R`, in the first block
-  that looks like it; with Git 2.38 or newer CtrlGit looks for a change whose block is there more than once
-  (`ops/twin_blocks.rs`).
+  that looks like it; with Git 2.38 or newer CtrlGit looks for a change whose block is there more than once, or was
+  touched since (`ops/twin_blocks.rs`).
 - **Plan**: `git stash push --staged -m "CtrlGit staged stash"` (the dialog: `git stash push --staged [-m <message>]`).
-  With such a block, the same stash step by step: `git merge-tree --write-tree` says what the file is without the staged
-  change; `git write-tree` and two `git commit-tree` make the stash; `git apply` changes the files, at the exact place;
+  With such a block, the same stash step by step: `git merge-tree --write-tree`, as text whatever `merge=` says, gives the
+  file without the staged change; `git write-tree` and two `git commit-tree` make the stash; `git apply` changes the files, at the exact place;
   `git stash store`, then `git reset -q`.
 - **Thread**: background (`run_git_action_async`, cancellable; the dialog's as a queued job).
 - **Danger**: None: the staged changes are saved, nothing else is touched; the would-delete question is never asked.
@@ -263,7 +263,8 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
   call only: no test runs the menu entry or the palette command),
   `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__the_same_line_elsewhere_stays`,
   `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__changes_that_clash_are_refused_before_anything`,
-  `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_change_with_one_place_is_gits_own_stash`.
+  `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_change_with_one_place_is_gits_own_stash`,
+  `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_merge_attribute_does_not_put_the_lines_back`.
 - **Differs**: as `stash.save`, offered by the palette while files are in conflict
   (`crates/ctrlgit-ui/src/modals/command_palette.rs:998`).
 
@@ -451,10 +452,11 @@ time.
 - **Offered when**: the inspector shows a stash.
 - **Plan**: the file's patch: `git diff-tree -p --binary --full-index --no-commit-id --no-renames <stash>^1 <stash> --
   ':(literal)<path>'` (an untracked file: `--root <stash>^3`); then `git apply --whitespace=nowarn
-  --no-ignore-whitespace -` (a file the stash added: with `--index`). When the block it changes is not in the file, and in
-  the version it was made from, exactly once, `git merge-tree --write-tree` merges it first, as `git stash apply` does
-  (Git 2.38 or newer), and the patch is of what the merge gives; where the two clash, the file is left in conflict. With
-  an older Git, when it does not apply, `git apply --3way -`, then, only when it applied (cleanly or with conflicts)
+  --no-ignore-whitespace -` (a file the stash added: with `--index`). When a block it changes is not exactly once in the
+  file and in the version it was made from, untouched between the two, or `git apply` refuses it, `git merge-tree
+  --write-tree` merges it, as `git stash apply` does (Git 2.38 or newer), and the patch is of what the merge gives; where
+  the two clash, the file is left in conflict, its three versions with their permissions, and `git rerere` runs. With an
+  older Git, or a file gone from the disk, when it does not apply, `git apply --3way -`, which stages what it merges, then, only when it applied (cleanly or with conflicts)
   and with no operation in progress and nothing unmerged before it, `git update-index --clear-resolve-undo`: a 3-way
   merge that refuses keeps the record of a resolution not committed yet, for `conflict.restart`.
 - **Thread**: background, a queued job of the repository.
@@ -470,6 +472,9 @@ time.
 - **Tested by**: `ctrlgit-core/tests/held_files.rs::stash_apply_file__a_file_git_cannot_write_is_as_it_was`,
   `ctrlgit-core/tests/twin_blocks.rs::stash_apply_file__the_change_goes_where_git_stash_apply_puts_it`,
   `ctrlgit-core/tests/twin_blocks.rs::stash_apply_file__generated_files_of_twin_blocks_match_git_stash_apply`,
+  `ctrlgit-core/tests/twin_blocks.rs::stash_apply_file__a_block_that_is_there_once_may_be_another`,
+  `ctrlgit-core/tests/twin_blocks.rs::stash_apply_file__a_file_with_crlf_in_git_is_not_another_file`,
+  `ctrlgit-core/tests/twin_blocks.rs::stash_apply_file__a_conflict_has_the_three_versions_with_their_permissions`,
   `ctrlgit-core/tests/lines_keep_their_bytes.rs::stash_apply_file__the_settings_of_git_apply_change_no_line`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_brings_back_one_file_and_keeps_the_stash`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_refuses_local_changes_in_the_way`,

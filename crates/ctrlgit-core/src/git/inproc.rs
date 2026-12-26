@@ -1549,6 +1549,13 @@ pub(crate) fn shown_converted(root: &str, path: &str) -> InprocResult<bool> {
         }))
 }
 
+/// Whether the index has `path`.
+pub(crate) fn is_tracked(root: &str, path: &str) -> InprocResult<bool> {
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    Ok(index.entry_range(path.as_bytes().as_bstr()).is_some())
+}
+
 /// Whether git takes a file's executable bit from the disk (`core.fileMode`).
 pub(crate) fn executable_bit_counts(root: &str) -> InprocResult<bool> {
     Ok(open(root)?
@@ -1819,6 +1826,15 @@ fn blob_diff(
         }
     }
 
+    // The blob the file on disk would be, as git says: it tells whether the file is the one shown.
+    let new = match (new, prepared.new.data.as_slice()) {
+        (Some((id, mode)), Some(data)) if id.is_null() => {
+            let hash = repo.object_hash();
+            let id = gix::objs::compute_hash(hash, gix::objs::Kind::Blob, data).map_err(err)?;
+            Some((id, mode))
+        }
+        _ => new,
+    };
     let mut out = file_header(repo, path, old, new).into_bytes();
     match prepared.operation {
         Operation::SourceOrDestinationIsBinary => {
@@ -3028,6 +3044,22 @@ pub(crate) fn unified_hunks(
     UnifiedDiff::new(&diff, &input, sink, ContextSize::symmetrical(context))
         .consume()
         .map_err(err)
+}
+
+/// The lines (from 0) that changed between two versions of a file, in each of them, in order.
+pub(crate) fn changed_ranges(
+    old: &[u8],
+    new: &[u8],
+) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let input = gix::diff::blob::InternedInput::new(
+        gix::diff::blob::sources::byte_lines(old),
+        gix::diff::blob::sources::byte_lines(new),
+    );
+    let lines = |range: std::ops::Range<u32>| range.start as usize..range.end as usize;
+    Diff::compute(gix::diff::blob::Algorithm::Histogram, &input)
+        .hunks()
+        .map(|hunk| (lines(hunk.before), lines(hunk.after)))
+        .collect()
 }
 
 /// The hunks between two versions of a file, with `context` lines around each change.

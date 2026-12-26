@@ -388,9 +388,18 @@ pub fn save_file_at_revision(
     }
     let bytes = git_exec_bytes(root, &["cat-file", "--filters", &format!("{rev}:{path}")])?;
     if crate::repo::lfs_pointer_oid(&bytes).is_some() {
-        let args = ["check-attr", "-z", "filter", "--", path];
-        let filter = git_exec(root, &args)?;
-        if filter.split('\0').nth(2) == Some("lfs") {
+        // Tracked by Git LFS now, or in that version (Git 2.40 reads the attributes of one).
+        let in_it = format!("--source={rev}");
+        let in_it = super::replay::git_version(root)
+            .is_some_and(|(major, minor, _)| (major, minor) >= (2, 40))
+            .then_some(in_it.as_str());
+        let by_lfs = |source: Option<&str>| {
+            let mut args = vec!["check-attr", "-z"];
+            args.extend(source);
+            args.extend(["filter", "--", path]);
+            git_exec(root, &args).is_ok_and(|filter| filter.split('\0').nth(2) == Some("lfs"))
+        };
+        if by_lfs(None) || in_it.is_some_and(|source| by_lfs(Some(source))) {
             return Err(AppError::Refused(format!(
                 "Nothing was saved: Git gave the Git LFS pointer of '{path}', not its content. Git LFS is \
                  not installed for this repository, or is set not to download files (--skip-smudge)."

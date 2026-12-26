@@ -36,6 +36,17 @@ pub(crate) fn merge_tree(
     ours: &str,
     theirs: &str,
 ) -> AppResult<(String, Vec<String>)> {
+    merge_tree_env(root, base, ours, theirs, &[])
+}
+
+/// [`merge_tree`] with extra environment variables.
+pub(crate) fn merge_tree_env(
+    root: &str,
+    base: Option<&str>,
+    ours: &str,
+    theirs: &str,
+    env: &[(&str, &str)],
+) -> AppResult<(String, Vec<String>)> {
     not_an_option(ours, "revision")?;
     not_an_option(theirs, "revision")?;
     let base_arg = base.map(|base| format!("--merge-base={base}"));
@@ -48,7 +59,7 @@ pub(crate) fn merge_tree(
     ];
     args.extend(base_arg.as_deref());
     args.extend([ours, theirs]);
-    let output = git_exec(root, &args)?;
+    let output = git_exec_env(root, &args, env)?;
     let mut fields = output.split('\0');
     let tree = fields.next().unwrap_or_default().trim().to_string();
     if tree.is_empty() || !tree.bytes().all(|b| b.is_ascii_hexdigit()) {

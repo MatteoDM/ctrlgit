@@ -437,7 +437,8 @@ fn every_git_apply_that_writes_files_holds_them_first() {
                     .filter_map(|start| text[..at].rfind(start))
                     .max()
                     .unwrap_or(0);
-                if reads {
+                // What writes the options calls nothing: who calls it does.
+                if reads || text[start..at].contains("fn own_apply") {
                     continue;
                 }
                 let end = at + text[at..].find("\n}\n").unwrap_or(0);

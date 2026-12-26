@@ -25,11 +25,11 @@ pub fn line_hunks(before: &str, after: &str) -> Vec<LineHunk> {
         .collect()
 }
 
-struct Lines<'a>(&'a [&'a str]);
+struct Lines<'a>(&'a [&'a [u8]]);
 
 impl<'a> gix::diff::blob::TokenSource for Lines<'a> {
-    type Token = &'a str;
-    type Tokenizer = std::iter::Copied<std::slice::Iter<'a, &'a str>>;
+    type Token = &'a [u8];
+    type Tokenizer = std::iter::Copied<std::slice::Iter<'a, &'a [u8]>>;
     fn tokenize(&self) -> Self::Tokenizer {
         self.0.iter().copied()
     }
@@ -62,7 +62,24 @@ fn is_counted_line(line: &str) -> bool {
 /// [`hide_trim_whitespace_changes`], with where each shown line comes from in `diff`, so that
 /// lines selected in what is shown can be staged, unstaged or discarded from `diff` itself.
 pub fn hide_trim_whitespace_changes_mapped(diff: &str) -> (String, HiddenWhitespaceMap) {
+    hide_trim_whitespace_changes_of(diff, None)
+}
+
+/// [`hide_trim_whitespace_changes_mapped`] of a diff whose text is not what git gave: with `bytes`, which
+/// is, two lines are equal when their bytes are. Read as UTF-8, `perch\xe9` and `perch\xe8` are drawn alike.
+pub fn hide_trim_whitespace_changes_of(
+    diff: &str,
+    bytes: Option<&[u8]>,
+) -> (String, HiddenWhitespaceMap) {
     let lines: Vec<&str> = diff.split_inclusive('\n').collect();
+    let bytes: Option<Vec<&[u8]>> = bytes
+        .map(|bytes| bytes.split_inclusive(|byte| *byte == b'\n').collect())
+        .filter(|bytes: &Vec<&[u8]>| bytes.len() == lines.len());
+    // A line without its marker and the whitespace at its ends.
+    let trimmed = |at: usize| match &bytes {
+        Some(bytes) => bytes[at].get(1..).unwrap_or_default().trim_ascii(),
+        None => lines[at][1..].trim().as_bytes(),
+    };
     let mut out = String::with_capacity(diff.len());
     let mut map: HiddenWhitespaceMap = Vec::new();
     let mut at = 0;
@@ -118,11 +135,11 @@ pub fn hide_trim_whitespace_changes_mapped(diff: &str) -> (String, HiddenWhitesp
                 })
                 .collect();
             let raw_of = |index: usize| raw_index[index - start];
-            let removed: Vec<&str> = lines[start..middle].iter().map(|l| l[1..].trim()).collect();
+            let removed: Vec<&[u8]> = (start..middle).map(trimmed).collect();
             let added_at: Vec<usize> = (middle..at)
                 .filter(|&i| lines[i].starts_with('+'))
                 .collect();
-            let added: Vec<&str> = added_at.iter().map(|&i| lines[i][1..].trim()).collect();
+            let added: Vec<&[u8]> = added_at.iter().map(|&i| trimmed(i)).collect();
             let input = InternedInput::new(Lines(&removed), Lines(&added));
             let block = Diff::compute(Algorithm::Myers, &input);
             // Between the changes, the lines are equal once trimmed: one context line each.
@@ -260,5 +277,19 @@ mod tests {
                 after: 1..2
             }]
         );
+    }
+
+    /// Two letters that are not UTF-8 are drawn alike: a change of one is a change.
+    #[test]
+    fn a_change_of_bytes_drawn_alike_is_not_hidden() {
+        let bytes = b"--- a/f\n+++ b/f\n@@ -1,2 +1,2 @@\n-caf\xe9\n-  tea\n+caf\xe8\n+tea\n";
+        let text = String::from_utf8_lossy(bytes).into_owned();
+        let (shown, map) = hide_trim_whitespace_changes_of(&text, Some(bytes));
+        assert!(
+            shown.contains("-caf\u{fffd}\n+caf\u{fffd}\n tea\n"),
+            "{shown}"
+        );
+        assert_eq!(map, [[Some((0, 0)), Some((0, 2)), None]]);
+        assert!(!hide_trim_whitespace_changes(&text).contains("@@"));
     }
 }

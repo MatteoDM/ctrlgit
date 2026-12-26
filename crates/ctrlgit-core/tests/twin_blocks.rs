@@ -229,25 +229,6 @@ fn stash_apply_file__generated_files_of_twin_blocks_match_git_stash_apply() {
                 assert_eq!(repo.read("c.yml"), git, "{what}");
                 applied += 1;
             }
-            // A block there once, moved: `git stash apply` leaves a conflict where its place is certain.
-            None if ours == Ok(false) => {
-                let level = |(name, level)| {
-                    (
-                        name,
-                        if name == names[changed] {
-                            "debug"
-                        } else {
-                            level
-                        },
-                    )
-                };
-                let want: Vec<_> = now.iter().copied().map(level).collect();
-                assert_eq!(
-                    repo.read("c.yml"),
-                    format!("{}\n", entries(&want)),
-                    "{what}"
-                );
-            }
             // As the conflict git leaves, to resolve in the merge tool.
             None => {
                 assert_eq!(ours, Ok(true), "{what}\n{before}\n{}", repo.read("c.yml"));
@@ -287,6 +268,141 @@ fn stash_apply_file__a_clash_over_uncommitted_changes_is_refused() {
     );
     assert_eq!(repo.read("c.yml"), mine);
     assert_eq!(repo.git(&["ls-files", "-u"]), "");
+}
+
+/// The block is there once, but another one: two entries swapped, or a copy of the one the stash changed,
+/// itself changed since. As `git stash apply`, a conflict, not a change in the other.
+#[test]
+fn stash_apply_file__a_block_that_is_there_once_may_be_another() {
+    // Near the top of the entry: at the top of the file its block starts the file.
+    let entry = |name: &str, up: &str, last: &str| {
+        format!(
+            "{name}:\n  image: x\n  net: y\n  up: {up}\n  level: i\n  a: 1\n  b: 2\n  c: {last}\n\n"
+        )
+    };
+    let (a, b) = (entry("a", "yes", "3"), entry("b", "yes", "3"));
+    let log = |name: &str, last: &str| {
+        format!("fn {name}\n  1\n  2\n  3\n  4\n  5\n  6\n  7\n  {last}\nend\n")
+    };
+    for (name, before, change, now) in [
+        (
+            "swapped",
+            format!("{a}{b}"),
+            ("yes", "no"),
+            format!("{b}{a}"),
+        ),
+        (
+            "copied",
+            log("a", "8"),
+            ("  5\n", "  five\n"),
+            format!(
+                "{}{}",
+                log("copy", "8"),
+                log("a", "8").replace("  4\n", "  4\n  new\n")
+            ),
+        ),
+    ] {
+        let repo = Repo::new(&format!("another_{name}"));
+        repo.commit("c.yml", &before);
+        repo.write("c.yml", &before.replacen(change.0, change.1, 1));
+        repo.git(&["stash", "-q"]);
+        repo.commit("c.yml", &now);
+        let git = repo
+            .run(&["stash", "apply", "-q"])
+            .map(|_| repo.read("c.yml"));
+        repo.git(&["reset", "-q", "--hard"]);
+        let ours = repo
+            .apply("c.yml")
+            .map(|clash| (!clash).then(|| repo.read("c.yml")));
+        assert_eq!(ours, Ok(git), "{name}");
+    }
+}
+
+/// Saved in git with `\r\n` where git would take them away (`core.autocrlf`): git leaves such a file alone.
+#[test]
+fn stash_apply_file__a_file_with_crlf_in_git_is_not_another_file() {
+    for (key, value) in [("core.autocrlf", "true"), ("core.autocrlf", "input")] {
+        let repo = Repo::new(&format!("crlf_in_git_{value}"));
+        let crlf = |levels: &[(&str, &str)]| entries(levels).replace('\n', "\r\n");
+        repo.commit(
+            "c.yml",
+            &crlf(&[("a", "info"), ("b", "info"), ("c", "info")]),
+        );
+        repo.git(&["config", key, value]);
+        repo.write(
+            "c.yml",
+            &crlf(&[("a", "info"), ("b", "debug"), ("c", "info")]),
+        );
+        repo.git(&["stash", "-q"]);
+        assert_eq!(repo.apply("c.yml"), Ok(false), "{value}");
+        let want = crlf(&[("a", "info"), ("b", "debug"), ("c", "info")]);
+        assert_eq!(repo.read("c.yml"), want, "{value}");
+        repo.git(&["reset", "-q", "--hard"]);
+        // Staged in one entry, and another edited.
+        repo.write("c.yml", &want);
+        repo.git(&["add", "-A"]);
+        repo.write("c.yml", &format!("# mine\r\n{want}"));
+        stash_push(repo.root(), None, true, Some("m")).unwrap();
+        let left = crlf(&[("a", "info"), ("b", "info"), ("c", "info")]);
+        assert_eq!(repo.read("c.yml"), format!("# mine\r\n{left}"), "{value}");
+        repo.nothing_left();
+    }
+}
+
+/// A file git does not merge (`-merge`): in conflict, with its three versions and their permissions.
+#[test]
+fn stash_apply_file__a_conflict_has_the_three_versions_with_their_permissions() {
+    let repo = Repo::new("stages");
+    repo.git(&["config", "core.fileMode", "false"]);
+    repo.git(&["config", "rerere.enabled", "true"]);
+    repo.commit(".gitattributes", "lock.yml -merge\n");
+    for path in ["lock.yml", "c.yml"] {
+        repo.git(&["checkout", "-q", "-B", "main"]);
+        repo.commit(path, &entries(&[("a", "info"), ("b", "info")]));
+        repo.write(path, &entries(&[("a", "debug"), ("b", "info")]));
+        repo.git(&["update-index", "--chmod=+x", path]);
+        repo.git(&["stash", "-q"]);
+        repo.commit(path, &entries(&[("a", "warn"), ("b", "info")]));
+        let mine = repo.read(path);
+        assert_eq!(repo.apply(path), Ok(true), "{path}");
+        let stages = repo.git(&["ls-files", "-u", "--", path]);
+        let modes: Vec<&str> = stages.lines().map(|line| &line[..6]).collect();
+        assert_eq!(modes, ["100644", "100644", "100755"], "{path}: {stages}");
+        match path {
+            "lock.yml" => assert_eq!(repo.read(path), mine),
+            _ => {
+                assert!(repo.read(path).contains("<<<<<<< ours"));
+                let kept = repo.git(&["rerere", "status"]);
+                assert_eq!(kept, "c.yml\n", "rerere knows the conflict");
+            }
+        }
+        repo.git(&["reset", "-q", "--hard"]);
+    }
+}
+
+/// Merged with what came since, a private file stays private and nothing is staged.
+#[cfg(unix)]
+#[test]
+fn stash_apply_file__a_file_merged_keeps_its_permissions_and_is_not_staged() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("merged_private");
+    let private = || {
+        let file = repo.0.join(".env");
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    repo.commit(".env", "one\ntwo\nthree\nfour\n");
+    repo.write(".env", "one\nTWO\nthree\nfour\n");
+    repo.git(&["stash", "-q"]);
+    repo.commit(".env", "zero\none\ntwo\nthree\nfour\n");
+    private();
+    assert_eq!(repo.apply(".env"), Ok(false));
+    assert_eq!(repo.read(".env"), "zero\none\nTWO\nthree\nfour\n");
+    assert_eq!(repo.git(&["status", "--porcelain"]), " M .env\n");
+    let mode = std::fs::metadata(repo.0.join(".env"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
 }
 
 const LINES: &str = "h1\nh2\nh3\nh4\nh5\nfn a\n  x\nend\nfn b\n  x\nend\n";
@@ -369,4 +485,64 @@ fn stash_save_staged__a_change_with_one_place_is_gits_own_stash() {
     assert_eq!(repo.read("c.txt"), LINES);
     assert_eq!(repo.read("d.txt"), "1\n2\n3\n4\n5\n6\n7\neight\n9\n");
     assert_eq!(repo.git(&["status", "--porcelain"]), " M d.txt\n");
+}
+
+/// `merge=union` keeps the lines of both sides, `merge=ours` one: neither takes a change away.
+#[test]
+fn stash_save_staged__a_merge_attribute_does_not_put_the_lines_back() {
+    for driver in ["union", "ours"] {
+        let repo = Repo::new(&format!("staged_{driver}"));
+        repo.git(&["config", "merge.ours.driver", "true"]);
+        repo.commit(".gitattributes", &format!("*.txt merge={driver}\n"));
+        repo.commit("c.txt", "name=x\nport=1\nend\n");
+        repo.write("c.txt", "name=x\nport=2\nend\n");
+        repo.git(&["add", "-A"]);
+        let mine = "name=mine\nport=2\nend\n";
+        repo.write("c.txt", mine);
+        match stash_push(repo.root(), None, true, Some("m")) {
+            Ok(()) => assert_eq!(repo.read("c.txt"), "name=mine\nport=1\nend\n", "{driver}"),
+            Err(why) => {
+                assert!(why.to_string().starts_with("Nothing was stashed"), "{why}");
+                assert_eq!(repo.read("c.txt"), mine, "{driver}");
+                assert_eq!(repo.git(&["stash", "list"]), "");
+            }
+        }
+        repo.commit("c.txt", LINES);
+        let staged = LINES.replacen("  x\n", "  x\n  log\n", 1);
+        repo.write("c.txt", &staged);
+        repo.git(&["add", "-A"]);
+        // The same line in the other function, and what is above gone.
+        let mine = staged
+            .replace("h2\nh3\nh4\nh5\n", "")
+            .replace("fn b\n  x\n", "fn b\n  x\n  log\n");
+        repo.write("c.txt", &mine);
+        stash_push(repo.root(), None, true, Some("m")).unwrap();
+        assert_eq!(
+            repo.read("c.txt"),
+            mine.replacen("  log\n", "", 1),
+            "{driver}"
+        );
+    }
+}
+
+/// The permission staged with the lines goes with them.
+#[cfg(unix)]
+#[test]
+fn stash_save_staged__a_staged_permission_goes_back_too() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("staged_mode");
+    repo.commit("c.txt", LINES);
+    let file = repo.0.join("c.txt");
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let staged = LINES.replacen("  x\n", "  x\n  log\n", 1);
+    repo.write("c.txt", &staged);
+    repo.git(&["add", "-A"]);
+    let mine = staged
+        .replace("h2\nh3\nh4\nh5\n", "")
+        .replace("fn b\n  x\n", "fn b\n  x\n  log\n");
+    repo.write("c.txt", &mine);
+    stash_push(repo.root(), None, true, Some("m")).unwrap();
+    assert_eq!(repo.read("c.txt"), mine.replacen("  log\n", "", 1));
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o644, "{:o}", mode);
 }

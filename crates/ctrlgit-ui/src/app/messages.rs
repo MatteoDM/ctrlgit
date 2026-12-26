@@ -759,8 +759,10 @@ impl CtrlGitApp {
                     let diff: std::sync::Arc<str> = if self.config.diff_ignore_trim_whitespace
                         && self.inspector_state.conflict_editor.is_none()
                     {
-                        let (shown, map) =
-                            ctrlgit_core::text_diff::hide_trim_whitespace_changes_mapped(&diff);
+                        let (shown, map) = ctrlgit_core::text_diff::hide_trim_whitespace_changes_of(
+                            &diff,
+                            self.diff_bytes.as_deref(),
+                        );
                         let shown: std::sync::Arc<str> = shown.into();
                         self.diff_whitespace_hidden = Some((shown.clone(), diff.into(), map));
                         shown

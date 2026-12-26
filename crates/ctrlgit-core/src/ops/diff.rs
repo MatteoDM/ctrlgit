@@ -102,7 +102,7 @@ fn change_diff(root: &str, source: &DiffSource, file: &FileChange) -> AppResult<
     if let Some(old_path) = file.old_path.as_deref() {
         // Read by git (the in-process reader looks a path up under one name), never cached:
         // the same commits list the new name as an added file where renames aren't detected.
-        return renamed_file_diff_cli(root, source, old_path, &file.path);
+        return renamed_file_diff_cli(root, source, old_path, file);
     }
     let (file_path, status) = (file.path.as_str(), file.status.as_str());
     use crate::git::inproc_cache;
@@ -245,6 +245,16 @@ fn worktree_diff_bytes(
     file_diff_cli_bytes(root, source, file_path, status, reading).map(|diff| (diff, true))
 }
 
+/// The status of `file` as it was listed, but of a new file some lines of which were put in the index since:
+/// its changes are what is not there, not the whole file.
+fn status_now<'a>(root: &str, file: &'a FileChange) -> &'a str {
+    use crate::git::inproc;
+    let staged_since = file.status == "?"
+        && inproc::enabled()
+        && inproc::is_tracked(root, &file.path).unwrap_or(false);
+    if staged_since { "A" } else { &file.status }
+}
+
 /// The changes of `file` its lines are staged, unstaged or discarded from, read again in the bytes of
 /// the file: `source` is [`DiffSource::Unstaged`] or [`DiffSource::Staged`].
 pub(super) fn diff_for_lines(
@@ -252,25 +262,17 @@ pub(super) fn diff_for_lines(
     source: &DiffSource,
     file: &FileChange,
 ) -> AppResult<Vec<u8>> {
-    use crate::git::inproc::{self, WorktreeDiff};
+    use crate::git::inproc;
     let reading = Reading::FOR_LINES;
     inproc::config_checked_once(|| {
         if let Some(old_path) = file.old_path.as_deref() {
-            return renamed_file_diff_cli_bytes(root, source, old_path, &file.path, reading);
+            return renamed_file_diff_cli_bytes(root, source, old_path, file, reading);
         }
-        // Another click may have put some lines of a new file in the index since it was listed.
-        let status = file.status.as_str();
-        if status == "?" && inproc::enabled() {
-            let which = WorktreeDiff::Unstaged;
-            match inproc::worktree_file_diff_bytes(root, which, &file.path, reading.context) {
-                Ok(diff) if !diff.is_empty() => return Ok(diff),
-                Ok(_) => {}
-                Err(_) => {
-                    let diff = file_diff_cli_bytes(root, source, &file.path, "", reading)?;
-                    if !diff.is_empty() {
-                        return Ok(diff);
-                    }
-                }
+        let mut status = status_now(root, file);
+        if status == "?" && !inproc::enabled() {
+            let args = ["ls-files", "-z", "--", &only(&file.path)];
+            if !git_exec_bytes(root, &args)?.is_empty() {
+                status = "A";
             }
         }
         worktree_diff_bytes(root, source, &file.path, status, reading).map(|(diff, _)| diff)
@@ -330,10 +332,10 @@ pub fn read_shown_diff(
         let reading = Reading::shown();
         let (bytes, by_git) = match file.old_path.as_deref() {
             Some(old) => (
-                renamed_file_diff_cli_bytes(root, source, old, &file.path, reading)?,
+                renamed_file_diff_cli_bytes(root, source, old, file, reading)?,
                 true,
             ),
-            None => worktree_diff_bytes(root, source, &file.path, &file.status, reading)?,
+            None => worktree_diff_bytes(root, source, &file.path, status_now(root, file), reading)?,
         };
         // Such a file is always git's to read: a named driver.
         let converted = by_git
@@ -480,7 +482,7 @@ pub fn get_change_diff_in_encoding(
 ) -> AppResult<(String, &'static str)> {
     let reading = Reading::shown();
     let bytes = match file.old_path.as_deref() {
-        Some(old_path) => renamed_file_diff_cli_bytes(root, source, old_path, &file.path, reading)?,
+        Some(old_path) => renamed_file_diff_cli_bytes(root, source, old_path, file, reading)?,
         None => file_diff_cli_bytes(root, source, &file.path, &file.status, reading)?,
     };
     Ok(crate::encoding::decode_diff(&bytes, encoding))
@@ -509,30 +511,31 @@ fn push_diff_revisions<'a>(args: &mut Vec<&'a str>, source: &'a DiffSource) {
     }
 }
 
-/// The diff of a file renamed from `old_path` to `new_path`, as one change: `git diff -M`
+/// The diff of `file`, renamed or copied from `old_path`, as one change: `git diff -M` (`-C`)
 /// limited to both names pairs them.
 fn renamed_file_diff_cli(
     root: &str,
     source: &DiffSource,
     old_path: &str,
-    new_path: &str,
+    file: &FileChange,
 ) -> AppResult<String> {
-    renamed_file_diff_cli_bytes(root, source, old_path, new_path, Reading::shown()).map(lossy_utf8)
+    renamed_file_diff_cli_bytes(root, source, old_path, file, Reading::shown()).map(lossy_utf8)
 }
 
 fn renamed_file_diff_cli_bytes(
     root: &str,
     source: &DiffSource,
     old_path: &str,
-    new_path: &str,
+    file: &FileChange,
     reading: Reading,
 ) -> AppResult<Vec<u8>> {
     let (context, textconv) = reading.flags();
-    let (old, new) = (only(old_path), only(new_path));
+    let (old, new) = (only(old_path), only(&file.path));
+    let copied = file.status.starts_with('C');
     let mut args = vec![
         "diff",
         &context,
-        "-M",
+        if copied { "-C" } else { "-M" },
         "--no-color",
         "--no-ext-diff",
         "--submodule=short",
@@ -540,7 +543,12 @@ fn renamed_file_diff_cli_bytes(
     args.extend(textconv);
     push_diff_revisions(&mut args, source);
     args.extend(["--", &old, &new]);
-    git_exec_bytes(root, &args)
+    let diff = git_exec_bytes(root, &args)?;
+    // git finds a copy of a file that changed too, whose own change comes with it.
+    match copied {
+        true => Ok(super::picked_lines::section_of_the_copy(&diff).to_vec()),
+        false => Ok(diff),
+    }
 }
 
 pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
@@ -712,7 +720,7 @@ pub fn get_compare_change_diff(
                 from: base.to_string(),
                 to: target.to_string(),
             };
-            renamed_file_diff_cli(root, &source, old_path, &file.path)
+            renamed_file_diff_cli(root, &source, old_path, file)
         }
         None => get_compare_file_diff(root, base, target, &file.path),
     }

@@ -577,7 +577,10 @@ pub fn checkout_with_autostash<T>(
     // when it did, else what became of them.
     let not_applied_again = |after: bool| {
         let popped = pop_autostash_of(root, &id);
-        permissions.put_back();
+        // Only of the files that came back.
+        if matches!(popped, Ok(_) | Err(PopFailed::Conflicts)) {
+            permissions.put_back();
+        }
         let e = popped.err()?;
         Some(match e {
             PopFailed::Gone => gone(),

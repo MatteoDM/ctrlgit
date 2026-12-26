@@ -444,6 +444,8 @@ fn git_is_at_least(major: u32, minor: u32) -> bool {
     *version >= (major, minor)
 }
 
+/// The blocks pair otherwise once some of their lines are staged: the second click waits for the new diff.
+const SAME_BLOCK: &str = "a second click on the same block, refused";
 const REFUSED: &str = "refused, nothing changed";
 
 /// One case: `Err` says what is wrong, `Ok` what it was (`None`: no line to pick).
@@ -624,19 +626,22 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
         true => dice.below(diff.hunks.len() + 1),
         false => diff.hunks.len(),
     };
-    let (first, second): (Picked, Picked) =
-        picked.iter().partition(|(hunk, _)| *hunk < second_from);
+    // Or on two lines of one block of changes, where only the rows say which goes where.
+    let same_block = side_by_side && !whole && dice.chance(30);
+    let (first, second): (Picked, Picked) = picked.iter().partition(|(hunk, _)| match same_block {
+        true => dice.chance(50),
+        false => *hunk < second_from,
+    });
     let clicks: Vec<PickedLines> = [first, second]
         .iter()
         .filter_map(|lines| PickedLines::of_lines(action, &change, bytes.clone(), lines))
         .map(|picked| match side_by_side {
-            true => rows
-                .iter()
-                .enumerate()
-                .fold(picked, |picked, (hunk, rows)| {
-                    let rows: Vec<_> = rows.iter().copied().map(Some).collect();
-                    picked.shown_side_by_side(hunk, &rows)
-                }),
+            true => {
+                let rows = rows
+                    .iter()
+                    .map(|rows| rows.iter().copied().map(Some).collect());
+                picked.shown_side_by_side(rows.enumerate().collect())
+            }
             false => picked,
         })
         .collect();
@@ -685,8 +690,9 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
             let error = error.to_string();
             // In a text full of equal lines the first click may make git pair the others otherwise.
             if number == 1 && error.contains("changed since its changes were read") {
+                let refused = if same_block { SAME_BLOCK } else { REFUSED };
                 return match state() == before {
-                    true => Ok(Some(REFUSED.to_string())),
+                    true => Ok(Some(refused.to_string())),
                     false => Err(told(format!("changed, and said: {error}"))),
                 };
             }

@@ -896,10 +896,10 @@ fn line_endings(text: &str) -> Vec<bool> {
 }
 
 /// `text` (lines ending in `\n`) written with line endings that change only where the edit
-/// did: a line found unchanged in `saved`, the text whose lines ended as `endings` say, keeps its
-/// own; a line the edit wrote takes the ending most of the file has. The lines equal from the top and
-/// from the bottom are the same ones; between them, lines are matched in order, each to the first unused
-/// equal one after the last match: linear in the lines, unlike a full diff.
+/// did: a line of `saved`, the text whose lines ended as `endings` say, that is still there keeps its
+/// own; a line the edit wrote takes the ending most of the file has. Which lines are still there is a diff's
+/// to say (matched by their text alone, an empty line added above took the ending of another one below),
+/// of what is between the lines equal at the top and at the bottom.
 fn with_endings(saved: &str, endings: &[bool], text: &str) -> String {
     let old: Vec<&str> = saved.split_inclusive('\n').collect();
     let new: Vec<&str> = text.split_inclusive('\n').collect();
@@ -907,38 +907,26 @@ fn with_endings(saved: &str, endings: &[bool], text: &str) -> String {
     let top = old.iter().zip(&new).take_while(same).count();
     let below = old[top..].iter().rev().zip(new[top..].iter().rev());
     let bottom = below.take_while(same).count();
-    let most = endings.iter().filter(|crlf| **crlf).count() * 2 >= endings.len();
-    let mut at: std::collections::HashMap<&str, std::collections::VecDeque<usize>> =
-        std::collections::HashMap::new();
-    for (index, line) in old.iter().enumerate().take(old.len() - bottom).skip(top) {
-        at.entry(line).or_default().push_back(index);
+    // For each line of `text`, the one of `saved` it is.
+    let mut was: Vec<Option<usize>> = (0..top).map(Some).collect();
+    let between = |lines: &[&str]| lines[top..lines.len() - bottom].concat();
+    let mut from = top;
+    for change in ctrlgit_core::text_diff::line_hunks(&between(&old), &between(&new)) {
+        was.extend((from..top + change.before.start).map(Some));
+        was.extend(change.after.clone().map(|_| None));
+        from = top + change.before.end;
     }
-    let mut next = 0;
+    was.extend((from..old.len()).map(Some));
+    let most = endings.iter().filter(|crlf| **crlf).count() * 2 >= endings.len();
     let mut out = String::with_capacity(text.len() + text.len() / 16);
-    for (place, line) in new.iter().enumerate() {
+    for (line, was) in new.iter().zip(was) {
         let Some(body) = line.strip_suffix('\n') else {
             out.push_str(line);
             continue;
         };
-        let mut crlf = most;
-        let from_the_end = new.len() - place;
-        let unchanged = match place < top {
-            true => Some(place),
-            false => (from_the_end <= bottom).then(|| old.len() - from_the_end),
-        };
-        if let Some(index) = unchanged {
-            crlf = endings.get(index).copied().unwrap_or(most);
-        } else if let Some(indices) = at.get_mut(line) {
-            while indices.front().is_some_and(|index| *index < next) {
-                indices.pop_front();
-            }
-            if let Some(index) = indices.pop_front() {
-                crlf = endings.get(index).copied().unwrap_or(most);
-                next = index + 1;
-            }
-        }
+        let crlf = was.and_then(|was| endings.get(was).copied());
         out.push_str(body);
-        out.push_str(if crlf { "\r\n" } else { "\n" });
+        out.push_str(if crlf.unwrap_or(most) { "\r\n" } else { "\n" });
     }
     out
 }
@@ -1506,6 +1494,13 @@ mod tests {
                 text.replacen("alpha\n", "alpha\nend\r\n", 1),
             ),
             ("last\n", "last\nalpha\n", format!("{text}alpha\r\n")),
+            // Two edits in one save.
+            (
+                "title\nalpha\nbeta\ngamma\n\nmore\n",
+                "title\n\nalpha\nbeta\ngamma\n\nMORE\n",
+                text.replacen("title\r\n", "title\r\n\r\n", 1)
+                    .replace("more", "MORE"),
+            ),
         ] {
             let mut mixed = CodeEditor::from_text("m.txt", text);
             mixed.text = mixed.text.replacen(from, to, 1);

@@ -97,14 +97,14 @@ impl Held {
     }
 
     /// After git wrote the files: git gives a file it writes again the permissions of a new one.
-    fn keep_permissions(&self) {
+    pub(crate) fn keep_permissions(&self) {
         #[cfg(unix)]
         for (path, before) in &self.files {
             use std::os::unix::fs::PermissionsExt;
             if let Before::File(kept) = before
                 && let Ok(meta) = std::fs::symlink_metadata(kept)
             {
-                super::permissions::as_they_were(&self.root.join(path), meta.permissions().mode());
+                super::permissions::as_they_were(&self.root, path, meta.permissions().mode());
             }
         }
     }
