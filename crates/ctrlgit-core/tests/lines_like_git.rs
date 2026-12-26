@@ -9,6 +9,7 @@
 
 mod common;
 
+use ctrlgit_core::inline_diff::inline_block_diff;
 use ctrlgit_core::ops::{self, LineAction, PickedLines};
 use ctrlgit_core::text_diff::hide_trim_whitespace_changes_mapped;
 use ctrlgit_core::types::{DiffSource, FileChange};
@@ -93,8 +94,9 @@ fn read(diff: &[u8]) -> Diff {
     read
 }
 
-/// The lines of a hunk, each removed one before the added one of its row.
-fn in_rows(lines: &[Line]) -> Vec<usize> {
+/// The lines of a hunk in the order of its rows: each removed line before the added one that looks like
+/// it, or, with `dice`, the rows of a view that pairs them otherwise.
+fn in_rows(lines: &[Line], mut dice: Option<&mut Dice>) -> Vec<usize> {
     let mut rows = Vec::new();
     let mut at = 0;
     while at < lines.len() {
@@ -110,9 +112,29 @@ fn in_rows(lines: &[Line]) -> Vec<usize> {
             at += 1;
             continue;
         }
-        for row in 0..(added - at).max(end - added) {
-            rows.extend([at + row].into_iter().filter(|line| *line < added));
-            rows.extend([added + row].into_iter().filter(|line| *line < end));
+        let text = |range: std::ops::Range<usize>| -> Vec<String> {
+            let lines = lines[range].iter();
+            lines
+                .map(|line| String::from_utf8_lossy(&line.text).into_owned())
+                .collect()
+        };
+        let (old, new) = (text(at..added), text(added..end));
+        let old: Vec<&str> = old.iter().map(String::as_str).collect();
+        let new: Vec<&str> = new.iter().map(String::as_str).collect();
+        let groups = match dice.as_mut() {
+            Some(dice) => vec![
+                (dice.below(old.len() + 1), dice.below(new.len() + 1)),
+                (old.len(), new.len()),
+            ],
+            None => inline_block_diff(&old, &new, false).alignment,
+        };
+        let mut from = (0, 0);
+        for to in groups {
+            for row in 0..(to.0 - from.0).max(to.1 - from.1) {
+                rows.extend(Some(at + from.0 + row).filter(|line| *line < at + to.0));
+                rows.extend(Some(added + from.1 + row).filter(|line| *line < added + to.1));
+            }
+            from = to;
         }
         at = end;
     }
@@ -134,7 +156,13 @@ fn body(line: &[u8]) -> &[u8] {
 
 /// What the choice must give: `from` (the index, or for a discard the file as git stores it) with the
 /// lines picked changed.
-fn expected(from: &[u8], diff: &Diff, picked: &Picked, action: LineAction) -> Vec<Vec<u8>> {
+fn expected(
+    from: &[u8],
+    diff: &Diff,
+    rows: &[Vec<usize>],
+    picked: &Picked,
+    action: LineAction,
+) -> Vec<Vec<u8>> {
     let staging = action == LineAction::Stage;
     let there = if staging { b'-' } else { b'+' };
     let from = split(from);
@@ -143,7 +171,7 @@ fn expected(from: &[u8], diff: &Diff, picked: &Picked, action: LineAction) -> Ve
         let start = if staging { hunk.old } else { hunk.new } - 1;
         out.extend_from_slice(&from[at..start]);
         at = start;
-        for line in in_rows(&hunk.lines) {
+        for &line in &rows[number] {
             let picked = picked.contains(&(number, line));
             let line = &hunk.lines[line];
             if line.kind == b' ' || line.kind == there {
@@ -587,6 +615,10 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
             }
         }
     }
+    let side_by_side = dice.chance(50);
+    let rows: Vec<Vec<usize>> = (diff.hunks.iter())
+        .map(|hunk| in_rows(&hunk.lines, side_by_side.then_some(&mut dice)))
+        .collect();
     // Two clicks one after the other on the diff shown once.
     let second_from = match dice.chance(30) {
         true => dice.below(diff.hunks.len() + 1),
@@ -597,6 +629,16 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
     let clicks: Vec<PickedLines> = [first, second]
         .iter()
         .filter_map(|lines| PickedLines::of_lines(action, &change, bytes.clone(), lines))
+        .map(|picked| match side_by_side {
+            true => rows
+                .iter()
+                .enumerate()
+                .fold(picked, |picked, (hunk, rows)| {
+                    let rows: Vec<_> = rows.iter().copied().map(Some).collect();
+                    picked.shown_side_by_side(hunk, &rows)
+                }),
+            false => picked,
+        })
         .collect();
     if clicks.is_empty() {
         return Ok(None);
@@ -622,7 +664,7 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
         }
         _ => repo.index(path).map_or_else(Vec::new, |(_, text)| text),
     };
-    let want = expected(&from, &diff, &picked, action);
+    let want = expected(&from, &diff, &rows, &picked, action);
     let twin = Repo(PathBuf::from(format!("{}_git", repo.0.display())));
     // `git add -p` has no untracked file, and takes a rename for a new file.
     // git 2.51 is the first whose `-p` counts `diff.context`.

@@ -495,7 +495,8 @@ permissions, may not be the file's bytes, and may be old.
    (`find_again`): the same bytes at the same place of the version the action leaves alone. Not there: refused, and the
    window reads the diff again.
 3. `patch_of` writes the patch of those lines alone, applied forward whatever the action. A run of removed lines and the
-   added lines after it is walked row by row, so what is staged of a row lands where the row is.
+   added lines after it is walked in the rows the side-by-side view shows (`DiffSelectionState::rows_of_hunk`), or as
+   `inline_block_diff` pairs them, so what is staged of a row lands where the row is.
 4. `own_apply` has the options of every `git apply` of a patch CtrlGit makes: `--whitespace=nowarn
    --no-ignore-whitespace`, over the user's `apply.*`. `tests/patches_keep_their_bytes.rs` reads the sources and fails on
    a `git apply` without them, or on a patch written elsewhere; a user's patch file is applied with the user's settings.

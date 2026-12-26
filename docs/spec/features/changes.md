@@ -424,6 +424,7 @@ rest where it is.
   `crates/ctrlgit-core/tests/patches_keep_their_bytes.rs::a_patch_is_made_in_one_place`,
   `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::changes_stage_lines__e2e_a_file_not_utf8_keeps_its_bytes`,
   `app/e2e_tests/diffs.rs::changes_stage_lines__e2e_off_with_the_reason_when_the_diff_is_converted`,
+  `app/e2e_tests/diffs.rs::changes_stage_lines__e2e_side_by_side_a_line_goes_in_its_row`,
   `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
   `tests/ops_workflows_e2e.rs::some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded`,
   `tests/ops_workflows_e2e.rs::stage_and_unstage_individual_hunk_workflow`,
@@ -437,6 +438,8 @@ Acceptance:
       is read as UTF-8 or as `windows-1252`.
 - [ ] Selecting the first of two modified lines and staging gives an index with the new first line followed by the
       old second one.
+- [ ] Side by side, with a line added above two modified ones, staging the row of the first gives an index with the new
+      first line followed by the old second one.
 - [ ] Staging one line of a new untracked file stages the file with that line only; of a script, with mode `100755`.
 - [ ] Of a file that ended in `requests` with no line break, `+pandas` staged alone gives `requests` and `pandas` on two
       lines.
@@ -513,6 +516,8 @@ The patch `git apply` takes to stage, unstage or discard exactly the lines selec
   `src/ops/tests.rs::test_build_selected_patch_new_file`,
   `src/ops/tests.rs::paths_git_would_quote_are_quoted_in_patch_headers`,
   `tests/patches_keep_their_bytes.rs::every_git_apply_of_ctrlgit_has_the_common_options`,
+  `tests/lines_keep_their_bytes.rs::changes_stage_lines__a_line_goes_in_the_row_it_is_seen_in`,
+  `tests/lines_keep_their_bytes.rs::changes_stage_lines__a_hidden_change_keeps_its_row`,
   `tests/ops_workflows_e2e.rs::lines_of_a_file_with_a_tab_in_its_name_are_staged`.
 
 Rules of the result:
@@ -522,8 +527,10 @@ Rules of the result:
 - No selection, or a selection of context lines only, gives `None`.
 - The patch is always applied forward: for an unstage or a discard it is the one that takes the change back (an added
   line of the diff is a removed one of the patch).
-- A run of removed lines and the added lines after it pair up row by row: the k-th removed line with the k-th added
-  one, and the patch keeps that order, so what moves lands where its row is.
+- What is picked of a run of removed lines and the added lines after it lands where its row is. Side by side, the rows
+  are the ones on screen (`PickedLines::shown_side_by_side`), a change of whitespace hidden included; in the unified view
+  each changed line pairs with the one that looks like it (`inline_diff::inline_block_diff`, in order past 20,000
+  characters).
 - An unselected line that is in the version changed (a removed one when staging, an added one otherwise) stays as
   context; the other unselected ones are left out.
 - The header is git's: `diff --git`, and the mode of a file the patch creates or deletes. A file is created or deleted
@@ -542,6 +549,8 @@ Examples:
 - Same hunk, only `+new1` selected, Stage → `@@ -1,2 +1,3 @@`, ` old1`, `+new1`, ` old2`.
 - Same hunk, `-old1` and `+new1` selected, Discard → `@@ -1,2 +1,2 @@`, `+old1`, `-new1`, ` new2`: the file becomes
   `old1`, `new2`.
+- `-one`, `-two`, `+a comment`, `+one more`, `+two more`; `-one` and `+one more` selected (one row), Stage → `one more`
+  then `two`, not `two` then `one more`.
 - Nothing but context selected → `None`, and the status says *No valid changes selected to stage*.
 
 Acceptance:

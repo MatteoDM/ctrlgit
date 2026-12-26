@@ -636,6 +636,54 @@ fn changes_stage_lines__a_changed_permission_is_left_alone() {
     );
 }
 
+/// ALTRUI-11: a line added above two changed ones. Side by side each changed line is beside the one it
+/// was; the lines were paired by their number, and the one staged went below the next.
+#[test]
+fn changes_stage_lines__a_line_goes_in_the_row_it_is_seen_in() {
+    let old = "fn one() {}\nfn two() {}\n";
+    let new = "// a comment, long enough\nfn one(a: u8) {}\nfn two(b: u8) {}\n";
+    let row = ["-fn one() {}", "+fn one(a: u8) {}"];
+    let repo = Repo::new("rows");
+    repo.commit("f.txt", old);
+    repo.write("f.txt", new);
+    repo.lines(Stage, "f.txt", "M", &row).unwrap();
+    let staged = b"fn one(a: u8) {}\nfn two() {}\n";
+    assert_eq!(
+        repo.index("f.txt").1,
+        staged,
+        "paired by what they look like"
+    );
+    repo.git(&["reset", "-q"]);
+    repo.lines(Discard, "f.txt", "M", &row).unwrap();
+    let left = b"// a comment, long enough\nfn one() {}\nfn two(b: u8) {}\n";
+    assert_eq!(repo.file("f.txt"), left);
+
+    // The rows of the view, when it says them: here in order, as for a block too long to compare.
+    // 0 `-one`, 1 `-two`, 2 `+comment`, 3 `+one`, 4 `+two`.
+    repo.write("f.txt", new);
+    let shown = repo.shown(Stage, "f.txt", "M");
+    let rows = [0, 2, 1, 3, 4].map(Some);
+    let picked = pick(Stage, "f.txt", "M", &shown, &["+fn one(a: u8) {}"]);
+    let picked = picked.shown_side_by_side(0, &rows);
+    ops::apply_picked_lines(repo.root(), &picked).unwrap();
+    let staged = b"fn one() {}\nfn two() {}\nfn one(a: u8) {}\n";
+    assert_eq!(repo.index("f.txt").1, staged);
+}
+
+/// A change of whitespace hidden keeps its row: what is staged below it does not land above.
+#[test]
+fn changes_stage_lines__a_hidden_change_keeps_its_row() {
+    let repo = Repo::new("hidden_rows");
+    repo.commit("f.txt", "first\nsecond\nthird\n");
+    repo.write("f.txt", "  first\nchanged\n  third\n");
+    let shown = repo.shown(Stage, "f.txt", "M");
+    // 0-2 removed, 3-5 added; on screen ` first`, `-second | +changed`, ` third`.
+    let picked = pick(Stage, "f.txt", "M", &shown, &["-second", "+changed"]);
+    let picked = picked.shown_side_by_side(0, &[None, Some(1), Some(4), None]);
+    ops::apply_picked_lines(repo.root(), &picked).unwrap();
+    assert_eq!(repo.index("f.txt").1, b"first\nchanged\nthird\n");
+}
+
 /// STASHAPPLY-5.
 #[test]
 fn stash_apply_file__the_settings_of_git_apply_change_no_line() {

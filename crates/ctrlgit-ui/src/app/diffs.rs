@@ -930,22 +930,43 @@ impl CtrlGitApp {
             .diff_bytes
             .clone()
             .unwrap_or_else(|| std::sync::Arc::from(read.clone()));
-        let Some((.., map)) = hidden else {
-            return match hunk {
-                Some(hunk) => PickedLines::of_hunk(action, file, bytes, hunk),
-                None => PickedLines::of_lines(action, file, bytes, selected),
+        let map = hidden.map(|(.., map)| map);
+        // Where a line shown is in the diff read: `None` for one that hides a change of whitespace.
+        let read_at = |hunk: usize, line: usize| match map {
+            Some(map) => {
+                let (hunk, line) = map.get(hunk)?.get(line).copied().flatten()?;
+                Some((hunk as usize, line as usize))
+            }
+            None => Some((hunk, line)),
+        };
+        let selection = &self.inspector_state.diff_selection;
+        let hunks: std::collections::BTreeSet<usize> = match hunk {
+            Some(hunk) => [hunk].into(),
+            None => selected.iter().map(|(hunk, _)| *hunk).collect(),
+        };
+        let mut picked = match (hunk, map) {
+            (Some(hunk), None) => PickedLines::of_hunk(action, file, bytes, hunk)?,
+            (Some(hunk), Some(map)) => {
+                let lines = (0..map.get(hunk)?.len()).filter_map(|line| read_at(hunk, line));
+                PickedLines::of_lines(action, file, bytes, &lines.collect())?
+            }
+            (None, _) => {
+                let lines = selected.iter().filter_map(|at| read_at(at.0, at.1));
+                PickedLines::of_lines(action, file, bytes, &lines.collect())?
+            }
+        };
+        // A line goes in the row it is seen in.
+        for hunk in hunks {
+            let Some(rows) = selection.rows_of_hunk(diff, hunk) else {
+                break;
             };
-        };
-        let read_at = |&(hunk, line): &(u32, u32)| (hunk as usize, line as usize);
-        let lines = match hunk {
-            Some(hunk) => map.get(hunk)?.iter().flatten().map(read_at).collect(),
-            None => selected
-                .iter()
-                .filter_map(|&(hunk, line)| map.get(hunk)?.get(line)?.as_ref())
-                .map(read_at)
-                .collect(),
-        };
-        PickedLines::of_lines(action, file, bytes, &lines)
+            let rows: Vec<_> = rows.into_iter().map(|line| read_at(hunk, line)).collect();
+            if let Some((read, _)) = rows.iter().flatten().next() {
+                let lines: Vec<_> = rows.iter().map(|at| at.map(|(_, line)| line)).collect();
+                picked = picked.shown_side_by_side(*read, &lines);
+            }
+        }
+        Some(picked)
     }
 
     /// Stages, unstages or (asking first) discards the lines selected in the open diff `diff` of

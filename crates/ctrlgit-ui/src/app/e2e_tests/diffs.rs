@@ -4793,3 +4793,50 @@ fn changes_discard_lines__e2e_a_file_changed_since_is_refused_and_shown_again() 
         }
     );
 }
+
+/// Side by side, a changed line is beside the one it was, below the row of a line added above them: it is
+/// staged and discarded where it is seen, not below the next one.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn changes_stage_lines__e2e_side_by_side_a_line_goes_in_its_row() {
+    run_isolated!(
+        "changes_stage_lines__e2e_side_by_side_a_line_goes_in_its_row",
+        |area| {
+            let repo = fixture_repo(area);
+            let file = repo.join("a.rs");
+            fs::write(&file, "fn one() {}\nfn two() {}\n").unwrap();
+            git(&repo, &["add", "."]);
+            git(&repo, &["commit", "-qm", "a"]);
+            let new = "// a comment, long enough\nfn one(a: u8) {}\nfn two(b: u8) {}\n";
+            fs::write(&file, new).unwrap();
+            let mut d = Driver::open(&repo);
+            d.app.set_diff_mode(DiffMode::SideBySide);
+            for discard in [false, true] {
+                open_unstaged_diff(&mut d, "a.rs", "+fn one(a");
+                d.app.set_diff_mode(DiffMode::SideBySide);
+                d.settle();
+                let line = text_rect(&d, "fn one(a: u8) {}");
+                d.ctrl_click(line.center());
+                d.settle();
+                assert!(d.has("Stage (2)"), "{:?}", d.visible_labels());
+                if discard {
+                    d.app.config.confirm_discard_selected_lines = false;
+                    d.click_label("Discard (2)");
+                    let left = "// a comment, long enough\nfn one() {}\nfn two(b: u8) {}\n";
+                    d.run_until("the row discarded", |app| {
+                        jobs_and_their_refresh_done(app)
+                            && fs::read_to_string(&file).unwrap() == left
+                    });
+                } else {
+                    d.click_label("Stage (2)");
+                    d.run_until("the row staged", has_staged);
+                    let staged = b"fn one(a: u8) {}\nfn two() {}\n";
+                    assert_eq!(staged_bytes(&repo, "a.rs"), staged);
+                    git(&repo, &["reset", "-q"]);
+                    d.app.refresh_state();
+                    d.run_until("the read", jobs_and_their_refresh_done);
+                }
+            }
+        }
+    );
+}

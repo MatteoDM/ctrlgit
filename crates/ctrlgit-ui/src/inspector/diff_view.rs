@@ -59,10 +59,23 @@ pub struct DiffSelectionState {
     /// Where the caret was placed on `active_file_line`, when that line is in the new file:
     /// the edit mode puts its caret on the same column.
     active_file_caret: Option<TextPos>,
+    /// The layout on screen, which `selected_lines` was derived from.
+    layout: ShownLayout,
     /// How far the text is scrolled sideways (the new side's, side by side).
     scroll_x: f32,
     /// A sideways offset to show on the next frame: where the editor left the file.
     restore_x: Option<f32>,
+}
+
+/// The layout of a diff on screen, for as long as it is kept.
+#[derive(Clone, Default)]
+struct ShownLayout(Weak<DiffLayout>);
+
+impl std::fmt::Debug for ShownLayout {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let serial = self.0.upgrade().map(|layout| layout.serial);
+        write!(f, "ShownLayout({serial:?})")
+    }
 }
 
 /// Side by side, where the ends of a selection are when the pointer left them on a row with no
@@ -123,6 +136,28 @@ impl DiffSelectionState {
         self.view.dragging = None;
         self.selection_seen = None;
         self.gaps = None;
+    }
+
+    /// Side by side, the lines of the hunk `hunk` of `text` in the order of their rows on screen, the
+    /// left one of a row before the right one; `None` when `text` is not shown so.
+    pub fn rows_of_hunk(&self, text: &Arc<str>, hunk: usize) -> Option<Vec<usize>> {
+        let layout = self.layout.0.upgrade()?;
+        if !layout.key.split || !layout.is_for_text(text) {
+            return None;
+        }
+        let first = layout
+            .rows
+            .partition_point(|row| (row.hunk as usize) < hunk);
+        let rows = layout.rows[first..].iter();
+        let mut lines = Vec::new();
+        for row in rows.take_while(|row| row.hunk as usize == hunk) {
+            lines.extend((row.left != NO_LINE).then_some(row.left as usize));
+            // A line that did not change is the same on both sides.
+            lines.extend(
+                (row.right != NO_LINE && row.right != row.left).then_some(row.right as usize),
+            );
+        }
+        Some(lines)
     }
 
     /// The gap rows of the selection on screen, unless it changed since (a key, a click).
@@ -2832,6 +2867,7 @@ fn render_scrolled_diff(
     );
     drop(previous);
     layout.request_alignment(ui.ctx(), text);
+    state.layout = ShownLayout(Arc::downgrade(&layout));
     if built {
         // Switching modes builds the other layout again (a few ms on 100k lines) rather than
         // keeping both of a long diff.

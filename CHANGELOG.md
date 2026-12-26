@@ -59,6 +59,7 @@ and stops if the section is missing.
   touched and the diff is shown again. What went wrong, without a word:
   - a last line with no line break was joined to the line staged after it (`requestspandas`);
   - in a file with equal blocks, *Unstage Hunk* and *Discard Hunk* could change another one;
+  - side by side, with a line added above two changed ones, the line staged could land below the next one;
   - a new script lost its executable permission;
   - with `apply.whitespace=fix` spaces at the end of the lines went away, *Apply This File from Stash* included;
   - with `x[1].txt` and `x1.txt` both changed, the change of the second could be staged for the first;
