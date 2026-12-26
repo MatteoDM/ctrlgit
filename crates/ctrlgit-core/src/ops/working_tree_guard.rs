@@ -7030,6 +7030,7 @@ pub(crate) fn keep_a_conflict_version(
             && std::fs::symlink_metadata(Path::new(root).join(path))
                 .is_ok_and(|meta| meta.is_file() && mode == regular_file_mode(&meta))
     });
+    let mode = super::conflict::mode_to_stage(root, path, chosen);
     let result = (|| {
         guard.bin_planned(NOTHING_CHANGED)?;
         match (chosen, stage) {
@@ -7046,6 +7047,7 @@ pub(crate) fn keep_a_conflict_version(
             }
         };
         git_exec(root, &["add", "--", &literal_path])?;
+        super::conflict::stage_modes(root, &mode)?;
         Ok(())
     })();
     guard.finish(result)?;

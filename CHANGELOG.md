@@ -69,6 +69,10 @@ and stops if the section is missing.
   of equal blocks (YAML, JSON, tests) the first one that looked right was taken, and nothing said so. The change now goes
   where `git stash apply` puts it (with Git 2.38 or newer), and where that can't be told the stash of staged changes is
   refused before anything is touched. A file merged this way is no longer staged.
+- **The merge tool keeps the bytes, the permission and the line breaks of the side you take.** *Take all of B* of a side that is
+  not UTF-8 (UTF-16, Latin-1) saved `�` for its letters: such a file now offers *Use current version* and *Use incoming
+  version*, which Git writes. *Overwrite* took the executable permission off a script. On Windows, a script the other branch
+  had made executable lost that in the commit.
 - **Lines and hunks work again in files that are not UTF-8** (Latin-1, Shift-JIS…), and in a diff read in another
   encoding. They were off since 0.35.
 - **Lines of a file whose name ends like a date** (`backup 2026-12-24`) can be staged: Git took the end of the name for the
