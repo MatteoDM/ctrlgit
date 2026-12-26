@@ -473,6 +473,12 @@ Tra parentesi, i client che ce l'hanno.
     ricostruito togliendo quei file a mano, e quello esatto del suo caso resta da rifare. **Fatto quando** è riconosciuto senza
     quelle liste, dal reflog, e *Continue* lo chiude con le modifiche nei file. **S**.
 - [ ] **I resti della fase 3 della 0.36** (trovati lavorando il 26/12/2026, nessuno corretto):
+  - il file del ramo (o `packed-refs`) è sparito e il repository non ha la cartella `logs` (tolta, o con
+    `core.logAllRefUpdates=false`): un ramo perso si legge uguale a uno senza commit, anche per git, e *Discard all changes* toglie
+    dalla cartella anche i file committati (**perde lavoro** a Cestino spento, come prima della fase). Trovato dalla regia
+    danneggiando a caso i file di git: 4 volte su 4 senza `logs`, nessuna con i log. **Fatto quando**, se l'indice ha file e il
+    repository ha altri rami o commit, la domanda dice che il ramo può essere perso e che i file committati se ne andrebbero, senza
+    rifiutare un ramo orfano vero. **S–M**;
   - con il file del ramo rovinato *Merge* e *Pull* scrivono i file, poi git fallisce sul ramo e restano come modifiche: niente è
     perso, ma il messaggio è quello di git. **Fatto quando** sono rifiutati prima, con la frase degli altri. **S**, con la fase 11;
   - la finestra mostra un ramo rovinato come *detached*, con ogni file in stage, e non lo dice finché non si agisce. È la fase 11, che
