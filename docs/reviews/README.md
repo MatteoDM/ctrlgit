@@ -52,6 +52,7 @@ spiegano perché il codice è fatto così.
 | [`CACCIA_PERDITE_DATI_0.35.md`](CACCIA_PERDITE_DATI_0.35.md) | 2026-12-24 | La caccia ai modi in cui CtrlGit può far perdere lavoro: 326 difetti provati (11 gravi, tutti corretti nella 0.35, 167 medi, 148 bassi), ognuno con la sua fase, la matrice di ciò che è stato guardato e i sospetti smentiti |
 | [`PIANO_PER_RADICI.md`](PIANO_PER_RADICI.md) | 2026-12-24 | Il piano che chiude le sei cause comuni dei difetti trovati, in 16 fasi: le fasi 1–5 sono la 0.36. In corso |
 | [`STUDIO_FASE2_0.36.md`](STUDIO_FASE2_0.36.md) | 2026-12-25 | Lo studio della fase 2 della 0.36, un'azione interrotta a metà: i difetti riprovati, le sei cause, il meccanismo per ognuna, il taglio in sette passi e quattro domande, decise lo stesso giorno. Fatta, con *com'è andata* in fondo |
+| [`STUDIO_FASE4_0.36.md`](STUDIO_FASE4_0.36.md) | 2026-12-26 | Lo studio della fase 4 della 0.36, lo stage di righe: i 17 difetti riprovati, le cinque cause, tre strade confrontate con un prototipo e i costi su Linux e Windows, il taglio in cinque passi e tre domande |
 
 Una nuova revisione va in questa cartella; le sue voci che restano aperte vanno nella roadmap.
 L'unica eccezione è `GIT_SEMANTICS_AUDIT.md`, il registro dei casi in cui CtrlGit si è
