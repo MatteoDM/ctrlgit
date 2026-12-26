@@ -444,7 +444,7 @@ Tra parentesi, i client che ce l'hanno.
   1. ✅ un merge o un rebase fermo non si chiude per sbaglio: fatta il 25/12/2026 (decisione D32);
   2. ✅ un'azione interrotta a metà rimette le modifiche, o dice dove sono: fatta il 25/12/2026
      ([studio](reviews/STUDIO_FASE2_0.36.md)); restano BIGREPO-8 e LFS-3, qui sotto;
-  3. chi scarta o riscrive si ferma se non ha potuto leggere (**M**);
+  3. ✅ chi scarta o riscrive si ferma se non ha potuto leggere: fatta il 26/12/2026; i resti qui sotto;
   4. lo stage di righe non cambia un byte che non hai scelto (prima uno studio);
   5. le perdite che nessuno guarda e nessuna decisione copre (**M–L**);
   6. la ricerca corretta, passo 1 della voce *La storia lunga*, sotto. L'ultimo posto, e quindi la prima a essere rimandata,
@@ -472,6 +472,22 @@ Tra parentesi, i client che ce l'hanno.
     nomina, e a Cestino acceso vanno lì). Trovato dalla regia, una volta su 150 con `kill -9` e `HEAD` staccato; lo stato è
     ricostruito togliendo quei file a mano, e quello esatto del suo caso resta da rifare. **Fatto quando** è riconosciuto senza
     quelle liste, dal reflog, e *Continue* lo chiude con le modifiche nei file. **S**.
+- [ ] **I resti della fase 3 della 0.36** (trovati lavorando il 26/12/2026, nessuno corretto):
+  - con il file del ramo rovinato *Merge* e *Pull* scrivono i file, poi git fallisce sul ramo e restano come modifiche: niente è
+    perso, ma il messaggio è quello di git. **Fatto quando** sono rifiutati prima, con la frase degli altri. **S**, con la fase 11;
+  - la finestra mostra un ramo rovinato come *detached*, con ogni file in stage, e non lo dice finché non si agisce. È la fase 11, che
+    riusa `git::head::commit_checked_out`. **Fatto quando** è detto sopra il grafo. **S**;
+  - in un clone *shallow* un pull con rebase di un ramo il cui upstream è un altro ramo (`topic` su `origin/main`), con l'antenato
+    comune oltre il taglio, riapplica il commit del taglio con tutti i suoi file, come git. Un file tolto dall'altro ramo torna, in silenzio. *Rebase* e l'editor lo rifiutano già. **Fatto quando** lo rifiuta
+    anche il pull, dopo il fetch. **S**;
+  - un `config.json` di una versione che teneva i token nel file, con un valore del tipo sbagliato fra gli account: al primo avvio
+    i token non passano nel portachiavi e sono tolti dal file (c'era già prima). **Fatto quando** passano, o il file resta com'è. **S**;
+  - un server rinominato una lettera alla volta, passando per il nome esatto di uno che il file aveva perso, ne prende il posto nel
+    portachiavi. **Fatto quando** il nome si salva quando si lascia il campo. **S**;
+  - la patch esportata del commit dove si ferma un clone *shallow* aggiunge tutti i suoi file, come quella di git (provato con `git
+    format-patch`, non da CtrlGit). **Fatto quando** è rifiutata come gli altri, o lo dice. **S**;
+  - un file con un `�` vero nel nome accanto a uno dal nome non UTF-8 che si legge uguale: le azioni sul primo sono rifiutate (giusto,
+    non si distinguono), ma la frase dice che il suo nome non è UTF-8. **Fatto quando** dice che un altro file si legge uguale. **S**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
   con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11

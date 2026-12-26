@@ -2653,7 +2653,8 @@ pub fn save_config_at(path: &Path, config: &mut AppConfig) -> AppResult<()> {
                 // first, then written over.
                 let not_utf8 = matches!(content, std::borrow::Cow::Owned(_));
                 if not_utf8 || theirs.as_ref().is_none_or(|(_, lost)| *lost) {
-                    // Without the secrets of a file that can be read, as when it is loaded.
+                    // Without the secrets of a file that can be read: one typed there by hand is not
+                    // taken, nor copied (a token goes in Settings).
                     let stripped = without_any_secret(&content);
                     let kept = stripped.as_deref().map_or(&bytes[..], str::as_bytes);
                     let backup = write_dated_backup(path, kept).map_err(|error| {

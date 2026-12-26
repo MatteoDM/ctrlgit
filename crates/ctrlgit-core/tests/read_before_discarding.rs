@@ -531,7 +531,21 @@ fn changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit()
         assert!(!repo.branch_file().exists());
         repo.0.join(".git/packed-refs")
     }
-    let harms: [(&str, Harm); 10] = [
+    let harms: [(&str, Harm); 12] = [
+        ("no packed-refs, the log expired", |repo| {
+            let file = packed(repo);
+            repo.git(&["reflog", "expire", "--expire=now", "--all"]);
+            fs::remove_file(file).unwrap();
+        }),
+        (
+            "packed-refs with its first line alone, the log expired",
+            |repo| {
+                let file = packed(repo);
+                repo.git(&["reflog", "expire", "--expire=now", "--all"]);
+                let text = fs::read_to_string(&file).unwrap();
+                fs::write(file, format!("{}\n", text.lines().next().unwrap())).unwrap();
+            },
+        ),
         ("HEAD cut inside the name", |repo| {
             fs::write(repo.0.join(".git/HEAD"), "ref: refs/heads/ma").unwrap();
         }),
@@ -597,7 +611,7 @@ fn changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit()
             assert!(bin_is_empty(), "{what}");
             // The way out it names works.
             let said = ops::discard_all(root).unwrap_err().to_string();
-            if what.starts_with("packed-refs") {
+            if what.starts_with("packed-refs") && !what.contains("first line") {
                 assert!(said.contains("packed-refs'"), "{what}: {said}");
                 fs::remove_file(repo.0.join(".git/packed-refs")).unwrap();
             }

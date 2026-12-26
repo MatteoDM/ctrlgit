@@ -2750,8 +2750,8 @@ rifiuta (*reference broken*): si ripara scrivendo l'id nel file. Per git una car
 anche i file committati mai toccati. gitoxide su Windows risponde lo stesso per un file che il sistema non lascia aprire.
 
 **Ora**: `git::head::commit_checked_out`, con tre esiti; il terzo è rifiutato prima di toccare file, indice o Cestino, con il file e
-il commit che dà il reflog. «Sì» viene dai file, senza processi git; «no» solo se il ramo non è in nessun file, non ha un reflog
-(git lo toglie con il ramo), `packed-refs` non è vuoto (git ci scrive sempre una riga) e `git rev-parse` non dà un errore: git tiene rami dove quei file non guardano (`refStorage` con un percorso,
+il commit che dà il reflog. «Sì» viene dai file, senza processi git; «no» solo se il ramo non è in nessun file, non ha il file del
+reflog, nemmeno vuoto (git lo toglie con il ramo), `packed-refs` non è vuoto (git ci scrive sempre una riga) e `git rev-parse` non dà un errore: git tiene rami dove quei file non guardano (`refStorage` con un percorso,
 `refs/worktree/`), e chiama rovinato un `packed-refs` che loro salterebbero.
 
 **Regola**: «non c'è ancora un commit» si dice solo quando il ramo non è da nessuna parte; un comando fallito non lo dice.

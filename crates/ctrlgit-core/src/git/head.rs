@@ -123,14 +123,13 @@ fn looked_up(root: &str) -> LookedUp {
             {
                 return LookedUp::Unread(head_damaged(&head));
             }
-            // A branch deleted loses its log too: one that has a log and is nowhere was lost.
-            BranchInFiles::Missing => {
+            // git deletes a branch's log with it: one that is nowhere and has a log, even one emptied
+            // by a `gc` or that can't be read, was lost, not "with no commit yet".
+            BranchInFiles::Missing if log_of(&dirs, named.as_bstr()).is_some() => {
                 let file = dirs.common_dir.join(&*named.to_path_lossy());
-                return match last_commit_logged(&dirs, named.as_bstr()) {
-                    Some(_) => LookedUp::Unread(damaged(&branch, named.as_bstr(), &file, &dirs)),
-                    None => LookedUp::NoCommit,
-                };
+                return LookedUp::Unread(damaged(&branch, named.as_bstr(), &file, &dirs));
             }
+            BranchInFiles::Missing => return LookedUp::NoCommit,
             BranchInFiles::Reftable => return LookedUp::Reftable,
             BranchInFiles::Packed(id) if is_an_id(&id) => return LookedUp::Commit(id),
             BranchInFiles::Packed(_) => return LookedUp::Unknown,
@@ -236,27 +235,37 @@ fn packed_refs_damaged(root: &str) -> String {
             let file = shown(&dirs.common_dir.join(&*name.to_path_lossy()));
             match last_commit_logged(&dirs, name.as_bstr()) {
                 Some(id) => format!(
-                    ", write {id} in '{file}' (git's log of the branch checked out ends there)"
+                    "Write {id}, where git's log of the branch checked out ends, in '{file}' (make its \
+                     folder if it is missing), then move"
                 ),
-                None => format!(", write the id of the last commit in '{file}'"),
+                None => format!(
+                    "Write the id of the last commit in '{file}' (make its folder if it is missing), \
+                     then move"
+                ),
             }
         }
-        _ => String::new(),
+        _ => "Move".to_string(),
     };
     format!(
         "CtrlGit does not know what is committed: '{}', where git keeps its branches and tags, is \
-         empty or damaged, as a power cut can leave it. Move it away{write}, then try again; the \
-         other branches and tags only it had are to be made or fetched again.",
+         empty or damaged, as a power cut can leave it. {write} that packed-refs away, and try again; \
+         the other branches and tags only it had are to be made or fetched again.",
         shown(&dirs.common_dir.join("packed-refs"))
     )
 }
 
 fn damaged(branch: &str, reference: &BStr, file: &Path, dirs: &GitDirs) -> String {
+    let folder = match file.parent().is_some_and(Path::is_dir) {
+        true => "",
+        false => " (make its folder first)",
+    };
     let way_out = match last_commit_logged(dirs, reference) {
         Some(id) => {
-            format!("git's log of the branch ends at commit {id}: write that id in the file")
+            format!(
+                "git's log of the branch ends at commit {id}: write that id in the file{folder}"
+            )
         }
-        None => "Write the id of its last commit in the file".to_string(),
+        None => format!("Write the id of its last commit in the file{folder}"),
     };
     let start_over = match std::fs::symlink_metadata(file) {
         Err(_) => " If you deleted it to start the branch over, run: git update-ref -d HEAD",
@@ -269,19 +278,27 @@ fn damaged(branch: &str, reference: &BStr, file: &Path, dirs: &GitDirs) -> Strin
     )
 }
 
+/// The file of `reference`'s reflog, when it is there. Not a folder (the logs of `a/b` for `a`), nor
+/// the log of a branch that differs in case, which macOS and Windows find.
+fn log_of(dirs: &GitDirs, reference: &BStr) -> Option<PathBuf> {
+    use std::io::ErrorKind::{NotADirectory, NotFound};
+    let name = reference.to_path_lossy();
+    let log = dirs.common_dir.join("logs").join(&*name);
+    match std::fs::symlink_metadata(&log) {
+        Ok(meta) if meta.is_dir() => return None,
+        Err(error) if matches!(error.kind(), NotFound | NotADirectory) => return None,
+        _ => {}
+    }
+    log.canonicalize()
+        .map_or(true, |real| real.ends_with(&*name))
+        .then_some(log)
+}
+
 /// The commit the last entry of `reference`'s reflog moved it to. The end of the file only: a
 /// reflog can be long.
 fn last_commit_logged(dirs: &GitDirs, reference: &BStr) -> Option<String> {
     const END: u64 = 64 * 1024;
-    let log = dirs
-        .common_dir
-        .join("logs")
-        .join(&*reference.to_path_lossy());
-    // Not the log of a branch that differs in case, which macOS and Windows find.
-    let real = log.canonicalize().ok()?;
-    if !real.ends_with(&*reference.to_path_lossy()) {
-        return None;
-    }
+    let log = log_of(dirs, reference)?;
     let (mut file, meta) = crate::contained::open_regular(&log, true).ok()?;
     file.seek(SeekFrom::Start(meta.len().saturating_sub(END)))
         .ok()?;

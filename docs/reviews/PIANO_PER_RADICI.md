@@ -67,7 +67,7 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | Un merge o un rebase fermo non si chiude per sbaglio | R6, R5 | M–L | fatta: 25/12/2026, vedi sotto |
 | 2 | Un'azione interrotta a metà rimette le modifiche, o dice dove sono | a sé | L | fatta: 25/12/2026, vedi sotto e [`STUDIO_FASE2_0.36.md`](STUDIO_FASE2_0.36.md) |
-| 3 | Chi scarta o riscrive si ferma se non ha potuto leggere | R2 | M | da fare |
+| 3 | Chi scarta o riscrive si ferma se non ha potuto leggere | R2 | M | fatta: 26/12/2026, vedi sotto |
 | 4 | Lo stage di righe non cambia un byte che non hai scelto | a sé | da studiare | da fare |
 | 5 | Le perdite che nessuno guarda e nessuna decisione copre | R5 | M–L | da fare |
 
@@ -107,6 +107,21 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
   un'interruzione di corrente, *Discard all* cancella anche file committati mai toccati. Se sparisce il `.git`, *Hard Reset* agisce
   sul repository della cartella sopra.
 - *Dopo*: una funzione sola, che distingue «no» da «non ho potuto leggere»; nel secondo caso si rifiuta e niente cambia.
+- *Fatta il 26/12/2026*: chiusi gli otto difetti della riga 3 dell'appendice. Decisioni prese lavorando:
+  - «c'è già un commit?» si legge dai file del repository, senza processi git (`git/head.rs`); «no» si dice solo se il ramo non è
+    da nessuna parte, non ha un reflog e anche git non lo trova (un processo in più, solo lì). Si legge due volte prima di rifiutare. Il
+    rifiuto nomina il file e, se il reflog lo dice, l'id da scriverci;
+  - vale anche per *Unstage*, perché git lì svuota l'indice, e per lo scarto dentro un sottomodulo;
+  - il `.git` sparito si controlla in un punto solo, dove parte ogni git: quella lettura c'era già. Un comando che vuole un
+    repository non parte in una cartella senza `.git`, e la rilettura lo dice lasciando a schermo ciò che c'era;
+  - nel clone *shallow* il rifiuto copre anche *Amend*, *Revert* e *Cherry-Pick* di quel commit, non solo *Drop* e il messaggio, e il
+    *Rebase* che lo riapplicherebbe: con `--depth 1` un *Amend* taglia la storia, e un *Revert* cancella tutti i file venuti prima, con uscita 0;
+  - il token di un server si cancella solo se le impostazioni che si salvano lo avevano, o se il server è tolto in *Impostazioni*; con un valore del tipo sbagliato
+    in `config.json` l'impostazione resta com'era, invece di tornare al valore di partenza.
+  Le tre contro-revisioni hanno trovato nelle correzioni quattro perdite vere, chiuse: un `commondir` illeggibile per un istante, un
+  `packed-refs` rovinato, due nomi che si leggono uguali, una rilettura delle impostazioni che faceva cancellare lo stesso il token.
+  Il guardiano è `crates/ctrlgit-core/tests/head_reads.rs`; i casi in cui non si rifiuta sono in
+  `tests/read_before_discarding.rs`. I resti sono in roadmap.
 
 **Fase 4, stage di righe.** Prima uno studio: la patch si fa oggi dal testo mostrato, non dai byte del file.
 - *Oggi*: righe in ordine sbagliato, incollate a fine file o messe in un blocco gemello; permessi persi; testo convertito nell'indice.
