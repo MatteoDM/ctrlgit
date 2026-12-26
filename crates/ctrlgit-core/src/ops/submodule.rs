@@ -1911,10 +1911,8 @@ fn not_checked_out_contents(root: &str, path: &str) -> Vec<String> {
 /// are not UTF-8: it names nothing on disk, so the bin would skip it and git delete it without a
 /// copy. `files` are paths from `root`.
 fn refuse_bin_names_not_utf8(root: &str, files: &[String], nothing_done: &str) -> AppResult<()> {
-    let Some(file) = files
-        .iter()
-        .find(|file| super::index::name_not_utf8(root, file.trim_end_matches('/')))
-    else {
+    let names = files.iter().map(|file| file.trim_end_matches('/'));
+    let Some(file) = super::index::first_not_utf8(root, names)? else {
         return Ok(());
     };
     let bin = crate::trash::bin_name();

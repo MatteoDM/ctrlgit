@@ -176,6 +176,33 @@ fn account_secret_storage__an_older_config_keeps_the_tokens_of_the_servers_it_la
     );
 }
 
+/// The file put back while CtrlGit runs, and read by a thread (a list of pull requests), which finds
+/// the server and its token: the window's settings, which never had them, take nothing away.
+#[test]
+fn account_secret_storage__another_read_of_the_settings_takes_no_token_away() {
+    alone(
+        "account_secret_storage__another_read_of_the_settings_takes_no_token_away",
+        || {
+            let (held, token) = after(
+                |path, good| {
+                    std::fs::write(path.with_extension("good"), good).unwrap();
+                    std::fs::write(path, &good[..good.len() / 2]).unwrap();
+                },
+                |settings| {
+                    let path = config::get_config_path();
+                    let good = std::fs::read_to_string(path.with_extension("good")).unwrap();
+                    std::fs::write(&path, good).unwrap();
+                    let read = config::load_config();
+                    assert_eq!(read.integrations.custom_hosts[0].token, "glpat_mine");
+                    settings.show_sidebar = !settings.show_sidebar;
+                },
+            );
+            assert_eq!(held.get(SERVER).map(String::as_str), Some("glpat_mine"));
+            assert_eq!(token.as_deref(), Some("glpat_mine"));
+        },
+    );
+}
+
 /// Removed in Settings, or its token cleared: gone from the keychain, as ever.
 #[test]
 fn account_secret_storage__a_server_removed_in_settings_loses_its_token() {

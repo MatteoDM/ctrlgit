@@ -10,7 +10,8 @@
 mod common;
 
 use ctrlgit_core::interactive_rebase::{
-    PlanStep, RebaseAction, RebaseTarget, branch_rebase_plan, drop_commits, run_interactive_rebase,
+    PlanStep, RebaseAction, RebaseTarget, branch_rebase_plan, drop_commits, onto_plan_out_of_date,
+    onto_rebase_plan, run_interactive_rebase,
 };
 use ctrlgit_core::ops;
 use std::fs;
@@ -204,6 +205,10 @@ fn commit_reword__the_commit_a_shallow_clone_stops_at_is_refused() {
         ops::reword_commit(clone.root(), &cut[..9], "new"),
         &cut,
     );
+    git(&clone.0, &["tag", "t", &cut]);
+    for name in ["t", "HEAD~2", &cut[..9], &cut.to_uppercase()] {
+        clone.refuses(name, ops::revert(clone.root(), name), &cut);
+    }
     assert_eq!(clone.subjects(), before);
     ops::reword_commit(clone.root(), &clone.commit(5), "new c5").expect("a later commit");
     ops::reword_commit(clone.root(), &clone.commit(6), "new c6").expect("the last commit");
@@ -335,4 +340,56 @@ fn rebase_onto__branches_that_part_before_where_a_shallow_clone_stops_are_refuse
     git(&clone.0, &["commit", "-q", "--allow-empty", "-m", "other"]);
     ops::rebase(clone.root(), "mine", None).expect("they part after the cut");
     assert_eq!(clone.subjects()[..2], ["other", "mine"]);
+}
+
+/// *Interactive Rebase onto*: refused before the branch is checked out when the plan replays the commit
+/// at the cut; with that commit dropped, the user's own go onto the other branch.
+#[test]
+fn rebase_interactive__onto_another_branch_the_commit_at_the_cut_can_only_be_dropped() {
+    let area = Area::new();
+    let clone = area.clone(4, 1);
+    let cut = clone.commit(4);
+    git(&clone.0, &["checkout", "-qb", "mine"]);
+    fs::write(clone.0.join("mine.txt"), "mine\n").unwrap();
+    git(&clone.0, &["add", "-A"]);
+    git(&clone.0, &["commit", "-qm", "mine"]);
+    let origin = area.0.join("origin");
+    git(&origin, &["rm", "-q", "f1.txt"]);
+    git(&origin, &["commit", "-q", "--amend", "-m", "without f1"]);
+    git(&clone.0, &["fetch", "-q"]);
+    git(&clone.0, &["checkout", "-q", "main"]);
+    let plan = onto_rebase_plan(clone.root(), "mine", "origin/main").expect("the plan");
+    let target = RebaseTarget::Onto {
+        branch: "mine".to_string(),
+        onto: "origin/main".to_string(),
+        tip: plan.tip.clone(),
+    };
+    let steps = |of_the_cut| -> Vec<PlanStep> {
+        plan.commits
+            .iter()
+            .map(|commit| PlanStep {
+                hash: commit.hash.clone(),
+                action: if commit.hash == cut {
+                    of_the_cut
+                } else {
+                    RebaseAction::Pick
+                },
+                message: None,
+                exec: None,
+            })
+            .collect()
+    };
+    let why = onto_plan_out_of_date(clone.root(), &target, &steps(RebaseAction::Pick))
+        .expect("read")
+        .expect("said before the checkout");
+    assert!(why.contains("Fetch Full History"), "{why}");
+    let dropped = steps(RebaseAction::Drop);
+    assert_eq!(
+        onto_plan_out_of_date(clone.root(), &target, &dropped).expect("read"),
+        None
+    );
+    git(&clone.0, &["checkout", "-q", "mine"]);
+    run_interactive_rebase(clone.root(), &target, &dropped).expect("rebase");
+    assert!(!clone.0.join("f1.txt").exists());
+    assert_eq!(clone.subjects()[..2], ["mine", "without f1"]);
 }

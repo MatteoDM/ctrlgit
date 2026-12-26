@@ -2749,8 +2749,10 @@ rifiuta (*reference broken*): si ripara scrivendo l'id nel file. Per git una car
 **CtrlGit, prima**: sette punti chiedevano `git rev-parse HEAD`, e un errore valeva «nessun commit»: *Discard all changes* toglieva
 anche i file committati mai toccati. gitoxide su Windows risponde lo stesso per un file che il sistema non lascia aprire.
 
-**Ora**: `git::head::commit_checked_out`, letto dai file senza processi git, con tre esiti; il terzo è rifiutato prima di toccare
-file, indice o Cestino, con il file e il commit che dà il reflog.
+**Ora**: `git::head::commit_checked_out`, con tre esiti; il terzo è rifiutato prima di toccare file, indice o Cestino, con il file e
+il commit che dà il reflog. «Sì» viene dai file, senza processi git; «no» solo se il ramo non è in nessun file, non ha un reflog
+(git lo toglie con il ramo) e `git rev-parse` tace: git tiene rami dove quei file non guardano (`refStorage` con un percorso,
+`refs/worktree/`), e chiama rovinato un `packed-refs` che loro salterebbero.
 
 **Regola**: «non c'è ancora un commit» si dice solo quando il ramo non è da nessuna parte; un comando fallito non lo dice.
 
@@ -2781,7 +2783,8 @@ is thrown away*. Al contrario, un file con un `�` vero nel nome, appena messo 
 non UTF-8: scarto a metà.
 
 **Ora**: ciò che manca sul disco si cerca per come si legge (`ops::index::DiskReadAs`), e il reset è rifiutato; un nome con `�` è vero
-se è sul disco, nell'indice o nell'ultimo commit, e si controlla una volta sola, prima del Cestino.
+se è sul disco, nell'indice o nell'ultimo commit, e si controlla una volta sola, prima del Cestino; se sul disco c'è anche un file
+dal nome non UTF-8 che si legge uguale, si rifiuta. Lo stesso per i file che un rebase troverebbe sulla sua strada.
 
 **Regola**: «non è sul disco» detto di un nome con `�` non vuol dire che non c'è niente da perdere.
 

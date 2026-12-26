@@ -67,7 +67,7 @@ can be reordered, reworded, squashed or dropped.
   terminal goes on with `git rebase --continue` or `--abort`, not `git cherry-pick`.
 - **Refuses**: while an operation is stopped (the menus say *A merge is in progress: Continue or Abort it first, then
   cherry-pick*; decision D32); the commit where a shallow clone's history stops, which git would apply with every file it has
-  (*Nothing was cherry-picked: …*, `commit.amend`'s sentence); *Could not read the selected commits: <error>*; **Cannot cherry-pick: <error>** (*'<hash>' is not a
+  (`commit.amend`'s sentence: *Nothing was changed: …* from the editor, *Nothing was cherry-picked: …* without it); *Could not read the selected commits: <error>*; **Cannot cherry-pick: <error>** (*'<hash>' is not a
   commit of this repository.*); at Start: *Cannot cherry-pick: the plan was made for '<onto>', and '<now>' is checked
   out now. Open the editor again.*, *Finish or abort the operation in progress first.*; Start disabled while *Every
   commit is dropped: there is nothing to cherry-pick.* or another validation sentence of `rebase.interactive`; a

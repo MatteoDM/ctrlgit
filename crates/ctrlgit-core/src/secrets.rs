@@ -76,10 +76,6 @@ struct State {
     problem: Option<String>,
     /// The secrets, by keychain entry.
     values: BTreeMap<String, String>,
-    /// The servers (`forge:<host>`) the settings of this session had a token for, or would have had
-    /// once the keychain answered: the only ones whose token can be removed. One the settings never
-    /// named (a `config.json` damaged, removed or older than the server) keeps its token.
-    of_this_session: BTreeSet<String>,
     /// Counts the changes the writer has to see; `written` is the last one it saw.
     generation: u64,
     written: u64,
@@ -228,7 +224,7 @@ impl SecretStore {
     /// [`Self::fill`], but for the entries of `cleared` (`forge:<host>`, `ai:<provider>`): secrets
     /// the user cleared, which stay empty.
     pub fn fill_except(&self, config: &mut AppConfig, cleared: &BTreeSet<String>) {
-        let mut state = self.ready();
+        let state = self.ready();
         let saved = |entry: Option<String>| {
             entry
                 .filter(|entry| !cleared.contains(entry))
@@ -246,21 +242,9 @@ impl SecretStore {
         {
             config.ai.api_key = saved.clone();
         }
-        let forge = |entry: &&String| entry.starts_with("forge:");
-        state
-            .of_this_session
-            .extend(cleared.iter().filter(forge).cloned());
-        state
-            .of_this_session
-            .extend(held(config).iter().filter(forge).cloned());
-    }
-
-    /// The servers `config` names are of this session, before the keychain gives their tokens
-    /// ([`State::of_this_session`]): one removed meanwhile loses the token it has there.
-    pub fn servers_named(&self, config: &AppConfig) {
-        let named = accounts(&config.integrations)
-            .filter_map(|(account, default_host)| server_account(account, default_host));
-        self.lock().of_this_session.extend(named);
+        let cleared = cleared.iter().filter(|entry| entry.starts_with("forge:"));
+        config.servers_had.extend(cleared.cloned());
+        remember_servers(config);
     }
 
     /// The tokens and the AI key of `from`, the settings of this session, laid over those of
@@ -295,7 +279,7 @@ impl SecretStore {
 
     /// Takes the secrets of `config` as they are now: a token per server, the key of the
     /// selected AI provider (those of the others stay). A token is removed only when these settings
-    /// had it in this session, and it was cleared or its server removed: a server they never named
+    /// had it ([`AppConfig::servers_had`]), and it was cleared or its server removed: any other server
     /// is one the file lost (SETTINGS-3 of the data loss hunt), a newer version's, or one another
     /// instance added. Returns whether anything changed.
     pub fn save(&self, config: &AppConfig) -> bool {
@@ -307,7 +291,7 @@ impl SecretStore {
         let mut values: BTreeMap<String, String> = state
             .values
             .iter()
-            .filter(|(entry, _)| !state.of_this_session.contains(entry.as_str()))
+            .filter(|(entry, _)| !config.servers_had.contains(entry.as_str()))
             .map(|(entry, secret)| (entry.clone(), secret.clone()))
             .collect();
         let mut servers: BTreeMap<String, String> = BTreeMap::new();
@@ -318,7 +302,6 @@ impl SecretStore {
                 servers.entry(entry).or_insert_with(|| token.to_string());
             }
         }
-        state.of_this_session.extend(servers.keys().cloned());
         values.extend(servers);
         let key = config.ai.api_key.trim();
         let ai = ai_account(config.ai.provider);
@@ -581,9 +564,26 @@ pub fn fill_except(config: &mut AppConfig, cleared: &BTreeSet<String>) {
     STORE.fill_except(config, cleared);
 }
 
-/// See [`SecretStore::servers_named`].
-pub fn servers_named(config: &AppConfig) {
-    STORE.servers_named(config);
+/// Adds to [`AppConfig::servers_had`] the servers `config` has a token for now.
+pub(crate) fn remember_servers(config: &mut AppConfig) {
+    let held = held(config);
+    let servers = held.into_iter().filter(|entry| entry.starts_with("forge:"));
+    config.servers_had.extend(servers);
+}
+
+/// Adds to [`AppConfig::servers_had`] every server `config` names, before the keychain gives their
+/// tokens: one removed meanwhile loses the token it has there.
+pub(crate) fn remember_servers_named(config: &mut AppConfig) {
+    let named: Vec<String> = accounts(&config.integrations)
+        .filter_map(|(account, default_host)| server_account(account, default_host))
+        .collect();
+    config.servers_had.extend(named);
+}
+
+/// *Remove Server* of `host` in Settings: the next save takes its token out of the keychain, also one
+/// these settings never had (the file had lost the server, and it was added again without its token).
+pub fn server_removed(config: &mut AppConfig, host: &str) {
+    config.servers_had.extend(forge_account(host));
 }
 
 /// The keychain entries (`forge:<host>`, `ai:<provider>`) whose secret `config` holds, not
@@ -879,6 +879,13 @@ mod tests {
         store.flush(WAIT);
         assert_eq!(keychain.get(server).as_deref(), Some("corp-secret"));
 
+        // Another read of the settings, on a thread, finds the server and its token (a list of pull
+        // requests): it says nothing of these settings.
+        store.fill(&mut defaults.clone());
+        store.save(&defaults);
+        store.flush(WAIT);
+        assert_eq!(keychain.get(server).as_deref(), Some("corp-secret"));
+
         // The next start finds it.
         let store = keychain.store();
         let mut again = defaults.clone();
@@ -893,6 +900,20 @@ mod tests {
             keychain.get("forge:git.corp.example").as_deref(),
             Some("corp-secret")
         );
+
+        // Lost again, added again with no token, and removed in Settings: gone.
+        let store = keychain.store();
+        let mut lost = AppConfig::default();
+        store.fill(&mut lost);
+        lost.integrations
+            .custom_hosts
+            .push(custom("git.corp.example", ""));
+        store.save(&lost);
+        server_removed(&mut lost, "git.corp.example");
+        lost.integrations.custom_hosts.clear();
+        store.save(&lost);
+        store.flush(WAIT);
+        assert_eq!(keychain.get("forge:git.corp.example"), None);
     }
 
     /// A server removed in Settings while the keychain was still being read.
@@ -909,7 +930,7 @@ mod tests {
         for (account, _) in accounts_mut(&mut config.integrations) {
             account.token.clear();
         }
-        store.servers_named(&config);
+        remember_servers_named(&mut config);
         config.integrations.custom_hosts.clear();
         store.fill(&mut config);
         store.save(&config);
@@ -925,6 +946,7 @@ mod tests {
         let mut first = AppConfig::default();
         first.integrations.github.token = "gh-secret".into();
         let a = keychain.store();
+        remember_servers(&mut first);
         a.save(&first);
         a.flush(WAIT);
 
@@ -982,6 +1004,8 @@ mod tests {
         // Typed one letter at a time: one write, of the last value.
         for typed in ["gh-n", "gh-ne", "gh-new"] {
             config.integrations.github.token = typed.into();
+            // As `save_config` does before each save.
+            remember_servers(&mut config);
             store.save(&config);
         }
         store.flush(WAIT);
@@ -1003,6 +1027,7 @@ mod tests {
             keychain.get(SAVED_LIST).as_deref(),
             Some("ai:openai\nforge:github.mycorp.com\n")
         );
+        remember_servers(&mut config);
 
         // Everything cleared: nothing left, not even the list.
         config.integrations.github.token.clear();

@@ -79,7 +79,8 @@ Tests: `discard_all_of_the_unstaged_list_keeps_what_is_staged` and its neighbour
 
 **No commit yet, or not read.** `git rev-parse HEAD` fails before the first commit and with a branch git can't read (its
 file empty after a power cut, held by another program), and before the first commit a discard deletes every file of the
-index. Ask `git::head::commit_checked_out(root, "Nothing was …")`: `Ok(None)` only when the branch is nowhere, a refusal
+index. Ask `git::head::commit_checked_out(root, "Nothing was …")`: `Ok(None)` only when the branch is in no file, has no log
+and git finds none, a refusal
 with the file and the way out when it can't be read; `tests/head_reads.rs` fails for a point that asks by itself.
 GIT_SEMANTICS_AUDIT.md, 73. Tests: `tests/read_before_discarding.rs`.
 

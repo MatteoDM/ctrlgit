@@ -311,6 +311,83 @@ mod latin1 {
             assert_eq!(fs::read_to_string(&untracked).unwrap(), "mine\n");
         }
     }
+
+    /// `citt\u{FFFD}.txt`, as a broken `unzip` left it, committed and then deleted, and `citt\xe0.txt`
+    /// from the archive opened again: both read the same. Which one git means can't be told, so no
+    /// work of either goes: with the first in the index, the second passed for it.
+    #[test]
+    fn changes_discard_all__two_names_that_read_the_same_are_refused() {
+        const TWIN: &str = "citt\u{FFFD}.txt";
+        for bin in [true, false] {
+            for state in ["changed", "untracked", "staged as new", "beside it"] {
+                let repo = Repo::new(bin);
+                let odd = latin1(repo.path(), NAME);
+                repo.write(TWIN, "one\n");
+                repo.write("other.txt", "one\n");
+                if state == "changed" || state == "beside it" {
+                    fs::write(&odd, "one\n").unwrap();
+                }
+                let commit = repo.commit("base");
+                if state != "beside it" {
+                    fs::remove_file(repo.path().join(TWIN)).unwrap();
+                }
+                fs::write(&odd, "my work\n").unwrap();
+                if state == "staged as new" {
+                    repo.git(&["add", "-A"]);
+                }
+                let case = format!("bin {bin}, {state}");
+                let before = repo.state();
+                let mut refused = vec![(
+                    "a discard of the row",
+                    ops::discard_files(repo.root(), &[TWIN.to_string()]),
+                )];
+                // With the bin off git itself takes every change back, as asked.
+                if bin || state != "beside it" {
+                    refused.push(("Discard all", ops::discard_all(repo.root()).map(drop)));
+                }
+                for (what, done) in refused {
+                    let said = done.expect_err(&format!("{case}: {what}")).to_string();
+                    assert!(said.contains("not valid UTF-8"), "{case}: {what}: {said}");
+                }
+                // An untracked one, in no commit, stays through a reset.
+                match hard_reset(repo.root(), &commit) {
+                    Ok(_) => assert_eq!(state, "untracked", "{case}"),
+                    Err(error) => assert!(error.to_string().contains(TWIN), "{case}: {error}"),
+                }
+                assert_eq!(fs::read_to_string(&odd).unwrap(), "my work\n", "{case}");
+                if state != "untracked" {
+                    assert_eq!(repo.state(), before, "{case}");
+                }
+                assert!(binned().is_empty(), "{case}");
+            }
+        }
+    }
+
+    /// The folder of such a file can be entered, not listed: what is there can't be told.
+    #[test]
+    fn reset_hard__a_folder_that_cannot_be_listed_with_a_name_not_utf8_is_refused() {
+        use std::os::unix::fs::PermissionsExt;
+        let repo = Repo::new(false);
+        let folder = repo.path().join("d");
+        fs::create_dir(&folder).unwrap();
+        fs::write(latin1(&folder, NAME), "one\n").unwrap();
+        let commit = repo.commit("base");
+        fs::write(latin1(&folder, NAME), "my work\n").unwrap();
+        let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+        mode(0o311);
+        let listed = fs::read_dir(&folder).is_ok();
+        let done = hard_reset(repo.root(), &commit);
+        mode(0o755);
+        if listed {
+            eprintln!("run as root: every folder can be listed");
+            return;
+        }
+        assert!(done.unwrap_err().to_string().contains("not valid UTF-8"));
+        assert_eq!(
+            fs::read_to_string(latin1(&folder, NAME)).unwrap(),
+            "my work\n"
+        );
+    }
 }
 
 const REAL: &str = "lit\u{FFFD}eral.txt";
@@ -417,4 +494,25 @@ fn reset_hard__a_name_holding_the_replacement_character_is_reset_as_any_other() 
         assert_eq!(repo.read(REAL).as_deref(), Some("one\n"));
         assert_eq!(binned().len(), if bin { 2 } else { 0 });
     }
+}
+
+/// One look at the index and one at the last commit for all the names, however many.
+#[test]
+fn changes_unstage__many_names_holding_the_replacement_character_cost_a_command_not_one_each() {
+    let repo = Repo::new(false);
+    let names: Vec<String> = (0..200).map(|n| format!("f{n}-\u{FFFD}.txt")).collect();
+    for name in &names {
+        repo.write(name, "one\n");
+    }
+    repo.commit("base");
+    repo.git(&["rm", "-q", "-r", "."]);
+    let ran = || {
+        let root = repo.root();
+        let log = ctrlgit_core::get_git_command_log();
+        log.iter().filter(|entry| entry.repo_path == root).count()
+    };
+    let before = ran();
+    ops::unstage_files(repo.root(), &names).expect("unstage the deletions");
+    assert!(ran() - before <= 4, "{} commands", ran() - before);
+    assert_eq!(repo.git(&["ls-files"]).lines().count(), 200);
 }

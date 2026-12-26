@@ -532,6 +532,25 @@ fn checked_out_elsewhere(root: &str, branch: &str) -> AppResult<Option<String>> 
         }))
 }
 
+/// Why `steps` can't be replayed when one of them is the commit a shallow clone's history stops at
+/// ([`crate::ops::history_stops_at`]): git would replay it as a first commit, with every file it has.
+/// Dropping it is fine onto another commit (its files are there already), and cuts the history of the
+/// branch itself.
+fn replays_where_history_stops(
+    root: &str,
+    target: &RebaseTarget,
+    steps: &[PlanStep],
+) -> AppResult<Option<String>> {
+    let of_the_branch = matches!(target, RebaseTarget::Branch { .. });
+    crate::ops::history_stops_at(
+        root,
+        steps
+            .iter()
+            .filter(|step| of_the_branch || step.action != RebaseAction::Drop)
+            .map(|step| step.hash.as_str()),
+    )
+}
+
 /// Why a plan of `branch` onto `tip` no longer fits, if it does not: an operation started since,
 /// `onto` moved (a fetch, a commit) or gone, or the commits to replay are no longer exactly the
 /// plan's. Read from `branch`'s ref, so it holds before `branch` is checked out too.
@@ -568,6 +587,10 @@ pub fn onto_plan_out_of_date(
         Err(AppError::Refused(why)) => return Ok(Some(why)),
         Err(error) => return Err(error),
     };
+    // Said here too, before `branch` is checked out.
+    if let Some(why) = replays_where_history_stops(root, target, steps)? {
+        return Ok(Some(format!("Nothing was changed: {why}")));
+    }
     Ok(commits_out_of_plan(
         commits.into_iter().map(|commit| commit.hash),
         steps,
@@ -1280,8 +1303,9 @@ fn run_interactive_rebase_as(
     // Git reads the commits of the plan from a file: a command line names none of them.
     let replayed: Vec<&str> = steps.iter().map(|step| step.hash.as_str()).collect();
     crate::trust_nested::before_commits(Path::new(root), &replayed, "Nothing was changed")?;
-    // git would replay it as a first commit, with every file it has.
-    crate::ops::refuse_where_history_stops(root, replayed.iter().copied(), "Nothing was changed")?;
+    if let Some(why) = replays_where_history_stops(root, target, steps)? {
+        return Err(AppError::Refused(format!("Nothing was changed: {why}")));
+    }
     let mut args = vec!["rebase", "-i", "--autostash"];
     match target {
         RebaseTarget::OntoHead => args.push("HEAD"),

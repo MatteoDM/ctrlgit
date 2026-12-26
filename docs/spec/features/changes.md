@@ -313,9 +313,11 @@ cherry-pick or revert it also ends that operation.
   alone leaves git's list of the commits to go, and an *Abort* later would throw away what was staged since. A discard that is refused ends nothing.
 - **Refuses**: palette *"The working tree is clean"*; the branch checked out can't be read, in the question too and
   with nothing touched: *Nothing was discarded: branch 'main' can't be read, so CtrlGit does not know what is
-  committed: its file '<path>' is empty or damaged, as a power cut can leave it. git's log of the branch ends at
+  committed: its file '<path>' is empty, damaged or gone, as a power cut can leave it. git's log of the branch ends at
   commit <id>: write that id in the file, then try again.*, or, for a file another program holds or this user may not
-  read, *… '<path>' (<the system's reason>). Close the program that holds it open, if any, and try again.* Git takes
+  read, *… '<path>' (<the system's reason>). Close the program that holds it open, if any, and try again.* So too with a
+  damaged `packed-refs` or a `HEAD` cut in the branch's name; "no commit yet" is said only when the branch is in none of
+  the files, has no log left, and git finds none either. Git takes
   such a branch for one with no commit yet, and every committed file for a new one. Changes only inside submodules: *"Nothing was discarded: the
   changes listed are inside submodules. …"*; *Discard all failed: …* with git's or the guard's reason. A repository
   holding files of the last commit that the index no longer has there (a committed folder `d/` replaced by a clone
@@ -345,6 +347,10 @@ cherry-pick or revert it also ends that operation.
   `crates/ctrlgit-core/tests/operation_in_progress.rs::changes_discard_all__ends_a_revert_of_several_commits`,
   `tests/read_before_discarding.rs::changes_discard_all__a_broken_branch_ref_is_refused_and_nothing_changes`,
   `tests/read_before_discarding.rs::changes_discard_all__a_branch_ref_that_cannot_be_read_is_refused_until_it_can`,
+  `tests/read_before_discarding.rs::changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit`,
+  `tests/read_before_discarding.rs::changes_discard_all__a_branch_only_git_finds_is_read`,
+  `tests/read_before_discarding.rs::changes_discard__a_worktree_whose_shared_folder_cannot_be_read_is_refused`,
+  `tests/odd_names.rs::changes_discard_all__two_names_that_read_the_same_are_refused`,
   `tests/read_before_discarding.rs::changes_discard_all__before_the_first_commit_still_works`,
   `tests/read_before_discarding.rs::changes_discard_all__every_way_a_branch_is_kept_is_read`,
   `tests/head_reads.rs::whether_there_is_a_commit_is_asked_in_one_place`.

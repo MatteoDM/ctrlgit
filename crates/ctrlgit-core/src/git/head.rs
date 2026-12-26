@@ -7,35 +7,44 @@
 
 use crate::error::{AppError, AppResult};
 use crate::git::exec::{git_exec, is_cancelled, refuse_a_repository_gone};
-use crate::git::gitdir::{BranchInFiles, GitDirs, branch_in_files, resolve_git_dirs};
+use crate::git::gitdir::{
+    BranchInFiles, GitDirs, branch_in_files, common_dir_unread, resolve_git_dirs,
+};
+use gix::bstr::{BStr, BString, ByteSlice};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
 /// The commit checked out in the repository at `root`: `Ok(None)` only when there is certainly none
-/// yet (the branch of `HEAD` is nowhere). When that can't be read, a refusal that starts with
+/// yet (the branch of `HEAD` is nowhere, and git finds none either). When that can't be read, a refusal that starts with
 /// `nothing_done` ("Nothing was discarded") and says which file can't be read, why, and how to go
 /// on; a *Cancel* stays a *Cancel*.
 ///
 /// Read from the files, with no git process and no gitoxide (which takes a file Windows refuses to
-/// open for a missing one): a handful of probes. git is asked only when they do not tell (a
-/// reftable repository, a branch's file that holds no id), and everything is read twice before the
-/// refusal: another git writing the branch may be in the way for an instant.
+/// open for a missing one): a handful of probes. git is asked when they give no commit: "no" is
+/// said only when both say it, as git keeps branches where these files do not look
+/// (`extensions.refStorage` with a path, `refs/worktree/`) and calls damaged a `packed-refs` they
+/// would skip a line of. Everything is read twice before a refusal: another git writing the branch
+/// may be in the way for an instant.
 pub(crate) fn commit_checked_out(root: &str, nothing_done: &str) -> AppResult<Option<String>> {
     let mut tries = 2;
     loop {
         let unread = match looked_up(root) {
             LookedUp::Commit(id) => return Ok(Some(id)),
-            LookedUp::NoCommit => return Ok(None),
-            unread => unread,
+            none_or_unread => none_or_unread,
         };
         let error = match git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]) {
             Ok(id) => return Ok(Some(id.trim().to_string())),
             Err(error) if is_cancelled(&error.to_string()) => return Err(error),
             Err(error) => error,
         };
+        // With `--quiet` git says nothing of a branch it does not find, and why of one it can't read.
+        let silent = error
+            .to_string()
+            .contains("git rev-parse exited with status");
         let why = match unread {
+            LookedUp::NoCommit if silent => return Ok(None),
             LookedUp::Unread(why) => why,
-            LookedUp::Reftable if !exists_in_reftable(root) => return Ok(None),
+            LookedUp::Reftable if silent && !exists_in_reftable(root) => return Ok(None),
             _ => format!(
                 "git can't read the commit checked out ({}). Try again; if it goes on, the \
                  repository is damaged.",
@@ -56,7 +65,7 @@ pub(crate) fn commit_checked_out(root: &str, nothing_done: &str) -> AppResult<Op
 enum LookedUp {
     /// The commit it names, by itself or through its branch.
     Commit(String),
-    /// The branch checked out is nowhere: before its first commit.
+    /// The branch checked out is in none of the files: before its first commit, if git agrees.
     NoCommit,
     /// Only git can tell.
     Reftable,
@@ -78,6 +87,14 @@ fn looked_up(root: &str) -> LookedUp {
              folder it names was moved or deleted."
         ));
     };
+    if common_dir_unread(&dirs.git_dir) {
+        let file = dirs.git_dir.join("commondir");
+        return LookedUp::Unread(cannot_be_read(
+            "the worktree's Git folder",
+            &file,
+            "not read",
+        ));
+    }
     let head = dirs.git_dir.join("HEAD");
     let mut named = match named_by(&head) {
         Ok(Named::Reference(name)) => name,
@@ -86,12 +103,28 @@ fn looked_up(root: &str) -> LookedUp {
         Err(why) => return LookedUp::Unread(cannot_be_read("HEAD", &head, &why)),
     };
     for _ in 0..MOST_NAMES {
-        let branch = format!(
-            "branch '{}'",
-            named.strip_prefix("refs/heads/").unwrap_or(&named)
-        );
-        match branch_in_files(&dirs, &named) {
-            BranchInFiles::Missing => return LookedUp::NoCommit,
+        let shown_name = named.to_str_lossy();
+        let shown_name = shown_name
+            .strip_prefix("refs/heads/")
+            .unwrap_or(&shown_name);
+        let branch = format!("branch '{shown_name}'");
+        match branch_in_files(&dirs, named.as_bstr()) {
+            // Not before: a reftable repository's `HEAD` names `refs/heads/.invalid`.
+            BranchInFiles::Missing if gix::validate::reference::name(named.as_bstr()).is_err() => {
+                return LookedUp::Unread(format!(
+                    "HEAD can't be read, so CtrlGit does not know what is committed: '{}' is cut or \
+                 damaged, and names no branch. Write 'ref: refs/heads/<branch>' in it, then try again.",
+                    shown(&head)
+                ));
+            }
+            // A branch deleted loses its log too: one that has a log and is nowhere was lost.
+            BranchInFiles::Missing => {
+                let file = dirs.common_dir.join(&*named.to_path_lossy());
+                return match last_commit_logged(&dirs, named.as_bstr()) {
+                    Some(_) => LookedUp::Unread(damaged(&branch, named.as_bstr(), &file, &dirs)),
+                    None => LookedUp::NoCommit,
+                };
+            }
             BranchInFiles::Reftable => return LookedUp::Reftable,
             BranchInFiles::Packed(id) if is_an_id(&id) => return LookedUp::Commit(id),
             BranchInFiles::Packed(_) => return LookedUp::Unknown,
@@ -102,7 +135,7 @@ fn looked_up(root: &str) -> LookedUp {
                 Ok(Named::Reference(next)) => named = next,
                 Ok(Named::Commit(id)) => return LookedUp::Commit(id),
                 Ok(Named::Nothing) => {
-                    return LookedUp::Unread(damaged(&branch, &named, &file, &dirs));
+                    return LookedUp::Unread(damaged(&branch, named.as_bstr(), &file, &dirs));
                 }
                 Err(why) => return LookedUp::Unread(cannot_be_read(&branch, &file, &why)),
             },
@@ -114,7 +147,7 @@ fn looked_up(root: &str) -> LookedUp {
 /// What a `HEAD` or a branch's file holds.
 enum Named {
     /// `ref: refs/…`, or a link to `refs/…`, as old versions of git made `HEAD`.
-    Reference(String),
+    Reference(BString),
     Commit(String),
     /// Neither: empty, zeros, another text.
     Nothing,
@@ -122,19 +155,22 @@ enum Named {
 
 fn named_by(file: &Path) -> Result<Named, String> {
     if let Ok(target) = std::fs::read_link(file)
-        && let Some(target) = target.to_str()
         && target.starts_with("refs/")
     {
-        return Ok(Named::Reference(target.to_string()));
+        return Ok(Named::Reference(
+            target.as_os_str().as_encoded_bytes().into(),
+        ));
     }
     let bytes = crate::contained::read_small_file(file, crate::git::gitdir::SMALL_FILE_LIMIT)
         .map_err(|refusal| refusal.why())?;
-    // A name that is not UTF-8 names no file read this way: never taken for a missing branch.
-    let text = String::from_utf8(bytes).map_err(|_| "its text is not UTF-8".to_string())?;
-    Ok(match text.strip_prefix("ref:").map(str::trim) {
-        Some(name) if name.starts_with("refs/") => Named::Reference(name.to_string()),
-        _ if is_an_id(text.trim()) => Named::Commit(text.trim().to_string()),
-        _ => Named::Nothing,
+    // Bytes: a branch's name may not be UTF-8.
+    let text = bytes.trim_ascii();
+    Ok(match text.strip_prefix(b"ref:").map(<[u8]>::trim_ascii) {
+        Some(name) if name.starts_with(b"refs/") => Named::Reference(name.into()),
+        _ => match text.to_str() {
+            Ok(id) if is_an_id(id) => Named::Commit(id.to_string()),
+            _ => Named::Nothing,
+        },
     })
 }
 
@@ -169,7 +205,7 @@ fn cannot_be_read(what: &str, file: &Path, why: &str) -> String {
     )
 }
 
-fn damaged(branch: &str, reference: &str, file: &Path, dirs: &GitDirs) -> String {
+fn damaged(branch: &str, reference: &BStr, file: &Path, dirs: &GitDirs) -> String {
     let way_out = match last_commit_logged(dirs, reference) {
         Some(id) => {
             format!("git's log of the branch ends at commit {id}: write that id in the file")
@@ -177,17 +213,20 @@ fn damaged(branch: &str, reference: &str, file: &Path, dirs: &GitDirs) -> String
         None => "Write the id of its last commit in the file".to_string(),
     };
     format!(
-        "{branch} can't be read, so CtrlGit does not know what is committed: its file '{}' is empty \
-         or damaged, as a power cut can leave it. {way_out}, then try again.",
+        "{branch} can't be read, so CtrlGit does not know what is committed: its file '{}' is empty, \
+         damaged or gone, as a power cut can leave it. {way_out}, then try again.",
         shown(file)
     )
 }
 
 /// The commit the last entry of `reference`'s reflog moved it to. The end of the file only: a
 /// reflog can be long.
-fn last_commit_logged(dirs: &GitDirs, reference: &str) -> Option<String> {
+fn last_commit_logged(dirs: &GitDirs, reference: &BStr) -> Option<String> {
     const END: u64 = 64 * 1024;
-    let log = dirs.common_dir.join("logs").join(reference);
+    let log = dirs
+        .common_dir
+        .join("logs")
+        .join(&*reference.to_path_lossy());
     let (mut file, meta) = crate::contained::open_regular(&log, true).ok()?;
     file.seek(SeekFrom::Start(meta.len().saturating_sub(END)))
         .ok()?;

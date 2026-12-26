@@ -356,9 +356,9 @@ The one place every secret of CtrlGit goes: tokens, AI keys and SSH passphrases,
 - Rules of its result:
   - A secret field of the settings is `skip_serializing`: `config.json` never has it.
   - Only what changed is written; a token is given back only for the server it was saved for.
-  - A server's token is removed only when the settings of this session had it, and it was cleared or the server removed
-    from them (`State::of_this_session`): a server missing from `config.json` (damaged, deleted, an older copy, a newer
-    version's, one another CtrlGit added) keeps its token, and has it again once it is back in the settings.
+  - A server's token is removed only when the settings being saved had it (`AppConfig::servers_had`) and it was cleared, or
+    when its server is removed in *Settings*: a server missing from `config.json` (damaged, deleted, an older copy, a newer
+    version's, one another CtrlGit added) keeps its token, and has it again at the next start after it is back in the settings.
   - Each AI provider keeps its own key.
   - An unreachable keychain keeps the secrets in memory for this session only, and Settings says *The system keychain
     can't be used ({why}): kept in memory for this session only*.
@@ -370,6 +370,7 @@ The one place every secret of CtrlGit goes: tokens, AI keys and SSH passphrases,
   `secrets.rs::an_unreachable_keychain_keeps_the_secrets_for_this_session_only`,
   `secrets.rs::settings_save__a_server_the_file_lost_keeps_its_token`,
   `tests/tokens_of_a_damaged_config.rs::account_secret_storage__a_config_cut_short_keeps_the_tokens_of_its_servers`,
+  `tests/tokens_of_a_damaged_config.rs::account_secret_storage__another_read_of_the_settings_takes_no_token_away`,
   `tests/tokens_of_a_damaged_config.rs::account_secret_storage__a_server_removed_in_settings_loses_its_token`,
   `remotes.rs::e2e_a_keychain_that_does_not_answer_is_said_once_and_in_settings`.
 

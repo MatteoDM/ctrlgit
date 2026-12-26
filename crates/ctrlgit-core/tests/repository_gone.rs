@@ -255,3 +255,31 @@ fn reset_hard__in_a_submodule_deinitialized_meanwhile_is_refused() {
         "work of the one above\n"
     );
 }
+
+/// *Check Out Pull Request* and the list of them run the service's CLI, whose git goes up from a
+/// folder with no `.git`, and from one with a `.git` git skips.
+#[test]
+fn pr_checkout__a_repository_without_its_git_folder_never_reaches_the_one_above() {
+    use ctrlgit_core::forge::{ForgeProvider, checkout_pull_request, list_pull_requests};
+    let _turn = TURN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let area = Area::new();
+    let (above, inside) = above_and_inside(&area, "above");
+    let before = state(&above);
+    for empty in [false, true] {
+        if empty {
+            fs::create_dir(inside.join(".git")).unwrap();
+        }
+        let root = inside.to_str().unwrap();
+        for done in [
+            checkout_pull_request(root, ForgeProvider::GitHub, 1, None, None),
+            list_pull_requests(root, ForgeProvider::GitHub, "open").map(|_| String::new()),
+        ] {
+            let said = done.expect_err("refused");
+            assert!(
+                said.contains("its .git is gone") || said.contains("empty or damaged"),
+                "{said}"
+            );
+        }
+        assert_eq!(state(&above), before);
+    }
+}

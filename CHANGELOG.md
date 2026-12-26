@@ -30,21 +30,21 @@ and stops if the section is missing.
   terminal. *Continue Rebase* said it would commit those changes, then Git refused.
 
 ### Fixed
-- **A branch that can't be read no longer counts as one with no commit.** With the file of the branch left empty by a power
-  cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage* and *Hard
+- **A branch that can't be read no longer counts as one with no commit.** With the file of the branch (or `packed-refs`)
+  left empty or damaged by a power cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage* and *Hard
   Reset* are now refused before anything is touched, and say which file it is and the commit to write in it.
 - **The tab of a repository whose `.git` is gone no longer acts on the one above it.** After `git submodule deinit` in a
-  terminal, the submodule's tab showed the parent repository, and *Hard Reset* threw the parent's changes away saying
+  terminal, the submodule's tab showed the parent repository (and its pull requests), and *Hard Reset* threw the parent's changes away saying
   that nothing would go. The status bar now says that the repository is gone, and every action there is refused.
 - **Hard Reset no longer passes over a file whose name is not UTF-8** (Linux, names from old archives). It threw its changes
   away and said that nothing uncommitted went. It is now refused, naming the file.
 - **Discard and Restore work on a file with `�` in its name**, as a broken archive leaves it. With the bin on they stopped
   halfway, with the files in the bin; once deleted, the file could not be restored.
-- **A rebase does not start when the files in its way can't be set aside**, as with a `.git/ctrlgit-set-aside` folder that
-  can't be written: Git deleted them, and nothing said so.
+- **A rebase does not start when the files in its way can't be set aside**: a `.git/ctrlgit-set-aside` folder that can't be
+  written, a file name that is not UTF-8. Git deleted them, and nothing said so.
 - **The oldest commit of a shallow clone is no longer taken for the first of the repository.** *Drop* cut the branch there,
   with every file that came before; *Edit commit message* left a branch no Git command could read; *Amend* cut the
-  history; *Revert* deleted every file; a *Rebase* that replayed it brought back files deleted since. They are refused, and say to use *Fetch Full History* first.
+  history; *Revert* deleted every file that commit has; a *Rebase* that replayed it brought back files deleted since. They are refused, and say to use *Fetch Full History* first.
 - **The token of a self-hosted server stays when `config.json` is damaged, deleted or put back from an older copy.** The next
   save took it away from the system's keychain, and putting the file back did not bring it. A token goes only when you
   clear it, or remove its server, in *Settings*.

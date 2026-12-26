@@ -21,6 +21,8 @@ const READS: &[&str] = &[
     "head_of(",
     "has_no_commit_yet(",
     "has_no_commit_yet_with(",
+    "branch_in_files(",
+    "head_id(",
 ];
 
 /// `(file, function, how many, why)`: asked elsewhere on purpose.
@@ -59,6 +61,25 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
         1,
         "`true` only for a branch found nowhere",
     ),
+    ("git/gitdir.rs", "has_no_commit_yet_with", 1, "the same"),
+    (
+        "ops/diff.rs",
+        "file_diff_cli_bytes",
+        1,
+        "against the empty tree only when there is certainly none; else git's own error",
+    ),
+    (
+        "git/inproc.rs",
+        "first_parent_count_since",
+        1,
+        "passed on: git is asked then",
+    ),
+    (
+        "git/inproc_push.rs",
+        "submodule_commits",
+        1,
+        "a submodule's `HEAD`, one more place its commits may be in",
+    ),
     (
         "repo.rs",
         "mark_nested_repositories",
@@ -74,7 +95,7 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
     (
         "git/inproc_state.rs",
         "unborn",
-        1,
+        2,
         "gitoxide's answer, looked for again in the files",
     ),
     (
@@ -215,10 +236,12 @@ fn asks(code: &str) -> Vec<usize> {
     let mut found = Vec::new();
     for (at, _) in code.match_indices("\"rev-parse\"") {
         let end = at + code[at..].find(']').unwrap_or(0);
-        let head = code[at..end]
-            .split(',')
-            .map(str::trim)
-            .any(|argument| ["\"HEAD\"", "\"HEAD^{commit}\""].contains(&argument));
+        let head = code[at..end].split(',').map(str::trim).any(|argument| {
+            ["\"HEAD\"", "\"@\""].contains(&argument)
+                || ["\"HEAD^", "\"HEAD~", "\"@^", "\"@~"]
+                    .iter()
+                    .any(|start| argument.starts_with(start))
+        });
         // `git_exec(root, &["rev-parse", "HEAD"])?`: the failure goes up as it is.
         let after = code[end + 1..].trim_start().trim_start_matches(',');
         let passed_on = after
@@ -236,6 +259,26 @@ fn asks(code: &str) -> Vec<usize> {
             if !another_name && !before.ends_with("fn ") {
                 found.push(at);
             }
+        }
+    }
+    // The one place itself, its third answer dropped: passed on, or told apart in a `match`.
+    for (at, name) in code.match_indices("commit_checked_out(") {
+        let open = at + name.len();
+        let mut depth = 1;
+        let close = code[open..].find(|c| {
+            depth += match c {
+                '(' => 1,
+                ')' => -1,
+                _ => 0,
+            };
+            depth == 0
+        });
+        let after = close.map_or("", |close| code[open + close + 1..].trim_start());
+        let matched = code[..at]
+            .trim_end_matches(|c: char| c.is_alphanumeric() || c == '_' || c == ':')
+            .ends_with("match ");
+        if !code[..at].ends_with("fn ") && !after.starts_with('?') && !matched {
+            found.push(at);
         }
     }
     found.sort_unstable();
@@ -318,6 +361,17 @@ fn the_guardian_sees_a_read_that_decides_by_itself() {
         ("fn head_of(root: &str)", 0),
         ("read_ahead_of(root)", 0),
         ("commit_checked_out(root, \"Nothing was reset\")?", 0),
+        ("match commit_checked_out(&at(root), \"x\") {", 0),
+        (
+            "commit_checked_out(root, \"x\").ok().flatten().is_some()",
+            1,
+        ),
+        ("matches!(commit_checked_out(root, \"x\"), Ok(Some(_)))", 1),
+        (
+            "git_exec(root, &[\"rev-parse\", \"-q\", \"HEAD^{tree}\"]).is_ok()",
+            1,
+        ),
+        ("git_exec(root, &[\"rev-parse\", \"@\"]).ok()", 1),
     ] {
         assert_eq!(asks(code).len(), seen, "{code}");
     }

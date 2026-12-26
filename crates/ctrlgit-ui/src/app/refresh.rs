@@ -400,6 +400,7 @@ impl CtrlGitApp {
             .spawn(move || {
                 // A panic still answers (as a failed refresh): otherwise `is_refreshing` would
                 // stay set and the app would never refresh again.
+                let mut refused = None;
                 let res = repo_work::run_caught(|| {
                     refresh_repo_state(
                         &root,
@@ -409,11 +410,19 @@ impl CtrlGitApp {
                         &config,
                         cursor.as_ref(),
                     )
-                    .ok()
                 })
                 .ok()
-                .flatten();
-                let ahead = read_ahead(&res, shown.as_deref(), search.as_deref());
+                .and_then(|read| match read {
+                    Ok(read) => Some(read),
+                    Err(error) => {
+                        if let ctrlgit_core::AppError::Refused(why) = error {
+                            refused = Some(why);
+                        }
+                        None
+                    }
+                });
+                let mut ahead = read_ahead(&res, shown.as_deref(), search.as_deref());
+                ahead.refused = refused;
                 let _ = tx.send((epoch, root, res, announce, ahead));
             })
             .ok();
@@ -828,6 +837,8 @@ pub(super) fn lay_out_page(
 /// and finding whether a commit is on HEAD's branch 55-145 ms.
 #[derive(Default)]
 pub struct RefreshAhead {
+    /// Why the repository could not be read, when CtrlGit itself refused to (its `.git` is gone).
+    pub refused: Option<String>,
     /// The graph's rows laid out: the canvas takes this layout instead of laying out every row
     /// on the UI thread, and draws the old rows with theirs until it comes. `None`, and the
     /// canvas lays out itself, when the history was not read again or laying it out failed.
@@ -914,6 +925,7 @@ pub(super) fn read_ahead(
         layout
     });
     RefreshAhead {
+        refused: None,
         layout,
         on_head,
         search,

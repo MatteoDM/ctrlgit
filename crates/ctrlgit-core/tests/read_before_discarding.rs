@@ -519,3 +519,173 @@ fn area_beside(repo: &Repo, name: &str) -> PathBuf {
         repo.0.file_name().unwrap().to_str().unwrap()
     ))
 }
+
+/// `packed-refs` lost to a power cut after a `gc`, when no branch has a file of its own, the file of
+/// the branch gone, and a `HEAD` cut in the branch's name: the branch is found nowhere, and git
+/// itself says nothing or that the file is damaged. Refused, with every file as it was.
+#[test]
+fn changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit() {
+    type Harm = fn(&Repo);
+    fn packed(repo: &Repo) -> PathBuf {
+        repo.git(&["pack-refs", "--all"]);
+        assert!(!repo.branch_file().exists());
+        repo.0.join(".git/packed-refs")
+    }
+    let harms: [(&str, Harm); 6] = [
+        ("packed-refs of zeros", |repo| {
+            let file = packed(repo);
+            let len = fs::metadata(&file).unwrap().len() as usize;
+            fs::write(file, vec![0; len]).unwrap();
+        }),
+        ("packed-refs cut in the branch's line", |repo| {
+            let file = packed(repo);
+            let text = fs::read_to_string(&file).unwrap();
+            let at = text.find(" refs/heads/main").unwrap();
+            fs::write(file, &text[..at + 9]).unwrap();
+        }),
+        ("packed-refs empty", |repo| {
+            fs::write(packed(repo), "").unwrap();
+        }),
+        ("the branch's file gone", |repo| {
+            fs::remove_file(repo.branch_file()).unwrap();
+        }),
+        ("HEAD cut", |repo| {
+            fs::write(repo.0.join(".git/HEAD"), "ref: refs/heads/").unwrap();
+        }),
+        ("HEAD of a name git refuses", |repo| {
+            fs::write(repo.0.join(".git/HEAD"), "ref: refs/heads/a..b\n").unwrap();
+        }),
+    ];
+    let area = Area::new();
+    area.each_way(|area, _| {
+        for (at, (what, harm)) in harms.iter().enumerate() {
+            let repo = Repo::init(area.0.join(format!("r{at}")), &[]);
+            let commits = repo.with_work();
+            harm(&repo);
+            let files = || {
+                ["a.txt", "dir/b.txt", "new.txt"]
+                    .map(|file| repo.read(file))
+                    .map(Option::unwrap_or_default)
+            };
+            let before = (files(), fs::read(repo.0.join(".git/index")).unwrap());
+            let root = repo.root();
+            for (action, said) in [
+                ("all", ops::discard_all(root).map(drop)),
+                ("a file", ops::discard_files(root, &["a.txt".to_string()])),
+                ("unstage", ops::unstage_all(root)),
+                ("reset", hard_reset(root, &commits[0]).map(drop)),
+            ] {
+                let said = said.expect_err(&format!("{what}, {action}")).to_string();
+                assert!(said.starts_with("Nothing was "), "{what}, {action}: {said}");
+            }
+            let after = (files(), fs::read(repo.0.join(".git/index")).unwrap());
+            assert_eq!(after, before, "{what}");
+            assert!(bin_is_empty(), "{what}");
+        }
+    });
+}
+
+/// The first commit undone (`git update-ref -d HEAD`): git deletes the branch's log with it, and the
+/// branch has no commit again.
+#[test]
+fn changes_discard_all__after_the_first_commit_is_undone_still_works() {
+    let area = Area::new();
+    area.each_way(|repo, _| {
+        repo.write("a.txt", "one\n");
+        repo.commit("first");
+        repo.git(&["update-ref", "-d", "HEAD"]);
+        ops::discard_all(repo.root()).expect("no commit again");
+        assert_eq!(repo.state(), (BTreeMap::new(), String::new()));
+    });
+}
+
+/// Branches kept where the files looked at do not say: another folder (`extensions.refStorage` with a
+/// path, git 2.52 and later), the worktree's own (`refs/worktree/`). git is asked before "no".
+#[test]
+fn changes_discard_all__a_branch_only_git_finds_is_read() {
+    let area = Area::new();
+    area.each_way(|repo, _| {
+        let commits = repo.with_work();
+        let linked = area_beside(repo, "own_ref");
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            linked.to_str().unwrap(),
+        ]);
+        let linked = Repo(linked);
+        linked.git(&["update-ref", "refs/worktree/mine", "HEAD"]);
+        linked.git(&["symbolic-ref", "HEAD", "refs/worktree/mine"]);
+        discards_and_resets(&linked, "a ref of the worktree", &commits);
+
+        let elsewhere = area_beside(repo, "elsewhere");
+        let made = common::git()
+            .args(["init", "-q", "-b", "main"])
+            .arg(&elsewhere)
+            .env("GIT_REFERENCE_BACKEND", {
+                let refs = area_beside(repo, "refs");
+                fs::create_dir_all(&refs).unwrap();
+                format!("files://{}", refs.display())
+            })
+            .output()
+            .expect("run git");
+        let config = fs::read_to_string(elsewhere.join(".git/config")).unwrap_or_default();
+        if !made.status.success() || !config.to_lowercase().contains("refstorage") {
+            eprintln!("this git keeps its refs in one place");
+            return;
+        }
+        let elsewhere = Repo(elsewhere).configured();
+        let commits = elsewhere.with_work();
+        discards_and_resets(&elsewhere, "refs in another folder", &commits);
+    });
+}
+
+/// The `commondir` of a linked worktree that can't be read: its branch was looked for in the
+/// worktree's own folder, and not found.
+#[test]
+fn changes_discard__a_worktree_whose_shared_folder_cannot_be_read_is_refused() {
+    let area = Area::new();
+    area.each_way(|repo, _| {
+        repo.with_work();
+        let linked = area_beside(repo, "unread");
+        repo.git(&[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            linked.to_str().unwrap(),
+        ]);
+        let linked = Repo(linked);
+        linked.write("a.txt", "my work\n");
+        let name = linked.0.file_name().unwrap().to_str().unwrap();
+        let commondir = repo.0.join(".git/worktrees").join(name).join("commondir");
+        let text = fs::read_to_string(&commondir).unwrap();
+        // More than CtrlGit reads of such a file, as git takes the line breaks off its end.
+        fs::write(&commondir, format!("{text}{}", "\n".repeat(1 << 20))).unwrap();
+        // git may still find the commit: then the file goes back to it. Never deleted.
+        let done = ops::discard_files(linked.root(), &["a.txt".to_string()]);
+        match &done {
+            Ok(()) => assert_eq!(linked.read("a.txt").as_deref(), Some("one\n")),
+            Err(_) => assert_eq!(linked.read("a.txt").as_deref(), Some("my work\n")),
+        }
+        fs::write(&commondir, text).unwrap();
+        ops::discard_files(linked.root(), &["a.txt".to_string()]).expect("once it can be read");
+        assert_eq!(linked.read("a.txt").as_deref(), Some("one\n"));
+    });
+}
+
+/// A new branch whose name is not UTF-8.
+#[cfg(target_os = "linux")]
+#[test]
+fn changes_discard_all__on_a_new_branch_with_a_name_not_utf8_still_works() {
+    let area = Area::new();
+    area.each_way(|repo, _| {
+        fs::write(repo.0.join(".git/HEAD"), b"ref: refs/heads/citt\xe0\n").unwrap();
+        repo.write("staged.txt", "staged\n");
+        repo.git(&["add", "staged.txt"]);
+        ops::discard_all(repo.root()).expect("before the first commit");
+        assert_eq!(repo.state(), (BTreeMap::new(), String::new()));
+    });
+}

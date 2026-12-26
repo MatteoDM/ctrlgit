@@ -96,13 +96,12 @@ pub(super) fn git_exec_pathspecs(
 }
 
 /// Refuses `paths` (pathspecs, or paths as git listed them) when one stands for a file whose name
-/// is not UTF-8 ([`name_not_utf8`]): git would be handed a name that matches nothing.
+/// is not UTF-8 ([`first_not_utf8`]): git would be handed a name that matches nothing.
 pub(super) fn refuse_names_not_utf8(root: &str, paths: &[String]) -> AppResult<()> {
-    match paths
+    let names = paths
         .iter()
-        .map(|path| path.strip_prefix(":(literal)").unwrap_or(path))
-        .find(|path| name_not_utf8(root, path))
-    {
+        .map(|path| path.strip_prefix(":(literal)").unwrap_or(path));
+    match first_not_utf8(root, names)? {
         Some(path) => Err(AppError::GitError(format!(
             "'{path}' has a name that is not valid UTF-8, which CtrlGit can't hand back to Git. \
              Rename the file, or use Stage All."
@@ -111,27 +110,89 @@ pub(super) fn refuse_names_not_utf8(root: &str, paths: &[String]) -> AppResult<(
     }
 }
 
-/// Whether `path`, as git listed it, stands for a file whose name is not UTF-8: read with `�` in
-/// place of its other bytes, it names nothing on disk, in the index or in the last commit. (A name
-/// that really holds `�` is in one of them, its file deleted or in the bin already: FORMATS-2 of the
-/// data loss hunt.) Nothing is read for any other name; for one with `�` a `stat`, then the index in
-/// process, then git, a command or two.
-pub(super) fn name_not_utf8(root: &str, path: &str) -> bool {
-    path.contains('\u{FFFD}')
-        && std::fs::symlink_metadata(Path::new(root).join(path)).is_err()
-        && !git_has(root, path.trim_end_matches('/'))
+/// The first of `paths`, as git listed them, that stands for a file whose name is not UTF-8, read with
+/// `�` in place of its other bytes. A name that really holds `�` is on disk, or in the index or the
+/// last commit when its file is deleted or in the bin already (FORMATS-2 of the data loss hunt);
+/// but not while something else on disk reads the same: which of the two git meant can't be told.
+/// Nothing is read for names without `�`; for the others each of their folders is listed once, then
+/// the index in process and one `git ls-tree` for all those that are not on disk.
+pub(super) fn first_not_utf8<'p>(
+    root: &str,
+    paths: impl IntoIterator<Item = &'p str>,
+) -> AppResult<Option<&'p str>> {
+    let mut disk = DiskReadAs::new(root);
+    let mut not_on_disk: Vec<&str> = Vec::new();
+    for path in paths {
+        if !path.contains('\u{FFFD}') {
+            continue;
+        }
+        if disk.at(path).is_some() {
+            return Ok(Some(path));
+        }
+        if std::fs::symlink_metadata(Path::new(root).join(path)).is_err() {
+            not_on_disk.push(path);
+        }
+    }
+    if not_on_disk.is_empty() {
+        return Ok(None);
+    }
+    let names: Vec<String> = not_on_disk
+        .iter()
+        .map(|path| path.trim_end_matches('/').to_string())
+        .collect();
+    let known = names_git_has(root, &names)?;
+    Ok(not_on_disk
+        .into_iter()
+        .find(|path| !known.contains(path.trim_end_matches('/'))))
 }
 
-/// Whether the index or the last commit has `path`, its bytes compared as they are.
-fn git_has(root: &str, path: &str) -> bool {
-    let lists = |args: &[&str]| git_exec_bytes(root, args).is_ok_and(|out| !out.is_empty());
-    crate::git::inproc_state::index_has(root, path)
-        .unwrap_or_else(|_| lists(&["ls-files", "-z", "--", &format!(":(literal){path}")]))
-        || lists(&["ls-tree", "-z", "HEAD", "--", path])
+/// The `paths` the index or the last commit has, a folder with something in it too, their bytes
+/// compared as they are.
+fn names_git_has(root: &str, paths: &[String]) -> AppResult<std::collections::HashSet<String>> {
+    let mut known: std::collections::HashSet<String> = Default::default();
+    let mut has = |listed: &[u8]| {
+        for name in listed.split(|byte| *byte == 0) {
+            let Ok(name) = std::str::from_utf8(name) else {
+                continue;
+            };
+            known.insert(name.to_string());
+            known.extend(
+                name.match_indices('/')
+                    .map(|(at, _)| name[..at].to_string()),
+            );
+        }
+    };
+    match crate::git::inproc_state::index_names_under(root, paths) {
+        Ok(names) => has(&names),
+        Err(_) => {
+            for batch in command_line_batches(&literal_pathspecs(paths)) {
+                let mut args = vec!["ls-files", "-z", "--"];
+                args.extend(batch.iter().map(String::as_str));
+                has(&git_exec_bytes(root, &args)?);
+            }
+        }
+    }
+    let rest: Vec<String> = paths
+        .iter()
+        .filter(|path| !known.contains(*path))
+        .cloned()
+        .collect();
+    if !rest.is_empty() && commit_checked_out(root, "Nothing was done")?.is_some() {
+        for batch in command_line_batches(&rest) {
+            let mut args = vec!["ls-tree", "-z", "--name-only", "--full-tree", "HEAD", "--"];
+            args.extend(batch.iter().map(String::as_str));
+            let listed = git_exec_bytes(root, &args)?;
+            known.extend(
+                listed
+                    .split(|byte| *byte == 0)
+                    .filter_map(|name| Some(std::str::from_utf8(name).ok()?.to_string())),
+            );
+        }
+    }
+    Ok(known)
 }
 
-/// What is on disk at `path`, a name read with `�` for bytes that are not UTF-8, compared as read
-/// (two such names can read the same: either counts).
+/// What is on disk at `path`, a name read with `�` for bytes that are not UTF-8, compared as read.
 pub(super) enum ReadAs {
     /// A file or a link.
     File,
@@ -139,13 +200,20 @@ pub(super) enum ReadAs {
     Folder(PathBuf),
     /// A file or a link where a folder of `path` would be.
     FileAbove,
+    /// A folder on the way can't be listed: it may hold one.
+    Unread,
 }
 
 /// Looks for [`ReadAs`], each folder that holds such names listed once.
 pub(super) struct DiskReadAs<'r> {
     root: &'r str,
-    /// What each folder listed holds under the names that read with `�`.
-    listed: std::collections::HashMap<PathBuf, std::collections::HashMap<String, Vec<PathBuf>>>,
+    /// What each folder listed holds under the names that read with `�`, and whether its name is one
+    /// that is not UTF-8; `None` for a folder that can't be listed.
+    #[allow(clippy::type_complexity)]
+    listed: std::collections::HashMap<
+        PathBuf,
+        Option<std::collections::HashMap<String, Vec<(PathBuf, bool)>>>,
+    >,
 }
 
 impl<'r> DiskReadAs<'r> {
@@ -156,41 +224,58 @@ impl<'r> DiskReadAs<'r> {
         }
     }
 
-    fn named(&mut self, folder: &Path, name: &str) -> Vec<PathBuf> {
+    fn named(&mut self, folder: &Path, name: &str) -> Option<Vec<(PathBuf, bool)>> {
         let listed = self.listed.entry(folder.to_path_buf()).or_insert_with(|| {
-            let mut odd: std::collections::HashMap<String, Vec<PathBuf>> = Default::default();
-            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.contains('\u{FFFD}') {
-                    odd.entry(name).or_default().push(entry.path());
+            use std::io::ErrorKind::{NotADirectory, NotFound};
+            let mut odd: std::collections::HashMap<String, Vec<(PathBuf, bool)>> =
+                Default::default();
+            let entries = match std::fs::read_dir(folder) {
+                Ok(entries) => entries,
+                Err(error) if matches!(error.kind(), NotFound | NotADirectory) => {
+                    return Some(odd);
+                }
+                Err(_) => return None,
+            };
+            for entry in entries {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                let read = name.to_string_lossy().into_owned();
+                if read.contains('\u{FFFD}') {
+                    let not_utf8 = name.to_str().is_none();
+                    odd.entry(read).or_default().push((entry.path(), not_utf8));
                 }
             }
-            odd
+            Some(odd)
         });
-        listed.get(name).cloned().unwrap_or_default()
+        Some(listed.as_ref()?.get(name).cloned().unwrap_or_default())
     }
 
-    /// `None` when nothing is there, or `path` holds no `�`.
+    /// What is there under a name that is not UTF-8, one of its folders' or its own; `None` when
+    /// nothing is, or `path` holds no `�`. A file whose name really holds it is not this.
     pub(super) fn at(&mut self, path: &str) -> Option<ReadAs> {
         if !path.contains('\u{FFFD}') {
             return None;
         }
-        let mut folders = vec![PathBuf::from(self.root)];
+        let mut folders = vec![(PathBuf::from(self.root), false)];
         let mut parts = path.trim_end_matches('/').split('/').peekable();
         while let Some(part) = parts.next() {
-            let mut found: Vec<(PathBuf, bool)> = Vec::new();
-            for folder in &folders {
+            // (path, whether its name is not UTF-8, whether it is a folder)
+            let mut found: Vec<(PathBuf, bool, bool)> = Vec::new();
+            for (folder, not_utf8) in &folders {
                 let named = match part.contains('\u{FFFD}') {
-                    true => self.named(folder, part),
-                    false => vec![folder.join(part)],
+                    true => match self.named(folder, part) {
+                        Some(named) => named,
+                        None => return Some(ReadAs::Unread),
+                    },
+                    false => vec![(folder.join(part), false)],
                 };
-                found.extend(named.into_iter().filter_map(|path| {
+                found.extend(named.into_iter().filter_map(|(path, odd)| {
                     let meta = std::fs::symlink_metadata(&path).ok()?;
-                    Some((path, meta.is_dir()))
+                    Some((path, odd || *not_utf8, meta.is_dir()))
                 }));
             }
             let last = parts.peek().is_none();
-            if found.iter().any(|(_, folder)| !folder) {
+            if found.iter().any(|(_, odd, folder)| *odd && !folder) {
                 return Some(if last {
                     ReadAs::File
                 } else {
@@ -198,9 +283,16 @@ impl<'r> DiskReadAs<'r> {
                 });
             }
             if last {
-                return found.pop().map(|(path, _)| ReadAs::Folder(path));
+                return found
+                    .into_iter()
+                    .find(|(_, odd, _)| *odd)
+                    .map(|(path, ..)| ReadAs::Folder(path));
             }
-            folders = found.into_iter().map(|(path, _)| path).collect();
+            folders = found
+                .into_iter()
+                .filter(|(_, _, folder)| *folder)
+                .map(|(path, odd, _)| (path, odd))
+                .collect();
         }
         None
     }

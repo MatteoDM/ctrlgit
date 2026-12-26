@@ -68,12 +68,13 @@ pub struct Restored {
 /// repository or below a symbolic link, nor one whose name differs in case from the path, nor
 /// one the index tracks in another case (a case-insensitive file system).
 pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
-    let candidates = tracked_on_the_way(root, replay);
+    let candidates = tracked_on_the_way(root, replay)?;
     if candidates.is_empty() {
         return Ok(0);
     }
     let top = Path::new(root);
     let mut disk = Disk::new(top);
+    refuse_a_name_not_utf8(root, &candidates)?;
     // On disk first: the index is read only for the few files a rebase finds there.
     let on_disk: Vec<String> = candidates
         .into_iter()
@@ -149,6 +150,46 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
         let _ = std::fs::remove_dir_all(&run);
     }
     Ok(moved)
+}
+
+/// Refuses a rebase with an untracked file in its way whose name is not UTF-8, read with `�`: it can't
+/// be moved by that name, was found nowhere on disk, and git deleted it. Nothing is read without
+/// such a name among `candidates`, nor git asked unless one is on disk.
+fn refuse_a_name_not_utf8(root: &str, candidates: &[String]) -> AppResult<()> {
+    let mut disk = super::index::DiskReadAs::new(root);
+    let there: Vec<&String> = candidates
+        .iter()
+        .filter(|path| disk.at(path).is_some())
+        .collect();
+    if there.is_empty() {
+        return Ok(());
+    }
+    let listed = git_exec_bytes(root, &["ls-files", "-z", "--cached", "--full-name"])?;
+    let tracked: HashSet<String> = listed
+        .split(|byte| *byte == 0)
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    match there.into_iter().find(|path| !tracked.contains(*path)) {
+        Some(path) => Err(AppError::Refused(format!(
+            "Nothing was rebased: '{path}' is in the rebase's way, and has a name that is not valid \
+             UTF-8, which CtrlGit can't set aside: git would delete it. Rename it or move it away, \
+             then rebase again."
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The refusal of a rebase when the files in its way can't be read (`error`): git would write over
+/// them. A *Cancel* stays a *Cancel*.
+fn not_looked_at(error: AppError) -> AppError {
+    let said = error.to_string();
+    if crate::git::exec::is_cancelled(&said) {
+        return error;
+    }
+    AppError::Refused(format!(
+        "Nothing was rebased: CtrlGit could not read which untracked files are in the rebase's way \
+         ({said}). Try again."
+    ))
 }
 
 /// The refusal of a rebase when nothing can be set aside (`error`): `files` are in its way, and the
@@ -734,15 +775,15 @@ fn new_run_dir(root: &str) -> AppResult<PathBuf> {
 /// there, is never in the working tree during the rebase: git leaves the file alone. The
 /// commits git fast-forwards over are not replayed, and the rebase starts from the last of them.
 /// Three git commands, a fourth when some path is only deleted.
-fn tracked_on_the_way(root: &str, replay: &Replay) -> Vec<String> {
+fn tracked_on_the_way(root: &str, replay: &Replay) -> AppResult<Vec<String>> {
     if replay.revisions.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Some((start, commits)) = commits_replayed(root, replay) else {
-        return Vec::new();
+    let Some((start, commits)) = commits_replayed(root, replay)? else {
+        return Ok(Vec::new());
     };
     if commits.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let args = [
         "log",
@@ -759,9 +800,8 @@ fn tracked_on_the_way(root: &str, replay: &Replay) -> Vec<String> {
     ];
     let mut stdin = commits.join("\n");
     stdin.push('\n');
-    let Ok(output) = crate::git::exec::git_exec_stdin_bytes(root, &args, &stdin) else {
-        return Vec::new();
-    };
+    let output =
+        crate::git::exec::git_exec_stdin_bytes(root, &args, &stdin).map_err(not_looked_at)?;
     // Path → (whether its last change deleted it, whether a commit added or changed it), in
     // the order the paths first came.
     let mut order = Vec::new();
@@ -797,30 +837,32 @@ fn tracked_on_the_way(root: &str, replay: &Replay) -> Vec<String> {
         .iter()
         .filter(|path| changes.get(*path) == Some(&(true, false)))
         .collect();
-    let in_start = tracked_in(root, &start, &only_deleted);
-    order
+    let in_start = tracked_in(root, &start, &only_deleted).map_err(not_looked_at)?;
+    Ok(order
         .into_iter()
         .filter(|path| match changes.get(path) {
             Some((true, true)) => true,
             Some((true, false)) => in_start.contains(path),
             _ => false,
         })
-        .collect()
+        .collect())
 }
 
 /// The commit the rebase starts from and the commits it replays, in their order: those of
-/// `replay`, less the first ones git fast-forwards over. `None` when git cannot say. For a
+/// `replay`, less the first ones git fast-forwards over. `None` when the base or
+/// the branch names no commit, which git says by itself. For a
 /// rebase from the root, git starts from an empty commit: `HEAD` stands for it, whose paths
 /// are all in the index, so never set aside.
-fn commits_replayed(root: &str, replay: &Replay) -> Option<(String, Vec<String>)> {
+fn commits_replayed(root: &str, replay: &Replay) -> AppResult<Option<(String, Vec<String>)>> {
     let base = replay.base.as_deref().unwrap_or("HEAD");
-    let mut start = git_exec(
-        root,
-        &["rev-parse", "--verify", "-q", &format!("{base}^{{commit}}")],
-    )
-    .ok()?
-    .trim()
-    .to_string();
+    let named = |name: &str| {
+        let commit = format!("{name}^{{commit}}");
+        git_exec(root, &["rev-parse", "--verify", "-q", &commit])
+    };
+    let Ok(start) = named(base) else {
+        return Ok(None);
+    };
+    let mut start = start.trim().to_string();
     let mut args = vec!["rev-list", "--parents", "--no-merges"];
     if replay.skip_applied {
         args.extend(["--cherry-pick", "--right-only"]);
@@ -834,7 +876,20 @@ fn commits_replayed(root: &str, replay: &Replay) -> Option<(String, Vec<String>)
     args.push("--stdin");
     let mut stdin = replay.revisions.join("\n");
     stdin.push('\n');
-    let listed = crate::git::exec::git_exec_stdin(root, &args, &stdin).ok()?;
+    let listed = match crate::git::exec::git_exec_stdin(root, &args, &stdin) {
+        Ok(listed) => listed,
+        Err(error) => {
+            let missing = replay.revisions.iter().any(|revision| {
+                let name = revision.rsplit("..").next().unwrap_or(revision);
+                named(name.trim_start_matches(['.', '^'])).is_err()
+            });
+            return if missing {
+                Ok(None)
+            } else {
+                Err(not_looked_at(error))
+            };
+        }
+    };
     let mut commits = Vec::new();
     let mut fast_forwarding = true;
     for (index, line) in listed.lines().enumerate() {
@@ -850,16 +905,16 @@ fn commits_replayed(root: &str, replay: &Replay) -> Option<(String, Vec<String>)
         fast_forwarding = false;
         commits.push(commit.to_string());
     }
-    Some((start, commits))
+    Ok(Some((start, commits)))
 }
 
 /// The paths among `paths` that the commit `commit` tracks and the index does not: one `git
 /// diff --cached` of names, which reads the tree and the index only (a `cat-file` of each path
 /// would fetch every blob, one by one, in a partial clone). A deletion staged and stashed by
 /// the rebase's autostash counts: the index, not `HEAD`.
-fn tracked_in(root: &str, commit: &str, paths: &[&String]) -> HashSet<String> {
+fn tracked_in(root: &str, commit: &str, paths: &[&String]) -> AppResult<HashSet<String>> {
     if paths.is_empty() {
-        return HashSet::new();
+        return Ok(HashSet::new());
     }
     let wanted: HashSet<&str> = paths.iter().map(|path| path.as_str()).collect();
     git_exec_bytes(
@@ -882,7 +937,6 @@ fn tracked_in(root: &str, commit: &str, paths: &[&String]) -> HashSet<String> {
             .filter(|path| wanted.contains(path.as_str()))
             .collect()
     })
-    .unwrap_or_default()
 }
 
 /// The paths among `paths` the index tracks: read in process, else from `git ls-files`. With

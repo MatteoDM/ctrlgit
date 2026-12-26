@@ -40,8 +40,8 @@
 //! these commands is written anywhere else, but in the exceptions it lists with their reasons.
 
 use super::index::{
-    DiskReadAs, ReadAs, command_line_batches, command_line_budget, git_exec_named_paths,
-    git_exec_paths, git_exec_pathspecs, literal_pathspecs, name_not_utf8, nul_separated,
+    DiskReadAs, ReadAs, command_line_batches, command_line_budget, first_not_utf8,
+    git_exec_named_paths, git_exec_paths, git_exec_pathspecs, literal_pathspecs, nul_separated,
     refuse_names_not_utf8,
 };
 use super::working_tree_preview::{KeptPath, KeptWhy, WorkingTreePreview};
@@ -664,10 +664,8 @@ impl<'r> Guard<'r> {
             self.refuse_assumed_not_utf8(&folders, nothing_done)?;
             // A file git lists by a name that is not UTF-8 (read with `�`) can't be looked at
             // for what stands in its way, nor kept out of the restore.
-            if let Some((file, _)) = written
-                .iter()
-                .find(|(file, _)| name_not_utf8(self.root, file))
-            {
+            let names = written.iter().map(|(file, _)| file.as_str());
+            if let Some(file) = first_not_utf8(self.root, names)? {
                 return Err(AppError::Refused(format!(
                     "{nothing_done}: '{file}' has a name that is not valid UTF-8, which CtrlGit \
                      can't hand to git, and putting it back could delete what stands there now. \
@@ -1240,13 +1238,16 @@ impl<'r> Guard<'r> {
         let odd: BTreeSet<String> = self
             .assumed()?
             .iter()
-            .filter(|file| name_not_utf8(root, file))
+            .filter(|file| file.contains('\u{FFFD}'))
             .cloned()
             .collect();
-        let Some(file) = excluded_under(&folders, &odd).into_iter().next() else {
+        let covered = excluded_under(&folders, &odd);
+        let names = covered
+            .iter()
+            .map(|file| file.trim_start_matches(":(exclude,literal)"));
+        let Some(file) = first_not_utf8(root, names)? else {
             return Ok(());
         };
-        let file = file.trim_start_matches(":(exclude,literal)");
         Err(AppError::Refused(format!(
             "{nothing_done}: '{file}' is marked Assume Unchanged and its name is not valid UTF-8, \
              which CtrlGit can't hand to git to leave the file out, and git would overwrite it. \
@@ -2464,11 +2465,11 @@ fn refuse_binned_names_not_utf8(
     cleaned: &HashSet<&str>,
     nothing_done: &str,
 ) -> AppResult<()> {
-    let Some(file) = files.iter().find(|file| name_not_utf8(root, file)) else {
+    let Some(file) = first_not_utf8(root, files.iter().map(String::as_str))? else {
         return Ok(());
     };
     let bin = crate::trash::bin_name();
-    let (does, way) = if cleaned.contains(file.as_str()) {
+    let (does, way) = if cleaned.contains(file) {
         ("deletes", String::new())
     } else {
         (
@@ -2492,12 +2493,11 @@ fn refuse_cleaned_names_not_utf8(
     cleaned: &UntrackedListing,
     nothing_done: &str,
 ) -> AppResult<()> {
-    let Some(name) = cleaned
+    let names = cleaned
         .files
         .iter()
-        .chain(cleaned.inside.values().flatten())
-        .find(|name| name_not_utf8(root, name.trim_end_matches('/')))
-    else {
+        .chain(cleaned.inside.values().flatten());
+    let Some(name) = first_not_utf8(root, names.map(|name| name.trim_end_matches('/')))? else {
         return Ok(());
     };
     Err(AppError::Refused(format!(
@@ -5891,10 +5891,8 @@ impl Guard<'_> {
         // Those whose name is not UTF-8 are found nowhere on disk by the name read: looked for as
         // read, and refused below, never passed over (RESET-1 of the data loss hunt).
         let mut read_as = DiskReadAs::new(root);
-        let mut not_utf8: Option<String> = lost
-            .iter()
-            .find(|path| read_as.at(path).is_some() && name_not_utf8(root, path))
-            .cloned();
+        let mut not_utf8: Option<String> =
+            lost.iter().find(|path| read_as.at(path).is_some()).cloned();
         lost.retain(|path| a_file_on_disk(path));
         // A version only the index holds, which the reset throws away and the bin does not take:
         // its file gone from the disk (`git add f; rm f`, counter-review of phase 2b), back to
@@ -5926,15 +5924,14 @@ impl Guard<'_> {
         let mut candidates: Vec<(String, bool)> = Vec::new();
         for file in assumed.iter().chain(skipped.difference(&assumed)) {
             let only_assumed = !skipped.contains(file);
+            if not_utf8.is_none()
+                && (commit_changes(file) || only_assumed)
+                && read_as.at(file).is_some()
+            {
+                not_utf8 = Some(file.clone());
+            }
             let Some(found) = meta(file) else {
                 // Not on disk: git writes the commit's version, or has nothing to delete.
-                if not_utf8.is_none()
-                    && (commit_changes(file) || only_assumed)
-                    && read_as.at(file).is_some()
-                    && name_not_utf8(root, file)
-                {
-                    not_utf8 = Some(file.clone());
-                }
                 continue;
             };
             if found.is_dir() {
@@ -6038,8 +6035,8 @@ impl Guard<'_> {
                 read_as.at(path).is_some_and(|there| match there {
                     ReadAs::File => !gitlink && index_lacks.contains(path),
                     ReadAs::Folder(dir) => !gitlink && holds_anything_but_folders(&dir),
-                    ReadAs::FileAbove => true,
-                }) && name_not_utf8(root, path)
+                    ReadAs::FileAbove | ReadAs::Unread => true,
+                })
             };
             candidates
                 .iter()

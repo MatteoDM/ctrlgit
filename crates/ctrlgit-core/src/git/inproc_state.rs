@@ -619,7 +619,7 @@ fn unborn(repo: &gix::Repository, head: &gix::Head<'_>) -> InprocResult<bool> {
         git_dir: repo.git_dir().to_path_buf(),
         common_dir: repo.common_dir().to_path_buf(),
     };
-    match branch_in_files(&dirs, &branch.as_bstr().to_str_lossy()) {
+    match branch_in_files(&dirs, branch.as_bstr()) {
         BranchInFiles::Missing => Ok(true),
         _ => Err("the branch checked out can't be read".into()),
     }
@@ -1203,16 +1203,31 @@ pub fn index_tracks(root: &str, paths: &[String]) -> InprocResult<HashMap<String
     Ok(tracked)
 }
 
-/// Whether the index of the repository at `root` has `path` (from the top, slash-separated, its
-/// bytes compared as they are), at any stage, or a file under it.
-pub fn index_has(root: &str, path: &str) -> InprocResult<bool> {
+/// The names in the index of the repository at `root`, at any stage, of the files at `paths` (from the
+/// top, slash-separated, their bytes compared as they are) and under them, each followed by a NUL,
+/// as `git ls-files -z -- <paths>` prints them.
+pub fn index_names_under(root: &str, paths: &[String]) -> InprocResult<Vec<u8>> {
     require_enabled()?;
     let repo = open(root)?;
     let index = repo.index_or_empty().map_err(err)?;
-    Ok(index.entry_range(path.as_bytes().as_bstr()).is_some()
-        || index
-            .prefixed_entries(format!("{path}/").as_bytes().as_bstr())
-            .is_some_and(|under| !under.is_empty()))
+    if index.is_sparse() {
+        return Err("a sparse index".into());
+    }
+    let mut names = Vec::new();
+    for path in paths {
+        if index.entry_range(path.as_bytes().as_bstr()).is_some() {
+            names.extend_from_slice(path.as_bytes());
+            names.push(0);
+        }
+        let folder = format!("{path}/");
+        if let Some(under) = index.prefixed_entries(folder.as_bytes().as_bstr()) {
+            for entry in under {
+                names.extend_from_slice(entry.path(&index));
+                names.push(0);
+            }
+        }
+    }
+    Ok(names)
 }
 
 /// The paths among `paths` that one of `tracked` names in another case, or that lie under a

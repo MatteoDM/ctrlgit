@@ -829,7 +829,7 @@ pub fn is_shallow(root: &str) -> bool {
 /// The `shallow` file of a clone of very many branches: a line for each commit the history stops at.
 const SHALLOW_FILE_LIMIT: u64 = 64 << 20;
 
-/// Why none of `commits` (ids, whole or shortened) can be rewritten, reverted or applied: a shallow
+/// Why none of `commits` (ids, or any name git takes for a commit) can be rewritten, reverted or applied: a shallow
 /// clone's history stops at one of them, whose parents are not here. git takes it for the first
 /// commit: a drop, an amend or a reword of it cuts the history there, a revert deletes every file
 /// that came before it, all of it with exit code 0 (REBASE-9 of the data loss hunt). `None` when
@@ -857,16 +857,19 @@ pub fn history_stops_at<'c>(
     };
     let stops: std::collections::HashSet<&str> = listed.lines().map(str::trim).collect();
     for commit in commits {
-        let whole = match stops.get(commit) {
-            Some(whole) => whole,
-            None if matches!(commit.len(), 4..40) => {
-                match stops.iter().find(|id| id.starts_with(commit)) {
-                    Some(whole) => whole,
-                    None => continue,
-                }
-            }
-            None => continue,
+        // A shortened id, a branch, `HEAD~2`: looked up, in a shallow clone alone.
+        let whole = match super::working_tree_guard::is_full_id(commit) {
+            true => commit.to_ascii_lowercase(),
+            false => match resolve_commit(root, commit) {
+                Ok(id) => id,
+                // No commit of this repository: said by what asked for it.
+                Err(_) => continue,
+            },
         };
+        let whole = whole.trim();
+        if !stops.contains(whole) {
+            continue;
+        }
         // The object itself, not the history as the clone cuts it.
         let object = git_exec(root, &["cat-file", "commit", whole])?;
         let headers = object.split("\n\n").next().unwrap_or_default();

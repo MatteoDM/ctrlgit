@@ -1470,6 +1470,21 @@ pub fn refuse_a_repository_gone(root: &Path) -> AppResult<()> {
     Err(AppError::Refused(format!("'{}' {why}", root.display())))
 }
 
+/// [`refuse_a_repository_gone`], and also when git skips the `.git` that is there (an empty folder, one
+/// with no `HEAD`, a link to nowhere): for a program that runs a git of its own in `root` (`gh`,
+/// `glab`), which would go up to the repository above. The git CtrlGit starts is stopped there
+/// ([`stop_looking_above`]).
+pub(crate) fn refuse_unless_git_takes_it(root: &Path) -> AppResult<()> {
+    refuse_a_repository_gone(root)?;
+    match dot_git_of(root) {
+        DotGit::Taken => Ok(()),
+        _ => Err(AppError::Refused(format!(
+            "The .git of '{}' is empty or damaged, and git does not take it for a repository.",
+            root.display()
+        ))),
+    }
+}
+
 /// Runs git and hands over what it writes as it comes, for a read too long to wait for. Setting
 /// `cancel`, also from `on_output`, ends git at once, even while it writes nothing, and is not an
 /// error. The console logs the command, not what it wrote.
@@ -2424,8 +2439,8 @@ fn refuse_hidden_bare_repositories(
     if with_setting && (bare_repositories_refused_on_this_thread() || dot_git != DotGit::Taken) {
         cmd.arg("-c").arg("safe.bareRepository=explicit");
     }
-    // `git config` in a folder with none: the settings of the repository above are not its own.
-    if dot_git == DotGit::Skipped || (dot_git == DotGit::Absent && !with_setting) {
+    // Nor above a folder with none, for what starts there: the settings above are not its own.
+    if dot_git != DotGit::Taken {
         stop_looking_above(cmd, folder);
     }
 }

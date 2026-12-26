@@ -718,7 +718,10 @@ pub(crate) fn has_no_commit_yet_with(root: &Path, dot_git_is_dir: Option<bool>) 
     else {
         return false;
     };
-    matches!(branch_in_files(&dirs, reference), BranchInFiles::Missing)
+    matches!(
+        branch_in_files(&dirs, reference.into()),
+        BranchInFiles::Missing
+    )
 }
 
 /// Where the files of a repository keep a branch ([`branch_in_files`]).
@@ -738,11 +741,16 @@ pub(crate) enum BranchInFiles {
 /// Looks for `reference` (`refs/heads/main`) in the shared folder of `dirs`, as git does: a file,
 /// then `packed-refs`. A folder in the place of the file is none, as for git (`refs/heads/a/`, left
 /// empty when `a/b` was deleted). One probe when it has a file of its own.
-pub(crate) fn branch_in_files(dirs: &GitDirs, reference: &str) -> BranchInFiles {
+pub(crate) fn branch_in_files(dirs: &GitDirs, reference: &gix::bstr::BStr) -> BranchInFiles {
+    use gix::bstr::ByteSlice;
     use std::io::{BufRead, ErrorKind};
     // The loose ref first: a reftable repository has none (its `HEAD` names `refs/heads/.invalid`,
     // under a `refs/heads` that is a file), so asking it before the reftable folder loses nothing.
-    let loose = dirs.common_dir.join(reference);
+    let Ok(name) = gix::path::from_bstr(reference) else {
+        let why = "this system can't have a file of the branch's name".to_string();
+        return BranchInFiles::Unread(dirs.common_dir.join("refs"), why);
+    };
+    let loose = dirs.common_dir.join(name);
     match probe(|| fs::symlink_metadata(&loose)) {
         Ok(meta) if !meta.is_dir() => return BranchInFiles::Loose(loose),
         Ok(_) => {}

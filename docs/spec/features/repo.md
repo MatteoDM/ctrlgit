@@ -695,7 +695,7 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   folder moved): *'<path>' is no longer a Git repository: its .git is gone. CtrlGit does nothing there: git would act on
   the repository above it, if there is one.*, what was read last staying on screen. No action runs there either, with
   the same sentence: every git CtrlGit starts looks at its folder first (`git::exec::git_command`), as git goes up to the
-  repository above.
+  repository above; the service's CLI (`gh`, `glab`) does not start there either, nor where the `.git` is empty.
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
 - **Uses**: `repo.auto-refresh`, `graph.show`, `changes.show`, `pr.list`.
 - **Tested by**: `refresh_ops.rs::full_refresh_runs_no_git_in_an_ordinary_repository`,
@@ -719,7 +719,8 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   `inproc_vs_cli.rs::repo_refresh__a_submodule_replaced_by_a_file_reads_as_git_reads_it`,
   `inproc_vs_cli.rs::repo_refresh__an_executable_replaced_by_a_symbolic_link_reads_as_git_reads_it`,
   `repository_gone.rs::repo_refresh__a_repository_without_its_git_folder_is_said_not_the_one_above`,
-  `repository_gone.rs::repo_gone__no_action_reaches_the_repository_above`.
+  `repository_gone.rs::repo_gone__no_action_reaches_the_repository_above`,
+  `repository_gone.rs::pr_checkout__a_repository_without_its_git_folder_never_reaches_the_one_above`.
 
 Acceptance:
 

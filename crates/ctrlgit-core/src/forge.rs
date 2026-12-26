@@ -2158,6 +2158,10 @@ pub fn list_pull_requests(
     provider: ForgeProvider,
     state_filter: &str,
 ) -> Result<Vec<PullRequestItem>, String> {
+    // The service's CLI would list those of the repository above.
+    if matches!(provider, ForgeProvider::GitHub | ForgeProvider::GitLab) {
+        crate::git::exec::refuse_unless_git_takes_it(Path::new(root)).map_err(|e| e.to_string())?;
+    }
     let remote_info = detect_repo_forge_info(root);
 
     match provider {
@@ -2355,7 +2359,7 @@ fn check_out_pull_request(
     };
 
     // The service's CLI runs a git of its own.
-    crate::git::exec::refuse_a_repository_gone(Path::new(root)).map_err(|e| e.to_string())?;
+    crate::git::exec::refuse_unless_git_takes_it(Path::new(root)).map_err(|e| e.to_string())?;
     let cli_bin = cli_bin.filter(|_| !crate::trust_nested::has_nested(Path::new(root)));
     let cli_bin = match cli_bin {
         Some(bin) => match look_before_the_cli(root, provider, number_or_id, &bin) {

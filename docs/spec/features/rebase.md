@@ -140,7 +140,8 @@ fixup -C, drop, a command after a commit, reorder), then runs the plan as one `g
 - **Refuses**: palette: *Open a repository first*, *The repository has no commit yet*, *HEAD is not on a branch*,
   *Finish or abort the operation in progress first*. Before the editor opens: **Cannot rebase: <error>** /
   **Cannot rebase '<branch>' onto '<onto>': <error>**, the error being *Commit <short hash> is where the history of this
-  shallow clone stops: …* (`commit.amend`), *Nothing to rebase: '<onto>' already has every
+  shallow clone stops: …* (`commit.amend`; onto another branch it is said at Start, before anything is checked out, unless
+  that commit is set to *Drop*), *Nothing to rebase: '<onto>' already has every
   commit of '<branch>'.*, *Commit <short hash> is a merge bringing commits '<onto>' lacks: an interactive rebase
   would flatten it. Merge '<onto>' instead, or rebase from a commit after the merge.*, *Commit <short hash> is a
   merge; merges cannot be replayed in an interactive rebase.*, *Commit <short hash> is not part of '<branch>', so it
