@@ -1601,10 +1601,15 @@ fn refused_discard_note(action: &DestructiveAction) -> Option<String> {
 /// question's first sentence already says that nothing is changed, so what stays is said in the
 /// present (review of the 0.33, minor 19).
 pub(super) fn refusal_before_the_click(refusal: &str) -> String {
-    refusal
-        .strip_prefix("Nothing was discarded: ")
-        .unwrap_or(refusal)
-        .replace(" stayed: it ", " stays: it ")
+    // The rest begins the sentence: "Branch 'main' can't be read, …".
+    let mut said = refusal.to_string();
+    if let Some(rest) = refusal.strip_prefix("Nothing was discarded: ") {
+        let mut letters = rest.chars();
+        said = letters.next().map_or_else(String::new, |first| {
+            first.to_uppercase().chain(letters).collect()
+        });
+    }
+    said.replace(" stayed: it ", " stays: it ")
         .replace(" stayed: they ", " stay: they ")
         .replace(" Nothing was discarded: leave ", " Leave ")
         .replace(", then discard again.", ", then discard.")
@@ -6798,6 +6803,12 @@ mod trust_question_tests {
                 "'n' is a Git repository. Nothing was discarded: leave it out to discard the rest."
             ),
             "'n' is a Git repository. Leave it out to discard the rest."
+        );
+        assert_eq!(
+            refusal_before_the_click(
+                "Nothing was discarded: branch 'main' can't be read. Try again."
+            ),
+            "Branch 'main' can't be read. Try again."
         );
     }
 
