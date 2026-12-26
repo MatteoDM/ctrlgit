@@ -10,9 +10,10 @@
 mod common;
 
 use ctrlgit_core::ops::{
-    self, WorkingTreeAction, hard_reset, hard_reset_asked, restore_file_reporting,
-    restore_files_from, working_tree_preview,
+    self, WorkingTreeAction, hard_reset_asked, restore_file_reporting, restore_files_from,
+    working_tree_preview,
 };
+#[cfg(target_os = "linux")]
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -92,6 +93,7 @@ impl Repo {
         self.git(&["rev-parse", "HEAD"]).trim().to_string()
     }
 
+    #[cfg(target_os = "linux")]
     /// Every file under the folder (its `.git` aside, but the `.git` of a repository in it), with
     /// its content, and `git status`: what a refusal must leave as it is.
     fn state(&self) -> (BTreeMap<String, Vec<u8>>, String, String) {
@@ -170,6 +172,7 @@ fn binned() -> Vec<String> {
 #[cfg(target_os = "linux")]
 mod latin1 {
     use super::*;
+    use ctrlgit_core::ops::hard_reset;
     use std::os::unix::ffi::OsStrExt;
 
     /// `citt\xe0.txt`: git lists it as `citt\u{FFFD}.txt` once read as UTF-8.
