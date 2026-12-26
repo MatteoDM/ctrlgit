@@ -617,6 +617,54 @@ fn changes_discard_lines__another_action_since_is_refused() {
     }
 }
 
+/// Another program took away a block like it, above: the ones below moved, and are looked at again.
+#[test]
+fn changes_discard_lines__a_block_taken_away_above_is_refused() {
+    let block = "{\n  1\n  2\n  3\n  4\n  5\n  c\n  6\n  7\n  8\n  9\n  10\n}\n";
+    let more = block.replace("  c\n", "  c\n  NEW\n");
+    let of =
+        |block: &str, above: usize| format!("{}middle\n{}", block.repeat(above), block.repeat(3));
+    let repo = Repo::new("taken_away");
+    repo.commit("f.txt", of(block, 3));
+    repo.write("f.txt", of(&more, 3));
+    let shown = repo.shown(Discard, "f.txt", "M");
+    let left = of(&more, 2);
+    repo.write("f.txt", &left);
+    let picked = pick_hunk(Discard, "f.txt", "M", &shown, 4);
+    let why = ops::apply_picked_lines(repo.root(), &picked)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.starts_with("Nothing was discarded: 'f.txt' changed"),
+        "{why}"
+    );
+    assert_eq!(repo.file("f.txt"), left.as_bytes());
+}
+
+/// Two quick clicks on two blocks close to each other: with the first gone the second is one with what is
+/// left of it, and only the diff read again says where its lines go.
+#[test]
+fn changes_discard_lines__a_block_that_joined_another_is_refused() {
+    let old = "line 5\nline 6 }\n}\ndelta\nline 9\nend\n";
+    let new = "line 5\n  line 6 }\n}\ndelta changed\n  line 9\n}\nend\n";
+    let repo = Repo::new("joined");
+    repo.commit("f.txt", old);
+    repo.write("f.txt", new);
+    let shown = repo.shown(Discard, "f.txt", "M");
+    let first = pick(Discard, "f.txt", "M", &shown, &["-line 6 }", "+  line 6 }"]);
+    let second = pick(Discard, "f.txt", "M", &shown, &["-delta"]);
+    ops::apply_picked_lines(repo.root(), &first).unwrap();
+    let left = repo.file("f.txt");
+    if ops::apply_picked_lines(repo.root(), &second).is_err() {
+        assert_eq!(repo.file("f.txt"), left);
+    } else {
+        let now = String::from_utf8(repo.file("f.txt")).unwrap();
+        let at = |line: &str| now.lines().position(|other| other == line);
+        assert!(at("delta") <= at("delta changed").map(|at| at + 1), "{now}");
+        assert!(at("}") < at("delta"), "{now}");
+    }
+}
+
 /// A new file staged since from the same row: its lines are staged, not new any more, and a discard of
 /// them deleted the file.
 #[test]

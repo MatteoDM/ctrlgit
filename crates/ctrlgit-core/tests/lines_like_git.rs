@@ -192,7 +192,8 @@ fn expected(
 
 /// Whether `got` is `want`: a last line with no line break that is not the last any more has one.
 /// `converted`: git writes the line breaks of the file as its settings say.
-fn is_as_wanted(want: &[Vec<u8>], got: &[Vec<u8>], converted: bool) -> bool {
+/// `twice`: two clicks, and a line that took its line break at the first keeps it when it is last again.
+fn is_as_wanted(want: &[Vec<u8>], got: &[Vec<u8>], converted: bool, twice: bool) -> bool {
     let lines = got.len();
     want.len() == lines
         && want.iter().zip(got).enumerate().all(|(at, (want, got))| {
@@ -201,7 +202,7 @@ fn is_as_wanted(want: &[Vec<u8>], got: &[Vec<u8>], converted: bool) -> bool {
                 || body(want) == body(got)
                     && match ended(want) {
                         true => converted && ended(got),
-                        false => (at + 1 < lines) == ended(got),
+                        false => (at + 1 < lines) == ended(got) || twice,
                     }
         })
 }
@@ -628,10 +629,14 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
     };
     // Or on two lines of one block of changes, where only the rows say which goes where.
     let same_block = side_by_side && !whole && dice.chance(30);
-    let (first, second): (Picked, Picked) = picked.iter().partition(|(hunk, _)| match same_block {
-        true => dice.chance(50),
-        false => *hunk < second_from,
-    });
+    // In order: a set gives its lines in another one each time.
+    let mut in_order: Vec<(usize, usize)> = picked.iter().copied().collect();
+    in_order.sort_unstable();
+    let (first, second): (Picked, Picked) =
+        in_order.iter().partition(|(hunk, _)| match same_block {
+            true => dice.chance(50),
+            false => *hunk < second_from,
+        });
     let clicks: Vec<PickedLines> = [first, second]
         .iter()
         .filter_map(|lines| PickedLines::of_lines(action, &change, bytes.clone(), lines))
@@ -737,7 +742,7 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
         shown.collect()
     };
     let lines = split(got.as_deref().unwrap_or_default());
-    if !is_as_wanted(&want, &lines, converted) {
+    if !is_as_wanted(&want, &lines, converted, clicks.len() > 1) {
         return Err(told(format!(
             "WANT {:?}\nGOT  {:?}",
             text(&want),
