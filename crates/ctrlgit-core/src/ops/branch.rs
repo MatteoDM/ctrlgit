@@ -919,7 +919,18 @@ pub(super) fn already_in_the_files(root: &str, id: &str) -> bool {
         .filter(|path| !new.contains(path))
         .map(String::as_str)
         .collect();
-    if !unstage.is_empty() {
+    // Staged as the user had staged them: git never took them out, and nothing is to be put right.
+    let index = format!("{id}^2");
+    let as_it_was = of_these(&["diff", "--cached", "--quiet", "--no-ext-diff", &index]).is_ok();
+    if !unstage.is_empty() && !as_it_was {
+        // By git, for a moment, as it applied them: anything else the user staged since.
+        let by_git = [
+            &["diff", "--cached", "--quiet", "--no-ext-diff", &made, "--"][..],
+            &unstage,
+        ];
+        if git_exec_env(root, &by_git.concat(), &literal).is_err() {
+            return false;
+        }
         let mut args = vec!["reset", "-q", "HEAD", "--"];
         args.extend(unstage);
         if git_exec_env(root, &args, &literal).is_err() {

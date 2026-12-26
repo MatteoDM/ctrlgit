@@ -319,3 +319,84 @@ fn operation_continue__a_rebase_stopped_at_its_last_step_is_not_done() {
     ops::continue_operation(repo.root(), "rebase", None).unwrap();
     assert_eq!(repo.git(&["rev-parse", "topic"]), head);
 }
+
+/// With no branch checked out, stopped as git applied the last commit: `HEAD` is the one before.
+#[test]
+fn operation_continue__a_rebase_stopped_in_its_last_commit_is_not_done_without_a_branch() {
+    let repo = Repo::new("last_commit");
+    repo.git(&["checkout", "-q", "--detach"]);
+    let output = common::git()
+        .args(["rebase", "-q", "-i", "main"])
+        .env("GIT_SEQUENCE_EDITOR", "sed -i.bak '1a\\\nbreak'")
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    // Killed in the step after the `break`.
+    let folder = repo.0.join(".git/rebase-merge");
+    let todo = fs::read_to_string(folder.join("git-rebase-todo")).unwrap();
+    let last = todo.lines().find(|line| !line.starts_with('#')).unwrap();
+    let done = fs::read_to_string(folder.join("done")).unwrap();
+    let first = done.lines().next().unwrap();
+    fs::write(folder.join("done"), format!("{first}\n{last}\n")).unwrap();
+    fs::write(folder.join("git-rebase-todo"), "").unwrap();
+    fs::write(folder.join("end"), "2\n").unwrap();
+
+    let detail = ops::operation_detail(repo.root(), "rebase").unwrap();
+    assert!(!detail.done, "{detail:?}");
+    ops::continue_operation(repo.root(), "rebase", None).unwrap();
+    assert_eq!(repo.git(&["log", "-1", "--format=%s"]), "second");
+}
+
+/// git failed before it took the changes out: they are where they were, the staged version of one too.
+#[test]
+fn sync_pull__one_that_changed_nothing_leaves_what_is_staged() {
+    let repo = Repo::new("staged");
+    repo.write("mine.txt", "STAGED\n");
+    repo.git(&["add", "mine.txt"]);
+    repo.write("mine.txt", "STAGED\nand more\n");
+    let id = repo.git(&["stash", "create"]);
+    repo.git(&["update-ref", "MERGE_AUTOSTASH", &id]);
+    // What a pull that fails there leaves: put in the list, then looked at.
+    let theirs = repo.git(&["rev-parse", "topic~1"]);
+    // As if `topic` were the merge: its parents are what is looked at.
+    let merge = repo.git(&[
+        "commit-tree",
+        "topic^{tree}",
+        "-p",
+        "topic",
+        "-p",
+        &theirs,
+        "-m",
+        "merged",
+    ]);
+    repo.git(&["update-ref", "refs/heads/topic", &merge]);
+    fs::write(repo.0.join(".git/MERGE_HEAD"), format!("{theirs}\n")).unwrap();
+
+    repo.go_on().unwrap();
+    assert_eq!(repo.git(&["status", "--porcelain"]), "MM mine.txt");
+    assert_eq!(repo.git(&["show", ":mine.txt"]), "STAGED");
+    assert_eq!(repo.git(&["stash", "list"]), "");
+}
+
+/// `MERGE_HEAD` has the id of the tag, the merge the commit of it; and an octopus is merged too.
+#[test]
+fn operation_continue__a_merge_of_a_tag_or_of_two_branches_is_known_when_made() {
+    let repo = Repo::new("tag");
+    repo.git(&["tag", "-a", "-m", "v1", "v1", "main"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "merged", "v1"]);
+    let merged = repo.git(&["rev-parse", "HEAD"]);
+    let tag = repo.git(&["rev-parse", "v1"]);
+    fs::write(repo.0.join(".git/MERGE_HEAD"), format!("{tag}\n")).unwrap();
+    repo.go_on().unwrap();
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), merged);
+
+    let repo = Repo::new("octopus");
+    repo.git(&["checkout", "-q", "-b", "base", "topic~2"]);
+    repo.git(&["merge", "-q", "--no-ff", "-m", "both", "topic", "main"]);
+    let merged = repo.git(&["rev-parse", "HEAD"]);
+    let sides = repo.git(&["rev-parse", "topic", "main"]);
+    fs::write(repo.0.join(".git/MERGE_HEAD"), format!("{sides}\n")).unwrap();
+    repo.go_on().unwrap();
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), merged);
+}

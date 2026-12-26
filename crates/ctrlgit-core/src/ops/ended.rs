@@ -23,9 +23,28 @@ fn ended(root: &str, git_dir: &Path) -> Option<Ended> {
         return rebase_ended(root, git_dir);
     }
     let merged = std::fs::read_to_string(git_dir.join("MERGE_HEAD")).ok()?;
-    let merged: Vec<&str> = merged.split_whitespace().collect();
     let head = super::checked_out(root).tip?;
-    (!merged.is_empty() && parents_of(root, &head)?.get(1..)? == merged).then_some(Ended::Merge)
+    let parents = parents_of(root, &head)?;
+    // All of them: an octopus may have fast-forwarded to the first. An annotated tag is there by its own id.
+    let is_a_parent = |id: &str| {
+        parents.iter().any(|parent| parent == id)
+            || is_a_tag(root, id).is_some_and(|commit| parents.contains(&commit))
+    };
+    let mut merged = merged.split_whitespace().peekable();
+    (parents.len() > 1 && merged.peek().is_some() && merged.all(is_a_parent))
+        .then_some(Ended::Merge)
+}
+
+/// The commit of the annotated tag `id`; `None` for a commit, told with no git process.
+fn is_a_tag(root: &str, id: &str) -> Option<String> {
+    if crate::git::inproc::enabled() && crate::git::inproc_state::parents_of(root, id).is_ok() {
+        return None;
+    }
+    let commit = git_exec(
+        root,
+        &["rev-parse", "--verify", "-q", &format!("{id}^{{commit}}")],
+    );
+    commit.ok().map(|commit| commit.trim().to_string())
 }
 
 fn parents_of(root: &str, commit: &str) -> Option<Vec<String>> {
@@ -63,19 +82,18 @@ fn rebase_ended(root: &str, git_dir: &Path) -> Option<Ended> {
     }
     let now = super::checked_out(root);
     let head = now.tip?;
-    let last_made = read("rewritten-list").and_then(|list| {
-        let last = list.lines().last()?;
-        last.split_whitespace().nth(1).map(str::to_string)
+    let rewritten = read("rewritten-list").and_then(|list| {
+        let mut ids = list.lines().last()?.split_whitespace().map(str::to_string);
+        Some((ids.next()?, ids.next()?))
     });
+    let last_made = rewritten.as_ref().map(|(_, new)| new);
     let name = read("head-name")?.trim().to_string();
     let Some(branch) = name.strip_prefix("refs/heads/") else {
-        let picked = done.last().is_some_and(|line| {
-            matches!(
-                line.split_whitespace().next(),
-                Some("pick" | "p" | "reword" | "r")
-            )
-        });
-        return (picked && last_made.as_ref() == Some(&head)).then_some(Ended::Rebase(None));
+        // The last pick itself: while git applies it, `HEAD` is the one before, written down too.
+        let picked = done.last().and_then(|line| super::operation::pick_of(line));
+        let is_the_last = matches!((picked, &rewritten), (Some((_, commit)), Some((old, _)))
+            if super::operation::same_commit(old, commit));
+        return (is_the_last && last_made == Some(&head)).then_some(Ended::Rebase(None));
     };
     let tip = git_exec(root, &["rev-parse", "--verify", "-q", &name]).ok()?;
     if tip.trim() != head {
@@ -89,7 +107,7 @@ fn rebase_ended(root: &str, git_dir: &Path) -> Option<Ended> {
     let ended = if moved {
         by_its_end()
     } else {
-        now.branch.as_deref() == Some(branch) && last_made.as_ref() == Some(&head)
+        now.branch.as_deref() == Some(branch) && last_made == Some(&head)
     };
     ended.then_some(Ended::Rebase(Some(name)))
 }
@@ -126,9 +144,14 @@ pub(super) fn clean_up(root: &str) -> AppResult<Option<Option<String>>> {
             aside
         }
     };
-    Ok(Some(
-        aside.map(|id| super::hidden_autostash::put_back(root, &id)),
-    ))
+    Ok(Some(aside.map(|id| {
+        // What is changed in the files may be the user's, since.
+        super::hidden_autostash::put_back(root, &id).replace(
+            "discard what is left in the files, then apply it to have them back.",
+            "part of them may be in the files already. Keep what is yours there, then apply it to have \
+             the rest back.",
+        )
+    })))
 }
 
 /// The branches of `--update-refs`, which git moves last of all: those still where they were, to where git

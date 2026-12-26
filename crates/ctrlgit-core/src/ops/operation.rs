@@ -1443,7 +1443,7 @@ fn todo_commands(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &s
 
 /// A todo line's command and commit (as git abbreviates it there), if it picks one (`pick`,
 /// `reword`, `edit`).
-fn pick_of(line: &str) -> Option<(&str, &str)> {
+pub(super) fn pick_of(line: &str) -> Option<(&str, &str)> {
     let mut words = line.split_whitespace();
     let command = words.next()?;
     let hash = words.next()?;
@@ -1451,7 +1451,7 @@ fn pick_of(line: &str) -> Option<(&str, &str)> {
 }
 
 /// Whether two ids, each of at least 4 digits and either abbreviated, name the same commit.
-fn same_commit(a: &str, b: &str) -> bool {
+pub(super) fn same_commit(a: &str, b: &str) -> bool {
     a.len() >= 4 && b.len() >= 4 && (a.starts_with(b) || b.starts_with(a))
 }
 
