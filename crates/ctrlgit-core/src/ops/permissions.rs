@@ -3,6 +3,7 @@
 //! (CHECKOUT-11 of the search for lost work). Where CtrlGit has git write a file of the user's again, on
 //! its own, the others go back as they were. On Windows there are none.
 
+#[cfg(unix)]
 use super::*;
 
 /// The permissions of the files with changes, the untracked ones too, read before they are set aside.

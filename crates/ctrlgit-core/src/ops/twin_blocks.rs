@@ -2,36 +2,49 @@
 //! one the patch was made at, and says nothing: in a file of blocks alike (YAML, JSON, tests) a change
 //! landed in another one (RESTOREFILE-1, STASHSAVE-4 of the search for lost work). When the block to
 //! change is there once, before and now, and nothing around it changed meanwhile, its place is certain and
-//! `git apply` is enough. When it is not, the change is merged as `git stash apply` merges it (`git
-//! merge-tree`, the same engine), and what comes out is written at the exact place.
+//! `git apply` is enough. When it is not, a stashed change is merged as `git stash apply` merges it (`git
+//! merge-tree`, the same engine), a staged one is taken away from the file line by line, and what comes out
+//! is written at the exact place.
 
 use super::picked_lines::{Diff, Kind, own_apply, whole_patch};
-use super::preview::{MERGE_TREE_GIT, merge_tree_env};
+use super::preview::{MERGE_TREE_GIT, merge_tree};
 use super::*;
 use crate::git::inproc;
 use std::collections::HashMap;
+use std::ops::Range;
 
-/// A file, the change made to it somewhere else (`base` to `theirs`, two blobs), and what it is now.
+/// A file, the change a stash has of it (`base` to `theirs`, two blobs), and what it is now.
 struct Changed {
     path: String,
     base: String,
     theirs: String,
     /// As git stores it.
     ours: Vec<u8>,
-    /// The permission before and after the change, when it changes it.
+}
+
+/// A file with changes both staged and not, whose staged one fits more than one place.
+struct StagedTwin {
+    path: String,
+    /// As it is, and without the staged change: `None` where the two clash.
+    now: Vec<u8>,
+    left: Option<Vec<u8>>,
+    /// The permission staged and the one before, when it changed.
     modes: Option<(String, String)>,
 }
 
 /// Whether the blocks `diff` changes, of `base`, are each exactly once in it and in `now`, and in `now`
 /// where they were: nothing in them changed since. A copy of a block that was then changed is there once
-/// too, and is another one.
+/// too, and is another one. `\r` before a line break doesn't count: `git apply` converts the file.
 fn places_are_certain(diff: &Diff, base: &[u8], now: &[u8]) -> bool {
-    let (in_base, in_now) = (Lines::of(base), Lines::of(now));
-    let changes = inproc::changed_ranges(base, now);
+    let (base, now) = (with_lf(base), with_lf(now));
+    let (in_base, in_now) = (Lines::of(&base), Lines::of(&now));
+    let changes = inproc::changed_ranges(&base, &now);
     diff.hunks.iter().all(|hunk| {
         let from = hunk.old - 1;
         let lines = hunk.lines.iter().filter(|line| line.kind != Kind::Added);
-        let block: Vec<&[u8]> = lines.map(|line| line.text).collect();
+        let block: Vec<&[u8]> = lines
+            .map(|line| line.text.strip_suffix(b"\r").unwrap_or(line.text))
+            .collect();
         if block.is_empty() {
             // Nothing to look for: a file that was empty.
             return now.is_empty();
@@ -44,10 +57,81 @@ fn places_are_certain(diff: &Diff, base: &[u8], now: &[u8]) -> bool {
             let (old, new) = &changes[last];
             new.end as isize - old.end as isize
         });
+        let Some(there) = from.checked_add_signed(moved) else {
+            return false;
+        };
+        // `git apply` takes a block at an end of the file for one that has to be there.
+        let at_the_ends = (from > 0 || there == 0)
+            && (to < in_base.lines.len() || there + block.len() == in_now.lines.len());
         !touched
+            && at_the_ends
             && in_base.only_place_of(&block) == Some(from)
-            && in_now.only_place_of(&block) == from.checked_add_signed(moved)
+            && in_now.only_place_of(&block) == Some(there)
     })
+}
+
+fn with_lf(text: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    if !text.contains(&b'\r') {
+        return text.into();
+    }
+    let lines = text.split_inclusive(|byte| *byte == b'\n');
+    lines
+        .flat_map(|line| match line.strip_suffix(b"\r\n") {
+            Some(line) => [line, b"\n"],
+            None => [line, b""],
+        })
+        .collect::<Vec<_>>()
+        .concat()
+        .into()
+}
+
+/// `now` with the change from `before` to `after` made to it, `now` being `before` changed otherwise; `None`
+/// where the two touch the same lines, or both add some at one place. Two changes side by side do not
+/// clash: which is above is plain.
+fn with_the_change(before: &[u8], after: &[u8], now: &[u8]) -> Option<Vec<u8>> {
+    let lines = |text: &'_ [u8]| -> Vec<Vec<u8>> {
+        let lines = text.split_inclusive(|byte| *byte == b'\n');
+        lines.map(<[u8]>::to_vec).collect()
+    };
+    let (old, new, there) = (lines(before), lines(after), lines(now));
+    let theirs = inproc::changed_ranges(before, after);
+    let ours = inproc::changed_ranges(before, now);
+    let mut out: Vec<&[u8]> = Vec::with_capacity(there.len() + new.len());
+    let (mut at, mut their, mut our) = (0, theirs.iter().peekable(), ours.iter().peekable());
+    loop {
+        // The next change of the two, an addition before a change of the lines it comes before.
+        let key = |change: &(Range<usize>, Range<usize>)| (change.0.start, change.0.end);
+        let take_theirs = match (their.peek(), our.peek()) {
+            (None, None) => break,
+            (Some(_), None) => true,
+            (None, Some(_)) => false,
+            (Some(a), Some(b)) => {
+                let both_add = a.0.is_empty() && b.0.is_empty() && a.0.start == b.0.start;
+                if both_add || a.0.start < b.0.end && b.0.start < a.0.end {
+                    return None;
+                }
+                key(a) < key(b)
+            }
+        };
+        let (change, from) = match take_theirs {
+            true => (their.next()?, &new),
+            false => (our.next()?, &there),
+        };
+        out.extend(old[at..change.0.start].iter().map(Vec::as_slice));
+        out.extend(from[change.1.clone()].iter().map(Vec::as_slice));
+        at = change.0.end;
+    }
+    out.extend(old[at..].iter().map(Vec::as_slice));
+    // A last line with no line break that is not the last any more takes one.
+    let last = out.len().saturating_sub(1);
+    let mut text = Vec::new();
+    for (at, line) in out.into_iter().enumerate() {
+        text.extend_from_slice(line);
+        if at < last && !line.ends_with(b"\n") {
+            text.push(b'\n');
+        }
+    }
+    Some(text)
 }
 
 /// The lines of a file, without their `\n`, and where each is.
@@ -94,48 +178,29 @@ fn can_be_merged(root: &str) -> bool {
 
 /// What [`merged`] gives.
 struct Merged {
-    /// Each file, with conflict markers in it when it is one of `clash`.
-    files: Vec<Vec<u8>>,
-    /// The files where the two changes clash.
-    clash: Vec<String>,
-    /// The blobs of what the files are now.
-    ours: Vec<String>,
+    /// The file, with conflict markers in it when the two changes clash.
+    text: Vec<u8>,
+    clash: bool,
+    /// The blob of what the file is now.
+    ours: String,
 }
 
-/// How the files are merged.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum MergedAs {
-    /// Under their names: a `merge=` attribute counts, as for `git stash apply`.
-    Files,
-    /// As text, whatever `.gitattributes` says: to take a change away, `merge=union` would keep both.
-    Text,
-}
-
-/// The change of each file merged into what it is now. Some ten git processes whatever the files, and two
-/// for each.
-fn merged(root: &str, files: &[Changed], how: MergedAs) -> AppResult<Merged> {
-    let mut now = Vec::new();
-    for file in files {
-        let args = ["hash-object", "-w", "--stdin", "--no-filters"];
-        let blob = git_exec_stdin_raw(root, &args, &file.ours)?;
-        now.push(blob.trim().to_string());
-    }
-    // Trees of these files alone.
-    let name = |at: usize| match how {
-        MergedAs::Files => files[at].path.clone(),
-        MergedAs::Text => format!("ctrlgit-{at}"),
-    };
+/// The change of a file merged into what it is now, as `git stash apply` merges it, its `merge=` attribute
+/// included. Some twelve git processes.
+fn merged(root: &str, file: &Changed) -> AppResult<Merged> {
+    let args = ["hash-object", "-w", "--stdin", "--no-filters"];
+    let now = git_exec_stdin_raw(root, &args, &file.ours)?
+        .trim()
+        .to_string();
+    // Trees of this file alone.
     let scratch = super::patch::ScratchIndex::empty(&index_file(root)?);
     let scratch = scratch.0.to_string_lossy().into_owned();
     let env = [("GIT_INDEX_FILE", scratch.as_str())];
-    let commit = |blobs: &[&str], parent: Option<&str>| -> AppResult<String> {
-        let mut entries = String::new();
-        for (at, blob) in blobs.iter().enumerate() {
-            entries.push_str(&format!("100644 {blob}\t{}\0", name(at)));
-        }
+    let commit = |blob: &str, parent: Option<&str>| -> AppResult<String> {
+        let entry = format!("100644 {blob}\t{}\0", file.path);
         let args = [WHOLE_INDEX, &["update-index", "-z", "--index-info"]].concat();
-        crate::git::exec::git_exec_stdin_env(root, &args, &entries, &env)?;
-        let tree = git_exec_env(root, &["write-tree"], &env)?;
+        crate::git::exec::git_exec_stdin_env(root, &args, &entry, &env)?;
+        let tree = git_exec_env(root, &[WHOLE_INDEX, &["write-tree"]].concat(), &env)?;
         // Of no one, and never referred to: git collects it.
         let parent = parent.map_or_else(String::new, |parent| format!("parent {parent}\n"));
         let who = "CtrlGit <ctrlgit> 0 +0000";
@@ -146,40 +211,21 @@ fn merged(root: &str, files: &[Changed], how: MergedAs) -> AppResult<Merged> {
         let args = ["hash-object", "-w", "-t", "commit", "--stdin"];
         Ok(git_exec_stdin(root, &args, &text)?.trim().to_string())
     };
-    let blobs = |of: fn(&Changed) -> &String| -> Vec<&str> {
-        files.iter().map(|file| of(file).as_str()).collect()
-    };
-    let base = commit(&blobs(|file| &file.base), None)?;
-    let ours: Vec<&str> = now.iter().map(String::as_str).collect();
-    let ours = commit(&ours, Some(&base))?;
-    let theirs = commit(&blobs(|file| &file.theirs), Some(&base))?;
-    // From Git 2.41 the attributes come from here: an empty tree, which every repository has.
-    let no_attributes = match base.len() {
-        40 => EMPTY_TREE_SHA1,
-        _ => "6ef19b41225c5369f1c104d45d8d85efa9b057b53b14b4b9b939dd74decc5321",
-    };
-    let attributes = [("GIT_ATTR_SOURCE", no_attributes)];
-    let attributes: &[(&str, &str)] = match how {
-        MergedAs::Files => &[],
-        MergedAs::Text => &attributes,
-    };
-    let (tree, clash) = merge_tree_env(root, None, &ours, &theirs, attributes)?;
-    let mut merged = Vec::new();
-    let mut clashing = Vec::new();
-    for (at, file) in files.iter().enumerate() {
-        let blob = format!("{tree}:{}", name(at));
-        let text = git_exec_bytes(root, &["cat-file", "blob", &blob])?;
-        if !clash.contains(&name(at)) {
-            merged.push(text);
-            continue;
-        }
-        clashing.push(file.path.clone());
-        let sides = [("<<<<<<<", &ours), ("|||||||", &base), (">>>>>>>", &theirs)];
-        merged.push(with_names(&text, sides));
-    }
+    let base = commit(&file.base, None)?;
+    let ours = commit(&now, Some(&base))?;
+    let theirs = commit(&file.theirs, Some(&base))?;
+    let (tree, clash) = merge_tree(root, None, &ours, &theirs)?;
+    let blob = format!("{tree}:{}", file.path);
+    let text = git_exec_bytes(root, &["cat-file", "blob", &blob])?;
+    let clash = clash.contains(&file.path);
+    let sides = [("<<<<<<<", &ours), ("|||||||", &base), (">>>>>>>", &theirs)];
     Ok(Merged {
-        files: merged,
-        clash: clashing,
+        text: if clash {
+            with_names(&text, sides)
+        } else {
+            text
+        },
+        clash,
         ours: now,
     })
 }
@@ -307,16 +353,15 @@ pub(super) fn place(root: &str, path: &str, patch: &[u8], by_merging: bool) -> A
         base: base.to_string(),
         theirs: theirs.to_string(),
         ours,
-        modes: modes.map(|(old, new)| (old.to_string(), new.to_string())),
     };
-    let merged = merged(root, std::slice::from_ref(&file), MergedAs::Files)?;
-    let clean = merged.clash.is_empty();
-    if clean && merged.files[0] == file.ours && modes.is_none() {
+    let merged = merged(root, &file)?;
+    let clean = !merged.clash;
+    if clean && merged.text == file.ours && modes.is_none() {
         return Err(AppError::Refused(format!(
             "Nothing was applied: '{path}' already has the stashed changes."
         )));
     }
-    let patch = whole_patch(path, &file.ours, &merged.files[0], modes)?;
+    let patch = whole_patch(path, &file.ours, &merged.text, modes)?;
     if clean {
         return Ok(Placed::At(patch));
     }
@@ -325,7 +370,7 @@ pub(super) fn place(root: &str, path: &str, patch: &[u8], by_merging: bool) -> A
         patch,
         path: file.path,
         base: (old.to_string(), file.base),
-        ours: merged.ours[0].clone(),
+        ours: merged.ours,
         theirs: (new.to_string(), file.theirs),
     }))
 }
@@ -365,7 +410,7 @@ pub(super) fn blobs(root: &str, ids: &[&str]) -> AppResult<Vec<Vec<u8>>> {
 /// The files with changes both staged and not, whose staged change fits more than one place: *Stash
 /// Staged Changes Only* takes it back from the file with `git apply`. Empty when git's own stash is safe.
 /// One git process, two when a file has both.
-fn staged_twins(root: &str) -> AppResult<Vec<Changed>> {
+fn staged_twins(root: &str) -> AppResult<Vec<StagedTwin>> {
     let listed = git_exec_bytes(
         root,
         &[
@@ -381,7 +426,7 @@ fn staged_twins(root: &str) -> AppResult<Vec<Changed>> {
         .split(|byte| *byte == 0)
         .filter_map(|entry| entry.strip_prefix(b"MM "))
         .collect();
-    if both.is_empty() || !can_be_merged(root) {
+    if both.is_empty() {
         return Ok(Vec::new());
     }
     let args = [
@@ -418,11 +463,10 @@ fn staged_twins(root: &str) -> AppResult<Vec<Changed>> {
         // With one line around each change, as `git stash push --staged` makes its patch.
         let back = inproc::hunks_between(&blobs[0], &blobs[1], 1)?;
         if !places_are_certain(&Diff::read(&back), &blobs[0], &ours) {
-            twins.push(Changed {
+            twins.push(StagedTwin {
                 path: path.to_string(),
-                base: staged.to_string(),
-                theirs: head.to_string(),
-                ours,
+                left: with_the_change(&blobs[0], &blobs[1], &ours),
+                now: ours,
                 modes: (mode != before).then(|| (mode.to_string(), before.to_string())),
             });
         }
@@ -439,14 +483,13 @@ pub(super) fn stash_staged(root: &str, message: Option<&str>) -> AppResult<Optio
     if twins.is_empty() {
         return Ok(None);
     }
-    let merged = merged(root, &twins, MergedAs::Text)?;
-    if !merged.clash.is_empty() {
-        let names: Vec<&String> = merged.clash.iter().collect();
+    let clash = twins.iter().filter(|file| file.left.is_none());
+    let clash: Vec<&String> = clash.map(|file| &file.path).collect();
+    if !clash.is_empty() {
         return Err(AppError::Refused(format!(
-            "{NOTHING_DONE}: in {} the staged changes and the others touch the same lines, or a block \
-             that is there more than once, and git could take the wrong one away. Stage the rest of \
-             the file too, or stash all the changes.",
-            super::working_tree_guard::quoted_names(&names)
+            "{NOTHING_DONE}: in {} the staged changes and the others touch the same lines, and git could \
+             take the wrong ones away. Stage the rest of the file too, or stash all the changes.",
+            super::working_tree_guard::quoted_names(&clash)
         )));
     }
     let tree = git_exec(root, &["write-tree"])?.trim().to_string();
@@ -468,10 +511,11 @@ pub(super) fn stash_staged(root: &str, message: Option<&str>) -> AppResult<Optio
         .collect();
     args.extend(but.iter().map(String::as_str));
     let mut patch = git_exec_bytes(root, &args)?;
-    for (file, left) in twins.iter().zip(&merged.files) {
+    for file in &twins {
+        let left = file.left.as_deref().unwrap_or_default();
         let modes = file.modes.as_ref();
         let modes = modes.map(|(old, new)| (old.as_str(), new.as_str()));
-        patch.extend(whole_patch(&file.path, &file.ours, left, modes)?);
+        patch.extend(whole_patch(&file.path, &file.now, left, modes)?);
     }
 
     let head = git_exec(

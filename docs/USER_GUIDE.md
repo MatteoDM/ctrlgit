@@ -427,7 +427,7 @@ Every stash is rendered in the graph as a distinct dashed purple branch off its 
 ### Working Tree Stashing
 - **WIP Row Context Menu** (the uncommitted-changes row):
   - **Quick Stash (Include Untracked)**: Stashes all uncommitted changes including untracked files (`git stash push --include-untracked -m "CtrlGit quick stash"`).
-  - **Stash Staged Changes Only**: Stashes only files in the index (`git stash push --staged`). The other changes of those files stay. Where the two touch the same lines, or a block that is there more than once and git could take the wrong one away, nothing is stashed and the status bar names the file.
+  - **Stash Staged Changes Only**: Stashes only files in the index (`git stash push --staged`). The other changes of those files stay. Where the two touch the same lines, nothing is stashed and the status bar names the file.
   - **Stash Changes…**: Opens a prompt modal where you can enter a descriptive stash message and toggle flags.
   - **Pop Latest Stash**, **Apply Latest Stash** and the **Stashes (N)** submenu, with each stash's *Apply Stash*, *Pop Stash*, *Branch from Stash…*, *Drop Stash…* and *Open First Changed File*: only on this row, not on the commits' rows.
 - **Pop Latest Stash**: also the action bar's **Pop** button.

@@ -1312,6 +1312,7 @@ pub fn stash_apply_file(
                     file.path
                 )))
             } else {
+                held.keep_permissions();
                 if forget {
                     super::conflict::forget_old_resolutions(root);
                 }

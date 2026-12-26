@@ -82,6 +82,7 @@ impl Repo {
         for entry in std::fs::read_dir(self.0.join(".git")).unwrap().flatten() {
             let name = entry.file_name().to_string_lossy().into_owned();
             assert!(!name.contains("ctrlgit"), "{name}");
+            assert!(!name.starts_with("sharedindex."), "{name}");
         }
     }
 }
@@ -458,7 +459,7 @@ fn stash_save_staged__changes_that_clash_are_refused_before_anything() {
     let staged = LINES.replace("fn b\n  x\n", "fn b\n  x\n  log\n");
     repo.write("c.txt", &staged);
     repo.git(&["add", "-A"]);
-    let mine = LINES.replace("fn b\n  x\n", "fn b\n  x\n  log it\n  log\n  log\n");
+    let mine = LINES.replace("fn b\n  x\n", "fn b\n  x\n  log it\n");
     repo.write("c.txt", &mine);
     let index = repo.git(&["ls-files", "-s"]);
     let why = stash_push(repo.root(), None, true, Some("m"))
@@ -545,4 +546,66 @@ fn stash_save_staged__a_staged_permission_goes_back_too() {
     assert_eq!(repo.read("c.txt"), mine.replacen("  log\n", "", 1));
     let mode = std::fs::metadata(&file).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o644, "{:o}", mode);
+}
+
+/// What `merge.default` or `info/attributes` say of a merge is nothing to the change taken away.
+#[test]
+fn stash_save_staged__the_settings_of_a_merge_change_nothing() {
+    let repo = Repo::new("staged_settings");
+    repo.git(&["config", "merge.default", "union"]);
+    let info = repo.0.join(".git/info");
+    std::fs::create_dir_all(&info).unwrap();
+    std::fs::write(info.join("attributes"), "* merge=union\n").unwrap();
+    repo.commit("c.txt", "name=x\nport=1\nend\n");
+    repo.write("c.txt", "name=x\nport=2\nend\n");
+    repo.git(&["add", "-A"]);
+    repo.write("c.txt", "name=mine\nport=2\nend\n");
+    stash_push(repo.root(), None, true, Some("m")).unwrap();
+    assert_eq!(repo.read("c.txt"), "name=mine\nport=1\nend\n");
+}
+
+/// Not refused: a change beside the staged one, at the ends of the file too, and an empty line added above
+/// it like the one that is there.
+#[test]
+fn stash_save_staged__a_change_beside_the_staged_one_stays() {
+    let base = "fn one() {}\n\nfn two() {}\n\nfn three() {}\n";
+    let two = ("fn two() {}", "fn two(a: u8) {}");
+    let one = ("fn one() {}", "fn one(a: u8) {}");
+    for (name, staged, from, to) in [
+        ("empty line", two, "\nfn two", "\n\nfn two"),
+        ("above", two, "fn two", "/// Two.\nfn two"),
+        (
+            "below",
+            two,
+            "{}\n\nfn three",
+            "{}\nfn half() {}\n\nfn three",
+        ),
+        ("top", one, "fn one", "// The first.\nfn one"),
+        ("another line", two, "fn three() {}", "fn three(b: u8) {}"),
+    ] {
+        let repo = Repo::new("beside");
+        repo.commit("c.rs", base);
+        let staged = base.replacen(staged.0, staged.1, 1);
+        repo.write("c.rs", &staged);
+        repo.git(&["add", "-A"]);
+        repo.write("c.rs", &staged.replacen(from, to, 1));
+        stash_push(repo.root(), None, true, Some("m")).unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(repo.read("c.rs"), base.replacen(from, to, 1), "{name}");
+        repo.nothing_left();
+    }
+}
+
+/// `*.yml text` written after the file was committed with `\r\n`: a change with one place is applied.
+#[test]
+fn stash_apply_file__a_file_never_renormalized_takes_its_change() {
+    let repo = Repo::new("not_renormalized");
+    let crlf = |levels: &[(&str, &str)]| entries(levels).replace('\n', "\r\n");
+    repo.commit("c.yml", &crlf(&[("a", "info")]));
+    repo.write("c.yml", &crlf(&[("a", "debug")]));
+    repo.git(&["stash", "-q"]);
+    repo.commit(".gitattributes", "*.yml text\n");
+    repo.write("c.yml", &crlf(&[("a", "info")]));
+    assert_eq!(repo.apply("c.yml"), Ok(false));
+    let now = repo.read("c.yml").replace("\r\n", "\n");
+    assert_eq!(now, entries(&[("a", "debug")]));
 }

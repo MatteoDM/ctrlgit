@@ -1722,12 +1722,51 @@ pub(crate) fn file_as_stored(root: &str, path: &str) -> InprocResult<Vec<u8>> {
             .map_err(err)?;
     }
     let prepared = cache.prepare_diff().map_err(err)?;
-    let stored = prepared.new.data.as_slice().ok_or("a binary file")?;
-    if stored != raw && index_has_cr(&repo, path)? {
-        // As in [`blob_diff`]: git leaves the CRLF of such a file alone.
-        return Err("CRLF in the indexed version".into());
+    let stored = prepared
+        .new
+        .data
+        .as_slice()
+        .ok_or("a binary file")?
+        .to_vec();
+    if stored == raw || !index_has_cr(&repo, path)? {
+        return Ok(stored);
     }
-    Ok(stored.to_vec())
+    // git leaves the `\r\n` of a file that has them in the index alone, unless `.gitattributes` says it is
+    // text; gitoxide takes them away in both.
+    let names = [
+        "text",
+        "eol",
+        "crlf",
+        "filter",
+        "ident",
+        "working-tree-encoding",
+    ];
+    let mut attributes = cache.attr_stack.selected_attribute_matches(names);
+    let entry = cache
+        .attr_stack
+        .at_entry(path.as_bytes().as_bstr(), None, &repo.objects)
+        .map_err(err)?;
+    entry.matching_attributes(&mut attributes);
+    let mut told = [false; 2];
+    for found in attributes.iter_selected() {
+        use gix::attrs::StateRef;
+        let state = found.assignment.state;
+        if matches!(state, StateRef::Unspecified) {
+            continue;
+        }
+        match (found.assignment.name.as_str(), state) {
+            ("text", StateRef::Value(value)) if value.as_bstr() == "auto" => {}
+            ("text", StateRef::Set) => told[0] = true,
+            ("eol", _) => told[1] = true,
+            _ => return Err("CRLF in the indexed version of a converted file".into()),
+        }
+    }
+    // `eol` alone says text too, but beside `text=auto` git still guesses.
+    match told {
+        [false, false] => Ok(raw),
+        [true, _] => Ok(stored),
+        [false, true] => Err("CRLF in the indexed version, and `eol`".into()),
+    }
 }
 
 fn index_has_cr(repo: &gix::Repository, path: &str) -> InprocResult<bool> {
@@ -3056,8 +3095,10 @@ pub(crate) fn changed_ranges(
         gix::diff::blob::sources::byte_lines(new),
     );
     let lines = |range: std::ops::Range<u32>| range.start as usize..range.end as usize;
-    Diff::compute(gix::diff::blob::Algorithm::Histogram, &input)
-        .hunks()
+    let mut diff = Diff::compute(gix::diff::blob::Algorithm::Histogram, &input);
+    // As git's merge compares them.
+    diff.postprocess_no_heuristic(&input);
+    diff.hunks()
         .map(|hunk| (lines(hunk.before), lines(hunk.after)))
         .collect()
 }

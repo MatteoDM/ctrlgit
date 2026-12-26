@@ -242,12 +242,12 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
 - **Asks**: nothing from the menu and the palette; the dialog asks its message.
 - **Reads**: `git status --porcelain=v1 -z --untracked-files=no --ignore-submodules=all --no-renames`: the files with
   changes both staged and not. Git takes the staged change back from such a file with `git apply -R`, in the first block
-  that looks like it; with Git 2.38 or newer CtrlGit looks for a change whose block is there more than once, or was
-  touched since (`ops/twin_blocks.rs`).
+  that looks like it: CtrlGit looks for a change whose block is there more than once, or was touched since
+  (`ops/twin_blocks.rs`).
 - **Plan**: `git stash push --staged -m "CtrlGit staged stash"` (the dialog: `git stash push --staged [-m <message>]`).
-  With such a block, the same stash step by step: `git merge-tree --write-tree`, as text whatever `merge=` says, gives the
-  file without the staged change; `git write-tree` and two `git commit-tree` make the stash; `git apply` changes the files, at the exact place;
-  `git stash store`, then `git reset -q`.
+  With such a block, the same stash step by step: the staged change is taken away from the file line by line, in memory
+  (two changes side by side both stay what they are); `git write-tree` and two `git commit-tree` make the stash; `git
+  apply` changes the files, at the exact place; `git stash store`, then `git reset -q`.
 - **Thread**: background (`run_git_action_async`, cancellable; the dialog's as a queued job).
 - **Danger**: None: the staged changes are saved, nothing else is touched; the would-delete question is never asked.
 - **Undo**: not by `undo.undo`; `stash.pop` brings the changes back.
@@ -256,15 +256,16 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
   `stash.save` while an operation is stopped. "Cannot stash while N file(s) have unresolved conflicts. Resolve or abort
   the current operation first."; with Git older than 2.35: "Stashing only the staged changes needs Git 2.35 or newer;
   this is git version …". Before anything is done, when such a file's staged and other changes touch the same lines:
-  *Nothing was stashed: in '<path>' the staged changes and the others touch the same lines, or a block that is there more
-  than once, and git could take the wrong one away. Stage the rest of the file too, or stash all the changes.*
+  *Nothing was stashed: in '<path>' the staged changes and the others touch the same lines, and git could take the wrong
+  ones away. Stage the rest of the file too, or stash all the changes.*
 - **Uses**: `stash.save`.
 - **Tested by**: `ctrlgit-core/tests/ops_workflows_e2e.rs::stash_operations_restore_drop_branch_and_clear` (the core
   call only: no test runs the menu entry or the palette command),
   `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__the_same_line_elsewhere_stays`,
   `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__changes_that_clash_are_refused_before_anything`,
   `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_change_with_one_place_is_gits_own_stash`,
-  `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_merge_attribute_does_not_put_the_lines_back`.
+  `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_merge_attribute_does_not_put_the_lines_back`,
+  `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_change_beside_the_staged_one_stays`.
 - **Differs**: as `stash.save`, offered by the palette while files are in conflict
   (`crates/ctrlgit-ui/src/modals/command_palette.rs:998`).
 

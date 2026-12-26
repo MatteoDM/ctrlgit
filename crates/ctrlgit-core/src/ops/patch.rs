@@ -792,6 +792,7 @@ pub fn apply_patch(
         Err(error)
             if applied_with_conflicts(root, &patch_str, &git_message(&error), &unmerged_before) =>
         {
+            held.keep_permissions();
             if forget {
                 super::conflict::forget_old_resolutions(root);
             }

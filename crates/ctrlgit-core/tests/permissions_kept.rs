@@ -144,6 +144,28 @@ fn patch_apply__a_change_of_the_executable_bit_is_applied() {
     );
 }
 
+/// Merged in three ways, clean or in conflict.
+#[test]
+fn patch_apply__a_three_way_merge_keeps_the_permissions() {
+    for (ours, clash) in [
+        ("zero\none\ntwo\nthree\n", false),
+        ("one\nmine\nthree\n", true),
+    ] {
+        let repo = Repo::new(&format!("three_way_{clash}"));
+        repo.write("secret.env", "one\ntwo\nthree\n", 0o600);
+        repo.git(&["add", "-A"]);
+        repo.git(&["commit", "-qm", "base"]);
+        repo.write("secret.env", "one\nTWO\nthree\n", 0o600);
+        let patch = repo.0.join(".git/three.patch");
+        std::fs::write(&patch, repo.git(&["diff", "--full-index"])).unwrap();
+        repo.write("secret.env", ours, 0o600);
+        repo.git(&["commit", "-qam", "ours"]);
+        ops::apply_patch(repo.root(), &patch, true, false).unwrap();
+        assert_eq!(repo.read("secret.env").contains("<<<<<<<"), clash);
+        assert_eq!(repo.mode("secret.env"), 0o600, "{clash}");
+    }
+}
+
 /// Only the file itself: where the branch checked out has a link in its path, the one it leads to is left.
 #[test]
 fn branch_checkout__the_permissions_go_to_no_other_file() {
