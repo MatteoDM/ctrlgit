@@ -316,7 +316,8 @@ cherry-pick or revert it also ends that operation.
   committed: its file '<path>' is empty, damaged or gone, as a power cut can leave it. git's log of the branch ends at
   commit <id>: write that id in the file, then try again.*, or, for a file another program holds or this user may not
   read, *… '<path>' (<the system's reason>). Close the program that holds it open, if any, and try again.* So too with a
-  damaged `packed-refs` or a `HEAD` cut in the branch's name; "no commit yet" is said only when the branch is in none of
+  `HEAD` cut in the branch's name, and with a `packed-refs` empty or damaged, which the message names: move it away, write
+  the id in the branch's file, and make or fetch again the other branches and tags only it had; "no commit yet" is said only when the branch is in none of
   the files, has no log left, and git finds none either. Git takes
   such a branch for one with no commit yet, and every committed file for a new one. Changes only inside submodules: *"Nothing was discarded: the
   changes listed are inside submodules. …"*; *Discard all failed: …* with git's or the guard's reason. A repository

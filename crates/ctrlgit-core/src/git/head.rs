@@ -6,7 +6,7 @@
 //! error before it touches anything; `tests/head_reads.rs` fails for one that asks git by itself.
 
 use crate::error::{AppError, AppResult};
-use crate::git::exec::{git_exec, is_cancelled, refuse_a_repository_gone};
+use crate::git::exec::{GIT_NOT_STARTED, git_exec, is_cancelled, refuse_a_repository_gone};
 use crate::git::gitdir::{
     BranchInFiles, GitDirs, branch_in_files, common_dir_unread, resolve_git_dirs,
 };
@@ -37,21 +37,23 @@ pub(crate) fn commit_checked_out(root: &str, nothing_done: &str) -> AppResult<Op
             Err(error) if is_cancelled(&error.to_string()) => return Err(error),
             Err(error) => error,
         };
-        // With `--quiet` git says nothing of a branch it does not find, and why of one it can't read.
-        let silent = error
-            .to_string()
-            .contains("git rev-parse exited with status");
+        // With `--quiet` git gives no reason for a branch it does not find (a warning about its
+        // settings may stand there), and one for a branch it can't read.
+        let said = match &error {
+            AppError::GitError(said) if !said.starts_with(GIT_NOT_STARTED) => said.trim(),
+            _ => "fatal: git did not run",
+        };
+        let finds_none = !said
+            .lines()
+            .any(|line| line.starts_with("fatal:") || line.starts_with("error:"));
         let why = match unread {
-            LookedUp::NoCommit if silent => return Ok(None),
+            LookedUp::NoCommit if finds_none => return Ok(None),
+            _ if said.contains("packed-refs") => packed_refs_damaged(root),
             LookedUp::Unread(why) => why,
-            LookedUp::Reftable if silent && !exists_in_reftable(root) => return Ok(None),
+            LookedUp::Reftable if finds_none && !exists_in_reftable(root) => return Ok(None),
             _ => format!(
-                "git can't read the commit checked out ({}). Try again; if it goes on, the \
-                 repository is damaged.",
-                match &error {
-                    AppError::GitError(said) => said.trim(),
-                    _ => "git did not run",
-                }
+                "git can't read the commit checked out ({said}). Try again; if it goes on, the \
+                 repository is damaged."
             ),
         };
         tries -= 1;
@@ -109,7 +111,9 @@ fn looked_up(root: &str) -> LookedUp {
             .unwrap_or(&shown_name);
         let branch = format!("branch '{shown_name}'");
         match branch_in_files(&dirs, named.as_bstr()) {
-            // Not before: a reftable repository's `HEAD` names `refs/heads/.invalid`.
+            // Its branches in another format or folder (`extensions.refStorage`): git's own mark.
+            BranchInFiles::Missing if named == "refs/heads/.invalid" => return LookedUp::Reftable,
+            BranchInFiles::PackedEmpty => return LookedUp::Unread(packed_refs_damaged(root)),
             BranchInFiles::Missing if gix::validate::reference::name(named.as_bstr()).is_err() => {
                 return LookedUp::Unread(format!(
                     "HEAD can't be read, so CtrlGit does not know what is committed: '{}' is cut or \
@@ -205,6 +209,31 @@ fn cannot_be_read(what: &str, file: &Path, why: &str) -> String {
     )
 }
 
+/// `packed-refs`, the one file of the branches without one of their own, is empty or can't be read.
+fn packed_refs_damaged(root: &str) -> String {
+    let Some(dirs) = resolve_git_dirs(Path::new(root)) else {
+        return format!("the packed-refs of '{root}' is damaged.");
+    };
+    let write = match named_by(&dirs.git_dir.join("HEAD")) {
+        Ok(Named::Reference(name)) => {
+            let file = shown(&dirs.common_dir.join(&*name.to_path_lossy()));
+            match last_commit_logged(&dirs, name.as_bstr()) {
+                Some(id) => format!(
+                    ", write {id} in '{file}' (git's log of the branch checked out ends there)"
+                ),
+                None => format!(", write the id of the last commit in '{file}'"),
+            }
+        }
+        _ => String::new(),
+    };
+    format!(
+        "CtrlGit does not know what is committed: '{}', where git keeps its branches and tags, is \
+         empty or damaged, as a power cut can leave it. Move it away{write}, then try again; the \
+         other branches and tags only it had are to be made or fetched again.",
+        shown(&dirs.common_dir.join("packed-refs"))
+    )
+}
+
 fn damaged(branch: &str, reference: &BStr, file: &Path, dirs: &GitDirs) -> String {
     let way_out = match last_commit_logged(dirs, reference) {
         Some(id) => {
@@ -212,9 +241,13 @@ fn damaged(branch: &str, reference: &BStr, file: &Path, dirs: &GitDirs) -> Strin
         }
         None => "Write the id of its last commit in the file".to_string(),
     };
+    let start_over = match std::fs::symlink_metadata(file) {
+        Err(_) => " If you deleted it to start the branch over, run: git update-ref -d HEAD",
+        Ok(_) => "",
+    };
     format!(
         "{branch} can't be read, so CtrlGit does not know what is committed: its file '{}' is empty, \
-         damaged or gone, as a power cut can leave it. {way_out}, then try again.",
+         damaged or gone, as a power cut can leave it. {way_out}, then try again.{start_over}",
         shown(file)
     )
 }
@@ -227,6 +260,11 @@ fn last_commit_logged(dirs: &GitDirs, reference: &BStr) -> Option<String> {
         .common_dir
         .join("logs")
         .join(&*reference.to_path_lossy());
+    // Not the log of a branch that differs in case, which macOS and Windows find.
+    let real = log.canonicalize().ok()?;
+    if !real.ends_with(&*reference.to_path_lossy()) {
+        return None;
+    }
     let (mut file, meta) = crate::contained::open_regular(&log, true).ok()?;
     file.seek(SeekFrom::Start(meta.len().saturating_sub(END)))
         .ok()?;

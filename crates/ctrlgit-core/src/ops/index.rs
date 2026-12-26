@@ -150,7 +150,8 @@ pub(super) fn first_not_utf8<'p>(
 /// compared as they are.
 fn names_git_has(root: &str, paths: &[String]) -> AppResult<std::collections::HashSet<String>> {
     let mut known: std::collections::HashSet<String> = Default::default();
-    let mut has = |listed: &[u8]| {
+    // Each name of a listing with NULs, and the folders above it.
+    let add_names = |known: &mut std::collections::HashSet<String>, listed: &[u8]| {
         for name in listed.split(|byte| *byte == 0) {
             let Ok(name) = std::str::from_utf8(name) else {
                 continue;
@@ -163,12 +164,12 @@ fn names_git_has(root: &str, paths: &[String]) -> AppResult<std::collections::Ha
         }
     };
     match crate::git::inproc_state::index_names_under(root, paths) {
-        Ok(names) => has(&names),
+        Ok(names) => add_names(&mut known, &names),
         Err(_) => {
             for batch in command_line_batches(&literal_pathspecs(paths)) {
                 let mut args = vec!["ls-files", "-z", "--"];
                 args.extend(batch.iter().map(String::as_str));
-                has(&git_exec_bytes(root, &args)?);
+                add_names(&mut known, &git_exec_bytes(root, &args)?);
             }
         }
     }
@@ -179,14 +180,12 @@ fn names_git_has(root: &str, paths: &[String]) -> AppResult<std::collections::Ha
         .collect();
     if !rest.is_empty() && commit_checked_out(root, "Nothing was done")?.is_some() {
         for batch in command_line_batches(&rest) {
-            let mut args = vec!["ls-tree", "-z", "--name-only", "--full-tree", "HEAD", "--"];
+            // Literal: a name may begin with `:`.
+            let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", "--name-only"];
+            args.extend(["--full-tree", "HEAD", "--"]);
             args.extend(batch.iter().map(String::as_str));
-            let listed = git_exec_bytes(root, &args)?;
-            known.extend(
-                listed
-                    .split(|byte| *byte == 0)
-                    .filter_map(|name| Some(std::str::from_utf8(name).ok()?.to_string())),
-            );
+            // A folder given with a file in it is listed by that file alone.
+            add_names(&mut known, &git_exec_bytes(root, &args)?);
         }
     }
     Ok(known)

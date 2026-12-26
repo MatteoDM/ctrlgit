@@ -732,6 +732,8 @@ pub(crate) enum BranchInFiles {
     Loose(PathBuf),
     /// In `packed-refs`, with what its line gives as the id.
     Packed(String),
+    /// `packed-refs` is there and holds nothing: git always writes a first line in it.
+    PackedEmpty,
     /// In a table only git reads.
     Reftable,
     /// This file, which may have it, can't be read, and why: never taken for a missing one.
@@ -762,6 +764,7 @@ pub(crate) fn branch_in_files(dirs: &GitDirs, reference: &gix::bstr::BStr) -> Br
     }
     let packed = dirs.common_dir.join("packed-refs");
     let file = match probe(|| crate::contained::open_regular(&packed, true)) {
+        Ok((_, meta)) if meta.len() == 0 => return BranchInFiles::PackedEmpty,
         Ok((file, _)) => file,
         Err(crate::contained::Refusal::Missing) => return BranchInFiles::Missing,
         Err(refusal) => return BranchInFiles::Unread(packed, refusal.why()),

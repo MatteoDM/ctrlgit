@@ -531,7 +531,12 @@ fn changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit()
         assert!(!repo.branch_file().exists());
         repo.0.join(".git/packed-refs")
     }
-    let harms: [(&str, Harm); 6] = [
+    let harms: [(&str, Harm); 7] = [
+        ("packed-refs empty, and no log", |repo| {
+            let file = packed(repo);
+            fs::remove_dir_all(repo.0.join(".git/logs")).unwrap();
+            fs::write(file, "").unwrap();
+        }),
         ("packed-refs of zeros", |repo| {
             let file = packed(repo);
             let len = fs::metadata(&file).unwrap().len() as usize;
@@ -581,6 +586,21 @@ fn changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit()
             let after = (files(), fs::read(repo.0.join(".git/index")).unwrap());
             assert_eq!(after, before, "{what}");
             assert!(bin_is_empty(), "{what}");
+            // The way out it names works.
+            let said = ops::discard_all(root).unwrap_err().to_string();
+            if what.starts_with("packed-refs") {
+                assert!(said.contains("packed-refs'"), "{what}: {said}");
+                fs::remove_file(repo.0.join(".git/packed-refs")).unwrap();
+            }
+            if what.starts_with("HEAD") {
+                fs::write(repo.0.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+            } else {
+                assert!(said.contains("refs/heads/main'"), "{what}: {said}");
+                fs::write(repo.branch_file(), format!("{}\n", commits[1])).unwrap();
+            }
+            ops::discard_all(root).unwrap_or_else(|error| panic!("{what}, repaired: {error}"));
+            assert_eq!(repo.read("a.txt").as_deref(), Some("one\n"), "{what}");
+            let _ = fs::remove_dir_all(ctrlgit_core::trash::stand_in_folder());
         }
     });
 }
@@ -595,6 +615,31 @@ fn changes_discard_all__after_the_first_commit_is_undone_still_works() {
         repo.commit("first");
         repo.git(&["update-ref", "-d", "HEAD"]);
         ops::discard_all(repo.root()).expect("no commit again");
+        assert_eq!(repo.state(), (BTreeMap::new(), String::new()));
+
+        // The branch's file deleted by hand: refused, and the command it names starts over.
+        repo.write("a.txt", "one\n");
+        repo.commit("first again");
+        fs::remove_file(repo.branch_file()).unwrap();
+        let said = ops::discard_all(repo.root()).unwrap_err().to_string();
+        assert!(said.ends_with("git update-ref -d HEAD"), "{said}");
+        repo.git(&["update-ref", "-d", "HEAD"]);
+        ops::discard_all(repo.root()).expect("started over");
+    });
+}
+
+/// A setting git warns about at every command (`core.fsyncObjectFiles`, deprecated): a warning is not a
+/// branch that can't be read.
+#[test]
+fn changes_discard_all__before_the_first_commit_a_warning_of_gits_refuses_nothing() {
+    let area = Area::new();
+    area.each_way(|repo, _| {
+        repo.git(&["config", "core.fsyncObjectFiles", "true"]);
+        repo.write("staged.txt", "staged\n");
+        repo.git(&["add", "staged.txt"]);
+        ops::unstage_all(repo.root()).expect("unstage");
+        repo.git(&["add", "staged.txt"]);
+        ops::discard_all(repo.root()).expect("discard");
         assert_eq!(repo.state(), (BTreeMap::new(), String::new()));
     });
 }
@@ -636,6 +681,10 @@ fn changes_discard_all__a_branch_only_git_finds_is_read() {
             return;
         }
         let elsewhere = Repo(elsewhere).configured();
+        elsewhere.write("staged.txt", "staged\n");
+        elsewhere.git(&["add", "staged.txt"]);
+        ops::discard_all(elsewhere.root()).expect("before the first commit there");
+        assert_eq!(elsewhere.state(), (BTreeMap::new(), String::new()));
         let commits = elsewhere.with_work();
         discards_and_resets(&elsewhere, "refs in another folder", &commits);
     });

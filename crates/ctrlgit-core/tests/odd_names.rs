@@ -516,3 +516,17 @@ fn changes_unstage__many_names_holding_the_replacement_character_cost_a_command_
     assert!(ran() - before <= 4, "{} commands", ran() - before);
     assert_eq!(repo.git(&["ls-files"]).lines().count(), 200);
 }
+
+/// A folder and a file in it given together, and a name that begins with `:`, only in the last commit.
+#[cfg(unix)]
+#[test]
+fn changes_unstage__a_folder_and_its_file_holding_the_replacement_character_are_known() {
+    let repo = Repo::new(false);
+    let paths = ["d\u{FFFD}", "d\u{FFFD}/x.txt", ":a\u{FFFD}.txt"].map(str::to_string);
+    repo.write(&paths[1], "one\n");
+    repo.write(&paths[2], "one\n");
+    repo.commit("base");
+    repo.git(&["rm", "-q", "-r", "."]);
+    ops::unstage_files(repo.root(), &paths).expect("unstage the deletions");
+    assert_eq!(repo.git(&["ls-files"]).lines().count(), 2);
+}
