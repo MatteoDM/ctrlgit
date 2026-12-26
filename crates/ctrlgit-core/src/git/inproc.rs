@@ -1747,7 +1747,7 @@ pub(crate) fn file_as_stored(root: &str, path: &str) -> InprocResult<Vec<u8>> {
         .at_entry(path.as_bytes().as_bstr(), None, &repo.objects)
         .map_err(err)?;
     entry.matching_attributes(&mut attributes);
-    let mut told = [false; 2];
+    let (mut guessed, mut text) = (false, false);
     for found in attributes.iter_selected() {
         use gix::attrs::StateRef;
         let state = found.assignment.state;
@@ -1755,18 +1755,13 @@ pub(crate) fn file_as_stored(root: &str, path: &str) -> InprocResult<Vec<u8>> {
             continue;
         }
         match (found.assignment.name.as_str(), state) {
-            ("text", StateRef::Value(value)) if value.as_bstr() == "auto" => {}
-            ("text", StateRef::Set) => told[0] = true,
-            ("eol", _) => told[1] = true,
+            ("text", StateRef::Value(value)) if value.as_bstr() == "auto" => guessed = true,
+            ("text", StateRef::Set) | ("eol", _) => text = true,
             _ => return Err("CRLF in the indexed version of a converted file".into()),
         }
     }
-    // `eol` alone says text too, but beside `text=auto` git still guesses.
-    match told {
-        [false, false] => Ok(raw),
-        [true, _] => Ok(stored),
-        [false, true] => Err("CRLF in the indexed version, and `eol`".into()),
-    }
+    // `eol` alone says text; beside `text=auto` git still guesses.
+    Ok(if text && !guessed { stored } else { raw })
 }
 
 fn index_has_cr(repo: &gix::Repository, path: &str) -> InprocResult<bool> {

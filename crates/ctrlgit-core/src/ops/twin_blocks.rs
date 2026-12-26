@@ -86,8 +86,8 @@ fn with_lf(text: &[u8]) -> std::borrow::Cow<'_, [u8]> {
 }
 
 /// `now` with the change from `before` to `after` made to it, `now` being `before` changed otherwise; `None`
-/// where the two touch the same lines, or both add some at one place. Two changes side by side do not
-/// clash: which is above is plain.
+/// where the two touch the same lines (unless they are the same change), or meet where which is above can't
+/// be told. Two changes side by side do not clash.
 fn with_the_change(before: &[u8], after: &[u8], now: &[u8]) -> Option<Vec<u8>> {
     let lines = |text: &'_ [u8]| -> Vec<Vec<u8>> {
         let lines = text.split_inclusive(|byte| *byte == b'\n');
@@ -106,8 +106,17 @@ fn with_the_change(before: &[u8], after: &[u8], now: &[u8]) -> Option<Vec<u8>> {
             (Some(_), None) => true,
             (None, Some(_)) => false,
             (Some(a), Some(b)) => {
-                let both_add = a.0.is_empty() && b.0.is_empty() && a.0.start == b.0.start;
-                if both_add || a.0.start < b.0.end && b.0.start < a.0.end {
+                if a.0 == b.0 && new[a.1.clone()] == there[b.1.clone()] {
+                    // Made already.
+                    their.next();
+                    continue;
+                }
+                // Lines added where the other change ends or begins, which adds some too: whose come first?
+                let adds = |change: &(Range<usize>, Range<usize>)| change.1.len() > change.0.len();
+                let only_adds = a.0.is_empty() || b.0.is_empty();
+                let meet = a.0.start <= b.0.end && b.0.start <= a.0.end;
+                let overlap = a.0.start < b.0.end && b.0.start < a.0.end;
+                if overlap || meet && only_adds && adds(a) && adds(b) {
                     return None;
                 }
                 key(a) < key(b)
@@ -122,13 +131,18 @@ fn with_the_change(before: &[u8], after: &[u8], now: &[u8]) -> Option<Vec<u8>> {
         at = change.0.end;
     }
     out.extend(old[at..].iter().map(Vec::as_slice));
-    // A last line with no line break that is not the last any more takes one.
+    // A last line with no line break that is not the last any more takes one, as the others end.
     let last = out.len().saturating_sub(1);
+    let crlf = out.iter().rev().find(|line| line.ends_with(b"\n"));
+    let end: &[u8] = match crlf.is_some_and(|line| line.ends_with(b"\r\n")) {
+        true => b"\r\n",
+        false => b"\n",
+    };
     let mut text = Vec::new();
     for (at, line) in out.into_iter().enumerate() {
         text.extend_from_slice(line);
         if at < last && !line.ends_with(b"\n") {
-            text.push(b'\n');
+            text.extend_from_slice(end);
         }
     }
     Some(text)
@@ -565,4 +579,42 @@ fn stash_commit(root: &str, tree: &str, parents: &[&str], message: &str) -> AppR
     git_exec(root, &args)
         .or_else(|error| git_exec_env(root, &args, &git).map_err(|_| error))
         .map(|id| id.trim().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_change_is_made_beside_another_or_not_at_all() {
+        let made = |before: &str, after: &str, now: &str| {
+            let made = with_the_change(before.as_bytes(), after.as_bytes(), now.as_bytes());
+            made.map(|text| String::from_utf8(text).unwrap())
+        };
+        let some = |text: &str| Some(text.to_string());
+        assert_eq!(
+            made("a\nB\nc\n", "a\nb\nc\n", "a\n\nB\nc\n"),
+            some("a\n\nb\nc\n")
+        );
+        assert_eq!(
+            made("a\nB\nc\n", "a\nb\nc\n", "A\nB\nC\n"),
+            some("A\nb\nC\n")
+        );
+        assert_eq!(made("a\nB\nc\n", "a\nb\nc\n", "a\nX\nc\n"), None);
+        // Taken away here already.
+        assert_eq!(
+            made("a\nB\nc\nd\n", "a\nb\nc\nd\n", "a\nb\nc\nD\n"),
+            some("a\nb\nc\nD\n")
+        );
+        // `b` was above or below `N`?
+        assert_eq!(made("a\nc\n", "a\nb\nc\n", "a\nN\nc\n"), None);
+        assert_eq!(made("a\nc\n", "a\nb\nc\n", "A\nN\nc\n"), None);
+        // The last line of the file, not the last any more.
+        assert_eq!(
+            made("a\r\nb\r\n", "a\r\nb", "a\r\nb\r\nm\r\n"),
+            some("a\r\nb\r\nm\r\n")
+        );
+        assert_eq!(made("a\nb\nc\n", "a\nb", "a\nb\nc\nm"), some("a\nb\nm"));
+        assert_eq!(made("", "", "x\n"), some("x\n"));
+    }
 }
