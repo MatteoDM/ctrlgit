@@ -146,7 +146,7 @@ into context, with a map back to the lines of the original diff.
   `ctrlgit_core::text_diff::hide_trim_whitespace_changes_mapped(diff) -> (String, HiddenWhitespaceMap)` (and
   `hide_trim_whitespace_changes(diff) -> String`).
 - **Implemented in**: `crates/ctrlgit-core/src/text_diff.rs`; used by `app/messages.rs` (the diff received),
-  `app/compare_view.rs`, `app/diffs.rs` (`build_diff_selection_patch`, `build_hunk_patch`) and the merge tool.
+  `app/compare_view.rs`, `app/diffs.rs` (`picked_lines`) and the merge tool.
 - **Rules of the result**:
   - `line_hunks` cuts both texts after each `\n` and compares lines with their line endings (histogram diff, then
     git's post-processing); each `LineHunk` is `before` → `after`, as 0-based ranges of lines, in order. Equal texts
@@ -327,7 +327,8 @@ common encoding, or guesses it.
 - **Thread**: background: the diff reader for a diff, the file's read for the file view (`diff.file-view`).
 - **After**: the choice is kept per path until CtrlGit closes; picking UTF-8 forgets it. The tooltip says
   *Encoding: <label>*, *(guessed)* when guessed, *Some bytes aren't valid UTF-8: pick the file's encoding or Guess
-  encoding* when they are not, and *Staging single lines needs UTF-8* for a diff read otherwise.
+  encoding* when they are not. The lines of a working-tree diff are staged in the file's own bytes whatever the encoding
+  (`changes.stage-lines`).
 - **Uses**: `diff.guess-encoding`, `diff.read-file-diff`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_diff_view_rereads_another_encoding_wraps_and_highlights_a_word`,
   `…/diffs.rs::e2e_file_view_reads_a_file_in_the_guessed_encoding`.

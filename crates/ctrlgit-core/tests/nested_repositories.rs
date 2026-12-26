@@ -7,9 +7,9 @@ mod common;
 use ctrlgit_core::config::CtrlGitConfig as AppConfig;
 use ctrlgit_core::error::AppError;
 use ctrlgit_core::ops::{
-    NestedStaging, NestedTrust, add_submodule, discard_files, discard_hunk,
-    discard_unstaged_changes, discard_unstaged_files, is_gitlink_diff, nested_repositories_covered,
-    read_nested_repository, repositories_without_commit, stage_all, stage_with_nested_repositories,
+    NestedStaging, NestedTrust, add_submodule, discard_files, discard_unstaged_changes,
+    discard_unstaged_files, is_gitlink_diff, nested_repositories_covered, read_nested_repository,
+    repositories_without_commit, stage_all, stage_with_nested_repositories,
 };
 use ctrlgit_core::repo::{RefreshOutcome, refresh_repo_state};
 use ctrlgit_core::types::FileChange;
@@ -693,12 +693,17 @@ fn a_gitlink_is_told_by_its_diff_and_its_lines_are_never_said_discarded() {
     let diff = git(&parent, &["diff", "--submodule=short", "--", "emb"]);
     assert!(diff.contains("-dirty"), "{diff}");
     assert!(is_gitlink_diff(&diff), "{diff}");
-    let patch = format!(
-        "--- a/emb\n+++ b/emb\n@@ -1 +1 @@\n-Subproject commit {second}\n+Subproject commit {first}-dirty\n"
-    );
-    let refused = discard_hunk(root(&parent), &patch)
-        .expect_err("refused")
-        .to_string();
+    let discard = |path: &str, diff: &str| {
+        let file = ctrlgit_core::types::FileChange {
+            status: "M".into(),
+            path: path.into(),
+            old_path: None,
+        };
+        let action = ctrlgit_core::ops::LineAction::Discard;
+        let picked = ctrlgit_core::ops::PickedLines::of_hunk(action, &file, diff.as_bytes(), 0);
+        ctrlgit_core::ops::apply_picked_lines(root(&parent), &picked.expect("a hunk"))
+    };
+    let refused = discard("emb", &diff).expect_err("refused").to_string();
     assert!(
         refused.starts_with("Nothing was discarded: 'emb' is a repository recorded at a commit"),
         "{refused}"
@@ -715,10 +720,7 @@ fn a_gitlink_is_told_by_its_diff_and_its_lines_are_never_said_discarded() {
     .unwrap();
     let diff = git(&parent, &["diff", "--", "notes.txt"]);
     assert!(!is_gitlink_diff(&diff), "{diff}");
-    let patch = format!(
-        "--- a/notes.txt\n+++ b/notes.txt\n@@ -1 +1 @@\n-Subproject commit {second}\n+Subproject commit {first}\n"
-    );
-    discard_hunk(root(&parent), &patch).expect("a text file is discarded");
+    discard("notes.txt", &diff).expect("a text file is discarded");
     assert_eq!(fs::read_to_string(parent.join("notes.txt")).unwrap(), text);
 
     // A type change from a gitlink to a file: its file part is text.

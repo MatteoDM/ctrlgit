@@ -593,6 +593,13 @@ impl CtrlGitApp {
                     self.offer_stale_lock_removal(&message);
                     self.set_status(message)
                 }
+                // Lines or a hunk not staged, unstaged or discarded: the diff may be an old one, and
+                // is read again to choose from.
+                (Err(message), Some(follow_up @ JobFollowUp::ReloadDiff { .. })) => {
+                    self.offer_stale_lock_removal(&message);
+                    self.set_status(message);
+                    self.after_local_job(follow_up);
+                }
                 (Err(message), _) => {
                     self.offer_stale_lock_removal(&message);
                     let stopped = self.conflict_stop_for(&label, &message, conflicts.as_deref());
@@ -720,7 +727,7 @@ impl CtrlGitApp {
         }
         self.sync_bisect_view();
 
-        while let Ok((id, root, path, result, read_in, not_utf8)) = self.diff_rx.try_recv() {
+        while let Ok((id, root, path, result)) = self.diff_rx.try_recv() {
             let still_selected = self
                 .inspector_state
                 .selected_file
@@ -735,17 +742,20 @@ impl CtrlGitApp {
             }
             let close_if_empty = self.diff_close_if_empty.take() == Some(id);
             match result {
-                Ok(diff) if close_if_empty && diff.trim().is_empty() => {
+                Ok(diff) if close_if_empty && diff.text.trim().is_empty() => {
                     self.diff_error = None;
                     self.diff_too_large = None;
                     self.inspector_state.selected_file = None;
                     self.inspector_state.diff_content = None;
                 }
-                Ok(diff) => {
+                Ok(shown) => {
                     self.diff_error = None;
                     self.diff_too_large = None;
-                    self.diff_encoding = read_in;
-                    self.diff_has_invalid_utf8 = not_utf8;
+                    self.diff_encoding = shown.read_in;
+                    self.diff_has_invalid_utf8 = shown.not_utf8;
+                    self.diff_bytes = shown.bytes;
+                    self.diff_lines_off = shown.lines_off;
+                    let diff = shown.text;
                     let diff: std::sync::Arc<str> = if self.config.diff_ignore_trim_whitespace
                         && self.inspector_state.conflict_editor.is_none()
                     {

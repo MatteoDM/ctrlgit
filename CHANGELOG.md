@@ -54,6 +54,20 @@ and stops if the section is missing.
   on with the next one, said *completed*, and the commit was only in the Reflog. It now applies that commit again. Where
   that is not safe (inside a squash, a fixup or a merge the rebase makes again) *Continue* and *Skip* are off, and *Abort*
   goes back. *Continue* also said *completed* for a rebase stopped before its first commit, which had moved nothing.
+- **Staging, unstaging and discarding lines and hunks changes only what you picked, byte for byte.** The patch was made from
+  the text on screen. Now the change is read again from the file, and if the lines are not there any more nothing is
+  touched and the diff is shown again. What went wrong, without a word:
+  - a last line with no line break was joined to the line staged after it (`requestspandas`);
+  - in a file with equal blocks, *Unstage Hunk* and *Discard Hunk* could change another one;
+  - a new script lost its executable permission;
+  - with `apply.whitespace=fix` spaces at the end of the lines went away, *Apply This File from Stash* included;
+  - with `x[1].txt` and `x1.txt` both changed, the change of the second could be staged for the first;
+  - a file shown through a `textconv` program got the program's text in the commit: there lines and hunks are now off, with
+    the reason.
+- **Lines and hunks work again in files that are not UTF-8** (Latin-1, Shift-JIS…), and in a diff read in another
+  encoding. They were off since 0.35.
+- **Lines of a file whose name ends like a date** (`backup 2026-12-24`) can be staged: Git took the end of the name for the
+  time of the change.
 - **Discard Hunk, Apply Patch and Apply This File from Stash put every file back when Git fails halfway.** Git deletes the files
   of a patch before it writes them: one it could not write, held open by another program or for want of room, took the
   uncommitted changes of the ones after it with it.

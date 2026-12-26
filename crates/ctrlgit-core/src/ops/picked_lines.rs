@@ -1,0 +1,670 @@
+//! Lines and hunks picked in a diff on screen, staged, unstaged or discarded.
+//!
+//! The patch is never made from the text shown: a diff shows a file in letters, without its
+//! permissions, and possibly as it was a moment ago. The change is read again in the bytes of the file,
+//! the lines picked are found in it, and what `git apply` gets is made from there, as `git add -p`
+//! makes it. When they are not there any more nothing is changed.
+
+use super::held_files::HELD;
+use super::*;
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+/// What is done with the lines picked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LineAction {
+    Stage,
+    Unstage,
+    Discard,
+}
+
+impl LineAction {
+    fn nothing_done(self) -> &'static str {
+        match self {
+            Self::Stage => "Nothing was staged",
+            Self::Unstage => "Nothing was unstaged",
+            Self::Discard => "Nothing was discarded",
+        }
+    }
+
+    /// The kind of the lines that are in the version the action leaves alone: the file for a stage,
+    /// `HEAD` for an unstage, the index for a discard. Their numbers there stay the same whatever was
+    /// staged, unstaged or discarded since the diff was drawn.
+    fn still(self) -> Kind {
+        match self {
+            Self::Stage => Kind::Added,
+            Self::Unstage | Self::Discard => Kind::Removed,
+        }
+    }
+}
+
+/// The lines picked in the diff of a file on screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PickedLines {
+    pub action: LineAction,
+    pub file: FileChange,
+    /// The diff shown, as git gave it.
+    diff: Arc<[u8]>,
+    /// `(hunk, line)`, counted from 0 and without the `\ No newline at end of file` lines.
+    lines: HashSet<(usize, usize)>,
+}
+
+impl PickedLines {
+    /// The lines `lines` of `diff`: `None` when none of them is added or removed.
+    pub fn of_lines(
+        action: LineAction,
+        file: &FileChange,
+        diff: impl Into<Arc<[u8]>>,
+        lines: &HashSet<(usize, usize)>,
+    ) -> Option<Self> {
+        Self::of(action, file, diff.into(), |at| lines.contains(&at))
+    }
+
+    /// The hunk number `hunk` of `diff`, from 0: `None` when there is none.
+    pub fn of_hunk(
+        action: LineAction,
+        file: &FileChange,
+        diff: impl Into<Arc<[u8]>>,
+        hunk: usize,
+    ) -> Option<Self> {
+        Self::of(action, file, diff.into(), |(at, _)| at == hunk)
+    }
+
+    fn of(
+        action: LineAction,
+        file: &FileChange,
+        diff: Arc<[u8]>,
+        picked: impl Fn((usize, usize)) -> bool,
+    ) -> Option<Self> {
+        let mut lines = HashSet::new();
+        for (hunk, read) in Diff::read(&diff).hunks.iter().enumerate() {
+            for (line, read) in read.lines.iter().enumerate() {
+                if read.kind != Kind::Context && picked((hunk, line)) {
+                    lines.insert((hunk, line));
+                }
+            }
+        }
+        (!lines.is_empty()).then(|| Self {
+            action,
+            file: file.clone(),
+            diff,
+            lines,
+        })
+    }
+}
+
+/// Stages, unstages or discards the lines picked. An error leaves the index and the file as they were.
+pub fn apply_picked_lines(root: &str, picked: &PickedLines) -> AppResult<()> {
+    let (action, path) = (picked.action, picked.file.path.as_str());
+    let nothing_done = action.nothing_done();
+    let source = match action {
+        LineAction::Unstage => DiffSource::Staged,
+        LineAction::Stage | LineAction::Discard => DiffSource::Unstaged,
+    };
+    let bytes = super::diff::diff_for_lines(root, &source, &picked.file)?;
+    let now = Diff::read(&bytes);
+    if action == LineAction::Discard {
+        refuse_a_repository(root, path, &now)?;
+    }
+    if now.sections > 1 {
+        return Err(AppError::Refused(format!(
+            "{nothing_done}. {LINES_OF_TWO_KINDS}"
+        )));
+    }
+    let Some(lines) = find_again(&Diff::read(&picked.diff), &picked.lines, &now, action) else {
+        return Err(AppError::Refused(format!(
+            "{nothing_done}: '{path}' changed since its changes were read. They are shown again: \
+             choose the lines again."
+        )));
+    };
+    if now.link && !now.all_picked(&lines, |_| true) {
+        return Err(AppError::Refused(format!(
+            "{nothing_done}: '{path}' is a symbolic link, which leads to one place: choose the whole \
+             hunk."
+        )));
+    }
+    let mode_of_new = |mode: &str| {
+        // Read as two files, `git diff` says the bit of the disk where `git add` would not.
+        let counts = crate::git::inproc::executable_bit_counts(root).unwrap_or(true);
+        if mode == "100755" && picked.file.status == "?" && !counts {
+            "100644".to_string()
+        } else {
+            mode.to_string()
+        }
+    };
+    let Some(patch) = patch_of(&now, path, &lines, action, mode_of_new) else {
+        return Ok(());
+    };
+    match action {
+        LineAction::Stage | LineAction::Unstage => {
+            git_exec_stdin_raw(root, &own_apply(&["--cached"]), &patch).map(drop)
+        }
+        LineAction::Discard => {
+            // The file is as it was when git fails, whatever git had already made of it.
+            let mut held = super::held_files::hold(root, &[PathBuf::from(path)], nothing_done)?;
+            super::held_files::applying(&mut held, nothing_done, || {
+                git_exec_stdin_raw(root, &own_apply(&[]), &patch).map(drop)
+            })
+            .map_err(|failed| failed.error)
+        }
+    }
+}
+
+/// `git apply` of a patch CtrlGit made, read from the standard input, with `flags`: its bytes as they
+/// are, whatever `apply.whitespace` and `apply.ignoreWhitespace` say (they are for the patches the user
+/// is given). Every `git apply` but those of a user's patch goes through here
+/// (`tests/patches_keep_their_bytes.rs`).
+pub(super) fn own_apply<'a>(flags: &[&'a str]) -> Vec<&'a str> {
+    let mut args = vec![
+        "-c",
+        HELD,
+        "apply",
+        "--whitespace=nowarn",
+        "--no-ignore-whitespace",
+    ];
+    args.extend(flags);
+    args.push("-");
+    args
+}
+
+/// A discard of the lines of a gitlink (a submodule's entry, or an embedded repository's: a
+/// `Subproject commit <id>` line) is refused: `git apply --reverse` of one exits 0 and leaves the
+/// repository at its commit, so the discard would be said done while nothing changed (code
+/// review 2026-11-25, M24). The diff view offers no hunk buttons for one ([`is_gitlink_diff`]);
+/// this keeps any other way from saying it. Only a change whose every line is such a commit
+/// (`-dirty` after it when there is work inside), on a folder that is a repository: a text file with
+/// such lines is discarded as any other.
+fn refuse_a_repository(root: &str, path: &str, diff: &Diff) -> AppResult<()> {
+    let mut changed = diff
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind != Kind::Context)
+        .peekable();
+    if changed.peek().is_none()
+        || !changed.all(|line| is_commit_line(&String::from_utf8_lossy(line.text)))
+        || !Path::new(root).join(path).join(".git").exists()
+    {
+        return Ok(());
+    }
+    Err(AppError::Refused(format!(
+        "Nothing was discarded: '{path}' is a repository recorded at a commit (a submodule, or an \
+         embedded repository), and its change is the commit it is at, not lines. Discard \
+         Submodule Changes\u{2026} puts a submodule back; in an embedded repository, check out \
+         the commit recorded"
+    )))
+}
+
+/// `line` (without its `+`, `-` or ` `) is a gitlink's line in a diff, `Subproject commit <id>`,
+/// with `-dirty` after the id when the repository has work inside.
+pub(super) fn is_commit_line(line: &str) -> bool {
+    line.strip_prefix("Subproject commit ").is_some_and(|id| {
+        let id = id.trim_end();
+        let id = id.strip_suffix("-dirty").unwrap_or(id);
+        matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit())
+    })
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Context,
+    Removed,
+    Added,
+}
+
+/// A line of a hunk, without its marker and its `\n`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Line<'a> {
+    kind: Kind,
+    text: &'a [u8],
+    /// `false` for the last line of a file with no line break at its end.
+    ended: bool,
+    /// Its number in the old and in the new version, from 1: in the one it is not in, the number of
+    /// the line after it.
+    old: usize,
+    new: usize,
+}
+
+impl Line<'_> {
+    fn same_text(&self, other: &Line) -> bool {
+        self.text == other.text && self.ended == other.ended
+    }
+
+    /// Its number in the version `action` leaves alone.
+    fn still_at(&self, action: LineAction) -> usize {
+        match action {
+            LineAction::Stage => self.new,
+            LineAction::Unstage | LineAction::Discard => self.old,
+        }
+    }
+}
+
+struct Hunk<'a> {
+    /// Its first line in each version, from 1; of an empty side, the line it would be.
+    old: usize,
+    new: usize,
+    lines: Vec<Line<'a>>,
+}
+
+/// The diff of one file, borrowed from its bytes.
+#[derive(Default)]
+struct Diff<'a> {
+    /// `diff --git` headers: two for a file that became a link.
+    sections: usize,
+    /// The mode of a file the change creates, or deletes.
+    created: Option<String>,
+    deleted: Option<String>,
+    link: bool,
+    hunks: Vec<Hunk<'a>>,
+}
+
+impl<'a> Diff<'a> {
+    /// Lines end at `\n` only: a `\r` before it is the file's. What a hunk holds is told by the
+    /// counts of its header, so a line of the file that looks like a header is a line.
+    fn read(diff: &'a [u8]) -> Self {
+        let mut read = Self::default();
+        let (mut old_left, mut new_left) = (0usize, 0usize);
+        let (mut old, mut new) = (0, 0);
+        let body = diff.strip_suffix(b"\n").unwrap_or(diff);
+        for line in body.split(|byte| *byte == b'\n') {
+            if line.starts_with(b"\\") {
+                if let Some(last) = read.hunks.last_mut().and_then(|hunk| hunk.lines.last_mut()) {
+                    last.ended = false;
+                }
+                continue;
+            }
+            if old_left == 0 && new_left == 0 {
+                if let Some(((old_at, old_count), (new_at, new_count))) = hunk_header(line) {
+                    (old, new, old_left, new_left) = (old_at, new_at, old_count, new_count);
+                    read.hunks.push(Hunk {
+                        old,
+                        new,
+                        lines: Vec::new(),
+                    });
+                } else {
+                    read.header(line);
+                }
+                continue;
+            }
+            let (kind, text) = match line.first() {
+                Some(b'+') => (Kind::Added, &line[1..]),
+                Some(b'-') => (Kind::Removed, &line[1..]),
+                Some(b' ') => (Kind::Context, &line[1..]),
+                // `diff.suppressBlankEmpty`.
+                _ => (Kind::Context, line),
+            };
+            if let Some(hunk) = read.hunks.last_mut() {
+                hunk.lines.push(Line {
+                    kind,
+                    text,
+                    ended: true,
+                    old,
+                    new,
+                });
+            }
+            if kind != Kind::Added {
+                old += 1;
+                old_left = old_left.saturating_sub(1);
+            }
+            if kind != Kind::Removed {
+                new += 1;
+                new_left = new_left.saturating_sub(1);
+            }
+        }
+        read
+    }
+
+    fn header(&mut self, line: &[u8]) {
+        let line = String::from_utf8_lossy(line);
+        if line.starts_with("diff ") {
+            self.sections += 1;
+        } else if let Some(mode) = line.strip_prefix("new file mode ") {
+            self.created = Some(mode.to_string());
+        } else if let Some(mode) = line.strip_prefix("deleted file mode ") {
+            self.deleted = Some(mode.to_string());
+        } else if !line.starts_with("index ") {
+            return;
+        }
+        self.link |= line.ends_with(" 120000");
+    }
+
+    /// Whether `lines` has every changed line of the kinds `of`.
+    fn all_picked(&self, lines: &HashSet<(usize, usize)>, of: impl Fn(Kind) -> bool) -> bool {
+        self.hunks.iter().enumerate().all(|(hunk, read)| {
+            read.lines.iter().enumerate().all(|(line, read)| {
+                read.kind == Kind::Context || !of(read.kind) || lines.contains(&(hunk, line))
+            })
+        })
+    }
+
+    /// The lines at `lines`, and where they are.
+    fn numbered(&self) -> impl Iterator<Item = ((usize, usize), &Line<'a>)> {
+        self.hunks.iter().enumerate().flat_map(|(hunk, read)| {
+            read.lines
+                .iter()
+                .enumerate()
+                .map(move |(line, read)| ((hunk, line), read))
+        })
+    }
+}
+
+/// Where a hunk starts in the old and in the new version, and how many lines it has there: git gives an
+/// empty side the line before.
+type Side = (usize, usize);
+
+fn hunk_header(line: &[u8]) -> Option<(Side, Side)> {
+    let line = line.strip_prefix(b"@@ -")?;
+    let mut parts = line.split(|byte| *byte == b' ');
+    let side = |part: &[u8]| {
+        let part = std::str::from_utf8(part).ok()?;
+        let (at, count) = part.split_once(',').unwrap_or((part, "1"));
+        let (at, count): Side = (at.parse().ok()?, count.parse().ok()?);
+        Some((if count == 0 { at + 1 } else { at }, count))
+    };
+    let old = side(parts.next()?)?;
+    let new = side(parts.next()?.strip_prefix(b"+")?)?;
+    Some((old, new))
+}
+
+/// How many files, or versions of one, `diff` has a header for.
+pub(super) fn sections(diff: &[u8]) -> usize {
+    Diff::read(diff).sections
+}
+
+/// Whether each line of `text`, a diff read in another encoding, is the same line of `diff`: an encoding
+/// that takes two bytes for a letter, or that switches, may take a line break or a marker for text.
+pub(super) fn same_lines(diff: &[u8], text: &str) -> bool {
+    let marker = |line: &[u8]| {
+        line.first()
+            .copied()
+            .filter(|first| b"+- \\@".contains(first))
+    };
+    let mut bytes = diff.split(|byte| *byte == b'\n');
+    let mut shown = text.as_bytes().split(|byte| *byte == b'\n');
+    loop {
+        match (bytes.next(), shown.next()) {
+            (None, None) => return true,
+            (Some(bytes), Some(shown)) if marker(bytes) == marker(shown) => {}
+            _ => return false,
+        }
+    }
+}
+
+/// The lines of `now` that `lines` of `shown` are: the same text at the same place of the version the
+/// action leaves alone, among the same lines. Another click since moved nothing there, so two quick ones
+/// on two hunks both find theirs. `None` when one is not there, or it can't be told which one it is.
+fn find_again(
+    shown: &Diff,
+    lines: &HashSet<(usize, usize)>,
+    now: &Diff,
+    action: LineAction,
+) -> Option<HashSet<(usize, usize)>> {
+    let still = action.still();
+    let stays = |line: &Line| line.kind == Kind::Context || line.kind == still;
+    // The lines that version has, in order of their number, as the diff has them; and the others, by the
+    // place they are at there and their text: equal ones are told apart by their order.
+    let mut in_it = Vec::new();
+    let mut beside: HashMap<(usize, &[u8], bool), Vec<(usize, usize)>> = HashMap::new();
+    for (at, line) in now.numbered() {
+        let number = line.still_at(action);
+        if stays(line) {
+            in_it.push((number, at, line));
+        } else {
+            let key = (number, line.text, line.ended);
+            beside.entry(key).or_default().push(at);
+        }
+    }
+    let line_at = |number: usize| {
+        in_it
+            .binary_search_by_key(&number, |(number, ..)| *number)
+            .ok()
+            .map(|found| (in_it[found].1, in_it[found].2))
+    };
+    let mut found = HashSet::with_capacity(lines.len());
+    for (hunk, read) in shown.hunks.iter().enumerate() {
+        let picked = |line: usize| lines.contains(&(hunk, line));
+        if !(0..read.lines.len()).any(picked) {
+            continue;
+        }
+        let mut shown_beside: HashMap<_, Vec<usize>> = HashMap::new();
+        for (at, line) in read.lines.iter().enumerate() {
+            let number = line.still_at(action);
+            if !stays(line) {
+                let key = (number, line.text, line.ended);
+                shown_beside.entry(key).or_default().push(at);
+                continue;
+            }
+            match line_at(number) {
+                Some((_, there)) if !there.same_text(line) => return None,
+                Some((_, there)) if picked(at) && there.kind != still => return None,
+                None if picked(at) => return None,
+                Some((there, _)) if picked(at) => {
+                    found.insert(there);
+                }
+                _ => {}
+            }
+        }
+        for (key, equal) in shown_beside {
+            if !equal.iter().any(|at| picked(*at)) {
+                continue;
+            }
+            // One less, or one more: which one it is can't be told.
+            let there = beside
+                .get(&key)
+                .filter(|there| there.len() == equal.len())?;
+            let both = equal.iter().zip(there);
+            found.extend(both.filter(|(at, _)| picked(**at)).map(|(_, there)| *there));
+        }
+    }
+    Some(found)
+}
+
+/// The lines of a hunk in the order the patch has them. A run of removed lines and the added lines after
+/// it pair up row by row, as the side-by-side view shows them: what is staged or kept of a row lands
+/// where the row is, not after the rest of the run.
+fn in_rows(lines: &[Line]) -> Vec<usize> {
+    let mut rows = Vec::with_capacity(lines.len());
+    let mut at = 0;
+    while at < lines.len() {
+        let run = |from: usize, kind: Kind| {
+            from + lines[from..]
+                .iter()
+                .take_while(|line| line.kind == kind)
+                .count()
+        };
+        let added = run(at, Kind::Removed);
+        let end = run(added, Kind::Added);
+        if end == at {
+            rows.push(at);
+            at += 1;
+            continue;
+        }
+        for row in 0..(added - at).max(end - added) {
+            rows.extend((at + row < added).then_some(at + row));
+            rows.extend((added + row < end).then_some(added + row));
+        }
+        at = end;
+    }
+    rows
+}
+
+/// The patch that makes the change `lines` of `diff` alone, or, for an unstage or a discard, that takes
+/// it back: always the way it is applied, as older versions of git give a file made again by `git apply
+/// --reverse` another permission. `None` when it changes nothing.
+fn patch_of(
+    diff: &Diff,
+    path: &str,
+    lines: &HashSet<(usize, usize)>,
+    action: LineAction,
+    mode_of_new: impl Fn(&str) -> String,
+) -> Option<Vec<u8>> {
+    let staging = action == LineAction::Stage;
+    // What the patch removes is the lines the version it changes has and the other has not.
+    let removes = if staging { Kind::Removed } else { Kind::Added };
+    // When some lines of a file that goes stay (part of a deletion staged, part of a new file unstaged
+    // or discarded), it is changed.
+    let (made, goes) = match staging {
+        true => (&diff.created, &diff.deleted),
+        false => (&diff.deleted, &diff.created),
+    };
+    let goes = goes
+        .as_deref()
+        .filter(|_| diff.all_picked(lines, |kind| kind == removes));
+    let mut hunks = Vec::new();
+    // How many lines the hunks before add, less those they remove.
+    let mut grown = 0isize;
+    for (at, hunk) in diff.hunks.iter().enumerate() {
+        let mut kept: Vec<(Kind, &Line)> = Vec::new();
+        for line in in_rows(&hunk.lines) {
+            let read = &hunk.lines[line];
+            let picked = lines.contains(&(at, line));
+            kept.push(match read.kind {
+                Kind::Context => (Kind::Context, read),
+                kind if kind == removes && picked => (Kind::Removed, read),
+                // It stays as it is.
+                kind if kind == removes => (Kind::Context, read),
+                _ if picked => (Kind::Added, read),
+                _ => continue,
+            });
+        }
+        if kept.iter().all(|(kind, _)| *kind == Kind::Context) {
+            continue;
+        }
+        let kept = with_line_breaks(kept);
+        let count = |side: Kind| {
+            kept.iter()
+                .filter(|line| line.kind == Kind::Context || line.kind == side)
+                .count()
+        };
+        let (old_count, new_count) = (count(Kind::Removed), count(Kind::Added));
+        // Where the hunk picked is, after the hunks before it: git looks there first, and so takes no
+        // other that looks like it.
+        let old = if staging { hunk.old } else { hunk.new };
+        let new = old.saturating_add_signed(grown);
+        grown += new_count as isize - old_count as isize;
+        let side = |at: usize, count: usize| {
+            let at = if count == 0 { at.saturating_sub(1) } else { at };
+            format!("{at},{count}")
+        };
+        let (old, new) = (side(old, old_count), side(new, new_count));
+        hunks.extend_from_slice(format!("@@ -{old} +{new} @@\n").as_bytes());
+        for line in kept {
+            hunks.push(match line.kind {
+                Kind::Context => b' ',
+                Kind::Removed => b'-',
+                Kind::Added => b'+',
+            });
+            hunks.extend_from_slice(line.text);
+            hunks.extend_from_slice(line.end);
+        }
+    }
+    if hunks.is_empty() {
+        return None;
+    }
+    let (old, new) = (patch_path("a/", path), patch_path("b/", path));
+    let mut patch = format!("diff --git {old} {new}\n");
+    if let Some(mode) = made {
+        patch.push_str(&format!("new file mode {}\n", mode_of_new(mode)));
+    }
+    if let Some(mode) = goes {
+        patch.push_str(&format!("deleted file mode {mode}\n"));
+    }
+    // The tab ends the name, as git writes one with a space in it.
+    let side = |gone: bool, name: &str| match gone {
+        true => "/dev/null\n".to_string(),
+        false => format!("{name}\t\n"),
+    };
+    patch.push_str(&format!("--- {}", side(made.is_some(), &old)));
+    patch.push_str(&format!("+++ {}", side(goes.is_some(), &new)));
+    let mut patch = patch.into_bytes();
+    patch.extend_from_slice(&hunks);
+    Some(patch)
+}
+
+/// A line of a patch: its text, and what follows it.
+struct PatchLine<'a> {
+    kind: Kind,
+    text: &'a [u8],
+    end: &'static [u8],
+}
+
+const ENDED: &[u8] = b"\n";
+const NOT_ENDED: &[u8] = b"\n\\ No newline at end of file\n";
+
+/// `lines` as the patch has them. A last line with no line break that is not the last one any more, in
+/// what the patch makes, takes one, as the lines around it end: else the next line would be joined to it.
+fn with_line_breaks<'a>(lines: Vec<(Kind, &Line<'a>)>) -> Vec<PatchLine<'a>> {
+    let last = lines.iter().rposition(|(kind, _)| *kind != Kind::Removed);
+    let crlf = lines
+        .iter()
+        .rev()
+        .find(|(_, line)| line.ended)
+        .is_some_and(|(_, line)| line.text.ends_with(b"\r"));
+    let mut out = Vec::with_capacity(lines.len() + 1);
+    for (at, (kind, line)) in lines.iter().enumerate() {
+        let text = line.text;
+        let mut put = |kind: Kind, end: &'static [u8]| out.push(PatchLine { kind, text, end });
+        if line.ended {
+            put(*kind, ENDED);
+        } else if *kind == Kind::Removed || Some(at) == last {
+            put(*kind, NOT_ENDED);
+        } else {
+            if *kind == Kind::Context {
+                put(Kind::Removed, NOT_ENDED);
+            }
+            let crlf = crlf && !text.ends_with(b"\r");
+            put(Kind::Added, if crlf { b"\r\n" } else { ENDED });
+        }
+    }
+    out
+}
+
+/// A path in the header of a patch as git writes it: between double quotes, with C escapes, when
+/// it has a tab, a newline, another control character, a double quote or a backslash; as it is
+/// otherwise. Unquoted, `git apply` reads a name only up to a tab, so `a\tb.txt` became `a`.
+pub(super) fn patch_path(prefix: &str, path: &str) -> String {
+    if !path
+        .chars()
+        .any(|c| c.is_control() || c == '"' || c == '\\')
+    {
+        return format!("{prefix}{path}");
+    }
+    let mut quoted = format!("\"{prefix}");
+    for c in path.chars() {
+        match c {
+            '"' => quoted.push_str("\\\""),
+            '\\' => quoted.push_str("\\\\"),
+            '\t' => quoted.push_str("\\t"),
+            '\n' => quoted.push_str("\\n"),
+            '\r' => quoted.push_str("\\r"),
+            c if c.is_control() => {
+                let mut bytes = [0; 4];
+                for byte in c.encode_utf8(&mut bytes).bytes() {
+                    quoted.push_str(&format!("\\{byte:03o}"));
+                }
+            }
+            c => quoted.push(c),
+        }
+    }
+    quoted.push('"');
+    quoted
+}
+
+/// The patch of the lines `picked` of `diff`, for the tests of its form.
+#[cfg(test)]
+pub(super) fn patch_of_text(
+    diff: &str,
+    path: &str,
+    picked: impl Fn((usize, usize)) -> bool,
+    action: LineAction,
+) -> Option<String> {
+    let file = FileChange {
+        status: "M".to_string(),
+        path: path.to_string(),
+        old_path: None,
+    };
+    let picked = PickedLines::of(action, &file, Arc::from(diff.as_bytes()), picked)?;
+    let mode = |mode: &str| mode.to_string();
+    let patch = patch_of(&Diff::read(&picked.diff), path, &picked.lines, action, mode)?;
+    Some(String::from_utf8(patch).expect("a patch of text"))
+}

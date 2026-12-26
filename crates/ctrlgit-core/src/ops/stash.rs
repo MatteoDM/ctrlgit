@@ -1,6 +1,5 @@
 //! The stash.
 
-use super::held_files::HELD;
 use super::*;
 
 pub fn stash_push(
@@ -379,7 +378,7 @@ fn file_states(root: &str, paths: &[String]) -> AppResult<Vec<(String, String)>>
         // `"` or holding a newline is read back as it is.
         let list: String = regular
             .iter()
-            .map(|&at| format!("{}\n", super::patch::patch_path("", &paths[at])))
+            .map(|&at| format!("{}\n", super::patch_path("", &paths[at])))
             .collect();
         let hashed = git_exec_stdin(
             root,
@@ -1235,11 +1234,7 @@ pub fn stash_apply_file(
     }
 
     let added = !untracked && file.status.starts_with('A');
-    let apply: &[&str] = if added {
-        &["-c", HELD, "apply", "--index", "-"]
-    } else {
-        &["-c", HELD, "apply", "-"]
-    };
+    let apply = super::picked_lines::own_apply(if added { &["--index"] } else { &[] });
     const NOTHING_DONE: &str = "Nothing was applied";
     let paths: Vec<PathBuf> = std::iter::once(&file.path)
         .chain(&file.old_path)
@@ -1247,7 +1242,7 @@ pub fn stash_apply_file(
         .collect();
     let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
     let error = match super::held_files::applying(&mut held, NOTHING_DONE, || {
-        git_exec_stdin_raw(root, apply, &patch)
+        git_exec_stdin_raw(root, &apply, &patch)
     }) {
         Ok(_) => return Ok(false),
         // The change applies to the file: it could not be written (a full disk).
@@ -1265,7 +1260,8 @@ pub fn stash_apply_file(
         root,
         super::patch::unmerged_paths(root).is_ok_and(|paths| paths.is_empty()),
     );
-    match git_exec_stdin_raw(root, &["-c", HELD, "apply", "--3way", "-"], &patch) {
+    let three_way = super::picked_lines::own_apply(&["--3way"]);
+    match git_exec_stdin_raw(root, &three_way, &patch) {
         Ok(_) => {
             if forget {
                 super::conflict::forget_old_resolutions(root);

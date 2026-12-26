@@ -553,16 +553,12 @@ type CommitDetailMessage = (
     Result<Option<(CommitDetail, Option<CommitTrees>)>, String>,
 );
 
-/// A file's diff from the worker: request id, repository, path, the diff, and the encoding it
-/// was read in when the user picked one (`None`: as git prints it, UTF-8), and whether it has
-/// bytes that are not UTF-8.
+/// A file's diff from the worker: request id, repository, path and the diff.
 type DiffMessage = (
     u64,
     String,
     String,
-    Result<String, DiffFailure>,
-    Option<&'static str>,
-    bool,
+    Result<ctrlgit_core::ops::ShownDiff, DiffFailure>,
 );
 
 /// Why a diff from the worker isn't shown.
@@ -956,6 +952,10 @@ pub struct CtrlGitApp {
     pub diff_encoding: Option<&'static str>,
     /// The open diff, read as UTF-8, has bytes UTF-8 can't read (shown as U+FFFD).
     pub diff_has_invalid_utf8: bool,
+    /// The open diff as git gave it, when its text is not it: what the lines picked are found in.
+    pub diff_bytes: Option<std::sync::Arc<[u8]>>,
+    /// Why no line nor hunk of the open diff can be staged, unstaged or discarded.
+    pub diff_lines_off: Option<&'static str>,
     /// Why git could not give the diff of the file named first, shown in the diff panel in place
     /// of "no differences".
     pub diff_error: Option<(String, String)>,
@@ -1780,6 +1780,8 @@ impl CtrlGitApp {
             file_encodings: HashMap::new(),
             diff_encoding: None,
             diff_has_invalid_utf8: false,
+            diff_bytes: None,
+            diff_lines_off: None,
             diff_error: None,
             diff_too_large: None,
             large_files_shown: HashSet::new(),
@@ -3164,10 +3166,8 @@ impl CtrlGitApp {
             DestructiveAction::DiscardFiles(_) | DestructiveAction::RestoreFile { .. } => {
                 self.config.confirm_discard_files
             }
-            DestructiveAction::DiscardSelectedPatch { .. }
-            | DestructiveAction::DiscardHunkPatch { .. } => {
-                self.config.confirm_discard_selected_lines
-            }
+            DestructiveAction::DiscardSelectedLines { .. }
+            | DestructiveAction::DiscardHunk { .. } => self.config.confirm_discard_selected_lines,
             DestructiveAction::HardReset { .. } => self.config.confirm_hard_reset,
             DestructiveAction::DropStash { .. } | DestructiveAction::DropStashes { .. } => {
                 self.config.confirm_drop_stash
@@ -3363,9 +3363,9 @@ impl CtrlGitApp {
         }
         let follow_up = match &action {
             // Keep the file open on what is left of its diff; close it when nothing is.
-            DestructiveAction::DiscardSelectedPatch { file, .. }
-            | DestructiveAction::DiscardHunkPatch { file, .. } => Some(JobFollowUp::ReloadDiff {
-                file: file.clone(),
+            DestructiveAction::DiscardSelectedLines { picked }
+            | DestructiveAction::DiscardHunk { picked } => Some(JobFollowUp::ReloadDiff {
+                file: picked.file.clone(),
                 source: DiffSource::Unstaged,
             }),
             // On the server: nothing shown here changes.
@@ -8291,7 +8291,7 @@ mod tests {
             .expect("background diff for the selected file");
         assert_eq!(id, app.diff_request_id);
         assert_eq!(path, "file.txt");
-        let refreshed_diff = refreshed_diff.expect("selected working-tree diff");
+        let refreshed_diff = refreshed_diff.expect("selected working-tree diff").text;
         assert!(refreshed_diff.contains("updated outside CtrlGit"));
         assert!(!refreshed_diff.contains("stale diff"));
 

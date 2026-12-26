@@ -26,13 +26,11 @@ pub enum DestructiveAction {
         /// question names them.
         repositories: Vec<String>,
     },
-    DiscardSelectedPatch {
-        file: FileChange,
-        patch: String,
+    DiscardSelectedLines {
+        picked: ctrlgit_core::ops::PickedLines,
     },
-    DiscardHunkPatch {
-        file: FileChange,
-        patch: String,
+    DiscardHunk {
+        picked: ctrlgit_core::ops::PickedLines,
     },
     HardReset {
         hash: String,
@@ -1929,17 +1927,17 @@ fn destructive_question_counting(
             ),
             crate::labels::HARD_RESET_TITLE,
         ),
-        DestructiveAction::DiscardSelectedPatch { file, .. } => (
+        DestructiveAction::DiscardSelectedLines { picked } => (
             format!(
                 "Discard the selected lines in {}? These changes will be lost. This cannot be undone.",
-                file.path
+                picked.file.path
             ),
             "Discard selected lines",
         ),
-        DestructiveAction::DiscardHunkPatch { file, .. } => (
+        DestructiveAction::DiscardHunk { picked } => (
             format!(
                 "Discard this change block in {}? These changes will be lost. This cannot be undone.",
-                file.path
+                picked.file.path
             ),
             "Discard hunk",
         ),
@@ -2566,16 +2564,16 @@ pub(super) fn run_destructive(
             ),
             Err(e) => return Err(discard_error("Reset failed", e)),
         },
-        DestructiveAction::DiscardSelectedPatch { file, patch } => {
-            match discard_selected_patch(repo_root, patch) {
-                Ok(()) => format!("Discarded selected changes in {}", file.path),
-                Err(e) => format!("Discard selected failed: {}", e),
+        DestructiveAction::DiscardSelectedLines { picked } => {
+            match ctrlgit_core::ops::apply_picked_lines(repo_root, picked) {
+                Ok(()) => format!("Discarded selected changes in {}", picked.file.path),
+                Err(e) => return Err(discard_error("Discard selected failed", e)),
             }
         }
-        DestructiveAction::DiscardHunkPatch { file, patch } => {
-            match discard_hunk(repo_root, patch) {
-                Ok(()) => format!("Discarded hunk in {}", file.path),
-                Err(e) => format!("Discard hunk failed: {}", e),
+        DestructiveAction::DiscardHunk { picked } => {
+            match ctrlgit_core::ops::apply_picked_lines(repo_root, picked) {
+                Ok(()) => format!("Discarded hunk in {}", picked.file.path),
+                Err(e) => return Err(discard_error("Discard hunk failed", e)),
             }
         }
         DestructiveAction::DropStash { stash } => {
@@ -2887,8 +2885,8 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
             DestructiveAction::DiscardFiles(_) => "Discard Changes",
             DestructiveAction::DiscardUnstaged(_) => "Discard All Unstaged Changes",
             DestructiveAction::DiscardAll { .. } => "Discard All Changes",
-            DestructiveAction::DiscardSelectedPatch { .. } => "Discard Selected Lines",
-            DestructiveAction::DiscardHunkPatch { .. } => "Discard Hunk",
+            DestructiveAction::DiscardSelectedLines { .. } => "Discard Selected Lines",
+            DestructiveAction::DiscardHunk { .. } => "Discard Hunk",
             DestructiveAction::HardReset { .. } => "Hard Reset",
             DestructiveAction::DropStash { .. } => "Drop Stash",
             DestructiveAction::DropStashes { .. } => "Drop Stashes",

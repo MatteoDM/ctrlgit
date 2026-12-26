@@ -48,7 +48,7 @@ pub fn hide_trim_whitespace_changes(diff: &str) -> String {
 
 /// For each hunk of a diff shown by [`hide_trim_whitespace_changes`], for each of its lines,
 /// the line of the original diff it is: `(hunk, line)`, counted as the diff view and
-/// `ops::build_selected_patch` count them (without `\ No newline` lines). `None` for the
+/// `ops::PickedLines` count them (without `\ No newline` lines). `None` for the
 /// whitespace-only changes shown as context lines. 12 bytes a line: the map lives as long as
 /// the diff is open.
 pub type HiddenWhitespaceMap = Vec<Vec<Option<(u32, u32)>>>;

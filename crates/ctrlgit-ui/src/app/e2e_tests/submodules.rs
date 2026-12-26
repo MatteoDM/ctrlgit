@@ -1753,12 +1753,17 @@ fn e2e_a_moved_submodules_diff_has_no_hunk_buttons() {
             assert!(!d.has(button), "{button}: {:?}", d.visible_labels());
         }
 
-        // A patch of it given anyway: refused, the submodule where it was.
-        let patch = format!(
-            "--- a/deps/lib\n+++ b/deps/lib\n@@ -1 +1 @@\n-Subproject commit {}\n+Subproject commit {}\n",
-            f.first, f.second
-        );
-        let refused = ctrlgit_core::ops::discard_hunk(&f.parent.to_string_lossy(), &patch)
+        // Asked for anyway: refused, the submodule where it was.
+        let file = d.app.inspector_state.selected_file.clone().unwrap();
+        let diff = d.app.inspector_state.diff_content.clone().unwrap();
+        let hunk = ctrlgit_core::ops::PickedLines::of_hunk(
+            ctrlgit_core::ops::LineAction::Discard,
+            &file,
+            diff,
+            0,
+        )
+        .expect("its hunk");
+        let refused = ctrlgit_core::ops::apply_picked_lines(&f.parent.to_string_lossy(), &hunk)
             .expect_err("refused")
             .to_string();
         assert!(

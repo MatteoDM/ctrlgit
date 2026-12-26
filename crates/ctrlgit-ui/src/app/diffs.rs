@@ -4,7 +4,7 @@
 
 use super::*;
 use crate::inspector::reading::{self, FileText};
-use ctrlgit_core::ops::FileToShow;
+use ctrlgit_core::ops::{FileToShow, LineAction, PickedLines};
 
 impl CtrlGitApp {
     /// The File mode of the diff: the working-tree file in the editor, or the file as the
@@ -691,11 +691,8 @@ impl CtrlGitApp {
             // Seen before or prefetched: it shows on the next frame, without a spinner.
             self.diff_loading = false;
             let root = self.repo_root.clone();
-            // A diff between commits: only read, where the character alone is enough to say so.
-            let not_utf8 = diff.contains(char::REPLACEMENT_CHARACTER);
-            let _ = self
-                .diff_tx
-                .send((id, root, file.path.clone(), Ok(diff), None, not_utf8));
+            let shown = ctrlgit_core::ops::ShownDiff::only_read(diff, None);
+            let _ = self.diff_tx.send((id, root, file.path.clone(), Ok(shown)));
             self.repaint.request_repaint();
             return;
         }
@@ -717,30 +714,14 @@ impl CtrlGitApp {
                     .filter(|size| *size > ctrlgit_core::ops::DIFF_SIZE_LIMIT)
             {
                 let failure = Err(DiffFailure::TooLarge(size));
-                let _ = tx.send((id, root, file.path, failure, None, false));
+                let _ = tx.send((id, root, file.path, failure));
                 repaint.request_repaint();
                 return;
             }
-            let (result, read_in) = match encoding {
-                Some(encoding) => {
-                    match ctrlgit_core::ops::get_change_diff_in_encoding(
-                        &root, &source, &file, &encoding,
-                    ) {
-                        Ok((diff, name)) => (Ok(diff), Some(name)),
-                        Err(e) => (Err(DiffFailure::Git(e.to_string())), None),
-                    }
-                }
-                None => (
-                    get_change_diff(&root, &source, &file)
-                        .map_err(|e| DiffFailure::Git(e.to_string())),
-                    None,
-                ),
-            };
-            let not_utf8 = read_in.is_none()
-                && result.as_ref().is_ok_and(|diff| {
-                    ctrlgit_core::ops::change_is_not_utf8(&root, &source, &file, diff)
-                });
-            let _ = tx.send((id, root, file.path, result, read_in, not_utf8));
+            let result =
+                ctrlgit_core::ops::read_shown_diff(&root, &source, &file, encoding.as_deref())
+                    .map_err(|e| DiffFailure::Git(e.to_string()));
+            let _ = tx.send((id, root, file.path, result));
             repaint.request_repaint();
         });
         if !spawned {
@@ -929,66 +910,106 @@ impl CtrlGitApp {
         }
     }
 
-    /// The lines and hunks of the open diff that are not staged, unstaged nor discarded, as a
-    /// patch of the text shown would write other bytes: all of them when it is read in the
-    /// encoding picked for it, those that show bytes that are not UTF-8 when the file has some.
-    pub(super) fn diff_lines_off(&self) -> Option<crate::inspector::diff_view::LinesOff> {
-        let everywhere = self
-            .diff_encoding
-            .is_some_and(|name| name != ctrlgit_core::encoding::UTF8);
-        (everywhere || self.diff_has_invalid_utf8).then_some(
-            crate::inspector::diff_view::LinesOff {
-                why: ctrlgit_core::ops::LINES_NEED_UTF8,
-                everywhere,
-            },
-        )
-    }
-
-    /// The patch that stages, unstages or discards the lines selected in the open diff `diff`.
-    /// When it is shown without its whitespace-only changes, the patch is made from the diff
-    /// git gave, with the selected lines mapped back to it.
-    pub(super) fn build_diff_selection_patch(
+    /// The lines selected in the open diff `diff`, or its hunk `hunk`, as the action takes them. When
+    /// the diff is shown without its whitespace-only changes, they are the ones of the diff git gave.
+    fn picked_lines(
         &self,
         diff: &std::sync::Arc<str>,
-        path: &str,
-        mode: SelectedPatchMode,
-    ) -> Option<String> {
+        file: &FileChange,
+        action: LineAction,
+        hunk: Option<usize>,
+    ) -> Option<PickedLines> {
         let selected = &self.inspector_state.diff_selection.selected_lines;
-        match &self.diff_whitespace_hidden {
-            // The text shown is the one read without them (the same allocation, not a copy).
-            Some((shown, raw, map)) if std::sync::Arc::ptr_eq(shown, diff) => {
-                let lines = selected
-                    .iter()
-                    .filter_map(|&(hunk, line)| map.get(hunk)?.get(line).copied().flatten())
-                    .map(|(hunk, line)| (hunk as usize, line as usize))
-                    .collect();
-                build_selected_patch(raw, path, &lines, mode)
-            }
-            _ => build_selected_patch(diff, path, selected, mode),
-        }
+        // The text shown is the one read without them (the same allocation, not a copy).
+        let hidden = self
+            .diff_whitespace_hidden
+            .as_ref()
+            .filter(|(shown, ..)| std::sync::Arc::ptr_eq(shown, diff));
+        let read = hidden.map_or(diff, |(_, read, _)| read);
+        let bytes = self
+            .diff_bytes
+            .clone()
+            .unwrap_or_else(|| std::sync::Arc::from(read.clone()));
+        let Some((.., map)) = hidden else {
+            return match hunk {
+                Some(hunk) => PickedLines::of_hunk(action, file, bytes, hunk),
+                None => PickedLines::of_lines(action, file, bytes, selected),
+            };
+        };
+        let read_at = |&(hunk, line): &(u32, u32)| (hunk as usize, line as usize);
+        let lines = match hunk {
+            Some(hunk) => map.get(hunk)?.iter().flatten().map(read_at).collect(),
+            None => selected
+                .iter()
+                .filter_map(|&(hunk, line)| map.get(hunk)?.get(line)?.as_ref())
+                .map(read_at)
+                .collect(),
+        };
+        PickedLines::of_lines(action, file, bytes, &lines)
     }
 
-    /// Builds a patch for an entire hunk (`hunk_idx`), mapping lines back to raw if whitespace
-    /// changes are hidden.
-    pub(super) fn build_hunk_patch(
-        &self,
+    /// Stages, unstages or (asking first) discards the lines selected in the open diff `diff` of
+    /// `file`, or its hunk `hunk`.
+    pub(super) fn change_picked_lines(
+        &mut self,
         diff: &std::sync::Arc<str>,
-        path: &str,
-        hunk_idx: usize,
-        mode: SelectedPatchMode,
-    ) -> Option<String> {
-        match &self.diff_whitespace_hidden {
-            Some((shown, raw, map)) if std::sync::Arc::ptr_eq(shown, diff) => {
-                let mut lines = std::collections::HashSet::new();
-                if let Some(hunk_map) = map.get(hunk_idx) {
-                    for (raw_hunk, raw_line) in hunk_map.iter().flatten() {
-                        lines.insert((*raw_hunk as usize, *raw_line as usize));
-                    }
-                }
-                build_selected_patch(raw, path, &lines, mode)
+        file: &FileChange,
+        action: LineAction,
+        hunk: Option<usize>,
+    ) {
+        let verb = match action {
+            LineAction::Stage => "stage",
+            LineAction::Unstage => "unstage",
+            LineAction::Discard => "discard",
+        };
+        let Some(picked) = self.picked_lines(diff, file, action, hunk) else {
+            self.set_status(match hunk {
+                Some(_) => format!("No valid changes in hunk to {verb}"),
+                None => format!("No valid changes selected to {verb}"),
+            });
+            return;
+        };
+        let (doing, done, failed) = match (action, hunk) {
+            (LineAction::Discard, Some(_)) => {
+                return self.request_destructive(DestructiveAction::DiscardHunk { picked });
             }
-            _ => build_hunk_patch(diff, path, hunk_idx, mode),
-        }
+            (LineAction::Discard, None) => {
+                return self
+                    .request_destructive(DestructiveAction::DiscardSelectedLines { picked });
+            }
+            (LineAction::Stage, Some(_)) => ("Staging hunk", "Staged hunk", "Stage hunk failed"),
+            (LineAction::Stage, None) => (
+                "Staging selected lines",
+                "Staged selected changes",
+                "Stage selected failed",
+            ),
+            (LineAction::Unstage, Some(_)) => {
+                ("Unstaging hunk", "Unstaged hunk", "Unstage hunk failed")
+            }
+            (LineAction::Unstage, None) => (
+                "Unstaging selected lines",
+                "Unstaged selected changes",
+                "Unstage selected failed",
+            ),
+        };
+        let source = match action {
+            LineAction::Unstage => DiffSource::Staged,
+            _ => DiffSource::Unstaged,
+        };
+        let follow_up = JobFollowUp::ReloadDiff {
+            file: file.clone(),
+            source,
+        };
+        self.queue_local_job(doing, Some(follow_up), move |root| {
+            match ctrlgit_core::ops::apply_picked_lines(root, &picked) {
+                Ok(()) => Ok(format!("{done} in {}", picked.file.path)),
+                // Why, and that nothing changed: said as it is.
+                Err(refused @ ctrlgit_core::error::AppError::Refused(_)) => {
+                    Err(refused.to_string())
+                }
+                Err(error) => Err(format!("{failed}: {error}")),
+            }
+        });
     }
 
     /// Shows or hides changes that are only whitespace at the start or end of lines, and reads

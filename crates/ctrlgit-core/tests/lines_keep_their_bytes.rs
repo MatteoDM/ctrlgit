@@ -1,17 +1,16 @@
-//! Staging, unstaging and discarding single lines or hunks never writes a byte the file did not
-//! have: refused in a file that is not UTF-8, whose diff shows other letters than its own, and
-//! not in a UTF-8 file that holds the character shown for them.
+//! Staging, unstaging and discarding single lines or hunks changes what was picked and nothing else: the
+//! bytes of the file, its permissions, the place of the hunk clicked. What the diff on screen shows is
+//! only where the lines are looked for: when they are not there any more, nothing changes.
 
 #![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
 
 mod common;
 
-use ctrlgit_core::ops::{
-    SelectedPatchMode, build_hunk_patch, change_is_not_utf8, discard_hunk, discard_selected_patch,
-    get_change_diff, stage_hunk, stage_selected_patch, unstage_hunk, unstage_selected_patch,
-};
+use ctrlgit_core::error::AppResult;
+use ctrlgit_core::ops::LineAction::{self, Discard, Stage, Unstage};
+use ctrlgit_core::ops::{self, PickedLines, ShownDiff};
 use ctrlgit_core::types::{DiffSource, FileChange};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 struct Repo(PathBuf);
 
@@ -42,41 +41,69 @@ impl Repo {
         out.stdout
     }
 
-    fn write(&self, path: &str, bytes: &[u8]) {
+    fn write(&self, path: &str, bytes: impl AsRef<[u8]>) {
         std::fs::write(self.0.join(path), bytes).unwrap();
     }
 
-    fn commit(&self, path: &str, bytes: &[u8]) {
+    fn commit(&self, path: &str, bytes: impl AsRef<[u8]>) {
         self.write(path, bytes);
         self.git(&["add", "-A"]);
         self.git(&["commit", "-q", "-m", path]);
     }
 
-    /// The hunk of `path`'s change, as the window builds it, and whether the window offers it.
-    fn hunk(&self, path: &str, status: &str, mode: SelectedPatchMode) -> (String, bool) {
-        let source = match mode {
-            SelectedPatchMode::Unstage => DiffSource::Staged,
-            _ => DiffSource::Unstaged,
-        };
-        let file = FileChange {
-            status: status.into(),
-            path: path.into(),
-            old_path: None,
-        };
-        let diff = get_change_diff(self.root(), &source, &file).expect("diff");
-        let offered = !change_is_not_utf8(self.root(), &source, &file, &diff);
+    fn file(&self, path: &str) -> Vec<u8> {
+        std::fs::read(self.0.join(path)).unwrap()
+    }
+
+    /// `<mode> <content>` of `path` in the index.
+    fn index(&self, path: &str) -> (String, Vec<u8>) {
+        let listed = self.git(&["ls-files", "-s", "--", &format!(":(literal){path}")]);
+        let listed = String::from_utf8(listed).unwrap();
+        let mut words = listed.split(' ');
+        let mode = words.next().unwrap().to_string();
+        let id = words
+            .next()
+            .unwrap_or_else(|| panic!("{path} is not in the index"));
+        (mode, self.git(&["cat-file", "blob", id]))
+    }
+
+    /// The whole index and the file, to see that nothing changed.
+    fn state(&self, path: &str) -> (Vec<u8>, Option<Vec<u8>>) {
         (
-            build_hunk_patch(&diff, path, 0, mode).expect("a hunk"),
-            offered,
+            self.git(&["ls-files", "-s"]),
+            std::fs::read(self.0.join(path)).ok(),
         )
     }
 
-    /// The index and the file, whole.
-    fn state(&self, path: &str) -> (Vec<u8>, Vec<u8>) {
-        (
-            self.git(&["ls-files", "-s"]),
-            std::fs::read(Path::new(&self.0).join(path)).unwrap(),
-        )
+    fn shown_in(
+        &self,
+        action: LineAction,
+        path: &str,
+        status: &str,
+        encoding: Option<&str>,
+    ) -> ShownDiff {
+        let source = match action {
+            Unstage => DiffSource::Staged,
+            Stage | Discard => DiffSource::Unstaged,
+        };
+        ops::read_shown_diff(self.root(), &source, &change(path, status), encoding).expect("diff")
+    }
+
+    fn shown(&self, action: LineAction, path: &str, status: &str) -> ShownDiff {
+        self.shown_in(action, path, status, None)
+    }
+
+    /// The lines of the diff that hold one of `texts` after their marker (`+two`), as the window picks
+    /// them, and then the action on them.
+    fn lines(&self, action: LineAction, path: &str, status: &str, texts: &[&str]) -> AppResult<()> {
+        let shown = self.shown(action, path, status);
+        ops::apply_picked_lines(self.root(), &pick(action, path, status, &shown, texts))
+    }
+
+    fn hunk(&self, action: LineAction, path: &str, status: &str, hunk: usize) -> AppResult<()> {
+        let shown = self.shown(action, path, status);
+        let picked = pick_hunk(action, path, status, &shown, hunk);
+        ops::apply_picked_lines(self.root(), &picked)
     }
 }
 
@@ -86,41 +113,94 @@ impl Drop for Repo {
     }
 }
 
-type Apply = fn(&str, &str) -> ctrlgit_core::error::AppResult<()>;
-
-#[test]
-fn changes_stage_lines__a_file_that_is_not_utf8_is_refused_and_nothing_changes() {
-    let repo = Repo::new("latin1");
-    repo.commit("f.txt", b"one\ntwo\nthree\n");
-    repo.write("f.txt", b"one\nperch\xe9 no\nthree\n");
-    repo.write("new file.txt", b"perch\xe9\n");
-    let refuse = |path: &str, status: &str, mode, apply: Apply| {
-        let (patch, offered) = repo.hunk(path, status, mode);
-        assert!(!offered, "{path}");
-        let before = repo.state(path);
-        let why = apply(repo.root(), &patch).expect_err(path).to_string();
-        assert!(why.contains("is not UTF-8"), "{why}");
-        assert!(why.contains(&format!("'{path}'")), "{why}");
-        assert_eq!(repo.state(path), before);
-    };
-    for apply in [stage_hunk as Apply, stage_selected_patch] {
-        refuse("f.txt", "M", SelectedPatchMode::Stage, apply);
-        refuse("new file.txt", "?", SelectedPatchMode::Stage, apply);
-    }
-    // The other way: the letter is in the version put back.
-    repo.commit("f.txt", b"one\nperch\xe9 no\nthree\n");
-    repo.write("f.txt", b"one\nTWO\nthree\n");
-    for apply in [discard_hunk as Apply, discard_selected_patch] {
-        refuse("f.txt", "M", SelectedPatchMode::Discard, apply);
-    }
-    repo.git(&["add", "f.txt"]);
-    for apply in [unstage_hunk as Apply, unstage_selected_patch] {
-        refuse("f.txt", "M", SelectedPatchMode::Unstage, apply);
+fn change(path: &str, status: &str) -> FileChange {
+    FileChange {
+        status: status.into(),
+        path: path.into(),
+        old_path: None,
     }
 }
 
-/// What is not refused: UTF-8 letters, the character U+FFFD itself, and another encoding git
-/// itself converts (`working-tree-encoding`), whose diff is UTF-8.
+fn bytes_of(shown: &ShownDiff) -> std::sync::Arc<[u8]> {
+    assert_eq!(shown.lines_off, None, "its lines are offered");
+    let text = || std::sync::Arc::from(shown.text.as_bytes());
+    shown.bytes.clone().unwrap_or_else(text)
+}
+
+fn pick(
+    action: LineAction,
+    path: &str,
+    status: &str,
+    shown: &ShownDiff,
+    texts: &[&str],
+) -> PickedLines {
+    let mut lines = std::collections::HashSet::new();
+    let (mut hunk, mut at) = (0, 0);
+    for line in shown.text.split_terminator('\n') {
+        if line.starts_with("@@") {
+            (hunk, at) = (hunk + 1, 0);
+        } else if hunk > 0 && !line.starts_with('\\') {
+            if texts.contains(&line.trim_end_matches('\r')) {
+                lines.insert((hunk - 1, at));
+            }
+            at += 1;
+        }
+    }
+    PickedLines::of_lines(action, &change(path, status), bytes_of(shown), &lines)
+        .unwrap_or_else(|| panic!("no {texts:?} in\n{}", shown.text))
+}
+
+fn pick_hunk(
+    action: LineAction,
+    path: &str,
+    status: &str,
+    shown: &ShownDiff,
+    hunk: usize,
+) -> PickedLines {
+    PickedLines::of_hunk(action, &change(path, status), bytes_of(shown), hunk)
+        .unwrap_or_else(|| panic!("no hunk {hunk} in\n{}", shown.text))
+}
+
+#[test]
+fn changes_stage_lines__a_file_not_utf8_keeps_its_bytes() {
+    let repo = Repo::new("latin1");
+    let (old, new) = (
+        &b"un\nperch\xe9\ntre\n"[..],
+        &b"un\nper\xf2\ntre\ncaff\xe8\n"[..],
+    );
+    repo.commit("f.txt", old);
+    repo.write("f.txt", new);
+    repo.lines(Stage, "f.txt", "M", &["-perch\u{fffd}", "+per\u{fffd}"])
+        .unwrap();
+    assert_eq!(repo.index("f.txt").1, b"un\nper\xf2\ntre\n");
+    repo.hunk(Unstage, "f.txt", "M", 0).unwrap();
+    assert_eq!(repo.index("f.txt").1, old);
+    repo.lines(Discard, "f.txt", "M", &["-perch\u{fffd}", "+per\u{fffd}"])
+        .unwrap();
+    assert_eq!(repo.file("f.txt"), b"un\nperch\xe9\ntre\ncaff\xe8\n");
+
+    repo.write("new file.txt", new);
+    repo.lines(Stage, "new file.txt", "?", &["+un", "+caff\u{fffd}"])
+        .unwrap();
+    assert_eq!(repo.index("new file.txt").1, b"un\ncaff\xe8\n");
+}
+
+/// Two bytes that are not UTF-8 are drawn alike: the diff on screen is compared by its bytes.
+#[test]
+fn changes_stage_lines__another_byte_drawn_the_same_is_a_change() {
+    let repo = Repo::new("alike");
+    repo.commit("f.txt", b"one\n");
+    repo.write("f.txt", b"perch\xe9\n");
+    let shown = repo.shown(Stage, "f.txt", "M");
+    repo.write("f.txt", b"perch\xe8\n");
+    assert_eq!(repo.shown(Stage, "f.txt", "M").text, shown.text);
+    let before = repo.state("f.txt");
+    let picked = pick_hunk(Stage, "f.txt", "M", &shown, 0);
+    ops::apply_picked_lines(repo.root(), &picked).expect_err("another letter");
+    assert_eq!(repo.state("f.txt"), before);
+}
+
+/// The character U+FFFD itself, in good UTF-8.
 #[test]
 fn changes_stage_lines__a_utf8_file_with_the_replacement_character_is_staged_as_it_is() {
     let repo = Repo::new("utf8");
@@ -130,17 +210,442 @@ fn changes_stage_lines__a_utf8_file_with_the_replacement_character_is_staged_as_
     repo.write("f.txt", new);
     repo.write("new.txt", new);
     for (path, status) in [("f.txt", "M"), ("new.txt", "?")] {
-        let (patch, offered) = repo.hunk(path, status, SelectedPatchMode::Stage);
-        assert!(offered, "{path}");
-        stage_hunk(repo.root(), &patch).expect("stage");
-        assert_eq!(repo.git(&["show", &format!(":{path}")]), new);
+        let shown = repo.shown(Stage, path, status);
+        assert!(!shown.not_utf8 && shown.bytes.is_none(), "{path}");
+        repo.hunk(Stage, path, status, 0).unwrap();
+        assert_eq!(repo.index(path).1, new);
     }
-    let (patch, offered) = repo.hunk("f.txt", "M", SelectedPatchMode::Unstage);
-    assert!(offered);
-    unstage_hunk(repo.root(), &patch).expect("unstage");
-    assert_eq!(repo.git(&["show", ":f.txt"]), old);
-    let (patch, offered) = repo.hunk("f.txt", "M", SelectedPatchMode::Discard);
-    assert!(offered);
-    discard_hunk(repo.root(), &patch).expect("discard");
-    assert_eq!(repo.state("f.txt").1, old);
+    repo.hunk(Unstage, "f.txt", "M", 0).unwrap();
+    assert_eq!(repo.index("f.txt").1, old);
+    repo.hunk(Discard, "f.txt", "M", 0).unwrap();
+    assert_eq!(repo.file("f.txt"), old);
+}
+
+/// Read in the encoding picked for it, the lines are still the file's; in one that takes line breaks
+/// for text they are not, and are off with the reason.
+#[test]
+fn changes_stage_lines__in_the_encoding_picked_the_bytes_are_the_files() {
+    let repo = Repo::new("encoding");
+    repo.commit("f.txt", b"un\nperch\xe9\n");
+    repo.write("f.txt", b"un\ncaff\xe8\nfine\n");
+    let shown = repo.shown_in(Stage, "f.txt", "M", Some("windows-1252"));
+    assert_eq!(shown.read_in, Some("windows-1252"));
+    let picked = pick(Stage, "f.txt", "M", &shown, &["-perché", "+caffè"]);
+    ops::apply_picked_lines(repo.root(), &picked).unwrap();
+    assert_eq!(repo.index("f.txt").1, b"un\ncaff\xe8\n");
+
+    let shown = repo.shown_in(Stage, "f.txt", "M", Some("UTF-16LE"));
+    assert_eq!(shown.lines_off, Some(ops::LINES_SHIFTED));
+}
+
+/// STAGELINES-3: `requests` had no line break at its end, and `requestspandas` went in the commit.
+#[test]
+fn changes_stage_lines__a_last_line_without_newline_is_not_joined() {
+    let repo = Repo::new("no_newline");
+    repo.commit("f.txt", "flask\nrequests");
+    repo.write("f.txt", "flask\nrequests\npandas\n");
+    repo.lines(Stage, "f.txt", "M", &["+pandas"]).unwrap();
+    assert_eq!(repo.index("f.txt").1, b"flask\nrequests\npandas\n");
+
+    // It ends as the lines around it do, once.
+    for (name, old, new, staged) in [
+        (
+            "crlf.txt",
+            "flask\r\nrequests",
+            "flask\r\nrequests\r\npandas",
+            "flask\r\nrequests\r\npandas",
+        ),
+        (
+            "half.txt",
+            "flask\r\nrequests\r",
+            "flask\r\nrequests\r\npandas",
+            "flask\r\nrequests\r\npandas",
+        ),
+    ] {
+        repo.commit(name, old);
+        repo.write(name, new);
+        repo.lines(Stage, name, "M", &["+pandas"]).unwrap();
+        let index = String::from_utf8(repo.index(name).1).unwrap();
+        assert_eq!(index, staged, "{name}");
+    }
+    // Nor when what is put back comes after it.
+    repo.commit("back.txt", "flask\nrequests\n");
+    repo.write("back.txt", "flask");
+    repo.lines(Discard, "back.txt", "M", &["-requests"])
+        .unwrap();
+    assert_eq!(repo.file("back.txt"), b"flask\nrequests\n");
+}
+
+/// STAGELINES-4: blocks alike below a change as long as one of them; the one clicked goes, not the one
+/// the lines before moved into its place.
+#[test]
+fn changes_discard_lines__takes_the_one_clicked_of_the_equal_ones() {
+    let block = "{\n  1\n  2\n  3\n  4\n  5\n  c\n  6\n  7\n  8\n  9\n  10\n}\n";
+    let top: String = (0..13).map(|n| format!("new {n}\n")).collect();
+    let with = |changed: &[usize]| -> String {
+        let top = if changed.contains(&0) { &top[..] } else { "" };
+        let mut text = format!("{top}first\n{}", "between\n".repeat(12));
+        for at in 1..5 {
+            text.push_str(&match changed.contains(&at) {
+                true => block.replace("  c\n", "  c changed\n"),
+                false => block.to_string(),
+            });
+        }
+        text
+    };
+    let all = [0, 1, 2, 3];
+    for hunk in all {
+        let left: Vec<usize> = all.into_iter().filter(|at| *at != hunk).collect();
+        let repo = Repo::new(&format!("twins_{hunk}"));
+        repo.commit("f.txt", with(&[]));
+        repo.write("f.txt", with(&all));
+        repo.hunk(Stage, "f.txt", "M", hunk).unwrap();
+        let index = || String::from_utf8(repo.index("f.txt").1).unwrap();
+        assert_eq!(index(), with(&[hunk]), "stage {hunk}");
+        repo.git(&["add", "f.txt"]);
+        repo.hunk(Unstage, "f.txt", "M", hunk).unwrap();
+        assert_eq!(index(), with(&left), "unstage {hunk}");
+        repo.git(&["reset", "-q"]);
+        repo.hunk(Discard, "f.txt", "M", hunk).unwrap();
+        assert_eq!(repo.file("f.txt"), with(&left).as_bytes(), "discard {hunk}");
+    }
+}
+
+/// STAGELINES-9.
+#[cfg(unix)]
+#[test]
+fn changes_stage_lines__a_new_script_keeps_its_permission() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("script");
+    repo.commit("a.txt", "a\n");
+    let script = |name: &str| {
+        repo.write(name, "#!/bin/sh\necho one\necho two\n");
+        let mode = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(repo.0.join(name), mode).unwrap();
+    };
+    script("run.sh");
+    repo.lines(Stage, "run.sh", "?", &["+#!/bin/sh", "+echo one"])
+        .unwrap();
+    let staged = ("100755".to_string(), b"#!/bin/sh\necho one\n".to_vec());
+    assert_eq!(repo.index("run.sh"), staged);
+    // The rest, from the same row of the list: the file is in the index by now.
+    repo.lines(Stage, "run.sh", "?", &["+echo two"]).unwrap();
+    assert_eq!(repo.index("run.sh").1, b"#!/bin/sh\necho one\necho two\n");
+
+    // Deleted, and part of the deletion taken back.
+    repo.git(&["commit", "-qm", "script"]);
+    repo.git(&["rm", "-q", "run.sh"]);
+    repo.lines(Unstage, "run.sh", "D", &["-#!/bin/sh"]).unwrap();
+    assert_eq!(
+        repo.index("run.sh"),
+        ("100755".into(), b"#!/bin/sh\n".to_vec())
+    );
+
+    // Where the disk's bit does not count, as `git add` there.
+    repo.git(&["config", "core.fileMode", "false"]);
+    script("two.sh");
+    repo.hunk(Stage, "two.sh", "?", 0).unwrap();
+    assert_eq!(repo.index("two.sh").0, "100644");
+    repo.write(".gitattributes", "*.sh diff=shell\n");
+    script("three.sh");
+    repo.hunk(Stage, "three.sh", "?", 0).unwrap();
+    assert_eq!(repo.index("three.sh").0, "100644", "read by git");
+}
+
+/// ALTRUI-13: `git apply` took the end of the name for a date.
+#[test]
+fn changes_stage_lines__a_name_that_ends_like_a_date_is_the_whole_name() {
+    let repo = Repo::new("dates");
+    for name in ["backup 2026-12-24", "log 2026-12-24 12.30.00 +0100", "a b"] {
+        repo.commit(name, "one\ntwo\n");
+        repo.write(name, "one\nTWO\n");
+        repo.hunk(Stage, name, "M", 0)
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+        assert_eq!(repo.index(name).1, b"one\nTWO\n", "{name}");
+        repo.hunk(Unstage, name, "M", 0).unwrap();
+        repo.hunk(Discard, name, "M", 0).unwrap();
+        assert_eq!(repo.file(name), b"one\ntwo\n", "{name}");
+    }
+}
+
+/// STAGELINES-10: `apply.whitespace=fix` took the spaces off the end of the lines staged, and `error`
+/// refused them; `apply.ignoreWhitespace` lets a line that differs by spaces pass for another.
+#[test]
+fn changes_stage_lines__the_settings_of_git_apply_change_no_line() {
+    for (key, value) in [
+        ("apply.whitespace", "fix"),
+        ("apply.whitespace", "error-all"),
+        ("apply.ignoreWhitespace", "change"),
+    ] {
+        let repo = Repo::new(&format!("settings_{value}"));
+        repo.commit("f.txt", "one\ntwo  \nthree\n");
+        repo.git(&["config", key, value]);
+        repo.write("f.txt", "one\ntwo  \n  tail  \t\nthree\n\n\n");
+        repo.lines(Stage, "f.txt", "M", &["+  tail  \t"]).unwrap();
+        assert_eq!(
+            repo.index("f.txt").1,
+            b"one\ntwo  \n  tail  \t\nthree\n",
+            "{value}"
+        );
+        repo.git(&["add", "f.txt"]);
+        repo.hunk(Unstage, "f.txt", "M", 0).unwrap();
+        assert_eq!(repo.index("f.txt").1, b"one\ntwo  \nthree\n", "{value}");
+        repo.hunk(Discard, "f.txt", "M", 0).unwrap();
+        assert_eq!(repo.file("f.txt"), b"one\ntwo  \nthree\n", "{value}");
+    }
+}
+
+/// STUDIO-1: `x[1].txt` is a pattern `x1.txt` matches too, and its change was the one staged.
+#[test]
+fn changes_stage_lines__a_name_like_a_pattern_names_one_file() {
+    let repo = Repo::new("pattern");
+    // A named driver: git reads these diffs.
+    repo.write(".gitattributes", "*.txt diff=notes\n");
+    for name in ["x[1].txt", "x1.txt"] {
+        repo.commit(name, "one\n");
+    }
+    repo.write("x[1].txt", "one\nmine\n");
+    repo.write("x1.txt", "one\nof the other\n");
+    let shown = repo.shown(Stage, "x[1].txt", "M");
+    assert!(!shown.text.contains("of the other"), "{}", shown.text);
+    repo.hunk(Stage, "x[1].txt", "M", 0).unwrap();
+    assert_eq!(repo.index("x[1].txt").1, b"one\nmine\n");
+    assert_eq!(repo.index("x1.txt").1, b"one\n");
+}
+
+/// STAGELINES-2: what the program made of the file went in the index in place of the file's lines.
+#[test]
+fn changes_stage_lines__a_converted_diff_is_off_with_the_reason() {
+    let repo = Repo::new("textconv");
+    repo.write(".gitattributes", "*.enc diff=enc\n*.c diff=cpp\n");
+    repo.commit("f.enc", "one\nsecret\n");
+    repo.git(&["config", "diff.enc.textconv", "sed s/secret/readable/"]);
+    repo.write("f.enc", "one\nsecret\nsecret two\n");
+    let shown = repo.shown(Stage, "f.enc", "M");
+    assert!(shown.text.contains("+readable two"), "{}", shown.text);
+    assert_eq!(shown.lines_off, Some(ops::LINES_CONVERTED));
+    // Asked for all the same: the lines shown are not in the file.
+    let before = repo.state("f.enc");
+    let file = change("f.enc", "M");
+    for action in [Stage, Discard] {
+        let hunk = PickedLines::of_hunk(action, &file, shown.text.as_bytes(), 0).unwrap();
+        let why = ops::apply_picked_lines(repo.root(), &hunk)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            why.contains("'f.enc' changed since its changes were read"),
+            "{why}"
+        );
+        assert_eq!(repo.state("f.enc"), before);
+    }
+    // A driver that converts nothing is any other file.
+    repo.commit("a.c", "int a;\n");
+    repo.write("a.c", "int a;\nint b;\n");
+    repo.hunk(Stage, "a.c", "M", 0).unwrap();
+    assert_eq!(repo.index("a.c").1, b"int a;\nint b;\n");
+}
+
+/// The file on disk is not the one drawn any more: refused, and nothing changes.
+#[test]
+fn changes_stage_lines__a_file_changed_since_the_diff_was_drawn_is_refused() {
+    let base: String = (0..30).map(|n| format!("{n}\n")).collect();
+    let edited = base.replace("\n15\n", "\n15\nmine\n");
+    for (what, later) in [
+        (
+            "the line itself",
+            base.replace("\n15\n", "\n15\nmine too\n"),
+        ),
+        ("a line above", edited.replace("\n2\n", "\n2\nabove\n")),
+        ("a line beside it", edited.replace("\n16\n", "\nsixteen\n")),
+        ("all of it", "another file\n".to_string()),
+        ("back as it was", base.clone()),
+    ] {
+        let repo = Repo::new(&format!("stale_{}", later.len()));
+        repo.commit("f.txt", &base);
+        repo.write("f.txt", &edited);
+        let shown = repo.shown(Stage, "f.txt", "M");
+        repo.write("f.txt", &later);
+        let before = repo.state("f.txt");
+        let picked = pick(Stage, "f.txt", "M", &shown, &["+mine"]);
+        let why = ops::apply_picked_lines(repo.root(), &picked)
+            .expect_err(what)
+            .to_string();
+        assert!(
+            why.starts_with("Nothing was staged: 'f.txt' changed since its changes were read."),
+            "{what}: {why}"
+        );
+        assert_eq!(repo.state("f.txt"), before, "{what}");
+    }
+}
+
+/// A discard looks for its lines at their place in the index: the line drawn is there, or nothing goes.
+#[test]
+fn changes_discard_lines__what_was_not_shown_is_never_discarded() {
+    let repo = Repo::new("discard_stale");
+    repo.commit("f.txt", "a\nb\nc\n");
+    repo.write("f.txt", "a\nb\nshown\nc\n");
+    let shown = repo.shown(Discard, "f.txt", "M");
+    repo.write("f.txt", "a\nb\nwritten since\nc\n");
+    let picked = pick_hunk(Discard, "f.txt", "M", &shown, 0);
+    let why = ops::apply_picked_lines(repo.root(), &picked)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.starts_with("Nothing was discarded: 'f.txt' changed"),
+        "{why}"
+    );
+    // Beside what was shown, what was written since stays.
+    repo.write("f.txt", "a\nb\nshown\nwritten since\nc\n");
+    ops::apply_picked_lines(repo.root(), &picked).unwrap();
+    assert_eq!(repo.file("f.txt"), b"a\nb\nwritten since\nc\n");
+    // Of two equal lines there now, which one was shown can't be told.
+    repo.write("f.txt", "a\nb\nshown\nshown\nc\n");
+    ops::apply_picked_lines(repo.root(), &picked).expect_err("two of them");
+    assert_eq!(repo.file("f.txt"), b"a\nb\nshown\nshown\nc\n");
+}
+
+/// What is not refused: a click on another hunk before the diff is read again, for each action and from
+/// the last hunk too; a file saved as it was; another file changed.
+#[test]
+fn changes_stage_lines__two_quick_clicks_both_work() {
+    let base: String = (0..60).map(|n| format!("{n}\n")).collect();
+    let edited = base
+        .replace("\n5\n", "\n5\nafter 5\nand more\n")
+        .replace("\n30\n", "\n")
+        .replace("\n50\n", "\nfifty\n");
+    let only = |hunk: usize| match hunk {
+        0 => base.replace("\n5\n", "\n5\nafter 5\nand more\n"),
+        1 => base.replace("\n30\n", "\n"),
+        _ => base.replace("\n50\n", "\nfifty\n"),
+    };
+    for (first, second, left) in [(0, 1, 2), (2, 0, 1), (1, 2, 0)] {
+        let repo = Repo::new(&format!("clicks_{first}"));
+        repo.commit("f.txt", &base);
+        repo.write("f.txt", &edited);
+        let click = |action: LineAction| {
+            let shown = repo.shown(action, "f.txt", "M");
+            for hunk in [first, second] {
+                // As an editor saves it, and with another file written.
+                repo.write("f.txt", repo.file("f.txt"));
+                repo.write("other.txt", format!("{hunk}\n"));
+                let picked = pick_hunk(action, "f.txt", "M", &shown, hunk);
+                ops::apply_picked_lines(repo.root(), &picked)
+                    .unwrap_or_else(|e| panic!("{action:?} {first} {second}: {e}"));
+            }
+        };
+        click(Stage);
+        repo.git(&["add", "f.txt"]);
+        click(Unstage);
+        assert_eq!(
+            repo.index("f.txt").1,
+            only(left).as_bytes(),
+            "unstage {first} {second}"
+        );
+        repo.git(&["reset", "-q"]);
+        click(Discard);
+        assert_eq!(
+            repo.file("f.txt"),
+            only(left).as_bytes(),
+            "discard {first} {second}"
+        );
+    }
+}
+
+/// Nor a whole file shown, whatever its context.
+#[test]
+fn changes_stage_lines__the_lines_are_found_in_a_diff_of_the_whole_file() {
+    let base: String = (0..60).map(|n| format!("{n}\n")).collect();
+    let edited = base
+        .replace("\n5\n", "\nfive\n")
+        .replace("\n50\n", "\nfifty\n");
+    let repo = Repo::new("whole_file");
+    repo.commit("f.txt", &base);
+    repo.write("f.txt", &edited);
+    let mut shown = repo.shown(Stage, "f.txt", "M");
+    shown.text = String::from_utf8(repo.git(&["diff", "-U1000", "--", "f.txt"])).unwrap();
+    assert_eq!(shown.text.matches("@@ -").count(), 1);
+    let picked = pick(Stage, "f.txt", "M", &shown, &["-50", "+fifty"]);
+    ops::apply_picked_lines(repo.root(), &picked).unwrap();
+    assert_eq!(
+        repo.index("f.txt").1,
+        base.replace("\n50\n", "\nfifty\n").as_bytes()
+    );
+}
+
+/// A link leads to one place: half of its change would make one that leads to both names. And a file
+/// that became a link is two changes for git.
+#[cfg(unix)]
+#[test]
+fn changes_stage_lines__a_link_changes_whole() {
+    use std::os::unix::fs::symlink;
+    let repo = Repo::new("links");
+    let link = |to: &str, name: &str| {
+        let _ = std::fs::remove_file(repo.0.join(name));
+        symlink(to, repo.0.join(name)).unwrap();
+    };
+    link("old target", "link");
+    repo.commit("f.txt", "text\n");
+    link("new target", "link");
+    let before = repo.git(&["ls-files", "-s"]);
+    let why = repo
+        .lines(Stage, "link", "M", &["+new target"])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.starts_with("Nothing was staged: 'link' is a symbolic link"),
+        "{why}"
+    );
+    assert_eq!(repo.git(&["ls-files", "-s"]), before);
+    repo.hunk(Stage, "link", "M", 0).unwrap();
+    assert_eq!(
+        repo.index("link"),
+        ("120000".into(), b"new target".to_vec())
+    );
+
+    link("elsewhere", "f.txt");
+    let shown = repo.shown(Stage, "f.txt", "T");
+    assert_eq!(
+        shown.lines_off,
+        Some(ops::LINES_OF_TWO_KINDS),
+        "{}",
+        shown.text
+    );
+}
+
+/// The permission changed with the content is not one of the lines: it stays to be staged with the file.
+#[cfg(unix)]
+#[test]
+fn changes_stage_lines__a_changed_permission_is_left_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::new("mode_too");
+    repo.commit("run.sh", "one\ntwo\n");
+    repo.write("run.sh", "one\nTWO\n");
+    let full = repo.0.join("run.sh");
+    let mode = || std::fs::metadata(&full).unwrap().permissions().mode() & 0o777;
+    std::fs::set_permissions(&full, std::fs::Permissions::from_mode(0o755)).unwrap();
+    repo.hunk(Stage, "run.sh", "M", 0).unwrap();
+    assert_eq!(
+        repo.index("run.sh"),
+        ("100644".into(), b"one\nTWO\n".to_vec())
+    );
+    repo.git(&["reset", "-q"]);
+    repo.hunk(Discard, "run.sh", "M", 0).unwrap();
+    assert_eq!(
+        (repo.file("run.sh"), mode()),
+        (b"one\ntwo\n".to_vec(), 0o755)
+    );
+}
+
+/// STASHAPPLY-5.
+#[test]
+fn stash_apply_file__the_settings_of_git_apply_change_no_line() {
+    let repo = Repo::new("stash_settings");
+    repo.commit("f.txt", "one\ntwo\n");
+    repo.write("f.txt", "one\n  tail  \ntwo\n");
+    repo.git(&["stash", "-q"]);
+    repo.git(&["config", "apply.whitespace", "fix"]);
+    let stash = String::from_utf8(repo.git(&["rev-parse", "stash@{0}"])).unwrap();
+    let file = change("f.txt", "M");
+    ops::stash_apply_file(repo.root(), stash.trim(), &file, false).unwrap();
+    assert_eq!(repo.file("f.txt"), b"one\n  tail  \ntwo\n");
 }
