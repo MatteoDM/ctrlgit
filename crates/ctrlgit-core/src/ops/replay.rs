@@ -16,8 +16,9 @@ pub fn merge(root: &str, ref_name: &str) -> AppResult<()> {
     refuse_during_an_operation(root, "merge")?;
     let target = branch_revision(root, ref_name);
     super::refused_merge::before_merging(root, &target, None, None)?;
-    git_exec(root, &["merge", &target])?;
-    Ok(())
+    super::hidden_autostash::with_the_changes_back(root, ("Merged", "merged"), &target, || {
+        git_exec(root, &["merge", &target]).map(|_| ())
+    })
 }
 
 /// The git that first knows `rebase --update-refs`, `rebase.updateRefs` and the todo's
@@ -218,7 +219,9 @@ pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<Vec<Str
         skip_applied: true,
         fast_forward: usize::MAX,
     };
-    let (result, kept) = super::with_files_set_aside(root, &replay, || git_exec(root, &args));
+    let (result, kept) = super::with_files_set_aside(root, &replay, || {
+        super::hidden_autostash::after_a_rebase(root, git_exec(root, &args))
+    });
     if let Err(error) = result {
         return Err(super::error_with_kept(error, kept));
     }

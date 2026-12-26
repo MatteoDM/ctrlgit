@@ -161,7 +161,7 @@ pub struct GitAutostashRun {
     pub autostashes: Autostashes,
     /// A checkout's target: after *Stash Anyway* the job is followed up as a checkout is
     /// (`JobFollowUp::Checkout`, the submodules updated).
-    pub checkout: Option<String>,
+    pub checkout: Option<super::half_done::CheckingOut>,
     /// The setting the question names, read when it is asked ([`Autostashes::said_in`]).
     pub said: Option<String>,
     /// This request, told apart from another one alike (two squashes waiting behind a dialog):
@@ -731,7 +731,7 @@ impl CtrlGitApp {
         if run.retryable {
             self.queue_retryable_job_in(root, &run.label, None, move |root| job(root));
         } else {
-            let follow_up = run.checkout.map(|target| JobFollowUp::Checkout { target });
+            let follow_up = run.checkout.map(JobFollowUp::Checkout);
             self.queue_local_job_in(root, &run.label, follow_up, move |root| job(root));
         }
     }

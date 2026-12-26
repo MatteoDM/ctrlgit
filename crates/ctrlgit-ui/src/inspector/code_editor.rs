@@ -413,9 +413,9 @@ impl CodeEditor {
     /// was read, leading out, is refused (the file outside is never written).
     pub fn save(&mut self, root: &str) -> Result<(), String> {
         use ctrlgit_core::contained::{
-            Refusal, metadata_within, open_regular_file_within_to_write,
+            Refusal, metadata_within, open_regular_file_within_to_write, read_regular_file_within,
         };
-        use std::io::Write;
+        use ctrlgit_core::whole_files;
         let refused = |refusal: Refusal| match refusal {
             // The open for writing failed (read-only, in use): a save that failed, not a read.
             Refusal::Unreadable(error) => format!("Could not save '{}': {error}", self.path),
@@ -428,13 +428,14 @@ impl CodeEditor {
         // Opened once, as the walk found it, and written through that handle: a link or a FIFO
         // put in its place between a check and the write is never followed nor waited on (code
         // review 2026-11-26, merge of wave 1).
-        let mut file = match open_regular_file_within_to_write(root, &self.path) {
-            Ok(file) => file,
+        let full = Path::new(root).join(&self.path);
+        let contents = self.contents();
+        let written = match open_regular_file_within_to_write(root, &self.path) {
+            Ok(mut file) => whole_files::overwrite(root, &full, &mut file, contents.as_bytes()),
             Err(Refusal::Missing) => {
                 // Not there: written where the path says, in a folder that is inside the
                 // repository, and never through a link to a file that is not there (Windows
                 // reads a `..` in its target by its text, which may lead out).
-                let full = Path::new(root).join(&self.path);
                 if std::fs::symlink_metadata(&full).is_ok() {
                     return Err(format!(
                         "'{}' is a symbolic link to a file that is not there: not saved.",
@@ -451,17 +452,22 @@ impl CodeEditor {
                         .write(true)
                         .create_new(true)
                         .open(&full)
-                        .map_err(could_not)?,
+                        .and_then(|file| whole_files::create(&full, file, contents.as_bytes())),
                     Ok(_) => return Err(refused(Refusal::NotRegular)),
                     Err(refusal) => return Err(refused(refusal)),
                 }
             }
             Err(refusal) => return Err(refused(refusal)),
         };
-        let contents = self.contents();
-        file.set_len(0).map_err(could_not)?;
-        file.write_all(contents.as_bytes()).map_err(could_not)?;
-        drop(file);
+        if let Err(error) = written {
+            // What is there now, whole or not, is this save's doing: the next one must not lay it
+            // to another program.
+            if let Ok(bytes) = read_regular_file_within(root, &self.path, MAX_EDITABLE_BYTES as u64)
+            {
+                self.on_disk = disk_hash(&bytes);
+            }
+            return Err(could_not(error));
+        }
         if self.endings.is_some() {
             let body = contents.strip_prefix('\u{feff}').unwrap_or(&contents);
             self.endings = Some(line_endings(body));

@@ -1,6 +1,7 @@
 //! Patches: hunks and selected lines staged, unstaged or discarded; patches and archives exported
 //! and applied.
 
+use super::held_files::HELD;
 use super::*;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,8 +30,20 @@ pub fn unstage_hunk(root: &str, patch: &str) -> AppResult<()> {
 pub fn discard_hunk(root: &str, patch: &str) -> AppResult<()> {
     refuse_submodule_patch(root, patch)?;
     super::diff::refuse_patch_of_other_bytes(root, patch, false)?;
-    git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch)?;
-    Ok(())
+    apply_in_reverse(root, patch)
+}
+
+/// Takes `patch` back from the working tree: the file is as it was when git fails, whatever git had
+/// already made of it ([`super::held_files`]).
+fn apply_in_reverse(root: &str, patch: &str) -> AppResult<()> {
+    const NOTHING_DONE: &str = "Nothing was discarded";
+    let paths = super::held_files::paths_of(patch.as_bytes());
+    let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
+    super::held_files::applying(&mut held, NOTHING_DONE, || {
+        let args = ["-c", HELD, "apply", "--reverse", "--recount", "-"];
+        git_exec_stdin(root, &args, patch).map(|_| ())
+    })
+    .map_err(|failed| failed.error)
 }
 
 /// A discard of the lines of a gitlink (a submodule's entry, or an embedded repository's: a
@@ -147,8 +160,7 @@ pub fn unstage_selected_patch(root: &str, patch: &str) -> AppResult<()> {
 pub fn discard_selected_patch(root: &str, patch: &str) -> AppResult<()> {
     refuse_submodule_patch(root, patch)?;
     super::diff::refuse_patch_of_other_bytes(root, patch, false)?;
-    git_exec_stdin(root, &["apply", "--reverse", "--recount", "-"], patch)?;
-    Ok(())
+    apply_in_reverse(root, patch)
 }
 
 fn parse_hunk_header_starts(header: &str) -> (usize, usize) {
@@ -598,7 +610,7 @@ fn write_patch(path: &Path, patch: &[u8]) -> AppResult<PathBuf> {
     {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, patch)?;
+    crate::whole_files::export(path, patch)?;
     Ok(path.to_path_buf())
 }
 
@@ -624,16 +636,9 @@ pub fn export_commit_patch(root: &str, rev: &str, output_path: &Path) -> AppResu
     let (patch, file_name) = match patch_kind(root, &parents)? {
         CommitPatchKind::Commit => {
             if output_path.is_dir() {
-                let folder = output_path.to_string_lossy();
-                let written = git_exec(root, &format_patch_args(&hash, &["-o", &folder]))?;
-                return written
-                    .lines()
-                    .map(str::trim)
-                    .find(|line| !line.is_empty())
-                    .map(|line| in_repository(root, Path::new(line)))
-                    .ok_or_else(|| {
-                        AppError::General(format!("git format-patch wrote no patch of {short}"))
-                    });
+                return export_named_by_git(root, &hash, &output_path)?.ok_or_else(|| {
+                    AppError::General(format!("git format-patch wrote no patch of {short}"))
+                });
             }
             let patch = git_exec_bytes(root, &format_patch_args(&hash, &["--stdout"]))?;
             (patch, format!("{short}.patch"))
@@ -678,6 +683,31 @@ pub fn export_commit_patch(root: &str, rev: &str, output_path: &Path) -> AppResu
         output_path
     };
     write_patch(&target, &patch)
+}
+
+/// The patch of `hash` in `folder`, under the name `git format-patch -o` gives it: written by git in a
+/// folder of its own there, as git empties a file of that name before it writes it. `None` when git
+/// wrote none.
+fn export_named_by_git(root: &str, hash: &str, folder: &Path) -> AppResult<Option<PathBuf>> {
+    let own = folder.join(format!(".ctrlgit-patch-{}", std::process::id()));
+    let written = (|| {
+        std::fs::create_dir_all(&own)?;
+        let out = own.to_string_lossy();
+        let written = git_exec(root, &format_patch_args(hash, &["-o", &out]))?;
+        let Some(name) = written
+            .lines()
+            .map(str::trim)
+            .find(|line| !line.is_empty())
+            .and_then(|line| Path::new(line).file_name())
+        else {
+            return Ok(None);
+        };
+        let target = folder.join(name);
+        crate::whole_files::export(&target, &std::fs::read(own.join(name))?)?;
+        Ok(Some(target))
+    })();
+    let _ = std::fs::remove_dir_all(&own);
+    written
 }
 
 /// A copy of the index for a git command that may change it, deleted when dropped: the user's
@@ -986,7 +1016,7 @@ enum AppliedIn {
 /// `git am --3way` finds a patch already applied. One git command, only after the patch did not
 /// apply as it is.
 fn already_applied_in(root: &str, patch: &str, place: AppliedIn) -> bool {
-    let mut args = vec!["apply", "--reverse", "--check"];
+    let mut args = vec!["-c", HELD, "apply", "--reverse", "--check"];
     match place {
         AppliedIn::WorkingTree => {}
         AppliedIn::WorkingTreeAndIndex => args.push("--index"),
@@ -1029,7 +1059,7 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
     }
     let patch_str = patch.to_string_lossy();
     // `git am` applies through the index: a changed file it touches stops it.
-    let mut args = vec!["apply", "--check"];
+    let mut args = vec!["-c", HELD, "apply", "--check"];
     if how.index || how.as_commit {
         args.push("--index");
     }
@@ -1081,8 +1111,8 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
     if !how.three_way {
         return Err(direct);
     }
-    match crate::git::exec::git_exec_with_stderr(root, &["apply", "--check", "--3way", &patch_str])
-    {
+    let args = ["-c", HELD, "apply", "--check", "--3way", &patch_str];
+    match crate::git::exec::git_exec_with_stderr(root, &args) {
         Ok((stdout, stderr)) if left_conflicts(&stdout) || left_conflicts(&stderr) => {
             Err(AppError::GitError(format!(
                 "The patch applies only with conflicts to resolve:\n{}",
@@ -1128,14 +1158,23 @@ pub fn apply_patch(
     let patch = in_repository(root, patch_path);
     let patch_str = patch.to_string_lossy();
     let done = format!("Patch applied from {}", patch.display());
-    let mut args = vec!["apply"];
+    let mut args = vec!["-c", HELD, "apply"];
     if index {
         args.push("--index");
     }
     args.push(&patch_str);
-    let direct = match crate::git::exec::git_exec_with_stderr(root, &args) {
+    // The files it touches, held: git deletes them all before it writes the first one.
+    const NOTHING_DONE: &str = "Nothing was applied";
+    let text = std::fs::read(&patch).unwrap_or_default();
+    let paths = super::held_files::paths_of(&text);
+    let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
+    let direct = match super::held_files::applying(&mut held, NOTHING_DONE, || {
+        crate::git::exec::git_exec_with_stderr(root, &args)
+    }) {
         Ok((stdout, stderr)) => return Ok(patch_outcome(&stdout, &stderr, done)),
-        Err(error) => error,
+        // It applies: what stopped it is a file it could not write, and would stop the merge too.
+        Err(failed) if failed.had_begun => return Err(failed.error),
+        Err(failed) => failed.error,
     };
     // `--3way` would say "Applied patch to 'x' cleanly." and change nothing (code review
     // 2026-11-26, M6).
@@ -1171,7 +1210,8 @@ pub fn apply_patch(
         unmerged_read.as_ref().is_ok_and(|paths| paths.is_empty()),
     );
     let unmerged_before = unmerged_read.unwrap_or_default();
-    match crate::git::exec::git_exec_with_stderr(root, &["apply", "--3way", &patch_str]) {
+    let args = ["-c", HELD, "apply", "--3way", &patch_str];
+    match crate::git::exec::git_exec_with_stderr(root, &args) {
         Ok((stdout, stderr)) => {
             if forget {
                 super::conflict::forget_old_resolutions(root);
@@ -1194,7 +1234,13 @@ pub fn apply_patch(
                 git_message(&error).trim()
             ))
         }
-        Err(error) => Err(three_way_refusal(direct, error)),
+        Err(error) => Err(
+            match super::held_files::applying(&mut held, NOTHING_DONE, || Err::<(), _>(error)) {
+                Err(failed) if !failed.had_begun => three_way_refusal(direct, failed.error),
+                Err(failed) => failed.error,
+                Ok(()) => direct,
+            },
+        ),
     }
 }
 
@@ -1344,11 +1390,7 @@ pub fn export_archive(
         "zip"
     };
 
-    let mut args = vec![
-        "archive".to_string(),
-        format!("--format={fmt}"),
-        format!("--output={out_str}"),
-    ];
+    let mut args = vec!["archive".to_string(), format!("--format={fmt}")];
     if let Some(pfx) = prefix {
         let p = pfx.trim();
         if !p.is_empty() {
@@ -1363,6 +1405,10 @@ pub fn export_archive(
     // A branch is the branch, not a tag of its name, which `git archive b` takes first.
     args.push(super::named_revision(root, tree_ish));
 
-    git_exec(root, &args)?;
+    // git empties the file it is given before it looks at the revision (EDITOR-5).
+    crate::whole_files::export_with(&output_path, |beside| {
+        args.insert(1, format!("--output={}", beside.to_string_lossy()));
+        git_exec(root, &args).map(|_| ())
+    })?;
     Ok(output_path)
 }

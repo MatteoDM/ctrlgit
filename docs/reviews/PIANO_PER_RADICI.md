@@ -66,7 +66,7 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 | Fase | Che cosa | Radice | Taglia | Stato |
 | :--- | :--- | :--- | :--- | :--- |
 | 1 | Un merge o un rebase fermo non si chiude per sbaglio | R6, R5 | M–L | fatta: 25/12/2026, vedi sotto |
-| 2 | Un'azione interrotta a metà rimette le modifiche, o dice dove sono | a sé | da studiare | da fare |
+| 2 | Un'azione interrotta a metà rimette le modifiche, o dice dove sono | a sé | L | fatta: 25/12/2026, vedi sotto e [`STUDIO_FASE2_0.36.md`](STUDIO_FASE2_0.36.md) |
 | 3 | Chi scarta o riscrive si ferma se non ha potuto leggere | R2 | M | da fare |
 | 4 | Lo stage di righe non cambia un byte che non hai scelto | a sé | da studiare | da fare |
 | 5 | Le perdite che nessuno guarda e nessuna decisione copre | R5 | M–L | da fare |
@@ -96,6 +96,11 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
   sono. Il *Cancel* mentre gira un hook è già nella 0.35: su Linux e macOS l'hook rimette le modifiche, su Windows il
   messaggio nomina la patch. Una scrittura fallita tronca il file. *Find dropped stashes*, su cui conta il recupero, può smettere di funzionare.
 - *Dopo*: il lavoro è al suo posto, oppure il messaggio nomina dove si trova e come riaverlo. Si comincia da *Find dropped stashes*.
+- *Fatta il 25/12/2026* nei sette passi dello studio, con le quattro scelte di Matteo: le modifiche messe da parte da un pull
+  tornano nei file se sono puliti, se no nella lista degli stash; all'apertura si dice e si offre un pulsante; dentro uno `squash`
+  o un merge *Continue* è spento e resta *Abort*; BIGREPO-8 e LFS-3 vanno in roadmap. I guardiani leggono i sorgenti:
+  `history_moves.rs` (pull, merge e rebase riportano l'autostash), `whole_files.rs` (nessuna scrittura diretta sui file
+  dell'utente), `held_files.rs` (ogni `git apply` tiene i file che riscrive).
 
 **Fase 3, leggere prima di scartare.**
 - *Oggi*: sette punti decidono ciascuno per conto suo se c'è già un commit, e un errore vale «no». Con il file del ramo vuoto dopo

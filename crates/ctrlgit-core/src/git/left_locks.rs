@@ -64,6 +64,8 @@ pub(crate) struct LocksBefore {
     present: [bool; 2],
     /// When the command started: a submodule's lock older than this was not left by it.
     started: SystemTime,
+    /// Whether it is a pull: until its fetch ends it takes no lock.
+    pull: bool,
     /// Whether the command may check submodules out (`submodule update`, a checkout with
     /// `submodule.recurse`): only then are their locks looked at.
     submodules: bool,
@@ -114,6 +116,7 @@ pub(crate) fn before(repo_path: &Path, args: &[&str]) -> Option<LocksBefore> {
         git_dir: dirs.git_dir,
         present,
         started: SystemTime::now(),
+        pull: args[at] == "pull",
         submodules: may_update_submodules(args[at]),
     })
 }
@@ -137,20 +140,44 @@ pub(crate) fn remove_left(before: &LocksBefore, stopped_by_force: bool) -> Vec<P
 /// What [`remove_left`] removes once it has decided to: the locks not there before, those of
 /// the submodules written since the command started. Every platform, for the tests.
 fn remove_found(before: &LocksBefore) -> Vec<PathBuf> {
+    let mut since = before.started;
+    if before.pull {
+        // A lock born before the fetch ended is another git's: `git commit -a` in a terminal keeps it,
+        // held open by nobody, while its editor waits.
+        let Some(fetched) = fetch_ended(&before.git_dir, since) else {
+            return Vec::new();
+        };
+        since = fetched;
+    }
+    let is_the_commands =
+        |lock: &PathBuf| !before.pull || modified(lock).is_some_and(|at| at >= since);
     let mut left: Vec<PathBuf> = LOCKS
         .iter()
         .zip(before.present)
         .filter(|(_, present)| !present)
         .map(|(name, _)| before.git_dir.join(name))
         .filter(|path| path.exists())
+        .filter(is_the_commands)
         .collect();
     // The submodules of the working tree the command ran in: in a linked worktree git clones
     // them under its own Git directory, never the main checkout's (code review 2026-11-25, B7).
     let modules = before.git_dir.join("modules");
     if before.submodules && modules.is_dir() {
-        submodule_locks(&modules, before.started, &mut left, 0);
+        submodule_locks(&modules, since, &mut left, 0);
     }
     left.into_iter().filter(|path| remove(path)).collect()
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path).ok()?.modified().ok()
+}
+
+/// When the fetch of a pull started at `started` ended; `None` when it had not. git empties
+/// `FETCH_HEAD` as it begins, and writes it once everything is here.
+fn fetch_ended(git_dir: &Path, started: SystemTime) -> Option<SystemTime> {
+    let written = std::fs::metadata(git_dir.join("FETCH_HEAD")).ok()?;
+    let at = written.modified().ok()?;
+    (written.len() > 0 && at + Duration::from_secs(2) >= started).then_some(at)
 }
 
 /// The locks under `dir` (a submodule's Git directory, or a folder of a submodule name with
@@ -241,6 +268,8 @@ fn remove(path: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #![allow(non_snake_case)]
+
     use super::*;
 
     #[test]
@@ -342,6 +371,40 @@ mod tests {
         );
         assert!(lock.exists(), "another program's lock");
         drop(held);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// WINDOWS-5: *Cancel* of a pull took away the lock of a `git commit -a` whose editor waited in a
+    /// terminal, begun while the pull fetched.
+    #[test]
+    fn sync_cancel__a_lock_born_while_a_pull_fetched_is_never_removed() {
+        let dir =
+            std::env::temp_dir().join(format!("ctrlgit_left_locks_pull_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let git_dir = dir.join(".git");
+        std::fs::create_dir_all(git_dir.join("refs")).unwrap();
+        std::fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+        let (lock, fetched) = (git_dir.join("index.lock"), git_dir.join("FETCH_HEAD"));
+        let at = |path: &Path, seconds: u64| {
+            let file = std::fs::File::options().write(true).open(path).unwrap();
+            let when = SystemTime::now() + Duration::from_secs(seconds);
+            file.set_modified(when).unwrap();
+        };
+        let before = before(&dir, &["pull", "origin"]).unwrap();
+
+        // Still fetching: `FETCH_HEAD` emptied, or not there.
+        std::fs::write(&lock, "").unwrap();
+        assert_eq!(remove_found(&before), Vec::<PathBuf>::new());
+        std::fs::write(&fetched, "").unwrap();
+        at(&lock, 5);
+        assert_eq!(remove_found(&before), Vec::<PathBuf>::new());
+        // Fetched after the lock was born.
+        std::fs::write(&fetched, "abc\t\tbranch 'main' of origin\n").unwrap();
+        at(&fetched, 10);
+        assert_eq!(remove_found(&before), Vec::<PathBuf>::new());
+        // The pull's own, as it merges.
+        at(&lock, 15);
+        assert_eq!(remove_found(&before), vec![lock.clone()]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

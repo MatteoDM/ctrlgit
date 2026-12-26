@@ -73,6 +73,7 @@ pub struct WorkingSnapshot {
     pub conflict_files: Vec<ConflictFile>,
     pub operation: Option<String>,
     pub operation_detail: Option<OperationDetail>,
+    pub changes_set_aside: bool,
     pub stash_applied: Option<crate::ops::StashApplied>,
     /// `None` when no submodule moved, so the previous list is still valid.
     pub submodules: Option<Vec<Submodule>>,
@@ -111,6 +112,7 @@ impl RepoState {
         self.conflict_files = snapshot.conflict_files;
         self.operation = snapshot.operation;
         self.operation_detail = snapshot.operation_detail;
+        self.changes_set_aside = snapshot.changes_set_aside;
         self.stash_applied = snapshot.stash_applied;
         if let Some(submodules) = snapshot.submodules {
             self.submodules = submodules;
@@ -339,6 +341,7 @@ fn read(
         stash_applied,
         conflict_files,
         working,
+        changes_set_aside: crate::ops::left_by_a_merge(root),
         operation,
         operation_detail,
         submodules,
@@ -1047,6 +1050,7 @@ fn assemble_repo_state_with_status(
         working,
         conflict_files,
         operation_detail,
+        changes_set_aside: crate::ops::left_by_a_merge(root),
         operation: op,
         bisect,
         identity,

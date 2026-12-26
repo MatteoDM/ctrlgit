@@ -820,7 +820,10 @@ neighbours.
 **Patches.** Paths in `---`/`+++` lines are written as git writes them (`ops::patch_path`: C
 quotes for tabs, newlines, control characters, `"` and `\`), and so is a path starting with `"`
 fed to `--stdin-paths`. Test:
-`lines_of_a_file_with_a_tab_in_its_name_are_staged`. `git apply --3way` stages what it applies
+`lines_of_a_file_with_a_tab_in_its_name_are_staged`. `git apply` deletes every file of the patch before it writes the first one: each one that writes the working tree has them
+held first (`ops::held_files`, hard links), back when git fails halfway, the new ones taken away; GIT_SEMANTICS_AUDIT.md, 70,
+`tests/held_files.rs`. `git restore` and `git checkout -- <file>` run `post-checkout` too and exit
+with its code, the files written: whether a restore is done is read from the files (`Guard::put_files_back`; 71, `tests/halfway.rs`). `git apply --3way` stages what it applies
 (the merge works in the index): with *Stage changes* off the message says so; it prints "with
 conflicts" while checking and may still apply nothing (a file "does not match index"), so it is
 "applied with conflicts" only when the index has unmerged entries on the patch's paths
@@ -855,6 +858,25 @@ untracked folder, a file marked *Assume Unchanged* with local changes, and a fil
 uptodate"; the stash leaves its change, git would refuse again; seed `0xaf7fdfebb54bcfb3`, test
 `branch_checkout_with_changes__a_skip_worktree_change_the_branch_changes_is_refused_before_the_stash`). A checkout that
 fails after the stash and cannot put the changes back is `AppError::PartlyDone`, the stash named.
+
+**git's autostash after a failure.** A merge or a rebase stopped before it began leaves the changes in `MERGE_AUTOSTASH`
+or `rebase-merge/autostash`, which no list shows. Every merge, pull and rebase CtrlGit runs goes through
+`ops::hidden_autostash` (`with_the_changes_back`, `after_a_rebase`; `keeping_the_autostash` for *Abort*): `--quit`, then
+the stash back in the files when those tracked are as `HEAD` has them, else left in the list, and the message says which
+(`note_of`). `tests/history_moves.rs` fails for one that does not; GIT_SEMANTICS_AUDIT.md, 68. Tests:
+`tests/hidden_autostash.rs`.
+
+**A rebase git was stopped in.** git writes a step in `rebase-merge/done` before it does it: killed in the middle (*Cancel*,
+CtrlGit closed), its `--continue` leaves the commit out, or a merge with all its side, and says it succeeded.
+`ops::cut_at` tells it from a stop of git's own by its files; `continue_operation` puts a `pick` back on the todo list,
+and refuses inside a `squash`, `fixup`, `merge` or `reset`, before the base is reached and with a step in neither list (*Skip*
+too). A step already made (`is_made`), one the user dropped at a stop (`REBASE_HEAD`) and a branch made at a stop are no cut. GIT_SEMANTICS_AUDIT.md,
+69. Tests: `tests/rebase_cut.rs`.
+
+**An operation git had done.** Killed as it puts the autostash back, git leaves `MERGE_HEAD` beside the merge commit, or
+`rebase-merge/` with the branch moved: `git commit` makes a second merge commit, `rebase --continue` fails for good.
+`ops/ended.rs` tells it (`is_done`) and does the rest; *Continue*, *Skip* and an action of CtrlGit's stopped there go through it.
+GIT_SEMANTICS_AUDIT.md, 72. Tests: `tests/ended.rs`.
 
 **The file system monitor.** `core.fsmonitor` is a cache: with it on, git only looks at the files
 its monitor reports changed, and a change the monitor missed (seen with Git for Windows' daemon,

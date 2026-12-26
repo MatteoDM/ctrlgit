@@ -83,8 +83,9 @@ what no commit holds goes to the system's bin first.
   says why*); **Cancel** runs nothing.
 - **Reads**: on a thread, what the reset would throw away, bin or keep (`plan_hard_reset`); read again before the
   first command.
-- **Plan**: the files named move to the bin first (with `ctrlgit.discard.moveToTrash`), then `git -c
-  submodule.recurse=false reset --hard -q <commit>`.
+- **Plan**: with files for the bin, git's own check, which changes nothing (`git read-tree -n --reset -u <commit>`); the
+  files named move to the bin (with `ctrlgit.discard.moveToTrash`), then `git -c submodule.recurse=false reset --hard -q
+  <commit>`.
 - **Thread**: *background*: the read and the reset each on a thread; the window keeps drawing.
 - **Danger**: Destructive, because uncommitted changes are thrown away: asked with `ctrlgit.confirm.hardReset`
   (default on). With the question off, a reset that would throw away anything no commit holds is refused, and one that
@@ -99,13 +100,16 @@ what no commit holds goes to the system's bin first.
   first; or turn the confirmation on (Settings → Confirmations → Hard Reset, the palette's Preferences: Confirmations)
   to see what goes and be asked.* (*them* for several). In the question (and in the status message with it off): a
   Git repository in a folder the reset would delete or write into, a file marked Skip Worktree or Assume Unchanged
-  with local changes the commit changes; a change since the question that it did not name: the reset stops with
+  with local changes the commit changes; a commit git refuses to write here (a file name this system can't have), before
+  the bin; a change since the question that it did not name: the reset stops with
   nothing touched, saying *the working tree changed since the question*. On Windows, a file the reset would move to
   the bin, write or delete that another program holds open without sharing its deletion, looked at just before the
   bin: *Nothing was reset: '<file>' is open in another program, which keeps Windows from moving, deleting or replacing
   it, and the reset would stop at it halfway. Close it (or the program), then try again.*, bin on or off; a program
   that opens the file after that look, or a running program of the repository (its `.exe`), can still stop git
-  halfway, which the message then says. Failures: **Reset failed: <error>**.
+  halfway, which the message then says: *git stopped part way: the branch has not moved, and 'a.txt' is already as that
+  commit has it. Reset again once this is solved, or discard it* (the files that are the commit's version, never a change of
+  the user's). Failures: **Reset failed: <error>**.
 - **Settings**: `ctrlgit.confirm.hardReset`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard` (the same guard and bin), `undo.undo`, `reflog.show`, `sync.force-push`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_hard_reset_is_cancelled_and_then_confirmed`,
@@ -115,7 +119,10 @@ what no commit holds goes to the system's bin first.
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_refuses_what_changed_since_its_question`,
   `tests/hard_reset.rs::a_hard_reset_bins_the_work_of_the_tracked_files_and_nothing_a_commit_holds`,
   `tests/hard_reset.rs::a_hard_reset_bins_a_file_in_conflict_but_never_ends_a_merge`,
-  `tests/hard_reset.rs::reset_hard__a_file_held_open_refuses_before_anything_is_touched` (Windows).
+  `tests/hard_reset.rs::reset_hard__a_file_held_open_refuses_before_anything_is_touched` (Windows),
+  `tests/halfway.rs::reset_hard__one_that_stops_part_way_says_the_branch_has_not_moved`,
+  `tests/hard_reset.rs::reset_hard__a_commit_git_refuses_is_refused_before_the_bin`,
+  `tests/halfway.rs::reset_hard__one_that_never_began_names_no_change_of_the_users`.
 
 Acceptance:
 

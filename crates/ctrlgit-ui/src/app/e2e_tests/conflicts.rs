@@ -4623,7 +4623,7 @@ fn operation_abort__e2e_a_rebase_stopped_before_it_began_is_ended() {
             assert!(
                 says(
                     &d,
-                    "Git has written down only a part of this rebase. If nothing is running it any more, Abort ends it."
+                    "Git has written down only a part of this rebase. Abort ends it. If a terminal is still running it, let it finish."
                 ),
                 "{:?}",
                 d.visible_labels()

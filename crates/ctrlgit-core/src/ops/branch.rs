@@ -155,17 +155,26 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
             // Created and checked out: only the files are missing. Refused before git ran: a
             // repository in the way, which the same checkout without `--track` would meet too.
             Err(stop @ (AppError::PartlyDone(_) | AppError::Refused(_))) => return Err(stop),
+            // Any other failure would be met again, over the files git had written by then: refused for
+            // them, the checkout put them in the user's stash.
+            Err(error)
+                if !["tracking information", "not tracking:"]
+                    .iter()
+                    .any(|words| error.to_string().contains(words)) =>
+            {
+                return Err(error);
+            }
             Err(_) => {}
         }
-        // A remote-tracking ref whose remote is not configured cannot be tracked.
-        checkout_step(
-            root,
-            &["checkout", "-b", branch_name, &remote],
-            &[],
-            switched_to(branch_name),
-            "branch's",
-            None,
-        )?;
+        // A remote-tracking ref whose remote is not configured, or that two remotes write, cannot be
+        // tracked.
+        // It makes the branch first, or not yet: there now, it is of the try before.
+        let args: &[&str] = if reference_exists(root, &local) {
+            &["checkout", branch_name]
+        } else {
+            &["checkout", "-b", branch_name, &remote]
+        };
+        checkout_step(root, args, &[], switched_to(branch_name), "branch's", None)?;
         return Ok(format!("Checked out '{branch_name}' from '{ref_name}'"));
     }
 
@@ -235,7 +244,12 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
         root, &remote, ref_name,
     )
     .and_then(|()| super::sparse::refuse_a_fast_forward_over_untracked(root, &remote))
-    .and_then(|()| git_exec(root, &["merge", "--ff-only", &remote]));
+    .and_then(|()| {
+        let words = ("Fast-forwarded", "fast-forwarded");
+        super::hidden_autostash::with_the_changes_back(root, words, &remote, || {
+            git_exec(root, &["merge", "--ff-only", &remote])
+        })
+    });
     match fast_forwarded {
         Ok(_) => Ok(format!(
             "Checked out '{branch_name}' and fast-forwarded it to '{ref_name}'"
@@ -386,11 +400,11 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
 pub fn fast_forward(root: &str, target: &str) -> AppResult<()> {
     not_an_option(target, "reference")?;
     refuse_during_an_operation(root, "fast-forward")?;
-    git_exec(
-        root,
-        &["merge", "--ff-only", &branch_revision(root, target)],
-    )?;
-    Ok(())
+    let target = branch_revision(root, target);
+    let words = ("Fast-forwarded", "fast-forwarded");
+    super::hidden_autostash::with_the_changes_back(root, words, &target, || {
+        git_exec(root, &["merge", "--ff-only", &target]).map(|_| ())
+    })
 }
 
 /// Fast-forwards local `branch` to `to` (a branch, remote branch or commit, named as
@@ -472,6 +486,18 @@ pub fn is_checkout_blocked_by_changes(error: &str) -> bool {
         || error.contains("not uptodate. Cannot merge")
 }
 
+/// What the message of a checkout's autostash starts with.
+const CHECKOUT_AUTOSTASH: &str = "CtrlGit autostash before checking out ";
+
+/// Whether `message`, as a stash is listed ("On main: …"), is a checkout's autostash
+/// ([`checkout_with_autostash`]).
+pub fn is_checkout_autostash(message: &str) -> bool {
+    message
+        .split_once(": ")
+        .map_or(message, |(_, message)| message)
+        .starts_with(CHECKOUT_AUTOSTASH)
+}
+
 /// Runs `checkout`, a step that switches to `target`, and when git refuses because uncommitted
 /// changes would be overwritten stashes them (untracked files too), runs the step again and
 /// applies them back on the branch it switched to, the staged ones staged. A step that still
@@ -502,7 +528,7 @@ pub fn checkout_with_autostash<T>(
     };
     let tip = || stash_tip().map(|tip| tip.trim().to_string());
     let before = tip();
-    let message = format!("CtrlGit autostash before checking out '{target}'");
+    let message = format!("{CHECKOUT_AUTOSTASH}'{target}'");
     // The stash git made, by its commit, once it is made: what is popped and named, never
     // another with the same message (code review 2026-11-25, A8).
     let made = || tip().filter(|now| !now.is_empty() && Some(now) != before.as_ref());
@@ -818,10 +844,150 @@ fn pop_listed_autostash(root: &str, id: &str, at: usize, untracked: bool) -> Res
                 && e.contains("could not restore untracked files")
                 && tracked_changes_applied(root, id, &stashed, &before) =>
         {
+            // git had put them back before, with an earlier pop: with nothing of the stash missing in the
+            // files, and its index put back too, git would have dropped it.
+            if !e.contains("Index was not unstashed")
+                && every_change_is_in_the_files(root, id, &stashed)
+                // Where it is now: one made meanwhile is never dropped for it.
+                && let Ok(Some((at, _))) = listed_stash(root, id)
+                && git_exec(root, &["stash", "drop", &format!("stash@{{{at}}}")]).is_ok()
+            {
+                return Ok(());
+            }
             Err(PopFailed::UntrackedKept(e))
         }
         Err(e) => Err(PopFailed::NotApplied(e)),
     }
+}
+
+/// An autostash of git's (`id`, no untracked file in it) git had applied over `HEAD` and not yet dropped:
+/// when the files are what applying it makes, to the last byte, and nothing else is changed, the index is
+/// left as git leaves it (only new files staged) and the stash goes. Whether it was so.
+pub(super) fn already_in_the_files(root: &str, id: &str) -> bool {
+    let Some(stashed) =
+        stash_tracked_paths(root, id).filter(|paths| !paths.is_empty() && fit_as_pathspecs(paths))
+    else {
+        return false;
+    };
+    // Applied over other commits, a file is the merge of the two (git 2.40; before it, the stash's).
+    let base = format!("--merge-base={id}^1");
+    let made = git_exec(root, &["merge-tree", "--write-tree", &base, "HEAD", id])
+        .map(|tree| tree.trim().to_string())
+        .unwrap_or_else(|_| id.to_string());
+    let literal = [("GIT_LITERAL_PATHSPECS", "1")];
+    let of_these = |args: &[&str]| {
+        let mut args = args.to_vec();
+        args.push("--");
+        args.extend(stashed.iter().map(String::as_str));
+        git_exec_env(root, &args, &literal)
+    };
+    if of_these(&["diff", "--quiet", "--no-ext-diff", &made]).is_err() {
+        return false;
+    }
+    let changed = |how: &[&str]| -> Option<Vec<String>> {
+        let args = [
+            &[
+                "diff",
+                "--name-only",
+                "-z",
+                "--no-renames",
+                "--ignore-submodules=all",
+            ][..],
+            how,
+            &["--"],
+        ];
+        Some(super::index::nul_separated(
+            &git_exec(root, &args.concat()).ok()?,
+        ))
+    };
+    let (Some(in_the_files), Some(staged), Some(new)) = (
+        changed(&["HEAD"]),
+        changed(&["--cached", "HEAD"]),
+        changed(&["--cached", "--diff-filter=A", "HEAD"]),
+    ) else {
+        return false;
+    };
+    if !in_the_files
+        .iter()
+        .chain(&staged)
+        .all(|path| stashed.contains(path))
+    {
+        return false;
+    }
+    let unstage: Vec<&str> = staged
+        .iter()
+        .filter(|path| !new.contains(path))
+        .map(String::as_str)
+        .collect();
+    // Staged as the user had staged them: git never took them out, and nothing is to be put right.
+    let index = format!("{id}^2");
+    let as_it_was = of_these(&["diff", "--cached", "--quiet", "--no-ext-diff", &index]).is_ok();
+    if !unstage.is_empty() && !as_it_was {
+        // By git, for a moment, as it applied them: anything else the user staged since.
+        let by_git = [
+            &["diff", "--cached", "--quiet", "--no-ext-diff", &made, "--"][..],
+            &unstage,
+        ];
+        if git_exec_env(root, &by_git.concat(), &literal).is_err() {
+            return false;
+        }
+        let mut args = vec!["reset", "-q", "HEAD", "--"];
+        args.extend(unstage);
+        if git_exec_env(root, &args, &literal).is_err() {
+            return false;
+        }
+    }
+    matches!(listed_stash(root, id), Ok(Some((at, _)))
+        if git_exec(root, &["stash", "drop", &format!("stash@{{{at}}}")]).is_ok())
+}
+
+/// Whether the files are the stash `id`'s to the last byte and mode: the tracked ones it changed (`stashed`)
+/// and its untracked ones. No when it cannot be told: the stash may be the only copy.
+fn every_change_is_in_the_files(root: &str, id: &str, stashed: &[String]) -> bool {
+    if stashed.is_empty() || !fit_as_pathspecs(stashed) {
+        return false;
+    }
+    let mut args = vec!["diff", "--quiet", "--no-ext-diff", id, "--"];
+    args.extend(stashed.iter().map(String::as_str));
+    if git_exec_env(root, &args, &[("GIT_LITERAL_PATHSPECS", "1")]).is_err() {
+        return false;
+    }
+    let untracked = format!("{id}^3");
+    let Ok(listed) = git_exec(root, &["ls-tree", "-r", "-z", &untracked]) else {
+        return false;
+    };
+    let mut files = Vec::new();
+    for entry in super::index::nul_separated(&listed) {
+        // `100755 blob <id>\t<path>`; git reads the names a line at a time.
+        let Some((of, path)) = entry.split_once('\t') else {
+            return false;
+        };
+        let there = std::fs::symlink_metadata(Path::new(root).join(path));
+        let Some(there) = there.ok().filter(|there| there.is_file()) else {
+            return false;
+        };
+        #[cfg(unix)]
+        let executable = {
+            use std::os::unix::fs::PermissionsExt;
+            there.permissions().mode() & 0o100 != 0
+        };
+        #[cfg(not(unix))]
+        let executable = {
+            let _ = there;
+            of.starts_with("100755")
+        };
+        let as_saved = match of.split(' ').next() {
+            Some("100755") => executable,
+            Some("100644") => !executable,
+            _ => false,
+        };
+        if !as_saved || path.contains(['\n', '\r', '\u{FFFD}']) {
+            return false;
+        }
+        files.push(path.to_string());
+    }
+    super::index::same_as_in_commit(root, &untracked, &files)
+        .is_ok_and(|same| same.len() == files.len())
 }
 
 fn has_unmerged_files(root: &str) -> bool {

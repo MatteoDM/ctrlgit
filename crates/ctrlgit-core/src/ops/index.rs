@@ -390,9 +390,14 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
     let PutBackPlan {
         mut guard,
         restore,
+        index_of,
+        staged,
         clean,
         mut kept,
     } = plan_put_back(root, target, paths)?;
+    if !staged.is_empty() {
+        super::working_tree_guard::go_back_from_a_written_index(root, &index_of)?;
+    }
     guard.restore(Restore::Worktree, &restore)?;
     guard.clean(Clean::Untracked, &clean)?;
     // In the order the list showed them.
@@ -403,11 +408,23 @@ pub fn put_back_half_done(root: &str, target: &str, paths: &[String]) -> AppResu
         .collect();
     kept.sort_by_key(|path| order.get(path.as_str()).copied());
     Ok(PutBack {
-        put_back: restore.len() + clean.len(),
+        put_back: restore.len() + staged.len() + clean.len(),
         kept,
         repositories: guard.kept_paths(),
         repositories_note: guard.kept_note(),
     })
+}
+
+/// The files among `paths` a checkout of `target` that failed had written: those
+/// [`put_back_half_done`] would put back. The others are the user's.
+pub fn written_by_a_failed_checkout(
+    root: &str,
+    target: &str,
+    paths: &[String],
+) -> AppResult<Vec<String>> {
+    let kept = plan_put_back(root, target, paths)?.kept;
+    let written = paths.iter().filter(|path| !kept.contains(path));
+    Ok(written.cloned().collect())
 }
 
 /// What [`put_back_half_done`] would do, changing nothing.
@@ -435,6 +452,9 @@ struct PutBackPlan<'r> {
     guard: Guard<'r>,
     /// The tracked paths written back from the index.
     restore: Vec<String>,
+    /// The paths git had written in the index too, and the commit they are of: git itself goes back.
+    index_of: String,
+    staged: Vec<String>,
     /// The untracked paths deleted.
     clean: Vec<String>,
     /// The paths left as they are.
@@ -454,9 +474,53 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
     )
     .map_err(|_| AppError::General(format!("'{target}' names no commit any more")))?;
     let commit = commit.trim();
+    // git writes the index after the files and the branch last: a checkout that failed on the branch (one
+    // of its name with a `/` more) has done both, and going back to the index would change nothing.
+    let mut staged = std::collections::BTreeSet::new();
+    let literal = literal_pathspecs(paths);
+    let differ = |from: &str, batch: &[String]| -> AppResult<Vec<String>> {
+        let mut args = vec![
+            "diff",
+            "--cached",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--ignore-submodules=all",
+            from,
+            "--",
+        ];
+        args.extend(batch.iter().map(String::as_str));
+        Ok(nul_separated(&git_exec(root, &args)?))
+    };
+    for batch in command_line_batches(&literal) {
+        // None before the first commit.
+        staged.extend(differ("HEAD", batch).unwrap_or_default());
+        if !staged.is_empty() {
+            for path in differ(commit, batch)? {
+                staged.remove(&path);
+            }
+        }
+    }
+    // git writes the index whole: with a file still as `HEAD` has it there, those that are the target's
+    // the user staged. (One that is neither, the user staged since: git then refuses to go back.)
+    let mut staged_by_the_user = Vec::new();
+    if !staged.is_empty() {
+        let args = ["diff-tree", "-r", "-z", "--name-only", "HEAD", commit, "--"];
+        let changes: std::collections::HashSet<String> =
+            nul_separated(&git_exec(root, &args)?).into_iter().collect();
+        let written: std::collections::HashSet<String> = differ("HEAD", &[])?.into_iter().collect();
+        if !changes.is_subset(&written) {
+            staged_by_the_user = std::mem::take(&mut staged).into_iter().collect();
+        }
+    }
+    let rest: Vec<String> = paths
+        .iter()
+        .filter(|path| !staged.contains(*path) && !staged_by_the_user.contains(path))
+        .cloned()
+        .collect();
     let Split {
         tracked, untracked, ..
-    } = split_tracked(root, paths, true)?;
+    } = split_tracked(root, &rest, true)?;
     let plain = |literal: &String| {
         literal
             .strip_prefix(":(literal)")
@@ -513,12 +577,23 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
     to_compare.retain(|path| !path.contains(['\n', '\r']) && is_regular_file(path));
     let targets_version = same_as_in_commit(root, commit, &to_compare)?;
 
-    let mut kept = Vec::new();
+    // git takes a file away to write the target's version, or because the target has none: one the target
+    // has as it was before is missing because the user deleted it.
+    let gone = |path: &String| std::fs::symlink_metadata(Path::new(root).join(path)).is_err();
+    let missing: Vec<String> = tracked
+        .iter()
+        .filter(|path| gone(&plain(path)))
+        .cloned()
+        .collect();
+    let mut changes = std::collections::HashSet::new();
+    for batch in command_line_batches(&missing) {
+        changes.extend(differ(commit, batch)?);
+    }
+    let mut kept = staged_by_the_user;
     let mut restore = Vec::new();
     for literal in &tracked {
         let path = plain(literal);
-        let missing = std::fs::symlink_metadata(Path::new(root).join(&path)).is_err();
-        if missing || targets_version.contains(&path) {
+        if changes.contains(&path) || targets_version.contains(&path) {
             restore.push(literal.clone());
         } else {
             kept.push(path);
@@ -544,10 +619,13 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
         .partition(|literal| guard.leaves(&plain(literal)));
     kept.extend(left.iter().map(plain));
     lost.extend(restore.iter().map(plain));
+    lost.extend(staged.iter().cloned());
     guard.also_lost(&lost);
     Ok(PutBackPlan {
         guard,
         restore,
+        index_of: commit.to_string(),
+        staged: staged.into_iter().collect(),
         clean,
         kept,
     })
@@ -556,7 +634,7 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
 /// The files of `files` (regular files, paths from the top of the working tree) whose content
 /// is the blob `commit` has at the same path: `git hash-object --stdin-paths` (no `-w`: nothing
 /// is written) against `git cat-file --batch-check`.
-fn same_as_in_commit(
+pub(super) fn same_as_in_commit(
     root: &str,
     commit: &str,
     files: &[String],

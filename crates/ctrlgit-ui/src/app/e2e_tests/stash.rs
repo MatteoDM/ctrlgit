@@ -1002,7 +1002,7 @@ fn lost_search_running(
     d: &mut Driver,
 ) -> (
     std::sync::Arc<std::sync::atomic::AtomicBool>,
-    crossbeam_channel::Sender<ctrlgit_core::AppResult<Vec<ctrlgit_core::ops::LostCommit>>>,
+    crossbeam_channel::Sender<ctrlgit_core::AppResult<ctrlgit_core::ops::LostSearch>>,
 ) {
     d.app.find_lost_commits();
     d.app.reflog_state.stop_lost_search();
@@ -1093,6 +1093,64 @@ fn reflog_lost_commits__a_failed_search_never_says_no_lost_commits() {
             assert!(!d.has("0 lost"), "{labels:?}");
             assert!(
                 d.has(crate::app::reflog_view::LOST_SEARCH_UNFINISHED),
+                "{labels:?}"
+            );
+        }
+    );
+}
+
+/// STASHAPPLY-1: the server renamed its default branch, a stash was dropped: it is found and put
+/// back, and the list says that some may be missing and why.
+#[test]
+fn reflog_lost_commits__e2e_a_dangling_remote_head_does_not_hide_a_dropped_stash() {
+    run_isolated!(
+        "reflog_lost_commits__e2e_a_dangling_remote_head_does_not_hide_a_dropped_stash",
+        |area| {
+            let repo = fixture_repo(area);
+            git(
+                &repo,
+                &[
+                    "symbolic-ref",
+                    "refs/remotes/origin/HEAD",
+                    "refs/remotes/origin/master",
+                ],
+            );
+            git(&repo, &["stash", "push", "-q", "-m", "a week of work"]);
+            git(&repo, &["stash", "drop", "-q"]);
+            fs::write(repo.join("a.txt"), "x\n").expect("a change");
+            let mut d = Driver::open_with(&repo, |app| app.sidebar_state.stashes_open = true);
+            d.click_label(crate::sidebar::FIND_DROPPED_STASHES);
+            d.run_until("the search", |app| app.reflog_state.lost.is_none());
+            d.settle();
+            assert!(d.has("On main: a week of work"), "{:?}", d.visible_labels());
+            assert!(d.has("1 lost, maybe more"), "{:?}", d.visible_labels());
+            let said = status_text(&d.app);
+            assert!(
+                said.starts_with("Found 1 lost commit, but some may be missing: ")
+                    && said.contains("refs/remotes/origin/HEAD"),
+                "{said}"
+            );
+
+            // Nothing lost: never said for sure.
+            d.context_click_label("On main: a week of work");
+            d.click_label(crate::app::reflog_view::RESTORE_STASH);
+            d.run_until("the stash back", |app| {
+                app.repo_state
+                    .as_ref()
+                    .is_some_and(|repo| repo.stashes.len() == 1)
+            });
+            d.app.find_lost_commits();
+            d.run_until("the search again", |app| app.reflog_state.lost.is_none());
+            d.settle();
+            let labels = d.visible_labels();
+            assert!(
+                !labels
+                    .iter()
+                    .any(|label| label.starts_with("No lost commits")),
+                "{labels:?}"
+            );
+            assert!(
+                d.has_text_starting_with("None found, but some may be missing: "),
                 "{labels:?}"
             );
         }

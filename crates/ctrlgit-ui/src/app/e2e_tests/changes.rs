@@ -1003,6 +1003,7 @@ fn commit_create__a_refresh_in_the_middle_still_selects_the_new_commit() {
         |area| {
             a_read_in_the_middle_of_a_commit(area, |_| {
                 let snapshot = ctrlgit_core::repo::WorkingSnapshot {
+                    changes_set_aside: false,
                     working: Default::default(),
                     changes: 0,
                     conflict_files: Vec::new(),

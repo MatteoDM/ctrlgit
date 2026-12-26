@@ -576,6 +576,22 @@ pub fn active_hooks(root: &str) -> RepoHooks {
     active_hooks_with(root, &hooks_path)
 }
 
+/// Whether git may run `hook` (any, with `None`) in the repository at `root`: one of its hooks folder,
+/// or one set in the settings (`hook.<name>.event`), turned off or not. Two reads of the settings at
+/// most: asked only once a command was cancelled or failed.
+pub(crate) fn may_run(root: &str, hook: Option<&str>) -> bool {
+    let folder = active_hooks(root);
+    if hook.map_or(!folder.is_empty(), |hook| folder.has(hook)) {
+        return true;
+    }
+    let set = ["config", "--get-regexp", r"^hook\..*\.event$"];
+    crate::git::exec::git_exec(root, &set).is_ok_and(|set| {
+        set.lines()
+            .filter_map(|line| line.split_whitespace().last())
+            .any(|event| hook.is_none_or(|hook| hook == event))
+    })
+}
+
 /// The hooks git runs in the repository at `root` whose `core.hooksPath` is `hooks_path` (empty
 /// when unset): one look at the hooks folder, and a read of a hook's file only when it is new
 /// or changed (to name what installed it). Runs no git.

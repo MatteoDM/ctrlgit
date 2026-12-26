@@ -367,12 +367,10 @@ Tra parentesi, i client che ce l'hanno.
   **Fatto quando** la 0.35 è uscita da Actions con tutto questo e le PR di Dependabot sono unite o chiuse. **M**.
 
 - [ ] **I resti del passo 5c, dopo la 0.35** (verifica indipendente del 24/12/2026; V5C-3 e V5C-5 chiusi con la
-  fase 1 della 0.36):
+  fase 1 della 0.36, V5C-4 con la fase 2):
   - *Remove Worktree* e *Prune Worktrees* non vedono un commit di un sottomodulo fatto fuori da un ramo e poi lasciato
     (V5C-2). **Fatto quando** un commit che un ramo del progetto registra ancora, e che non è altrove, ferma la rimozione ed è
     nominato, e un commit rifatto con *amend* non la ferma. **M**;
-  - *Cancel* ferma subito, senza i dieci secondi, un hook definito nella configurazione di git (V5C-4). **Fatto quando** anche
-    quegli hook hanno il tempo di rimettere le modifiche. **S**;
   - `Esc` in un campo di testo accanto al merge tool lo chiude e butta le scelte non salvate (V5C-7). **Fatto quando** lì `Esc`
     lascia solo il campo, e con il merge tool a fuoco chiude come oggi. **S**;
   - una pull request aperta da `gh`, `glab` o `az` in uno sparse checkout non è guardata prima, e può scrivere sopra un file non
@@ -437,9 +435,6 @@ Tra parentesi, i client che ce l'hanno.
     cartella rinominata, e con `submodule.recurse` un checkout lascia indietro i sottomoduli. La correzione di una condizione,
     provata, non ha retto alla sua contro-revisione. **Fatto quando** quei comandi danno ciò che dà git, e la correzione passa una
     contro-revisione sua. **M**;
-  - 24. *Cancel* può lasciare `.git/CHERRY_PICK_HEAD.lock` (2 volte su 300 in un repository minuscolo): *Abort* dice riuscito e non toglie
-    niente, e ogni checkout resta rifiutato. **Fatto quando** quel file è riconosciuto come un lock rimasto, e *Remove Git Lock
-    File* lo offre. **S**;
   - 26. `SidebarAction::MergeBranch` non è più emessa da nessun menu: resta il suo codice, usato solo dai test. **Fatto quando**
     non c'è più e i test passano dalla voce vera. **S**.
 - [ ] **La 0.36: ciò che perde lavoro in un gesto comune, e la ricerca corretta** (decisa da Matteo il 24/12/2026, al posto
@@ -447,7 +442,8 @@ Tra parentesi, i client che ce l'hanno.
   [`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), che dice per ogni fase che cosa cambia, i difetti che chiude
   e i primi test:
   1. ✅ un merge o un rebase fermo non si chiude per sbaglio: fatta il 25/12/2026 (decisione D32);
-  2. un'azione interrotta a metà rimette le modifiche, o dice dove sono (prima uno studio);
+  2. ✅ un'azione interrotta a metà rimette le modifiche, o dice dove sono: fatta il 25/12/2026
+     ([studio](reviews/STUDIO_FASE2_0.36.md)); restano BIGREPO-8 e LFS-3, qui sotto;
   3. chi scarta o riscrive si ferma se non ha potuto leggere (**M**);
   4. lo stage di righe non cambia un byte che non hai scelto (prima uno studio);
   5. le perdite che nessuno guarda e nessuna decisione copre (**M–L**);
@@ -457,6 +453,25 @@ Tra parentesi, i client che ce l'hanno.
   Non ha una data: le fasi 2 e 4 vanno studiate prima del codice. I difetti trovati
   dopo, dalla caccia fino alla sua fine, hanno già la loro fase nel piano. **Fatto quando** le fasi 1–5 sono unite, ognuna con il suo guardiano, la 6 è unita
   o rimandata qui con il motivo, e la 0.36 è uscita. **L**.
+- [ ] **I resti della fase 2 della 0.36** (deciso da Matteo il 25/12/2026):
+  - BIGREPO-8 e LFS-3: in un clone parziale senza rete, o con il server LFS irraggiungibile, *Restore*, *Discard* e *Hard Reset*
+    lasciano i file vuoti o li tolgono (**perde lavoro** a Cestino spento, dopo la domanda *This cannot be undone*). **Fatto
+    quando** le versioni che mancano sono scaricate prima di toccare un file, e se non arrivano l'azione è rifiutata senza
+    cambiare niente. **M**.
+  - *Continue* di un rebase ucciso fra le due liste di git subito dopo un `exec` o un `break` (con git 2.39 anche in un rebase con
+    merge o rami impilati) lascia fuori un passo senza dirlo: è una finestra di pochi microsecondi, e lo stato è uguale a quello
+    di chi ha tolto il passo a mano. **Fatto quando** è riconosciuto, o la domanda dice che un passo può mancare. **S–M**;
+  - uno stash con una modifica solo in stage, tolta poi dai file, e il ramo andato avanti su quel file: se la parte in stage non si
+    può rimettere, CtrlGit applica il resto e toglie lo stash (**perde lavoro**, resta in *Find dropped stashes*; c'era già prima
+    della fase 2, trovato dalla contro-revisione). **Fatto quando** lo stash resta, ed è detto. **S**;
+  - due commit fatti dallo stesso script nello stesso secondo, con lo stesso titolo e sugli stessi file, il primo corretto con
+    *amend* prima che git fosse ucciso nel secondo: *Continue* lascia fuori il secondo. **Fatto quando** è riapplicato. **S**;
+  - un rebase finito del tutto, ucciso mentre git cancella `rebase-merge/`: se `done` o `git-rebase-todo` mancano e `head-name` c'è
+    ancora (l'ordine in cui spariscono non è garantito), CtrlGit non lo riconosce come finito, con o senza un ramo. *Continue* non
+    va, e *Abort* disfa il rebase e toglie dai file le modifiche appena rimesse (**perde lavoro** a Cestino spento; la domanda le
+    nomina, e a Cestino acceso vanno lì). Trovato dalla regia, una volta su 150 con `kill -9` e `HEAD` staccato; lo stato è
+    ricostruito togliendo quei file a mano, e quello esatto del suo caso resta da rifare. **Fatto quando** è riconosciuto senza
+    quelle liste, dal reflog, e *Continue* lo chiude con le modifiche nei file. **S**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
   con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11

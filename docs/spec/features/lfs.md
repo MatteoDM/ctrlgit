@@ -168,10 +168,14 @@ need, keeping those of the retention period.
   and of the retention period, and the others can be downloaded again.
 - **Undo**: not by Undo (`lfs.pull` or `lfs.fetch-all` download them again).
 - **After**: *LFS cache pruned (no unreferenced objects)*, or *LFS prune complete: <what git-lfs printed>*.
-- **Refuses**: *LFS prune failed: <error>*.
+- **Refuses**: *Nothing was pruned: a merge, a pull or a rebase that stopped has uncommitted changes set aside, and their
+  Git LFS files may be only here.*, with *Continue or Abort it first.* when one is in progress here: git-lfs keeps the
+  objects of the listed stashes, not of git's own autostash (`MERGE_AUTOSTASH`, the rebase's `autostash`), in any worktree.
+  *LFS prune failed: <error>*.
 - **Settings**: `ctrlgit.lfs.pruneOlderThanDays` (default 30, 1 to 180).
 - **Uses**: `lfs.auto-prune`.
 - **Tested by**: `crates/ctrlgit-core/tests/lfs_ops.rs::prune_keeps_the_objects_of_the_retention_period`,
+  `lfs_ops.rs::lfs_prune__waits_for_a_stopped_pull`,
   `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_settings_lfs_actions_run_on_the_job_queue`.
 
 Acceptance:
@@ -180,6 +184,7 @@ Acceptance:
       lfs.fetchrecentcommitsdays=30 -c lfs.pruneoffsetdays=0 lfs prune`.
 - [ ] An object of a commit older than the retention period on no recent branch is deleted from `.git/lfs/objects`.
 - [ ] The object of the checked-out commit is kept.
+- [ ] With a pull stopped on a conflict over an uncommitted change of an LFS file, nothing is deleted and the refusal says why.
 - [ ] With nothing to delete, the status bar says *LFS cache pruned (no unreferenced objects)*.
 
 ### `lfs.auto-prune` — Prune the LFS cache after a fetch
@@ -199,7 +204,7 @@ With the setting on, prunes the local LFS cache in the background after a backgr
   `git-lfs` is installed and the repository has a pattern.
 - **Danger**: None (as `lfs.prune`).
 - **Undo**: not by Undo.
-- **After**: nothing is said, success or failure.
+- **After**: nothing is said, success or failure; it deletes nothing while `lfs.prune` refuses.
 - **Settings**: `ctrlgit.lfs.autoPrune` (default off), `ctrlgit.lfs.pruneOlderThanDays`.
 - **Uses**: `lfs.prune`, `sync.background-fetch`, `sync.fetch`, `sync.pull`.
 - **Tested by**: none.

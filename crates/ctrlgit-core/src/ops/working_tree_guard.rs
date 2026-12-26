@@ -249,6 +249,9 @@ pub(crate) struct Guard<'r> {
     /// The files of each untracked folder the clean takes whole, as the walk of the plan read
     /// them ([`UntrackedListing::inside`]): [`Guard::preview`] names them.
     folder_files: HashMap<String, Vec<String>>,
+    /// The last words of a `post-checkout` hook that failed after git had put the files back: git
+    /// runs it for a restore too, and exits with its code (FORGEHOOKS-4).
+    hook_said: Option<Vec<String>>,
     /// Whether the bin takes every file the discard deletes, as [`Guard::plan_discarding`] read
     /// them: git then cleans nothing after it ([`Guard::clean_last`]).
     bin_cleans: bool,
@@ -292,6 +295,7 @@ impl<'r> Guard<'r> {
             written_by_git: Vec::new(),
             whole_listing: None,
             folder_files: HashMap::new(),
+            hook_said: None,
             bin_cleans: false,
             deleted: Vec::new(),
             cleaned_folders: Vec::new(),
@@ -1460,7 +1464,10 @@ impl<'r> Guard<'r> {
         if folders.is_empty()
             || (self.assumed()?.is_empty() && self.kept.is_empty() && self.blocked.is_empty())
         {
-            return run_or_one_by_one(self.root, &command, pathspecs);
+            let root = self.root;
+            return self.put_files_back(how, pathspecs, &|batch| {
+                git_exec_paths(root, &command, batch)
+            });
         }
         self.refuse_assumed_not_utf8(&folders, "Nothing was restored")?;
         let mut assumed = self.assumed.clone().unwrap_or_default();
@@ -1493,14 +1500,187 @@ impl<'r> Guard<'r> {
             all.extend(excluded);
             git_exec_pathspecs(root, &command, &all)
         };
+        self.put_files_back(how, pathspecs, &run)
+    }
+
+    /// Runs `run`, the restore `how`, on `pathspecs` in as few commands as fit, and one path at a time
+    /// for those of a command that failed. A failure of the `post-checkout` hook alone, the files
+    /// being as asked, is told at the end ([`Guard::finish`]) and stops nothing; any other says which
+    /// files were already put back, and which were not. One `git diff`, only after a failure.
+    fn put_files_back(
+        &mut self,
+        how: Restore<'_>,
+        pathspecs: &[String],
+        run: &dyn Fn(&[String]) -> AppResult<()>,
+    ) -> AppResult<()> {
         for batch in command_line_batches(pathspecs) {
-            if run(batch).is_err() {
-                for path in batch {
-                    run(std::slice::from_ref(path))?;
+            let Err(error) = run(batch) else {
+                continue;
+            };
+            if self.only_the_hook_failed(how, batch, &error) {
+                continue;
+            }
+            if batch.len() == 1 {
+                return Err(self.with_what_was_put_back(how, pathspecs, error));
+            }
+            for path in batch {
+                let path = std::slice::from_ref(path);
+                let Err(error) = run(path) else {
+                    continue;
+                };
+                if !self.only_the_hook_failed(how, path, &error) {
+                    return Err(self.with_what_was_put_back(how, pathspecs, error));
                 }
             }
         }
         Ok(())
+    }
+
+    /// Whether `error` of a restore is its `post-checkout` hook's: the files are all as asked.
+    fn only_the_hook_failed(
+        &mut self,
+        how: Restore<'_>,
+        batch: &[String],
+        error: &AppError,
+    ) -> bool {
+        if crate::git::exec::is_cancelled(&error.to_string())
+            || !crate::hooks::may_run(self.root, Some("post-checkout"))
+            || self
+                .not_put_back(how, batch)
+                .is_none_or(|left| !left.is_empty())
+        {
+            return false;
+        }
+        self.hook_said = Some(crate::hooks::output_tail(&git_message(error), 2));
+        true
+    }
+
+    /// The files under `pathspecs` that are not as the restore `how` makes them, in the index too when it
+    /// writes it; `None` when git cannot say. Not a submodule, which a restore leaves, nor a file in
+    /// conflict one leaves.
+    fn not_put_back(&self, how: Restore<'_>, pathspecs: &[String]) -> Option<Vec<String>> {
+        let args = [
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-relative",
+            "--ignore-submodules=all",
+        ];
+        let looks: Vec<Vec<&str>> = match how {
+            Restore::From(rev) => vec![
+                [&args[..], &[rev]].concat(),
+                [&args[..], &["--cached", rev]].concat(),
+            ],
+            Restore::WorktreeKeepingConflicts => {
+                vec![[&args[..], &["--diff-filter=u"]].concat()]
+            }
+            Restore::Worktree | Restore::CheckoutIndex => vec![args.to_vec()],
+        };
+        let mut left = BTreeSet::new();
+        let mut marked = Vec::new();
+        for batch in command_line_batches(pathspecs) {
+            let of_these = |look: &[&str]| {
+                let mut args = look.to_vec();
+                args.push("--");
+                args.extend(batch.iter().map(String::as_str));
+                git_exec(self.root, &args)
+                    .map(|out| nul_separated(&out))
+                    .ok()
+            };
+            for look in &looks {
+                left.extend(of_these(look)?);
+            }
+            marked.extend(of_these(&["ls-files", "-v", "-z"])?);
+        }
+        left.retain(|path| {
+            !self.in_kept(path)
+                && !self.in_blocked(path)
+                && !self
+                    .assumed
+                    .as_ref()
+                    .is_some_and(|assumed| assumed.contains(path))
+        });
+        // No `git diff` shows a file marked *Assume Unchanged*: one named, which the restore writes, is
+        // compared by its content.
+        let named: BTreeSet<&str> = pathspecs.iter().map(|pathspec| plain(pathspec)).collect();
+        let marked: Vec<String> = marked
+            .iter()
+            .filter_map(|line| line.split_once(' '))
+            .filter(|(tag, path)| {
+                tag.starts_with(|tag: char| tag.is_ascii_lowercase()) && named.contains(path)
+            })
+            .map(|(_, path)| path.to_string())
+            .collect();
+        let (there, gone): (Vec<String>, Vec<String>) = marked.into_iter().partition(|path| {
+            std::fs::symlink_metadata(Path::new(self.root).join(path)).is_ok_and(|m| m.is_file())
+        });
+        let rev = match how {
+            Restore::From(rev) => rev,
+            _ => "",
+        };
+        let same = super::index::same_as_in_commit(self.root, rev, &there).ok()?;
+        left.extend(there.into_iter().filter(|path| !same.contains(path)));
+        left.extend(gone);
+        // A file the revision has not, which git takes off the index and may fail to delete: no diff shows
+        // it any more.
+        if let Restore::From(rev) = how {
+            let there: Vec<String> = named
+                .iter()
+                .filter(|path| {
+                    std::fs::symlink_metadata(Path::new(self.root).join(path))
+                        .is_ok_and(|meta| !meta.is_dir())
+                })
+                .map(|path| path.to_string())
+                .collect();
+            for batch in command_line_batches(&there) {
+                let mut args = vec!["ls-tree", "-z", "--name-only", rev, "--"];
+                args.extend(batch.iter().map(String::as_str));
+                let has: BTreeSet<String> = nul_separated(&git_exec(self.root, &args).ok()?)
+                    .into_iter()
+                    .collect();
+                left.extend(batch.iter().filter(|path| !has.contains(*path)).cloned());
+            }
+        }
+        Some(left.into_iter().collect())
+    }
+
+    /// `error` with the files a restore stopped part way had already written, and those it had not:
+    /// the changes of the first are gone.
+    fn with_what_was_put_back(
+        &self,
+        how: Restore<'_>,
+        pathspecs: &[String],
+        error: AppError,
+    ) -> AppError {
+        let Some(left) = self.not_put_back(how, pathspecs) else {
+            return error;
+        };
+        let left: BTreeSet<&str> = left.iter().map(String::as_str).collect();
+        let done: Vec<String> = pathspecs
+            .iter()
+            .map(|pathspec| plain(pathspec))
+            .filter(|path| {
+                !left.contains(path)
+                    && !left.iter().any(|left| {
+                        left.strip_prefix(path.trim_end_matches('/'))
+                            .is_some_and(|rest| rest.starts_with('/'))
+                    })
+                    && *path != "."
+            })
+            .map(str::to_string)
+            .collect();
+        if done.is_empty() || left.is_empty() {
+            return error;
+        }
+        let left: Vec<String> = left.into_iter().map(str::to_string).collect();
+        AppError::GitError(format!(
+            "{} was already put back, not {}: {}",
+            super::partial::named(&done),
+            super::partial::named(&left),
+            git_message(&error).trim()
+        ))
     }
 
     /// Whether the restore of `pathspecs` (what is kept out of it already taken out) changes
@@ -1692,6 +1872,12 @@ impl<'r> Guard<'r> {
     /// section 13, R3): git failing then (another git took `index.lock` meanwhile, a hook) leaves
     /// them out of the working tree.
     pub(crate) fn finish<T>(&self, result: AppResult<T>) -> AppResult<T> {
+        let result = match (&self.hook_said, result) {
+            (Some(said), Ok(_)) => Err(AppError::PartlyDone(
+                super::partial::post_checkout_failed_message("The files were put back", None, said),
+            )),
+            (_, result) => result,
+        };
         if !self.binned {
             return match result {
                 // The clean came first ([`Guard::clean_first`]): not an error alone.
@@ -3744,8 +3930,14 @@ fn move_to_bin_then(
         .iter()
         .map(|file| Path::new(root).join(file))
         .collect();
+    // What the folders among them hold, for a bin that stops inside one: known before it begins.
+    let inside: Vec<PathBuf> = full
+        .iter()
+        .filter(|path| crate::trash::may_stop_inside(path))
+        .flat_map(|path| files_inside(path))
+        .collect();
     crate::trash::move_to_trash(&full)
-        .map_err(|error| bin_refused(root, files, nothing_done, &error))?;
+        .map_err(|error| bin_refused(root, files, &inside, nothing_done, &error))?;
     // The files are in the bin: the discard runs to its end whatever *Cancel* says.
     crate::git::exec::past_cancelling();
     Ok(true)
@@ -3790,6 +3982,17 @@ fn refuse_a_working_tree_elsewhere(root: &str, nothing_done: &str) -> AppResult<
 /// the working tree (code review 2026-11-26, section 13, R3). Two `stat`s in the worktree's Git
 /// directory, only when there is something to move; nothing is moved nor discarded.
 fn refuse_while_git_is_at_work(root: &str, nothing_done: &str) -> AppResult<()> {
+    let then = if crate::trash::discards_go_to_trash() {
+        format!("the {} took the files", crate::trash::bin_name())
+    } else {
+        "the untracked files are deleted".to_string()
+    };
+    refuse_over_a_lock(root, nothing_done, &then)
+}
+
+/// [`refuse_while_git_is_at_work`] for an action of several steps: git would fail once `then` ("its
+/// folder is emptied").
+pub(crate) fn refuse_over_a_lock(root: &str, nothing_done: &str, then: &str) -> AppResult<()> {
     let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
         return Ok(());
     };
@@ -3802,15 +4005,10 @@ fn refuse_while_git_is_at_work(root: &str, nothing_done: &str) -> AppResult<()> 
     };
     Err(AppError::Refused(format!(
         "{nothing_done}: {} ('{}' is there), and \
-         git would fail once {}. Wait for it to finish, then try again; if no \
+         git would fail once {then}. Wait for it to finish, then try again; if no \
          git is running, the lock was left by one that stopped, and CtrlGit offers to remove it.",
         super::operation::GIT_AT_WORK,
         lock.display(),
-        if crate::trash::discards_go_to_trash() {
-            format!("the {} took the files", crate::trash::bin_name())
-        } else {
-            "the untracked files are deleted".to_string()
-        }
     )))
 }
 
@@ -3898,11 +4096,71 @@ fn held_open_among(root: &str, paths: &[String]) -> Vec<String> {
     }
 }
 
+/// The files in the folder at `path`, at any depth, links not followed; none for a file. No more than
+/// a hundred thousand: it only serves to name some.
+fn files_inside(path: &Path) -> Vec<PathBuf> {
+    const AT_MOST: usize = 100_000;
+    let mut files = Vec::new();
+    if !path.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+        return files;
+    }
+    let mut folders = vec![path.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if files.len() >= AT_MOST {
+                return files;
+            }
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => folders.push(entry.path()),
+                _ => files.push(entry.path()),
+            }
+        }
+    }
+    files.sort();
+    files
+}
+
 /// The error of a bin that refused `files` (paths from `root`): it may have taken some first (a
 /// bin moves them one by one), which are no longer where they were and are named (B1). One look
 /// at the disk per file, only once the bin refused.
-fn bin_refused(root: &str, files: &[String], nothing_done: &str, error: &str) -> AppError {
+///
+/// On Linux a bin on another disk copies a folder, then deletes it file by file: one it cannot
+/// delete leaves the folder there without the files before it (`inside`, those it held), whose
+/// copies are among the bin's files with nothing that tells a file manager of them (DISCARD-6).
+fn bin_refused(
+    root: &str,
+    files: &[String],
+    inside: &[PathBuf],
+    nothing_done: &str,
+    error: &str,
+) -> AppError {
     let bin = crate::trash::bin_name();
+    let gone: Vec<String> = inside
+        .iter()
+        .filter(|file| {
+            // In a folder still there: one taken whole is named below.
+            file.symlink_metadata().is_err()
+                && files.iter().any(|path| {
+                    let path = Path::new(root).join(path);
+                    file.starts_with(&path) && path.symlink_metadata().is_ok()
+                })
+        })
+        .filter_map(|file| {
+            let file = file.strip_prefix(root).ok()?;
+            Some(file.to_string_lossy().replace('\\', "/"))
+        })
+        .collect();
+    if !gone.is_empty() {
+        let place = crate::trash::files_folder()
+            .map(|folder| format!(" in '{}'", folder.display()))
+            .unwrap_or_default();
+        return AppError::General(format!(
+            "{nothing_done} by git: the {bin} stopped inside a folder ({error}) and had already \
+             taken {}. Their copies are among the {bin}'s files{place}, where a file manager may \
+             not list them: copy them back from there. The rest is as it was.",
+            super::partial::named(&gone)
+        ));
+    }
     let taken: Vec<&str> = files
         .iter()
         .filter(|file| Path::new(root).join(file).symlink_metadata().is_err())
@@ -5172,13 +5430,23 @@ impl HardResetPlan<'_> {
         self.guard.check_asked(shown, NOTHING_RESET)?;
         // A file marked Skip Worktree or Assume Unchanged that the commit changes: git refuses
         // the reset when the file's stat data is not the index's, whatever it holds (a file only
-        // touched). Its own check, run without changing anything (`read-tree -n`), before the
-        // bin takes anything; one process, only when there is such a file.
-        if !self.marked_written.is_empty()
-            && let Err(error) = git_exec(root, &["read-tree", "-n", "--reset", "-u", &self.commit])
+        // touched); or a commit with a name git does not write here. Its own check, run without
+        // changing anything (`read-tree -n`), before the bin takes anything; one process, only when
+        // there is such a file or something for the bin.
+        let check = [
+            "-c",
+            "submodule.recurse=false",
+            "read-tree",
+            "-n",
+            "--reset",
+            "-u",
+            &self.commit,
+        ];
+        if (!self.marked_written.is_empty() || !self.guard.to_bin.is_empty())
+            && let Err(error) = git_exec(root, &check)
         {
             let said = git_message(&error).trim().trim_end_matches('.').to_string();
-            if !said.contains("not uptodate") {
+            if self.marked_written.is_empty() || !said.contains("not uptodate") {
                 // Another refusal of git's (another git at work, its `index.lock`): said as it is.
                 return Err(AppError::Refused(format!(
                     "{NOTHING_RESET}: git's own check before the reset failed ({said})."
@@ -5208,6 +5476,8 @@ impl HardResetPlan<'_> {
             "the reset would stop at it halfway",
         )?;
         self.guard.bin_planned(NOTHING_RESET)?;
+        // With nothing for the bin nobody has looked yet.
+        refuse_while_git_is_at_work(root, NOTHING_RESET)?;
         // `submodule.recurse` off: with it on, git would force every submodule to the commit
         // recorded and throw away the work inside it, with nothing in the bin.
         git_exec(
@@ -5220,9 +5490,152 @@ impl HardResetPlan<'_> {
                 "-q",
                 &self.commit,
             ],
-        )?;
+        )
+        .map_err(|error| half_reset(root, &self.commit, error))?;
         Ok(self.guard.binned())
     }
+}
+
+/// The files and the index back from `commit`, which a checkout had written in both without moving `HEAD`,
+/// to `HEAD`: `git read-tree -m -u`, as a checkout goes from one commit to another. git refuses, with
+/// nothing changed, over a file changed since or one it does not track. Refused here over an ignored one,
+/// which git takes for nothing, and where one of the two has a repository, whose folder it may delete.
+pub(super) fn go_back_from_a_written_index(root: &str, commit: &str) -> AppResult<()> {
+    super::refuse_during_an_operation(root, "put the files back")?;
+    let nothing = |why: &str| {
+        AppError::Refused(format!(
+            "Nothing was put back: git had written '{}' in the staging area too, and going back is \
+             refused: {}",
+            super::operation::short_hash(root, commit).unwrap_or_else(|| commit.to_string()),
+            why.trim()
+        ))
+    };
+    let between = git_exec(
+        root,
+        &["diff-tree", "-r", "--raw", "-z", commit, "HEAD", "--"],
+    )?;
+    let gitlink = between
+        .split('\0')
+        .filter_map(|entry| entry.strip_prefix(':'))
+        .any(|entry| entry.split(' ').take(2).any(|mode| mode == "160000"));
+    if gitlink {
+        return Err(nothing("a submodule is among what changes."));
+    }
+    // What stands where `HEAD` has a file that `commit` has not: only `commit`'s own files may.
+    let names = |filter: &str, a: &str, b: &str| {
+        let args = [
+            "diff-tree",
+            "-r",
+            "-z",
+            "--name-only",
+            "--no-renames",
+            filter,
+            a,
+            b,
+            "--",
+        ];
+        git_exec(root, &args).map(|out| nul_separated(&out).into_iter().collect::<BTreeSet<_>>())
+    };
+    let its_own = names("--diff-filter=D", commit, "HEAD")?;
+    let new_there = names("--diff-filter=D", "HEAD", commit)?;
+    let mut in_the_way = BTreeSet::new();
+    // For the others, only a file or a link where one of their folders was.
+    for path in names("--diff-filter=d", commit, "HEAD")? {
+        let ends = path.match_indices('/').map(|(at, _)| at);
+        for end in ends.chain([path.len()]) {
+            let at = &path[..end];
+            let full = Path::new(root).join(at);
+            match full.symlink_metadata() {
+                Err(_) => break,
+                Ok(there) if !there.is_dir() => {
+                    if end < path.len() || new_there.contains(&path) {
+                        in_the_way.insert(at.to_string());
+                    }
+                    break;
+                }
+                Ok(_) if end == path.len() && new_there.contains(&path) => {
+                    in_the_way.extend(files_inside(&full).iter().filter_map(|file| {
+                        let file = file.strip_prefix(root).ok()?;
+                        Some(file.to_string_lossy().replace('\\', "/"))
+                    }));
+                }
+                Ok(_) => {}
+            }
+        }
+    }
+    if let Some(first) = in_the_way.difference(&its_own).next() {
+        return Err(nothing(&format!(
+            "'{first}' stands where git would write. Move it away, then try again."
+        )));
+    }
+    // `read-tree` looks at the times alone: a file only touched since would stop it. Fails when one did
+    // change, which it then says.
+    let _ = git_exec(root, &["update-index", "-q", "--refresh"]);
+    let args = [
+        "-c",
+        "submodule.recurse=false",
+        "read-tree",
+        "-m",
+        "-u",
+        commit,
+        "HEAD",
+    ];
+    git_exec(root, &args).map(|_| ()).map_err(|error| {
+        nothing(&format!(
+            "{}. Checking out again goes on with your changes in the files, once what stopped it is solved",
+            git_message(&error).trim().trim_end_matches('.')
+        ))
+    })
+}
+
+/// `error` of a `git reset --hard <commit>` that stopped part way: git moves the branch last, so the files
+/// it had written show as changes of a branch that has not moved (RESET-8). Named are only those that are
+/// the commit's version, never a change of the user's. A few git commands, only then.
+fn half_reset(root: &str, commit: &str, error: AppError) -> AppError {
+    let said = git_message(&error).trim().to_string();
+    if crate::git::exec::is_cancelled(&said)
+        || super::checked_out(root).tip.as_deref() == Some(commit)
+    {
+        return error;
+    }
+    let differ = |deleted: &str| -> Vec<String> {
+        let args = [
+            "diff",
+            "--name-only",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--ignore-submodules=all",
+            deleted,
+            "HEAD",
+            commit,
+            "--",
+        ];
+        let there = |path: &str| std::fs::symlink_metadata(Path::new(root).join(path)).is_ok();
+        let listed = git_exec(root, &args).map(|out| nul_separated(&out));
+        listed
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|path| !path.contains(['\n', '\r']))
+            .filter(|path| there(path) == (deleted == "--diff-filter=d"))
+            .collect()
+    };
+    let same = super::index::same_as_in_commit(root, commit, &differ("--diff-filter=d"));
+    let mut written: Vec<String> = same.unwrap_or_default().into_iter().collect();
+    written.extend(differ("--diff-filter=D"));
+    if written.is_empty() {
+        return error;
+    }
+    written.sort();
+    let (are, them) = match written.len() {
+        1 => ("is", "it"),
+        _ => ("are", "them"),
+    };
+    AppError::GitError(format!(
+        "git stopped part way: the branch has not moved, and {} {are} already as that commit has \
+         {them}. Reset again once this is solved, or discard {them}: {said}",
+        super::partial::named(&written)
+    ))
 }
 
 /// Runs `read` so that the *Cancel* of the thread that started it (`cancel`, taken there) stops
@@ -6975,10 +7388,41 @@ fn differing_from_versions(
 
 #[cfg(test)]
 mod tests {
-    use super::move_to_bin;
+    #![allow(non_snake_case)]
+
+    use super::{bin_refused, move_to_bin};
     use crate::git::exec::{cancellable, git_exec};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// DISCARD-6: a bin on another disk that stops inside a folder had taken some of its files, and
+    /// the message said that every file was as it was.
+    #[test]
+    fn changes_discard_all__a_bin_that_stops_inside_a_folder_names_what_it_took() {
+        let dir = std::env::temp_dir().join(format!("ctrlgit_bin_inside_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("pkg/ro")).unwrap();
+        for file in ["a.txt", "pkg/one.txt", "pkg/ro/two.txt"] {
+            std::fs::write(dir.join(file), "x\n").unwrap();
+        }
+        let inside = super::files_inside(&dir.join("pkg"));
+        assert_eq!(inside.len(), 2);
+        std::fs::remove_file(dir.join("pkg/one.txt")).unwrap();
+        let files = ["pkg".to_string(), "a.txt".to_string()];
+
+        let root = dir.to_str().unwrap();
+        let said =
+            bin_refused(root, &files, &inside, "Nothing was discarded", "denied").to_string();
+        assert!(said.contains("had already taken 'pkg/one.txt'"), "{said}");
+        assert!(!said.contains("every file is as it was"), "{said}");
+
+        // Nothing taken: as ever.
+        std::fs::write(dir.join("pkg/one.txt"), "x\n").unwrap();
+        let said =
+            bin_refused(root, &files, &inside, "Nothing was discarded", "denied").to_string();
+        assert!(said.contains("every file is as it was"), "{said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// Once the bin took a discard's files, *Cancel* no longer stops the rest of it: the
     /// restore after it put the committed versions back (Windows verification of 2026-12-02:

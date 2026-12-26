@@ -114,7 +114,7 @@ fn without_reason(text: &str) -> &str {
 
 /// The files of `stderr`, quoted and joined for a sentence: `'a'`, `'a' and 'b'`, `'a', 'b' and
 /// 'c'`, `'a', 'b', 'c' and 2 more files`.
-fn named(files: &[String]) -> String {
+pub(super) fn named(files: &[String]) -> String {
     const SHOWN: usize = 3;
     let quoted: Vec<String> = files.iter().map(|file| format!("'{file}'")).collect();
     match quoted.len() {
@@ -250,6 +250,8 @@ pub fn is_partly_done(message: &str) -> bool {
         || message.contains(SUBMODULES_NOT_UPDATED)
         || message.contains(HALF_MADE_REBASE_ENDED)
         || message.contains(HALF_MADE_REBASE_LEFT)
+        || message.contains(ABORTED_FILES_LEFT)
+        || message.contains(super::hidden_autostash::STOPPED_AFTER_IT)
         || message.contains(PRUNED_THE_OTHERS)
         || message.contains(PULLED_NOT_THE_SUBMODULES)
         || set_aside_note(message)
@@ -260,6 +262,10 @@ pub fn is_partly_done(message: &str) -> bool {
 /// for.
 pub const HALF_MADE_REBASE_ENDED: &str =
     "The rebase was ended, and your uncommitted changes are in the stash";
+
+/// *Abort* of a rebase git was stopped in on its way to the commit it goes on, done: the new files git
+/// had written of that commit stay, and are named after it.
+pub(super) const ABORTED_FILES_LEFT: &str = "The rebase was aborted.";
 
 /// [`HALF_MADE_REBASE_ENDED`] with nothing set aside, and no branch checked out.
 pub const HALF_MADE_REBASE_LEFT: &str = "The rebase was ended, and no branch is checked out";

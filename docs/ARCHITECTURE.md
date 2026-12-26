@@ -97,6 +97,8 @@ ctrlgit/
     │   │   │   ├── lost.rs       # Commits nothing reaches any more (git fsck), dropped stashes
     │   │   │   ├── nested.rs     # Folders that are Git repositories of their own, not submodules: their panel, what staging one needs
     │   │   │   ├── operation.rs  # The operation in progress: continue, abort, skip; stale lock files
+    │   │   │   ├── held_files.rs # The files a git apply writes, held under a second name while it runs: back when it fails halfway
+    │   │   │   ├── hidden_autostash.rs # The changes git set aside for a pull, merge or rebase that then failed: back in the files, or in the list
     │   │   │   ├── partial.rs    # Actions git did in part: a checkout or submodule update with a file in use, a stash saved but not cleaned
     │   │   │   ├── patch.rs      # Hunks and selected lines staged, unstaged or discarded; patches and archives
     │   │   │   ├── preview.rs    # Conflict preview of a merge or a rebase (git merge-tree --write-tree)
@@ -120,6 +122,7 @@ ctrlgit/
     │   │   │   └── *tests.rs     # Unit tests (tests, platform_tests, editor_name_tests, rerere_and_lfs_tests)
     │   │   ├── perf_report.rs    # The Performance Report's reads: status in process and with git status, the system, the antivirus
     │   │   ├── prefetch.rs       # Reads ahead of the click: diffs of the selected commit, details around it
+    │   │   ├── whole_files.rs    # The user's files written whole or left as they were: the editor, the merge tool, exports
     │   │   ├── remote_tags.rs    # Tags published on remotes, listed after every fetch and cached
     │   │   ├── repo.rs           # State assembler, incremental refresh, history pages
     │   │   ├── secrets.rs        # Forge tokens and AI keys of Settings, in memory and in the system keychain
@@ -165,6 +168,7 @@ ctrlgit/
         │   │   ├── git_view.rs   # The note on git's out-of-date view and Repair Git's File Status
         │   │   ├── graph_search.rs # Graph search (Ctrl+F) and the path filter
         │   │   ├── graph_tab.rs  # The Graph tab: the inspector and the central view
+        │   │   ├── hidden_autostash.rs # The note about changes a stopped pull left aside: Put Them in the Stash List
         │   │   ├── half_done.rs  # A checkout stopped halfway by Cancel: Put Back, or Finish Checking Out
         │   │   ├── hooks.rs      # A hook that stopped an operation: its note in line and the retry without it, per repository
         │   │   ├── large_repo.rs # Large repositories: health read on a thread, the note, the Sparse Checkout window

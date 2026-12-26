@@ -2652,3 +2652,90 @@ divide un commit. Un bisect non ferma niente.
 `tests/history_moves.rs`.
 
 Test: `tests/operation_in_progress.rs`, `app/e2e_tests/stopped_operation.rs`, `tests/history_moves.rs`.
+
+### 68. L'autostash di un pull fermato, che nessuna lista mostra (fase 2 del piano per radici, 25/12/2026)
+
+**git** (2.35.8–2.56, uguali salvo dove detto): `git pull --autostash` e `git merge --autostash` tengono le modifiche in
+`MERGE_AUTOSTASH`, un rebase in `rebase-merge/autostash`. Se il merge si ferma prima di cominciare (un file tenuto
+aperto, un filtro che fallisce, `Ctrl+C`) restano lì. Fino alla 2.43 il pull dopo ci scrive sopra; dalla 2.44 fallisce
+con *cannot lock ref*. `git merge --abort` dimentica `MERGE_AUTOSTASH` prima di accorgersi che non può finire: il secondo
+*Abort* riesce e le modifiche non tornano. `git merge --quit` le mette nella lista, anche senza un merge in corso.
+
+**CtrlGit, prima**: riportava l'errore di git e non diceva dove fossero.
+
+**Ora**: `ops/hidden_autostash.rs`. Dopo un errore `--quit`, poi lo stash torna nei file se quelli tracciati sono come
+l'ultimo commit, altrimenti resta nella lista. Un pull su un autostash già rimasto è rifiutato. L'*Abort* rifiutato
+rimette il riferimento. All'apertura si dice e si offre, non si fa: un terminale può avere un pull in corso.
+
+**Regola**: chi lancia un merge, un pull o un rebase passa da `with_the_changes_back` (o `after_a_rebase`), o sta fra le
+eccezioni motivate di `tests/history_moves.rs`.
+
+Test: `tests/hidden_autostash.rs`, `app/e2e_tests/hidden_autostash.rs`, `tests/history_moves.rs`.
+
+### 69. Un rebase tagliato dentro un passo, che *Continue* salta (fase 2 del piano per radici, 25/12/2026)
+
+**git** (2.35.8–2.56, uguali) scrive un passo in `rebase-merge/done` **prima** di farlo. Ucciso in mezzo, o uscito per un
+filtro che fallisce, `--continue` parte dal passo dopo: il commit esce dal ramo senza una parola. Dentro un `merge -C`
+(`pull.rebase=merges`) escono il merge e tutto il suo lato. Ucciso mentre porta i file alla base, `--continue` dice
+*Successfully rebased* e il ramo è dov'era. Dentro un `update-ref` cancella il ramo impilato, dentro un `label` il merge
+dopo prende il lato vecchio. A una fermata sua scrive invece `message`, `stopped-sha` o `amend`, o rimette la riga in cima
+alla lista e la nomina in `REBASE_HEAD`.
+
+**CtrlGit, prima**: *All conflicts resolved*, e *Continue rebase completed*.
+
+**Ora**: `ops::cut_at` lo riconosce dai file. Un `pick`, un `edit` o un `reword` torna in cima alla lista e git lo riapplica;
+un `label` o un `update-ref` si rifà; dentro uno `squash`, un `fixup`, un `merge` o un `reset`, prima della base, o fra due
+passi con uno che non è in nessuna lista, *Continue* e *Skip* sono spenti e resta *Abort* (decisione di Matteo). Provato
+uccidendo git prima di ogni scrittura di dieci rebase, su quattro versioni: resta un solo punto, fra le due liste subito
+dopo un `exec`, che non si distingue da un passo tolto a mano (in roadmap).
+
+**Regola**: un'operazione ferma non è per forza una fermata di git: prima di continuare si guarda se l'ultimo passo è stato
+fatto.
+
+Test: `tests/rebase_cut.rs`, `operation_continue__e2e_*` in `app/e2e_tests/stopped_operation.rs`.
+
+### 70. `git apply` che cancella prima di scrivere (fase 2 del piano per radici, 25/12/2026)
+
+**git** (2.35.8–2.56, anche `--index` e `--3way`): toglie tutti i file della patch, poi li scrive uno a uno. Se uno non si può
+scrivere (aperto da un altro programma, disco pieno, filtro che fallisce) resta vuoto o tronco, quelli dopo non ci sono più, e i
+file nuovi già creati restano. *Applied patch to 'z.txt' cleanly* lo dice anche del file sparito.
+
+**CtrlGit, prima**: riportava l'errore, e per un file da uno stash diceva che non si applicava.
+
+**Ora**: `ops/held_files.rs` tiene ogni file con un secondo nome (hard link, senza copiare) finché git ha finito; se git fallisce
+dopo aver cominciato, i file tornano e quelli nuovi si tolgono.
+
+**Regola**: un `git apply` che scrive nel working tree passa da `held_files::hold`.
+
+Test: `tests/held_files.rs`.
+
+### 71. L'hook `post-checkout` gira anche per un ripristino (fase 2 del piano per radici, 25/12/2026)
+
+**git** (2.35.8–2.56): `git restore` e `git checkout -- <file>` fanno girare `post-checkout`, e il suo codice d'uscita diventa
+quello del comando, a file già scritti. Con i file divisi su più comandi, un hook che fallisce sempre li fa sembrare tutti falliti.
+
+**CtrlGit, prima**: *The Trash took the files to discard, then git failed*, con i file già tornati, e si fermava al primo gruppo.
+
+**Ora**: se l'hook c'è e un `git diff` dei file chiesti non trova più niente, il ripristino è fatto: va avanti e alla fine dice
+*The files were put back, but the post-checkout hook failed*. Se manca qualcosa dice quali file sono tornati e quali no.
+
+**Regola**: il codice d'uscita di un ripristino non dice se i file sono tornati: lo dicono i file.
+
+Test: `changes_discard__a_failed_post_checkout_is_still_a_discard` e i vicini in `tests/halfway.rs`.
+
+### 72. Un merge o un rebase già finito, che sembra ancora in corso (fase 2 del piano per radici, 26/12/2026)
+
+**git** (2.39–2.56): fatto il commit del merge, rimette l'autostash e solo dopo toglie `MERGE_HEAD`; spostato il ramo del rebase,
+rimette l'autostash, sposta i rami impilati e solo dopo toglie `rebase-merge/`. Ucciso lì, l'operazione sembra in corso: `git commit`
+fa un secondo commit di merge, con dentro le modifiche se in quell'attimo erano in stage; `git rebase --continue` dice *You must edit
+all merge conflicts*, poi *cannot lock ref … is at X but expected Y*, per sempre.
+
+**CtrlGit, prima**: *Continue* faceva lo stesso (39 volte su 200 un commit di troppo, 5 con il lavoro dell'utente).
+
+**Ora**: `ops/ended.rs` lo riconosce (i genitori di `HEAD` sono quelli di `MERGE_HEAD`; nessun passo rimasto e il ramo spostato dalla
+fine del rebase, lo dice il suo reflog) e fa ciò che restava: `--quit`, i rami impilati, le modifiche nei file una volta sola, o nella
+lista degli stash se ne era tornata solo una parte.
+
+**Regola**: un'operazione «in corso» può essere già fatta: prima di *Continue* si guarda dov'è il ramo.
+
+Test: `tests/ended.rs`, `operation_continue__e2e_a_merge_git_had_made_is_ended`.

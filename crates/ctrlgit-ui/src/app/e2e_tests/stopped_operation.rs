@@ -409,3 +409,153 @@ fn patch_apply__e2e_a_patch_git_could_not_apply_is_never_said_resolved() {
         }
     );
 }
+
+/// [`three_commits`] and a rebase of the last two onto another branch, git made to exit by a filter
+/// in the step that writes `two.txt` (`edit`: the todo list's `sed`): what *Cancel* leaves.
+fn cut_in_the_second(area: &Path, edit: &str) -> PathBuf {
+    let repo = three_commits(area);
+    git(&repo, &["branch", "topic"]);
+    git(&repo, &["checkout", "-q", "-b", "other", "HEAD~3"]);
+    commit(&repo, "elsewhere");
+    git(&repo, &["checkout", "-q", "topic"]);
+    fs::write(repo.join(".git/info/attributes"), "two.txt filter=held\n").unwrap();
+    git(&repo, &["config", "filter.held.clean", "cat"]);
+    git(&repo, &["config", "filter.held.required", "true"]);
+    git(&repo, &["config", "filter.held.smudge", "false"]);
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(&repo)
+        .args(["rebase", "-i", "other"])
+        .env("GIT_SEQUENCE_EDITOR", edit)
+        .output()
+        .unwrap();
+    assert!(!out.status.success(), "it was to stop");
+    git(&repo, &["config", "--remove-section", "filter.held"]);
+    fs::remove_file(repo.join(".git/info/attributes")).unwrap();
+    // As *Discard all* leaves it.
+    git(&repo, &["reset", "-q", "--hard"]);
+    git(&repo, &["clean", "-fdq"]);
+    fs::write(repo.join("notes.txt"), "a change of its own\n").unwrap();
+    repo
+}
+
+/// REBASE-2: the panel said *All conflicts resolved*, and *Continue Rebase* left the commit out.
+#[test]
+fn operation_continue__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again() {
+    run_isolated!(
+        "operation_continue__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again",
+        |area| {
+            let repo = cut_in_the_second(area, "true");
+            let two = git_stdout(&repo, &["rev-parse", "--short", "topic~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase", |app| operation(app) == Some("rebase"));
+            on_the_working_tree(&mut d);
+            let labels = d.visible_labels();
+            assert!(
+                d.has_text_starting_with(&format!(
+                    "Git was stopped while it was applying commit {two}"
+                )),
+                "{labels:?}"
+            );
+            assert!(
+                !d.has_text_starting_with("\u{E182} All conflicts resolved"),
+                "{labels:?}"
+            );
+
+            // Its message is its own: none to write.
+            assert_eq!(d.enabled("Continue Rebase"), Some(true), "{labels:?}");
+            d.click_label("Continue Rebase");
+            d.run_until("the end", |app| quiet(app) && operation(app).is_none());
+            assert_eq!(subjects(&repo), "three two one elsewhere base");
+        }
+    );
+}
+
+/// In a `squash` it can't be done again for sure: only *Abort* is there, and says so.
+#[test]
+fn operation_continue__e2e_is_off_where_a_rebase_cannot_go_on() {
+    run_isolated!(
+        "operation_continue__e2e_is_off_where_a_rebase_cannot_go_on",
+        |area| {
+            let repo = cut_in_the_second(area, "sed -i.bak 2s/^pick/squash/");
+            let mut d = Driver::open(&repo);
+            d.run_until("the rebase", |app| operation(app) == Some("rebase"));
+            on_the_working_tree(&mut d);
+            assert!(
+                d.has_text_starting_with("Git was stopped in the middle of a 'squash' step"),
+                "{:?}",
+                d.visible_labels()
+            );
+            d.app.inspector_state.operation_summary = "a title".to_string();
+            d.settle();
+            assert_eq!(d.enabled("Continue Rebase"), Some(false));
+            assert_eq!(d.enabled("Continue Rebase…"), Some(false), "the bar's");
+            assert_eq!(d.enabled("Abort Rebase"), Some(true));
+            assert_eq!(
+                crate::modals::command_palette::PaletteCommand::ContinueOperation
+                    .unavailable(&d.app.palette_context()),
+                Some(crate::inspector::operation_panel::NOTHING_TO_CONTINUE)
+            );
+        }
+    );
+}
+
+/// A merge git had made, stopped as it put the changes back: the panel says it, and ends it with no other
+/// commit and no message to write.
+#[test]
+fn operation_continue__e2e_a_merge_git_had_made_is_ended() {
+    run_isolated!(
+        "operation_continue__e2e_a_merge_git_had_made_is_ended",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "."]);
+            git(&repo, &["checkout", "-q", "-b", "side"]);
+            fs::write(repo.join("side.txt"), "side\n").unwrap();
+            git(&repo, &["add", "side.txt"]);
+            git(&repo, &["commit", "-qm", "side"]);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+            let merged = git_stdout(&repo, &["rev-parse", "HEAD"]);
+            let side = git_stdout(&repo, &["rev-parse", "side"]);
+            fs::write(repo.join(".git/MERGE_HEAD"), side).unwrap();
+            fs::write(repo.join(".git/MERGE_MSG"), "merged\n").unwrap();
+            fs::write(repo.join("a.txt"), "MINE\n").unwrap();
+            let stash = git_stdout(&repo, &["stash", "create"]);
+            git(&repo, &["checkout", "-q", "--", "a.txt"]);
+            git(&repo, &["update-ref", "MERGE_AUTOSTASH", stash.trim()]);
+            fs::write(repo.join("scratch.txt"), "untracked\n").unwrap();
+
+            let mut d = Driver::open(&repo);
+            d.run_until("the merge", |app| {
+                jobs_and_their_refresh_done(app)
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.operation.is_some())
+            });
+            d.settle();
+            assert!(
+                d.texts
+                    .iter()
+                    .any(|hit| hit.text.contains("Git had already done this merge")),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.enabled("Abort Merge"), Some(false));
+            d.click_label("End Merge");
+            d.run_until("the end", |app| {
+                jobs_and_their_refresh_done(app)
+                    && !app.git_action_running()
+                    && app
+                        .repo_state
+                        .as_ref()
+                        .is_some_and(|repo| repo.operation.is_none())
+            });
+            assert_eq!(git_stdout(&repo, &["rev-parse", "HEAD"]), merged);
+            assert_eq!(fs::read_to_string(repo.join("a.txt")).unwrap(), "MINE\n");
+            assert_eq!(git_stdout(&repo, &["stash", "list"]), "");
+        }
+    );
+}

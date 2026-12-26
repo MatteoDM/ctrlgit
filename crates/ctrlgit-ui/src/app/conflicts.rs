@@ -260,6 +260,31 @@ impl CtrlGitApp {
         }
     }
 
+    /// The state just read of a repository opened (`before` is another one's, or none) has first in
+    /// its stashes one a checkout made for the user's changes: the CtrlGit that made it was closed or
+    /// killed before it applied it again. Said once; applying it is the user's.
+    pub(super) fn note_left_autostash(
+        &mut self,
+        before: Option<&ctrlgit_core::types::RepoState>,
+        now: &ctrlgit_core::types::RepoState,
+    ) {
+        let Some(stash) = now
+            .stashes
+            .first()
+            .filter(|stash| ctrlgit_core::ops::is_checkout_autostash(&stash.message))
+        else {
+            return;
+        };
+        let opened = before.is_none_or(|before| before.root != now.root);
+        if self.autostashes_seen.insert(stash.hash.clone()) && opened {
+            self.status_after_refresh = Some(self.after_read(format!(
+                "A stash CtrlGit made for a checkout is still in the list, {} ({}): if your changes of \
+                 then are not in the files, apply it",
+                stash.r#ref, stash.message
+            )));
+        }
+    }
+
     /// Puts back the files set aside for a rebase in the repository [`Self::note_rebase_end`]
     /// noted, once nothing of CtrlGit's runs there: the action or job that ended a rebase puts
     /// them back itself and says what it kept, which a job queued behind it would cover with
@@ -277,6 +302,15 @@ impl CtrlGitApp {
             return;
         }
         self.put_back_due.remove(&root);
+        // A CtrlGit killed as it saved a file: said, never put back by itself, as the file may have
+        // been changed since.
+        if let Some(copy) = ctrlgit_core::whole_files::left(&root).first() {
+            self.status_after_refresh = Some(self.after_read(format!(
+                "CtrlGit was closed while it was writing a file, which may not be whole: a copy is \
+                 in '{}'. Delete it once you have looked",
+                copy.display()
+            )));
+        }
         if !ctrlgit_core::has_set_aside(&root) {
             return;
         }
@@ -353,7 +387,13 @@ impl CtrlGitApp {
         let half_made = crate::inspector::operation_panel::half_made(repo);
         let status = match conflict_count {
             _ if half_made => "under way, or interrupted".to_string(),
+            0 if crate::inspector::operation_panel::already_done(repo) => {
+                "done, still to be ended".to_string()
+            }
             0 if hook_stopped => "stopped by a hook".to_string(),
+            0 if let Some(commit) = crate::inspector::operation_panel::applied_again(repo) => {
+                format!("stopped while applying {commit}")
+            }
             0 if stopped_for_the_user => {
                 match repo
                     .operation_detail
@@ -387,7 +427,9 @@ impl CtrlGitApp {
             (Some((_, subtitle, _)), None) => format!("{subtitle} · {status}"),
             (None, _) => status,
         };
-        let tone = if conflict_count > 0 || hook_stopped || half_made {
+        let applied_again = crate::inspector::operation_panel::applied_again(repo)
+            .is_some_and(|_| repo.working.staged.is_empty());
+        let tone = if conflict_count > 0 || hook_stopped || half_made || applied_again {
             warning()
         } else {
             success()
@@ -451,6 +493,8 @@ impl CtrlGitApp {
                                         format!("{summary}\n\n{desc}")
                                     };
                                     self.continue_operation(kind, Some(message), false);
+                                } else if applied_again {
+                                    self.continue_operation(kind, None, false);
                                 } else {
                                     self.show_operation_panel_for_its_summary();
                                     self.set_status("Enter a commit summary in the panel to continue");

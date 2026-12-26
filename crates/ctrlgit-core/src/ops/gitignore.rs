@@ -119,7 +119,7 @@ pub fn add_patterns_to_gitignore(root: &str, patterns: &[String]) -> AppResult<(
     }
 
     if modified || !gitignore_path.exists() {
-        std::fs::write(&gitignore_path, content)?;
+        crate::whole_files::write(root, &gitignore_path, content.as_bytes())?;
     }
     Ok(())
 }

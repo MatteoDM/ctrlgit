@@ -187,12 +187,13 @@ fn open_walk(root: &str, path: &str) -> Result<(std::fs::File, std::fs::Metadata
 /// a link put in its place since nor a file outside reached through a folder swapped for a link
 /// (on Unix), and never a FIFO, which would block the thread until someone reads it (code review
 /// 2026-11-26, merge of wave 1, phase 6's remainder). Opened without truncating it: the caller
-/// truncates once it holds the file (`set_len(0)`). On Windows the last part is opened without
+/// goes through `whole_files::overwrite`, which never empties it. On Windows the last part is opened without
 /// following a link, as for reading.
 pub fn open_regular_file_within_to_write(root: &str, path: &str) -> Result<std::fs::File, Refusal> {
     let (full, walked) = metadata_within(root, path)?;
     let mut options = std::fs::OpenOptions::new();
-    options.write(true);
+    // Read too: what it held comes back when the write fails (`whole_files::overwrite`).
+    options.read(true).write(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
@@ -236,6 +237,7 @@ pub fn open_regular_file_within_to_write(root: &str, path: &str) -> Result<std::
         {
             let first = windows_file_id(&file);
             let again = std::fs::OpenOptions::new()
+                .read(true)
                 .write(true)
                 .open(&full)
                 .map_err(missing_or)?;

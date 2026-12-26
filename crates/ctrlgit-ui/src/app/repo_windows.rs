@@ -467,6 +467,7 @@ impl CtrlGitApp {
             hooks_off: _,
             last_push: _,
             put_back_due: _,
+            autostashes_seen: _,
             bisect_view_key: _,
             tab_to_replace: _,
             trust_check: _,

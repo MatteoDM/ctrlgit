@@ -2,6 +2,8 @@
 //! server): what Settings → Git LFS reads, Pull, and Prune keeping the retention period.
 //! Skipped where git-lfs is not installed.
 
+#![allow(non_snake_case)]
+
 mod common;
 
 use ctrlgit_core::lfs_pointer_oid;
@@ -250,4 +252,44 @@ fn an_lfs_pointer_is_recognised() {
         None
     );
     assert_eq!(lfs_pointer_oid(b"just a file"), None);
+}
+
+/// LFS-1: git LFS does not know what git's own autostash holds, so a prune deletes for good the only
+/// copy of the LFS files changed before a pull that stopped. Refused before git-lfs runs, so this
+/// needs none: from the worktree that stopped, and from any other of the repository.
+#[test]
+fn lfs_prune__waits_for_a_stopped_pull() {
+    let area = area();
+    let work = area.0.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    git(&work, &["config", "user.name", "CtrlGit Test"]);
+    git(&work, &["config", "user.email", "ctrlgit@example.invalid"]);
+    git(&work, &["commit", "-q", "--allow-empty", "-m", "base"]);
+    git(&work, &["worktree", "add", "-q", "../linked"]);
+    let linked = area.0.join("linked");
+    let refused = |root: &Path| {
+        let error = lfs_prune(&root.to_string_lossy(), 30);
+        match error {
+            Err(ctrlgit_core::AppError::Refused(why)) => {
+                assert!(why.starts_with("Nothing was pruned: "), "{why}");
+                true
+            }
+            _ => false,
+        }
+    };
+    assert!(!refused(&work), "nothing is set aside");
+
+    // As a pull stopped on a conflict, or stopped by an error, leaves them.
+    git(&work, &["update-ref", "MERGE_AUTOSTASH", "HEAD"]);
+    assert!(refused(&work));
+    assert!(refused(&linked), "the objects are of every worktree");
+    git(&work, &["update-ref", "-d", "MERGE_AUTOSTASH"]);
+    assert!(!refused(&work));
+
+    // A rebase, in the linked worktree.
+    let rebase = work.join(".git/worktrees/linked/rebase-merge");
+    std::fs::create_dir_all(&rebase).unwrap();
+    std::fs::write(rebase.join("autostash"), "0\n").unwrap();
+    assert!(refused(&work));
 }

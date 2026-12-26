@@ -1382,8 +1382,9 @@ fn run_interactive_rebase_as(
         skip_applied: false,
         fast_forward: fast_forwardable(steps, &stacked),
     };
-    let (result, kept) =
-        crate::ops::with_files_set_aside(root, &replay, || git_exec_env(root, &args, &env));
+    let (result, kept) = crate::ops::with_files_set_aside(root, &replay, || {
+        crate::ops::after_a_rebase(root, git_exec_env(root, &args, &env))
+    });
     let in_progress = || crate::git::gitdir::rebase_in_progress(Path::new(root));
     if let (Some(marker), Some(git_dir)) = (&marker, work_dir.parent())
         && in_progress()

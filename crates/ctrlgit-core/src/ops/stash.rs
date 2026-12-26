@@ -1,5 +1,6 @@
 //! The stash.
 
+use super::held_files::HELD;
 use super::*;
 
 pub fn stash_push(
@@ -1047,6 +1048,14 @@ fn undo_as_planned(root: &str, plan: StashApplyUndoPlan) -> AppResult<StashApply
     // back to the commit recorded and lose the work inside), each file given exactly.
     let mut guard = super::working_tree_guard::Guard::new(root);
     guard.plan_a_restore("HEAD", &going, "Nothing was undone")?;
+    // The guard looks at them for the bin only. Stopped halfway the undo has nothing left to undo: the
+    // conflict is gone from the index, and a file stays.
+    super::working_tree_guard::refuse_held_open(
+        root,
+        &going,
+        "Nothing was undone",
+        "the undo would stop at it halfway",
+    )?;
     let done = guard
         .bin_planned("Nothing was undone")
         .and_then(|()| undo_guarded(root, plan, &mut guard));
@@ -1227,12 +1236,23 @@ pub fn stash_apply_file(
 
     let added = !untracked && file.status.starts_with('A');
     let apply: &[&str] = if added {
-        &["apply", "--index", "-"]
+        &["-c", HELD, "apply", "--index", "-"]
     } else {
-        &["apply", "-"]
+        &["-c", HELD, "apply", "-"]
     };
-    let Err(error) = git_exec_stdin_raw(root, apply, &patch) else {
-        return Ok(false);
+    const NOTHING_DONE: &str = "Nothing was applied";
+    let paths: Vec<PathBuf> = std::iter::once(&file.path)
+        .chain(&file.old_path)
+        .map(PathBuf::from)
+        .collect();
+    let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
+    let error = match super::held_files::applying(&mut held, NOTHING_DONE, || {
+        git_exec_stdin_raw(root, apply, &patch)
+    }) {
+        Ok(_) => return Ok(false),
+        // The change applies to the file: it could not be written (a full disk).
+        Err(failed) if failed.had_begun => return Err(failed.error),
+        Err(failed) => failed.error,
     };
     // A new file has nothing to merge with: it already exists, or the index differs.
     if added || untracked {
@@ -1245,7 +1265,7 @@ pub fn stash_apply_file(
         root,
         super::patch::unmerged_paths(root).is_ok_and(|paths| paths.is_empty()),
     );
-    match git_exec_stdin_raw(root, &["apply", "--3way", "-"], &patch) {
+    match git_exec_stdin_raw(root, &["-c", HELD, "apply", "--3way", "-"], &patch) {
         Ok(_) => {
             if forget {
                 super::conflict::forget_old_resolutions(root);
@@ -1255,6 +1275,14 @@ pub fn stash_apply_file(
         Err(merge_error) => {
             let unmerged = git_exec(root, &["ls-files", "--unmerged", "--", &pathspecs[0]])?;
             if unmerged.trim().is_empty() {
+                let failed = super::held_files::applying(&mut held, NOTHING_DONE, || {
+                    Err::<(), _>(merge_error)
+                });
+                let merge_error = match failed {
+                    Err(failed) if failed.had_begun => return Err(failed.error),
+                    Err(failed) => failed.error,
+                    Ok(()) => return Ok(false),
+                };
                 Err(AppError::GitError(format!(
                     "The stashed changes of '{}' do not apply to the file as it is now. {merge_error}",
                     file.path

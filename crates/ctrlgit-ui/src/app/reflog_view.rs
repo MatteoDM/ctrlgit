@@ -15,12 +15,19 @@ pub const LOST_COMMITS: &str = "Lost commits";
 pub const LOST_SEARCH_UNFINISHED: &str =
     "The search did not finish, so nothing is listed. Reload to search again.";
 
+/// Said of a search in a repository git found damaged: it lists what git named.
+const MAY_BE_MISSING: &str = "but some may be missing";
+
+/// What such a search says when git named none, never that nothing is lost.
+fn nothing_lost_but(why: &str) -> String {
+    format!("None found, {MAY_BE_MISSING}: {why}")
+}
+
 /// A search for lost commits running on its thread, which `cancel` stops.
 #[derive(Debug, Clone)]
 pub struct LostRead {
     pub root: String,
-    pub rx:
-        crossbeam_channel::Receiver<ctrlgit_core::AppResult<Vec<ctrlgit_core::ops::LostCommit>>>,
+    pub rx: crossbeam_channel::Receiver<ctrlgit_core::AppResult<ctrlgit_core::ops::LostSearch>>,
     pub cancel: Arc<AtomicBool>,
 }
 
@@ -65,6 +72,8 @@ pub struct ReflogState {
     /// The last search for lost commits ended before it finished (stopped, or failed): the
     /// empty list says so, never that nothing is lost.
     pub lost_unfinished: bool,
+    /// Why the last search may have missed some (`LostSearch::incomplete`).
+    pub lost_incomplete: Option<String>,
 }
 
 impl ReflogState {
@@ -98,6 +107,7 @@ impl Default for ReflogState {
             loaded_key: None,
             lost: None,
             lost_unfinished: false,
+            lost_incomplete: None,
         }
     }
 }
@@ -208,6 +218,7 @@ impl CtrlGitApp {
         self.reflog_state.loaded_key = Some(key);
         self.reflog_state.stop_lost_search();
         self.reflog_state.lost_unfinished = false;
+        self.reflog_state.lost_incomplete = None;
         self.reflog_state.entries.clear();
         self.reflog_state.last_filter.clear();
         self.reflog_state.filtered_indices.clear();
@@ -264,9 +275,19 @@ impl CtrlGitApp {
                 self.reflog_state.lost_unfinished = true;
                 self.set_status(format!("Could not look for lost commits: {e}"));
             }
-            Ok(commits) => {
-                let count = commits.len();
-                self.show_reflog_entries(Ok(lost_entries(commits)));
+            Ok(found) => {
+                let count = found.commits.len();
+                self.show_reflog_entries(Ok(lost_entries(found.commits)));
+                self.reflog_state.lost_incomplete = found.incomplete;
+                if let Some(why) = self.reflog_state.lost_incomplete.as_deref() {
+                    let message = match count {
+                        0 => nothing_lost_but(why),
+                        1 => format!("Found 1 lost commit, {MAY_BE_MISSING}: {why}"),
+                        n => format!("Found {n} lost commits, {MAY_BE_MISSING}: {why}"),
+                    };
+                    self.set_status(message);
+                    return;
+                }
                 self.set_status(match count {
                     0 => "No lost commits: every commit is on a branch, a tag, a stash or a reflog"
                         .to_string(),
@@ -440,6 +461,8 @@ impl CtrlGitApp {
                                 ui.label(
                                     egui::RichText::new(if lost && self.reflog_state.lost_unfinished {
                                         "stopped".to_string()
+                                    } else if lost && self.reflog_state.lost_incomplete.is_some() {
+                                        format!("{total_count} lost, maybe more")
                                     } else if lost {
                                         format!("{total_count} lost")
                                     } else {
@@ -651,9 +674,14 @@ impl CtrlGitApp {
             if total_rows == 0 {
                 ui.add_space(30.0);
                 ui.vertical_centered(|ui| {
+                    let not_sure = (lost && self.reflog_state.entries.is_empty())
+                        .then(|| self.reflog_state.lost_incomplete.as_deref().map(nothing_lost_but))
+                        .flatten();
                     ui.label(
                         egui::RichText::new(if lost && self.reflog_state.lost.is_some() {
                             "Looking for commits nothing reaches any more…"
+                        } else if let Some(not_sure) = not_sure.as_deref() {
+                            not_sure
                         } else if lost && self.reflog_state.lost_unfinished {
                             LOST_SEARCH_UNFINISHED
                         } else if lost && self.reflog_state.entries.is_empty() {

@@ -273,7 +273,8 @@ Writes the Output over the working file and stages it, which marks the conflict 
   with its picks. Leaving the repository while it runs says *'<path>' is still being saved: if that fails, …*. A save
   confirmed (**Answers Not Reviewed**) while a side runs waits for it, in its repository only: showing another
   repository drops it with the merge tool.
-- **Refuses**: "No text conflict markers were detected; use the external editor and mark the file resolved"; "Review
+- **Refuses**: a write with no room left: *… No space left on device …. The file is as it was.*, still in conflict (rule
+  R9.9); "No text conflict markers were detected; use the external editor and mark the file resolved"; "Review
   each conflict section before saving this file"; "A conflict marker is left in the Output: remove it, or tick A or B
   to replace the text"; "Save: wait until '<job>' finishes" while another save, a side, *Mark resolved* or a restart
   runs; from the core: "Conflict markers remain in the working file; resolve them before staging.", and "'<path>' is
@@ -283,7 +284,8 @@ Writes the Output over the working file and stages it, which marks the conflict 
   on Disk**; for *Overwrite* with the bin on, "'<path>' could not go to the <bin>: …. Nothing was written".
 - **Settings**: `ctrlgit.editor.lineEnding`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `conflict.resolve`, `conflict.restart`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_save__e2e_reload_from_disk_shows_the_file_also_with_a_marker_left`,
+- **Tested by**: `crates/ctrlgit-core/tests/whole_files.rs::conflict_save__on_a_full_disk_leaves_the_conflict`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_save__e2e_reload_from_disk_shows_the_file_also_with_a_marker_left`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_opening_and_saving_a_conflict_runs_only_git_add`,
   `ctrlgit-ui/src/app/e2e_tests/conflicts.rs::e2e_merge_conflict_is_resolved_and_committed_from_the_conflicts_panel`,
   `ctrlgit-core/tests/test_conflict_ops.rs::edited_conflict_resolution_is_written_and_staged`,

@@ -227,7 +227,10 @@ impl LfsAction {
                         "LFS prune complete",
                     )
                 })
-                .map_err(|e| format!("LFS prune failed: {e}")),
+                .map_err(|e| match e {
+                    ctrlgit_core::AppError::Refused(why) => why,
+                    e => format!("LFS prune failed: {e}"),
+                }),
             Self::Pull => ops::lfs_pull(root)
                 .map(|out| said(out, "LFS pull completed", "LFS pull"))
                 .map_err(|e| format!("LFS pull failed: {e}")),

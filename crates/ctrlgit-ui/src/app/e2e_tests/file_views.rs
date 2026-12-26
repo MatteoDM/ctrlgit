@@ -708,3 +708,77 @@ fn diff_file_view__e2e_a_save_from_a_diff_drops_the_pictures_kept() {
         }
     );
 }
+
+/// EDITOR-3: a save with no room left cut the file, did not say so, and the next one laid it to
+/// another program. No room is the largest file this process may write (it is the test's own).
+#[cfg(unix)]
+#[test]
+fn diff_edit_file__e2e_a_save_with_no_room_keeps_the_file_and_the_text() {
+    run_isolated!(
+        "diff_edit_file__e2e_a_save_with_no_room_keeps_the_file_and_the_text",
+        |area| {
+            fn largest_file(bytes: libc::rlim_t) {
+                // SAFETY: plain values; the signal is ignored so that the write fails instead.
+                unsafe {
+                    libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                    let limit = libc::rlimit {
+                        rlim_cur: bytes,
+                        rlim_max: libc::RLIM_INFINITY,
+                    };
+                    assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+                }
+            }
+            let save = |d: &mut Driver| {
+                d.key(Key::S, Modifiers::COMMAND);
+                d.settle_until_still();
+            };
+            let repo = fixture_repo(area);
+            let work = "the work of the day\n".repeat(100);
+            fs::write(repo.join("dir/b.txt"), &work).unwrap();
+            let mut d = Driver::open(&repo);
+            d.app.open_file_in_editor("dir/b.txt".to_string());
+            d.settle_until_still();
+            let editor = d.app.editors.get_mut("dir/b.txt").expect("the editor");
+            editor.text.push_str(&"more\n".repeat(4000));
+
+            largest_file(8192);
+            save(&mut d);
+            largest_file(libc::RLIM_INFINITY);
+
+            let said = status_text(&d.app);
+            assert!(
+                said.starts_with("Could not save 'dir/b.txt': ")
+                    && said.ends_with("The file is as it was."),
+                "{said}"
+            );
+            assert_eq!(fs::read_to_string(repo.join("dir/b.txt")).unwrap(), work);
+            assert!(d.app.editors["dir/b.txt"].is_dirty(), "the text is kept");
+
+            save(&mut d);
+            assert!(
+                d.app.prompt_modal.is_none(),
+                "never another program's: {:?}",
+                d.visible_labels()
+            );
+            let saved = fs::read_to_string(repo.join("dir/b.txt")).unwrap();
+            assert!(saved.starts_with(&work) && saved.ends_with("more\n"));
+        }
+    );
+}
+
+#[test]
+fn diff_edit_file__e2e_the_copy_of_a_save_cut_by_a_crash_is_said_on_opening() {
+    run_isolated!(
+        "diff_edit_file__e2e_the_copy_of_a_save_cut_by_a_crash_is_said_on_opening",
+        |area| {
+            let repo = fixture_repo(area);
+            fs::create_dir_all(repo.join(".git/ctrlgit-saving")).unwrap();
+            fs::write(repo.join(".git/ctrlgit-saving/1-0-b.txt"), "whole\n").unwrap();
+            let mut d = Driver::open(&repo);
+            d.run_until("the message", |app| {
+                status_text(app).starts_with("CtrlGit was closed while it was writing a file")
+            });
+            assert!(status_text(&d.app).contains("1-0-b.txt"));
+        }
+    );
+}

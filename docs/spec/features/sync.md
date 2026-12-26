@@ -191,8 +191,18 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   stopped it. When the branch moved and the submodules were then not fetched, or not updated, their remote out of reach
   or *Cancel*: *Pulled. The submodules were not fetched: <message>*, *Pulled. The submodules were not updated:
   <message>*, never *failed* or *cancelled* (*Already up to date.* in place of *Pulled.* when nothing was new).
+  A pull that fails or is cancelled before it began (a file another program holds open, a filter that fails) with your
+  changes set aside by git: `git merge --quit`, or `git rebase --quit` for a rebase that never began, then the stash is
+  applied when the tracked files are as the last commit has them. Said first: *<label> failed: Your uncommitted changes
+  are back in the files.*, with the new files git had already written named (they stop the next pull), or *… Your
+  uncommitted changes are in the stash (its 'autostash' entry): discard what is left in the files, then apply it to have
+  them back.*; after a cancel, *<label> cancelled. Your uncommitted changes are back in the files.* Cancelled once the
+  branch had moved, in a `post-merge` hook: *Pulled, but Git was stopped before its end, as it ran a hook or put your
+  changes back.*
 - **Refuses**: palette: "This repository has no remote", "HEAD is not on a branch", "Finish or abort the operation in
-  progress first". Core, before anything is fetched, while an operation is stopped: *A git am is in progress: Continue or
+  progress first". Core, with changes an earlier pull or merge left aside (`stash.autostash-left`), which git up to 2.43
+  writes over: *Nothing was pulled: a pull or a merge was stopped here before, and your uncommitted changes of then are
+  still set aside, in no list. Put Them in the Stash List first (above the graph).* Core, before anything is fetched, while an operation is stopped: *A git am is in progress: Continue or
   Abort it first, then pull. Nothing was changed.* (git merges inside a stopped patch, whose *Continue* then commits the
   merge under its name; decision D32). Handler: "A Git operation is
   already running". The branch on screen at the click no longer checked out when the pull starts: *Nothing was pulled:
@@ -201,8 +211,17 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   submodule.recurse on. Pull with a merge instead.* (not for a commit that only takes a submodule away).
 - **Settings**: `ctrlgit.pull.mode` (`gitConfig`, `merge`, `rebase`, `ffOnly`), `ctrlgit.pull.autostash`,
   `ctrlgit.fetch.autoPrune`.
-- **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`.
-- **Tested by**: `crates/ctrlgit-core/tests/refused_merges.rs::sync_pull__a_merge_git_refuses_keeps_the_changes_of_an_assume_unchanged_file`,
+- **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`,
+  `stash.autostash-left`.
+- **Tested by**: `crates/ctrlgit-core/tests/hidden_autostash.rs::sync_pull__stopped_midway_puts_the_changes_back`,
+  `hidden_autostash.rs::sync_pull__stopped_midway_with_a_file_in_use_puts_them_in_the_stash_list`,
+  `hidden_autostash.rs::sync_pull__a_refusal_of_git_says_nothing_of_the_changes`,
+  `hidden_autostash.rs::sync_pull__cancelled_in_the_merge_puts_the_changes_back`,
+  `hidden_autostash.rs::sync_pull__cancelled_in_its_post_merge_hook_says_it_pulled`,
+  `crates/ctrlgit-core/tests/history_moves.rs::every_merge_pull_and_rebase_brings_back_the_changes_git_set_aside`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/hidden_autostash.rs::sync_pull__e2e_a_failed_pull_says_the_changes_are_back`,
+  `hidden_autostash.rs::sync_pull__e2e_a_cancelled_pull_says_the_changes_are_back`,
+  `crates/ctrlgit-core/tests/refused_merges.rs::sync_pull__a_merge_git_refuses_keeps_the_changes_of_an_assume_unchanged_file`,
   `refused_merges.rs::sync_pull__a_merge_commit_asked_for_by_pull_ff_is_looked_at_too`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::sync_pull__refuses_to_integrate_a_file_where_a_repository_is`,
   `crates/ctrlgit-core/tests/pull_config.rs::pull_follows_the_git_configuration_unless_a_mode_is_chosen`,
@@ -565,9 +584,11 @@ left.
   that may be in a hook of the repository (a commit, a merge, a pull, a rebase, a cherry-pick, a revert, `git am`, a
   checkout or a worktree where the repository has a hook that runs; a push where it has a `pre-push`) is interrupted
   first on Linux and macOS, as `Ctrl+C` does (SIGINT), and gets 10 seconds before SIGTERM: a hook that put the
-  unstaged changes aside (the pre-commit framework) puts them back then. What it had written is kept, everywhere. Then
+  unstaged changes aside (the pre-commit framework) puts them back then; a hook set in the settings
+  (`hook.<name>.command`) too. What it had written is kept, everywhere. Then
   only `index.lock` and `HEAD.lock` git left are removed: not one there before the command, not one another program
-  holds, not one found after a forced stop on Unix; a submodule's only after a command that updates submodules.
+  holds, not one found after a forced stop on Unix, not one born before a pull's fetch ended (a `git commit -a` waiting
+  for its editor in a terminal); a submodule's only after a command that updates submodules.
 - **Thread**: background; the window keeps drawing.
 - **Danger**: None. A checkout stopped while writing is `branch.cancelled-checkout`.
 - **Undo**: nothing to undo.
@@ -577,7 +598,9 @@ left.
   Console)*, with **Show Output** for a commit. A lock left is offered for removal 30 seconds later.
 - **Uses**: `branch.cancelled-checkout`, `operation.*`.
 - **Tested by**: `crates/ctrlgit-core/tests/cancelled_hooks.rs::commit_create__cancelled_in_a_hook_that_put_the_changes_aside_gives_them_back`,
+  `cancelled_hooks.rs::commit_create__cancelled_in_a_hook_of_the_settings_gives_the_changes_back`,
   `cancelled_hooks.rs::commit_create__cancelled_in_a_hook_keeps_what_it_wrote`,
+  `crates/ctrlgit-core/src/git/left_locks.rs::sync_cancel__a_lock_born_while_a_pull_fetched_is_never_removed`,
   `cancelled_hooks.rs::commit_create__cancelled_in_a_silent_hook_says_only_that`,
   `cancelled_hooks.rs::sync_push__cancelled_in_its_hook_gives_the_changes_back`,
   `cancelled_hooks.rs::sync_cancel__a_hook_that_ignores_the_interrupt_is_stopped_all_the_same`,

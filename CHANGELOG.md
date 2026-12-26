@@ -24,10 +24,49 @@ and stops if the section is missing.
   submodule then took commits off its branch.
 
 ### Added
+- **A note above the graph when a pull or a merge that was stopped left your uncommitted changes aside**, in no list: one of
+  a terminal's, or CtrlGit closed during one. **Put Them in the Stash List** brings them where you can apply them.
 - **Commit staged changes, stay here**, in the panel of a rebase stopped at an *Edit*: the way to split a commit without a
   terminal. *Continue Rebase* said it would commit those changes, then Git refused.
 
 ### Fixed
+- **Continue Rebase after Cancel no longer leaves a commit out.** When Git was stopped as it applied a commit, *Continue* went
+  on with the next one, said *completed*, and the commit was only in the Reflog. It now applies that commit again. Where
+  that is not safe (inside a squash, a fixup or a merge the rebase makes again) *Continue* and *Skip* are off, and *Abort*
+  goes back. *Continue* also said *completed* for a rebase stopped before its first commit, which had moved nothing.
+- **Discard Hunk, Apply Patch and Apply This File from Stash put every file back when Git fails halfway.** Git deletes the files
+  of a patch before it writes them: one it could not write, held open by another program or for want of room, took the
+  uncommitted changes of the ones after it with it.
+- **Put Back and Finish work after any checkout stopped halfway**: *Create & Check Out*, *Reset Local to Here* and a branch
+  from a stash too, where they did nothing or left Git's files. A checkout that fails on its own, not only by **Cancel**, asks
+  as well: tried again, it put Git's own files in a second stash.
+- **A checkout cancelled once Git had switched says so**, and names the stash your changes are in. It said only *Checkout
+  cancelled*. A stash left by a CtrlGit closed during a checkout is named when the repository opens.
+- **A discard whose `post-checkout` hook fails** says that the files are back. It said that Git had failed, and stopped
+  there with several files.
+- **A discard, a restore or a Hard Reset that stops part way** says which files were already put back, or that the branch has
+  not moved. A Trash on another disk that stopped inside a folder was said to have taken nothing.
+- **Delete Submodule and Sparse Checkout** wait for another Git at work before they begin: the first emptied the folder, then
+  failed; the second left the sparse checkout on with no folder.
+- **A Hard Reset to a commit Git refuses to write here** is refused before your changes go to the bin.
+- **Cancel** gives a hook set in Git's settings the time to put your changes back, as one of the hooks folder; and on Windows
+  a cancelled pull no longer takes away the lock of a commit whose editor waits in a terminal.
+- **Undo Stash Apply** on Windows, with the bin off, looks for files another program holds open before it begins.
+- **A `CHERRY_PICK_HEAD.lock` left by a cancelled cherry-pick**, over which Git refused every checkout, is offered for removal.
+- **Continue of a merge or a rebase Git had already done** only ends it. Git stopped as it put your changes back left it looking
+  in progress: *Continue* made a second merge commit, now and then with your uncommitted changes in it, or failed for good.
+- **A save or an export that fails leaves the file as it was**: with the disk full, the editor, the merge tool, *Add to
+  .gitignore*, *Export Patch* and *Save This Version As* cut the file already there, and the next save laid it to another program.
+  *Export Archive* with a mistyped revision emptied the archive it was to replace.
+- **A pull, a merge or a rebase that fails before it begins gives your uncommitted changes back**: a file another program
+  holds open, a filter that fails, **Cancel**. They go back in the files, or in the list of stashes when Git had already
+  changed some, and the message says which. Git had set them aside where no list shows them, and nothing said so.
+- **Abort Merge refused by Git** no longer makes the next one forget the changes the pull had set aside.
+- **A pull cancelled while its `post-merge` hook ran** says that it pulled. It said *cancelled*.
+- **Find dropped stashes** works again after the server renamed its default branch, and in a repository with a damaged
+  reference: it lists what Git found and says that some may be missing. It listed nothing.
+- **Pruning the Git LFS cache**, by hand or automatically, waits while a merge, a pull or a rebase that stopped has your
+  uncommitted changes set aside. It deleted the changed LFS files, and nothing else had them.
 - **Unstage All during a merge, a cherry-pick or a revert** takes the files out of the staging area and leaves the
   operation, its message and its conflicts as they were. It ended the operation without a word.
 - **Skip at a rebase's *Edit* stop** is off and says why. It kept the commit, threw your uncommitted changes away and said

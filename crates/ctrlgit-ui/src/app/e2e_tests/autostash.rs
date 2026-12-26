@@ -473,7 +473,10 @@ fn e2e_a_pull_reads_with_git_only_when_the_list_may_be_old() {
             let (mut d, _) = opened_for_the_pull(&me);
             let root = d.app.repo_root.clone();
 
-            // A refresh that answered just now, the window focused all along.
+            // A refresh that answered just now, the window focused all along. Waited for here: one the
+            // file watcher starts late (macOS) makes the list count as old while it runs.
+            d.app.refresh_state();
+            d.run_until("the list of changes", idle);
             d.app.working_read_at = Some(std::time::Instant::now());
             assert!(!d.app.shown_list_may_be_old(&root));
             ctrlgit_core::clear_git_command_log();

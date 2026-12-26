@@ -2922,6 +2922,7 @@ pub(super) fn dialog_title(m: &PromptModal) -> &'static str {
         PromptModal::EditSubmodule(_) => "Edit Submodule",
         PromptModal::DiscardSubmodule(_) => "Discard Submodule Changes",
         PromptModal::DeleteSubmodule(_) => "Delete Submodule",
+        PromptModal::CheckoutCancelled(form) if form.failed.is_some() => "Checkout Not Finished",
         PromptModal::CheckoutCancelled(_) => "Checkout Cancelled",
         PromptModal::RemoveWorktree(_) => "Remove Worktree",
         PromptModal::CreateBranch { .. } => "Create Branch",
@@ -5438,13 +5439,7 @@ Commits on your local branches will not be affected."
                         let valid = name_is_valid(ui, branch_name, NameOf::Branch, repo, None) & can_check_out(ui, repo);
                         stay_in_field(ui, &text_resp, valid);
                         if enter_submits(ui) && valid {
-                            let (branch, stash) = (branch_name.trim().to_string(), stash.clone());
-                            let follow_up = Some(JobFollowUp::Checkout { target: branch.clone() });
-                            *run = DialogRun::job(queue(format!("Creating '{branch}'"), follow_up, move |root| {
-                                branch_from_picked_stash(root, &branch, &stash)
-                                    .map(|_| format!("Created and checked out '{branch}' from {}", stash.named()))
-                                    .map_err(|e| format!("Could not create a branch from the stash: {e}"))
-                            }));
+                            *run = DialogRun::job(super::half_done::CheckingOut::branch_of_stash(branch_name, stash).job(false));
                             close = true;
                         }
                         ui.add_space(10.0);
@@ -5454,13 +5449,7 @@ Commits on your local branches will not be affected."
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                 if ui.add_enabled(valid, solid_button("Create Branch", Tone::Accent)).clicked() {
-                                    let (branch, stash) = (branch_name.trim().to_string(), stash.clone());
-                                    let follow_up = Some(JobFollowUp::Checkout { target: branch.clone() });
-                                    *run = DialogRun::job(queue(format!("Creating '{branch}'"), follow_up, move |root| {
-                                        branch_from_picked_stash(root, &branch, &stash)
-                                            .map(|_| format!("Created and checked out '{branch}' from {}", stash.named()))
-                                            .map_err(|e| format!("Could not create a branch from the stash: {e}"))
-                                    }));
+                                    *run = DialogRun::job(super::half_done::CheckingOut::branch_of_stash(branch_name, stash).job(false));
                                     close = true;
                                 }
                             });

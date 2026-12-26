@@ -908,12 +908,9 @@ fn may_be_in_a_hook(root: &Path, args: &[&str]) -> bool {
     };
     // The flag that stopped the command would stop the read too.
     let cancel = CANCEL.with(|current| current.borrow_mut().take());
-    let hooks = crate::hooks::active_hooks(root);
+    let may = crate::hooks::may_run(root, runs);
     CANCEL.with(|current| *current.borrow_mut() = cancel);
-    match runs {
-        Some(hook) => hooks.has(hook),
-        None => !hooks.is_empty(),
-    }
+    may
 }
 
 /// Stops a console program started from the GUI from opening its own console window on
@@ -1116,7 +1113,7 @@ fn git_run_within(
     };
     let mut child = match cmd.spawn() {
         Ok(child) => child,
-        Err(error) => return failed(format!("Failed to start git process: {error}")),
+        Err(error) => return failed(format!("{GIT_NOT_STARTED}: {error}")),
     };
     // Written on a thread of its own: git answers while it reads. It ends when git has read it
     // all or is gone.
@@ -1427,7 +1424,7 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
     let spawned = cmd.spawn().map_err(|e| {
-        let message = format!("Failed to start git process: {e}");
+        let message = format!("{GIT_NOT_STARTED}: {e}");
         log_git_command(
             repo_path,
             &str_args,
@@ -1509,6 +1506,9 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
         Err(AppError::GitError(stderr.trim().to_string()))
     }
 }
+
+/// Before the system's reason, when git could not be started at all.
+pub(crate) const GIT_NOT_STARTED: &str = "Failed to start git process";
 
 /// What a git command cancelled with [`cancellable`] fails with.
 pub(crate) const GIT_CANCELLED: &str = "Cancelled before it finished";
@@ -1614,6 +1614,20 @@ pub fn cancellable<T>(cancel: std::sync::Arc<AtomicBool>, f: impl FnOnce() -> T)
         }
     }
     let _restore = Restore(CANCEL.with(|current| current.borrow_mut().replace(cancel)));
+    f()
+}
+
+/// Runs `f` with the git commands of this thread out of the reach of the *Cancel* that may have
+/// stopped the one before them: what puts the user's work back after it.
+pub(crate) fn not_cancelled<T>(f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<std::sync::Arc<AtomicBool>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            let previous = self.0.take();
+            CANCEL.with(|current| *current.borrow_mut() = previous);
+        }
+    }
+    let _restore = Restore(CANCEL.with(|current| current.borrow_mut().take()));
     f()
 }
 
@@ -1782,9 +1796,9 @@ fn git_exec_raw<S: AsRef<str>>(
             false,
             None,
             "",
-            &format!("Failed to start git process: {}", e),
+            &format!("{GIT_NOT_STARTED}: {e}"),
         );
-        AppError::GitError(format!("Failed to start git process: {}", e))
+        AppError::GitError(format!("{GIT_NOT_STARTED}: {e}"))
     })?;
 
     // Only a command that can be cancelled is ever stopped.

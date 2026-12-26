@@ -203,7 +203,7 @@ pub(crate) struct Picking {
 /// What the UI does after a local Git job succeeds.
 pub enum JobFollowUp {
     /// Update submodules if configured, as after any checkout.
-    Checkout { target: String },
+    Checkout(half_done::CheckingOut),
     /// Reload the diff of the file being edited; close it when nothing is left.
     ReloadDiff {
         file: FileChange,
@@ -415,52 +415,26 @@ fn create_branch_job(name: &str, at: &str, checkout: bool, autostash: bool) -> O
         return queue(format!("Creating '{name}'"), None, move |root| {
             create_branch(root, &name, &at, false)
                 .map(|()| format!("Created '{name}'"))
-                .map_err(|e| failed("Error", e))
+                .map_err(|e| failed(&format!("Could not create '{name}'"), e))
         });
     }
-    let follow_up = Some(JobFollowUp::Checkout {
-        target: name.clone(),
-    });
-    queue(format!("Creating '{name}'"), follow_up, move |root| {
-        let create = || create_branch(root, &name, &at, true);
-        let note = if autostash {
-            checkout_with_autostash(root, &name, create).map(|((), note)| note)
-        } else {
-            create().map(|()| None)
-        }
-        .map_err(|e| failed("Error", e))?;
-        Ok(match note {
-            Some(note) => format!("Created and checked out '{name}'; {note}"),
-            None => format!("Created and checked out '{name}'"),
-        })
-    })
+    let what = half_done::CheckingOut {
+        target: name,
+        how: half_done::How::Create { at },
+    };
+    what.job(autostash)
 }
 
 /// Checks out the local branch of `remote_branch` and resets it there ("Reset Local to Here"),
 /// with the configured autostash.
 fn reset_local_to_remote_job(remote_branch: &str, autostash: bool) -> Option<QueuedJob> {
-    let remote_branch = remote_branch.to_string();
-    let follow_up = Some(JobFollowUp::Checkout {
-        target: local_name_of_remote_branch(&remote_branch).to_string(),
-    });
-    queue(
-        format!("Resetting local branch to '{remote_branch}'"),
-        follow_up,
-        move |root| {
-            let reset = || reset_branch_to_remote(root, &remote_branch);
-            if autostash {
-                checkout_with_autostash(root, &remote_branch, reset).map(|(message, note)| {
-                    match note {
-                        Some(note) => format!("{message}; {note}"),
-                        None => message,
-                    }
-                })
-            } else {
-                reset()
-            }
-            .map_err(|e| failed("Reset failed", e))
+    let what = half_done::CheckingOut {
+        target: local_name_of_remote_branch(remote_branch).to_string(),
+        how: half_done::How::ResetTo {
+            remote: remote_branch.to_string(),
         },
-    )
+    };
+    what.job(autostash)
 }
 
 /// `git stash push` with the Stash Changes dialog's options, on the local Git worker.
@@ -1358,6 +1332,9 @@ pub struct CtrlGitApp {
     /// set aside for a rebase may wait to be put back (`conflicts::settle_put_back`): each
     /// checked once it is shown and nothing of CtrlGit's runs there.
     put_back_due: std::collections::HashSet<String>,
+    /// The autostashes of a checkout seen first in a list of stashes: one there when its repository
+    /// is opened was left by a CtrlGit closed halfway, and is said once (`note_left_autostash`).
+    autostashes_seen: std::collections::HashSet<String>,
 
     pub folder_pick_tx: crossbeam_channel::Sender<PathBuf>,
     pub folder_pick_rx: crossbeam_channel::Receiver<PathBuf>,
@@ -1970,6 +1947,7 @@ impl CtrlGitApp {
             push_without_hooks_next: None,
             half_done_due: false,
             put_back_due: std::collections::HashSet::new(),
+            autostashes_seen: std::collections::HashSet::new(),
 
             folder_pick_tx,
             folder_pick_rx,
@@ -5006,7 +4984,7 @@ impl CtrlGitApp {
     /// Runs what a successful local job asks for.
     fn after_local_job(&mut self, follow_up: JobFollowUp) {
         match follow_up {
-            JobFollowUp::Checkout { target } => self.update_submodules_after_checkout(&target),
+            JobFollowUp::Checkout(what) => self.update_submodules_after_checkout(&what.target),
             JobFollowUp::DeleteBranch { .. } => {}
             JobFollowUp::RenameBranch { old, new } => {
                 if self.muted_branches.remove(&old) {
@@ -5466,11 +5444,18 @@ impl CtrlGitApp {
                 && repo.branches.iter().any(|b| b.name == branch_or_ref)
         });
         if local_branch {
-            self.queue_local_job_in(root, &label, Some(JobFollowUp::Checkout { target }), job);
+            self.queue_local_job_in(
+                root,
+                &label,
+                Some(JobFollowUp::Checkout(half_done::CheckingOut::switch(
+                    target,
+                ))),
+                job,
+            );
             return;
         }
         let run = git_autostash::GitAutostashRun {
-            checkout: Some(target.clone()),
+            checkout: Some(half_done::CheckingOut::switch(target.clone())),
             ..git_autostash::GitAutostashRun::when(
                 git_autostash::Autostashes::Checkout { target },
                 label,
@@ -6999,9 +6984,17 @@ fn cancelled_message(message: String) -> String {
 /// Before what a cancelled command had written, in its status ([`with_what_it_wrote`]).
 const HAD_WRITTEN: &str = ". Before it stopped it wrote: ";
 
+/// Before what became of the changes git had set aside for a cancelled command
+/// (`ops::note_of`), in its status.
+const SET_ASIDE_NOTE: &str = ". ";
+
 /// `cancelled` ("Commit cancelled") with the line of `error` that says where a hook, or git, had
 /// put the user's changes (`exec::written_before_cancel`), and where the rest is.
 fn with_what_it_wrote(cancelled: String, error: &str) -> String {
+    // What CtrlGit did with the changes git had set aside, instead of git's word that it had.
+    if let Some(note) = ctrlgit_core::ops::note_of(error) {
+        return format!("{cancelled}{SET_ASIDE_NOTE}{note}");
+    }
     match ctrlgit_core::git::exec::written_before_cancel(error) {
         Some(line) => format!("{cancelled}{HAD_WRITTEN}{line} (all of it in the Git Console)"),
         None => cancelled,
@@ -8250,7 +8243,7 @@ mod tests {
             .expect("checkout result");
         assert_eq!(result.as_deref(), Ok("Checked out 'topic'"));
         assert!(
-            matches!(follow_up, Some(JobFollowUp::Checkout { ref target }) if target == "topic")
+            matches!(follow_up, Some(JobFollowUp::Checkout(ref what)) if what.target == "topic")
         );
         assert_eq!(
             git_exec(&repo, &["branch", "--show-current"])
@@ -8388,6 +8381,7 @@ mod git_view;
 mod graph_search;
 mod graph_tab;
 mod half_done;
+mod hidden_autostash;
 mod hooks;
 mod large_repo;
 mod latest;

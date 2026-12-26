@@ -592,7 +592,7 @@ its clone only when asked.
 - **Refuses**: **Delete Submodule** off while `.gitmodules` has unstaged changes (*Stage .gitmodules first: git rm
   refuses to delete a submodule while it has changes that are not staged*), with **Stage .gitmodules**; from the core:
   *Submodule '<path>' was not deleted: .gitmodules has changes that are not staged, which git rm would refuse after
-  its folder is emptied. Stage or discard them first.*; a clone that cannot be deleted safely is named and kept. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (`ops::bin_read`; a read that fails keeps the button off too) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns **Delete Submodule** off (its work, and its clone when deleted with it).
+  its folder is emptied. Stage or discard them first.*, and the same over another git's `index.lock`; a clone that cannot be deleted safely is named and kept. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (`ops::bin_read`; a read that fails keeps the button off too) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns **Delete Submodule** off (its work, and its clone when deleted with it).
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `submodule.deinit`.
 - **Tested by**: `crates/ctrlgit-core/tests/submodule_management.rs::delete_removes_the_submodule_and_its_clone_only_when_asked`,
@@ -604,7 +604,8 @@ its clone only when asked.
   `submodule_management.rs::a_submodule_never_checked_out_is_deleted_too`,
   `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_delete_submodule_takes_it_out_and_stages_the_change`,
   `submodules.rs::e2e_deleting_a_submodule_set_to_ignore_its_changes_still_says_what_is_lost`,
-  `crates/ctrlgit-core/tests/discard_to_trash.rs::submodule_delete__names_and_bins_an_embedded_repository_and_one_in_a_tracked_folder`.
+  `crates/ctrlgit-core/tests/discard_to_trash.rs::submodule_delete__names_and_bins_an_embedded_repository_and_one_in_a_tracked_folder`,
+  `crates/ctrlgit-core/tests/halfway.rs::submodule_delete__a_lock_stops_it_before_the_folder_is_emptied`.
 
 Acceptance:
 

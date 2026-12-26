@@ -297,12 +297,15 @@ impl CtrlGitApp {
             let result = result.map_err(cancelled_message);
             let cancelled = result.as_ref().err().cloned().unwrap_or_default();
             // What was left is said after "… cancelled" alone.
-            let cancelled = match cancelled.split_once(HAD_WRITTEN) {
+            let cancelled = match cancelled
+                .split_once(HAD_WRITTEN)
+                .or_else(|| cancelled.split_once(SET_ASIDE_NOTE))
+            {
                 Some((cancelled, _)) => cancelled.to_string(),
                 None => cancelled,
             };
             let checkout = match &follow_up {
-                Some(JobFollowUp::Checkout { target }) => Some(target.as_str()),
+                Some(JobFollowUp::Checkout(what)) => Some(what),
                 _ => None,
             };
             self.writes_ended(&root, stopped.as_deref(), &cancelled, checkout);
@@ -507,7 +510,7 @@ impl CtrlGitApp {
                 }
                 // HEAD moved but files were left behind: said as a failure, and the submodules
                 // follow the commit checked out as after any checkout.
-                (Err(message), Some(follow_up @ JobFollowUp::Checkout { .. }))
+                (Err(message), Some(follow_up @ JobFollowUp::Checkout(_)))
                     if ctrlgit_core::ops::is_partly_done(&message) =>
                 {
                     self.note_post_checkout_failure(&root, &message);
@@ -1050,6 +1053,7 @@ impl CtrlGitApp {
                 self.settle_hook_notes(&new_state);
                 let before = self.repo_state.take();
                 self.note_rebase_end(before.as_ref(), &new_state);
+                self.note_left_autostash(before.as_ref(), &new_state);
                 self.repo_state = before;
                 if let Some(solo) = self.solo_ref.clone() {
                     if !crate::branch_menu::branch_ref_exists(&new_state, &solo) {

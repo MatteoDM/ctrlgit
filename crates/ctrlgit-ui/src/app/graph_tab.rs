@@ -549,6 +549,7 @@ impl CtrlGitApp {
             self.render_config_file_banner(ui);
             self.render_speedup_note(ui);
             self.render_git_view_note(ui);
+            self.render_hidden_autostash_note(ui);
             self.render_operation_banner(ui);
             self.render_hook_banner(ui);
             self.render_bisect_banner(ui);

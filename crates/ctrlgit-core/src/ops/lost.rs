@@ -2,6 +2,7 @@
 //! once its reflog expired, found with `git fsck` and brought back as a branch or a stash.
 
 use super::*;
+use crate::git::exec::GIT_NOT_STARTED;
 
 /// A commit no branch, tag, stash or reflog reaches (a "dangling" one: the tip of what was
 /// lost, whose history comes with it).
@@ -18,27 +19,51 @@ pub struct LostCommit {
     pub stash: bool,
 }
 
+/// What a search for lost commits found.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct LostSearch {
+    /// Newest first.
+    pub commits: Vec<LostCommit>,
+    /// Why some may be missing: git found the repository damaged, in its words (the first of
+    /// them). It names what it found all the same, unless the damage stopped it.
+    pub incomplete: Option<String>,
+}
+
 /// The commits `git fsck` finds dangling, newest first. `--connectivity-only` reads no file's
 /// content, so it costs a walk of the history rather than of every object; on a very large
 /// repository it still takes a while, and `cancel` stops it. Commits a reflog still holds are
 /// not lost: the Reflog Explorer lists them.
-pub fn lost_commits(root: &str, cancel: &AtomicBool) -> AppResult<Vec<LostCommit>> {
+///
+/// git exits with an error for any damage, a branch's file emptied by a power cut or an `origin/HEAD`
+/// whose branch the server renamed, after it has named the dangling commits (2.35 to 2.56): what it
+/// named is kept, and [`LostSearch::incomplete`] says why there may be more.
+pub fn lost_commits(root: &str, cancel: &AtomicBool) -> AppResult<LostSearch> {
     let mut output = Vec::new();
-    git_exec_stream(
+    let ran = git_exec_stream(
         root,
         &["fsck", "--connectivity-only", "--no-progress", "--dangling"],
         &[],
         cancel,
         &mut |bytes| output.extend_from_slice(bytes),
-    )?;
+    );
     if cancel.load(Ordering::Relaxed) {
         return Err(AppError::General(
             crate::git::exec::GIT_CANCELLED.to_string(),
         ));
     }
+    let incomplete = match ran {
+        Ok(()) => None,
+        Err(AppError::GitError(said)) if !said.starts_with(GIT_NOT_STARTED) => {
+            Some(damage_said(&said))
+        }
+        Err(error) => return Err(error),
+    };
     let hashes = parse_dangling_commits(&String::from_utf8_lossy(&output));
     if hashes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(LostSearch {
+            commits: Vec::new(),
+            incomplete,
+        });
     }
     let mut commits = describe_commits(root, &hashes)?;
     let index_commits: Vec<String> = commits
@@ -58,7 +83,35 @@ pub fn lost_commits(root: &str, cancel: &AtomicBool) -> AppResult<Vec<LostCommit
         }
     }
     commits.sort_by(|a, b| b.date.cmp(&a.date).then_with(|| a.hash.cmp(&b.hash)));
-    Ok(commits)
+    Ok(LostSearch {
+        commits,
+        incomplete,
+    })
+}
+
+/// The first line of what `git fsck` said of the damage, and the command that repairs the common
+/// one: the server renamed its default branch, and `refs/remotes/<remote>/HEAD` names the old one.
+fn damage_said(said: &str) -> String {
+    let first = said
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty())
+        .unwrap_or_default();
+    let first = first
+        .strip_prefix("error: ")
+        .or_else(|| first.strip_prefix("fatal: "))
+        .unwrap_or(first);
+    let remote = first
+        .strip_prefix("refs/remotes/")
+        .and_then(|rest| rest.split_once("/HEAD: "))
+        .map(|(remote, _)| remote);
+    match remote {
+        Some(remote) => format!(
+            "refs/remotes/{remote}/HEAD names a branch that is gone (git remote set-head {remote} \
+             --auto repairs it)"
+        ),
+        None => first.to_string(),
+    }
 }
 
 /// The commits of `git fsck`'s "dangling commit <id>" lines (blobs and trees left out).

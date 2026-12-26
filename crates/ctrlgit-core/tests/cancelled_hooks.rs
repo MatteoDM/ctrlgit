@@ -169,6 +169,31 @@ fn commit_create__cancelled_in_a_hook_that_put_the_changes_aside_gives_them_back
     eprintln!("the real pre-commit: cancelled in {took:?}, {error}");
 }
 
+/// V5C-4: a hook set in the settings (`hook.<name>.command`, Git 2.54 and later) is interrupted and
+/// waited for as one of the hooks folder.
+#[cfg(unix)]
+#[test]
+fn commit_create__cancelled_in_a_hook_of_the_settings_gives_the_changes_back() {
+    let repo = Repo::new();
+    let script = repo.0.join(".git/aside.sh");
+    common::write_executable(&script, format!("#!/bin/sh\n{}\n", puts_changes_aside(3)));
+    repo.git(&["config", "hook.aside.command", script.to_str().unwrap()]);
+    repo.git(&["config", "hook.aside.event", "pre-commit"]);
+    // Git 2.54 and later run it.
+    let listed = common::git()
+        .args(["hook", "list", "pre-commit"])
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    if !String::from_utf8_lossy(&listed.stdout).contains("aside") {
+        eprintln!("this git runs no hook of the settings");
+        return;
+    }
+    let (error, _) = repo.cancelled(commit);
+    assert!(is_cancelled(&error), "{error}");
+    assert!(repo.keeps_the_work(), "{error}");
+}
+
 /// Where the hook gets no chance to put them back (Windows), or does not: the line that names the
 /// patch is in the error, and everything it wrote in the log the Git Console shows.
 #[test]

@@ -217,7 +217,9 @@ staged stays staged.
 - **Undo**: none (`Ctrl+Z` does not undo a discard); the files are taken back from the Recycle Bin / Trash.
 - **After**: *Discarded N file(s)* or *Discarded the unstaged changes of N file(s)*, with *(in the Trash)* only when
   the bin took something; a file still listed is named in red (*Not discarded: git reported no error, but …*); the diff
-  shown closes.
+  shown closes. A `post-checkout` hook that fails, which git runs for a restore too, does not undo it: *The files were put
+  back, but the post-checkout hook failed. The hook said: …*. A restore that stops part way names what it had put back:
+  *'a.txt' was already put back, not 'b.bin': <git's error>*.
 - **Refuses**: the confirmation re-reads before the first command: *"Nothing was discarded: the working tree changed
   since the question. …"*; a folder that is a Git repository of its own is refused before git runs (the question says
   *"… CtrlGit does not delete repositories, so this discard can't run…"*); a file in conflict or a name not valid
@@ -226,7 +228,8 @@ staged stays staged.
   from moving, deleting or replacing it, and the <bin> would take the files before it and stop there. Close it (or
   the program), then try again."*, before the bin takes anything; a bin that refuses stops git from running (on Windows
   a file named as a device, `aux.txt`, before any file goes; on Linux a symbolic link when the Trash is on another
-  file system, before any file goes too); a list holding only
+  file system, before any file goes too; one on another disk that stops inside a folder names the files it had taken, and
+  where their copies are); a list holding only
   submodules with work inside: *"Nothing was discarded: the changes listed are inside submodules. Discard Submodule
   Changes (a submodule's row, or its menu in the sidebar) shows and discards them"*.
 - **Settings**: `ctrlgit.confirm.discardFiles`, `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
@@ -245,7 +248,10 @@ staged stays staged.
   `tests/discard_invariants_generated.rs::the_seeds_of_the_classes_fixed_stay_fixed`,
   `tests/discard_to_trash.rs::changes_discard__a_file_held_open_refuses_before_the_bin_takes_anything` (Windows),
   `ctrlgit-core/src/trash.rs::changes_discard__a_name_the_shell_could_mistake_moves_nothing` (Windows),
-  `ctrlgit-core/src/trash.rs::changes_discard__links_go_to_the_trash_before_the_files` (Linux).
+  `ctrlgit-core/src/trash.rs::changes_discard__links_go_to_the_trash_before_the_files` (Linux),
+  `tests/halfway.rs::changes_discard__a_failed_post_checkout_is_still_a_discard`,
+  `tests/halfway.rs::changes_discard__a_failure_of_gits_is_not_put_on_the_hook`,
+  `ops/working_tree_guard.rs::changes_discard_all__a_bin_that_stops_inside_a_folder_names_what_it_took`.
 
 Acceptance:
 
@@ -419,13 +425,15 @@ Throws away only the selected lines (or one hunk) of the working-tree file.
 - **Danger**: Destructive, because the lines are lost and not moved to the bin; `ctrlgit.confirm.discardSelectedLines`.
 - **Undo**: none.
 - **After**: *Discarded selected changes in <path>* / *Discarded hunk in <path>*; the diff is read again.
-- **Refuses**: a hunk that shows bytes that are not UTF-8, as `changes.stage-lines`; *"No valid changes selected to
+- **Refuses**: when git fails once it has begun to write the file (a filter that fails, a full disk): *Nothing was
+  discarded, and every file is as it was. <git's error>* (`ops::held_files`). a hunk that shows bytes that are not UTF-8, as `changes.stage-lines`; *"No valid changes selected to
   discard"*; a submodule's or embedded repository's commit line: *"Nothing was discarded: '<path>' is a repository
   recorded at a commit (a submodule, or an embedded repository), and its change is the commit it is at, not lines.
   …"*; git's error as *Discard selected failed: …*.
 - **Settings**: `ctrlgit.confirm.discardSelectedLines`.
 - **Uses**: `changes.selected-patch`.
-- **Tested by**: `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
+- **Tested by**: `ctrlgit-core/tests/held_files.rs::changes_discard_hunk__a_failed_filter_keeps_the_file`,
+  `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
   `tests/ops_workflows_e2e.rs::lines_that_look_like_file_headers_are_staged_and_discarded_like_the_others`,
   `src/ops/tests.rs::test_build_selected_patch_discard_partial`,
   `src/ops/tests.rs::test_live_selected_patch_operations`.
@@ -543,7 +551,8 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   `app/e2e_tests/restore.rs::e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first`,
   `tests/bin_read.rs::changes_restore_file__the_bin_read_says_its_refusal_before_the_restore`,
   `app/e2e_tests/bin_refusals.rs::changes_restore_file__e2e_a_bin_that_would_not_keep_the_file_is_said_before_the_click`,
-  `crates/ctrlgit-core/tests/branch_ops.rs::changes_restore_file__take_file_from_a_branch_beside_a_tag_of_its_name_takes_the_branchs`.
+  `crates/ctrlgit-core/tests/branch_ops.rs::changes_restore_file__take_file_from_a_branch_beside_a_tag_of_its_name_takes_the_branchs`,
+  `tests/halfway.rs::changes_restore_file__one_that_stops_names_the_files_already_replaced`.
 
 Acceptance:
 

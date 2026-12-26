@@ -36,6 +36,53 @@ const COMMANDS: &[&str] = &[
     "read-tree",
 ];
 
+/// What brings back the changes git set aside for a merge, a pull or a rebase that failed before it
+/// began (`ops/hidden_autostash.rs`): the function that runs one calls it.
+const BROUGHT_BACK: &[&str] = &[
+    "with_the_changes_back(",
+    "after_a_rebase(",
+    "keeping_the_autostash(",
+];
+
+/// `(file, function, why)`: a merge, a pull or a rebase written with none of [`BROUGHT_BACK`].
+const NOT_BROUGHT_BACK: &[(&str, &str, &str)] = &[
+    (
+        "ops/ended.rs",
+        "clean_up",
+        "`--quit` of one git had done, which puts them back itself",
+    ),
+    (
+        "ops/hidden_autostash.rs",
+        "list_the_autostash",
+        "`merge --quit`: puts them in the list",
+    ),
+    (
+        "ops/hidden_autostash.rs",
+        "bring_back",
+        "`merge --quit`: what brings them back",
+    ),
+    (
+        "ops/hidden_autostash.rs",
+        "end_a_rebase_never_begun",
+        "`rebase --quit`: what brings them back",
+    ),
+    (
+        "ops/operation.rs",
+        "end_half_made_rebase",
+        "`rebase --quit`, which puts them in the list, and says so",
+    ),
+    (
+        "ops/pull_steps.rs",
+        "in_steps",
+        "the steps of `run_pull`, which brings them back",
+    ),
+    (
+        "ops/remote.rs",
+        "pull_args",
+        "the arguments alone: `run_pull` runs them",
+    ),
+];
+
 const CHECKS: &[&str] = &[
     "refuse_during_an_operation(",
     "refuse_a_stash_during_an_operation(",
@@ -89,6 +136,54 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
     ),
     ("ops/operation.rs", "merge_abort", 1, "*Abort* of a merge"),
     (
+        "ops/hidden_autostash.rs",
+        "list_the_autostash",
+        1,
+        "`merge --quit`, refused with a merge in progress",
+    ),
+    (
+        "ops/hidden_autostash.rs",
+        "bring_back",
+        1,
+        "`merge --quit` of a merge that never began",
+    ),
+    (
+        "ops/operation.rs",
+        "go_on_from_where_it_was_cut",
+        1,
+        "part of *Continue*: deletes the `CHERRY_PICK_HEAD` of the commit to apply again",
+    ),
+    (
+        "ops/ended.rs",
+        "clean_up",
+        2,
+        "part of *Continue*: `--quit` of a merge or a rebase git had done",
+    ),
+    (
+        "ops/ended.rs",
+        "move_the_stacked_branches",
+        1,
+        "part of *Continue* of a rebase git had done: where git was to move them",
+    ),
+    (
+        "ops/branch.rs",
+        "already_in_the_files",
+        1,
+        "takes the files of an autostash off the index, as git does once it applied it",
+    ),
+    (
+        "ops/hidden_autostash.rs",
+        "keeping_the_autostash",
+        1,
+        "part of *Abort*: the autostash git forgot, where the merge finds it",
+    ),
+    (
+        "ops/hidden_autostash.rs",
+        "end_a_rebase_never_begun",
+        1,
+        "`rebase --quit` of a rebase that never began",
+    ),
+    (
         "ops/working_tree_guard.rs",
         "run_guarded",
         3,
@@ -117,7 +212,7 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
     (
         "ops/branch.rs",
         "switched_to",
-        3,
+        4,
         "inside `checkout`, which checks first",
     ),
     (
@@ -450,4 +545,63 @@ fn every_command_that_moves_the_history_goes_through_the_check_of_a_stopped_oper
         problems.join("\n")
     );
     assert_eq!(checked_seen, CHECKED.len());
+}
+
+/// A new merge, pull or rebase that forgets the changes git had set aside leaves them where nothing
+/// shows them (phase 2 of the plan by roots, cause A). It says that the function calls what brings
+/// them back, not that it does so on every way out: `tests/hidden_autostash.rs` does that.
+#[test]
+fn every_merge_pull_and_rebase_brings_back_the_changes_git_set_aside() {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut files = Vec::new();
+    rust_files(&sources, &mut files);
+    files.sort();
+    let mut problems = Vec::new();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut brought_back = 0;
+    for file in files {
+        let name = file
+            .strip_prefix(&sources)
+            .unwrap()
+            .to_string_lossy()
+            .replace('\\', "/");
+        let stem = file.file_stem().unwrap().to_string_lossy().into_owned();
+        if stem == "tests" || stem.ends_with("_tests") || stem == "test_isolation" {
+            continue;
+        }
+        let code = code_of(&std::fs::read_to_string(&file).expect("read a source"));
+        let functions = functions(&code);
+        for (at, command) in commands(&code) {
+            if !["merge", "pull", "rebase"].contains(&command) {
+                continue;
+            }
+            let index = functions.partition_point(|(start, _)| *start <= at);
+            let function = index
+                .checked_sub(1)
+                .map_or_else(String::new, |index| functions[index].1.clone());
+            let body = function_around(&code, at);
+            if BROUGHT_BACK.iter().any(|call| body.contains(call)) {
+                brought_back += 1;
+            } else if NOT_BROUGHT_BACK
+                .iter()
+                .any(|(in_file, in_function, _)| *in_file == name && *in_function == function)
+            {
+                seen.insert((name.clone(), function));
+            } else {
+                problems.push(format!("{name}: `git {command}` in `{function}`"));
+            }
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "run through `hidden_autostash::with_the_changes_back` (or `after_a_rebase`), or listed in \
+         NOT_BROUGHT_BACK with the reason:\n{}",
+        problems.join("\n")
+    );
+    assert_eq!(
+        seen.len(),
+        NOT_BROUGHT_BACK.len(),
+        "an exception that is no longer one: {seen:?}"
+    );
+    assert!(brought_back >= 4, "{brought_back}");
 }

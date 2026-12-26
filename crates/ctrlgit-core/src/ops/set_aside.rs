@@ -1074,7 +1074,7 @@ fn place_back(aside: &Path, target: &Path) -> std::io::Result<()> {
 
 /// Copies `from` into `to`, which must not exist (`create_new`), with `from`'s permissions; a
 /// copy that fails halfway is removed, and only then, since it is the one this made.
-fn copy_to_new(from: &Path, to: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
+pub(super) fn copy_to_new(from: &Path, to: &Path, meta: &std::fs::Metadata) -> std::io::Result<()> {
     let mut source = std::fs::File::open(from)?;
     let mut target = std::fs::OpenOptions::new()
         .write(true)

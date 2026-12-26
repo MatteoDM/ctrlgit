@@ -691,6 +691,18 @@ pub struct ConflictFile {
     pub resolvable: Vec<String>,
 }
 
+/// Where a rebase was cut, not stopped by git itself ([`OperationDetail::cut_at`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CutAt {
+    /// On its way to the commit it goes on, the branch still checked out: no step was begun.
+    TheBase,
+    /// Applying this commit (its short id), which is not in the branch: *Continue* applies it again.
+    Commit(String),
+    /// In a step that cannot be done again for sure (`squash`, `fixup`, `merge`, `reset`): the command. Empty:
+    /// between two steps, one of them in neither list.
+    Step(String),
+}
+
 /// What an in-progress merge, rebase, cherry-pick or revert is doing, for the conflict panel.
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct OperationDetail {
@@ -768,6 +780,13 @@ pub struct OperationDetail {
     /// (`git::gitdir::rebase_half_made`).
     #[serde(default)]
     pub half_made: bool,
+    /// Where git was stopped in the rebase, when it did not stop by itself (*Cancel*, CtrlGit closed,
+    /// a crash): its *Continue* then leaves a step out and says nothing.
+    #[serde(rename = "cutAt", default)]
+    pub cut_at: Option<CutAt>,
+    /// A merge or a rebase git had done, and was stopped in as it cleaned up: *Continue* only ends it.
+    #[serde(default)]
+    pub done: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -819,6 +838,10 @@ pub struct RepoState {
     pub operation: Option<String>,
     #[serde(rename = "operationDetail", default)]
     pub operation_detail: Option<OperationDetail>,
+    /// A pull or a merge was stopped before it began and git keeps the uncommitted changes it had
+    /// set aside where no list shows them (`MERGE_AUTOSTASH` with no merge in progress).
+    #[serde(rename = "changesSetAside", default)]
+    pub changes_set_aside: bool,
     pub bisect: Option<Bisect>,
     pub identity: Identity,
     pub filter: Option<Filter>,

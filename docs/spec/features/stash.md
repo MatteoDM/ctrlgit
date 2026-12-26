@@ -13,6 +13,41 @@ Changes dialog has no *keep index* option (`git stash push --keep-index`): neith
 neither. The autostash of a checkout, pull, merge, rebase or drop is the glossary's *autostash*, described with those
 actions; the stashes it leaves in the list are ordinary stashes here.
 
+### `stash.autostash-left` — Changes a stopped pull or merge left aside
+
+Uncommitted changes that git had set aside before a pull or a merge (its own autostash, `MERGE_AUTOSTASH`) and never put
+back, as it was stopped before it began: no list shows them. CtrlGit says so and puts them in the list of stashes.
+
+- **Kind**: Operation
+- **Function**: `ctrlgit_core::ops::list_the_autostash(root) -> AppResult<()>`
+  (`crates/ctrlgit-core/src/ops/hidden_autostash.rs`).
+- **Implemented in**: `CtrlGitApp::render_hidden_autostash_note` (`crates/ctrlgit-ui/src/app/hidden_autostash.rs`), from
+  `RepoState::changes_set_aside`.
+- **Entry points**: the note above the graph, *A pull or a merge was stopped here, and your uncommitted changes are set
+  aside, in no list*, with **Put Them in the Stash List**. A pull or a merge of CtrlGit's that fails brings them back by
+  itself (`sync.pull`): the note is for one of a terminal's, or for a CtrlGit closed or killed meanwhile.
+- **Offered when**: `MERGE_AUTOSTASH` is there with no operation in progress, and nothing of CtrlGit's runs in the
+  repository. After a squash merge too, whose commit puts them back by itself, as the note says. Not seen with the
+  *reftable* format, where it is no file.
+- **Reads**: one look at a file of the Git directory at each refresh: no git process.
+- **Plan**: `git merge --quit`, git's own way (the same from 2.35 to 2.56).
+- **Thread**: background, as a queued job.
+- **Danger**: None: no file is touched. A pull running in a terminal looks the same, so nothing is done without the click.
+- **Undo**: not by Undo; `stash.apply` brings the changes back.
+- **After**: *Your uncommitted changes are in the stash list (its 'autostash' entry): apply it to have them back*.
+- **Refuses**: *Nothing was put in the stash list: no changes are set aside any more, or a merge is in progress and puts
+  them back when it ends.*
+- **Uses**: `sync.pull`, `merge.into-current`, `stash.apply`.
+- **Tested by**: `crates/ctrlgit-core/tests/hidden_autostash.rs::sync_pull__is_refused_over_changes_still_set_aside`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/hidden_autostash.rs::stash_autostash_left__e2e_is_said_on_opening_and_put_in_the_list`,
+  `hidden_autostash.rs::stash_autostash_left__e2e_is_not_said_while_a_merge_waits`.
+
+Acceptance:
+
+- [ ] Opening a repository with `MERGE_AUTOSTASH` and no merge shows the note; its button puts that very commit at
+      `stash@{0}` and the note goes.
+- [ ] With a merge in progress and its autostash, there is no note.
+
 ### `stash.list` — Stash rows and the STASHES section
 
 Shows every stash: as a dashed purple branch off the commit it was saved on in the graph, and as a row of the STASHES
@@ -36,6 +71,9 @@ section of the sidebar, each with the menu of what can be done to it.
 - **Reads**: the stash list with the repository's state, on the refresh's thread: in-process from the reflog of
   `refs/stash` (`git::inproc_state::stash_output`), else `git stash list -z --format=<STASH_FORMAT>`, parsed by
   `git::parse::parse_stashes`. Nothing is read per frame.
+- **After**: opened with a checkout's autostash first in the list (CtrlGit was closed before it applied it again), the
+  status bar names it once: *A stash CtrlGit made for a checkout is still in the list, …: if your changes of then are not
+  in the files, apply it*.
 - **Thread**: window, drawing what the refresh read; rows are hand-painted, one per stash.
 - **Settings**: the hidden stashes are the graph's hidden refs (`graph.hide-ref`).
 - **Uses**: `graph.show`, `graph.hide-ref`, `stash.show`, `stash.apply`, `stash.pop`, `stash.drop`, `stash.clear`,
@@ -45,7 +83,8 @@ section of the sidebar, each with the menu of what can be done to it.
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_and_its_files_are_named_where_they_are_shown`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::flowb_an_autostash_with_the_message_of_another_stash_is_told_apart`,
   `ctrlgit-core/tests/test_stash_ops.rs::solo_mode_shows_the_stashes_made_on_its_history`,
-  `ctrlgit-core/tests/test_stash_ops.rs::an_autostash_kept_is_named_by_its_id_beside_one_with_the_same_message`.
+  `ctrlgit-core/tests/test_stash_ops.rs::an_autostash_kept_is_named_by_its_id_beside_one_with_the_same_message`,
+  `ctrlgit-ui/src/app/e2e_tests/half_done.rs::stash_list__e2e_an_autostash_left_by_a_closed_ctrlgit_is_said_on_opening`.
 
 Acceptance:
 
@@ -406,10 +445,12 @@ time.
 - **Undo**: not by `undo.undo`; in conflict, `conflict.restart` restarts this apply's conflict alone.
 - **After**: *Applied '<path>' from stash*, or *Applied '<path>' from stash with conflicts to resolve*.
 - **Refuses**: "Apply file from stash failed: '<path>' has no changes in this stash"; "Apply file from stash failed:
-  The stashed changes of '<path>' do not apply to the file as it is now. …"; git's refusal for an untracked file of
+  The stashed changes of '<path>' do not apply to the file as it is now. …"; when git could not write the file (a full
+  disk, a filter that fails): *Nothing was applied, and every file is as it was. …* (`ops::held_files`); git's refusal for an untracked file of
   that name already there.
 - **Uses**: `stash.show`, `conflict.resolve`.
-- **Tested by**: `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_brings_back_one_file_and_keeps_the_stash`,
+- **Tested by**: `ctrlgit-core/tests/held_files.rs::stash_apply_file__a_file_git_cannot_write_is_as_it_was`,
+  `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_brings_back_one_file_and_keeps_the_stash`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_refuses_local_changes_in_the_way`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_leaves_a_conflict_against_a_newer_commit`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_apply_file_restores_added_and_untracked_files`,
@@ -644,7 +685,7 @@ conflict: its files go back as in `HEAD`, the files changed since are kept, and 
   the stash was applied: undoing it now would take back other changes. Resolve the conflicts instead."; "These
   conflicts are no longer those the stash '<subject>' left: …"; "The stash '<subject>' is no longer in the stash list:
   undoing its apply would lose its changes. Resolve the conflicts instead."; a file it would put back is a folder now.
-  At the undo: "The stash's files changed since you were asked: nothing was undone. Undo the stash apply again to see
+  At the undo, on Windows, a file another program holds open, before anything changes, bin on or off; "The stash's files changed since you were asked: nothing was undone. Undo the stash apply again to see
   what it does now.". With a dialog open: "Nothing was undone: answer the dialog open first, then undo the stash apply
   again". With the bin on, where it may refuse (Windows), the plan is read with what the bin would take
   (`ops::undo_stash_apply_bin`): a bin that would not keep the files, or a read that fails, is said in the question
@@ -653,7 +694,8 @@ conflict: its files go back as in `HEAD`, the files changed since are kept, and 
   anything (*"Nothing was undone: '<file>' is open in another program, …"*).
 - **Settings**: `ctrlgit.discard.moveToTrash`.
 - **Uses**: `stash.apply`, `stash.pop`, `conflict.list`.
-- **Tested by**: `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_applied_in_conflict_is_undone_from_the_bar`,
+- **Tested by**: `crates/ctrlgit-core/tests/halfway.rs::stash_undo_apply__a_file_held_open_refuses_with_the_bin_off_too` (Windows),
+  `ctrlgit-ui/src/app/e2e_tests/stash.rs::e2e_a_stash_applied_in_conflict_is_undone_from_the_bar`,
   `ctrlgit-core/tests/bin_read.rs::stash_undo_apply__the_bin_read_of_its_plan_says_its_refusal_before_the_undo`,
   `ctrlgit-ui/src/app/e2e_tests/bin_refusals.rs::stash_undo_apply__e2e_a_bin_that_would_not_keep_the_files_is_said_before_the_click`,
   `ctrlgit-ui/src/app/prompt_modal.rs::stash_undo_apply__the_bins_note_says_its_refusal_or_on_windows_its_time`,
