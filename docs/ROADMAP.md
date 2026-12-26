@@ -445,12 +445,13 @@ Tra parentesi, i client che ce l'hanno.
   2. ✅ un'azione interrotta a metà rimette le modifiche, o dice dove sono: fatta il 25/12/2026
      ([studio](reviews/STUDIO_FASE2_0.36.md)); restano BIGREPO-8 e LFS-3, qui sotto;
   3. ✅ chi scarta o riscrive si ferma se non ha potuto leggere: fatta il 26/12/2026; i resti qui sotto;
-  4. lo stage di righe non cambia un byte che non hai scelto (prima uno studio);
+  4. ✅ lo stage di righe non cambia un byte che non hai scelto: fatta il 27/12/2026 ([studio](reviews/STUDIO_FASE4_0.36.md)); i
+     resti qui sotto;
   5. le perdite che nessuno guarda e nessuna decisione copre (**M–L**);
   6. la ricerca corretta, passo 1 della voce *La storia lunga*, sotto. L'ultimo posto, e quindi la prima a essere rimandata,
      è una proposta da confermare.
 
-  Non ha una data: le fasi 2 e 4 vanno studiate prima del codice. I difetti trovati
+  Non ha una data. I difetti trovati
   dopo, dalla caccia fino alla sua fine, hanno già la loro fase nel piano. **Fatto quando** le fasi 1–5 sono unite, ognuna con il suo guardiano, la 6 è unita
   o rimandata qui con il motivo, e la 0.36 è uscita. **L**.
 - [ ] **I resti della fase 2 della 0.36** (deciso da Matteo il 25/12/2026):
@@ -494,6 +495,22 @@ Tra parentesi, i client che ce l'hanno.
     format-patch`, non da CtrlGit). **Fatto quando** è rifiutata come gli altri, o lo dice. **S**;
   - un file con un `�` vero nel nome accanto a uno dal nome non UTF-8 che si legge uguale: le azioni sul primo sono rifiutate (giusto,
     non si distinguono), ma la frase dice che il suo nome non è UTF-8. **Fatto quando** dice che un altro file si legge uguale. **S**.
+- [ ] **I resti della fase 4 della 0.36** (trovati lavorando il 26 e il 27/12/2026, nessuno corretto):
+  - migliaia di blocchi scelti insieme sono lenti, come prima: con 15 000 blocchi in 300 000 righe `git apply` impiega 32 s su Linux e
+    60 s su Windows, sul thread del lavoro. La stessa modifica in un blocco solo: 0,12 s. **Fatto quando** 15 000 blocchi vanno in stage
+    in meno di un secondo. **S–M**;
+  - un file rinominato fuori da git e aggiunto con `git add -N`: righe e blocchi sono rifiutati, con la frase di git (*patch does not
+    apply*); si usa *Stage* del file. **Fatto quando** funzionano, o sono spenti con il motivo. **S**;
+  - un file con un nome non UTF-8 (Linux): righe e blocchi sono rifiutati, come prima. **Fatto quando** il nome arriva a git com'è. **S**,
+    con gli altri nomi non UTF-8;
+  - con un git prima della 2.38 *Apply This File from Stash* può ancora prendere un blocco uguale. **Fatto quando** il git più vecchio
+    provato è la 2.38. **S**;
+  - *Stash Staged Changes Only* e *Apply This File from Stash* prendono ancora il blocco sbagliato in pochi casi generati (5 su 1 500 e 2
+    su 1 507), dove il file ha copie dello stesso blocco modificate dopo; in 2 di quei 5 lo faceva già git. **Fatto quando** quei casi sono rifiutati. **S–M**;
+  - lo stesso *Stash* rifiuta quando la modifica in stage è già stata annullata sul disco, o accanto c'è una copia della riga vicina (circa
+    1 caso su 100): niente è toccato, e il messaggio dice come uscirne. **Fatto quando** riesce senza lasciare indietro una riga spostata. **S**;
+  - un file con filtri (`filter=`, `ident`, `working-tree-encoding`) e CRLF nell'indice: ogni file copia l'indice, circa 0,4 s con 500 000
+    file. **Fatto quando** la copia è una sola. **S**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
   con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11

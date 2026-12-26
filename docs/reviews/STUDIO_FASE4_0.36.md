@@ -1,6 +1,6 @@
 # Studio della fase 4 della 0.36: lo stage di righe
 
-Stato: del 26/12/2026, **aspetta il sì di Matteo** ([le domande](#le-domande-per-matteo)). È la fase 4 del [piano per radici](PIANO_PER_RADICI.md); le schede dei
+Stato: del 26/12/2026, **fatta il 27/12/2026** nei cinque passi, con le scelte consigliate ([com'è andata](#comè-andata)). È la fase 4 del [piano per radici](PIANO_PER_RADICI.md); le schede dei
 difetti sono nella [caccia](CACCIA_PERDITE_DATI_0.35.md). Codice letto e provato su `f49c8de3`. Il prototipo e le misure sono fuori dal repository, in
 `~/.cache/ctrlgit-review/fase4-036/`. Una contro-revisione indipendente ha provato a smentirlo: ciò che ha trovato è già corretto qui ([in fondo](#che-cosa-ha-cambiato-la-contro-revisione)).
 
@@ -219,3 +219,33 @@ Il meccanismo del passo 1 ha retto: nessun byte e nessun permesso sbagliato, anc
 - il passo 2: le coppie devono essere quelle a schermo, non ricalcolate.
 
 Ha anche fatto correggere i numeri della tabella e stringere i controlli del generatore; i conti qui sopra sono quelli rifatti dopo.
+
+## Com'è andata
+
+Fatta fra il 26 e il 27/12/2026, nei cinque passi e in quest'ordine. I 17 difetti sono chiusi, e con loro STUDIO-1 e STUDIO-2. Che cosa è cambiato rispetto allo studio:
+
+- **La patch si scrive sempre in avanti**, anche per togliere: con `git apply --reverse` i git fino alla 2.45 davano un permesso sbagliato a un file ricreato.
+- **La versione deve essere quella del diff.** Cercare le righe per numero e testo non bastava: uno scarto seguito da uno stage, o un salvataggio di un altro programma, poteva
+  portare un blocco uguale allo stesso posto. Ora si confronta anche il codice che git dà al contenuto. Se è cambiata solo quella versione, come in un log che cresce, la riga deve
+  stare allo stesso posto in tutte e due.
+- **Un secondo clic veloce** funziona su un altro blocco di righe. Sullo stesso blocco è rifiutato e il diff si rilegge.
+- **Passo 3**: per *Stash Staged Changes Only* non decide `git merge-tree`. Per togliere una modifica un'unione è lo strumento sbagliato (con `merge=union` tiene tutte e due le
+  versioni), e git 2.42 va in crash senza gli attributi. Le due modifiche si combinano in memoria, senza processi; se si toccano si rifiuta prima di cominciare.
+- **Il posto è certo** solo se il blocco c'è una volta e niente intorno è cambiato dopo lo stash. Un blocco copiato e poi ritoccato c'è una volta sola anche lui.
+- **I permessi** tornano in ogni `git apply`, anche di una patch dell'utente.
+
+**La contro-revisione** ha fatto tre giri, con due revisori. Ha trovato difetti veri nelle correzioni a ogni giro; i più seri: la finestra bloccata scegliendo migliaia di blocchi nella vista
+affiancata (circa 280 s, ora meno di 0,1), il salvataggio lentissimo di un file con a capo misti, e i blocchi uguali presi per errore. Tutti corretti, con un test ciascuno.
+
+| Confronto | Prima della fase | Ora |
+| :--- | ---: | ---: |
+| *Apply This File from Stash* in 1 507 file di blocchi uguali: diverso da `git stash apply` senza dirlo | 480 | 2 |
+| *Stash Staged Changes Only* in 1 500 modifiche a sorgenti veri: giuste | 1 268 | 1 456 |
+| ... stash salvato e file non ripuliti | 230 | 0 |
+| ... rifiutate senza toccare niente | 0 | 39 |
+| ... sbagliate | 2 | 5 |
+
+Le righe dello stash in stage sono misurate su `df5ba056`; dopo sono cambiati solo l'a capo aggiunto e un rifiuto in più, e il conto non è stato rifatto.
+
+**I costi** (Linux, mediana di 7): uno stage di un blocco passa da 1,8 a 2,0 ms in un file di 1 000 righe, e da circa 66 a 97 ms in uno di 300 000. I processi git sono gli stessi. *Apply This File from
+Stash* resta a 3 ms quando il posto è certo; altrimenti circa 20 ms e una dozzina di processi.
