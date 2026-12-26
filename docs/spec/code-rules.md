@@ -280,6 +280,11 @@ commands.
   neither text. A file of the working tree keeps its place (a rename over it is refused by Windows where another program
   reads it, and loses its permissions); one exported is written beside and renamed. *Source: the study of phase 2 of the
   0.36.* *Enforced: `cargo test -p ctrlgit-core --test whole_files` (`every_file_of_the_users_is_written_whole`).*
+- **R9.10** Whether there is a commit yet is asked with `git::head::commit_checked_out`, which has three answers: this
+  commit, certainly none, *it could not be read*. The third is refused before anything is touched, with the file and
+  the way out. A failed `git rev-parse HEAD` is never "no commit": before the first commit a discard deletes every file
+  of the index. *Source: the plan by roots, R2 (ALTRUI-14).* *Enforced: `cargo test -p ctrlgit-core --test
+  head_reads`, its exceptions counted with their reasons.*
 
 ## 10. User interface
 

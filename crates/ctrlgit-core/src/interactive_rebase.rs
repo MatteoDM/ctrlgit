@@ -246,6 +246,30 @@ fn resolve_commits(root: &str, hashes: &[String]) -> AppResult<Vec<String>> {
         .collect()
 }
 
+/// The commit before `oldest`, which a rebase of it and what follows starts from; `None` when it is
+/// the first of the repository (`--root`). Refused where a shallow clone's history stops
+/// ([`crate::ops::history_stops_at`]), and when it can't be read: neither is a first commit.
+fn base_of(root: &str, oldest: &str) -> AppResult<Option<String>> {
+    let parents = git_exec(
+        root,
+        &[
+            "log",
+            "-1",
+            "--no-show-signature",
+            "--format=%P",
+            oldest,
+            "--",
+        ],
+    )?;
+    if let Some(base) = parents.split_whitespace().next() {
+        return Ok(Some(base.to_string()));
+    }
+    match crate::ops::history_stops_at(root, [oldest])? {
+        Some(why) => Err(AppError::Refused(why.replacen('c', "C", 1))),
+        None => Ok(None),
+    }
+}
+
 /// The base and commits of an interactive rebase of the current branch that reaches back to the
 /// oldest of `hashes`: every commit from it to HEAD, oldest first. The base is its parent, or
 /// `None` when it is the root commit.
@@ -274,13 +298,7 @@ pub fn branch_rebase_plan(
         }
     }
     let oldest = oldest.ok_or_else(|| AppError::General("No commit selected.".to_string()))?;
-    let base = git_exec(
-        root,
-        &["rev-parse", "--verify", "--quiet", &format!("{oldest}^")],
-    )
-    .ok()
-    .map(|base| base.trim().to_string())
-    .filter(|base| !base.is_empty());
+    let base = base_of(root, &oldest)?;
     let range = match &base {
         Some(base) => format!("{base}..HEAD"),
         None => "HEAD".to_string(),
@@ -514,6 +532,25 @@ fn checked_out_elsewhere(root: &str, branch: &str) -> AppResult<Option<String>> 
         }))
 }
 
+/// Why `steps` can't be replayed when one of them is the commit a shallow clone's history stops at
+/// ([`crate::ops::history_stops_at`]): git would replay it as a first commit, with every file it has.
+/// Dropping it is fine onto another commit (its files are there already), and cuts the history of the
+/// branch itself.
+fn replays_where_history_stops(
+    root: &str,
+    target: &RebaseTarget,
+    steps: &[PlanStep],
+) -> AppResult<Option<String>> {
+    let of_the_branch = matches!(target, RebaseTarget::Branch { .. });
+    crate::ops::history_stops_at(
+        root,
+        steps
+            .iter()
+            .filter(|step| of_the_branch || step.action != RebaseAction::Drop)
+            .map(|step| step.hash.as_str()),
+    )
+}
+
 /// Why a plan of `branch` onto `tip` no longer fits, if it does not: an operation started since,
 /// `onto` moved (a fetch, a commit) or gone, or the commits to replay are no longer exactly the
 /// plan's. Read from `branch`'s ref, so it holds before `branch` is checked out too.
@@ -550,6 +587,10 @@ pub fn onto_plan_out_of_date(
         Err(AppError::Refused(why)) => return Ok(Some(why)),
         Err(error) => return Err(error),
     };
+    // Said here too, before `branch` is checked out.
+    if let Some(why) = replays_where_history_stops(root, target, steps)? {
+        return Ok(Some(format!("Nothing was changed: {why}")));
+    }
     Ok(commits_out_of_plan(
         commits.into_iter().map(|commit| commit.hash),
         steps,
@@ -833,13 +874,7 @@ pub fn drop_plan(root: &str, hashes: &[String]) -> AppResult<DropPlan> {
     // On a straight line the common ancestor of the selection is its oldest commit; otherwise
     // a merge joins them, which the range read below finds.
     let oldest = octopus_merge_base(root, &selected)?;
-    let base = git_exec(
-        root,
-        &["rev-parse", "--verify", "--quiet", &format!("{oldest}^")],
-    )
-    .ok()
-    .map(|base| base.trim().to_string())
-    .filter(|base| !base.is_empty());
+    let base = base_of(root, &oldest)?;
     let range = match &base {
         Some(base) => format!("{base}..HEAD"),
         None => "HEAD".to_string(),
@@ -1268,6 +1303,9 @@ fn run_interactive_rebase_as(
     // Git reads the commits of the plan from a file: a command line names none of them.
     let replayed: Vec<&str> = steps.iter().map(|step| step.hash.as_str()).collect();
     crate::trust_nested::before_commits(Path::new(root), &replayed, "Nothing was changed")?;
+    if let Some(why) = replays_where_history_stops(root, target, steps)? {
+        return Err(AppError::Refused(format!("Nothing was changed: {why}")));
+    }
     let mut args = vec!["rebase", "-i", "--autostash"];
     match target {
         RebaseTarget::OntoHead => args.push("HEAD"),

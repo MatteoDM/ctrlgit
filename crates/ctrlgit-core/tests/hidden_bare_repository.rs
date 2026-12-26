@@ -115,7 +115,7 @@ fn a_bare_repository_hidden_in_a_tree_is_refused_where_git_would_find_it() {
     // CtrlGit's git refuses it, by every way of starting git.
     let refused = git_exec(&inside, &["log", "-1"]).expect_err("CtrlGit's git refuses it");
     assert!(
-        refused.to_string().contains("cannot use bare repository"),
+        refused.to_string().contains("no longer a Git repository"),
         "{refused}"
     );
     let refused = ctrlgit_core::git::exec::git_exec_without_prompts(&inside, &["log", "-1"]);
@@ -188,8 +188,9 @@ fn working_trees_submodules_worktrees_and_local_bare_remotes_work_as_before() {
         toplevel(&area.0.join("linked")),
         canonical(&area.0.join("linked"))
     );
-    // An untracked folder of a working tree: git finds the working tree above it.
-    assert_eq!(toplevel(&top.join("untracked/deeper")), canonical(&top));
+    // An untracked folder of a working tree is no repository: git, which finds the one above it,
+    // is not started there (ALTRUI-8 of the data loss hunt).
+    assert!(git_exec(top.join("untracked/deeper"), &["rev-parse", "--git-dir"]).is_err());
     // Git's own folders inside `.git` (CtrlGit runs no git there; a hook might): Git 2.38 to
     // 2.44 refuse them under `explicit` (the exception came with 2.45), as plain git does.
     if knows_safe_bare_repository_inside_dot_git() {

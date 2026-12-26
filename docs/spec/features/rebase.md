@@ -53,7 +53,12 @@ Replays the commits of the branch checked out on top of another branch or a comm
 - **Refuses**: palette: *Open a repository first*, *The repository has no commit yet*, *HEAD is not on a branch*,
   *Finish or abort the operation in progress first*; the menus of a branch and of a commit say *A merge is in progress:
   Continue or Abort it first, then rebase*. Core, the same with *Nothing was changed.* (with `rebase.autoStash` git would
-  forget a merge; decision D32). Handler: **Rebase failed: <error>**; a set-aside file that cannot
+  forget a merge; decision D32). A file in the rebase's way that can't be set aside, or the folder
+  `.git/ctrlgit-set-aside/` that can't be written: *Nothing was rebased: 'gen/f1' is in the rebase's way, and CtrlGit could
+  not set it aside in '<folder>' (<error>): git would delete it. Fix what the error says, or move it away, then rebase
+  again.* In a shallow clone, two branches whose common commit is beyond where the history stops: *Nothing was rebased: commit
+  abc1234 is where the history of this shallow clone stops: …* (`commit.amend`), as git would replay that commit with every
+  file it has. Handler: **Rebase failed: <error>**; a set-aside file that cannot
   be put back: *The rebase finished, but …*; a `pre-rebase` hook refusal: a note with **Retry without pre-rebase**
   (`hooks.retry-without-hooks`).
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying` (run without the repository's hooks); git's `rebase.updateRefs`
@@ -134,7 +139,9 @@ fixup -C, drop, a command after a commit, reorder), then runs the plan as one `g
   autostash back clashes, the status says the commits were rewritten and the changes are also kept in the stash.
 - **Refuses**: palette: *Open a repository first*, *The repository has no commit yet*, *HEAD is not on a branch*,
   *Finish or abort the operation in progress first*. Before the editor opens: **Cannot rebase: <error>** /
-  **Cannot rebase '<branch>' onto '<onto>': <error>**, the error being *Nothing to rebase: '<onto>' already has every
+  **Cannot rebase '<branch>' onto '<onto>': <error>**, the error being *Commit <short hash> is where the history of this
+  shallow clone stops: …* (`commit.amend`; onto another branch it is said at Start, before anything is checked out, unless
+  that commit is set to *Drop*), *Nothing to rebase: '<onto>' already has every
   commit of '<branch>'.*, *Commit <short hash> is a merge bringing commits '<onto>' lacks: an interactive rebase
   would flatten it. Merge '<onto>' instead, or rebase from a commit after the merge.*, *Commit <short hash> is a
   merge; merges cannot be replayed in an interactive rebase.*, *Commit <short hash> is not part of '<branch>', so it
@@ -221,7 +228,8 @@ a question that says what happens.
   in progress first*, *Resolve or undo the conflicts first*, *The working tree row is selected: select only commits*,
   *Select the commits to drop in the graph first*, *A selected commit is not on the branch checked out*. Handler:
   *Select the commits to drop in the graph first*; *Nothing was dropped: answer the dialog open first, then drop
-  again*; **Cannot drop: <reason>** with *No commit is selected.*, *A <operation> is in progress: finish or abort it
+  again*; **Cannot drop: <reason>** with *Commit <short hash> is where the history of this shallow clone stops: …*
+  (`commit.amend`: the drop would cut the branch there), *No commit is selected.*, *A <operation> is in progress: finish or abort it
   before dropping commits.*, *Some files are in conflict: resolve or undo the conflicts first, then drop the
   commits.*, *Check out a branch to drop commits from it.*, *Commit <short hash> is not part of '<branch>', so it
   cannot be dropped from here.*, *Commit <short hash> is a merge: dropping a merge is not offered. Revert it instead,
@@ -234,6 +242,7 @@ a question that says what happens.
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying`; git's `rebase.updateRefs`.
 - **Uses**: `rebase.interactive`, `rebase.update-refs`, `undo.undo`, `operation.panel`, `hooks.retry-without-hooks`.
 - **Tested by**: `tests/drop_commits.rs::a_commit_in_the_middle_is_dropped_and_the_ones_after_keep_their_files`,
+  `tests/shallow_cut.rs::rebase_drop_commits__the_commit_a_shallow_clone_stops_at_is_refused`,
   `app/e2e_tests/rewrite.rs::rebase_drop_commits__a_refresh_in_the_middle_keeps_the_selection_in_its_place`,
   `tests/drop_commits.rs::the_last_commit_is_dropped_with_a_reset_that_keeps_uncommitted_changes`,
   `tests/drop_commits.rs::a_merge_in_the_range_or_selected_is_refused_never_flattened`,

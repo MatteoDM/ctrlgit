@@ -1259,3 +1259,76 @@ fn an_interactive_rebase_onto_another_branch_sets_them_aside_too() {
     assert!(repo.tracked().contains("m.txt"));
     assert_build_output_kept(&repo);
 }
+
+/// The folder the files go in can't be written (made by root, a full disk): the rebase does not
+/// start, as git would delete the ignored files on its way (RESET-10 of the data loss hunt).
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+#[cfg(unix)]
+#[test]
+fn rebase_onto__a_set_aside_folder_that_cannot_be_written_stops_it_before_it_starts() {
+    use std::os::unix::fs::PermissionsExt;
+    let repo = Repo::formerly_tracked_folder(true);
+    let folder = repo.set_aside_dir();
+    // A copy an earlier rebase kept, so the folder is there and stays.
+    fs::create_dir_all(folder.join("1/files/gen")).unwrap();
+    fs::write(folder.join("1/files/gen/x"), "kept\n").unwrap();
+    fs::write(folder.join("1/kept"), "gen/x").unwrap();
+    let mode = |mode| fs::set_permissions(&folder, fs::Permissions::from_mode(mode)).unwrap();
+    mode(0o555);
+    if fs::create_dir(folder.join("probe")).is_ok() {
+        mode(0o755);
+        eprintln!("run as root: every folder can be written");
+        return;
+    }
+    let before = repo.git(&["rev-parse", "HEAD"]);
+    let result = rebase(repo.root(), "main", None);
+    mode(0o755);
+    let said = result.expect_err("refused").to_string();
+    assert!(
+        said.starts_with("Nothing was rebased: 'gen/f1'") && said.contains("ctrlgit-set-aside"),
+        "{said}"
+    );
+    assert_eq!(repo.git(&["rev-parse", "HEAD"]), before);
+    assert_eq!(repo.read("gen/f1").as_deref(), Some("MY BUILD OUTPUT\n"));
+    // Once it can be written, the rebase goes through and the files are back.
+    rebase(repo.root(), "main", None).expect("rebase");
+    assert_eq!(repo.read("gen/f1").as_deref(), Some("MY BUILD OUTPUT\n"));
+}
+
+/// An ignored file whose name is not UTF-8 in the rebase's way: found nowhere on disk by the name
+/// read, it was left to git, which deleted it without a word.
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+#[cfg(target_os = "linux")]
+#[test]
+fn rebase_onto__a_file_in_the_way_with_a_name_not_utf8_stops_it_before_it_starts() {
+    use std::os::unix::ffi::OsStrExt;
+    let repo = Repo::new();
+    repo.git(&["switch", "-q", "-c", "feature"]);
+    let odd = repo
+        .0
+        .join(std::ffi::OsStr::from_bytes(b"gen/citt\xe0.txt"));
+    repo.write("gen/f1", "generated\n");
+    fs::write(&odd, "generated\n").unwrap();
+    repo.commit_all("add gen");
+    repo.write(".gitignore", "gen/\n");
+    repo.git(&["rm", "-r", "-q", "--cached", "gen"]);
+    repo.commit_all("ignore gen");
+    repo.git(&["switch", "-q", "main"]);
+    repo.write("m.txt", "m\n");
+    repo.write(".gitignore", "gen/\n");
+    repo.git(&["add", "m.txt", ".gitignore"]);
+    repo.git(&["commit", "-q", "-m", "main moves on"]);
+    repo.git(&["switch", "-q", "feature"]);
+    fs::write(&odd, "MINE\n").unwrap();
+    let said = rebase(repo.root(), "main", None)
+        .expect_err("refused")
+        .to_string();
+    assert!(
+        said.starts_with("Nothing was rebased: 'gen/citt\u{FFFD}.txt'"),
+        "{said}"
+    );
+    assert_eq!(fs::read_to_string(&odd).unwrap(), "MINE\n");
+    // Once it is out of the way, the rebase goes through.
+    fs::rename(&odd, repo.0.join("gen/citta.txt")).unwrap();
+    rebase(repo.root(), "main", None).expect("rebase");
+}

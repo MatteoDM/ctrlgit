@@ -372,9 +372,10 @@ fn turning_in_process_reads_off_sends_refresh_conflict_and_ref_reads_through_git
             "{:?}",
             get_git_command_log()
         );
-        assert_eq!(
-            ran(&["rev-parse", "--verify", "HEAD"]),
-            !in_process,
+        // Whether there is a commit is told by the repository's own files, with neither
+        // (`git::head`): git is asked only when they do not say.
+        assert!(
+            !ran(&["rev-parse", "--verify", "HEAD"]) && !ran(&["rev-parse", "--verify", "--quiet"]),
             "{:?}",
             get_git_command_log()
         );

@@ -53,7 +53,7 @@ there but cannot be read is never written over ([D29](../decisions.md#d29--a-set
   7. the whole object read at once; when that fails, key by key, and each key that cannot be read takes its default
      and is named; in a file of a newer version (`ctrlgit.configVersion` above 4) such a key is not named: its value
      is written back as it was (D29), and when it is `ctrlgit.integrations` the keychain's tokens of its servers are
-     kept too (`AppConfig::newer_servers_kept`); `ctrlgit.ai` that cannot be read whole is read field by field, each
+     kept too (`account.secret-storage`); `ctrlgit.ai` that cannot be read whole is read field by field, each
      field that cannot be read named `ctrlgit.ai.<field>` and taking its default, and an unreadable `enabled`,
      `provider` or `endpoint` keeps the AI off (nothing goes to a provider the user never chose; in a newer version's
      file the switch and the field are written back as they were);
@@ -197,7 +197,8 @@ instances wrote meanwhile ([D28](../decisions.md#d28--instances-merge-their-sett
   The merge, pretty-printed with its keys in alphabetical order, goes to `config.json.tmp`, renamed over `config.json`;
   a rename that fails is tried 5 times, 100 ms apart, then the temporary file is removed and the save fails, the file
   as it was. A file that is no longer there is written whole; one that is not JSON is copied to a dated backup first
-  (no backup, no save). `mine` becomes the next base; the merge is not taken into memory: this instance sees another's
+  (no backup, no save), and so is one where a value of this version's has the wrong type (written by hand meanwhile): that
+  setting then stays as this instance has it, the others are merged. `mine` becomes the next base; the merge is not taken into memory: this instance sees another's
   changes at its next start. Settings never read from the file (`file_base` empty) are written whole.
 - **Thread**: *window* (a small file, read and written once per save); the keychain is written on the
   `ctrlgit-secrets` thread, 400 ms after the last change, and flushed for at most 2 seconds on exit.
@@ -218,6 +219,7 @@ instances wrote meanwhile ([D28](../decisions.md#d28--instances-merge-their-sett
   `config.rs::settings_save__a_rename_that_fails_leaves_the_file_as_it_was`,
   `config.rs::settings_save__a_file_held_open_on_windows_is_not_written_in_place` (Windows),
   `config.rs::settings_save__a_newer_versions_value_this_one_cannot_read_is_written_back_as_it_was`,
+  `config.rs::settings_save__a_value_of_the_wrong_type_written_meanwhile_is_kept_in_a_dated_backup`,
   `crates/ctrlgit-core/src/config_merge.rs::settings_save__a_setting_changed_on_one_side_keeps_that_sides_value`,
   `config_merge.rs::settings_save__lists_keep_what_each_side_added_and_drop_what_each_removed`,
   `config_merge.rs::settings_save__the_window_keys_are_those_of_the_instance_saving`,

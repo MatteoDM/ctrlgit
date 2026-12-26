@@ -82,7 +82,8 @@ removed, every other byte kept, the file replaced at once).
   config.json: the settings are back to their defaults. The file as it was is in …". The next save writes the defaults
   over `config.json`; the backup holds the file.
 - **One value of the wrong type**: only that setting resets; the dated backup keeps the file; the message names the
-  setting. In a file of a newer version nothing is said and the value is written back as it was.
+  setting. In a file of a newer version nothing is said and the value is written back as it was. Written by hand while
+  CtrlGit runs, it is found at the next save: the file goes to a dated backup and that setting stays as CtrlGit has it.
 - **Not UTF-8**: the wrong bytes become `�`, the file is kept byte for byte in the dated backup.
 - **There but not readable** (permissions, a lock): the defaults and the banner *Settings are not being saved*;
   `config.json` is **never written** until **Retry** reads it, the save on exit neither. A loss whose backup cannot be

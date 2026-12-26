@@ -197,6 +197,9 @@ pub fn restore_file_reporting(
         }
     };
     let mut guard = super::working_tree_guard::Guard::new(root);
+    if restored == RestoredFile::Written {
+        guard.names_from_git([&path.to_string()]);
+    }
     guard.plan_a_restore(rev, &[path.to_string()], "Nothing was restored")?;
     let done = guard.bin_planned("Nothing was restored").and_then(|()| {
         guard.restore(
@@ -349,6 +352,7 @@ fn plan_restore_files<'r>(
     removed.dedup();
     let all: Vec<String> = written.iter().chain(&removed).cloned().collect();
     let mut guard = super::working_tree_guard::Guard::new(root);
+    guard.names_from_git(&written);
     guard.plan_a_restore(rev, &all, "Nothing was restored")?;
     Ok(Some((
         guard,

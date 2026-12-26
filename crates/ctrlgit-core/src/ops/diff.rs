@@ -269,7 +269,7 @@ fn file_diff_cli_bytes(
         // Against HEAD on a branch with no commit yet: against the empty tree, which is what
         // HEAD holds (`git diff HEAD` says "bad revision").
         if !matches!(source, DiffSource::Worktree)
-            || git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok()
+            || !matches!(commit_checked_out(root, "No diff"), Ok(None))
         {
             return Err(error);
         }

@@ -68,12 +68,13 @@ pub struct Restored {
 /// repository or below a symbolic link, nor one whose name differs in case from the path, nor
 /// one the index tracks in another case (a case-insensitive file system).
 pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
-    let candidates = tracked_on_the_way(root, replay);
+    let candidates = tracked_on_the_way(root, replay)?;
     if candidates.is_empty() {
         return Ok(0);
     }
     let top = Path::new(root);
     let mut disk = Disk::new(top);
+    refuse_a_name_not_utf8(root, &candidates)?;
     // On disk first: the index is read only for the few files a rebase finds there.
     let on_disk: Vec<String> = candidates
         .into_iter()
@@ -82,7 +83,9 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
     if on_disk.is_empty() {
         return Ok(0);
     }
-    let tracked = tracked_among(root, &on_disk)?;
+    // From here on a failure stops the rebase: git would write over these files, and delete them.
+    let tracked =
+        tracked_among(root, &on_disk).map_err(|error| not_set_aside(root, &on_disk, error))?;
     // Tracked in another case only when the file system finds the index's spelling: with it
     // deleted, the file on disk is another one (`core.ignoreCase` on a case-sensitive file
     // system), which git would write over.
@@ -98,14 +101,21 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
     if in_the_way.is_empty() {
         return Ok(0);
     }
-    let run = new_run_dir(root)?;
+    let not_moved = |error| {
+        let files: Vec<String> = in_the_way.iter().map(|path| path.to_string()).collect();
+        not_set_aside(root, &files, error)
+    };
+    let run = new_run_dir(root).map_err(not_moved)?;
     // The list first: if CtrlGit stops halfway, what was moved is still found.
     let mut list = Vec::new();
     for path in &in_the_way {
         list.extend_from_slice(path.as_bytes());
         list.push(0);
     }
-    std::fs::write(run.join(LIST), list)?;
+    if let Err(error) = std::fs::write(run.join(LIST), list) {
+        let _ = std::fs::remove_dir_all(&run);
+        return Err(not_moved(error.into()));
+    }
     let files = run.join(FILES);
     let mut moved = 0;
     let mut held = Vec::new();
@@ -140,6 +150,67 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
         let _ = std::fs::remove_dir_all(&run);
     }
     Ok(moved)
+}
+
+/// Refuses a rebase with an untracked file in its way whose name is not UTF-8, read with `�`: it can't
+/// be moved by that name, was found nowhere on disk, and git deleted it. Nothing is read without
+/// such a name among `candidates`, nor git asked unless one is on disk.
+fn refuse_a_name_not_utf8(root: &str, candidates: &[String]) -> AppResult<()> {
+    let mut disk = super::index::DiskReadAs::new(root);
+    let there: Vec<&String> = candidates
+        .iter()
+        .filter(|path| disk.at(path).is_some())
+        .collect();
+    if there.is_empty() {
+        return Ok(());
+    }
+    let listed = git_exec_bytes(root, &["ls-files", "-z", "--cached", "--full-name"])?;
+    let tracked: HashSet<String> = listed
+        .split(|byte| *byte == 0)
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .collect();
+    match there.into_iter().find(|path| !tracked.contains(*path)) {
+        Some(path) => Err(AppError::Refused(format!(
+            "Nothing was rebased: '{path}' is in the rebase's way, and has a name that is not valid \
+             UTF-8, which CtrlGit can't set aside: git would delete it. Rename it or move it away, \
+             then rebase again."
+        ))),
+        None => Ok(()),
+    }
+}
+
+/// The refusal of a rebase when the files in its way can't be read (`error`): git would write over
+/// them. A *Cancel* stays a *Cancel*.
+fn not_looked_at(error: AppError) -> AppError {
+    let said = error.to_string();
+    if crate::git::exec::is_cancelled(&said) {
+        return error;
+    }
+    AppError::Refused(format!(
+        "Nothing was rebased: CtrlGit could not read which untracked files are in the rebase's way \
+         ({said}). Try again."
+    ))
+}
+
+/// The refusal of a rebase when nothing can be set aside (`error`): `files` are in its way, and the
+/// folder they go in can't be written. A *Cancel* stays a *Cancel*.
+fn not_set_aside(root: &str, files: &[String], error: AppError) -> AppError {
+    if crate::git::exec::is_cancelled(&error.to_string()) {
+        return error;
+    }
+    let (is, it) = match files.len() {
+        1 => ("is", "it"),
+        _ => ("are", "them"),
+    };
+    let names: Vec<&String> = files.iter().collect();
+    let folder = set_aside_base(root).unwrap_or_else(|| PathBuf::from(SET_ASIDE_DIR));
+    AppError::Refused(format!(
+        "Nothing was rebased: {} {is} in the rebase's way, and CtrlGit could not set {it} aside in \
+         '{}' ({error}): git would delete {it}. Fix what the error says, or move {it} away, then \
+         rebase again.",
+        super::working_tree_guard::quoted_names(&names),
+        folder.display()
+    ))
 }
 
 /// The refusal of a rebase whose files in the way could not be set aside: the first three, as a
@@ -243,9 +314,9 @@ pub(crate) fn with_files_set_aside<T>(
     // What an earlier rebase left aside goes back first: this one, and git's checks, see the
     // working tree as it is.
     let earlier = said(root, restore_unlocked(root));
-    // A file that is in the way and cannot be moved (held open on Windows) stops it before it
-    // starts; any other failure to read leaves the files to git, as before.
-    if let Err(error @ AppError::Refused(_)) = set_aside_for_replay(root, replay) {
+    // A file that is in the way and cannot be moved (held open on Windows), or a folder to move
+    // it in that can't be written, stops the rebase before it starts.
+    if let Err(error) = set_aside_for_replay(root, replay) {
         return (Err(error), earlier);
     }
     let result = rebase();
@@ -704,15 +775,15 @@ fn new_run_dir(root: &str) -> AppResult<PathBuf> {
 /// there, is never in the working tree during the rebase: git leaves the file alone. The
 /// commits git fast-forwards over are not replayed, and the rebase starts from the last of them.
 /// Three git commands, a fourth when some path is only deleted.
-fn tracked_on_the_way(root: &str, replay: &Replay) -> Vec<String> {
+fn tracked_on_the_way(root: &str, replay: &Replay) -> AppResult<Vec<String>> {
     if replay.revisions.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Some((start, commits)) = commits_replayed(root, replay) else {
-        return Vec::new();
+    let Some((start, commits)) = commits_replayed(root, replay)? else {
+        return Ok(Vec::new());
     };
     if commits.is_empty() {
-        return Vec::new();
+        return Ok(Vec::new());
     }
     let args = [
         "log",
@@ -729,9 +800,8 @@ fn tracked_on_the_way(root: &str, replay: &Replay) -> Vec<String> {
     ];
     let mut stdin = commits.join("\n");
     stdin.push('\n');
-    let Ok(output) = crate::git::exec::git_exec_stdin_bytes(root, &args, &stdin) else {
-        return Vec::new();
-    };
+    let output =
+        crate::git::exec::git_exec_stdin_bytes(root, &args, &stdin).map_err(not_looked_at)?;
     // Path → (whether its last change deleted it, whether a commit added or changed it), in
     // the order the paths first came.
     let mut order = Vec::new();
@@ -767,30 +837,32 @@ fn tracked_on_the_way(root: &str, replay: &Replay) -> Vec<String> {
         .iter()
         .filter(|path| changes.get(*path) == Some(&(true, false)))
         .collect();
-    let in_start = tracked_in(root, &start, &only_deleted);
-    order
+    let in_start = tracked_in(root, &start, &only_deleted).map_err(not_looked_at)?;
+    Ok(order
         .into_iter()
         .filter(|path| match changes.get(path) {
             Some((true, true)) => true,
             Some((true, false)) => in_start.contains(path),
             _ => false,
         })
-        .collect()
+        .collect())
 }
 
 /// The commit the rebase starts from and the commits it replays, in their order: those of
-/// `replay`, less the first ones git fast-forwards over. `None` when git cannot say. For a
+/// `replay`, less the first ones git fast-forwards over. `None` when the base or
+/// the branch names no commit, which git says by itself. For a
 /// rebase from the root, git starts from an empty commit: `HEAD` stands for it, whose paths
 /// are all in the index, so never set aside.
-fn commits_replayed(root: &str, replay: &Replay) -> Option<(String, Vec<String>)> {
+fn commits_replayed(root: &str, replay: &Replay) -> AppResult<Option<(String, Vec<String>)>> {
     let base = replay.base.as_deref().unwrap_or("HEAD");
-    let mut start = git_exec(
-        root,
-        &["rev-parse", "--verify", "-q", &format!("{base}^{{commit}}")],
-    )
-    .ok()?
-    .trim()
-    .to_string();
+    let named = |name: &str| {
+        let commit = format!("{name}^{{commit}}");
+        git_exec(root, &["rev-parse", "--verify", "-q", &commit])
+    };
+    let Ok(start) = named(base) else {
+        return Ok(None);
+    };
+    let mut start = start.trim().to_string();
     let mut args = vec!["rev-list", "--parents", "--no-merges"];
     if replay.skip_applied {
         args.extend(["--cherry-pick", "--right-only"]);
@@ -804,7 +876,20 @@ fn commits_replayed(root: &str, replay: &Replay) -> Option<(String, Vec<String>)
     args.push("--stdin");
     let mut stdin = replay.revisions.join("\n");
     stdin.push('\n');
-    let listed = crate::git::exec::git_exec_stdin(root, &args, &stdin).ok()?;
+    let listed = match crate::git::exec::git_exec_stdin(root, &args, &stdin) {
+        Ok(listed) => listed,
+        Err(error) => {
+            let missing = replay.revisions.iter().any(|revision| {
+                let name = revision.rsplit("..").next().unwrap_or(revision);
+                named(name.trim_start_matches(['.', '^'])).is_err()
+            });
+            return if missing {
+                Ok(None)
+            } else {
+                Err(not_looked_at(error))
+            };
+        }
+    };
     let mut commits = Vec::new();
     let mut fast_forwarding = true;
     for (index, line) in listed.lines().enumerate() {
@@ -820,16 +905,16 @@ fn commits_replayed(root: &str, replay: &Replay) -> Option<(String, Vec<String>)
         fast_forwarding = false;
         commits.push(commit.to_string());
     }
-    Some((start, commits))
+    Ok(Some((start, commits)))
 }
 
 /// The paths among `paths` that the commit `commit` tracks and the index does not: one `git
 /// diff --cached` of names, which reads the tree and the index only (a `cat-file` of each path
 /// would fetch every blob, one by one, in a partial clone). A deletion staged and stashed by
 /// the rebase's autostash counts: the index, not `HEAD`.
-fn tracked_in(root: &str, commit: &str, paths: &[&String]) -> HashSet<String> {
+fn tracked_in(root: &str, commit: &str, paths: &[&String]) -> AppResult<HashSet<String>> {
     if paths.is_empty() {
-        return HashSet::new();
+        return Ok(HashSet::new());
     }
     let wanted: HashSet<&str> = paths.iter().map(|path| path.as_str()).collect();
     git_exec_bytes(
@@ -852,7 +937,6 @@ fn tracked_in(root: &str, commit: &str, paths: &[&String]) -> HashSet<String> {
             .filter(|path| wanted.contains(path.as_str()))
             .collect()
     })
-    .unwrap_or_default()
 }
 
 /// The paths among `paths` the index tracks: read in process, else from `git ls-files`. With

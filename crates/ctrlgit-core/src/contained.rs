@@ -28,6 +28,18 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// The reason alone, for a sentence that names the file by itself.
+    pub(crate) fn why(&self) -> String {
+        match self {
+            Refusal::Missing => "it is not there".to_string(),
+            Refusal::Folder => "it is a folder".to_string(),
+            Refusal::NotRegular => "it is not a regular file".to_string(),
+            Refusal::Outside => "it leads out of the repository".to_string(),
+            Refusal::TooLarge(len) => format!("it is too large, {} MB", len >> 20),
+            Refusal::Unreadable(error) => error.clone(),
+        }
+    }
+
     /// The reason in a sentence, for `path`.
     pub fn describe(&self, path: &str) -> String {
         match self {

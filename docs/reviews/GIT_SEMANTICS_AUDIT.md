@@ -2739,3 +2739,72 @@ lista degli stash se ne era tornata solo una parte.
 **Regola**: un'operazione «in corso» può essere già fatta: prima di *Continue* si guarda dov'è il ramo.
 
 Test: `tests/ended.rs`, `operation_continue__e2e_a_merge_git_had_made_is_ended`.
+
+### 73. Il ramo che non si legge, preso per un ramo senza commit (fase 3 del piano per radici, 26/12/2026)
+
+**git** (2.56): con il file del ramo vuoto, di zeri o illeggibile, `git status` dà ogni file come nuovo, `git reset --hard` li
+cancella tutti ed esce con 0, `git reset` svuota l'indice, `git merge` scrive i file e poi fallisce sul ramo. `git update-ref`
+rifiuta (*reference broken*): si ripara scrivendo l'id nel file. Per git una cartella vuota al posto del file è «nessun ramo».
+
+**CtrlGit, prima**: sette punti chiedevano `git rev-parse HEAD`, e un errore valeva «nessun commit»: *Discard all changes* toglieva
+anche i file committati mai toccati. gitoxide su Windows risponde lo stesso per un file che il sistema non lascia aprire.
+
+**Ora**: `git::head::commit_checked_out`, con tre esiti; il terzo è rifiutato prima di toccare file, indice o Cestino, con il file e
+il commit che dà il reflog. «Sì» viene dai file, senza processi git; «no» solo se il ramo non è in nessun file, non ha il file del
+reflog, nemmeno vuoto (git lo toglie con il ramo), `packed-refs` non è vuoto (git ci scrive sempre una riga) e `git rev-parse` non dà un errore: git tiene rami dove quei file non guardano (`refStorage` con un percorso,
+`refs/worktree/`), e chiama rovinato un `packed-refs` che loro salterebbero.
+
+**Regola**: «non c'è ancora un commit» si dice solo quando il ramo non è da nessuna parte; un comando fallito non lo dice.
+
+Test: `tests/read_before_discarding.rs`, `tests/head_reads.rs`.
+
+### 74. Una cartella rimasta senza `.git`, dentro un altro repository (fase 3 del piano per radici, 26/12/2026)
+
+**git**: in una cartella senza `.git` sale fino al primo che trova, e agisce lì: dopo `git submodule deinit -f lib`, `git -C lib reset
+--hard` butta le modifiche del repository sopra; `git -C lib config` scrive nelle sue impostazioni.
+
+**CtrlGit, prima**: la scheda di `lib` mostrava il repository sopra dopo una rilettura, e *Hard Reset*, il commit e il resto finivano lì
+(i nomi, dalla radice di sopra, cercati in `lib/`, non si trovavano: *Nothing uncommitted is thrown away*).
+
+**Ora**: chi avvia git guarda già il `.git` della cartella (serve per i repository nudi nascosti): se non c'è, il comando è rifiutato
+prima di partire, e `git config` si ferma lì. Restano fuori i comandi che non vogliono un repository (`clone`, `init`, `ls-remote`…),
+quelli con `--git-dir` e le cartelle che sono una cartella di Git. Costo: niente in più per ogni git, un `lstat` per rilettura.
+
+**Regola**: la radice di CtrlGit ha sempre un `.git` suo. git non parte mai in una cartella che non l'ha, contando su quello sopra.
+
+Test: `tests/repository_gone.rs`, `reset_hard__e2e_the_tab_of_a_submodule_gone_never_resets_the_repository_above`.
+
+### 75. Un nome non UTF-8 letto con `�` (fase 3 del piano per radici, 26/12/2026)
+
+**git** tratta i nomi come byte: `reset --hard` butta anche le modifiche di `citt\xe0.txt`.
+
+**CtrlGit, prima**: lo legge `citt�.txt`, non lo trova sul disco e lo toglieva dalla lista di ciò che va perso: *Nothing uncommitted
+is thrown away*. Al contrario, un file con un `�` vero nel nome, appena messo nel Cestino, non era più sul disco e passava per un nome
+non UTF-8: scarto a metà.
+
+**Ora**: ciò che manca sul disco si cerca per come si legge (`ops::index::DiskReadAs`), e il reset è rifiutato; un nome con `�` è vero
+se è sul disco, nell'indice o nell'ultimo commit, e si controlla una volta sola, prima del Cestino; se sul disco c'è anche un file
+dal nome non UTF-8 che si legge uguale, si rifiuta. Lo stesso per i file che un rebase troverebbe sulla sua strada.
+
+**Regola**: «non è sul disco» detto di un nome con `�` non vuol dire che non c'è niente da perdere.
+
+Test: `tests/odd_names.rs`.
+
+### 76. Il commit dove si ferma un clone *shallow* (fase 3 del piano per radici, 26/12/2026)
+
+**git**: i commit elencati in `shallow` non hanno genitori per nessun comando. `git rebase -i <commit>^` rifiuta (*invalid upstream*),
+ma `git rebase --root`, `git commit --amend` lo riscrivono come il primo della storia, `git revert` cancella tutti i file venuti prima,
+`git cherry-pick` li aggiunge tutti: uscita 0. Con `--depth 1` è l'ultimo commit. git elenca lì anche un primo commit vero.
+
+Un `git rebase` fra due rami che si separano prima del taglio lo riapplica con tutti i suoi file, anche quelli che l'altro ramo ha
+tolto.
+
+**CtrlGit, prima**: `<commit>^` che non si legge valeva «è il primo», quindi `--root`; la riscrittura del messaggio scriveva un
+commit con un genitore che il clone non ha, e il ramo non si leggeva più.
+
+**Ora**: `ops::refuse_where_history_stops`, prima di *Rebase* (un `git rev-list` in più, solo in un clone *shallow*), *Drop*, dell'editor del rebase, della riscrittura, di *Amend*, *Revert* e
+*Cherry-Pick*: si guarda `shallow`, poi i genitori scritti nell'oggetto. La via d'uscita è *Fetch Full History*.
+
+**Regola**: «senza genitori» si dice di un commit solo se non è fra quelli di `shallow`, o se il suo oggetto non ne ha.
+
+Test: `tests/shallow_cut.rs`.

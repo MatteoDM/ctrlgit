@@ -1070,6 +1070,14 @@ pub struct AppConfig {
     #[serde(skip)]
     pub secrets_held_when_loaded: std::collections::BTreeSet<String>,
 
+    /// The servers (`forge:<host>`) these settings had a token for since they were read, or would have
+    /// had once the keychain answered: the only ones whose token a save removes. One they never had
+    /// (`config.json` damaged, deleted or older than the server) keeps its token. Of these settings,
+    /// not of the process: another read of the file, on a thread, says nothing of them. Never in the
+    /// file.
+    #[serde(skip)]
+    pub servers_had: std::collections::BTreeSet<String>,
+
     /// The settings as this instance last read or wrote them, as CtrlGit writes them: the base
     /// of the three-way merge a save makes with the file as it is then ([`save_config`],
     /// decision Q4). `None` for settings not read from the file: a save then writes them whole.
@@ -1082,12 +1090,6 @@ pub struct AppConfig {
     /// [`retry_reading_config`] reads it. Never in the file.
     #[serde(skip)]
     pub file_unread: Option<String>,
-
-    /// The file's `ctrlgit.integrations` is a newer version's, which this one could not read and
-    /// writes back as it was (decision Q5b): the keychain's tokens of its servers are kept too,
-    /// though these settings, the defaults, do not name them. Never in the file.
-    #[serde(skip)]
-    pub newer_servers_kept: bool,
 
     /// The text this instance last wrote to `config.json`, with the settings in it: while the
     /// file still holds that text, the next save merges with them instead of reading and
@@ -1751,9 +1753,9 @@ impl Default for AppConfig {
             unknown_settings: BTreeMap::new(),
             secrets_pending: false,
             secrets_held_when_loaded: std::collections::BTreeSet::new(),
+            servers_had: std::collections::BTreeSet::new(),
             file_base: None,
             file_unread: None,
-            newer_servers_kept: false,
             file_written: None,
         }
     }
@@ -2013,11 +2015,14 @@ fn schema_of(file: &serde_json::Map<String, serde_json::Value>) -> u64 {
 /// type that version changed. What depends on the keychain (the AI model of an older version)
 /// is settled as `saving`, the settings being saved, settled it: one left waiting here only
 /// would win the merge over the base and mark the model again at every save (review of the
-/// 0.34, I8).
+/// 0.34, I8). With them, whether a value of this version's could not be read, as one of the wrong
+/// type written by hand: it stands as it was in `base`, so the merge keeps what this instance has and
+/// not the default, and the file is to be kept aside first (SETTINGS-6 of the data loss hunt).
 fn normalized_file(
     content: &str,
     saving: &AppConfig,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
+    base: &serde_json::Map<String, serde_json::Value>,
+) -> Option<(serde_json::Map<String, serde_json::Value>, bool)> {
     let (mut config, parsed, file) = parse_config_plain(content);
     let file = file?;
     config.secrets_pending = saving.secrets_pending;
@@ -2027,7 +2032,33 @@ fn normalized_file(
     }
     config.sanitize();
     let mut normalized = exported_object(&config);
-    if schema_of(&file) > u64::from(CONFIG_SCHEMA_VERSION) {
+    let newer = schema_of(&file) > u64::from(CONFIG_SCHEMA_VERSION);
+    let lost = !newer && !parsed.lost.is_empty();
+    if !newer {
+        for key in &parsed.lost {
+            let field = key.strip_prefix(&format!("{AI_KEY}."));
+            // The AI's switch, provider and address go together: one of them unread turned it off.
+            let whole = field.is_none_or(|f| matches!(f, "enabled" | "provider" | "endpoint"));
+            let (from, to, key) = if whole {
+                let key = field.map_or(key.as_str(), |_| AI_KEY);
+                (Some(base), Some(&mut normalized), key)
+            } else {
+                (
+                    base.get(AI_KEY).and_then(serde_json::Value::as_object),
+                    normalized
+                        .get_mut(AI_KEY)
+                        .and_then(serde_json::Value::as_object_mut),
+                    field.unwrap_or_default(),
+                )
+            };
+            if let (Some(from), Some(to)) = (from, to) {
+                match from.get(key) {
+                    Some(value) => to.insert(key.to_string(), value.clone()),
+                    None => to.remove(key),
+                };
+            }
+        }
+    } else {
         for key in parsed.lost {
             if let Some(field) = key.strip_prefix(&format!("{AI_KEY}."))
                 && let Some(value) = file.get(AI_KEY).and_then(|ai| ai.get(field))
@@ -2043,7 +2074,7 @@ fn normalized_file(
             }
         }
     }
-    Some(normalized)
+    Some((normalized, lost))
 }
 
 /// `config` as [`export_config_to_string`] writes it, as a JSON object.
@@ -2081,6 +2112,7 @@ fn with_secrets(config: &mut AppConfig) -> bool {
         config.secrets_pending = true;
         let repaired = config.sanitize();
         config.secrets_held_when_loaded = crate::secrets::held(config);
+        crate::secrets::remember_servers_named(config);
         return repaired;
     }
     crate::secrets::fill(config);
@@ -2158,6 +2190,36 @@ fn without_secrets(content: &str) -> Option<String> {
         return None;
     };
     strip_secrets(&mut file).then(|| serde_json::to_string_pretty(&file).ok())?
+}
+
+/// [`without_secrets`] of a file written by hand while CtrlGit runs, also where a value of the wrong
+/// type holds them (`custom_hosts` written as one server). `None` too for a file that is not JSON,
+/// whose secrets can't be told.
+fn without_any_secret(content: &str) -> Option<String> {
+    fn take(value: &mut serde_json::Value, secret: &str) -> bool {
+        match value {
+            serde_json::Value::Object(object) => {
+                let held = object.remove(secret).is_some_and(|value| {
+                    !value.as_str().is_some_and(|text| text.trim().is_empty()) && !value.is_null()
+                });
+                object
+                    .values_mut()
+                    .fold(held, |held, value| take(value, secret) | held)
+            }
+            serde_json::Value::Array(items) => items
+                .iter_mut()
+                .fold(false, |held, value| take(value, secret) | held),
+            _ => false,
+        }
+    }
+    let serde_json::Value::Object(mut file) = serde_json::from_str(content).ok()? else {
+        return None;
+    };
+    let mut held = false;
+    for (key, secret) in [("ctrlgit.integrations", "token"), (AI_KEY, "api_key")] {
+        held |= file.get_mut(key).is_some_and(|value| take(value, secret));
+    }
+    held.then(|| serde_json::to_string_pretty(&file).ok())?
 }
 
 /// Removes the secrets of an older version from the config file at `path` and from its
@@ -2327,7 +2389,6 @@ fn read_config_file(path: &Path, bytes: Vec<u8>) -> (AppConfig, Option<ConfigPro
             "keeping settings of a newer version as they are: {}",
             parsed.lost.join(", ")
         );
-        config.newer_servers_kept = parsed.lost.iter().any(|key| key == "ctrlgit.integrations");
         parsed.lost.clear();
     }
     // Backups never copy a secret: an older version's go to the keychain.
@@ -2552,6 +2613,8 @@ pub fn save_config(config: &mut AppConfig) -> AppResult<()> {
 /// next start. Refused, the file and the keychain untouched, while the file could not be read
 /// ([`AppConfig::file_unread`], decision Q5).
 pub fn save_config_at(path: &Path, config: &mut AppConfig) -> AppResult<()> {
+    // Also of a save refused: a token typed and then cleared is one removed, for *Retry*.
+    crate::secrets::remember_servers(config);
     if let Some(why) = &config.file_unread {
         return Err(AppError::Refused(format!(
             "The settings are not saved: {} could not be read ({why}).",
@@ -2583,24 +2646,39 @@ pub fn save_config_at(path: &Path, config: &mut AppConfig) -> AppResult<()> {
                     crate::config_merge::WindowKeys::Mine,
                 )
             }
-            Ok(bytes) => match normalized_file(&String::from_utf8_lossy(&bytes), config) {
-                Some(theirs) => crate::config_merge::merge(
-                    base,
-                    &theirs,
-                    &mine,
-                    crate::config_merge::WindowKeys::Mine,
-                ),
-                None => {
-                    // Not JSON: kept aside first, then written over.
-                    write_dated_backup(path, &bytes).map_err(|error| {
+            Ok(bytes) => {
+                let content = String::from_utf8_lossy(&bytes);
+                let theirs = normalized_file(&content, config, base);
+                // Not JSON, a value that can't be read, or bytes that are not UTF-8: kept aside
+                // first, then written over.
+                let not_utf8 = matches!(content, std::borrow::Cow::Owned(_));
+                if not_utf8 || theirs.as_ref().is_none_or(|(_, lost)| *lost) {
+                    // Without the secrets of a file that can be read: one typed there by hand is not
+                    // taken, nor copied (a token goes in Settings).
+                    let stripped = without_any_secret(&content);
+                    let kept = stripped.as_deref().map_or(&bytes[..], str::as_bytes);
+                    let backup = write_dated_backup(path, kept).map_err(|error| {
                         AppError::General(format!(
                             "{} is damaged and its backup could not be written: {error}",
                             path.display()
                         ))
                     })?;
-                    mine.clone()
+                    log::warn!(
+                        "a value of {} could not be read; the file as it was is in {}",
+                        path.display(),
+                        backup.display()
+                    );
                 }
-            },
+                match theirs {
+                    Some((theirs, _)) => crate::config_merge::merge(
+                        base,
+                        &theirs,
+                        &mine,
+                        crate::config_merge::WindowKeys::Mine,
+                    ),
+                    None => mine.clone(),
+                }
+            }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => mine.clone(),
             Err(error) => {
                 return Err(AppError::General(format!(
@@ -2677,8 +2755,8 @@ pub fn retry_reading_config_at(
     // not read): the session's, not the keychain's.
     crate::secrets::SecretStore::carry_secrets(config, &mut retried);
     retried.sanitize();
+    retried.servers_had.extend(config.servers_had.clone());
     retried.file_base = read.file_base;
-    retried.newer_servers_kept = read.newer_servers_kept;
     save_config_at(path, &mut retried)
         .map_err(|error| RetryFailed::NotSaved(save_error_text(&error)))?;
     *config = retried;
@@ -2766,11 +2844,11 @@ fn imported_over(file: AppConfig, here: &AppConfig) -> AppConfig {
         integrations: here.integrations.clone(),
         secrets_pending: here.secrets_pending,
         secrets_held_when_loaded: here.secrets_held_when_loaded.clone(),
+        servers_had: here.servers_had.clone(),
         // Still the same `config.json`: the import is merged with it as any change, and one
         // that could not be read is still not written.
         file_base: here.file_base.clone(),
         file_unread: here.file_unread.clone(),
-        newer_servers_kept: here.newer_servers_kept,
         ..file.clone()
     };
     for repo in &file.recent_repos {
@@ -2904,11 +2982,11 @@ pub fn preferences_reset(current: &AppConfig) -> AppConfig {
         // Tokens still being read stay so: saving their empty fields would delete them.
         secrets_pending: current.secrets_pending,
         secrets_held_when_loaded: current.secrets_held_when_loaded.clone(),
+        servers_had: current.servers_had.clone(),
         // Still the same file: the reset is merged with it as any change, and a file that could
         // not be read is still not written.
         file_base: current.file_base.clone(),
         file_unread: current.file_unread.clone(),
-        newer_servers_kept: current.newer_servers_kept,
         ..AppConfig::default()
     }
 }
@@ -4587,8 +4665,11 @@ mod tests {
         let (mut config, _) = load_config_at(&path);
         config.integrations.custom_hosts.push(ForgeAccountConfig {
             host: "retry-typed.example.invalid".to_string(),
+            token: "typed-again".to_string(),
             ..ForgeAccountConfig::default()
         });
+        assert!(save_config_at(&path, &mut config).is_err(), "not read");
+        config.integrations.custom_hosts[0].token.clear();
         drop(held);
         assert_eq!(retry_reading_config_at(&path, &mut config), Ok(None));
         assert_eq!(config.integrations.custom_hosts[0].token, "", "signed out");
@@ -4751,6 +4832,82 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
     }
 
+    /// SETTINGS-6 of the data loss hunt: a value of the wrong type written by hand while CtrlGit
+    /// runs. The save puts back what this instance had for that setting; the file as it was is kept
+    /// aside, once. One with every value readable makes no copy.
+    #[test]
+    fn settings_save__a_value_of_the_wrong_type_written_meanwhile_is_kept_in_a_dated_backup() {
+        let dir = config_folder("wrong_type_meanwhile");
+        let path = dir.join("config.json");
+        fs::write(&path, with_a_recent_repository()).unwrap();
+        let (mut config, _) = load_config_at(&path);
+        config.repo_groups = vec![RepoGroup {
+            name: "Work".into(),
+            repos: vec!["/home/u/a".into()],
+        }];
+        save_config_at(&path, &mut config).unwrap();
+        let backups = || dated_backups(&dir, "config");
+        let edited = |edit: &dyn Fn(&mut serde_json::Value)| {
+            let mut file = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+            edit(&mut file);
+            fs::write(&path, serde_json::to_string_pretty(&file).unwrap()).unwrap();
+            fs::read_to_string(&path).unwrap()
+        };
+
+        edited(&|file| file["ctrlgit.uiTheme"] = serde_json::json!("light"));
+        config.show_sidebar = !config.show_sidebar;
+        save_config_at(&path, &mut config).unwrap();
+        assert_eq!(backups(), Vec::<PathBuf>::new(), "every value was read");
+
+        let by_hand = edited(&|file| {
+            file["ctrlgit.repoGroups"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({ "name": "Clients", "repos": "/k/d" }));
+        });
+        for _ in 0..2 {
+            config.show_sidebar = !config.show_sidebar;
+            save_config_at(&path, &mut config).unwrap();
+        }
+        let kept = backups();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(fs::read_to_string(&kept[0]).unwrap(), by_hand);
+        assert_eq!(load_config_at(&path).0.repo_groups, config.repo_groups);
+
+        // One field of the AI's: the others written with it are taken.
+        let limit = config.ai.max_tokens;
+        edited(&|file| {
+            file["ctrlgit.ai"]["max_tokens"] = serde_json::json!("many");
+            file["ctrlgit.ai"]["conflict_instructions"] = serde_json::json!("Be brief");
+        });
+        config.show_sidebar = !config.show_sidebar;
+        save_config_at(&path, &mut config).unwrap();
+        let read = load_config_at(&path).0;
+        assert_eq!(read.ai.max_tokens, limit);
+        assert_eq!(read.ai.conflict_instructions, "Be brief");
+        assert_eq!(backups().len(), 2);
+
+        // Bytes that are not UTF-8, and a token where no list of servers can be read.
+        let text = fs::read_to_string(&path).unwrap();
+        let latin1 = [text.as_bytes(), b"\n"].concat();
+        let at = text.find("Be brief").unwrap();
+        let latin1 = [&latin1[..at], b"citt\xe0", &latin1[at..]].concat();
+        fs::write(&path, &latin1).unwrap();
+        config.show_sidebar = !config.show_sidebar;
+        save_config_at(&path, &mut config).unwrap();
+        assert_eq!(fs::read(backups().last().unwrap()).unwrap(), latin1);
+        edited(&|file| {
+            file["ctrlgit.integrations"]["custom_hosts"] =
+                serde_json::json!({ "host": "h", "token": "typed-here" });
+        });
+        config.show_sidebar = !config.show_sidebar;
+        save_config_at(&path, &mut config).unwrap();
+        assert_eq!(backups().len(), 4);
+        let kept = fs::read_to_string(backups().last().unwrap()).unwrap();
+        assert!(kept.contains("custom_hosts") && !kept.contains("typed-here"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn settings_save__a_newer_versions_value_this_one_cannot_read_is_written_back_as_it_was() {
         let dir = config_folder("newer_value");
@@ -4764,14 +4921,9 @@ mod tests {
         let (config, problem) = load_config_at(&path);
         assert_eq!(problem, None, "nothing is lost");
         assert_eq!(config.diff_style, default_diff_style());
-        assert!(!config.newer_servers_kept, "this version's servers");
         file["ctrlgit.integrations"] = serde_json::json!(["a newer shape"]);
         fs::write(&path, serde_json::to_string(&file).unwrap()).unwrap();
         let (mut config, _) = load_config_at(&path);
-        assert!(
-            config.newer_servers_kept,
-            "their tokens kept (secrets::save)"
-        );
         config.ui_theme = "light".to_string();
         save_config_at(&path, &mut config).unwrap();
         let saved: serde_json::Value =

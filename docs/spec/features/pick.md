@@ -66,7 +66,8 @@ can be reordered, reworded, squashed or dropped.
   when it stops, gone with git's folder), continues, skips and aborts it as a rebase, with a rebase's hooks, and a
   terminal goes on with `git rebase --continue` or `--abort`, not `git cherry-pick`.
 - **Refuses**: while an operation is stopped (the menus say *A merge is in progress: Continue or Abort it first, then
-  cherry-pick*; decision D32); *Could not read the selected commits: <error>*; **Cannot cherry-pick: <error>** (*'<hash>' is not a
+  cherry-pick*; decision D32); the commit where a shallow clone's history stops, which git would apply with every file it has
+  (`commit.amend`'s sentence: *Nothing was changed: …* from the editor, *Nothing was cherry-picked: …* without it); *Could not read the selected commits: <error>*; **Cannot cherry-pick: <error>** (*'<hash>' is not a
   commit of this repository.*); at Start: *Cannot cherry-pick: the plan was made for '<onto>', and '<now>' is checked
   out now. Open the editor again.*, *Finish or abort the operation in progress first.*; Start disabled while *Every
   commit is dropped: there is nothing to cherry-pick.* or another validation sentence of `rebase.interactive`; a
@@ -145,11 +146,13 @@ side to keep.
 - **Refuses**: while an operation is stopped, in the menus and in the core: *A merge is in progress: Continue or Abort it
   first, then revert. Nothing was changed.* (decision D32); several commits with something staged: *Nothing was reverted: '<path>' is staged, and git reverts
   several commits only with nothing staged. Commit, stash or unstage it first.*; *Could not read the selected commits:
-  <error>*; **Revert failed: <error>**, with *Commit <short hash> is a merge: choose which parent's side to keep to
+  <error>*; the commit where a shallow clone's history stops, whose revert would delete every file that came before it
+  (*Nothing was reverted: …*, `commit.amend`'s sentence); **Revert failed: <error>**, with *Commit <short hash> is a merge: choose which parent's side to keep to
   revert it.* or *Merge <short hash> has N parents, not M.*
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying`.
 - **Uses**: `operation.panel`, `operation.continue-operation`, `operation.skip`, `operation.abort`.
-- **Tested by**: `crates/ctrlgit-core/tests/replay_with_staged_changes.rs::pick_revert__several_with_something_staged_are_refused_and_nothing_starts`,
+- **Tested by**: `tests/shallow_cut.rs::pick_revert__the_commit_a_shallow_clone_stops_at_is_refused`,
+  `crates/ctrlgit-core/tests/replay_with_staged_changes.rs::pick_revert__several_with_something_staged_are_refused_and_nothing_starts`,
   `replay_with_staged_changes.rs::pick_revert__is_not_refused_with_changes_not_staged_nor_for_a_single_commit`,
   `crates/ctrlgit-core/tests/operations_over_a_gitlink.rs::pick_revert__refuses_to_bring_back_a_file_where_a_repository_is`,
   `tests/ops_workflows_e2e.rs::commits_with_the_same_date_are_reverted_in_the_graph_order_whatever_the_selection`,

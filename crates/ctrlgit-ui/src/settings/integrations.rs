@@ -862,7 +862,8 @@ fn render_servers(ui: &mut Ui, config: &mut CtrlGitConfig, state: &mut SettingsS
         ui.add_space(4.0);
     }
     if let Some(index) = remove {
-        config.integrations.custom_hosts.remove(index);
+        let removed = config.integrations.custom_hosts.remove(index);
+        ctrlgit_core::secrets::server_removed(config, &removed.host);
         // The indices after it moved: an answer still to come would land on another server (a
         // Test Connection would give it the API version of the one tested). It is dropped.
         state.forge_test_target = None;

@@ -77,6 +77,13 @@ refuses one with staged content; the full discard is the graph's *Discard all ch
 Tests: `discard_all_of_the_unstaged_list_keeps_what_is_staged` and its neighbours in
 `tests/ops_workflows_e2e.rs`.
 
+**No commit yet, or not read.** `git rev-parse HEAD` fails before the first commit and with a branch git can't read (its
+file empty after a power cut, held by another program), and before the first commit a discard deletes every file of the
+index. Ask `git::head::commit_checked_out(root, "Nothing was …")`: `Ok(None)` only when the branch is in no file, has no log
+and git finds none, a refusal
+with the file and the way out when it can't be read; `tests/head_reads.rs` fails for a point that asks by itself.
+GIT_SEMANTICS_AUDIT.md, 73. Tests: `tests/read_before_discarding.rs`.
+
 **Discard to the bin.** With `ctrlgit.discard.moveToTrash` (on by default) every discard of files first moves to the system's bin exactly what git is about to
 throw away, and nothing else: the files that differ from what they go back to (`git diff
 --name-only --diff-filter=d --ignore-submodules=all`, against `HEAD` or the index) and the
@@ -760,6 +767,11 @@ it cannot put back stays and is named (`PartlyDone`), a failed restore too. One 
 directory. Other git clients get through such a rebase and leave them; not for a pull with rebase.
 Tests: `tests/rebase_untracked_in_the_way.rs`; GIT_SEMANTICS_AUDIT.md, 53.
 
+**Where a shallow clone stops.** To git the commits listed in `shallow` have no parents: an amend or a `--root` rebase of one
+cuts the history there, a revert deletes every file that came before, with exit code 0. What rewrites, reverts or applies
+a commit calls `ops::refuse_where_history_stops` first (not a pull with rebase yet: roadmap); "no parent" read from git is never "the first commit" by itself.
+GIT_SEMANTICS_AUDIT.md, 76. Tests: `tests/shallow_cut.rs`.
+
 **Dropping commits** (`interactive_rebase::drop_commits`, the graph's *Drop Commit…*, `Delete`,
 the palette). One `git rebase -i --autostash` with `drop` on the chosen lines, `pick` on the rest
 from the oldest chosen to HEAD; nothing to replay (the tip, or every commit up to it) is `git
@@ -1145,8 +1157,9 @@ Tests: `a_cancelled_command_stops_what_outlived_its_parent`,
 directories) goes in a per-user location and is checked to belong to the user before use.
 `main` removes the variables that move the repository (`GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`,
-`GIT_NAMESPACE`, `GIT_CONFIG` and the rest of `git rev-parse --local-env-vars`: `launch_env::REPOSITORY_VARIABLES`), never the user's `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_COUNT`. A git run in
-a folder with no `.git` gets `safe.bareRepository=explicit` (`git_command`), and a reader of a
+`GIT_NAMESPACE`, `GIT_CONFIG` and the rest of `git rev-parse --local-env-vars`: `launch_env::REPOSITORY_VARIABLES`), never the user's `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_COUNT`. A git that needs a repository
+is refused in a folder with no `.git` (`exec::refuse_without_a_repository`: git would act on the repository above; GIT_SEMANTICS_AUDIT.md,
+74; `tests/repository_gone.rs`), and what runs there otherwise gets `safe.bareRepository=explicit` (`git_command`), and a reader of a
 folder that may hide a broken repository wraps its reads in `exec::refusing_bare_repositories`;
 never everywhere, which would reach the user's hooks. A folder whose `.git` git skips also gets
 `GIT_CEILING_DIRECTORIES`, `git config` included (only the variable: it would list the `-c` as a

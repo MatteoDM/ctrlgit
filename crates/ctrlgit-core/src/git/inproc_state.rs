@@ -606,11 +606,30 @@ fn body(message: &BStr) -> &BStr {
     message[offset..].as_bstr()
 }
 
+/// Whether `head` names a branch with no commit yet. gitoxide says so also of a branch whose file
+/// Windows refuses to open (held by another program): looked for again in the files, and an error
+/// when it is there.
+fn unborn(repo: &gix::Repository, head: &gix::Head<'_>) -> InprocResult<bool> {
+    use crate::git::gitdir::{BranchInFiles, GitDirs, branch_in_files};
+    if !head.is_unborn() {
+        return Ok(false);
+    }
+    let branch = head.referent_name().ok_or("a HEAD that names nothing")?;
+    let dirs = GitDirs {
+        git_dir: repo.git_dir().to_path_buf(),
+        common_dir: repo.common_dir().to_path_buf(),
+    };
+    match branch_in_files(&dirs, branch.as_bstr()) {
+        BranchInFiles::Missing => Ok(true),
+        _ => Err("the branch checked out can't be read".into()),
+    }
+}
+
 /// `git rev-parse --verify --quiet HEAD`: the checked-out commit, `None` on an unborn branch.
 pub fn head_commit(root: &str) -> InprocResult<Option<String>> {
     let repo = open(root)?;
     let mut head = repo.head().map_err(err)?;
-    if head.is_unborn() {
+    if unborn(&repo, &head)? {
         return Ok(None);
     }
     Ok(Some(head.peel_to_commit().map_err(err)?.id.to_string()))
@@ -777,7 +796,7 @@ pub fn worktree_output(root: &str) -> InprocResult<String> {
     let path = crate::git::discover::canonical_path(workdir).map_err(err)?;
     let path = path.to_str().ok_or("non-UTF-8 path")?.replace('\\', "/");
     let mut head = repo.head().map_err(err)?;
-    let id = match head.is_unborn() {
+    let id = match unborn(&repo, &head)? {
         true => gix::ObjectId::null(repo.object_hash()),
         false => head.peel_to_commit().map_err(err)?.id,
     };
@@ -1184,6 +1203,33 @@ pub fn index_tracks(root: &str, paths: &[String]) -> InprocResult<HashMap<String
     Ok(tracked)
 }
 
+/// The names in the index of the repository at `root`, at any stage, of the files at `paths` (from the
+/// top, slash-separated, their bytes compared as they are) and under them, each followed by a NUL,
+/// as `git ls-files -z -- <paths>` prints them.
+pub fn index_names_under(root: &str, paths: &[String]) -> InprocResult<Vec<u8>> {
+    require_enabled()?;
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    if index.is_sparse() {
+        return Err("a sparse index".into());
+    }
+    let mut names = Vec::new();
+    for path in paths {
+        if index.entry_range(path.as_bytes().as_bstr()).is_some() {
+            names.extend_from_slice(path.as_bytes());
+            names.push(0);
+        }
+        let folder = format!("{path}/");
+        if let Some(under) = index.prefixed_entries(folder.as_bytes().as_bstr()) {
+            for entry in under {
+                names.extend_from_slice(entry.path(&index));
+                names.push(0);
+            }
+        }
+    }
+    Ok(names)
+}
+
 /// The paths among `paths` that one of `tracked` names in another case, or that lie under a
 /// folder of `tracked` (a folder entry of a sparse index, ending with `/`) named in another
 /// case, each with that spelling. Folded to Unicode lowercase, a superset of the ASCII folding
@@ -1460,7 +1506,7 @@ pub fn gitlinks(
 ) -> InprocResult<std::collections::HashMap<String, String>> {
     let repo = open(root)?;
     let mut head = repo.head().map_err(err)?;
-    if head.is_unborn() {
+    if unborn(&repo, &head)? {
         return Ok(Default::default());
     }
     let tree = head.peel_to_commit().map_err(err)?.tree().map_err(err)?;

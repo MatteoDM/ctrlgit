@@ -100,7 +100,12 @@ what no commit holds goes to the system's bin first.
   first; or turn the confirmation on (Settings → Confirmations → Hard Reset, the palette's Preferences: Confirmations)
   to see what goes and be asked.* (*them* for several). In the question (and in the status message with it off): a
   Git repository in a folder the reset would delete or write into, a file marked Skip Worktree or Assume Unchanged
-  with local changes the commit changes; a commit git refuses to write here (a file name this system can't have), before
+  with local changes the commit changes; a repository whose `.git` is gone, where git would reset the one above it
+  (`repo.refresh`); a file whose name is not valid UTF-8 (Linux) that the reset would throw away, delete or write over, or
+  a folder of that name in its way: *Nothing was reset: 'citt�.txt' has a name that is not valid UTF-8, so CtrlGit can't
+  tell what the reset would throw away there, nor move it to the Trash. Rename it or move it away, or commit or stash it, then
+  reset again.* (one as the last commit has it stops nothing); the branch checked out can't be read (`changes.discard-all`: *Nothing was reset:
+  branch 'main' can't be read, …*), as what no commit holds can't be told; a commit git refuses to write here (a file name this system can't have), before
   the bin; a change since the question that it did not name: the reset stops with
   nothing touched, saying *the working tree changed since the question*. On Windows, a file the reset would move to
   the bin, write or delete that another program holds open without sharing its deletion, looked at just before the
@@ -113,6 +118,11 @@ what no commit holds goes to the system's bin first.
 - **Settings**: `ctrlgit.confirm.hardReset`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard` (the same guard and bin), `undo.undo`, `reflog.show`, `sync.force-push`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_hard_reset_is_cancelled_and_then_confirmed`,
+  `repository_gone.rs::reset_hard__a_repository_without_its_git_folder_is_refused`,
+  `odd_names.rs::reset_hard__a_changed_file_with_a_name_not_utf8_is_refused`,
+  `odd_names.rs::reset_hard__beside_a_file_with_a_name_not_utf8_nothing_goes_of_still_works`,
+  `repository_gone.rs::reset_hard__in_a_submodule_deinitialized_meanwhile_is_refused`,
+  `app/e2e_tests/submodules.rs::reset_hard__e2e_the_tab_of_a_submodule_gone_never_resets_the_repository_above`,
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_confirmation_waits_for_the_guard_and_names_what_goes_to_the_bin`,
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_from_the_reflog_asks_the_same_question`,
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away`,
@@ -136,6 +146,8 @@ Acceptance:
       *Nothing was reset: it would throw away*; with a clean working tree the reset runs at once.
 - [ ] A nested Git repository in a folder the reset would delete refuses the reset in the question.
 - [ ] During a merge it is refused, and `MERGE_HEAD` stays.
+- [ ] With a committed file `citt\xe0.txt` (Latin-1) changed, the question refuses it and names `citt�.txt`, bin on or off;
+      with that file as committed, the reset runs.
 - [ ] `Ctrl+Z` after the reset puts the branch back on its old tip with that commit's files.
 
 ### `reset.checkout-commit` — Check out a commit (detached HEAD)

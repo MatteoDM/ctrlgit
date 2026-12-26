@@ -195,6 +195,14 @@ pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<Vec<Str
             name.to_string()
         }
     });
+    // Two branches whose common commit is beyond where a shallow clone stops: git would replay the
+    // commit there as a first one, with every file it has, those `onto` deleted since too, and say
+    // that it succeeded. One git process more, in a shallow clone alone.
+    if is_shallow(root) {
+        let replayed = branch_rev.as_deref().unwrap_or("HEAD");
+        let replayed = git_exec(root, &["rev-list", replayed, "--not", onto, "--"])?;
+        refuse_where_history_stops(root, replayed.lines(), "Nothing was rebased")?;
+    }
     let stacked = StackedBranches::read(root);
     let before = if stacked.moves() {
         Some(local_branch_tips(root)?)
@@ -353,6 +361,7 @@ fn hard_reset_as(
 pub fn cherry_pick(root: &str, hash: &str) -> AppResult<()> {
     not_an_option(hash, "revision")?;
     refuse_during_an_operation(root, "cherry-pick")?;
+    refuse_where_history_stops(root, [hash], "Nothing was cherry-picked")?;
     git_exec(root, &["cherry-pick", hash])?;
     Ok(())
 }
@@ -387,6 +396,7 @@ pub fn cherry_pick_recording_origin(root: &str, hashes: &[String]) -> AppResult<
 pub fn revert(root: &str, hash: &str) -> AppResult<()> {
     not_an_option(hash, "revision")?;
     refuse_during_an_operation(root, "revert")?;
+    refuse_where_history_stops(root, [hash], "Nothing was reverted")?;
     git_exec(root, &["revert", "--no-edit", hash])?;
     Ok(())
 }
@@ -431,8 +441,8 @@ fn hash_lines(hashes: &[String]) -> String {
 }
 
 /// The files staged, one added with `git add -N` too; none on a branch with no commit yet, where
-/// git says by itself what it refuses.
-pub(super) fn staged_files(root: &str) -> AppResult<Vec<String>> {
+/// git says by itself what it refuses. `nothing_done` starts the refusal when that can't be read.
+pub(super) fn staged_files(root: &str, nothing_done: &str) -> AppResult<Vec<String>> {
     let staged = git_exec(
         root,
         &[
@@ -446,10 +456,11 @@ pub(super) fn staged_files(root: &str) -> AppResult<Vec<String>> {
         ],
     );
     let staged = match staged {
-        Err(_) if git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() => {
-            return Ok(Vec::new());
-        }
-        staged => staged?,
+        Ok(staged) => staged,
+        Err(error) => match commit_checked_out(root, nothing_done)? {
+            Some(_) => return Err(error),
+            None => return Ok(Vec::new()),
+        },
     };
     Ok(staged
         .split('\0')
@@ -464,14 +475,14 @@ pub(super) fn staged_files(root: &str) -> AppResult<Vec<String>> {
 /// staged before it: the work is gone, with nothing replayed. With one commit git refuses and
 /// leaves nothing behind. A file added with `git add -N` counts, as for git.
 fn refuse_with_staged_changes(root: &str, command: &str) -> AppResult<()> {
-    let staged = staged_files(root)?;
-    if staged.is_empty() {
-        return Ok(());
-    }
     let (done, does) = match command {
         "revert" => ("reverted", "reverts"),
         _ => ("cherry-picked", "cherry-picks"),
     };
+    let staged = staged_files(root, &format!("Nothing was {done}"))?;
+    if staged.is_empty() {
+        return Ok(());
+    }
     let (is, them) = match staged.len() {
         1 => ("is", "it"),
         _ => ("are", "them"),
@@ -494,6 +505,11 @@ fn replay_commits(
         return Ok(());
     }
     refuse_during_an_operation(root, command)?;
+    let nothing_done = match command {
+        "revert" => "Nothing was reverted",
+        _ => "Nothing was cherry-picked",
+    };
+    refuse_where_history_stops(root, hashes.iter().map(String::as_str), nothing_done)?;
     if hashes.len() > 1 {
         refuse_with_staged_changes(root, command)?;
     }

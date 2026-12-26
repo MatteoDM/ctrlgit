@@ -151,7 +151,8 @@ Takes changes out of the index, leaving the files as they are.
   back.
 - **After**: *Unstaged N file(s)* / *Unstaged all changes*; a file still staged afterwards is named: *Not unstaged:
   git reported no error, but 'a.txt' is still staged*.
-- **Refuses**: palette *"Nothing is staged"*; git's error as *Unstage failed: …* / *Unstage all failed: …*.
+- **Refuses**: palette *"Nothing is staged"*; the branch checked out can't be read (as `changes.discard-all`: git
+  would empty the index); git's error as *Unstage failed: …* / *Unstage all failed: …*.
 - **Tested by**: `app/e2e_tests/changes.rs::e2e_changes_stage_all_then_unstage_all`,
   `app/e2e_tests/changes.rs::e2e_unstaging_a_rename_unstages_both_names`,
   `tests/ops_workflows_e2e.rs::a_staged_rename_is_unstaged_and_discarded_with_both_names`,
@@ -223,7 +224,8 @@ staged stays staged.
 - **Refuses**: the confirmation re-reads before the first command: *"Nothing was discarded: the working tree changed
   since the question. …"*; a folder that is a Git repository of its own is refused before git runs (the question says
   *"… CtrlGit does not delete repositories, so this discard can't run…"*); a file in conflict or a name not valid
-  UTF-8 stops it before any file is touched; on Windows, a file the bin would take that another program holds open
+  UTF-8 stops it before any file is touched; so does a branch that can't be read, when files go back to the last commit
+  (`changes.discard-all`); on Windows, a file the bin would take that another program holds open
   without sharing its deletion: *"Nothing was discarded: '<file>' is open in another program, which keeps Windows
   from moving, deleting or replacing it, and the <bin> would take the files before it and stop there. Close it (or
   the program), then try again."*, before the bin takes anything; a bin that refuses stops git from running (on Windows
@@ -235,6 +237,7 @@ staged stays staged.
 - **Settings**: `ctrlgit.confirm.discardFiles`, `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.show`, `submodule.update`, `worktree.remove`.
 - **Tested by**: `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::changes_discard_all__keeps_what_a_new_folder_ignores_by_itself`,
+  `tests/odd_names.rs::changes_discard__a_name_holding_the_replacement_character_is_discarded_as_any_other`,
   `tests/ops_workflows_e2e.rs::discard_unstaged_keeps_the_staged_part`,
   `tests/ops_workflows_e2e.rs::discard_all_of_the_unstaged_list_keeps_what_is_staged`,
   `tests/discard_to_trash.rs::discarded_files_go_to_the_bin_and_git_restores_the_tracked_ones`,
@@ -308,7 +311,15 @@ cherry-pick or revert it also ends that operation.
   the files of 'tools/broken/', but …*, never *Nothing was discarded* once the index changed.
   It ends a cherry-pick or a revert of several commits too (`git cherry-pick --quit`, `git revert --quit`): the reset
   alone leaves git's list of the commits to go, and an *Abort* later would throw away what was staged since. A discard that is refused ends nothing.
-- **Refuses**: palette *"The working tree is clean"*; changes only inside submodules: *"Nothing was discarded: the
+- **Refuses**: palette *"The working tree is clean"*; the branch checked out can't be read, in the question too and
+  with nothing touched: *Nothing was discarded: branch 'main' can't be read, so CtrlGit does not know what is
+  committed: its file '<path>' is empty, damaged or gone, as a power cut can leave it. git's log of the branch ends at
+  commit <id>: write that id in the file, then try again.*, or, for a file another program holds or this user may not
+  read, *… '<path>' (<the system's reason>). Close the program that holds it open, if any, and try again.* So too with a
+  `HEAD` cut in the branch's name, and with a `packed-refs` empty or damaged, which the message names: write the id in
+  the branch's file, move it away, and make or fetch again the other branches and tags only it had; "no commit yet" is said only when the branch is in none of
+  the files, has no log (git deletes it with the branch), and git finds none either. Git takes
+  such a branch for one with no commit yet, and every committed file for a new one. Changes only inside submodules: *"Nothing was discarded: the
   changes listed are inside submodules. …"*; *Discard all failed: …* with git's or the guard's reason. A repository
   holding files of the last commit that the index no longer has there (a committed folder `d/` replaced by a clone
   staged as a gitlink, `D  d/x.txt`): *Nothing was discarded: 'd/' is a Git repository where the last commit has files
@@ -334,7 +345,16 @@ cherry-pick or revert it also ends that operation.
   `tests/discard_nested_repositories.rs::changes_discard_all__says_it_unstaged_the_files_of_a_repository_kept_before_the_first_commit`,
   `tests/discard_nested_repositories.rs::changes_discard_all__says_it_unstaged_when_the_rest_was_refused`,
   `tests/discard_nested_repositories.rs::changes_discard_all__discards_a_staged_change_of_a_file_tracked_beside_a_repository`,
-  `crates/ctrlgit-core/tests/operation_in_progress.rs::changes_discard_all__ends_a_revert_of_several_commits`.
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::changes_discard_all__ends_a_revert_of_several_commits`,
+  `tests/read_before_discarding.rs::changes_discard_all__a_broken_branch_ref_is_refused_and_nothing_changes`,
+  `tests/read_before_discarding.rs::changes_discard_all__a_branch_ref_that_cannot_be_read_is_refused_until_it_can`,
+  `tests/read_before_discarding.rs::changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit`,
+  `tests/read_before_discarding.rs::changes_discard_all__a_branch_only_git_finds_is_read`,
+  `tests/read_before_discarding.rs::changes_discard__a_worktree_whose_shared_folder_cannot_be_read_is_refused`,
+  `tests/odd_names.rs::changes_discard_all__two_names_that_read_the_same_are_refused`,
+  `tests/read_before_discarding.rs::changes_discard_all__before_the_first_commit_still_works`,
+  `tests/read_before_discarding.rs::changes_discard_all__every_way_a_branch_is_kept_is_read`,
+  `tests/head_reads.rs::whether_there_is_a_commit_is_asked_in_one_place`.
 
 Acceptance:
 
@@ -352,6 +372,9 @@ Acceptance:
 - [ ] With the files of a broken repository staged and nothing else changed, the status says *Unstaged the files of
       '<folder>/'*, not *Nothing was discarded*, and they are no longer staged.
 - [ ] A revert of two commits stopped on a conflict: *Discard all and end the revert* leaves no operation in progress.
+- [ ] With `.git/refs/heads/main` empty, *Discard all changes* is refused naming the file and the commit to write in it,
+      no file, index entry or bin changed; once written, it works. Before the first commit, on an orphan branch, with
+      `HEAD` detached, with refs only in `packed-refs`, with reftable and in a linked worktree it runs.
 
 ### `changes.stage-lines` — Stage or unstage selected lines and hunks
 
@@ -545,6 +568,7 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
 - **Uses**: `history.file-history`, `compare.show`, `app.command-palette`.
 - **Tested by**: `tests/restore_file.rs::a_restored_file_is_staged_and_written_as_git_checkout_leaves_it`,
   `tests/restore_file.rs::a_path_the_revision_lacks_is_refused_unless_removing_it_is_asked`,
+  `tests/odd_names.rs::changes_restore_file__a_name_holding_the_replacement_character_comes_back_once_deleted`,
   `tests/restore_file.rs::a_file_in_conflict_is_refused_and_left_as_it_is`,
   `app/e2e_tests/restore.rs::e2e_a_file_of_changes_is_taken_from_another_branch`,
   `app/e2e_tests/restore.rs::e2e_restoring_a_file_with_uncommitted_changes_asks_first`,

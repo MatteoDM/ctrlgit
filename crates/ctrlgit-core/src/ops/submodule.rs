@@ -1360,10 +1360,12 @@ fn read_discard_preview(
             "A {operation} is in progress in submodule '{path}': open it to continue or abort it first"
         ));
     }
-    preview.head = git_exec(&sub_root, &["rev-parse", "--verify", "--quiet", "HEAD"])
-        .ok()
-        .map(|h| h.trim().to_string())
-        .filter(|h| !h.is_empty());
+    match commit_checked_out(&sub_root, "Nothing was discarded") {
+        Ok(head) => preview.head = head,
+        // Taken for a submodule with no commit yet, every file of it went.
+        Err(AppError::Refused(why)) => preview.refusal = Some(why),
+        Err(error) => return Err(error),
+    }
     preview.branch = crate::git::gitdir::read_head_branch(&sub);
     // Read as the list of changes is, from the files (in process when it can): what the
     // confirmation lists is what the discard throws away, whatever git's caches hold (review
@@ -1909,10 +1911,8 @@ fn not_checked_out_contents(root: &str, path: &str) -> Vec<String> {
 /// are not UTF-8: it names nothing on disk, so the bin would skip it and git delete it without a
 /// copy. `files` are paths from `root`.
 fn refuse_bin_names_not_utf8(root: &str, files: &[String], nothing_done: &str) -> AppResult<()> {
-    let Some(file) = files
-        .iter()
-        .find(|file| super::index::name_not_utf8(root, file.trim_end_matches('/')))
-    else {
+    let names = files.iter().map(|file| file.trim_end_matches('/'));
+    let Some(file) = super::index::first_not_utf8(root, names)? else {
         return Ok(());
     };
     let bin = crate::trash::bin_name();

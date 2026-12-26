@@ -82,7 +82,7 @@ pub(super) fn before_merging(
     if options.refused || fast_forwards || is_in_history_of(root, target, "HEAD") {
         return Ok(());
     }
-    if git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() {
+    if commit_checked_out(root, "Nothing was merged")?.is_none() {
         // A branch with no commit yet takes the other's files, or refuses, and resets nothing.
         return Ok(());
     }
@@ -102,7 +102,7 @@ fn why_refused(
     autostash: bool,
 ) -> AppResult<Option<String>> {
     if !autostash {
-        let staged = staged_files(root)?;
+        let staged = staged_files(root, "Nothing was merged")?;
         if !staged.is_empty() {
             let (is, it) = is_it(staged.len());
             return Ok(Some(format!(

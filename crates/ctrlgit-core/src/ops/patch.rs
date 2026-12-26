@@ -786,7 +786,7 @@ fn working_tree_patch(
         Ok(patch) => Ok(patch),
         // No commit yet: everything is new, against the empty tree (its id differs in a SHA-256
         // repository).
-        Err(error) if git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_err() => {
+        Err(error) if commit_checked_out(root, "Nothing was exported")?.is_none() => {
             let empty_tree = git_exec_stdin(root, &["hash-object", "-t", "tree", "--stdin"], "")
                 .map_err(|_| error)?;
             diff_against(empty_tree.trim(), env)

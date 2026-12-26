@@ -50,6 +50,15 @@ pub(super) fn command_line_batches(paths: &[String]) -> Vec<&[String]> {
 /// Runs `git <command> -- <paths>` once per batch of paths that fits on a command line.
 pub(super) fn git_exec_paths(root: &str, command: &[&str], paths: &[String]) -> AppResult<()> {
     refuse_names_not_utf8(root, paths)?;
+    git_exec_named_paths(root, command, paths)
+}
+
+/// [`git_exec_paths`] for paths whose names were looked at already.
+pub(super) fn git_exec_named_paths(
+    root: &str,
+    command: &[&str],
+    paths: &[String],
+) -> AppResult<()> {
     for batch in command_line_batches(paths) {
         let mut args: Vec<&str> = command.to_vec();
         args.push("--");
@@ -87,13 +96,12 @@ pub(super) fn git_exec_pathspecs(
 }
 
 /// Refuses `paths` (pathspecs, or paths as git listed them) when one stands for a file whose name
-/// is not UTF-8 ([`name_not_utf8`]): git would be handed a name that matches nothing.
+/// is not UTF-8 ([`first_not_utf8`]): git would be handed a name that matches nothing.
 pub(super) fn refuse_names_not_utf8(root: &str, paths: &[String]) -> AppResult<()> {
-    match paths
+    let names = paths
         .iter()
-        .map(|path| path.strip_prefix(":(literal)").unwrap_or(path))
-        .find(|path| name_not_utf8(root, path))
-    {
+        .map(|path| path.strip_prefix(":(literal)").unwrap_or(path));
+    match first_not_utf8(root, names)? {
         Some(path) => Err(AppError::GitError(format!(
             "'{path}' has a name that is not valid UTF-8, which CtrlGit can't hand back to Git. \
              Rename the file, or use Stage All."
@@ -102,10 +110,191 @@ pub(super) fn refuse_names_not_utf8(root: &str, paths: &[String]) -> AppResult<(
     }
 }
 
-/// Whether `path`, as git listed it, stands for a file whose name is not UTF-8: read with `�` in
-/// place of its other bytes, it names nothing on disk. (A name that really holds `�` exists.)
-pub(super) fn name_not_utf8(root: &str, path: &str) -> bool {
-    path.contains('\u{FFFD}') && std::fs::symlink_metadata(Path::new(root).join(path)).is_err()
+/// The first of `paths`, as git listed them, that stands for a file whose name is not UTF-8, read with
+/// `�` in place of its other bytes. A name that really holds `�` is on disk, or in the index or the
+/// last commit when its file is deleted or in the bin already (FORMATS-2 of the data loss hunt);
+/// but not while something else on disk reads the same: which of the two git meant can't be told.
+/// Nothing is read for names without `�`; for the others each of their folders is listed once, then
+/// the index in process and one `git ls-tree` for all those that are not on disk.
+pub(super) fn first_not_utf8<'p>(
+    root: &str,
+    paths: impl IntoIterator<Item = &'p str>,
+) -> AppResult<Option<&'p str>> {
+    let mut disk = DiskReadAs::new(root);
+    let mut not_on_disk: Vec<&str> = Vec::new();
+    for path in paths {
+        if !path.contains('\u{FFFD}') {
+            continue;
+        }
+        if disk.at(path).is_some() {
+            return Ok(Some(path));
+        }
+        if std::fs::symlink_metadata(Path::new(root).join(path)).is_err() {
+            not_on_disk.push(path);
+        }
+    }
+    if not_on_disk.is_empty() {
+        return Ok(None);
+    }
+    let names: Vec<String> = not_on_disk
+        .iter()
+        .map(|path| path.trim_end_matches('/').to_string())
+        .collect();
+    let known = names_git_has(root, &names)?;
+    Ok(not_on_disk
+        .into_iter()
+        .find(|path| !known.contains(path.trim_end_matches('/'))))
+}
+
+/// The `paths` the index or the last commit has, a folder with something in it too, their bytes
+/// compared as they are.
+fn names_git_has(root: &str, paths: &[String]) -> AppResult<std::collections::HashSet<String>> {
+    let mut known: std::collections::HashSet<String> = Default::default();
+    // Each name of a listing with NULs, and the folders above it.
+    let add_names = |known: &mut std::collections::HashSet<String>, listed: &[u8]| {
+        for name in listed.split(|byte| *byte == 0) {
+            let Ok(name) = std::str::from_utf8(name) else {
+                continue;
+            };
+            known.insert(name.to_string());
+            known.extend(
+                name.match_indices('/')
+                    .map(|(at, _)| name[..at].to_string()),
+            );
+        }
+    };
+    match crate::git::inproc_state::index_names_under(root, paths) {
+        Ok(names) => add_names(&mut known, &names),
+        Err(_) => {
+            for batch in command_line_batches(&literal_pathspecs(paths)) {
+                let mut args = vec!["ls-files", "-z", "--"];
+                args.extend(batch.iter().map(String::as_str));
+                add_names(&mut known, &git_exec_bytes(root, &args)?);
+            }
+        }
+    }
+    let rest: Vec<String> = paths
+        .iter()
+        .filter(|path| !known.contains(*path))
+        .cloned()
+        .collect();
+    if !rest.is_empty() && commit_checked_out(root, "Nothing was done")?.is_some() {
+        for batch in command_line_batches(&rest) {
+            // Literal: a name may begin with `:`.
+            let mut args = vec!["--literal-pathspecs", "ls-tree", "-z", "--name-only"];
+            args.extend(["--full-tree", "HEAD", "--"]);
+            args.extend(batch.iter().map(String::as_str));
+            // A folder given with a file in it is listed by that file alone.
+            add_names(&mut known, &git_exec_bytes(root, &args)?);
+        }
+    }
+    Ok(known)
+}
+
+/// What is on disk at `path`, a name read with `�` for bytes that are not UTF-8, compared as read.
+pub(super) enum ReadAs {
+    /// A file or a link.
+    File,
+    /// This folder.
+    Folder(PathBuf),
+    /// A file or a link where a folder of `path` would be.
+    FileAbove,
+    /// A folder on the way can't be listed: it may hold one.
+    Unread,
+}
+
+/// Looks for [`ReadAs`], each folder that holds such names listed once.
+pub(super) struct DiskReadAs<'r> {
+    root: &'r str,
+    /// What each folder listed holds under the names that read with `�`, and whether its name is one
+    /// that is not UTF-8; `None` for a folder that can't be listed.
+    #[allow(clippy::type_complexity)]
+    listed: std::collections::HashMap<
+        PathBuf,
+        Option<std::collections::HashMap<String, Vec<(PathBuf, bool)>>>,
+    >,
+}
+
+impl<'r> DiskReadAs<'r> {
+    pub(super) fn new(root: &'r str) -> Self {
+        Self {
+            root,
+            listed: Default::default(),
+        }
+    }
+
+    fn named(&mut self, folder: &Path, name: &str) -> Option<Vec<(PathBuf, bool)>> {
+        let listed = self.listed.entry(folder.to_path_buf()).or_insert_with(|| {
+            use std::io::ErrorKind::{NotADirectory, NotFound};
+            let mut odd: std::collections::HashMap<String, Vec<(PathBuf, bool)>> =
+                Default::default();
+            let entries = match std::fs::read_dir(folder) {
+                Ok(entries) => entries,
+                Err(error) if matches!(error.kind(), NotFound | NotADirectory) => {
+                    return Some(odd);
+                }
+                Err(_) => return None,
+            };
+            for entry in entries {
+                let entry = entry.ok()?;
+                let name = entry.file_name();
+                let read = name.to_string_lossy().into_owned();
+                if read.contains('\u{FFFD}') {
+                    let not_utf8 = name.to_str().is_none();
+                    odd.entry(read).or_default().push((entry.path(), not_utf8));
+                }
+            }
+            Some(odd)
+        });
+        Some(listed.as_ref()?.get(name).cloned().unwrap_or_default())
+    }
+
+    /// What is there under a name that is not UTF-8, one of its folders' or its own; `None` when
+    /// nothing is, or `path` holds no `�`. A file whose name really holds it is not this.
+    pub(super) fn at(&mut self, path: &str) -> Option<ReadAs> {
+        if !path.contains('\u{FFFD}') {
+            return None;
+        }
+        let mut folders = vec![(PathBuf::from(self.root), false)];
+        let mut parts = path.trim_end_matches('/').split('/').peekable();
+        while let Some(part) = parts.next() {
+            // (path, whether its name is not UTF-8, whether it is a folder)
+            let mut found: Vec<(PathBuf, bool, bool)> = Vec::new();
+            for (folder, not_utf8) in &folders {
+                let named = match part.contains('\u{FFFD}') {
+                    true => match self.named(folder, part) {
+                        Some(named) => named,
+                        None => return Some(ReadAs::Unread),
+                    },
+                    false => vec![(folder.join(part), false)],
+                };
+                found.extend(named.into_iter().filter_map(|(path, odd)| {
+                    let meta = std::fs::symlink_metadata(&path).ok()?;
+                    Some((path, odd || *not_utf8, meta.is_dir()))
+                }));
+            }
+            let last = parts.peek().is_none();
+            if found.iter().any(|(_, odd, folder)| *odd && !folder) {
+                return Some(if last {
+                    ReadAs::File
+                } else {
+                    ReadAs::FileAbove
+                });
+            }
+            if last {
+                return found
+                    .into_iter()
+                    .find(|(_, odd, _)| *odd)
+                    .map(|(path, ..)| ReadAs::Folder(path));
+            }
+            folders = found
+                .into_iter()
+                .filter(|(_, _, folder)| *folder)
+                .map(|(path, odd, _)| (path, odd))
+                .collect();
+        }
+        None
+    }
 }
 
 /// `paths` as `:(literal)` pathspecs, so `[id].tsx` or `*.rs` name one file and match nothing
@@ -241,7 +430,9 @@ pub fn stage_all_keeping(root: &str, kept: &[String]) -> AppResult<Vec<String>> 
 
 /// Takes `paths` out of the index. A staged rename is undone by passing both of its paths.
 pub fn unstage_files(root: &str, paths: &[String]) -> AppResult<()> {
-    // `git reset HEAD -- <paths>` also works before the first commit: it empties those entries.
+    // `git reset HEAD -- <paths>` also works before the first commit: it empties those entries, and
+    // with a branch git can't read, where every file would look new.
+    commit_checked_out(root, "Nothing was unstaged")?;
     git_exec_paths(root, &["reset", "HEAD"], &literal_pathspecs(paths))
 }
 
@@ -252,7 +443,7 @@ pub fn unstage_all(root: &str) -> AppResult<()> {
     if stopped_operation(root).is_some() {
         let unmerged: std::collections::HashSet<String> =
             get_unresolved_conflict_paths(root)?.into_iter().collect();
-        let staged: Vec<String> = super::replay::staged_files(root)?
+        let staged: Vec<String> = super::replay::staged_files(root, "Nothing was unstaged")?
             .into_iter()
             .filter(|path| !unmerged.contains(path))
             .collect();
@@ -260,10 +451,11 @@ pub fn unstage_all(root: &str) -> AppResult<()> {
             return unstage_files(root, &staged);
         }
         // With no commit yet (a `git am` there) nothing was read, and a bare reset ends no patch.
-        if super::submodule::head_of(root).is_some() {
+        if commit_checked_out(root, "Nothing was unstaged")?.is_some() {
             return Ok(());
         }
     }
+    commit_checked_out(root, "Nothing was unstaged")?;
     // Without `HEAD`: `git reset HEAD` fails before the first commit, a bare reset empties
     // the index there.
     git_exec(root, &["reset"])?;
@@ -493,8 +685,14 @@ fn plan_put_back<'r>(root: &'r str, target: &str, paths: &[String]) -> AppResult
         Ok(nul_separated(&git_exec(root, &args)?))
     };
     for batch in command_line_batches(&literal) {
-        // None before the first commit.
-        staged.extend(differ("HEAD", batch).unwrap_or_default());
+        match differ("HEAD", batch) {
+            Ok(paths) => staged.extend(paths),
+            Err(error) if commit_checked_out(root, "Nothing was put back")?.is_some() => {
+                return Err(error);
+            }
+            // None before the first commit.
+            Err(_) => break,
+        }
         if !staged.is_empty() {
             for path in differ(commit, batch)? {
                 staged.remove(&path);
@@ -734,11 +932,7 @@ struct FilesPlan<'r> {
 }
 
 fn plan_discard_files<'r>(root: &'r str, paths: &[String]) -> AppResult<FilesPlan<'r>> {
-    let has_head =
-        match crate::git::inproc::enabled().then(|| crate::git::inproc_state::head_commit(root)) {
-            Some(Ok(head)) => head.is_some(),
-            _ => git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok(),
-        };
+    let has_head = commit_checked_out(root, "Nothing was discarded")?.is_some();
     // A path removed from the index but still in `HEAD` (the old name of a staged rename)
     // counts as tracked: it is restored.
     let split = split_tracked(root, paths, has_head)?;
@@ -1513,6 +1707,8 @@ fn commit_with(
     // into the commit before it, or a rebase's step into the one it follows.
     if amend {
         refuse_but_at_an_applied_step(root, "amend the last commit")?;
+        let last = commit_checked_out(root, "Nothing was amended")?;
+        refuse_where_history_stops(root, last.as_deref(), "Nothing was amended")?;
     }
     let mut args = vec!["commit", "--cleanup=whitespace", "-m", message];
     args.extend_from_slice(extra);

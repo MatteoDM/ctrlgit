@@ -3,6 +3,7 @@ pub mod discover;
 pub mod exec;
 pub mod extensions;
 pub mod gitdir;
+pub(crate) mod head;
 pub mod inproc;
 pub mod inproc_cache;
 pub mod inproc_push;

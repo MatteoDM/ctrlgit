@@ -1142,7 +1142,11 @@ impl CtrlGitApp {
                         format!("{status} (repository refresh failed)")
                     });
                 } else {
-                    self.set_status("Failed to refresh repository");
+                    self.set_status(
+                        ahead
+                            .refused
+                            .unwrap_or_else(|| "Failed to refresh repository".to_string()),
+                    );
                 }
             }
             ctx.request_repaint();

@@ -40,8 +40,9 @@
 //! these commands is written anywhere else, but in the exceptions it lists with their reasons.
 
 use super::index::{
-    command_line_batches, command_line_budget, git_exec_paths, git_exec_pathspecs,
-    literal_pathspecs, name_not_utf8, nul_separated, refuse_names_not_utf8,
+    DiskReadAs, ReadAs, command_line_batches, command_line_budget, first_not_utf8,
+    git_exec_named_paths, git_exec_paths, git_exec_pathspecs, literal_pathspecs, nul_separated,
+    refuse_names_not_utf8,
 };
 use super::working_tree_preview::{KeptPath, KeptWhy, WorkingTreePreview};
 // Git's `is_git_directory`, the rule git checks before it takes a `.git` for a repository: one
@@ -178,6 +179,8 @@ pub(crate) struct Blocked {
 /// for one action and dropped with it.
 pub(crate) struct Guard<'r> {
     root: &'r str,
+    /// Names git gave as they are ([`Guard::names_from_git`]).
+    names_from_git: HashSet<String>,
     /// The repositories `git clean` would delete ([`Guard::keep_repositories_under`]).
     kept: Vec<KeptRepository>,
     /// The files marked *Assume Unchanged*, read the first time a folder or `.` is rewritten.
@@ -273,6 +276,7 @@ impl<'r> Guard<'r> {
     pub(crate) fn new(root: &'r str) -> Self {
         Self {
             root,
+            names_from_git: HashSet::new(),
             kept: Vec::new(),
             assumed: None,
             binned: false,
@@ -493,6 +497,8 @@ impl<'r> Guard<'r> {
         };
         refuse_names_not_utf8(self.root, untracked).map_err(refused)?;
         refuse_names_not_utf8(self.root, &added).map_err(refused)?;
+        // Looked at once, before the bin: a name that holds `�` is on disk now, and not after it.
+        self.names_from_git(untracked.iter().chain(&added));
         let bin = crate::trash::discards_go_to_trash();
         // What the restore replaces: changed, added or of another type.
         let mut changed = Vec::new();
@@ -509,6 +515,7 @@ impl<'r> Guard<'r> {
         let mut added_by_index: HashSet<String> = HashSet::new();
         if let Some(tracked) = &tracked {
             refuse_names_not_utf8(self.root, tracked.pathspecs).map_err(refused)?;
+            self.names_from_git(tracked.pathspecs);
             // The gitlinks among the paths given are known: a folder with a `.git` among them
             // is not asked about again ([`Guard::covers_others`]).
             if !tracked.files.is_empty() {
@@ -657,10 +664,8 @@ impl<'r> Guard<'r> {
             self.refuse_assumed_not_utf8(&folders, nothing_done)?;
             // A file git lists by a name that is not UTF-8 (read with `�`) can't be looked at
             // for what stands in its way, nor kept out of the restore.
-            if let Some((file, _)) = written
-                .iter()
-                .find(|(file, _)| name_not_utf8(self.root, file))
-            {
+            let names = written.iter().map(|(file, _)| file.as_str());
+            if let Some(file) = first_not_utf8(self.root, names)? {
                 return Err(AppError::Refused(format!(
                     "{nothing_done}: '{file}' has a name that is not valid UTF-8, which CtrlGit \
                      can't hand to git, and putting it back could delete what stands there now. \
@@ -1233,19 +1238,31 @@ impl<'r> Guard<'r> {
         let odd: BTreeSet<String> = self
             .assumed()?
             .iter()
-            .filter(|file| name_not_utf8(root, file))
+            .filter(|file| file.contains('\u{FFFD}'))
             .cloned()
             .collect();
-        let Some(file) = excluded_under(&folders, &odd).into_iter().next() else {
+        let covered = excluded_under(&folders, &odd);
+        let names = covered
+            .iter()
+            .map(|file| file.trim_start_matches(":(exclude,literal)"));
+        let Some(file) = first_not_utf8(root, names)? else {
             return Ok(());
         };
-        let file = file.trim_start_matches(":(exclude,literal)");
         Err(AppError::Refused(format!(
             "{nothing_done}: '{file}' is marked Assume Unchanged and its name is not valid UTF-8, \
              which CtrlGit can't hand to git to leave the file out, and git would overwrite it. \
              Rename it, or turn Assume Unchanged off for it (Locally Ignored Files), then try \
              again."
         )))
+    }
+
+    /// `paths` (from the top, or `:(literal)` pathspecs) are names looked at, or that git gave whole
+    /// as a commit has them: one that holds `�` and is on disk no more is not taken for one that is
+    /// not UTF-8.
+    pub(crate) fn names_from_git<'p>(&mut self, paths: impl IntoIterator<Item = &'p String>) {
+        let odd = paths.into_iter().filter(|path| path.contains('\u{FFFD}'));
+        self.names_from_git
+            .extend(odd.map(|path| plain(path).to_string()));
     }
 
     /// What a restore from the revision `rev` checks and reads before git touches anything (code
@@ -1465,8 +1482,10 @@ impl<'r> Guard<'r> {
             || (self.assumed()?.is_empty() && self.kept.is_empty() && self.blocked.is_empty())
         {
             let root = self.root;
+            let names_from_git = &self.names_from_git.clone();
             return self.put_files_back(how, pathspecs, &|batch| {
-                git_exec_paths(root, &command, batch)
+                refuse_names_not_from_git(root, batch, names_from_git)?;
+                git_exec_named_paths(root, &command, batch)
             });
         }
         self.refuse_assumed_not_utf8(&folders, "Nothing was restored")?;
@@ -1490,12 +1509,13 @@ impl<'r> Guard<'r> {
                 .map(|blocked| blocked.way.path().to_string()),
         );
         let root = self.root;
+        let names_from_git = &self.names_from_git.clone();
         let run = |batch: &[String]| -> AppResult<()> {
             let excluded = excluded_under(batch, &assumed);
+            refuse_names_not_from_git(root, batch, names_from_git)?;
             if excluded.is_empty() {
-                return git_exec_paths(root, &command, batch);
+                return git_exec_named_paths(root, &command, batch);
             }
-            refuse_names_not_utf8(root, batch)?;
             let mut all = batch.to_vec();
             all.extend(excluded);
             git_exec_pathspecs(root, &command, &all)
@@ -2402,6 +2422,23 @@ pub(crate) fn in_the_way_sentence(blocked: &[Blocked], prefix: &str) -> Option<S
     (!sentences.is_empty()).then(|| sentences.join(" "))
 }
 
+/// [`refuse_names_not_utf8`], but for the names git gave whole ([`Guard::names_from_git`]).
+fn refuse_names_not_from_git(
+    root: &str,
+    batch: &[String],
+    names_from_git: &HashSet<String>,
+) -> AppResult<()> {
+    if names_from_git.is_empty() {
+        return refuse_names_not_utf8(root, batch);
+    }
+    let others: Vec<String> = batch
+        .iter()
+        .filter(|pathspec| !names_from_git.contains(plain(pathspec)))
+        .cloned()
+        .collect();
+    refuse_names_not_utf8(root, &others)
+}
+
 /// Drops from `files` (paths from the top) each one under a folder that is in `files` too.
 fn drop_nested(files: &mut Vec<String>) {
     let all: HashSet<String> = files
@@ -2428,11 +2465,11 @@ fn refuse_binned_names_not_utf8(
     cleaned: &HashSet<&str>,
     nothing_done: &str,
 ) -> AppResult<()> {
-    let Some(file) = files.iter().find(|file| name_not_utf8(root, file)) else {
+    let Some(file) = first_not_utf8(root, files.iter().map(String::as_str))? else {
         return Ok(());
     };
     let bin = crate::trash::bin_name();
-    let (does, way) = if cleaned.contains(file.as_str()) {
+    let (does, way) = if cleaned.contains(file) {
         ("deletes", String::new())
     } else {
         (
@@ -2456,12 +2493,11 @@ fn refuse_cleaned_names_not_utf8(
     cleaned: &UntrackedListing,
     nothing_done: &str,
 ) -> AppResult<()> {
-    let Some(name) = cleaned
+    let names = cleaned
         .files
         .iter()
-        .chain(cleaned.inside.values().flatten())
-        .find(|name| name_not_utf8(root, name.trim_end_matches('/')))
-    else {
+        .chain(cleaned.inside.values().flatten());
+    let Some(name) = first_not_utf8(root, names.map(|name| name.trim_end_matches('/')))? else {
         return Ok(());
     };
     Err(AppError::Refused(format!(
@@ -4268,7 +4304,7 @@ pub(crate) fn plan_changes_in<'r>(
     // as a discard of files deletes them (`reset` alone would leave them untracked, and a clean
     // keeps an ignored one, B4). The same command lists the other staged files, whose staged
     // version the `reset` throws away, and tells whether there is a `HEAD`: it fails without one
-    // (then `rev-parse` says so).
+    // (then the branch itself is looked for: a failure alone never says "no commit").
     let added_to_head = || {
         git_exec(
             root,
@@ -4281,21 +4317,22 @@ pub(crate) fn plan_changes_in<'r>(
                 "--ignore-submodules=all",
                 "--ita-visible-in-index",
                 "HEAD",
+                // A file named `HEAD` is not taken for it when there is no commit.
+                "--",
             ],
         )
     };
     let (has_head, added_in_head) = if !restore_tracked {
-        (
-            git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok(),
-            None,
-        )
+        // The untracked files alone: nothing goes back to a commit.
+        (true, None)
     } else {
         match added_to_head() {
             Ok(added) => (true, Some(added)),
-            Err(_) if git_exec(root, &["rev-parse", "--verify", "HEAD"]).is_ok() => {
-                (true, Some(added_to_head()?))
-            }
-            Err(_) => (false, None),
+            Err(error) if crate::git::exec::is_cancelled(&error.to_string()) => return Err(error),
+            Err(_) => match commit_checked_out(root, "Nothing was discarded")? {
+                Some(_) => (true, Some(added_to_head()?)),
+                None => (false, None),
+            },
         }
     };
     // `<status>\0<path>\0`, one pair a file.
@@ -5051,15 +5088,13 @@ pub(crate) fn autostash_push(root: &str, message: &str) -> AppResult<String> {
 /// find something in their way (`true` with a gitlink): the deleted files, those of another type
 /// (a gitlink whose folder is a file now), those in conflict. One `git diff`; nothing without a
 /// commit (git has no autostash then).
-fn written_by_git_autostash(root: &str) -> AppResult<Vec<(String, bool)>> {
+fn written_by_git_autostash(root: &str, nothing_done: &str) -> AppResult<Vec<(String, bool)>> {
     match worktree_diff(root, Some("HEAD"), &[".".to_string()], true) {
         Ok(diff) => Ok(written_by(&diff, Conflicts::Restored)),
-        Err(error) => {
-            if git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_err() {
-                return Ok(Vec::new());
-            }
-            Err(error)
-        }
+        Err(error) => match commit_checked_out(root, nothing_done)? {
+            Some(_) => Err(error),
+            None => Ok(Vec::new()),
+        },
     }
 }
 
@@ -5160,7 +5195,7 @@ impl Guard<'_> {
             );
             (repositories, aside)
         } else {
-            in_the_way_of_a_reset(root, &written_by_git_autostash(root)?)
+            in_the_way_of_a_reset(root, &written_by_git_autostash(root, nothing_done)?)
         };
         if !repositories.is_empty() {
             repositories.sort();
@@ -5270,7 +5305,7 @@ pub(crate) fn git_autostash_preview(
     let written = match written {
         Some(written) => written,
         None => {
-            read = written_by_git_autostash(root)?;
+            read = written_by_git_autostash(root, nothing_done)?;
             &read
         }
     };
@@ -5293,7 +5328,7 @@ pub(crate) fn git_autostash_asked(
     nothing_done: &str,
 ) -> AppResult<Vec<String>> {
     crate::trash::with_the_bin_as_asked(shown.said_the_bin(), || {
-        let written = written_by_git_autostash(root)?;
+        let written = written_by_git_autostash(root, nothing_done)?;
         let mut guard = Guard::new(root);
         guard.plan_git_autostash(&written, nothing_done)?;
         guard.check_asked(Some(shown), nothing_done)?;
@@ -5362,6 +5397,8 @@ pub(crate) struct HardResetPlan<'r> {
 /// other name with one `git rev-parse` more than the guard's read.
 pub(crate) fn plan_hard_reset<'r>(root: &'r str, commit: &str) -> AppResult<HardResetPlan<'r>> {
     not_an_option(commit, "revision")?;
+    crate::git::exec::refuse_a_repository_gone(Path::new(root))
+        .map_err(|gone| AppError::Refused(format!("{NOTHING_RESET}: {gone}")))?;
     refuse_but_at_an_applied_step(root, "reset").map_err(|refusal| {
         let why = refusal.to_string().replacen('A', "a", 1);
         AppError::Refused(format!(
@@ -5713,12 +5750,7 @@ impl Guard<'_> {
         let everything = [".".to_string()];
         let meta = |path: &str| std::fs::symlink_metadata(Path::new(root).join(path)).ok();
         let a_file_on_disk = |path: &str| meta(path).is_some_and(|meta| !meta.is_dir());
-        let has_head = match crate::git::inproc::enabled()
-            .then(|| crate::git::inproc_state::head_commit(root))
-        {
-            Some(Ok(head)) => head.is_some(),
-            _ => git_exec(root, &["rev-parse", "--verify", "--quiet", "HEAD"]).is_ok(),
-        };
+        let has_head = commit_checked_out(root, NOTHING_RESET)?.is_some();
         // Before the first commit (an unborn branch) the commit itself is what holds a file: one
         // of the index with its content is no work to lose (counter-review of phase 2a).
         let base = if has_head { "HEAD" } else { commit };
@@ -5856,6 +5888,11 @@ impl Guard<'_> {
         let mut lost: BTreeSet<String> = BTreeSet::new();
         lost.extend(head.changed.iter().chain(&head.unmerged).cloned());
         lost.extend(added.iter().cloned());
+        // Those whose name is not UTF-8 are found nowhere on disk by the name read: looked for as
+        // read, and refused below, never passed over (RESET-1 of the data loss hunt).
+        let mut read_as = DiskReadAs::new(root);
+        let mut not_utf8: Option<String> =
+            lost.iter().find(|path| read_as.at(path).is_some()).cloned();
         lost.retain(|path| a_file_on_disk(path));
         // A version only the index holds, which the reset throws away and the bin does not take:
         // its file gone from the disk (`git add f; rm f`, counter-review of phase 2b), back to
@@ -5886,11 +5923,17 @@ impl Guard<'_> {
         let mut to_hash: Vec<String> = Vec::new();
         let mut candidates: Vec<(String, bool)> = Vec::new();
         for file in assumed.iter().chain(skipped.difference(&assumed)) {
+            let only_assumed = !skipped.contains(file);
+            if not_utf8.is_none()
+                && (commit_changes(file) || only_assumed)
+                && read_as.at(file).is_some()
+            {
+                not_utf8 = Some(file.clone());
+            }
             let Some(found) = meta(file) else {
                 // Not on disk: git writes the commit's version, or has nothing to delete.
                 continue;
             };
-            let only_assumed = !skipped.contains(file);
             if found.is_dir() {
                 if commit_changes(file) {
                     refused_marked.push(file.clone());
@@ -5986,6 +6029,28 @@ impl Guard<'_> {
         );
         candidates.sort();
         candidates.dedup();
+        // The same for names that are not UTF-8: what stands there, and an untracked file.
+        let not_utf8 = not_utf8.or_else(|| {
+            let mut goes = |(path, gitlink): &&(String, bool)| {
+                read_as.at(path).is_some_and(|there| match there {
+                    ReadAs::File => !gitlink && index_lacks.contains(path),
+                    ReadAs::Folder(dir) => !gitlink && holds_anything_but_folders(&dir),
+                    ReadAs::FileAbove | ReadAs::Unread => true,
+                })
+            };
+            candidates
+                .iter()
+                .find(|candidate| goes(candidate))
+                .map(|(path, _)| path.to_string())
+        });
+        if let Some(file) = not_utf8 {
+            return Err(AppError::Refused(format!(
+                "{NOTHING_RESET}: '{file}' has a name that is not valid UTF-8, so CtrlGit can't tell \
+                 what the reset would throw away there, nor move it to the {}. Rename it or move it \
+                 away, or commit or stash it, then reset again.",
+                crate::trash::bin_name()
+            )));
+        }
         let written: Vec<(&str, bool)> = candidates
             .iter()
             .map(|(path, gitlink)| (path.as_str(), *gitlink))
