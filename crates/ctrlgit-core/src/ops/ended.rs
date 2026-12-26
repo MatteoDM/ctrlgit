@@ -132,7 +132,13 @@ pub(super) fn clean_up(root: &str) -> AppResult<Option<Option<String>>> {
             if let Some(branch) = &branch
                 && super::checked_out(root).branch.is_none()
             {
-                let why = format!("rebase (finish): returning to {branch}");
+                // As the end of it is named in the branch's: a drop is one for Undo.
+                let args = ["log", "-g", "-1", "--format=%gs", branch.as_str(), "--"];
+                let end = git_exec(root, &args).unwrap_or_default();
+                let action = end
+                    .split_once(" (finish): ")
+                    .map_or("rebase", |(action, _)| action);
+                let why = format!("{action} (finish): returning to {branch}");
                 git_exec(root, &["symbolic-ref", "-m", &why, "HEAD", branch])?;
             }
             move_the_stacked_branches(root, &merge)?;

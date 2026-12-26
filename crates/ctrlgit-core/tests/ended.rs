@@ -263,12 +263,22 @@ fn operation_continue__a_rebase_git_had_done_is_ended() {
         let id = repo.rebase_made(&[]);
         let tip = repo.git(&["rev-parse", "topic"]);
         if detached {
-            // The branch moved, `HEAD` not yet on it.
+            // The branch moved, `HEAD` not yet on it: of a drop of CtrlGit's, which Undo knows by its name.
             repo.git(&["checkout", "-q", "--detach"]);
+            let end = "ctrlgit-drop (finish): refs/heads/topic onto x";
+            let start = fs::read_to_string(repo.0.join(".git/rebase-merge/orig-head")).unwrap();
+            repo.git(&["update-ref", "refs/heads/topic", start.trim()]);
+            repo.git(&["update-ref", "-m", end, "refs/heads/topic", &tip]);
         } else {
             repo.applied(&id);
         }
         repo.go_on().unwrap();
+        if detached {
+            // Undo passes over what the apply of the stash writes after it.
+            let last = repo.git(&["log", "-g", "-3", "--format=%gs", "HEAD"]);
+            let end = "ctrlgit-drop (finish): returning to refs/heads/topic";
+            assert!(last.lines().any(|line| line == end), "{last}");
+        }
         assert_eq!(repo.git(&["branch", "--show-current"]), "topic");
         assert_eq!(repo.git(&["rev-parse", "HEAD"]), tip);
         repo.mine_are_back();

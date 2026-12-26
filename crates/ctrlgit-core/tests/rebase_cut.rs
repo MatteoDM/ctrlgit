@@ -260,42 +260,48 @@ fn operation_continue__is_refused_inside_a_squash_and_abort_goes_back() {
 /// Git goes on with the step after the merge: the merge and all its side leave the branch.
 #[test]
 fn operation_continue__is_refused_inside_a_merge_step() {
-    let repo = Repo::new("merge");
-    repo.write("f1.txt", "x\n");
-    repo.commit("first");
-    repo.git(&["checkout", "-q", "-b", "side"]);
-    repo.write("f.bin", "x\n");
-    repo.commit("side");
-    repo.git(&["checkout", "-q", "topic"]);
-    repo.write("t.txt", "x\n");
-    repo.commit("second");
-    repo.git(&["merge", "-q", "--no-ff", "-m", "merged", "side"]);
-    // The side is picked with the filter at work, then the merge writes the file again.
-    let counted = format!(
-        "sh -c 'echo x >> \"{0}\"; test $(wc -l < \"{0}\") -lt 2 && cat'",
-        repo.0
-            .join(".git/times")
-            .to_string_lossy()
-            .replace('\\', "/")
-    );
-    repo.git(&["config", "filter.held.smudge", &counted]);
-    let (done, _) = repo.try_git(&["rebase", "-q", "--rebase-merges", "main"]);
-    assert!(!done);
-    repo.filter(true);
+    for with_text in [true, false] {
+        let repo = Repo::new("merge");
+        repo.write("f1.txt", "x\n");
+        repo.commit("first");
+        repo.git(&["checkout", "-q", "-b", "side"]);
+        repo.write("f.bin", "x\n");
+        repo.commit("side");
+        repo.git(&["checkout", "-q", "topic"]);
+        repo.write("t.txt", "x\n");
+        repo.commit("second");
+        repo.git(&["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+        // The side is picked with the filter at work, then the merge writes the file again.
+        let counted = format!(
+            "sh -c 'echo x >> \"{0}\"; test $(wc -l < \"{0}\") -lt 2 && cat'",
+            repo.0
+                .join(".git/times")
+                .to_string_lossy()
+                .replace('\\', "/")
+        );
+        repo.git(&["config", "filter.held.smudge", &counted]);
+        let (done, _) = repo.try_git(&["rebase", "-q", "--rebase-merges", "main"]);
+        assert!(!done);
+        repo.filter(true);
 
-    assert_eq!(repo.cut_at(), Some(CutAt::Step("merge".into())));
-    // The list looked at in a terminal, and left as it is: git writes it again.
-    repo.git(&["-c", "sequence.editor=true", "rebase", "--edit-todo"]);
-    assert_eq!(repo.cut_at(), Some(CutAt::Step("merge".into())));
-    repo.discard_all();
-    refused(repo.go_on());
-    // git had written the side's file, and the index not yet: its own does not stop *Abort*.
-    repo.write("f.bin", "x\n");
-    ops::abort_operation(repo.root(), "rebase").unwrap();
-    assert_eq!(
-        repo.subjects("topic"),
-        ["merged", "second", "side", "first", "base"]
-    );
+        assert_eq!(repo.cut_at(), Some(CutAt::Step("merge".into())));
+        // The list looked at in a terminal, and left as it is: git writes it again.
+        repo.git(&["-c", "sequence.editor=true", "rebase", "--edit-todo"]);
+        assert_eq!(repo.cut_at(), Some(CutAt::Step("merge".into())));
+        repo.discard_all();
+        refused(repo.go_on());
+        // git had written the side's file, and the index not yet: its own does not stop *Abort*.
+        // Nor one it had only made; one with something else in it does.
+        repo.write("f.bin", "mine\n");
+        refused(ops::abort_operation(repo.root(), "rebase"));
+        assert_eq!(fs::read_to_string(repo.0.join("f.bin")).unwrap(), "mine\n");
+        repo.write("f.bin", if with_text { "x\n" } else { "" });
+        ops::abort_operation(repo.root(), "rebase").unwrap();
+        assert_eq!(
+            repo.subjects("topic"),
+            ["merged", "second", "side", "first", "base"]
+        );
+    }
 }
 
 /// Cut while git brought the files to `main`: *Continue* said it was done, and the branch was where
@@ -643,6 +649,35 @@ fn operation_continue__the_first_of_the_commits_picked_onto_head_is_applied_agai
     repo.discard_all();
     repo.go_on().unwrap();
     assert_eq!(repo.subjects("main"), ["bin", "main moves", "base"]);
+}
+
+/// The same, with nothing to replay: git writes all of them as done, then goes to the last, and was
+/// stopped on the way. *Continue* applied that one alone, on every try.
+#[test]
+fn operation_continue__is_refused_on_the_way_to_commits_already_in_place() {
+    let repo = Repo::new("fast_forward");
+    repo.three_commits();
+    let picks = repo.git(&["log", "--reverse", "--format=pick %H", "topic~3..topic"]);
+    repo.git(&["checkout", "-q", "-B", "picked", "topic~3"]);
+    let list = repo.0.join(".git/picks");
+    fs::write(&list, format!("{picks}\n")).unwrap();
+    let list = list.to_string_lossy().replace('\\', "/");
+    repo.filter(false);
+    let output = common::git()
+        .args(["rebase", "-i", "HEAD"])
+        .env("GIT_SEQUENCE_EDITOR", format!("cp \"{list}\""))
+        .current_dir(&repo.0)
+        .output()
+        .unwrap();
+    assert!(!output.status.success() && repo.rebasing(), "{output:?}");
+    repo.filter(true);
+
+    assert_eq!(repo.cut_at(), Some(CutAt::TheBase));
+    refused(repo.go_on());
+    repo.discard_all();
+    ops::abort_operation(repo.root(), "rebase").unwrap();
+    assert_eq!(repo.git(&["branch", "--show-current"]), "picked");
+    assert_eq!(repo.subjects("picked"), ["base"]);
 }
 
 /// As a pick: git could not start it, and the user took it off.

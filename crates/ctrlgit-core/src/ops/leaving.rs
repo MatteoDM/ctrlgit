@@ -357,7 +357,14 @@ fn written_by_a_cut_step(root: &str) -> Vec<String> {
             })
             .collect();
         let same = super::index::same_as_in_commit(root, start, &there).ok()?;
-        Some(same.into_iter().collect::<Vec<_>>())
+        // Or just made, with nothing in it yet: there is nothing of anyone's to lose.
+        let empty = |path: &String| {
+            std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|meta| meta.len() == 0)
+        };
+        let files = there
+            .iter()
+            .filter(|path| same.contains(*path) || empty(path));
+        Some(files.cloned().collect::<Vec<_>>())
     };
     found().unwrap_or_default()
 }

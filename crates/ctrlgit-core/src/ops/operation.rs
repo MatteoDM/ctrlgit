@@ -983,22 +983,32 @@ fn a_step_is_in_neither_list(root: &str, git_dir: &Path, done: &str, todo: &str)
 /// its first step, or, when it had passed over the first picks (already where they go; it writes them in
 /// `done` first), still where the rebase started.
 fn never_at_the_base(root: &str, merge: &Path, done: &str, todo: &str) -> bool {
-    if todo_commands(todo).next().is_none() {
-        return false;
-    }
     let id = |name: &str| {
         std::fs::read_to_string(merge.join(name))
             .map(|id| id.trim().to_string())
             .unwrap_or_default()
     };
     let last = todo_commands(done).last().map(|(_, line)| line);
+    if last.is_some_and(|line| pick_of(line).is_none()) {
+        return false;
+    }
+    let now = super::checked_out(root);
+    // git leaves the branch on its way, and comes back to it at the end.
+    let on_its_branch = now
+        .branch
+        .is_some_and(|branch| id("head-name") == format!("refs/heads/{branch}"));
+    if on_its_branch {
+        return !merge
+            .parent()
+            .is_some_and(|git_dir| super::ended::is_done(root, git_dir));
+    }
     // Commits picked onto where `HEAD` is: it is at the base from the start.
-    if last.is_some_and(|line| pick_of(line).is_none())
+    if todo_commands(todo).next().is_none()
         || (last.is_some() && same_commit(&id("onto"), &id("orig-head")))
     {
         return false;
     }
-    let Some(head) = super::checked_out(root).tip else {
+    let Some(head) = now.tip else {
         return false;
     };
     match last.and_then(pick_of) {

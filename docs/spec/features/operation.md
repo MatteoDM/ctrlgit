@@ -274,6 +274,7 @@ message typed in the panel.
   `rebase_cut.rs::operation_continue__a_stacked_branch_git_was_moving_is_moved`,
   `rebase_cut.rs::operation_continue__is_refused_with_a_step_in_neither_list`,
   `rebase_cut.rs::operation_continue__is_refused_before_the_first_commit_without_a_branch_too`,
+  `rebase_cut.rs::operation_continue__is_refused_on_the_way_to_commits_already_in_place`,
   `crates/ctrlgit-ui/src/app/e2e_tests/stopped_operation.rs::operation_continue__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again`,
   `stopped_operation.rs::operation_continue__e2e_is_off_where_a_rebase_cannot_go_on`,
   `tests/rebase_rescheduled_step.rs::operation_continue_operation__keeps_a_second_pick_of_the_commit_stopped_on`,
