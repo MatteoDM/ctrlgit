@@ -465,7 +465,12 @@ Tra parentesi, i client che ce l'hanno.
     può rimettere, CtrlGit applica il resto e toglie lo stash (**perde lavoro**, resta in *Find dropped stashes*; c'era già prima
     della fase 2, trovato dalla contro-revisione). **Fatto quando** lo stash resta, ed è detto. **S**;
   - due commit fatti dallo stesso script nello stesso secondo, con lo stesso titolo e sugli stessi file, il primo corretto con
-    *amend* prima che git fosse ucciso nel secondo: *Continue* lascia fuori il secondo. **Fatto quando** è riapplicato. **S**.
+    *amend* prima che git fosse ucciso nel secondo: *Continue* lascia fuori il secondo. **Fatto quando** è riapplicato. **S**;
+  - un rebase finito del tutto, ucciso mentre git cancella `rebase-merge/`: se `done` o `git-rebase-todo` spariscono prima di
+    `head-name` (l'ordine lo decide il disco: succede su `tmpfs`, non su btrfs), CtrlGit non lo riconosce come finito, con o senza
+    un ramo. *Continue* non va, e *Abort* disfa il rebase e toglie dai file le modifiche appena rimesse (**perde lavoro** a Cestino
+    spento; la domanda le nomina, e a Cestino acceso vanno lì). Trovato dalla regia, una volta su 150 con `kill -9`. **Fatto
+    quando** è riconosciuto senza quelle liste, dal reflog, e *Continue* lo chiude con le modifiche nei file. **S**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
   con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11
