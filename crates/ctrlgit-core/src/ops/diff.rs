@@ -242,17 +242,28 @@ fn worktree_diff_bytes(
             Err(e) => log::debug!("in-process diff of {file_path} fell back to git: {e}"),
         }
     }
+    // A new file whose last lines were just discarded: `git diff --no-index` can't open it.
+    let on_disk = std::fs::symlink_metadata(Path::new(root).join(file_path));
+    if status == "?" && on_disk.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok((Vec::new(), false));
+    }
     file_diff_cli_bytes(root, source, file_path, status, reading).map(|diff| (diff, true))
 }
 
 /// The status of `file` as it was listed, but of a new file some lines of which were put in the index since:
-/// its changes are what is not there, not the whole file.
-fn status_now<'a>(root: &str, file: &'a FileChange) -> &'a str {
+/// its changes are what is not there, not the whole file. A git process only where gitoxide can't read the
+/// repository.
+fn status_now<'a>(root: &str, file: &'a FileChange) -> AppResult<&'a str> {
     use crate::git::inproc;
-    let staged_since = file.status == "?"
-        && inproc::enabled()
-        && inproc::is_tracked(root, &file.path).unwrap_or(false);
-    if staged_since { "A" } else { &file.status }
+    if file.status != "?" {
+        return Ok(&file.status);
+    }
+    let read = inproc::enabled().then(|| inproc::is_tracked(root, &file.path));
+    let tracked = match read {
+        Some(Ok(tracked)) => tracked,
+        _ => !git_exec_bytes(root, &["ls-files", "-z", "--", &only(&file.path)])?.is_empty(),
+    };
+    Ok(if tracked { "A" } else { "?" })
 }
 
 /// The changes of `file` its lines are staged, unstaged or discarded from, read again in the bytes of
@@ -262,19 +273,12 @@ pub(super) fn diff_for_lines(
     source: &DiffSource,
     file: &FileChange,
 ) -> AppResult<Vec<u8>> {
-    use crate::git::inproc;
     let reading = Reading::FOR_LINES;
-    inproc::config_checked_once(|| {
+    crate::git::inproc::config_checked_once(|| {
         if let Some(old_path) = file.old_path.as_deref() {
             return renamed_file_diff_cli_bytes(root, source, old_path, file, reading);
         }
-        let mut status = status_now(root, file);
-        if status == "?" && !inproc::enabled() {
-            let args = ["ls-files", "-z", "--", &only(&file.path)];
-            if !git_exec_bytes(root, &args)?.is_empty() {
-                status = "A";
-            }
-        }
+        let status = status_now(root, file)?;
         worktree_diff_bytes(root, source, &file.path, status, reading).map(|(diff, _)| diff)
     })
 }
@@ -335,7 +339,9 @@ pub fn read_shown_diff(
                 renamed_file_diff_cli_bytes(root, source, old, file, reading)?,
                 true,
             ),
-            None => worktree_diff_bytes(root, source, &file.path, status_now(root, file), reading)?,
+            None => {
+                worktree_diff_bytes(root, source, &file.path, status_now(root, file)?, reading)?
+            }
         };
         // Such a file is always git's to read: a named driver.
         let converted = by_git

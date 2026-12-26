@@ -2577,12 +2577,16 @@ pub(super) fn run_destructive(
         DestructiveAction::DiscardSelectedLines { picked } => {
             match ctrlgit_core::ops::apply_picked_lines(repo_root, picked) {
                 Ok(()) => format!("Discarded selected changes in {}", picked.file.path),
+                // It says already that nothing was discarded, and why.
+                Err(ctrlgit_core::AppError::Refused(why)) => return Err(why),
                 Err(e) => return Err(discard_error("Discard selected failed", e)),
             }
         }
         DestructiveAction::DiscardHunk { picked } => {
             match ctrlgit_core::ops::apply_picked_lines(repo_root, picked) {
                 Ok(()) => format!("Discarded hunk in {}", picked.file.path),
+                // It says already that nothing was discarded, and why.
+                Err(ctrlgit_core::AppError::Refused(why)) => return Err(why),
                 Err(e) => return Err(discard_error("Discard hunk failed", e)),
             }
         }

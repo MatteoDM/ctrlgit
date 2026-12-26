@@ -896,27 +896,13 @@ fn line_endings(text: &str) -> Vec<bool> {
 }
 
 /// `text` (lines ending in `\n`) written with line endings that change only where the edit
-/// did: a line of `saved`, the text whose lines ended as `endings` say, that is still there keeps its
-/// own; a line the edit wrote takes the ending most of the file has. Which lines are still there is a diff's
-/// to say (matched by their text alone, an empty line added above took the ending of another one below),
-/// of what is between the lines equal at the top and at the bottom.
+/// did: a line of `saved`, the text whose lines ended as `endings` say, that is still there
+/// ([`kept_lines`](ctrlgit_core::text_diff::kept_lines)) keeps its own; a line the edit wrote takes the
+/// ending most of the file has.
 fn with_endings(saved: &str, endings: &[bool], text: &str) -> String {
     let old: Vec<&str> = saved.split_inclusive('\n').collect();
     let new: Vec<&str> = text.split_inclusive('\n').collect();
-    let same = |(old, new): &(&&str, &&str)| old == new;
-    let top = old.iter().zip(&new).take_while(same).count();
-    let below = old[top..].iter().rev().zip(new[top..].iter().rev());
-    let bottom = below.take_while(same).count();
-    // For each line of `text`, the one of `saved` it is.
-    let mut was: Vec<Option<usize>> = (0..top).map(Some).collect();
-    let between = |lines: &[&str]| lines[top..lines.len() - bottom].concat();
-    let mut from = top;
-    for change in ctrlgit_core::text_diff::line_hunks(&between(&old), &between(&new)) {
-        was.extend((from..top + change.before.start).map(Some));
-        was.extend(change.after.clone().map(|_| None));
-        from = top + change.before.end;
-    }
-    was.extend((from..old.len()).map(Some));
+    let was = ctrlgit_core::text_diff::kept_lines(&old, &new);
     let most = endings.iter().filter(|crlf| **crlf).count() * 2 >= endings.len();
     let mut out = String::with_capacity(text.len() + text.len() / 16);
     for (line, was) in new.iter().zip(was) {

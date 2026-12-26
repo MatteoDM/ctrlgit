@@ -25,6 +25,108 @@ pub fn line_hunks(before: &str, after: &str) -> Vec<LineHunk> {
         .collect()
 }
 
+/// For each line of `new`, the one of `old` it is, if it is still there: in order, and in a time that grows
+/// with the lines alone, where a diff's grows with the changes too. The lines equal at the top and at the
+/// bottom are the same; so are those there once in both, in order, and their neighbours as far as they are
+/// equal; what is left between two of them is matched in order.
+pub fn kept_lines(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
+    use std::collections::HashMap;
+    let mut was = vec![None; new.len()];
+    let same = |(old, new): &(&&str, &&str)| old == new;
+    let top = old.iter().zip(new).take_while(same).count();
+    let below = old[top..].iter().rev().zip(new[top..].iter().rev());
+    let bottom = below.take_while(same).count();
+    let (old_end, new_end) = (old.len() - bottom, new.len() - bottom);
+    (0..top).for_each(|at| was[at] = Some(at));
+    (0..bottom).for_each(|at| was[new_end + at] = Some(old_end + at));
+
+    // The lines there once in both, the longest run of them in the same order.
+    let places = |lines: &[&'_ str], range: Range<usize>| {
+        let mut places: HashMap<String, Vec<usize>> = HashMap::new();
+        for at in range {
+            places.entry(lines[at].to_string()).or_default().push(at);
+        }
+        places
+    };
+    let (in_old, in_new) = (places(old, top..old_end), places(new, top..new_end));
+    let once = |places: &HashMap<String, Vec<usize>>, line: &str| match places.get(line)?[..] {
+        [at] => Some(at),
+        _ => None,
+    };
+    let pairs: Vec<(usize, usize)> = (top..new_end)
+        .filter_map(|at| {
+            once(&in_new, new[at])?;
+            Some((at, once(&in_old, new[at])?))
+        })
+        .collect();
+    // `ends[k]`: the pair a run of `k + 1` ends with, the smallest in `old`.
+    let mut ends: Vec<usize> = Vec::new();
+    let mut before = vec![None; pairs.len()];
+    for (index, (_, place)) in pairs.iter().enumerate() {
+        let length = ends.partition_point(|end| pairs[*end].1 < *place);
+        before[index] = length.checked_sub(1).map(|last| ends[last]);
+        match ends.get_mut(length) {
+            Some(end) => *end = index,
+            None => ends.push(index),
+        }
+    }
+    let mut next = ends.last().copied();
+    while let Some(index) = next {
+        was[pairs[index].0] = Some(pairs[index].1);
+        next = before[index];
+    }
+
+    // Their neighbours, down and then up; `free` keeps a line of `old` to one of `new`.
+    let mut free = vec![true; old.len()];
+    was.iter().flatten().for_each(|at| free[*at] = false);
+    for at in top + 1..new_end {
+        if let (None, Some(above)) = (was[at], was[at - 1])
+            && free.get(above + 1) == Some(&true)
+            && old[above + 1] == new[at]
+        {
+            was[at] = Some(above + 1);
+            free[above + 1] = false;
+        }
+    }
+    for at in (top..new_end).rev() {
+        if let (None, Some(Some(under))) = (was[at], was.get(at + 1).copied())
+            && under > 0
+            && free[under - 1]
+            && old[under - 1] == new[at]
+        {
+            was[at] = Some(under - 1);
+            free[under - 1] = false;
+        }
+    }
+
+    // What is left, in order between the lines matched.
+    let mut from = top;
+    let mut at = top;
+    while at < new_end {
+        if let Some(place) = was[at] {
+            from = place + 1;
+            at += 1;
+            continue;
+        }
+        let end = (at..new_end)
+            .find(|at| was[*at].is_some())
+            .unwrap_or(new_end);
+        let to = was.get(end).copied().flatten().unwrap_or(old_end);
+        for at in at..end {
+            let Some(places) = in_old.get(new[at]) else {
+                continue;
+            };
+            let place = places.get(places.partition_point(|place| *place < from));
+            if let Some(&place) = place.filter(|place| **place < to) {
+                was[at] = Some(place);
+                from = place + 1;
+            }
+        }
+        at = end;
+    }
+    was
+}
+
 struct Lines<'a>(&'a [&'a [u8]]);
 
 impl<'a> gix::diff::blob::TokenSource for Lines<'a> {
@@ -291,5 +393,52 @@ mod tests {
         );
         assert_eq!(map, [[Some((0, 0)), Some((0, 2)), None]]);
         assert!(!hide_trim_whitespace_changes(&text).contains("@@"));
+    }
+
+    #[test]
+    fn the_lines_still_there_are_found_in_order() {
+        let kept = |old: &str, new: &str| {
+            let (old, new): (Vec<&str>, Vec<&str>) =
+                (old.split(' ').collect(), new.split(' ').collect());
+            let was = kept_lines(&old, &new);
+            let found: Vec<usize> = was.iter().flatten().copied().collect();
+            assert!(found.is_sorted_by(|a, b| a < b), "{was:?}");
+            assert!(
+                was.iter()
+                    .zip(&new)
+                    .all(|(was, new)| was.is_none_or(|at| old[at] == *new))
+            );
+            was
+        };
+        // `_` stands for an empty line, there twice: the one added above is not the one below.
+        assert_eq!(
+            kept("t a b _ m e", "t _ a b _ M e"),
+            [Some(0), None, Some(1), Some(2), Some(3), None, Some(5)]
+        );
+        assert_eq!(kept("a b c", "c a b"), [None, Some(0), Some(1)]);
+        assert_eq!(kept("x x y x x", "x y x"), [Some(0), Some(2), Some(4)]);
+        assert_eq!(kept("a", "b"), [None]);
+        assert_eq!(
+            kept("} } } z", "} } z }"),
+            [Some(0), Some(1), None, Some(2)]
+        );
+        // One line of three changed, in a file as long as they come: at once.
+        let old: Vec<String> = (0..300_000).map(|n| format!("line {n}")).collect();
+        let new: Vec<String> = old
+            .iter()
+            .enumerate()
+            .map(|(n, line)| {
+                if n % 3 == 0 {
+                    format!("{line}!")
+                } else {
+                    line.clone()
+                }
+            })
+            .collect();
+        let (old, new): (Vec<&str>, Vec<&str>) = (
+            old.iter().map(String::as_str).collect(),
+            new.iter().map(String::as_str).collect(),
+        );
+        assert_eq!(kept_lines(&old, &new).iter().flatten().count(), 200_000);
     }
 }

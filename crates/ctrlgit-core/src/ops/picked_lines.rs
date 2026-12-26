@@ -29,7 +29,7 @@ impl LineAction {
     }
 
     /// The kind of the lines that are in the version the action leaves alone: the file for a stage,
-    /// `HEAD` for an unstage, the index for a discard. While that version is the same ([`Diff::still_id`])
+    /// `HEAD` for an unstage, the index for a discard. While that version is the same ([`Diff::same_ids`])
     /// so are their numbers there, however many lines the same action took since the diff was drawn.
     fn still(self) -> Kind {
         match self {
@@ -48,9 +48,14 @@ pub struct PickedLines {
     diff: Arc<[u8]>,
     /// `(hunk, line)`, counted from 0 and without the `\ No newline at end of file` lines.
     lines: Picked,
-    /// By hunk, the rows it is shown in side by side ([`Self::shown_side_by_side`]).
-    rows: Vec<(usize, Vec<Option<usize>>)>,
+    /// By hunk, the rows it is shown in ([`Self::shown_side_by_side`], [`Self::shown_unified`]).
+    rows: Vec<Rows>,
+    side_by_side: bool,
 }
+
+/// A hunk, and its lines from the top row down; `None` for a row shown unchanged because only whitespace
+/// changed in it (`text_diff::HiddenWhitespaceMap`).
+pub type Rows = (usize, Vec<Option<usize>>);
 
 type Picked = HashSet<(usize, usize)>;
 
@@ -95,17 +100,26 @@ impl PickedLines {
             diff,
             lines,
             rows: Vec::new(),
+            side_by_side: false,
         })
     }
 
-    /// The rows the lines were picked in, side by side: for each hunk they are in, its lines from the top
-    /// row down, the left one of a row before the right one; `None` for a row shown unchanged because only
-    /// whitespace changed in it (`text_diff::HiddenWhitespaceMap`). A line of a hunk picked in part goes
-    /// where its row is. Without them the lines are paired as [`inline_block_diff`] pairs them.
+    /// The rows the lines were picked in, side by side: for each hunk they are in, the left line of a row
+    /// before the right one. A line of a hunk picked in part goes where its row is. Without them the lines
+    /// are paired as [`inline_block_diff`] pairs them.
     ///
     /// [`inline_block_diff`]: crate::inline_diff::inline_block_diff
-    pub fn shown_side_by_side(mut self, rows: Vec<(usize, Vec<Option<usize>>)>) -> Self {
+    pub fn shown_side_by_side(mut self, rows: Vec<Rows>) -> Self {
         self.rows = rows;
+        self.side_by_side = true;
+        self
+    }
+
+    /// The rows of a unified view that hides changes of whitespace: the lines between two rows shown
+    /// unchanged are paired among themselves, so none goes past a line seen above or below it.
+    pub fn shown_unified(mut self, rows: Vec<Rows>) -> Self {
+        self.rows = rows;
+        self.side_by_side = false;
         self
     }
 
@@ -126,12 +140,40 @@ impl PickedLines {
             };
             let (mut removed, mut added) = (hidden(Kind::Removed), hidden(Kind::Added));
             let mut order = Vec::with_capacity(hunk.lines.len());
+            // In the unified view, the changed lines since the last row that did not change.
+            let mut since: Vec<usize> = Vec::new();
+            let paired_since = |since: &mut Vec<usize>| {
+                let lines = std::mem::take(since);
+                let of = |kind: Kind| {
+                    lines
+                        .iter()
+                        .copied()
+                        .filter(move |at| hunk.lines[*at].kind == kind)
+                };
+                let (old, new): (Vec<_>, Vec<_>) =
+                    (of(Kind::Removed).collect(), of(Kind::Added).collect());
+                paired(&hunk.lines, &old, &new)
+            };
             for row in rows {
                 match row {
-                    Some(line) => order.push(*line),
-                    None => order.extend(removed.next().into_iter().chain(added.next())),
+                    Some(line)
+                        if hunk.lines.get(*line).is_some_and(|read| {
+                            !self.side_by_side && read.kind != Kind::Context
+                        }) =>
+                    {
+                        since.push(*line);
+                    }
+                    Some(line) => {
+                        order.extend(paired_since(&mut since));
+                        order.push(*line);
+                    }
+                    None => {
+                        order.extend(paired_since(&mut since));
+                        order.extend(removed.next().into_iter().chain(added.next()));
+                    }
                 }
             }
+            order.extend(paired_since(&mut since));
             let lines = order.into_iter().enumerate();
             places.extend(lines.map(|(place, line)| ((*number, line), place)));
         }
@@ -376,8 +418,11 @@ impl<'a> Diff<'a> {
     fn header(&mut self, line: &[u8]) {
         let line = String::from_utf8_lossy(line);
         if line.starts_with("diff ") {
+            // With a name in it, which may end as the mode of a link does.
             self.sections += 1;
-        } else if let Some(mode) = line.strip_prefix("new file mode ") {
+            return;
+        }
+        if let Some(mode) = line.strip_prefix("new file mode ") {
             self.created = Some(mode.to_string());
         } else if let Some(mode) = line.strip_prefix("deleted file mode ") {
             self.deleted = Some(mode.to_string());
@@ -392,13 +437,15 @@ impl<'a> Diff<'a> {
         self.link |= line.ends_with(" 120000");
     }
 
-    /// The blob of the version `action` leaves alone.
-    fn still_id(&self, action: LineAction) -> Option<&str> {
-        let (old, new) = self.ids.as_ref()?;
-        Some(match action {
-            LineAction::Stage => new,
-            LineAction::Unstage | LineAction::Discard => old,
-        })
+    /// Whether the old and the new version of `other` are the same blobs, cut at a length git chooses; `None`
+    /// when a diff does not say.
+    fn same_ids(&self, other: &Diff) -> Option<(bool, bool)> {
+        let same = |a: &str, b: &str| {
+            let length = a.len().min(b.len());
+            a[..length] == b[..length]
+        };
+        let (ours, theirs) = (self.ids.as_ref()?, other.ids.as_ref()?);
+        Some((same(&ours.0, &theirs.0), same(&ours.1, &theirs.1)))
     }
 
     /// Whether `lines` has every changed line of the kinds `of`.
@@ -505,13 +552,15 @@ fn find_again(
     now: &Diff,
     action: LineAction,
 ) -> Option<HashMap<(usize, usize), (usize, usize)>> {
-    if let (Some(before), Some(after)) = (shown.still_id(action), now.still_id(action)) {
-        // Cut at a length git chooses.
-        let length = before.len().min(after.len());
-        if before[..length] != after[..length] {
-            return None;
-        }
-    }
+    // Or, when only that version changed (a log that grows), the other is the same and so are both numbers
+    // of each line: a block moved into the place of the one picked has another in the other version.
+    let by_both = match (shown.same_ids(now), action) {
+        (None, _) => false,
+        (Some((_, new)), LineAction::Stage) if new => false,
+        (Some((old, _)), LineAction::Unstage | LineAction::Discard) if old => false,
+        (Some((old, new)), _) if old || new => true,
+        _ => return None,
+    };
     let still = action.still();
     let stays = |line: &Line| line.kind == Kind::Context || line.kind == still;
     // The lines that version has, in order of their number, as the diff has them; and the others, by the
@@ -585,7 +634,15 @@ fn find_again(
             block = at + 1..at + 1;
         }
     }
-    Some(found)
+    let numbers = |diff: &Diff, at: &(usize, usize)| {
+        let line = &diff.hunks[at.0].lines[at.1];
+        (line.old, line.new)
+    };
+    let moved = by_both
+        && found
+            .iter()
+            .any(|(before, after)| numbers(shown, before) != numbers(now, after));
+    (!moved).then_some(found)
 }
 
 /// The lines of each hunk in the order the patch has them. In a run of removed lines and the added lines
@@ -634,7 +691,11 @@ fn hunk_in_rows(
         } else {
             order.extend(match rows {
                 Some(rows) => as_shown(number, at..added, added..end, rows)?,
-                None => paired(lines, at..added, added..end),
+                None => {
+                    let (old, new): (Vec<_>, Vec<_>) =
+                        ((at..added).collect(), (added..end).collect());
+                    paired(lines, &old, &new)
+                }
             });
         }
         at = end;
@@ -661,25 +722,25 @@ fn as_shown(
     in_order.then(|| lines().collect())
 }
 
-/// The lines of a run, each changed one beside the one it was.
-fn paired(lines: &[Line], removed: Range<usize>, added: Range<usize>) -> Vec<usize> {
-    let texts = |range: Range<usize>| -> Vec<String> {
-        lines[range]
+/// The lines `removed` and `added`, each changed one beside the one it was.
+fn paired(lines: &[Line], removed: &[usize], added: &[usize]) -> Vec<usize> {
+    let texts = |places: &[usize]| -> Vec<String> {
+        let texts = places
             .iter()
-            .map(|line| String::from_utf8_lossy(line.text).into_owned())
-            .collect()
+            .map(|at| String::from_utf8_lossy(lines[*at].text));
+        texts.map(|text| text.into_owned()).collect()
     };
-    let (old, new) = (texts(removed.clone()), texts(added.clone()));
+    let (old, new) = (texts(removed), texts(added));
     let old: Vec<&str> = old.iter().map(String::as_str).collect();
     let new: Vec<&str> = new.iter().map(String::as_str).collect();
     let mut order = Vec::with_capacity(old.len() + new.len());
-    let (mut left, mut right) = (0, 0);
-    for (old_end, new_end) in crate::inline_diff::inline_block_diff(&old, &new, false).alignment {
-        for row in 0..(old_end - left).max(new_end - right) {
-            order.extend((left + row < old_end).then_some(removed.start + left + row));
-            order.extend((right + row < new_end).then_some(added.start + right + row));
+    let mut from = (0, 0);
+    for to in crate::inline_diff::inline_block_diff(&old, &new, false).alignment {
+        for row in 0..(to.0 - from.0).max(to.1 - from.1) {
+            order.extend((from.0 + row < to.0).then(|| removed[from.0 + row]));
+            order.extend((from.1 + row < to.1).then(|| added[from.1 + row]));
         }
-        (left, right) = (old_end, new_end);
+        from = to;
     }
     order
 }

@@ -955,10 +955,17 @@ impl CtrlGitApp {
                 PickedLines::of_lines(action, file, bytes, &lines.collect())?
             }
         };
-        // A line goes in the row it is seen in.
+        // A line goes in the row it is seen in. In the unified view only the rows that hide a change of
+        // whitespace say more than the diff.
+        let side_by_side = self.inspector_state.diff_mode == DiffMode::SideBySide;
         let mut shown = Vec::with_capacity(hunks.len());
         for hunk in hunks {
-            let Some(rows) = selection.rows_of_hunk(diff, hunk) else {
+            let rows = match (side_by_side, map) {
+                (true, _) => selection.rows_of_hunk(diff, hunk),
+                (false, Some(map)) => map.get(hunk).map(|lines| (0..lines.len()).collect()),
+                (false, None) => None,
+            };
+            let Some(rows) = rows else {
                 break;
             };
             let rows: Vec<_> = rows.into_iter().map(|line| read_at(hunk, line)).collect();
@@ -967,7 +974,11 @@ impl CtrlGitApp {
                 shown.push((*read, lines.collect()));
             }
         }
-        Some(picked.shown_side_by_side(shown))
+        Some(match side_by_side {
+            _ if shown.is_empty() => picked,
+            true => picked.shown_side_by_side(shown),
+            false => picked.shown_unified(shown),
+        })
     }
 
     /// Stages, unstages or (asking first) discards the lines selected in the open diff `diff` of

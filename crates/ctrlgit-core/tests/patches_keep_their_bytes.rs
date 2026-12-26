@@ -59,7 +59,15 @@ const WRITTEN: &[(&str, &str, usize, &str)] = &[
 ];
 
 /// The beginnings of the lines of a patch, in a text with something put in it (`{`).
-const PATCH_LINES: &[&str] = &["\"--- {", "\"+++ {", "\"@@ -{", "\\n+++ {", "\\n@@ -{"];
+const PATCH_LINES: &[&str] = &[
+    "\"--- {",
+    "\"+++ {",
+    "\"@@ -{",
+    "\\n+++ {",
+    "\\n@@ -{",
+    "push_str(\"--- ",
+    "push_str(\"+++ ",
+];
 
 /// A path of the sources, without its comments and its tests.
 fn code_of(text: &str) -> String {
@@ -154,7 +162,12 @@ fn against(
 }
 
 fn applies(code: &str) -> Vec<usize> {
-    code.match_indices("\"apply\"").map(|(at, _)| at).collect()
+    let written = ["\"apply\"", "\"apply -"];
+    let mut found: Vec<usize> = (written.iter())
+        .flat_map(|apply| code.match_indices(apply).map(|(at, _)| at))
+        .collect();
+    found.sort_unstable();
+    found
 }
 
 fn writes_a_patch(code: &str) -> Vec<usize> {
@@ -211,6 +224,8 @@ fn the_guardian_sees_a_new_patch() {
         ("format!(\"--- {old}\\n+++ {new}\\n\")", 0, 2),
         ("format!(\"@@ -{},{} +{},{} @@\", a, b, c, d)", 0, 1),
         ("own_apply(&[\"--cached\"])", 0, 0),
+        ("\"apply --cached -\".split(' ')", 1, 0),
+        ("patch.push_str(\"--- a/\"); patch.push_str(name);", 0, 1),
         ("line.starts_with(\"@@\")", 0, 0),
     ] {
         assert_eq!(applies(code).len(), applied, "{code}");

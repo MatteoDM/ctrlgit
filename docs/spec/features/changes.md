@@ -397,7 +397,8 @@ rest where it is.
 - **Reads**: on the job's thread, the change of the file again in its own bytes (in process; `git diff --no-textconv`
   where the diff on screen is git's too). The lines picked are found in it: the same bytes at the same place of the
   version the action leaves alone (the file for a stage, `HEAD` for an unstage), which must be the blob the diff was read
-  from. So a second click of the same action on another block of changes, before the diff is read again, finds its own.
+  from; or, when only that one changed (a log that grows), at the same places of both versions. So a second click of the
+  same action on another block of changes, before the diff is read again, finds its own.
 - **Plan**: `git -c core.trustctime=false apply --whitespace=nowarn --no-ignore-whitespace --cached -`, the patch of
   `changes.selected-patch` on standard input.
 - **Thread**: *background*, the repository's job queue.
@@ -405,11 +406,10 @@ rest where it is.
 - **Undo**: not by `undo.undo`; the opposite action takes it back.
 - **After**: *Staged selected changes in <path>* / *Unstaged selected changes in <path>* (*Staged hunk in <path>*);
   the same diff is read again without those lines and closes when nothing is left.
-- **Refuses**: with nothing changed and the diff read again, lines that are not there any more, a file saved meanwhile
-  wherever it changed, and before the diff is read again a second click on the same block of changes, or a discard and
-  then a stage: *Nothing was staged:
-  '<path>' changed since its changes were read. They are shown again: choose the lines again.*; one of the two lines of
-  a symbolic link: *Nothing was staged: '<path>' is a symbolic link, which leads to one place: choose the whole hunk.*
+- **Refuses**: with nothing changed and the diff read again, lines that are not there any more or that moved, and
+  before the diff is read again a second click on the same block of changes, or a discard and then a stage: *Nothing was
+  staged: '<path>' changed since its changes were read. They are shown again: choose the lines again.*; one of the two
+  lines of a symbolic link: *Nothing was staged: '<path>' is a symbolic link, which leads to one place: choose the whole hunk.*
   The buttons and the menu entries of the whole diff are off, with the reason, when it shows what the file's `textconv`
   program makes of it, when the encoding picked for it moves the lines (UTF-16), and for a file that became a link or a
   link that became a file. *"No valid changes selected to stage"* / *"… to unstage"*; git's error as *Stage selected
@@ -489,6 +489,7 @@ Throws away only the selected lines (or one hunk) of the working-tree file.
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__what_was_not_shown_is_never_discarded`,
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__another_action_since_is_refused`,
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_new_file_staged_since_is_not_deleted`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_line_does_not_go_past_a_row_shown_unchanged`,
   `tests/permissions_kept.rs::changes_discard_lines__the_file_keeps_its_permissions`,
   `ctrlgit-ui/src/app/e2e_tests/diffs.rs::changes_discard_lines__e2e_a_file_changed_since_is_refused_and_shown_again`,
   `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
@@ -537,7 +538,7 @@ Rules of the result:
 - What is picked of a run of removed lines and the added lines after it lands where its row is. Side by side, the rows
   are the ones on screen (`PickedLines::shown_side_by_side`), a change of whitespace hidden included; in the unified view
   each changed line pairs with the one that looks like it (`inline_diff::inline_block_diff`, in order past 20,000
-  characters).
+  characters), between the lines shown unchanged (`PickedLines::shown_unified`).
 - An unselected line that is in the version changed (a removed one when staging, an added one otherwise) stays as
   context; the other unselected ones are left out.
 - The header is git's: `diff --git`, and the mode of a file the patch creates or deletes. A file is created or deleted

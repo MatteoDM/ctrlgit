@@ -399,6 +399,83 @@ fn changes_stage_lines__the_settings_of_git_apply_change_no_line() {
     }
 }
 
+/// A file whose name ends as the mode of a link ends a header is a file.
+#[test]
+fn changes_stage_lines__a_name_that_ends_like_a_mode_is_no_link() {
+    let repo = Repo::new("mode_name");
+    let name = "backup 120000";
+    repo.commit(name, "one\ntwo\n");
+    repo.write(name, "one\nTWO\n");
+    repo.lines(Stage, name, "M", &["-two"]).unwrap();
+    assert_eq!(repo.index(name).1, b"one\n");
+}
+
+/// Not refused: a log written again between the diff and the click. Its first lines are where they were.
+#[test]
+fn changes_stage_lines__a_file_that_grows_can_be_staged_by_lines() {
+    let repo = Repo::new("log");
+    let base: String = (0..30).map(|n| format!("line {n}\n")).collect();
+    repo.commit("app.log", &base);
+    let first = base.replace("line 3\n", "line 3\nmine\n");
+    repo.write("app.log", format!("{first}first\n"));
+    let shown = repo.shown(Stage, "app.log", "M");
+    repo.write("app.log", format!("{first}first\nsecond\n"));
+    let picked = pick(Stage, "app.log", "M", &shown, &["+mine"]);
+    ops::apply_picked_lines(repo.root(), &picked).unwrap();
+    assert_eq!(repo.index("app.log").1, first.as_bytes());
+    // The index changed below, the file did not: a discard above.
+    let shown = repo.shown(Discard, "app.log", "M");
+    repo.git(&["add", "app.log"]);
+    repo.write("app.log", repo.file("app.log"));
+    let picked = pick(Discard, "app.log", "M", &shown, &["+second"]);
+    ops::apply_picked_lines(repo.root(), &picked).expect_err("it is staged now");
+}
+
+/// In the unified view with the changes of whitespace hidden, a line seen above one that did not change is
+/// put back above it.
+#[test]
+fn changes_discard_lines__a_line_does_not_go_past_a_row_shown_unchanged() {
+    use ctrlgit_core::text_diff::hide_trim_whitespace_changes_mapped;
+    for (old, new, line, want) in [
+        (
+            "top\nfoo(a);\nbar(b);\n}\nend\n",
+            "top\nfoo(a, c);\n  }\nend\n",
+            "-bar(b);",
+            "top\nfoo(a, c);\nbar(b);\n  }\nend\n",
+        ),
+        (
+            "top\nline 8 gamma three\nalpha one\nline 10 alpha one\n\nend\n",
+            "top\nline 8 gamma three changed\n  \nend\n",
+            "-line 10 alpha one",
+            "top\nline 8 gamma three changed\nline 10 alpha one\n  \nend\n",
+        ),
+    ] {
+        let repo = Repo::new("unified_hidden");
+        repo.commit("f.txt", old);
+        repo.write("f.txt", new);
+        let shown = repo.shown(Discard, "f.txt", "M");
+        let (text, map) = hide_trim_whitespace_changes_mapped(&shown.text);
+        let lines = text
+            .split_terminator('\n')
+            .skip_while(|at| !at.starts_with("@@"));
+        let at = lines.skip(1).position(|at| at == line).unwrap();
+        let rows: Vec<_> = map[0]
+            .iter()
+            .map(|at| at.map(|(_, line)| line as usize))
+            .collect();
+        let picked = [(0, rows[at].unwrap())].into();
+        let picked =
+            PickedLines::of_lines(Discard, &change("f.txt", "M"), bytes_of(&shown), &picked);
+        let picked = picked.unwrap().shown_unified(vec![(0, rows)]);
+        ops::apply_picked_lines(repo.root(), &picked).unwrap();
+        assert_eq!(
+            String::from_utf8(repo.file("f.txt")).unwrap(),
+            want,
+            "{text}"
+        );
+    }
+}
+
 /// STUDIO-1: `x[1].txt` is a pattern `x1.txt` matches too, and its change was the one staged.
 #[test]
 fn changes_stage_lines__a_name_like_a_pattern_names_one_file() {
@@ -544,7 +621,23 @@ fn changes_discard_lines__another_action_since_is_refused() {
 /// them deleted the file.
 #[test]
 fn changes_discard_lines__a_new_file_staged_since_is_not_deleted() {
-    let repo = Repo::new("staged_since");
+    for format in ["sha1", "sha256"] {
+        a_new_file_staged_since_is_not_deleted(format);
+    }
+}
+
+fn a_new_file_staged_since_is_not_deleted(format: &str) {
+    let repo = Repo::new(&format!("staged_since_{format}"));
+    // gitoxide does not read SHA-256: git does.
+    std::fs::remove_dir_all(repo.0.join(".git")).unwrap();
+    repo.git(&[
+        "init",
+        "-q",
+        "-b",
+        "main",
+        &format!("--object-format={format}"),
+    ]);
+    repo.git(&["config", "core.autocrlf", "false"]);
     repo.commit("a.txt", "a\n");
     repo.write("new.txt", "one\ntwo\n");
     let shown = repo.shown(Stage, "new.txt", "?");

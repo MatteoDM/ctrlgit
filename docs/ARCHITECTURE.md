@@ -495,7 +495,7 @@ permissions, may not be the file's bytes, and may be old.
 2. At the click, on the job's thread, `apply_picked_lines` reads the change again in the file's bytes
    (`diff_for_lines`: in process when it can, without `textconv`, 5 lines of context) and finds the lines picked in it
    (`find_again`): the same bytes at the same place of the version the action leaves alone, which must be the blob named
-   in the `index` line of the diff shown. Not there: refused, and the window reads the diff again.
+   in the `index` line of the diff shown (or at the same places of both, when only that one changed). Not there: refused, and the window reads the diff again.
 3. `patch_of` writes the patch of those lines alone, applied forward whatever the action. A run of removed lines and the
    added lines after it is walked in the rows the side-by-side view shows (`DiffSelectionState::rows_of_hunk`), or as
    `inline_block_diff` pairs them, so what is staged of a row lands where the row is.
