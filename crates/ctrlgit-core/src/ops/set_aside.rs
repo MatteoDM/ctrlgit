@@ -82,7 +82,9 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
     if on_disk.is_empty() {
         return Ok(0);
     }
-    let tracked = tracked_among(root, &on_disk)?;
+    // From here on a failure stops the rebase: git would write over these files, and delete them.
+    let tracked =
+        tracked_among(root, &on_disk).map_err(|error| not_set_aside(root, &on_disk, error))?;
     // Tracked in another case only when the file system finds the index's spelling: with it
     // deleted, the file on disk is another one (`core.ignoreCase` on a case-sensitive file
     // system), which git would write over.
@@ -98,14 +100,21 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
     if in_the_way.is_empty() {
         return Ok(0);
     }
-    let run = new_run_dir(root)?;
+    let not_moved = |error| {
+        let files: Vec<String> = in_the_way.iter().map(|path| path.to_string()).collect();
+        not_set_aside(root, &files, error)
+    };
+    let run = new_run_dir(root).map_err(not_moved)?;
     // The list first: if CtrlGit stops halfway, what was moved is still found.
     let mut list = Vec::new();
     for path in &in_the_way {
         list.extend_from_slice(path.as_bytes());
         list.push(0);
     }
-    std::fs::write(run.join(LIST), list)?;
+    if let Err(error) = std::fs::write(run.join(LIST), list) {
+        let _ = std::fs::remove_dir_all(&run);
+        return Err(not_moved(error.into()));
+    }
     let files = run.join(FILES);
     let mut moved = 0;
     let mut held = Vec::new();
@@ -140,6 +149,27 @@ pub fn set_aside_for_replay(root: &str, replay: &Replay) -> AppResult<usize> {
         let _ = std::fs::remove_dir_all(&run);
     }
     Ok(moved)
+}
+
+/// The refusal of a rebase when nothing can be set aside (`error`): `files` are in its way, and the
+/// folder they go in can't be written. A *Cancel* stays a *Cancel*.
+fn not_set_aside(root: &str, files: &[String], error: AppError) -> AppError {
+    if crate::git::exec::is_cancelled(&error.to_string()) {
+        return error;
+    }
+    let (is, it) = match files.len() {
+        1 => ("is", "it"),
+        _ => ("are", "them"),
+    };
+    let names: Vec<&String> = files.iter().collect();
+    let folder = set_aside_base(root).unwrap_or_else(|| PathBuf::from(SET_ASIDE_DIR));
+    AppError::Refused(format!(
+        "Nothing was rebased: {} {is} in the rebase's way, and CtrlGit could not set {it} aside in \
+         '{}' ({error}): git would delete {it}. Fix what the error says, or move {it} away, then \
+         rebase again.",
+        super::working_tree_guard::quoted_names(&names),
+        folder.display()
+    ))
 }
 
 /// The refusal of a rebase whose files in the way could not be set aside: the first three, as a
@@ -243,9 +273,9 @@ pub(crate) fn with_files_set_aside<T>(
     // What an earlier rebase left aside goes back first: this one, and git's checks, see the
     // working tree as it is.
     let earlier = said(root, restore_unlocked(root));
-    // A file that is in the way and cannot be moved (held open on Windows) stops it before it
-    // starts; any other failure to read leaves the files to git, as before.
-    if let Err(error @ AppError::Refused(_)) = set_aside_for_replay(root, replay) {
+    // A file that is in the way and cannot be moved (held open on Windows), or a folder to move
+    // it in that can't be written, stops the rebase before it starts.
+    if let Err(error) = set_aside_for_replay(root, replay) {
         return (Err(error), earlier);
     }
     let result = rebase();

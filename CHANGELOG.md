@@ -36,6 +36,12 @@ and stops if the section is missing.
 - **The tab of a repository whose `.git` is gone no longer acts on the one above it.** After `git submodule deinit` in a
   terminal, the submodule's tab showed the parent repository, and *Hard Reset* threw the parent's changes away saying
   that nothing would go. The status bar now says that the repository is gone, and every action there is refused.
+- **Hard Reset no longer passes over a file whose name is not UTF-8** (Linux, names from old archives). It threw its changes
+  away and said that nothing uncommitted went. It is now refused, naming the file.
+- **Discard and Restore work on a file with `�` in its name**, as a broken archive leaves it. With the bin on they stopped
+  halfway, with the files in the bin; once deleted, the file could not be restored.
+- **A rebase does not start when the files in its way can't be set aside**, as with a `.git/ctrlgit-set-aside` folder that
+  can't be written: Git deleted them, and nothing said so.
 - **Continue Rebase after Cancel no longer leaves a commit out.** When Git was stopped as it applied a commit, *Continue* went
   on with the next one, said *completed*, and the commit was only in the Reflog. It now applies that commit again. Where
   that is not safe (inside a squash, a fixup or a merge the rebase makes again) *Continue* and *Skip* are off, and *Abort*

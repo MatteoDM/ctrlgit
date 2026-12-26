@@ -2326,8 +2326,6 @@ pub fn checkout_pull_request(
     source_branch: Option<&str>,
     source_repo: Option<&str>,
 ) -> Result<String, String> {
-    // The service's CLI runs a git of its own.
-    crate::git::exec::refuse_a_repository_gone(Path::new(root)).map_err(|e| e.to_string())?;
     crate::ops::refuse_checkout_during_operation(root).map_err(|e| e.to_string())?;
     let (done, left) = crate::ops::with_submodules(root, &[], || {
         check_out_pull_request(root, provider, number_or_id, source_branch, source_repo)
@@ -2356,6 +2354,8 @@ fn check_out_pull_request(
         ForgeProvider::None => return Err("No supported forge provider".to_string()),
     };
 
+    // The service's CLI runs a git of its own.
+    crate::git::exec::refuse_a_repository_gone(Path::new(root)).map_err(|e| e.to_string())?;
     let cli_bin = cli_bin.filter(|_| !crate::trust_nested::has_nested(Path::new(root)));
     let cli_bin = match cli_bin {
         Some(bin) => match look_before_the_cli(root, provider, number_or_id, &bin) {

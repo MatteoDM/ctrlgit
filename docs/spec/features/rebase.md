@@ -53,7 +53,10 @@ Replays the commits of the branch checked out on top of another branch or a comm
 - **Refuses**: palette: *Open a repository first*, *The repository has no commit yet*, *HEAD is not on a branch*,
   *Finish or abort the operation in progress first*; the menus of a branch and of a commit say *A merge is in progress:
   Continue or Abort it first, then rebase*. Core, the same with *Nothing was changed.* (with `rebase.autoStash` git would
-  forget a merge; decision D32). Handler: **Rebase failed: <error>**; a set-aside file that cannot
+  forget a merge; decision D32). A file in the rebase's way that can't be set aside, or the folder
+  `.git/ctrlgit-set-aside/` that can't be written: *Nothing was rebased: 'gen/f1' is in the rebase's way, and CtrlGit could
+  not set it aside in '<folder>' (<error>): git would delete it. Fix what the error says, or move it away, then rebase
+  again.* Handler: **Rebase failed: <error>**; a set-aside file that cannot
   be put back: *The rebase finished, but …*; a `pre-rebase` hook refusal: a note with **Retry without pre-rebase**
   (`hooks.retry-without-hooks`).
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying` (run without the repository's hooks); git's `rebase.updateRefs`

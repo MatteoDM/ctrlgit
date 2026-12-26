@@ -237,6 +237,7 @@ staged stays staged.
 - **Settings**: `ctrlgit.confirm.discardFiles`, `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.show`, `submodule.update`, `worktree.remove`.
 - **Tested by**: `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::changes_discard_all__keeps_what_a_new_folder_ignores_by_itself`,
+  `tests/odd_names.rs::changes_discard__a_name_holding_the_replacement_character_is_discarded_as_any_other`,
   `tests/ops_workflows_e2e.rs::discard_unstaged_keeps_the_staged_part`,
   `tests/ops_workflows_e2e.rs::discard_all_of_the_unstaged_list_keeps_what_is_staged`,
   `tests/discard_to_trash.rs::discarded_files_go_to_the_bin_and_git_restores_the_tracked_ones`,
@@ -560,6 +561,7 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
 - **Uses**: `history.file-history`, `compare.show`, `app.command-palette`.
 - **Tested by**: `tests/restore_file.rs::a_restored_file_is_staged_and_written_as_git_checkout_leaves_it`,
   `tests/restore_file.rs::a_path_the_revision_lacks_is_refused_unless_removing_it_is_asked`,
+  `tests/odd_names.rs::changes_restore_file__a_name_holding_the_replacement_character_comes_back_once_deleted`,
   `tests/restore_file.rs::a_file_in_conflict_is_refused_and_left_as_it_is`,
   `app/e2e_tests/restore.rs::e2e_a_file_of_changes_is_taken_from_another_branch`,
   `app/e2e_tests/restore.rs::e2e_restoring_a_file_with_uncommitted_changes_asks_first`,

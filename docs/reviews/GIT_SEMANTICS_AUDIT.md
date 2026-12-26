@@ -2771,3 +2771,18 @@ quelli con `--git-dir` e le cartelle che sono una cartella di Git. Costo: niente
 **Regola**: la radice di CtrlGit ha sempre un `.git` suo. git non parte mai in una cartella che non l'ha, contando su quello sopra.
 
 Test: `tests/repository_gone.rs`, `reset_hard__e2e_the_tab_of_a_submodule_gone_never_resets_the_repository_above`.
+
+### 75. Un nome non UTF-8 letto con `�` (fase 3 del piano per radici, 26/12/2026)
+
+**git** tratta i nomi come byte: `reset --hard` butta anche le modifiche di `citt\xe0.txt`.
+
+**CtrlGit, prima**: lo legge `citt�.txt`, non lo trova sul disco e lo toglieva dalla lista di ciò che va perso: *Nothing uncommitted
+is thrown away*. Al contrario, un file con un `�` vero nel nome, appena messo nel Cestino, non era più sul disco e passava per un nome
+non UTF-8: scarto a metà.
+
+**Ora**: ciò che manca sul disco si cerca per come si legge (`ops::index::DiskReadAs`), e il reset è rifiutato; un nome con `�` è vero
+se è sul disco, nell'indice o nell'ultimo commit, e si controlla una volta sola, prima del Cestino.
+
+**Regola**: «non è sul disco» detto di un nome con `�` non vuol dire che non c'è niente da perdere.
+
+Test: `tests/odd_names.rs`.

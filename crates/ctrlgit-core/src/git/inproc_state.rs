@@ -1203,6 +1203,18 @@ pub fn index_tracks(root: &str, paths: &[String]) -> InprocResult<HashMap<String
     Ok(tracked)
 }
 
+/// Whether the index of the repository at `root` has `path` (from the top, slash-separated, its
+/// bytes compared as they are), at any stage, or a file under it.
+pub fn index_has(root: &str, path: &str) -> InprocResult<bool> {
+    require_enabled()?;
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    Ok(index.entry_range(path.as_bytes().as_bstr()).is_some()
+        || index
+            .prefixed_entries(format!("{path}/").as_bytes().as_bstr())
+            .is_some_and(|under| !under.is_empty()))
+}
+
 /// The paths among `paths` that one of `tracked` names in another case, or that lie under a
 /// folder of `tracked` (a folder entry of a sparse index, ending with `/`) named in another
 /// case, each with that spelling. Folded to Unicode lowercase, a superset of the ASCII folding

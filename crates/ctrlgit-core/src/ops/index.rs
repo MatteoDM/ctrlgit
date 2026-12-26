@@ -50,6 +50,15 @@ pub(super) fn command_line_batches(paths: &[String]) -> Vec<&[String]> {
 /// Runs `git <command> -- <paths>` once per batch of paths that fits on a command line.
 pub(super) fn git_exec_paths(root: &str, command: &[&str], paths: &[String]) -> AppResult<()> {
     refuse_names_not_utf8(root, paths)?;
+    git_exec_named_paths(root, command, paths)
+}
+
+/// [`git_exec_paths`] for paths whose names were looked at already.
+pub(super) fn git_exec_named_paths(
+    root: &str,
+    command: &[&str],
+    paths: &[String],
+) -> AppResult<()> {
     for batch in command_line_batches(paths) {
         let mut args: Vec<&str> = command.to_vec();
         args.push("--");
@@ -103,9 +112,98 @@ pub(super) fn refuse_names_not_utf8(root: &str, paths: &[String]) -> AppResult<(
 }
 
 /// Whether `path`, as git listed it, stands for a file whose name is not UTF-8: read with `�` in
-/// place of its other bytes, it names nothing on disk. (A name that really holds `�` exists.)
+/// place of its other bytes, it names nothing on disk, in the index or in the last commit. (A name
+/// that really holds `�` is in one of them, its file deleted or in the bin already: FORMATS-2 of the
+/// data loss hunt.) Nothing is read for any other name; for one with `�` a `stat`, then the index in
+/// process, then git, a command or two.
 pub(super) fn name_not_utf8(root: &str, path: &str) -> bool {
-    path.contains('\u{FFFD}') && std::fs::symlink_metadata(Path::new(root).join(path)).is_err()
+    path.contains('\u{FFFD}')
+        && std::fs::symlink_metadata(Path::new(root).join(path)).is_err()
+        && !git_has(root, path.trim_end_matches('/'))
+}
+
+/// Whether the index or the last commit has `path`, its bytes compared as they are.
+fn git_has(root: &str, path: &str) -> bool {
+    let lists = |args: &[&str]| git_exec_bytes(root, args).is_ok_and(|out| !out.is_empty());
+    crate::git::inproc_state::index_has(root, path)
+        .unwrap_or_else(|_| lists(&["ls-files", "-z", "--", &format!(":(literal){path}")]))
+        || lists(&["ls-tree", "-z", "HEAD", "--", path])
+}
+
+/// What is on disk at `path`, a name read with `�` for bytes that are not UTF-8, compared as read
+/// (two such names can read the same: either counts).
+pub(super) enum ReadAs {
+    /// A file or a link.
+    File,
+    /// This folder.
+    Folder(PathBuf),
+    /// A file or a link where a folder of `path` would be.
+    FileAbove,
+}
+
+/// Looks for [`ReadAs`], each folder that holds such names listed once.
+pub(super) struct DiskReadAs<'r> {
+    root: &'r str,
+    /// What each folder listed holds under the names that read with `�`.
+    listed: std::collections::HashMap<PathBuf, std::collections::HashMap<String, Vec<PathBuf>>>,
+}
+
+impl<'r> DiskReadAs<'r> {
+    pub(super) fn new(root: &'r str) -> Self {
+        Self {
+            root,
+            listed: Default::default(),
+        }
+    }
+
+    fn named(&mut self, folder: &Path, name: &str) -> Vec<PathBuf> {
+        let listed = self.listed.entry(folder.to_path_buf()).or_insert_with(|| {
+            let mut odd: std::collections::HashMap<String, Vec<PathBuf>> = Default::default();
+            for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                if name.contains('\u{FFFD}') {
+                    odd.entry(name).or_default().push(entry.path());
+                }
+            }
+            odd
+        });
+        listed.get(name).cloned().unwrap_or_default()
+    }
+
+    /// `None` when nothing is there, or `path` holds no `�`.
+    pub(super) fn at(&mut self, path: &str) -> Option<ReadAs> {
+        if !path.contains('\u{FFFD}') {
+            return None;
+        }
+        let mut folders = vec![PathBuf::from(self.root)];
+        let mut parts = path.trim_end_matches('/').split('/').peekable();
+        while let Some(part) = parts.next() {
+            let mut found: Vec<(PathBuf, bool)> = Vec::new();
+            for folder in &folders {
+                let named = match part.contains('\u{FFFD}') {
+                    true => self.named(folder, part),
+                    false => vec![folder.join(part)],
+                };
+                found.extend(named.into_iter().filter_map(|path| {
+                    let meta = std::fs::symlink_metadata(&path).ok()?;
+                    Some((path, meta.is_dir()))
+                }));
+            }
+            let last = parts.peek().is_none();
+            if found.iter().any(|(_, folder)| !folder) {
+                return Some(if last {
+                    ReadAs::File
+                } else {
+                    ReadAs::FileAbove
+                });
+            }
+            if last {
+                return found.pop().map(|(path, _)| ReadAs::Folder(path));
+            }
+            folders = found.into_iter().map(|(path, _)| path).collect();
+        }
+        None
+    }
 }
 
 /// `paths` as `:(literal)` pathspecs, so `[id].tsx` or `*.rs` name one file and match nothing
