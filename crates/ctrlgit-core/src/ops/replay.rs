@@ -195,6 +195,15 @@ pub fn rebase(root: &str, onto: &str, branch: Option<&str>) -> AppResult<Vec<Str
             name.to_string()
         }
     });
+    // Two branches whose common commit is beyond where a shallow clone stops: git would replay the
+    // commit there as a first one, with every file it has, those `onto` deleted since too, and say
+    // that it succeeded. One git process more, in a shallow clone alone.
+    if is_shallow(root) {
+        let replayed = branch_rev.as_deref().unwrap_or("HEAD");
+        if let Ok(replayed) = git_exec(root, &["rev-list", replayed, "--not", onto, "--"]) {
+            refuse_where_history_stops(root, replayed.lines(), "Nothing was rebased")?;
+        }
+    }
     let stacked = StackedBranches::read(root);
     let before = if stacked.moves() {
         Some(local_branch_tips(root)?)

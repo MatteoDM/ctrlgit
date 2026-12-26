@@ -56,7 +56,9 @@ Replays the commits of the branch checked out on top of another branch or a comm
   forget a merge; decision D32). A file in the rebase's way that can't be set aside, or the folder
   `.git/ctrlgit-set-aside/` that can't be written: *Nothing was rebased: 'gen/f1' is in the rebase's way, and CtrlGit could
   not set it aside in '<folder>' (<error>): git would delete it. Fix what the error says, or move it away, then rebase
-  again.* Handler: **Rebase failed: <error>**; a set-aside file that cannot
+  again.* In a shallow clone, two branches whose common commit is beyond where the history stops: *Nothing was rebased: commit
+  abc1234 is where the history of this shallow clone stops: …* (`commit.amend`), as git would replay that commit with every
+  file it has. Handler: **Rebase failed: <error>**; a set-aside file that cannot
   be put back: *The rebase finished, but …*; a `pre-rebase` hook refusal: a note with **Retry without pre-rebase**
   (`hooks.retry-without-hooks`).
 - **Settings**: `ctrlgit.git.skipHooksWhenReplaying` (run without the repository's hooks); git's `rebase.updateRefs`

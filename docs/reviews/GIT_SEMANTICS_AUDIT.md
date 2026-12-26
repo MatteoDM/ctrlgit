@@ -2793,10 +2793,13 @@ Test: `tests/odd_names.rs`.
 ma `git rebase --root`, `git commit --amend` lo riscrivono come il primo della storia, `git revert` cancella tutti i file venuti prima,
 `git cherry-pick` li aggiunge tutti: uscita 0. Con `--depth 1` è l'ultimo commit. git elenca lì anche un primo commit vero.
 
+Un `git rebase` fra due rami che si separano prima del taglio lo riapplica con tutti i suoi file, anche quelli che l'altro ramo ha
+tolto.
+
 **CtrlGit, prima**: `<commit>^` che non si legge valeva «è il primo», quindi `--root`; la riscrittura del messaggio scriveva un
 commit con un genitore che il clone non ha, e il ramo non si leggeva più.
 
-**Ora**: `ops::refuse_where_history_stops`, prima di *Drop*, dell'editor del rebase, della riscrittura, di *Amend*, *Revert* e
+**Ora**: `ops::refuse_where_history_stops`, prima di *Rebase* (un `git rev-list` in più, solo in un clone *shallow*), *Drop*, dell'editor del rebase, della riscrittura, di *Amend*, *Revert* e
 *Cherry-Pick*: si guarda `shallow`, poi i genitori scritti nell'oggetto. La via d'uscita è *Fetch Full History*.
 
 **Regola**: «senza genitori» si dice di un commit solo se non è fra quelli di `shallow`, o se il suo oggetto non ne ha.

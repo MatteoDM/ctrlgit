@@ -287,3 +287,52 @@ fn commit_reword__a_first_commit_is_reworded_in_a_shallow_clone_too() {
     drop_commits(clone.root(), &[clone.commit(1)]).expect("a drop of the first commit");
     assert_eq!(clone.subjects(), ["c3", "c2"]);
 }
+
+/// Two branches that part beyond the cut: git replayed the commit there with every file it has,
+/// `f1.txt` that `main` had deleted among them, and exited 0. Two that part after it are rebased.
+#[test]
+fn rebase_onto__branches_that_part_before_where_a_shallow_clone_stops_are_refused() {
+    let area = Area::new();
+    let origin = area.clone(3, 1).0.with_file_name("origin");
+    git(&origin, &["checkout", "-qb", "feature"]);
+    for number in 1..=3 {
+        fs::write(origin.join(format!("g{number}.txt")), "text\n").unwrap();
+        git(&origin, &["add", "-A"]);
+        git(&origin, &["commit", "-qm", &format!("g{number}")]);
+    }
+    git(&origin, &["checkout", "-q", "main"]);
+    git(&origin, &["rm", "-q", "f1.txt"]);
+    git(&origin, &["commit", "-qm", "without f1"]);
+    git(&origin, &["commit", "-q", "--allow-empty", "-m", "later"]);
+    let url = git(&area.0.join("clone"), &["remote", "get-url", "origin"]);
+    let clone = Repo(area.0.join("both"));
+    git(
+        &area.0,
+        &[
+            "clone",
+            "-q",
+            "--no-single-branch",
+            "--depth",
+            "2",
+            url.trim(),
+            clone.root(),
+        ],
+    );
+    configure(&clone.0);
+    git(&clone.0, &["checkout", "-q", "feature"]);
+    let cut = git(&clone.0, &["rev-parse", "HEAD~1"]).trim().to_string();
+    clone.refuses("rebase", ops::rebase(clone.root(), "main", None), &cut);
+    clone.refuses(
+        "rebase of a branch not checked out",
+        ops::rebase(clone.root(), "feature", Some("main")),
+        &git(&clone.0, &["rev-parse", "origin/main~1"]),
+    );
+    git(&clone.0, &["checkout", "-qb", "mine", "main"]);
+    fs::write(clone.0.join("mine.txt"), "mine\n").unwrap();
+    git(&clone.0, &["add", "-A"]);
+    git(&clone.0, &["commit", "-qm", "mine"]);
+    git(&clone.0, &["checkout", "-qb", "other", "main"]);
+    git(&clone.0, &["commit", "-q", "--allow-empty", "-m", "other"]);
+    ops::rebase(clone.root(), "mine", None).expect("they part after the cut");
+    assert_eq!(clone.subjects()[..2], ["other", "mine"]);
+}

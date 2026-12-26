@@ -44,7 +44,7 @@ and stops if the section is missing.
   can't be written: Git deleted them, and nothing said so.
 - **The oldest commit of a shallow clone is no longer taken for the first of the repository.** *Drop* cut the branch there,
   with every file that came before; *Edit commit message* left a branch no Git command could read; *Amend* cut the
-  history; *Revert* deleted every file. They are refused, and say to use *Fetch Full History* first.
+  history; *Revert* deleted every file; a *Rebase* that replayed it brought back files deleted since. They are refused, and say to use *Fetch Full History* first.
 - **The token of a self-hosted server stays when `config.json` is damaged, deleted or put back from an older copy.** The next
   save took it away from the system's keychain, and putting the file back did not bring it. A token goes only when you
   clear it, or remove its server, in *Settings*.
