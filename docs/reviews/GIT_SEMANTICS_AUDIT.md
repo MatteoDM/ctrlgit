@@ -2755,3 +2755,19 @@ file, indice o Cestino, con il file e il commit che dà il reflog.
 **Regola**: «non c'è ancora un commit» si dice solo quando il ramo non è da nessuna parte; un comando fallito non lo dice.
 
 Test: `tests/read_before_discarding.rs`, `tests/head_reads.rs`.
+
+### 74. Una cartella rimasta senza `.git`, dentro un altro repository (fase 3 del piano per radici, 26/12/2026)
+
+**git**: in una cartella senza `.git` sale fino al primo che trova, e agisce lì: dopo `git submodule deinit -f lib`, `git -C lib reset
+--hard` butta le modifiche del repository sopra; `git -C lib config` scrive nelle sue impostazioni.
+
+**CtrlGit, prima**: la scheda di `lib` mostrava il repository sopra dopo una rilettura, e *Hard Reset*, il commit e il resto finivano lì
+(i nomi, dalla radice di sopra, cercati in `lib/`, non si trovavano: *Nothing uncommitted is thrown away*).
+
+**Ora**: chi avvia git guarda già il `.git` della cartella (serve per i repository nudi nascosti): se non c'è, il comando è rifiutato
+prima di partire, e `git config` si ferma lì. Restano fuori i comandi che non vogliono un repository (`clone`, `init`, `ls-remote`…),
+quelli con `--git-dir` e le cartelle che sono una cartella di Git. Costo: niente in più per ogni git, un `lstat` per rilettura.
+
+**Regola**: la radice di CtrlGit ha sempre un `.git` suo. git non parte mai in una cartella che non l'ha, contando su quello sopra.
+
+Test: `tests/repository_gone.rs`, `reset_hard__e2e_the_tab_of_a_submodule_gone_never_resets_the_repository_above`.

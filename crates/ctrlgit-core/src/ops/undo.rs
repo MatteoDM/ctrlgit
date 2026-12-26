@@ -776,6 +776,7 @@ fn published_note(root: &str, commit: &str) -> String {
 /// is in progress — is refused with the reason, since moving HEAD back would leave its changes
 /// in the working tree as if they were the user's own.
 pub fn undo(root: &str) -> AppResult<String> {
+    crate::git::exec::refuse_a_repository_gone(Path::new(root))?;
     refuse_during_operation(root, "undoing")?;
     let (last, at) = last_head_action(root);
     if was_undo(&last) {
@@ -849,6 +850,7 @@ pub fn can_redo(root: &str) -> bool {
 
 /// Restores what the last Undo reverted. Fails when the last HEAD movement was not an Undo.
 pub fn redo(root: &str) -> AppResult<String> {
+    crate::git::exec::refuse_a_repository_gone(Path::new(root))?;
     refuse_during_operation(root, "redoing")?;
     let (last, at) = last_head_action(root);
     if !was_undo(&last) {

@@ -2326,6 +2326,8 @@ pub fn checkout_pull_request(
     source_branch: Option<&str>,
     source_repo: Option<&str>,
 ) -> Result<String, String> {
+    // The service's CLI runs a git of its own.
+    crate::git::exec::refuse_a_repository_gone(Path::new(root)).map_err(|e| e.to_string())?;
     crate::ops::refuse_checkout_during_operation(root).map_err(|e| e.to_string())?;
     let (done, left) = crate::ops::with_submodules(root, &[], || {
         check_out_pull_request(root, provider, number_or_id, source_branch, source_repo)

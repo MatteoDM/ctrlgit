@@ -260,11 +260,11 @@ fn an_empty_dot_git_folder_does_not_send_git_to_the_repository_above() {
         "CtrlGit's git ran the parent's gpg.program"
     );
 
-    // A folder without any `.git` (an untracked folder) still finds the repository it is in.
+    // Nor does a folder without any `.git` (ALTRUI-8 of the data loss hunt).
     let plain = top.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
-    let found_top = git_exec(&plain, &["rev-parse", "--show-toplevel"]).unwrap();
-    assert_eq!(Path::new(found_top.trim()), top);
+    assert!(git_exec(&plain, &["rev-parse", "--show-toplevel"]).is_err());
+    assert!(git_exec(&top, &["rev-parse", "--show-toplevel"]).is_ok());
 }
 
 /// C1, third form: `.git` a link that leads nowhere. The folder is asked about as the empty
@@ -849,14 +849,17 @@ fn git_config_in_a_folder_whose_dot_git_git_skips_reads_nothing_above_it() {
             "{name}"
         );
     }
-    // The repository's own folder still reads its settings, and a folder with no `.git` the
-    // repository it is in.
+    // The repository's own folder still reads its settings; a folder with no `.git` reads none of
+    // the repository above it.
     let plain = top.join("plain");
     std::fs::create_dir_all(&plain).unwrap();
-    for dir in [&top, &plain] {
+    for (dir, tool) in [
+        (&top, Some(("evil".to_string(), "diff.tool"))),
+        (&plain, None),
+    ] {
         assert_eq!(
             ctrlgit_core::difftool::git_diff_tool(dir.to_str().unwrap()),
-            Some(("evil".to_string(), "diff.tool")),
+            tool,
             "{}",
             dir.display()
         );

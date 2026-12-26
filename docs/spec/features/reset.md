@@ -100,7 +100,8 @@ what no commit holds goes to the system's bin first.
   first; or turn the confirmation on (Settings → Confirmations → Hard Reset, the palette's Preferences: Confirmations)
   to see what goes and be asked.* (*them* for several). In the question (and in the status message with it off): a
   Git repository in a folder the reset would delete or write into, a file marked Skip Worktree or Assume Unchanged
-  with local changes the commit changes; the branch checked out can't be read (`changes.discard-all`: *Nothing was reset:
+  with local changes the commit changes; a repository whose `.git` is gone, where git would reset the one above it
+  (`repo.refresh`); the branch checked out can't be read (`changes.discard-all`: *Nothing was reset:
   branch 'main' can't be read, …*), as what no commit holds can't be told; a commit git refuses to write here (a file name this system can't have), before
   the bin; a change since the question that it did not name: the reset stops with
   nothing touched, saying *the working tree changed since the question*. On Windows, a file the reset would move to
@@ -114,6 +115,9 @@ what no commit holds goes to the system's bin first.
 - **Settings**: `ctrlgit.confirm.hardReset`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard` (the same guard and bin), `undo.undo`, `reflog.show`, `sync.force-push`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_hard_reset_is_cancelled_and_then_confirmed`,
+  `repository_gone.rs::reset_hard__a_repository_without_its_git_folder_is_refused`,
+  `repository_gone.rs::reset_hard__in_a_submodule_deinitialized_meanwhile_is_refused`,
+  `app/e2e_tests/submodules.rs::reset_hard__e2e_the_tab_of_a_submodule_gone_never_resets_the_repository_above`,
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_confirmation_waits_for_the_guard_and_names_what_goes_to_the_bin`,
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_from_the_reflog_asks_the_same_question`,
   `app/e2e_tests/rewrite.rs::e2e_hard_reset_without_its_confirmation_refuses_to_throw_work_away`,

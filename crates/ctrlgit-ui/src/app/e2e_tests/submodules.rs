@@ -3332,3 +3332,64 @@ fn operation_stale_lock_file__e2e_nothing_is_offered_while_the_parent_repository
         }
     );
 }
+
+/// The tab of a submodule deinitialized in a terminal, with the parent's changes above it
+/// (ALTRUI-8 of the data loss hunt): the refresh showed the parent there, and its Hard Reset threw
+/// the parent's changes away saying that nothing went. The tab keeps what it showed, the status bar
+/// says it, the question opened from what is still on screen is refused, and so is a commit.
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+#[test]
+fn reset_hard__e2e_the_tab_of_a_submodule_gone_never_resets_the_repository_above() {
+    run_isolated!(
+        "reset_hard__e2e_the_tab_of_a_submodule_gone_never_resets_the_repository_above",
+        |area| {
+            let f = fixture(area);
+            let lib = f.parent.join("deps/lib");
+            fs::write(lib.join("lib.txt"), "mine\n").unwrap();
+            let above = git_stdout(&f.parent, &["status", "--porcelain", "--", ":!deps"]);
+            assert!(
+                !above.trim().is_empty(),
+                "the parent has changes of its own"
+            );
+            let head = head_hash(&f.parent);
+            let mut d = Driver::open(&lib);
+            d.settle();
+            let shown = d.app.repo_state.as_ref().unwrap().rows[0].hash.clone();
+            git(&f.parent, &["submodule", "deinit", "-q", "-f", "deps/lib"]);
+            d.app.refresh_state();
+            d.run_until("the refresh to say it", |app| {
+                !app.is_refreshing && status_text(app).contains("its .git is gone")
+            });
+            assert!(d.app.repo_root.ends_with("lib"), "{}", d.app.repo_root);
+            assert_eq!(d.app.repo_state.as_ref().unwrap().rows[0].hash, shown);
+
+            for hash in [shown, head.clone()] {
+                d.app
+                    .request_destructive(DestructiveAction::HardReset { hash });
+                d.run_until("the question refused", |app| {
+                    matches!(
+                        &app.prompt_modal,
+                        Some(PromptModal::DestructiveConfirm {
+                            read: GuardRead::Read(Ok(read)),
+                            ..
+                        }) if read.preview.refusal.as_deref().is_some_and(|why| why.contains("its .git is gone"))
+                    )
+                });
+                d.settle();
+                assert_eq!(d.enabled("Hard Reset"), Some(false));
+                d.click_label("Cancel");
+                d.settle();
+            }
+            d.app
+                .commit_staged("not there".into(), false, false, false, false);
+            d.run_until("the commit refused", |app| {
+                super::hooks::idle(app) && status_text(app).contains("its .git is gone")
+            });
+            assert_eq!(head_hash(&f.parent), head);
+            assert_eq!(
+                git_stdout(&f.parent, &["status", "--porcelain", "--", ":!deps"]),
+                above
+            );
+        }
+    );
+}

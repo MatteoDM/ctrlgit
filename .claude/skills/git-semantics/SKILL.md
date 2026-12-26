@@ -1151,8 +1151,9 @@ Tests: `a_cancelled_command_stops_what_outlived_its_parent`,
 directories) goes in a per-user location and is checked to belong to the user before use.
 `main` removes the variables that move the repository (`GIT_DIR`, `GIT_WORK_TREE`,
 `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_COMMON_DIR`,
-`GIT_NAMESPACE`, `GIT_CONFIG` and the rest of `git rev-parse --local-env-vars`: `launch_env::REPOSITORY_VARIABLES`), never the user's `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_COUNT`. A git run in
-a folder with no `.git` gets `safe.bareRepository=explicit` (`git_command`), and a reader of a
+`GIT_NAMESPACE`, `GIT_CONFIG` and the rest of `git rev-parse --local-env-vars`: `launch_env::REPOSITORY_VARIABLES`), never the user's `GIT_CONFIG_PARAMETERS` or `GIT_CONFIG_COUNT`. A git that needs a repository
+is refused in a folder with no `.git` (`exec::refuse_without_a_repository`: git would act on the repository above; GIT_SEMANTICS_AUDIT.md,
+74; `tests/repository_gone.rs`), and what runs there otherwise gets `safe.bareRepository=explicit` (`git_command`), and a reader of a
 folder that may hide a broken repository wraps its reads in `exec::refusing_bare_repositories`;
 never everywhere, which would reach the user's hooks. A folder whose `.git` git skips also gets
 `GIT_CEILING_DIRECTORIES`, `git config` included (only the variable: it would list the `-c` as a

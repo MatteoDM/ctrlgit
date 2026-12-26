@@ -33,6 +33,9 @@ and stops if the section is missing.
 - **A branch that can't be read no longer counts as one with no commit.** With the file of the branch left empty by a power
   cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage* and *Hard
   Reset* are now refused before anything is touched, and say which file it is and the commit to write in it.
+- **The tab of a repository whose `.git` is gone no longer acts on the one above it.** After `git submodule deinit` in a
+  terminal, the submodule's tab showed the parent repository, and *Hard Reset* threw the parent's changes away saying
+  that nothing would go. The status bar now says that the repository is gone, and every action there is refused.
 - **Continue Rebase after Cancel no longer leaves a commit out.** When Git was stopped as it applied a commit, *Continue* went
   on with the next one, said *completed*, and the commit was only in the Reflog. It now applies that commit again. Where
   that is not safe (inside a squash, a fixup or a merge the rebase makes again) *Continue* and *Skip* are off, and *Abort*

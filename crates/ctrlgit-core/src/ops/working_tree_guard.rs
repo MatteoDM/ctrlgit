@@ -5361,6 +5361,8 @@ pub(crate) struct HardResetPlan<'r> {
 /// other name with one `git rev-parse` more than the guard's read.
 pub(crate) fn plan_hard_reset<'r>(root: &'r str, commit: &str) -> AppResult<HardResetPlan<'r>> {
     not_an_option(commit, "revision")?;
+    crate::git::exec::refuse_a_repository_gone(Path::new(root))
+        .map_err(|gone| AppError::Refused(format!("{NOTHING_RESET}: {gone}")))?;
     refuse_but_at_an_applied_step(root, "reset").map_err(|refusal| {
         let why = refusal.to_string().replacen('A', "a", 1);
         AppError::Refused(format!(

@@ -2215,7 +2215,8 @@ Pull request e CI (dallo stesso piano):
   [`CODE_REVIEW_2026-12-01b.md`](reviews/CODE_REVIEW_2026-12-01b.md), i bassi di prima e i rapporti
   delle fasi):
   - interfaccia, di prima (visti nella finestra vera): un repository cancellato mentre è aperto tiene
-    grafo e modifiche a schermo, solo *Failed to refresh repository* (B8); nel merge tool, a 1280 px,
+    grafo e modifiche a schermo (B8; dalla fase 3 della 0.36 la barra dice che non è più un repository, e ogni
+    azione è rifiutata); nel merge tool, a 1280 px,
     il nome del file nell'intestazione diventa "…" (B9, `inspector/conflict_merge/render.rs:337`), e
     le note delle risposte dell'AI aperte, o uno strumento stretto, spingono l'Output sotto la
     finestra (B10, `render.rs:179`); B11, *Push* a una lettera per riga, è nella voce *Finestra

@@ -1142,7 +1142,15 @@ impl CtrlGitApp {
                         format!("{status} (repository refresh failed)")
                     });
                 } else {
-                    self.set_status("Failed to refresh repository");
+                    // One look at the disk, only after a read that failed: a submodule
+                    // deinitialized in a terminal, a folder moved.
+                    let gone = ctrlgit_core::git::exec::refuse_a_repository_gone(
+                        std::path::Path::new(&self.repo_root),
+                    );
+                    self.set_status(match gone {
+                        Err(gone) => gone.to_string(),
+                        Ok(()) => "Failed to refresh repository".to_string(),
+                    });
                 }
             }
             ctx.request_repaint();

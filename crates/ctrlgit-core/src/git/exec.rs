@@ -1099,7 +1099,7 @@ fn git_run_within(
     let git_bin = find_git()?;
     // As [`git_exec_bytes`] runs it: what this reads never asks (and with prompts off `setsid`
     // would make the start a `fork`, 0.3 ms more a process here).
-    let mut cmd = git_command(&git_bin, repo_path, args, &[], true);
+    let mut cmd = git_command(&git_bin, repo_path, args, &[], true)?;
     cmd.stdin(match stdin {
         Some(_) => Stdio::piped(),
         None => Stdio::null(),
@@ -1302,13 +1302,20 @@ fn git_exec_internal<S: AsRef<str>>(
 const NOT_IN_THE_SUBMODULES: &str = "fetch.recurseSubmodules=false";
 
 /// The `git` process for `args`, with everything each run of git gets. Prints it to the trace.
+/// Refused in a folder with no `.git`, where git would act on the repository above it
+/// ([`refuse_without_a_repository`]).
 fn git_command(
     git_bin: &Path,
     repo_path: &Path,
     str_args: &[&str],
     envs: &[(&str, &str)],
     prompts: bool,
-) -> Command {
+) -> AppResult<Command> {
+    let folder = folder_git_runs_in(repo_path, str_args);
+    let dot_git = dot_git_of(&folder);
+    if dot_git == DotGit::Absent {
+        refuse_without_a_repository(&folder, str_args, envs)?;
+    }
     // Not println!: it panics when stdout is a pipe the reader already closed (`ctrlgit | head`).
     let _ = writeln!(
         std::io::stdout(),
@@ -1331,7 +1338,7 @@ fn git_command(
         ignore_fsmonitor(&mut cmd);
         no_signatures_in_logs(&mut cmd);
     }
-    refuse_hidden_bare_repositories(&mut cmd, repo_path, str_args, !config);
+    refuse_hidden_bare_repositories(&mut cmd, &folder, dot_git, !config);
     let mut without_hooks = false;
     if command.is_some_and(|command| {
         (hooks_skipped_on_this_thread() && command != "config")
@@ -1402,7 +1409,65 @@ fn git_command(
     {
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
-    cmd
+    Ok(cmd)
+}
+
+/// The commands that ask nothing of a repository, or make one.
+const WITHOUT_A_REPOSITORY: &[&str] = &[
+    "check-ref-format",
+    "clone",
+    "config",
+    "credential",
+    "hash-object",
+    "help",
+    "init",
+    "ls-remote",
+    "var",
+    "version",
+];
+
+/// Refuses a git that needs a repository in `folder`, which has no `.git`: git would look above it
+/// and act on another repository. The tab of a submodule deinitialized in a terminal showed the
+/// repository above, and a *Hard Reset* there threw its uncommitted changes away (ALTRUI-8 of the
+/// data loss hunt). Not a Git folder itself (`.git/modules/<name>`), nor a command that names one.
+/// Every action comes through here, and `folder`'s `.git` was looked at already for
+/// [`refuse_hidden_bare_repositories`]: with one there, nothing more is read.
+fn refuse_without_a_repository(
+    folder: &Path,
+    args: &[&str],
+    envs: &[(&str, &str)],
+) -> AppResult<()> {
+    let needs_one = git_subcommand(args).is_some_and(|command| {
+        !WITHOUT_A_REPOSITORY.contains(&command)
+            && !(command == "lfs" && args.last() == Some(&"version"))
+    });
+    let options = &args[..subcommand_at(args).unwrap_or(args.len())];
+    let named = options.iter().any(|arg| arg.starts_with("--git-dir"))
+        || envs.iter().any(|(name, _)| *name == "GIT_DIR");
+    if !needs_one || named || !folder.is_dir() || git_directory_shape(folder) != Some(false) {
+        return Ok(());
+    }
+    refuse_a_repository_gone(folder)
+}
+
+/// Refuses when the working tree at `root` has no `.git` any more: what reads or runs something
+/// there by another way than git ([`refuse_without_a_repository`]). One `lstat`.
+pub fn refuse_a_repository_gone(root: &Path) -> AppResult<()> {
+    let why = match std::fs::symlink_metadata(root.join(".git")) {
+        Ok(_) => return Ok(()),
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            "is no longer a Git repository: its .git is gone. CtrlGit does nothing there: git would \
+             act on the repository above it, if there is one."
+                .to_string()
+        }
+        Err(error) => format!("can't be read as a Git repository: its .git ({error}). Try again."),
+    };
+    Err(AppError::Refused(format!("'{}' {why}", root.display())))
 }
 
 /// Runs git and hands over what it writes as it comes, for a read too long to wait for. Setting
@@ -1419,7 +1484,7 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
     let repo_path = repo_path.as_ref();
     let git_bin = find_git()?;
     let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
-    let mut cmd = git_command(&git_bin, repo_path, &str_args, envs, true);
+    let mut cmd = git_command(&git_bin, repo_path, &str_args, envs, true)?;
     cmd.stdin(Stdio::null());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
@@ -1758,7 +1823,7 @@ fn git_exec_raw<S: AsRef<str>>(
         let edited = envs.iter().any(|(name, _)| *name == "GIT_SEQUENCE_EDITOR");
         crate::over_repositories::before(repo_path, &str_args, at, stdin_data, edited)?;
     }
-    let mut cmd = git_command(&git_bin, repo_path, &str_args, envs, prompts);
+    let mut cmd = git_command(&git_bin, repo_path, &str_args, envs, prompts)?;
 
     if stdin_data.is_some() {
         cmd.stdin(Stdio::piped());
@@ -2341,8 +2406,8 @@ pub(crate) fn no_signatures_in_logs(cmd: &mut Command) {
 /// or goes on to the repository above it. For such a `.git` git also stops looking at the folder
 /// (`GIT_CEILING_DIRECTORIES` set to the folder's parent): the folder looks like a repository of
 /// its own, and the repository above (one the trust check of the folder opened never read) is
-/// not the one CtrlGit shows. A folder with no `.git` at all (an untracked folder) still finds
-/// the repository it is in. A few probes of the folder per git started (the folder of `-C` when
+/// not the one CtrlGit shows. In a folder with no `.git` at all no git that needs a repository
+/// starts ([`refuse_without_a_repository`]). A few probes of the folder per git started (the folder of `-C` when
 /// the command names one; five `stat`s and a read of `HEAD` in a working tree), never a process.
 /// `git config` (`with_setting` false) gets the limit above the folder but not the `-c`, which it
 /// would list as a setting: it runs nothing of a repository's, but what it reads there is what
@@ -2352,17 +2417,16 @@ pub(crate) fn no_signatures_in_logs(cmd: &mut Command) {
 /// reads is git's parsing of its options, which a security check does not repeat.
 fn refuse_hidden_bare_repositories(
     cmd: &mut Command,
-    repo_path: &Path,
-    args: &[&str],
+    folder: &Path,
+    dot_git: DotGit,
     with_setting: bool,
 ) {
-    let folder = folder_git_runs_in(repo_path, args);
-    let dot_git = dot_git_of(&folder);
     if with_setting && (bare_repositories_refused_on_this_thread() || dot_git != DotGit::Taken) {
         cmd.arg("-c").arg("safe.bareRepository=explicit");
     }
-    if dot_git == DotGit::Skipped {
-        stop_looking_above(cmd, &folder);
+    // `git config` in a folder with none: the settings of the repository above are not its own.
+    if dot_git == DotGit::Skipped || (dot_git == DotGit::Absent && !with_setting) {
+        stop_looking_above(cmd, folder);
     }
 }
 
@@ -2748,8 +2812,11 @@ mod tests {
     /// the `-c` back as the user's setting.
     #[test]
     fn every_git_ctrlgit_starts_ignores_the_fsmonitor() {
+        let repo = scratch_with_a_git_file("fsmonitor");
+        std::fs::create_dir_all(repo.0.join("sub")).unwrap();
         let args_of = |args: &[&str]| -> Vec<String> {
-            git_command(Path::new("git"), Path::new("."), args, &[], false)
+            git_command(Path::new("git"), &repo.0, args, &[], false)
+                .expect("a repository")
                 .get_args()
                 .map(|arg| arg.to_string_lossy().into_owned())
                 .collect()
@@ -2804,7 +2871,7 @@ mod tests {
             &["config", "--global", "--list"],
             &["-c", "a.b=c", "config", "--file", "x.cfg", "--list"],
         ] {
-            let cmd = git_command(Path::new("git"), &dir, args, &[], false);
+            let cmd = git_command(Path::new("git"), &dir, args, &[], false).expect("a repository");
             assert!(
                 !cmd.get_args()
                     .any(|arg| arg == "safe.bareRepository=explicit"),
@@ -2821,14 +2888,16 @@ mod tests {
 
     #[test]
     fn a_read_runs_without_optional_locks_unless_the_caller_asks_for_them() {
+        let repo = scratch_with_a_git_file("locks");
         let locks_of = |envs: &[(&str, &str)]| -> Option<String> {
             git_command(
                 Path::new("git"),
-                Path::new("."),
+                &repo.0,
                 &["status", "--porcelain"],
                 envs,
                 false,
             )
+            .expect("a repository")
             .get_envs()
             .find(|(key, _)| *key == "GIT_OPTIONAL_LOCKS")
             .and_then(|(_, value)| value.map(|v| v.to_string_lossy().into_owned()))
@@ -2839,6 +2908,21 @@ mod tests {
             locks_of(&[("GIT_OPTIONAL_LOCKS", "1")]).as_deref(),
             Some("1")
         );
+    }
+
+    /// A folder git takes for a repository's, by a `.git` file it is only asked to look at.
+    fn scratch_with_a_git_file(name: &str) -> Scratch {
+        let dir = std::env::temp_dir().join(format!(
+            "ctrlgit_exec_{name}_{}_{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".git"), "gitdir: nowhere\n").unwrap();
+        Scratch(dir)
     }
 
     #[cfg(unix)]

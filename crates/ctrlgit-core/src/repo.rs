@@ -145,6 +145,8 @@ fn refresh(
     config: &CtrlGitConfig,
     cursor: Option<&RefreshCursor>,
 ) -> AppResult<(RefreshOutcome, RefreshCursor)> {
+    // The one above it is not the repository of this tab.
+    crate::git::exec::refuse_a_repository_gone(Path::new(root))?;
     // Before anything reads a submodule that came since the repository was looked at.
     let commands = crate::trust_nested::commands_in_the_index(root)?;
     if !commands.is_empty() {

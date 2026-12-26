@@ -6,7 +6,7 @@
 //! error before it touches anything; `tests/head_reads.rs` fails for one that asks git by itself.
 
 use crate::error::{AppError, AppResult};
-use crate::git::exec::{git_exec, is_cancelled};
+use crate::git::exec::{git_exec, is_cancelled, refuse_a_repository_gone};
 use crate::git::gitdir::{BranchInFiles, GitDirs, branch_in_files, resolve_git_dirs};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -69,10 +69,13 @@ enum LookedUp {
 const MOST_NAMES: usize = 5;
 
 fn looked_up(root: &str) -> LookedUp {
+    if let Err(gone) = refuse_a_repository_gone(Path::new(root)) {
+        return LookedUp::Unread(gone.to_string());
+    }
     let Some(dirs) = resolve_git_dirs(Path::new(root)) else {
         return LookedUp::Unread(format!(
-            "'{root}' has no Git folder CtrlGit can read (its .git). Try again; if it goes on, the \
-             repository was moved, or its .git deleted."
+            "the .git of '{root}' names no Git folder CtrlGit can read. Try again; if it goes on, the \
+             folder it names was moved or deleted."
         ));
     };
     let head = dirs.git_dir.join("HEAD");
