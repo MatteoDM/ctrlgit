@@ -45,6 +45,11 @@ and stops if the section is missing.
 - **The oldest commit of a shallow clone is no longer taken for the first of the repository.** *Drop* cut the branch there,
   with every file that came before; *Edit commit message* left a branch no Git command could read; *Amend* cut the
   history; *Revert* deleted every file. They are refused, and say to use *Fetch Full History* first.
+- **The token of a self-hosted server stays when `config.json` is damaged, deleted or put back from an older copy.** The next
+  save took it away from the system's keychain, and putting the file back did not bring it. A token goes only when you
+  clear it, or remove its server, in *Settings*.
+- **A value of the wrong type written by hand in `config.json` while CtrlGit runs** no longer takes that whole setting back to
+  its default at the next save, all the categories for one: it stays as it was, and the file goes to a dated copy.
 - **Continue Rebase after Cancel no longer leaves a commit out.** When Git was stopped as it applied a commit, *Continue* went
   on with the next one, said *completed*, and the commit was only in the Reflog. It now applies that commit again. Where
   that is not safe (inside a squash, a fixup or a merge the rebase makes again) *Continue* and *Skip* are off, and *Abort*
