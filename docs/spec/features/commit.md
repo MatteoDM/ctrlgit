@@ -139,9 +139,14 @@ Replaces the last commit with one that has what is staged and the message in the
   in the summary and says *Amend: edit the last commit's message, then commit*.
 - **Refuses**: palette *"The repository has no commit yet"*, *Finish or abort the operation in progress first*: while an
   operation is stopped, but at a stop of a rebase whose commit is in the branch (an `edit`), an amend would take a
-  revert's changes, or a rebase's step, into the commit before (decision D32); *Could not read the last commit message: …*.
+  revert's changes, or a rebase's step, into the commit before (decision D32); *Could not read the last commit message: …*;
+  the commit where a shallow clone's history stops (`--depth 1`: the last one), which git would write again as the first of
+  the repository: *Nothing was amended: commit abc1234 is where the history of this shallow clone stops: the commits before
+  it are not here, and git would take it for the first one. Fetch the rest first (Git: Fetch Full History), then try
+  again.*
 - **Uses**: `commit.create`, `commit.commit-and-push`, `undo.undo`.
 - **Tested by**: `app/e2e_tests/rewrite.rs::e2e_amend_starts_from_the_last_message_and_warns_when_pushed`,
+  `crates/ctrlgit-core/tests/shallow_cut.rs::commit_amend__the_commit_a_shallow_clone_stops_at_is_refused`,
   `tests/ops_workflows_e2e.rs::undo_of_an_amend_brings_back_the_amended_changes_staged`,
   `app/e2e_tests/palette.rs::e2e_an_amended_pushed_commit_asks_to_replace_the_remote_after_the_commit`.
 
@@ -393,7 +398,8 @@ after it are written again with the same files, author and date.
   update the remote* when pushed).
 - **Refuses**: *"The commit message cannot be empty."*; *"Check out a branch to reword one of its older commits."*;
   *"Commit abc1234 is not part of '<branch>', so it cannot be reworded from here."*; *"A merge is in progress: finish
-  or abort it before rewording a commit."*; the last commit during an operation, anywhere but at a rebase's `edit` stop
+  or abort it before rewording a commit."*; the commit where a shallow clone's history stops, said before the dialog
+  (`commit.amend`'s sentence, *Nothing was reworded: …*); the last commit during an operation, anywhere but at a rebase's `edit` stop
   of it, in the status bar before any dialog (decision D-B of the 0.34 plan): *"A rebase is in progress and is not
   stopped at an 'edit' of the last commit: …"*, *"A merge is in progress: git cannot amend the last commit during a
   merge. …"*, the same for a cherry-pick, a revert (*"amending the last commit would end the revert"*), a bisect and
@@ -405,6 +411,9 @@ after it are written again with the same files, author and date.
   A hook that refuses the last commit's reword is said with *Retry without any hooks* (`hooks.retry-without-hooks`).
 - **Uses**: `rebase.interactive`, `sync.force-push`, `hooks.retry-without-hooks`, `undo.undo`.
 - **Tested by**: `tests/ops_workflows_e2e.rs::reword_of_the_last_commit_changes_only_its_message`,
+  `tests/shallow_cut.rs::commit_reword__the_commit_a_shallow_clone_stops_at_is_refused`,
+  `tests/shallow_cut.rs::commit_reword__a_first_commit_is_reworded_in_a_shallow_clone_too`,
+  `app/e2e_tests/rewrite.rs::commit_reword__e2e_where_a_shallow_clone_stops_it_is_said_before_the_dialog`,
   `tests/ops_workflows_e2e.rs::reword_keeps_every_tree_across_an_ours_merge`,
   `tests/ops_workflows_e2e.rs::reword_rewrites_an_older_commit_keeping_content_author_and_merges`,
   `tests/reword_long_history.rs::rewording_a_commit_with_thousands_after_it_finishes`,
@@ -425,6 +434,8 @@ after it are written again with the same files, author and date.
 Acceptance:
 
 - [ ] Rewording the last commit with a file staged changes only the message; the file stays staged.
+- [ ] In a clone made with `--depth 3`, the third commit is refused naming *Fetch Full History*, and the two after it are
+      reworded.
 - [ ] Rewording a commit 3 commits back gives 4 new ids with the same trees, authors and dates, and the dialog said
       *the 3 commits after it*.
 - [ ] A merge made with `-s ours` between them keeps its tree.

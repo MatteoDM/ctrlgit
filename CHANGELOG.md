@@ -42,6 +42,9 @@ and stops if the section is missing.
   halfway, with the files in the bin; once deleted, the file could not be restored.
 - **A rebase does not start when the files in its way can't be set aside**, as with a `.git/ctrlgit-set-aside` folder that
   can't be written: Git deleted them, and nothing said so.
+- **The oldest commit of a shallow clone is no longer taken for the first of the repository.** *Drop* cut the branch there,
+  with every file that came before; *Edit commit message* left a branch no Git command could read; *Amend* cut the
+  history; *Revert* deleted every file. They are refused, and say to use *Fetch Full History* first.
 - **Continue Rebase after Cancel no longer leaves a commit out.** When Git was stopped as it applied a commit, *Continue* went
   on with the next one, said *completed*, and the commit was only in the Reflog. It now applies that commit again. Where
   that is not safe (inside a squash, a fixup or a merge the rebase makes again) *Continue* and *Skip* are off, and *Abort*

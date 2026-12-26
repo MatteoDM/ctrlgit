@@ -1616,6 +1616,8 @@ fn commit_with(
     // into the commit before it, or a rebase's step into the one it follows.
     if amend {
         refuse_but_at_an_applied_step(root, "amend the last commit")?;
+        let last = commit_checked_out(root, "Nothing was amended")?;
+        refuse_where_history_stops(root, last.as_deref(), "Nothing was amended")?;
     }
     let mut args = vec!["commit", "--cleanup=whitespace", "-m", message];
     args.extend_from_slice(extra);

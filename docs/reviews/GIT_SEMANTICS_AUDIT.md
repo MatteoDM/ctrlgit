@@ -2786,3 +2786,19 @@ se è sul disco, nell'indice o nell'ultimo commit, e si controlla una volta sola
 **Regola**: «non è sul disco» detto di un nome con `�` non vuol dire che non c'è niente da perdere.
 
 Test: `tests/odd_names.rs`.
+
+### 76. Il commit dove si ferma un clone *shallow* (fase 3 del piano per radici, 26/12/2026)
+
+**git**: i commit elencati in `shallow` non hanno genitori per nessun comando. `git rebase -i <commit>^` rifiuta (*invalid upstream*),
+ma `git rebase --root`, `git commit --amend` lo riscrivono come il primo della storia, `git revert` cancella tutti i file venuti prima,
+`git cherry-pick` li aggiunge tutti: uscita 0. Con `--depth 1` è l'ultimo commit. git elenca lì anche un primo commit vero.
+
+**CtrlGit, prima**: `<commit>^` che non si legge valeva «è il primo», quindi `--root`; la riscrittura del messaggio scriveva un
+commit con un genitore che il clone non ha, e il ramo non si leggeva più.
+
+**Ora**: `ops::refuse_where_history_stops`, prima di *Drop*, dell'editor del rebase, della riscrittura, di *Amend*, *Revert* e
+*Cherry-Pick*: si guarda `shallow`, poi i genitori scritti nell'oggetto. La via d'uscita è *Fetch Full History*.
+
+**Regola**: «senza genitori» si dice di un commit solo se non è fra quelli di `shallow`, o se il suo oggetto non ne ha.
+
+Test: `tests/shallow_cut.rs`.

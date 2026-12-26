@@ -3396,3 +3396,52 @@ fn commit_reword__e2e_the_last_commit_is_named_at_an_edit_stop_and_refused_durin
         }
     );
 }
+
+/// The commit a shallow clone's history stops at (REBASE-9 of the data loss hunt): *Edit commit
+/// message...* says so before a message is typed, and a drop opens no question; the later commit
+/// opens the dialog as ever.
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+#[test]
+fn commit_reword__e2e_where_a_shallow_clone_stops_it_is_said_before_the_dialog() {
+    run_isolated!(
+        "commit_reword__e2e_where_a_shallow_clone_stops_it_is_said_before_the_dialog",
+        |area| {
+            let origin = fixture_repo(area);
+            git(&origin, &["commit", "-qam", "third"]);
+            let clone = area.join("shallow");
+            let url = format!(
+                "file://{}{}",
+                if cfg!(windows) { "/" } else { "" },
+                origin.display()
+            )
+            .replace('\\', "/");
+            git(
+                area,
+                &["clone", "-q", "--depth", "2", &url, clone.to_str().unwrap()],
+            );
+            fs::write(clone.join("change.txt"), "a change\n").unwrap();
+            let cut = git_stdout(&clone, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let last = head_hash(&clone);
+            let mut d = Driver::open(&clone);
+            d.settle();
+            d.app.open_reword_prompt(cut.clone());
+            d.run_until("the refusal", |app| {
+                status_text(app).contains("Fetch Full History")
+            });
+            assert!(d.app.prompt_modal.is_none());
+            assert!(status_text(&d.app).starts_with("Nothing was reworded: "));
+            d.app.set_status("");
+            d.app.request_drop_commits(vec![cut]);
+            d.run_until("the drop refused", |app| {
+                status_text(app).contains("Fetch Full History")
+            });
+            assert!(d.app.prompt_modal.is_none());
+            d.app.open_reword_prompt(last);
+            d.run_until("the dialog", |app| {
+                matches!(app.prompt_modal, Some(PromptModal::RewordCommit { .. }))
+            });
+        }
+    );
+}

@@ -165,6 +165,7 @@ pub fn reword_commit(root: &str, hash: &str, message: &str) -> AppResult<()> {
     )?
     .trim()
     .to_string();
+    refuse_where_history_stops(root, [target.as_str()], "Nothing was reworded")?;
     let head = git_exec(root, &["rev-parse", "HEAD"])?.trim().to_string();
     if target == head {
         // With an operation in progress, only at a rebase's `edit` stop of this commit (D-B).

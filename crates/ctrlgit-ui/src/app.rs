@@ -3833,6 +3833,15 @@ impl CtrlGitApp {
             "commit message",
             move |root| {
                 let message = commit_message(root, &asked)?;
+                // Said before the dialog, not after a message is typed.
+                let cut = ctrlgit_core::ops::refuse_where_history_stops(
+                    root,
+                    [asked.as_str()],
+                    "Nothing was reworded",
+                );
+                if let Err(refusal) = cut {
+                    return Ok((message, Some(Err(refusal))));
+                }
                 // Nothing in progress: no git process; otherwise whether it is the last commit.
                 let last = match ctrlgit_core::ops::last_commit_reword(root) {
                     Ok(ctrlgit_core::ops::LastCommitReword::Plain) => None,

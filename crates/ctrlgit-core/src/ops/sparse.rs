@@ -826,6 +826,74 @@ pub fn is_shallow(root: &str) -> bool {
         .is_some_and(|dirs| dirs.common_dir.join("shallow").is_file())
 }
 
+/// The `shallow` file of a clone of very many branches: a line for each commit the history stops at.
+const SHALLOW_FILE_LIMIT: u64 = 64 << 20;
+
+/// Why none of `commits` (ids, whole or shortened) can be rewritten, reverted or applied: a shallow
+/// clone's history stops at one of them, whose parents are not here. git takes it for the first
+/// commit: a drop, an amend or a reword of it cuts the history there, a revert deletes every file
+/// that came before it, all of it with exit code 0 (REBASE-9 of the data loss hunt). `None` when
+/// none is: a commit that has no parent of its own is not, though git may list it too (`--depth 1`
+/// of a repository with one commit). One look for a file in a repository that is not shallow; one
+/// git process more only for a commit it lists.
+pub fn history_stops_at<'c>(
+    root: &str,
+    commits: impl IntoIterator<Item = &'c str>,
+) -> AppResult<Option<String>> {
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
+        return Ok(None);
+    };
+    let file = dirs.common_dir.join("shallow");
+    let listed = match crate::contained::read_small_file(&file, SHALLOW_FILE_LIMIT) {
+        Ok(listed) => String::from_utf8_lossy(&listed).into_owned(),
+        Err(crate::contained::Refusal::Missing) => return Ok(None),
+        Err(refusal) => {
+            return Err(AppError::Refused(format!(
+                "Where the history of this shallow clone stops can't be read ('{}': {}). Try again.",
+                file.display(),
+                refusal.why()
+            )));
+        }
+    };
+    let stops: std::collections::HashSet<&str> = listed.lines().map(str::trim).collect();
+    for commit in commits {
+        let whole = match stops.get(commit) {
+            Some(whole) => whole,
+            None if matches!(commit.len(), 4..40) => {
+                match stops.iter().find(|id| id.starts_with(commit)) {
+                    Some(whole) => whole,
+                    None => continue,
+                }
+            }
+            None => continue,
+        };
+        // The object itself, not the history as the clone cuts it.
+        let object = git_exec(root, &["cat-file", "commit", whole])?;
+        let headers = object.split("\n\n").next().unwrap_or_default();
+        if headers.lines().any(|line| line.starts_with("parent ")) {
+            return Ok(Some(format!(
+                "commit {} is where the history of this shallow clone stops: the commits before \
+                 it are not here, and git would take it for the first one. Fetch the rest first \
+                 (Git: Fetch Full History), then try again.",
+                &whole[..7.min(whole.len())]
+            )));
+        }
+    }
+    Ok(None)
+}
+
+/// [`history_stops_at`] as a refusal that starts with `nothing_done` ("Nothing was reworded").
+pub fn refuse_where_history_stops<'c>(
+    root: &str,
+    commits: impl IntoIterator<Item = &'c str>,
+    nothing_done: &str,
+) -> AppResult<()> {
+    match history_stops_at(root, commits)? {
+        Some(why) => Err(AppError::Refused(format!("{nothing_done}: {why}"))),
+        None => Ok(()),
+    }
+}
+
 /// Fetches the rest of a shallow clone's history: `git fetch --unshallow` from the remote git
 /// picks, as `git fetch` alone would. It keeps the branches the clone fetches
 /// (`remote.<name>.fetch`): a clone of one branch stays one branch, with its whole history.

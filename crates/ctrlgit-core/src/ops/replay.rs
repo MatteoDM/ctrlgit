@@ -353,6 +353,7 @@ fn hard_reset_as(
 pub fn cherry_pick(root: &str, hash: &str) -> AppResult<()> {
     not_an_option(hash, "revision")?;
     refuse_during_an_operation(root, "cherry-pick")?;
+    refuse_where_history_stops(root, [hash], "Nothing was cherry-picked")?;
     git_exec(root, &["cherry-pick", hash])?;
     Ok(())
 }
@@ -387,6 +388,7 @@ pub fn cherry_pick_recording_origin(root: &str, hashes: &[String]) -> AppResult<
 pub fn revert(root: &str, hash: &str) -> AppResult<()> {
     not_an_option(hash, "revision")?;
     refuse_during_an_operation(root, "revert")?;
+    refuse_where_history_stops(root, [hash], "Nothing was reverted")?;
     git_exec(root, &["revert", "--no-edit", hash])?;
     Ok(())
 }
@@ -495,6 +497,11 @@ fn replay_commits(
         return Ok(());
     }
     refuse_during_an_operation(root, command)?;
+    let nothing_done = match command {
+        "revert" => "Nothing was reverted",
+        _ => "Nothing was cherry-picked",
+    };
+    refuse_where_history_stops(root, hashes.iter().map(String::as_str), nothing_done)?;
     if hashes.len() > 1 {
         refuse_with_staged_changes(root, command)?;
     }
