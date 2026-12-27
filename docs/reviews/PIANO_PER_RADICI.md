@@ -130,8 +130,8 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 - *Fatta il 27/12/2026* nei cinque passi dello studio: chiusi i 17 difetti della riga 4 dell'appendice, più STUDIO-1 e STUDIO-2
   trovati studiando. Decisioni:
   - la finestra passa la scelta e il diff mostrato, mai una patch: al clic la modifica si rilegge nei byte del file, e se il file non è
-    più quello mostrato si rifiuta e si rilegge. Vale anche per un secondo clic sullo stesso blocco di righe, e per uno scarto seguito
-    subito da uno stage: prima potevano prendere un blocco uguale;
+    più quello mostrato si rifiuta e si rilegge. Vale anche per un secondo clic sullo stesso blocco di righe, per uno scarto seguito
+    subito da uno stage, e se un altro programma ha cambiato altro nel file: potevano prendere un blocco uguale;
   - righe e blocchi sono spenti, con il motivo, solo dove il diff non mostra le righe del file: `textconv`, una codifica che le sposta,
     un file diventato collegamento (scelta di Matteo). L'ultima riga senza a capo lo prende, se non è più l'ultima (scelta di Matteo);
   - uno stash torna nel suo blocco: dove il posto non è certo decide `git merge-tree`, il motore di `git stash apply`. Per lo stash

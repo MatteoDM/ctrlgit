@@ -247,9 +247,14 @@ affiancata (circa 280 s, stimati, con 15 000 blocchi), il salvataggio lentissimo
 
 Le righe dello stash in stage sono misurate su `df5ba056`; dopo sono cambiati solo l'a capo aggiunto e un rifiuto in più, e il conto non è stato rifatto.
 
-**I costi** (Linux, mediana di 7): uno stage di un blocco passa da 1,8 a 2,0 ms in un file di 1 000 righe, e da circa 66 a 97 ms in uno di 300 000. I processi git sono gli stessi. *Apply This File from
-Stash* resta a 3 ms quando il posto è certo; altrimenti circa 20 ms e una dozzina di processi.
+**I costi** (Linux, mediana di 7, sul codice finale). Lo stage di un blocco passa da 1,8 a 2,1 ms in un file di 1 000 righe e da circa 66 a 125 ms in uno di 300 000; aprire quel diff da 32 a 55 ms,
+perché si calcola il codice git del contenuto. Tutto fuori dal thread della finestra, e i processi git sono gli stessi. *Apply This File from Stash* in un file piccolo resta a 3 ms quando il posto è
+certo, altrimenti circa 20 ms e una dozzina di processi; in uno di 300 000 righe circa 0,3 s. Su Windows il codice finale non è misurato.
 
-**Le suite complete**, una volta sola, su `386e7443`: Linux 4 108 passati, 3 falliti, 56 ignorati; Windows 3 940 passati, 3 falliti, 57 ignorati, clippy pulito. I tre falliti sono gli stessi sui due sistemi
-e leggono come è scritto il codice o quali comandi partono: l'elenco dei comandi controllati, la lettura delle versioni di un conflitto (ora `git cat-file`), la riga d'inizio di un file di test. Aggiornati in
-`70135681`, passano sui due sistemi. macOS è controllato solo da clippy: la suite la fa GitHub dopo il push.
+**L'ultima rilettura**, di un revisore nuovo, ha trovato il difetto più serio rimasto: se un altro programma metteva una sezione uguale al posto di quella mostrata, *Discard* toglieva la riga
+di un'altra sezione. La prima correzione ne chiudeva solo una forma; la regola finale è più semplice: le modifiche rilette devono essere quelle mostrate, nello stesso ordine, meno quelle già
+fatte, o tutte con righe aggiunte in fondo al file. Altrimenti si rifiuta. Costa 25 secondi clic rifiutati di troppo su 1 121, su file veri; nessuno nel blocco sbagliato.
+
+**Le suite complete**, sul codice finale (`3ccb256c`; dopo solo documenti): Linux 4 113 passati, 0 falliti, 56 ignorati; Windows 3 945 passati, 0 falliti, 57 ignorati, clippy pulito. Un primo giro su
+`386e7443` aveva 3 falliti, gli stessi sui due sistemi: test che leggono il codice o i comandi git, aggiornati in `70135681`; il giro è stato rifatto perché dopo è cambiato il programma. macOS è
+controllato solo da clippy: la suite la fa GitHub dopo il push.
