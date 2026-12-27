@@ -178,6 +178,11 @@ and stops if the section is missing.
 - **Stash** names the files Git keeps in no stash for their name (`aux.h`, `com1.log` on Windows; `git~1` everywhere) before it
   deletes them; a stash of chosen files and a checkout that would stash your changes are refused over one.
 - **Discard** of a file such as `odd.`, which Windows reads as `odd`, is refused: with the bin off Git deleted `odd` instead.
+- **Pruning the Git LFS cache** asks the server for each file before deleting the copy here, and keeps those it does not have: a
+  prune deleted the only copy of files in commits no branch reaches, such as the one *Undo* would bring back or those of a
+  worktree on no branch. Without an answer it deletes nothing. It is refused, and says why, with Git LFS before 3.5 and with a
+  remote in a folder, which Git LFS deletes for without looking.
+- **Push without hooks** uploads the Git LFS files first also when only a folder's `.gitattributes` names them.
 
 ## [0.35.0] - 2026-12-25
 

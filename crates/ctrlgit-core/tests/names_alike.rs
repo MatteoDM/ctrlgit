@@ -25,7 +25,7 @@ impl Repo {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("ctrlgit_alike_{}_{id}", std::process::id()));
         std::fs::create_dir_all(&root).expect("create the repository");
-        let repo = Self(root.canonicalize().expect("canonical"));
+        let repo = Self(ctrlgit_core::git::discover::canonical_path(&root).expect("canonical"));
         repo.git(&["init", "-q", "-b", "main"]);
         for (key, value) in [
             ("user.name", "CtrlGit Test"),
@@ -59,11 +59,11 @@ impl Repo {
     fn write(&self, file: &str, contents: &str) {
         let file = self.0.join(file);
         std::fs::create_dir_all(file.parent().expect("a parent")).expect("create the folder");
-        std::fs::write(file, contents).expect("write");
+        std::fs::write(as_named(&file), contents).expect("write");
     }
 
     fn read(&self, file: &str) -> Option<String> {
-        std::fs::read_to_string(self.0.join(file)).ok()
+        std::fs::read_to_string(as_named(&self.0.join(file))).ok()
     }
 
     fn commit(&self, message: &str) -> String {
@@ -97,6 +97,19 @@ impl Repo {
 
     fn status(&self) -> String {
         self.git(&["status", "--porcelain", "--no-renames"])
+    }
+}
+
+/// `path` as Windows takes it without changing its name: `aux.h` is a device's in the ordinary form, and
+/// `odd.` is `odd`.
+fn as_named(path: &std::path::Path) -> PathBuf {
+    if cfg!(windows) {
+        PathBuf::from(format!(
+            r"\\?\{}",
+            path.display().to_string().replace('/', r"\")
+        ))
+    } else {
+        path.to_path_buf()
     }
 }
 

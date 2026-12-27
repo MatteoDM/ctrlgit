@@ -758,8 +758,9 @@ fn e2e_settings_lfs_actions_run_on_the_job_queue() {
             .feedback_message
             .clone()
             .expect("the page says how it went");
+        // The repository has no remote: nobody to ask what may go.
         assert!(
-            message.contains("LFS cache pruned") || message.contains("LFS prune"),
+            message.starts_with("Nothing was pruned: ") && message.contains("LFS"),
             "{message}"
         );
     });

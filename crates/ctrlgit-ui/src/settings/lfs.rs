@@ -247,7 +247,7 @@ pub(super) fn render_git_lfs_section(
                 changed |= setting_u32_slider_row(
                     ui,
                     "Prune retention period (days)",
-                    "Pruning keeps the LFS objects of recent history: the commits of the this-many days before each branch's latest commit (on branches changed in that time), the checked-out commit and commits not pushed yet",
+                    "Pruning keeps the LFS objects of recent history: the commits of the this-many days before each branch's latest commit (on branches changed in that time), the checked-out commit and commits not pushed yet; and any the server does not have",
                     Key::App("ctrlgit.lfs.pruneOlderThanDays"),
                     &mut config.lfs_prune_older_than_days,
                     1..=180,
@@ -265,7 +265,7 @@ pub(super) fn render_git_lfs_section(
                     let keep = config.lfs_prune_older_than_days;
                     if crate::buttons::add_or_why(ui, lfs_why, egui::Button::new("\u{EC54} Prune LFS Cache Now"))
                         .on_hover_text(format!(
-                            "Deletes local LFS objects not needed by the checked-out commit, unpushed commits or the commits of the last {keep} days (git lfs prune)"
+                            "Deletes local LFS objects not needed by the checked-out commit, unpushed commits or the commits of the last {keep} days, each once the server says it has it (git lfs prune --verify-remote)"
                         ))
                         .clicked()
                     {

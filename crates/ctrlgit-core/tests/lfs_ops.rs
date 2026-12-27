@@ -1,5 +1,5 @@
-//! Git LFS with the real `git-lfs`, against a `file://` remote (its standalone transfer, no
-//! server): what Settings → Git LFS reads, Pull, and Prune keeping the retention period.
+//! Git LFS with the real `git-lfs`: what Settings → Git LFS reads and Pull, against a `file://` remote (its
+//! standalone transfer, no server); Prune, against a small server of the tests that says which objects it has.
 //! Skipped where git-lfs is not installed.
 
 #![allow(non_snake_case)]
@@ -100,6 +100,126 @@ fn local_objects(work: &Path) -> usize {
     count(&work.join(".git").join("lfs").join("objects"))
 }
 
+/// The objects of the LFS cache of `work`, by their ids.
+fn oids(work: &Path) -> Vec<String> {
+    let mut folders = vec![work.join(".git").join("lfs").join("objects")];
+    let mut found = Vec::new();
+    while let Some(folder) = folders.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                folders.push(entry.path());
+            } else {
+                found.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// A Git LFS server that says which objects it has (`POST …/objects/batch`), and nothing else.
+struct Server {
+    address: String,
+    asked: std::sync::Arc<AtomicU64>,
+}
+
+impl Server {
+    /// One with the objects `has`; with `None`, one that wants a password for everything.
+    fn start(has: Option<Vec<String>>) -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listen");
+        let address = format!("http://{}/lfs", listener.local_addr().expect("an address"));
+        let asked = std::sync::Arc::new(AtomicU64::new(0));
+        let (count, here) = (asked.clone(), address.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let (has, count, here) = (has.clone(), count.clone(), here.clone());
+                std::thread::spawn(move || answer(stream, has.as_deref(), &count, &here));
+            }
+        });
+        Self { address, asked }
+    }
+
+    fn serves(&self, work: &Path) {
+        git(work, &["config", "lfs.url", &self.address]);
+    }
+
+    fn asked(&self) -> u64 {
+        self.asked.load(Ordering::Relaxed)
+    }
+}
+
+fn answer(stream: std::net::TcpStream, has: Option<&[String]>, asked: &AtomicU64, here: &str) {
+    use std::io::{BufRead, Read, Write};
+    let mut reader = std::io::BufReader::new(stream);
+    loop {
+        let mut request = String::new();
+        if reader.read_line(&mut request).unwrap_or(0) == 0 {
+            return;
+        }
+        let mut length = 0;
+        loop {
+            let mut header = String::new();
+            if reader.read_line(&mut header).unwrap_or(0) == 0 {
+                return;
+            }
+            let header = header.trim().to_ascii_lowercase();
+            if header.is_empty() {
+                break;
+            }
+            if let Some(value) = header.strip_prefix("content-length:") {
+                length = value.trim().parse().expect("a length");
+            }
+        }
+        let mut body = vec![0; length];
+        if reader.read_exact(&mut body).is_err() {
+            return;
+        }
+        let (status, body) = match has {
+            None => (
+                "401 Unauthorized",
+                serde_json::json!({"message": "a password"}),
+            ),
+            Some(_) if !request.contains("/objects/batch") => {
+                ("404 Not Found", serde_json::json!({"message": "not here"}))
+            }
+            Some(has) => {
+                asked.fetch_add(1, Ordering::Relaxed);
+                let wanted: serde_json::Value = serde_json::from_slice(&body).expect("JSON");
+                let objects: Vec<serde_json::Value> = wanted["objects"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|object| {
+                        let oid = object["oid"].as_str().unwrap_or_default();
+                        let mut said = object.clone();
+                        if has.iter().any(|one| one == oid) {
+                            said["actions"] =
+                                serde_json::json!({"download": {"href": format!("{here}/{oid}")}});
+                        } else {
+                            said["error"] = serde_json::json!({"code": 404, "message": "no"});
+                        }
+                        said
+                    })
+                    .collect();
+                (
+                    "200 OK",
+                    serde_json::json!({"transfer": "basic", "objects": objects}),
+                )
+            }
+        };
+        let body = body.to_string();
+        let sent = write!(
+            reader.get_mut(),
+            "HTTP/1.1 {status}\r\nContent-Type: application/vnd.git-lfs+json\r\n\
+             WWW-Authenticate: Basic realm=\"tests\"\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        if sent.is_err() {
+            return;
+        }
+    }
+}
+
 #[test]
 fn the_lfs_state_counts_files_and_pull_downloads_the_missing_ones() {
     if !is_lfs_installed() {
@@ -152,6 +272,8 @@ fn prune_keeps_the_objects_of_the_retention_period() {
     let area = area();
     // Version 0 is only needed to show the change made 50 days ago, 10 days before the last one.
     let work = lfs_repo(&area, &[100, 50, 40]);
+    let server = Server::start(Some(oids(&work)));
+    server.serves(&work);
     let root = work.to_string_lossy().into_owned();
     assert_eq!(local_objects(&work), 3);
 
@@ -180,14 +302,14 @@ fn prune_keeps_the_objects_of_the_retention_period() {
         (Some(&b"version 1\n"[..]), Some(&b"version 2\n"[..]))
     );
 
-    lfs_prune(&root, 30).expect("prune keeping 30 days");
+    lfs_prune(&root, 30, false).expect("prune keeping 30 days");
     assert_eq!(
         local_objects(&work),
         3,
         "30 days reach the change made 50 days ago"
     );
 
-    lfs_prune(&root, 5).expect("prune keeping 5 days");
+    lfs_prune(&root, 5, false).expect("prune keeping 5 days");
     assert_eq!(local_objects(&work), 2, "5 days keep the last change only");
     assert_eq!(
         std::fs::read_to_string(work.join("a.bin")).unwrap(),
@@ -269,11 +391,11 @@ fn lfs_prune__waits_for_a_stopped_pull() {
     git(&work, &["worktree", "add", "-q", "../linked"]);
     let linked = area.0.join("linked");
     let refused = |root: &Path| {
-        let error = lfs_prune(&root.to_string_lossy(), 30);
+        let error = lfs_prune(&root.to_string_lossy(), 30, false);
         match error {
             Err(ctrlgit_core::AppError::Refused(why)) => {
                 assert!(why.starts_with("Nothing was pruned: "), "{why}");
-                true
+                why.contains("set aside")
             }
             _ => false,
         }
@@ -292,4 +414,113 @@ fn lfs_prune__waits_for_a_stopped_pull() {
     std::fs::create_dir_all(&rebase).unwrap();
     std::fs::write(rebase.join("autostash"), "0\n").unwrap();
     assert!(refused(&work));
+}
+
+/// BIGREPO-4 and LFS-4: what only the reflog or a detached worktree has, and the server never got, stays;
+/// what the server has goes, from there too. Without an answer, or with a password asked, everything stays.
+#[test]
+fn lfs_prune__keeps_what_the_server_does_not_have() {
+    if !is_lfs_installed() {
+        return;
+    }
+    let area = area();
+    let work = lfs_repo(&area, &[100, 50, 40]);
+    let root = work.to_string_lossy().into_owned();
+    let pushed = oids(&work);
+    // A commit undone, and one of a worktree on no branch: neither was pushed.
+    let old = [
+        ("GIT_AUTHOR_DATE", "1600000000 +0000".to_string()),
+        ("GIT_COMMITTER_DATE", "1600000000 +0000".to_string()),
+    ];
+    std::fs::write(work.join("a.bin"), "undone\n").unwrap();
+    git_env(&work, &["commit", "-qam", "undone"], &old);
+    git(&work, &["reset", "-q", "--hard", "HEAD~1"]);
+    let linked = area.0.join("linked");
+    let folder = linked.to_string_lossy().into_owned();
+    git(&work, &["worktree", "add", "-q", "--detach", &folder]);
+    std::fs::write(linked.join("a.bin"), "detached, step one\n").unwrap();
+    git_env(&linked, &["commit", "-qam", "one"], &old);
+    std::fs::write(linked.join("a.bin"), "detached, step two\n").unwrap();
+    git_env(&linked, &["commit", "-qam", "two"], &old);
+    let all = oids(&work);
+    assert_eq!((pushed.len(), all.len()), (3, 6));
+
+    // Nobody there; then a server that wants a password, which the prune after a fetch does not ask for.
+    git(&work, &["config", "lfs.url", "http://127.0.0.1:9/lfs"]);
+    let _ = lfs_prune(&root, 1, false);
+    assert_eq!(oids(&work), all, "no answer");
+    Server::start(None).serves(&work);
+    let _ = lfs_prune(&root, 1, true);
+    assert_eq!(oids(&work), all, "a password");
+
+    let server = Server::start(Some(pushed.clone()));
+    server.serves(&work);
+    let said = lfs_prune(&root, 1, true).expect("pruned");
+    assert!(server.asked() > 0, "{said}");
+    let left = oids(&work);
+    assert!(
+        all.iter()
+            .filter(|oid| !pushed.contains(oid))
+            .all(|oid| left.contains(oid)),
+        "{said}"
+    );
+    assert!(left.len() < all.len(), "what the server has goes: {said}");
+}
+
+/// A remote on disk: git-lfs takes every object for there without looking, and deletes it. Refused; so with
+/// a transfer agent of one's own.
+#[test]
+fn lfs_prune__is_refused_where_no_server_answers() {
+    if !is_lfs_installed() {
+        return;
+    }
+    let area = area();
+    let work = lfs_repo(&area, &[100, 50, 40]);
+    let root = work.to_string_lossy().into_owned();
+    let refused = |why: &str| {
+        let error = lfs_prune(&root, 1, false).expect_err(why).to_string();
+        assert!(error.starts_with("Nothing was pruned: "), "{error}");
+        assert!(error.contains(why), "{error}");
+        assert_eq!(local_objects(&work), 3);
+    };
+    refused("'origin' is a folder, not a server");
+    git(&work, &["config", "lfs.url", "http://127.0.0.1:9/lfs"]);
+    git(&work, &["config", "lfs.standalonetransferagent", "mine"]);
+    refused("through 'mine'");
+    git(&work, &["config", "--unset", "lfs.standalonetransferagent"]);
+    git(&work, &["config", "--unset", "lfs.url"]);
+    git(&work, &["remote", "rename", "origin", "other"]);
+    refused("no Git LFS server is known for 'origin'");
+}
+
+/// LFS-6: a push without hooks uploads the LFS files first also when only a folder's `.gitattributes`
+/// names them.
+#[test]
+fn hooks_retry_without_hooks__knows_the_lfs_patterns_of_a_folder() {
+    let area = area();
+    let work = area.0.join("work");
+    std::fs::create_dir_all(work.join("art")).unwrap();
+    git(&work, &["init", "-q", "-b", "main"]);
+    let hook = work.join(".git").join("hooks").join("pre-push");
+    std::fs::create_dir_all(hook.parent().unwrap()).unwrap();
+    std::fs::write(&hook, "#!/bin/sh\nexec lefthook run pre-push\n").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&hook, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    let needs = || {
+        let root = work.to_string_lossy().into_owned();
+        ctrlgit_core::hooks::push_needs_lfs_upload(&root, &ctrlgit_core::hooks::active_hooks(&root))
+    };
+    std::fs::write(work.join("art").join(".gitattributes"), "*.txt text\n").unwrap();
+    git(&work, &["add", "-A"]);
+    assert!(!needs());
+    std::fs::write(
+        work.join("art").join(".gitattributes"),
+        "*.psd filter=lfs diff=lfs merge=lfs -text\n",
+    )
+    .unwrap();
+    git(&work, &["add", "-A"]);
+    assert!(needs());
 }

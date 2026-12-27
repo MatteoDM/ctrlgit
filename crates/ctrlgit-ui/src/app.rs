@@ -2567,7 +2567,7 @@ impl CtrlGitApp {
                 {
                     return;
                 }
-                let _ = ctrlgit_core::ops::lfs_prune(&root, keep_days);
+                let _ = ctrlgit_core::ops::lfs_prune(&root, keep_days, true);
             })
             .ok();
     }

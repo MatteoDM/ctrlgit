@@ -24,7 +24,7 @@ impl Area {
             std::process::id()
         ));
         std::fs::create_dir_all(&root).expect("create the area");
-        Self(root.canonicalize().expect("canonical area"))
+        Self(ctrlgit_core::git::discover::canonical_path(&root).expect("canonical area"))
     }
 }
 

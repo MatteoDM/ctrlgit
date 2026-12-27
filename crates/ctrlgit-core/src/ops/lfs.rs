@@ -542,7 +542,14 @@ pub fn lfs_install(root: &str) -> AppResult<String> {
 /// Refused while a merge, a pull or a rebase has uncommitted changes set aside: git-lfs keeps the
 /// objects of the stashes in the list, not of git's own autostash, and those of files changed and
 /// not committed are nowhere else (LFS-1 of the search for lost work).
-pub fn lfs_prune(root: &str, keep_days: u32) -> AppResult<String> {
+///
+/// The server is asked for each object first, and what it does not have stays, as does everything when
+/// it does not answer: git-lfs alone deletes the objects of the commits only the reflog has, which *Undo*
+/// brings back, and of a detached worktree (BIGREPO-4 and LFS-4 of the search for lost work). Refused
+/// where nobody would answer: [`why_no_server_answers`]. One `git lfs env` more, and the requests.
+///
+/// `unasked` is the prune after a fetch: it may ask for no password.
+pub fn lfs_prune(root: &str, keep_days: u32, unasked: bool) -> AppResult<String> {
     if super::hidden_autostash::changes_set_aside_anywhere(root) {
         let end_it = if crate::git::gitdir::detect_operation(Path::new(root)).is_some() {
             " Continue or Abort it first."
@@ -554,20 +561,91 @@ pub fn lfs_prune(root: &str, keep_days: u32) -> AppResult<String> {
              set aside, and their Git LFS files may be only here.{end_it}"
         )));
     }
-    let days = keep_days.to_string();
-    git_exec(
-        root,
-        &[
-            "-c",
-            &format!("lfs.fetchrecentrefsdays={days}"),
-            "-c",
-            &format!("lfs.fetchrecentcommitsdays={days}"),
-            "-c",
-            "lfs.pruneoffsetdays=0",
-            "lfs",
-            "prune",
-        ],
-    )
+    let env = git_exec(root, &["lfs", "env"])?;
+    let setting = |key: &str| {
+        git_exec(root, &["config", "--get-regexp", key])
+            .ok()
+            .and_then(|found| Some(found.lines().next()?.split_once(' ')?.1.to_string()))
+    };
+    let remote = setting(r"^lfs\.pruneremotetocheck$").unwrap_or_else(|| "origin".to_string());
+    let agent = setting(r"^lfs\.(.*\.)?standalonetransferagent$");
+    if let Some(why) = why_no_server_answers(&env, &remote, agent.as_deref()) {
+        return Err(AppError::Refused(format!("Nothing was pruned: {why}")));
+    }
+    let refs_days = format!("lfs.fetchrecentrefsdays={keep_days}");
+    let commits_days = format!("lfs.fetchrecentcommitsdays={keep_days}");
+    let args = [
+        "-c",
+        &refs_days,
+        "-c",
+        &commits_days,
+        "-c",
+        "lfs.pruneoffsetdays=0",
+        "lfs",
+        "prune",
+        "--verify-remote",
+        "--verify-unreachable",
+        "--when-unverified=continue",
+    ];
+    if unasked {
+        crate::git::exec::git_exec_without_prompts(root, &args)
+    } else {
+        git_exec(root, &args)
+    }
+}
+
+/// Why a prune can't ask a server for each object before it deletes it, from what `git lfs env` prints,
+/// the remote the prune asks and the standalone transfer agent set, if any: git-lfs before 3.5 can't ask
+/// for those no branch reaches; for a remote on disk, or with an agent of its own, it takes every one for
+/// there, and deletes it.
+fn why_no_server_answers(env: &str, remote: &str, agent: Option<&str>) -> Option<String> {
+    let version = env
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("git-lfs/"))
+        .unwrap_or_default();
+    let mut numbers = version
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|number| number.parse::<u32>().unwrap_or(0));
+    let version_read = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+    if version_read < (3, 5) {
+        let this = if version.is_empty() {
+            String::new()
+        } else {
+            format!("; this is {version}")
+        };
+        return Some(format!(
+            "Git LFS 3.5 or newer is needed, which asks the server for each file before deleting the copy \
+             here{this}."
+        ));
+    }
+    let endpoint = |name: &str| {
+        env.lines()
+            .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('='))
+    };
+    let address = endpoint(&format!("Endpoint ({remote})")).or_else(|| endpoint("Endpoint"));
+    let on_disk = address.is_some_and(|address| {
+        !["http://", "https://", "ssh://"]
+            .iter()
+            .any(|scheme| address.starts_with(scheme))
+    });
+    if on_disk {
+        return Some(format!(
+            "'{remote}' is a folder, not a server, and Git LFS deletes files without checking that a \
+             folder has them."
+        ));
+    }
+    if let Some(agent) = agent {
+        return Some(format!(
+            "the files go through '{agent}' (lfs.standalonetransferagent), and Git LFS deletes them without \
+             checking that it has them."
+        ));
+    }
+    if address.is_none_or(str::is_empty) {
+        return Some(format!(
+            "no Git LFS server is known for '{remote}', so nothing can say which files it has."
+        ));
+    }
+    None
 }
 
 pub fn lfs_pull(root: &str) -> AppResult<String> {

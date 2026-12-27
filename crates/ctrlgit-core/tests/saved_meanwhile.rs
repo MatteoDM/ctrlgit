@@ -25,7 +25,7 @@ impl Repo {
         let id = NEXT.fetch_add(1, Ordering::Relaxed);
         let root = std::env::temp_dir().join(format!("ctrlgit_saved_{}_{id}", std::process::id()));
         std::fs::create_dir_all(&root).expect("create the repository");
-        let repo = Self(root.canonicalize().expect("canonical"));
+        let repo = Self(ctrlgit_core::git::discover::canonical_path(&root).expect("canonical"));
         repo.git(&["init", "-q", "-b", "main"]);
         for (key, value) in [
             ("user.name", "CtrlGit Test"),

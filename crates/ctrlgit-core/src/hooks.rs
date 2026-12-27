@@ -738,7 +738,7 @@ fn manager_in(content: &str) -> Option<HookManager> {
 
 /// Whether pushing without the `pre-push` hook could skip uploading Git LFS files: the hook
 /// mentions Git LFS (`git lfs pre-push`, alone or among husky's commands), or the repository
-/// stores files in it (`filter=lfs` in its `.gitattributes`), whatever runs the hook (lefthook
+/// stores files in it (`filter=lfs` in its `.gitattributes`, a folder's too), whatever runs the hook (lefthook
 /// runs Git LFS's hooks by itself). A push without it would leave the remote with pointers to
 /// files it doesn't have.
 pub fn push_needs_lfs_upload(root: &str, hooks: &RepoHooks) -> bool {
@@ -747,7 +747,7 @@ pub fn push_needs_lfs_upload(root: &str, hooks: &RepoHooks) -> bool {
     };
     hook.manager == Some(HookManager::GitLfs)
         || read_start(&hook_file(root, &hook.path), 64 * 1024).contains("lfs")
-        || read_start(&Path::new(root).join(".gitattributes"), 256 * 1024).contains("filter=lfs")
+        || crate::ops::get_lfs_local_state(root).has_lfs_attributes
 }
 
 #[cfg(test)]
