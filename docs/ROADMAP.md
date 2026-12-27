@@ -447,7 +447,8 @@ Tra parentesi, i client che ce l'hanno.
   3. ✅ chi scarta o riscrive si ferma se non ha potuto leggere: fatta il 26/12/2026; i resti qui sotto;
   4. ✅ lo stage di righe non cambia un byte che non hai scelto: fatta il 27/12/2026 ([studio](reviews/STUDIO_FASE4_0.36.md)); i
      resti qui sotto;
-  5. le perdite che nessuno guarda e nessuna decisione copre (**M–L**);
+  5. ✅ le perdite che nessuno guarda e nessuna decisione copre: fatta il 27/12/2026 ([studio](reviews/STUDIO_FASE5_0.36.md)); i
+     resti qui sotto;
   6. la ricerca corretta, passo 1 della voce *La storia lunga*, sotto. L'ultimo posto, e quindi la prima a essere rimandata,
      è una proposta da confermare.
 
@@ -525,6 +526,17 @@ Tra parentesi, i client che ce l'hanno.
     quando** lo è tutta, senza rallentare un rebase lungo. **S–M**;
   - nello stesso caso, un file ignorato che un commit della serie smette di ignorare, e uno con un nome non UTF-8 (Linux): git ci
     scrive sopra (**perde lavoro**, provati, rari). **Fatto quando** sono rifiutati. **S–M**;
+  - nello stesso caso, un rebase che rifà i merge, dove un merge del ramo scartava ciò che portava l'altro lato: git lo rifà davvero e
+    può scrivere sopra il file (**perde lavoro**, 1 volta su 1 175 soste generate). **Fatto quando** il merge è seguito per intero. **S**;
+  - il primo pull in uno sparse checkout, su un ramo senza commit, fa il fetch due volte: un remoto senza credenziali salvate può
+    chiederle due volte. **Fatto quando** è uno. **S**;
+  - *Test Patch Cleanliness* rimette ancora sul disco un file cancellato a mano in 1 patch generata su 250. Niente è perso, e la causa non è
+    trovata. **Fatto quando** non tocca il disco. **S**;
+  - un checkout che mette da parte le modifiche è rifiutato quando al posto di un sottomodulo c'è un file già in stage, che lo stash
+    salverebbe. Niente è perso, c'era già nella 0.35. **Fatto quando** passa. **S**;
+  - *Discard* e *Restore* di più righe, quando una è un file al posto di una cartella e un'altra è un file di quella cartella (`s` e `s/t`), anche fuori da uno sparse checkout:
+    git rifiuta un nome e l'azione si ferma a metà, con gli altri file nel Cestino e la frase che lo dice. Niente è perso, c'era già nella 0.35
+    con la stessa frequenza (30 su 1 031 scarti generati, tutti con cartelle e file scambiati). **Fatto quando** arriva in fondo. **S–M**;
   - annullando un clone, un file messo a mano con lo stesso nome di uno del commit, prima che git lo scriva, è tolto con gli altri
     (**perde lavoro**, provato, molto raro). **Fatto quando** resta. **S**;
   - accendere lo sparse checkout toglie il segno *Skip Worktree* ai file delle cartelle tenute, senza dirlo: le modifiche restano,
@@ -536,6 +548,9 @@ Tra parentesi, i client che ce l'hanno.
     non ha avuto risposta. **S**;
   - due repository che tengono i file LFS nella stessa cartella (l'opzione *storage* di Git LFS): la pulizia di uno può toccare i file che solo l'altro usa; ciò che il server non ha
     resta (letto, non provato). **Fatto quando** è rifiutata o li conta. **S**;
+  - solo nei test: sette prove dell'interfaccia chiedono a git l'indice o l'ultimo commit mentre l'app sta ancora lavorando. Con `.git/config` la stessa attesa
+    fa cadere un test su Windows ogni tanto («Permission denied», corretto in `b0d9c8b3`); con l'indice non è provato. **Fatto quando** aspettano
+    prima l'app. **S**;
   - CINQUEB-3 e CINQUEB-4: nelle loro voci, più sotto.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede

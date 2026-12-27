@@ -1,6 +1,6 @@
 # Studio della fase 5 della 0.36: le perdite che nessuno guarda
 
-Stato: deciso da Matteo il 27/12/2026, **sì ai sette passi e ai consigli** ([in fondo](#le-domande-per-matteo)); in corso. È la fase 5 del [piano per radici](PIANO_PER_RADICI.md); le schede dei difetti sono nella
+Stato: **fatta il 27/12/2026** nei sette passi, com'era stata decisa da Matteo lo stesso giorno ([le domande](#le-domande-per-matteo)); [com'è andata](#comè-andata) è in fondo. È la fase 5 del [piano per radici](PIANO_PER_RADICI.md); le schede dei difetti sono nella
 [caccia](CACCIA_PERDITE_DATI_0.35.md). Codice letto e provato su `cc5456d4`. Prove e misure sono fuori dal repository, in `~/.cache/ctrlgit-review/fase5-036/`.
 Una contro-revisione indipendente ha provato a smentirlo: ciò che ha trovato è già corretto qui ([in fondo](#che-cosa-ha-cambiato-la-contro-revisione)).
 
@@ -133,7 +133,7 @@ Due casi in cui non si pulisce, e si dice perché: un remoto **su disco**, dove 
 
 ### 7. I piccoli (STASHSAVE-6, WORKTREE-8, RESTOREFILE-10, SETTINGS-7)
 
-- **STASHSAVE-6**: *Quick Stash File* su un file rinominato mette via anche il nome vecchio.
+- **STASHSAVE-6**: *Quick Stash File* su un file rinominato mette via anche il nome vecchio. (Non si può: vedi [com'è andata](#comè-andata).)
 - **WORKTREE-8**: *Cancel clone* toglie solo ciò che git ha scritto, e lascia i file messi da te.
 - **RESTOREFILE-10**: *Add to .gitignore* e *Track with Git LFS* partono dalla versione nell'indice, se lo sparse checkout ha tolto il file dal disco.
 - **SETTINGS-7**: *Import settings* rifiuta un file senza nessuna impostazione di CtrlGit.
@@ -196,3 +196,48 @@ I conti e le 33 presenze hanno retto. Quattro correzioni, com'erano scritte, non
 - **sparse checkout**: tre azioni in più, e guardare solo i file aggiunti non bastava. Il passo passa da M a M–L;
 - **pull**: togliere `submodule.recurse` anche lì lasciava vuoto il primo sottomodulo che arriva;
 - **nomi con le maiuscole**: la rinomina va lasciata, e i repository *reftable* pure.
+
+## Com'è andata
+
+Fatta il 27/12/2026, nei sette passi e in quest'ordine, un commit per passo. Dei 35 difetti 34 sono chiusi e hanno un test; quasi tutti i test nuovi sono stati visti fallire sul codice di prima. Le eccezioni sono RESET-5 e
+DISCARD-2, che erano già chiusi, WINDOWS-4, provato solo sul codice nuovo, e i test che controllano quando **non** si rifiuta. Resta CINQUEB-4, con un pezzo di CINQUEB-3, come deciso; CINQUEB-5 è fra i casi di sicurezza. RESTOREFILE-W1, della fase 14, si è chiuso da
+solo. Che cosa è cambiato rispetto allo studio:
+
+- **STASHSAVE-6**: a git non si può dare il vecchio nome: salva lo stash e poi si ferma. Si mette via il nome nuovo, poi il vecchio file torna com'è nell'ultimo commit; se lì c'è altro, si toglie solo la cancellazione dallo stage.
+- **Sparse checkout**: una serie di commit si segue passo per passo con `git merge-tree`, fino al primo conflitto e per 50 commit al massimo. Lo stash si confronta con l'indice, non con `HEAD`. Il primo pull su un ramo senza commit è guardato anche lui.
+- **Maiuscole**: decide il disco, non `core.ignoreCase`, che può venire da un'altra macchina.
+- **Pulizia LFS**: si rifiuta anche con un agente di trasferimento proprio per lo stesso server, perché git-lfs può usarlo e lui risponde sempre «c'è».
+- **Clone annullato**: si toglie ciò che git scrive, per nome e mai attraverso un collegamento, e git si ferma di colpo: se gli si chiede di finire svuota lui la cartella.
+- **File salvati durante uno scarto**: vale anche per un file che era cancellato o pulito quando lo scarto è cominciato, e quando il Cestino non aveva niente da prendere. *Hard Reset* dava per noto tutto ciò che trovava alla fine delle letture: lo ha trovato la regia,
+  provando a caso. Ora un salvataggio prima o dopo **ogni** comando git del piano resta o va nel Cestino, in 287 situazioni per ciascuna delle due azioni. Si perde solo ciò che arriva dopo l'ultima occhiata, mentre git sta già scrivendo: nelle prove a caso, da 1 a 24 ms su Linux.
+- **Un file al posto di una cartella** tolta a mano: spariva senza essere nominato né passare dal Cestino, se ciò che la cartella aveva era *Assume Unchanged*, un sottomodulo o un file nuovo in stage. Succedeva con *Hard Reset*, con *Discard* della sua riga e con un ripristino. Era già
+  nella 0.35: sugli stessi casi a caso perdeva 11 file negli scarti e 1 nei ripristini, ora nessuno.
+- **Rinominare `feat` in `Feat`** non funzionava per un ramo non impacchettato, nemmeno con git da solo: ora sì.
+
+**La contro-revisione** ha fatto più giri, con sei revisori e le prove della regia, e ogni giro ha trovato difetti veri nelle correzioni. Anche le ultime correzioni sono state rilette, e la rilettura è servita: una aveva fatto rifiutare ripristini e checkout che andavano bene, e *Hard Reset* perdeva ancora un file salvato dove mancava un sottomodulo. I più seri, nati in questa fase e mai pubblicati: *Prune* poteva riportare un ramo locale al commit del server; un clone annullato poteva
+cancellare file che non erano suoi; un file salvato durante uno scarto si perdeva ancora in due casi; nello sparse checkout si perdevano ancora file in sei situazioni. Ciò che ha dimostrato è corretto con un test, o è in roadmap con il suo «fatto quando».
+
+| Confronto con git, a casi generati | Casi | Persi | Rifiuti di troppo |
+| :--- | ---: | ---: | ---: |
+| Sparse checkout, 13 azioni, prima versione | 4 294 | 0 | 3 |
+| ... versione finale, anche fuori dalle cartelle scelte e oltre il primo conflitto | 5 762 | 0 | 0 |
+| *Restore*, sonda del revisore: falsi «salvato nel frattempo» | 5 778 | – | 0 |
+| *Hard Reset* e *Discard all*, senza salvataggi: file persi e falsi «salvato nel frattempo» | 3 584 | 0 | 0 |
+| *Discard* e *Restore* di righe a caso, senza salvataggi | 3 523 | 0 | 0 |
+
+Il confronto dello sparse checkout è misurato su `9ed58de9`: dopo, lì è cambiato solo il modo di chiedere se il ramo ha un commit, e il giro lungo non è stato rifatto.
+
+**I costi.** Fuori dallo sparse checkout merge, rebase e pull non hanno processi git in più. Nello sparse checkout, su Linux con 300 000 file, un merge, un fast-forward o un cherry-pick ne hanno 2 in più: 15–29 ms su 350–570. Una serie ha un `git merge-tree` per
+commit: 136 ms su 10,9 s per un rebase di 50 commit. Su Windows ogni processo costa circa 48 ms, quindi circa 2,4 s in più per 50 commit: è una stima dal costo del singolo, il rebase intero lì non è misurato. Il controllo dei nomi doppi è una lettura del disco a ogni
+aggiornamento della finestra. La pulizia LFS ha tre processi in più e una richiesta al server.
+*Hard Reset* e *Discard* hanno un `git diff` in più quando il Cestino non prende niente: con 50 000 file, da 141 a 161 ms su Linux.
+
+**Le suite complete**, sul codice finale (`5c378094`; dopo solo documenti e tre test):
+
+- Linux: 4 207 passati, 0 falliti, 56 ignorati.
+- Windows: 4 038 passati, 1 fallito, 57 ignorati, in 83 minuti. Il test caduto è `settings_autocrlf__e2e_a_choice_is_written_off_the_window_thread`: rileggeva `.git/config` con git mentre il git dell'app lo stava
+  sostituendo, e Windows ha risposto «unable to access '.git/config': Permission denied». Provato a parte su Windows: 15 letture fallite su 17 087 con un git che scrive, 0 su 4 546 senza. È un difetto del test, non
+  dell'app: corretto in `b0d9c8b3` con altri due uguali, che ora aspettano prima il messaggio dell'app. Su Windows sono stati rilanciati solo i gruppi toccati: 86 passati, 0 falliti.
+- Clippy pulito, anche incrociato per macOS e Windows.
+
+I giri prima avevano trovato tre difetti veri, corretti: due guardiani delle fasi prima (`c20b9d4b`), e su Windows un processo git in più per ogni tag o ramo nuovo (`c0f82276`). macOS è controllato solo da clippy: la suite la fa GitHub dopo il push.
