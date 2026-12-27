@@ -681,8 +681,8 @@ fn changes_discard__a_file_in_place_of_a_folder_goes_to_the_bin() {
     for bin in [true, false] {
         ctrlgit_core::trash::set_discard_to_trash(bin);
         for marked in [false, true] {
-            for staged_too in [false, true] {
-                let case = format!("bin {bin}, marked {marked}, staged too {staged_too}");
+            for (staged_too, row) in [(false, "d"), (true, "d"), (false, "d/"), (true, "d/")] {
+                let case = format!("{row}, bin {bin}, marked {marked}, staged too {staged_too}");
                 let repo = Repo::new();
                 repo.write("d/x", "x\n");
                 repo.write("other", "other\n");
@@ -694,7 +694,7 @@ fn changes_discard__a_file_in_place_of_a_folder_goes_to_the_bin() {
                 let mine = format!("mine, {case}\n");
                 repo.write("d", &mine);
                 repo.write("other", "changed\n");
-                let rows = ["d".to_string(), "other".to_string()];
+                let rows = [row.to_string(), "other".to_string()];
                 let action = match staged_too {
                     true => WorkingTreeAction::DiscardFiles(rows.to_vec()),
                     false => WorkingTreeAction::DiscardUnstagedFiles(rows.to_vec()),
@@ -810,8 +810,8 @@ fn changes_discard__a_file_in_place_of_a_skipped_folder_stops_nothing() {
     for bin in [true, false] {
         ctrlgit_core::trash::set_discard_to_trash(bin);
         for sparse in [false, true] {
-            for staged_too in [false, true] {
-                let case = format!("bin {bin}, sparse {sparse}, staged too {staged_too}");
+            for (staged_too, row) in [(false, "d"), (true, "d"), (false, "d/"), (true, "d/")] {
+                let case = format!("{row}, bin {bin}, sparse {sparse}, staged too {staged_too}");
                 let repo = Repo::new();
                 repo.write("d/x", "x\n");
                 repo.write("k/y", "y\n");
@@ -826,7 +826,7 @@ fn changes_discard__a_file_in_place_of_a_skipped_folder_stops_nothing() {
                 let mine = format!("mine, {case}\n");
                 repo.write("d", &mine);
                 repo.write("other", "changed\n");
-                let rows = ["d".to_string(), "other".to_string()];
+                let rows = [row.to_string(), "other".to_string()];
                 let done = match staged_too {
                     true => ops::discard_files(repo.root(), &rows).map(drop),
                     false => ops::discard_unstaged_files(repo.root(), &rows).map(drop),

@@ -813,15 +813,16 @@ impl<'r> Guard<'r> {
             // kept already. Anything git would write there keeps it in, as before.
             // So with a file that stands where such a folder was, those a sparse checkout leaves out
             // among them, which the read of the marks passes over: git is asked, only then.
+            // No `/` at the end (a folder's row): with one, a file is found nowhere.
             let replaced: Vec<String> = folders
                 .iter()
+                .map(|folder| plain(folder).trim_end_matches('/').to_string())
                 .filter(|folder| {
-                    std::fs::symlink_metadata(Path::new(self.root).join(plain(folder)))
+                    std::fs::symlink_metadata(Path::new(self.root).join(folder))
                         .is_ok_and(|meta| !meta.is_dir())
                 })
-                .cloned()
                 .collect();
-            let skipped_there = skip_worktree_under(self.root, &replaced)?;
+            let skipped_there = skip_worktree_under(self.root, &literal_pathspecs(&replaced))?;
             let is_skipped = |file: &String| {
                 skipped_there.contains(file)
                     || (self.skipped.as_ref()).is_some_and(|skipped| skipped.contains(file))
