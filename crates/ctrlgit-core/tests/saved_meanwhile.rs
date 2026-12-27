@@ -750,6 +750,104 @@ fn changes_restore_file__names_a_marked_file_where_the_folder_goes() {
     }
 }
 
+/// A file saved where the folder of a submodule is missing, or a folder above it: git would delete it to
+/// make the folder again.
+#[test]
+fn changes_discard_all__keeps_what_came_where_a_missing_submodule_goes() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for (sub, to) in [("sub", "sub"), ("s/sub", "s")] {
+        for reset in [false, true] {
+            let repo = changed_files();
+            submodule_at(&repo, sub);
+            repo.git(&["add", sub]);
+            repo.git(&["commit", "-qm", "a submodule"]);
+            let head = repo.git(&["rev-parse", "HEAD"]);
+            std::fs::remove_dir_all(repo.0.join(to)).expect("delete");
+            let mine = format!("{SAVED}{to} {reset}\n");
+            let editor = saves(&repo, "m/0002", to, &mine);
+            let done = match reset {
+                true => ops::hard_reset(repo.root(), &head).map(drop),
+                false => ops::discard_all(repo.root()).map(drop),
+            };
+            editor.join().expect("the save");
+            assert!(
+                repo.read(to).as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
+                "{to}, reset {reset}: gone, {done:?}"
+            );
+        }
+    }
+}
+
+/// The same where the commit has a folder of files in place of the submodule.
+#[test]
+fn reset_hard__keeps_what_came_where_a_missing_submodule_was() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = changed_files();
+    let to = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["rm", "-rq", "--cached", "d"]);
+    std::fs::remove_dir_all(repo.0.join("d")).expect("delete");
+    submodule_at(&repo, "d");
+    repo.git(&["add", "d"]);
+    repo.git(&["commit", "-qm", "a submodule"]);
+    std::fs::remove_dir_all(repo.0.join("d")).expect("delete");
+    let mine = format!("{SAVED}in place of the submodule\n");
+    let editor = saves(&repo, "m/0002", "d", &mine);
+    let done = ops::hard_reset(repo.root(), &to);
+    editor.join().expect("the save");
+    assert!(
+        repo.read("d").as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
+        "gone, {done:?}"
+    );
+}
+
+/// The row of a file that stands where the files of a folder are all marked Skip Worktree, or left out
+/// by a sparse checkout: git has nothing to put back there, and the other rows are discarded all the same.
+#[test]
+fn changes_discard__a_file_in_place_of_a_skipped_folder_stops_nothing() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    for bin in [true, false] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        for sparse in [false, true] {
+            for staged_too in [false, true] {
+                let case = format!("bin {bin}, sparse {sparse}, staged too {staged_too}");
+                let repo = Repo::new();
+                repo.write("d/x", "x\n");
+                repo.write("k/y", "y\n");
+                repo.write("other", "other\n");
+                repo.commit("a folder");
+                if sparse {
+                    repo.git(&["sparse-checkout", "set", "k"]);
+                } else {
+                    repo.git(&["update-index", "--skip-worktree", "d/x"]);
+                    std::fs::remove_dir_all(repo.0.join("d")).expect("delete the folder");
+                }
+                let mine = format!("mine, {case}\n");
+                repo.write("d", &mine);
+                repo.write("other", "changed\n");
+                let rows = ["d".to_string(), "other".to_string()];
+                let done = match staged_too {
+                    true => ops::discard_files(repo.root(), &rows).map(drop),
+                    false => ops::discard_unstaged_files(repo.root(), &rows).map(drop),
+                };
+                assert_eq!(
+                    repo.read("other").as_deref(),
+                    Some("other\n"),
+                    "{case}: {done:?}"
+                );
+                let stays = repo.read("d").as_deref() == Some(mine.as_str());
+                assert!(
+                    stays != bin && (stays || in_the_bin(&mine)),
+                    "{case}: {done:?}"
+                );
+                assert!(!bin || done.is_ok(), "{case}: {done:?}");
+            }
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(true);
+}
+
 /// Nothing is saved meanwhile: nothing is said, whatever the plan left as it was on purpose.
 #[test]
 fn changes_discard_all__says_nothing_of_a_save_when_there_is_none() {

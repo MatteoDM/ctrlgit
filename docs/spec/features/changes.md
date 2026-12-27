@@ -209,7 +209,8 @@ staged stays staged.
   at another commit. With the bin on, the files git throws away are moved to the system's bin first, in one call. A
   folder whose files of the index are all marked Skip Worktree, where git writes nothing (none of them with a staged
   change but one the index adds, no file deleted from the index), is left out of `git restore`, its files named kept
-  by the question (git refuses a pathspec its marked files leave empty).
+  by the question (git refuses a pathspec its marked files leave empty). So with a file that stands where such a folder
+  was, or one a sparse checkout leaves out, which goes to the bin (one `git ls-files -t`, only for such a row).
   With the bin on, once it took the files and just before git writes, what was saved meanwhile is looked for: a `stat` of
   each tracked file the bin took and, when a folder or the whole list is discarded, one `git diff --name-status`
   (`Guard::look_for_saves`); such a file is left as saved. A file added with `git add -N` given by its row or its folder
@@ -265,7 +266,9 @@ staged stays staged.
   `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__a_file_added_with_no_content_goes_whole`,
   `crates/ctrlgit-core/tests/names_alike.rs::changes_discard__two_files_told_apart_by_case_stay_two`,
   `names_alike.rs::changes_discard__a_name_windows_reads_as_another_is_refused`,
-  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__keeps_a_deleted_or_clean_file_saved_meanwhile`.
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__keeps_a_deleted_or_clean_file_saved_meanwhile`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__a_file_in_place_of_a_folder_goes_to_the_bin`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__a_file_in_place_of_a_skipped_folder_stops_nothing`.
 
 Acceptance:
 

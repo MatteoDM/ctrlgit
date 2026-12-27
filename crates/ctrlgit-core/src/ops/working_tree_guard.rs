@@ -275,8 +275,9 @@ pub(crate) struct Guard<'r> {
     saved: Vec<String>,
     /// Every path the plan of a discard found differing: what it left there on purpose is no save.
     known: HashSet<String>,
-    /// The tracked files the plan of a discard read as deleted, which git puts back.
-    deleted_when_read: Vec<String>,
+    /// The tracked files the plan of a discard read as deleted, which git puts back, and the submodules
+    /// whose folder was missing (`true`), which it makes again.
+    deleted_when_read: Vec<(String, bool)>,
     /// What stands where a Hard Reset might write, and stays: git writes nothing there, or leaves it.
     stays_in_the_way: HashSet<String>,
     /// What was at each path given exactly before the plan read anything: of those the bin does not take, a
@@ -688,7 +689,11 @@ impl<'r> Guard<'r> {
                     // One deleted that is a file again is a save, whenever it came; a folder may stand there.
                     let root = self.root;
                     let a_folder = |path: &&String| Path::new(root).join(path).is_dir();
-                    self.deleted_when_read = diff.deleted.clone();
+                    let gitlinks = diff.gitlinks_in_the_way.iter();
+                    self.deleted_when_read =
+                        (diff.deleted.iter().map(|path| (path.clone(), false)))
+                            .chain(gitlinks.map(|path| (path.clone(), true)))
+                            .collect();
                     self.known = [&diff.changed, &diff.unmerged]
                         .into_iter()
                         .flatten()
@@ -806,7 +811,22 @@ impl<'r> Guard<'r> {
             // included but a marked file the index adds, no file only `base` has): git's pathspec would match nothing and refuse
             // the command after writing the rest. It goes out of the restore; its files are named
             // kept already. Anything git would write there keeps it in, as before.
-            if let Some(skipped) = &self.skipped {
+            // So with a file that stands where such a folder was, those a sparse checkout leaves out
+            // among them, which the read of the marks passes over: git is asked, only then.
+            let replaced: Vec<String> = folders
+                .iter()
+                .filter(|folder| {
+                    std::fs::symlink_metadata(Path::new(self.root).join(plain(folder)))
+                        .is_ok_and(|meta| !meta.is_dir())
+                })
+                .cloned()
+                .collect();
+            let skipped_there = skip_worktree_under(self.root, &replaced)?;
+            let is_skipped = |file: &String| {
+                skipped_there.contains(file)
+                    || (self.skipped.as_ref()).is_some_and(|skipped| skipped.contains(file))
+            };
+            if self.skipped.is_some() || !skipped_there.is_empty() {
                 for folder in &folders {
                     let path = plain(folder).trim_end_matches('/');
                     if path == "." || path.is_empty() {
@@ -816,12 +836,10 @@ impl<'r> Guard<'r> {
                     let under = |file: &String| file.starts_with(&prefix);
                     let mut index_files =
                         tracked.files.iter().filter(|file| under(file)).peekable();
-                    let all_marked = index_files.peek().is_some()
-                        && index_files.all(|file| skipped.contains(file.as_str()));
+                    let all_marked = index_files.peek().is_some() && index_files.all(is_skipped);
                     // A marked file the index adds, which `base` lacks, git keeps as it is.
-                    let left_by_git = |file: &String| {
-                        skipped.contains(file.as_str()) && added_by_index.contains(file)
-                    };
+                    let left_by_git =
+                        |file: &String| is_skipped(file) && added_by_index.contains(file);
                     let git_writes_there =
                         changed.iter().any(|file| under(file) && !left_by_git(file))
                             || written
@@ -1128,7 +1146,7 @@ impl<'r> Guard<'r> {
         let deleted_when_read: Vec<(&str, bool)> = self
             .deleted_when_read
             .iter()
-            .map(|path| (path.as_str(), false))
+            .map(|(path, gitlink)| (path.as_str(), *gitlink))
             .collect();
         for way in in_the_way(root, &deleted_when_read) {
             match way {
@@ -1627,7 +1645,7 @@ impl<'r> Guard<'r> {
                     folder && !holds_anything_but_folders(&Path::new(self.root).join(path))
                 }
             })
-            .cloned()
+            .map(|path| (path.clone(), false))
             .collect();
         let folders: Vec<String> = ways
             .iter()
@@ -6552,7 +6570,9 @@ impl Guard<'_> {
         );
         // Where the commit has nothing git writes nothing: what stands there stays.
         candidates.retain(|(path, _)| !commit_lacks.contains(path));
-        self.stays_in_the_way.extend(commit_lacks.iter().cloned());
+        // Not a submodule's folder: a file that comes there may be where the commit makes a folder.
+        self.stays_in_the_way
+            .extend(commit_lacks.difference(&gitlinks_lacked).cloned());
         candidates.sort();
         candidates.dedup();
         // The same for names that are not UTF-8: what stands there, and an untracked file.
@@ -6784,6 +6804,23 @@ impl Guard<'_> {
         self.looked = true;
         Ok(marked_written)
     }
+}
+
+/// The files of the index under `pathspecs` marked *Skip Worktree*, by the user or by a sparse
+/// checkout. One `git ls-files -t` per command line; nothing without a pathspec.
+fn skip_worktree_under(root: &str, pathspecs: &[String]) -> AppResult<HashSet<String>> {
+    let mut found = HashSet::new();
+    for batch in command_line_batches(pathspecs) {
+        let mut args = vec!["ls-files", "-z", "-t", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        found.extend(
+            nul_separated(&git_exec(root, &args)?)
+                .iter()
+                .filter_map(|entry| entry.strip_prefix("S "))
+                .map(str::to_string),
+        );
+    }
+    Ok(found)
 }
 
 /// Refuses a discard back to `HEAD` that would write `HEAD`'s files into another repository, or

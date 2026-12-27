@@ -159,7 +159,8 @@ and stops if the section is missing.
 - **A file in place of a folder you deleted by hand** (`d`, where the commit has `d/x`) goes to the bin with a *Hard Reset*, and its
   question names it, also where the folder had a new file staged, a file marked *Assume Unchanged* or a submodule: Git deletes it
   to make the folder again. So with *Discard* of its row, and with *Restore This Version* where the file itself is marked, whose changes
-  Git does not list.
+  Git does not list. Where the folder's files are marked *Skip Worktree*, or left out by a sparse checkout, the discard no longer stops
+  halfway, with the other files in the bin and not put back.
 - **Restoring a file names all it replaces.** Where the file goes there may be a folder now: the files in it marked *Assume
   Unchanged* or *Skip Worktree* went with no question and in no bin, and *Restore Folder* did not name what was in such a folder.
   *Remove File, as Before This Commit* took a whole folder out when one has that name now: it is refused.
