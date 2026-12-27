@@ -1294,14 +1294,18 @@ fn e2e_push_recurse_submodules_set_in_settings_lets_git_push_the_submodule() {
                 .expect("the repository's on-demand")
                 .center;
             d.click(this_repository);
-            d.run_until("push.recurseSubmodules written by its job", |_| {
+            // Never a git reading the file while the job's writes it: Windows can refuse it.
+            d.run_until("push.recurseSubmodules written by its job", |app| {
+                app.settings_state.feedback_message.is_some()
+            });
+            assert_eq!(
                 git_stdout(
                     &f.parent,
                     &["config", "--local", "--default=", "push.recurseSubmodules"],
                 )
-                .trim()
-                    == "on-demand"
-            });
+                .trim(),
+                "on-demand"
+            );
 
             // git decides now: no question, and it pushes the submodule itself.
             d.app.execute_palette_command(PaletteCommand::Push);
