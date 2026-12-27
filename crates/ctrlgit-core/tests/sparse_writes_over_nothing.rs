@@ -324,6 +324,12 @@ fn merge_into_current__in_a_sparse_checkout_loses_and_refuses_what_git_does_else
                 && same(&["rev-parse", "HEAD^{tree}"])
                 && same(&["diff", "--name-only", "--diff-filter=U"])
                 && !git(&plain, &["ls-files"]).contains("in/late")
+                // A file of the test's where a folder of one in conflict goes: nowhere to resolve it.
+                && !git(&plain, &["diff", "--name-only", "--diff-filter=U"])
+                    .lines()
+                    .chain(["in/late"])
+                    .flat_map(|name| Path::new(name).ancestors().skip(1))
+                    .any(|above| plain.join(above).is_file() || narrow.join(above).is_file())
             {
                 for copy in [&plain, &narrow] {
                     resolve(copy, &format!("{}theirs 1\n", "line\n".repeat(6)));
@@ -726,6 +732,42 @@ fn patch_apply__no_three_way_over_changes_not_staged() {
             "{applied:?}"
         );
         assert_eq!(applied.expect_err("refused").to_string(), tested);
+    }
+}
+
+/// With *Stage* on and a file deleted by hand, what stops the apply elsewhere is still said by the test.
+#[test]
+fn patch_check__with_a_file_deleted_says_what_stops_the_others() {
+    let area = Area::new("deletedandmore");
+    let repo = area.0.join("repo");
+    init(&repo);
+    for file in ["a", "b"] {
+        write(&repo, file, "one\n");
+    }
+    commit(&repo, "base");
+    git(&repo, &["checkout", "-q", "-b", "theirs"]);
+    for file in ["a", "b", "n"] {
+        write(&repo, file, "two\n");
+    }
+    commit(&repo, "theirs");
+    let patch = area.0.join("two.patch");
+    let made = git(&repo, &["format-patch", "-1", "--stdout"]);
+    std::fs::write(&patch, made + "\n").expect("write");
+    git(&repo, &["checkout", "-q", "main"]);
+    for (file, text_there) in [("b", "mine\n"), ("n", "mine\n")] {
+        std::fs::remove_file(repo.join("a")).expect("remove");
+        write(&repo, file, text_there);
+        let how = PatchApply { index: true, ..HOW };
+        let tested = ops::check_patch(text(&repo), &patch, how);
+        assert!(tested.is_err(), "{file}: {tested:?}");
+        assert!(!repo.join("a").exists(), "{file}: not put back");
+        assert!(
+            ops::apply_patch(text(&repo), &patch, true, true).is_err(),
+            "{file}"
+        );
+        assert_eq!(read(&repo, file).as_deref(), Some("mine\n"));
+        git(&repo, &["checkout", "-q", "--", "."]);
+        let _ = std::fs::remove_file(repo.join("n"));
     }
 }
 

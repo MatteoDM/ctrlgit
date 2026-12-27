@@ -117,7 +117,8 @@ Says what applying the patch would do, with the choices of the dialog, without c
   `ctrlgit-core/tests/patch_files.rs::a_patch_already_applied_is_said_so_where_it_would_be_applied`,
   `ctrlgit-ui/src/app/e2e_tests/dialogs.rs::e2e_a_patch_test_answered_under_quit_is_not_lost`,
   `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::patch_check__puts_back_no_file_deleted_by_hand`,
-  `sparse_writes_over_nothing.rs::patch_check__says_what_stops_the_merge`.
+  `sparse_writes_over_nothing.rs::patch_check__says_what_stops_the_merge`,
+  `sparse_writes_over_nothing.rs::patch_check__with_a_file_deleted_says_what_stops_the_others`.
 
 Acceptance:
 

@@ -704,6 +704,7 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
     let patch_str = patch.to_string_lossy();
     // `git am` applies through the index: a changed file it touches stops it.
     let mut args = vec!["-c", HELD, "apply", "--check"];
+    let mut deleted = false;
     if how.index || how.as_commit {
         // `--index` puts back a file deleted by hand as it looks: the index alone then, as the apply too
         // starts by putting it back.
@@ -711,15 +712,23 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
             .iter()
             .map(|path| path.to_string_lossy().replace('\\', "/"))
             .collect();
-        let deleted = !changed_on_disk(root, &touched, "D")?.is_empty();
+        deleted = !changed_on_disk(root, &touched, "D")?.is_empty();
         args.push(if deleted { "--cached" } else { "--index" });
     }
     args.push(&patch_str);
     let direct = match git_exec(root, &args) {
+        Ok(_) if deleted => {
+            // The index alone does not say what stops the apply on disk.
+            refuse_over_an_untracked_file(root, &patch)?;
+            return match changes_the_merge_would_take(root, &patch)? {
+                Some(changed) => Err(changed),
+                None => Ok("The patch applies cleanly.".to_string()),
+            };
+        }
         Ok(_) => return Ok("The patch applies cleanly.".to_string()),
         Err(error) => error,
     };
-    let place = if how.as_commit {
+    let place = if how.as_commit || deleted {
         AppliedIn::Index
     } else if how.index {
         AppliedIn::WorkingTreeAndIndex
