@@ -97,6 +97,9 @@ pub(crate) fn before_an_update(
         let message = look.deleted_message();
         return Err(AppError::Refused(format!("Nothing was updated: {message}")));
     }
+    if let Some(why) = look.changes_message() {
+        return Err(AppError::Refused(format!("Nothing was updated: {why}")));
+    }
     Ok(look.seen)
 }
 
@@ -116,10 +119,13 @@ pub(crate) fn refuse_what_a_recursive_move_deletes(root: &str, target: &str) -> 
     if let Some(why) = look.stopped_message() {
         return Err(AppError::Refused(format!("Nothing was changed: {why}")));
     }
-    if look.deleted.is_empty() {
-        return Ok(look.seen);
+    if !look.deleted.is_empty() {
+        return Err(AppError::Refused(look.deleted_message()));
     }
-    Err(AppError::Refused(look.deleted_message()))
+    if let Some(why) = look.changes_message() {
+        return Err(AppError::Refused(format!("Nothing was changed: {why}")));
+    }
+    Ok(look.seen)
 }
 
 /// Whether git moves the submodules of `root` too, with a checkout, a reset or a pull
@@ -214,6 +220,9 @@ struct Look<'a> {
     deleted: Vec<Deleted>,
     /// Each submodule git would move with an operation stopped in it, and that operation.
     stopped: Vec<(String, String)>,
+    /// The uncommitted changes git writes over in the submodules a checkout moves or takes away
+    /// (paths from the top).
+    changes: Vec<String>,
     seen: Seen,
 }
 
@@ -226,6 +235,7 @@ impl<'a> Look<'a> {
             files: Vec::new(),
             deleted: Vec::new(),
             stopped: Vec::new(),
+            changes: Vec::new(),
             seen: Seen::All,
         }
     }
@@ -244,6 +254,83 @@ impl<'a> Look<'a> {
             "{operation} is in progress in submodule '{path}'{more}. Open it and Continue or Abort \
              it first, then update."
         ))
+    }
+
+    /// Why nothing moves over the uncommitted changes in a submodule that a checkout moves.
+    fn changes_message(&self) -> Option<String> {
+        if self.changes.is_empty() {
+            return None;
+        }
+        let names: std::collections::BTreeSet<&String> = self.changes.iter().collect();
+        let names: Vec<&String> = names.into_iter().collect();
+        let (is, it) = match names.len() {
+            1 => ("is", "it"),
+            _ => ("are", "them"),
+        };
+        Some(format!(
+            "{} {is} changed, or not tracked, in a submodule that git moves too (submodule.recurse is \
+             on), and git would write over {it}. Commit, stash or discard {it} in the submodule first, then try \
+             again.",
+            super::working_tree_guard::quoted_names(&names)
+        ))
+    }
+
+    /// Takes note of the changes to tracked files in the submodule checked out at `sub`, shown as
+    /// `shown`, and in those inside it: staged or not, and in a file marked *Assume Unchanged*. git
+    /// (2.39 to 2.56) writes over most of them without a word where it moves the submodule, or one
+    /// inside a submodule it takes away; and, as silently, over an untracked file where `to`, the commit it
+    /// moves the submodule to, has one. The others stay, and an ignored one is written over as in every
+    /// checkout. One `git status`, one `git ls-files -v` and one `git diff-tree` in each.
+    fn note_changes(
+        &mut self,
+        sub: &str,
+        shown: &str,
+        to: Option<&str>,
+        depth: usize,
+    ) -> AppResult<()> {
+        self.may_run_git_in(shown)?;
+        let listed = git_exec(
+            sub,
+            &[
+                "status",
+                "--porcelain=v1",
+                "-z",
+                "--untracked-files=no",
+                "--no-renames",
+                "--ignore-submodules=all",
+            ],
+        )?;
+        let mut changed: Vec<String> = listed
+            .split('\0')
+            .filter_map(|entry| entry.get(3..))
+            .map(str::to_string)
+            .collect();
+        changed.extend(super::working_tree_guard::marked_with_changes_on_disk(sub)?);
+        if let Some(to) = to
+            && self.is_here(sub, shown, to)?
+        {
+            changed.extend(super::sparse::untracked_where_another_commit_writes(
+                sub, to,
+            )?);
+        }
+        changed.sort();
+        changed.dedup();
+        self.changes
+            .extend(changed.into_iter().map(|file| format!("{shown}/{file}")));
+        if depth < crate::git::parse::NESTED_SUBMODULE_DEPTH {
+            for (path, _) in index_gitlinks_with_ids(sub) {
+                let folder = Path::new(sub).join(&path);
+                if folder.join(".git").exists() {
+                    self.note_changes(
+                        &folder.to_string_lossy(),
+                        &format!("{shown}/{path}"),
+                        None,
+                        depth + 1,
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The submodules of the repository at `root`, whose paths start with `prefix` from the top
@@ -270,10 +357,59 @@ impl<'a> Look<'a> {
         if indexed.is_empty() && matches!(self.by, Mover::Checkout) {
             return Ok(());
         }
+        let seen = std::mem::replace(&mut self.seen, Seen::All);
         let tree = match moved_to {
             Some(commit) => self.gitlinks_of(root, prefix, commit)?,
             None => Vec::new(),
         };
+        let read = moved_to.is_some() && self.seen == Seen::All;
+        if seen == Seen::NotInside {
+            self.seen = seen;
+        }
+        // A gitlink staged here that the commit has as `HEAD` does stays staged: git moves no submodule for
+        // it.
+        let mut indexed = indexed;
+        if matches!(self.by, Mover::Checkout) && read && depth == 0 {
+            let another = |(path, id): &(String, String)| {
+                tree.iter()
+                    .find(|(other, _)| other == path)
+                    .map(|(_, id)| id)
+                    != Some(id)
+            };
+            if indexed.iter().any(another) {
+                let head = tree_gitlinks(root, "HEAD").unwrap_or_default();
+                indexed.retain(|link| {
+                    !another(link)
+                        || !tree
+                            .iter()
+                            .any(|kept| kept.0 == link.0 && head.contains(kept))
+                });
+            }
+        }
+        if matches!(self.by, Mover::Checkout) && read {
+            // Those whose gitlink changes or goes.
+            let stays: std::collections::HashSet<(&str, &str)> = tree
+                .iter()
+                .map(|(path, id)| (path.as_str(), id.as_str()))
+                .collect();
+            let taken = taken_by_git(root, false);
+            for (path, id) in &indexed {
+                let folder = Path::new(root).join(path);
+                if !stays.contains(&(path.as_str(), id.as_str()))
+                    && crate::git::parse::is_path_inside(path)
+                    && taken(path)
+                    && folder.join(".git").exists()
+                {
+                    let to = tree.iter().find(|(other, _)| other == path);
+                    self.note_changes(
+                        &folder.to_string_lossy(),
+                        &format!("{prefix}{path}"),
+                        to.map(|(_, id)| id.as_str()),
+                        depth,
+                    )?;
+                }
+            }
+        }
         let links: Vec<(String, Option<String>)> = match (self.by, paths) {
             // It moves those whose gitlink changes.
             (Mover::Checkout, _) => tree
@@ -359,6 +495,14 @@ impl<'a> Look<'a> {
                 moved = self.moves(root, path, &shown, strategy, head.as_deref(), moved)?;
                 if let Some(commit) = &moved {
                     self.repositories_deleted(&sub, &shown, head.as_deref(), commit, &there)?;
+                    if matches!(strategy, Strategy::Rebase | Strategy::Merge)
+                        && !self
+                            .deleted
+                            .iter()
+                            .any(|deleted| deleted.submodule == shown)
+                    {
+                        refuse_what_its_own_commits_delete(&sub, &shown, strategy, commit)?;
+                    }
                     // git's checkout in it goes on into its submodules when its settings say so.
                     // A merge or a rebase of its does not.
                     let checkout = matches!(self.by, Mover::Update(_))
@@ -597,6 +741,28 @@ impl<'a> Look<'a> {
             .collect();
         messages.join(" ")
     }
+}
+
+/// Refuses to rebase the submodule at `sub`, shown as `shown`, onto `commit` (or to merge it there) when
+/// its own commits, made again, have a file where a repository is, though neither end does (CINQUEB-7
+/// of the search for lost work).
+fn refuse_what_its_own_commits_delete(
+    sub: &str,
+    shown: &str,
+    strategy: Strategy,
+    commit: &str,
+) -> AppResult<()> {
+    let how = match strategy {
+        Strategy::Rebase => "rebase",
+        _ => "merge",
+    };
+    crate::over_repositories::before(Path::new(sub), &[how, commit], 0, None, false).map_err(
+        |refusal| {
+            AppError::Refused(format!(
+                "Nothing was updated: in submodule '{shown}', {refusal}"
+            ))
+        },
+    )
 }
 
 /// Which submodules of the repository at `root` git takes without `--init`:
@@ -1954,7 +2120,11 @@ fn bin_not_checked_out(root: &str, path: &str, nothing_done: &str) -> AppResult<
 /// refuses it then ([`deinit_needs_force`]: uncommitted changes, untracked files, another commit
 /// checked out or staged). A few git commands
 /// per repository checked out in it; read on a thread (the confirmation's, the action's).
-fn work_deinit_deletes(root: &str, path: &str, force: bool) -> AppResult<Option<Vec<String>>> {
+pub(super) fn work_deinit_deletes(
+    root: &str,
+    path: &str,
+    force: bool,
+) -> AppResult<Option<Vec<String>>> {
     crate::git::exec::refusing_bare_repositories(|| {
         let sub = Path::new(root).join(path);
         let mut found = SubmoduleDiscardPreview::default();

@@ -1463,10 +1463,11 @@ impl CtrlGitApp {
                     self.set_status(format!("Cloned into {target_path}"));
                     self.open_repository(target_path);
                 }
-                Err(err) if err == ctrlgit_core::CLONE_CANCELLED => {
+                // Followed by the files left in the folder, when it had others than the clone's.
+                Err(err) if err.starts_with(ctrlgit_core::CLONE_CANCELLED) => {
                     self.large_repo.sparse_after_clone = None;
                     self.clone_repo_modal.finish_error(None);
-                    self.set_status("Clone cancelled".to_string());
+                    self.set_status(err.trim_start_matches("Error: ").to_string());
                 }
                 Err(err) => {
                     self.large_repo.sparse_after_clone = None;

@@ -37,17 +37,27 @@ Switches the working tree to another local branch from the graph, the sidebar or
 - **Danger**: None. Uncommitted changes git would overwrite make it refuse, or go through
   `branch.checkout-with-changes`. In a sparse checkout git writes over an untracked file where the branch has one,
   without refusing: CtrlGit refuses it first, in git's words (`sparse::refuse_to_write_over_untracked`, called by
-  `checkout_step`), for a checkout, *Undo*, *Redo* and a drop. A file with the branch's own content, one git ignores
+  `checkout_step`), for a checkout, *Undo*, *Redo*, *Reset Local to Here* and a drop; for a merge and the like:
+  `merge.into-current`. A file with the branch's own content, one git ignores
   (written over in every repository) and one out of the folders chosen are not refused. Elsewhere it costs one read of
   the setting, in process. Where the branch has a file and `HEAD` a gitlink (at that path or a folder above it) whose
   folder holds a repository, git deletes the repository with its `.git` and its uncommitted work and says only
   *Switched to*: CtrlGit refuses before git runs (`working_tree_guard::refuse_repositories_a_move_deletes`, one
-  `git diff-tree HEAD <branch>`), as `reset.hard` does. The same check guards every checkout of a branch or commit,
+  `git diff-tree HEAD <branch>`), as `reset.hard` does. So too when the folder is a submodule's that is not checked out
+  and holds files, which no list shows: *'lib/' is the folder of a submodule that is not checked out, and '<branch>' has
+  a file there: git would delete it with the files of yours it holds ('lib/mine.txt'), which no list shows. Move them
+  elsewhere first, then try again.*; and when `HEAD` has a folder of files there that is a repository of its own. The same check guards every checkout of a branch or commit,
   `git reset --keep` (a drop, Undo and Redo), the fast-forward of `branch.track-remote`, `git stash branch`
   (`stash.branch`, against the stash's parent), *Check Out Pull Request* (`pr.checkout`) and, inside the submodules,
   every update of them (`submodule.update`). With `submodule.recurse` on git moves the submodules too, and what is in
   them goes the same way: the check looks inside those that move (`submodule::refuse_what_a_recursive_move_deletes`;
-  with the setting off, one read of it, in process). A merge, a rebase and the like look too, commit by commit:
+  with the setting off, one read of it, in process). git also writes over the changes to tracked files in a submodule it
+  moves, and in one inside a submodule it takes away, without a word: refused, with one `git status`, one `git ls-files
+  -v` and one `git diff-tree` in each of those (a bisect too, for the commit git would pick): *Nothing was changed: 'lib/k'
+  is changed, or not tracked, in a submodule that git moves too (submodule.recurse is on), and git would write over it. Commit, stash or discard it in the
+  submodule first, then try again.* No autostash then: a stash does not hold them. An untracked file there refuses only where
+  the submodule's new commit has another one; an ignored one is written over as in every checkout. A gitlink staged here
+  that the branch has as `HEAD` does moves nothing. A merge, a rebase and the like look too, commit by commit:
   `merge.into-current`.
 - **Undo**: `undo.undo` checks the previous branch out again (the reflog's `checkout: moving from A to B`).
 - **After**: the status message *Checked out '<branch>'*; the label shows *Checking out '<branch>'…* while it runs.
@@ -85,8 +95,15 @@ Switches the working tree to another local branch from the graph, the sidebar or
   `checkout_over_a_gitlink.rs::branch_checkout__refuses_a_submodule_whose_history_is_in_the_git_directory`,
   `submodule_over_a_gitlink.rs::branch_checkout__refuses_where_submodule_recurse_would_delete_a_repository_in_a_submodule`,
   `submodule_over_a_gitlink.rs::branch_checkout__looks_at_what_a_partial_clone_downloads_with_submodule_recurse`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_submodule_changes`,
+  `submodules_keep_their_work.rs::branch_checkout__recurse_refuses_nothing_git_leaves_alone`,
+  `submodules_keep_their_work.rs::branch_checkout__keeps_the_files_in_a_submodule_not_checked_out`,
+  `submodules_keep_their_work.rs::branch_checkout__keeps_a_repository_made_in_a_tracked_folder`,
+  `submodules_keep_their_work.rs::branch_checkout__keeps_a_submodule_whose_name_is_not_utf8`,
   `checkout_over_a_gitlink.rs::branch_checkout__runs_where_the_branch_has_a_folder_or_nothing`,
-  `checkout_over_a_gitlink.rs::branch_checkout__reads_the_branch_not_a_tag_of_its_name`.
+  `checkout_over_a_gitlink.rs::branch_checkout__reads_the_branch_not_a_tag_of_its_name`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_an_untracked_file_in_the_submodule`,
+  `submodules_keep_their_work.rs::branch_checkout__recurse_leaves_a_submodule_staged_where_it_is`.
 
 Acceptance:
 
@@ -136,7 +153,7 @@ them back on the new branch, as other git clients do.
   uncommitted changes to tracked files were applied again, but not your untracked files, which are kept in the stash
   <name>: …*.
 - **Refuses**: the stash is not made and git's refusal stands, followed by why, when it would destroy what it never
-  saves: a broken or bare repository in an untracked folder, a file marked *Assume Unchanged* with local changes; and
+  saves: a broken or bare repository in an untracked folder, a file whose name git keeps in no stash (`stash.save`), a file marked *Assume Unchanged* with local changes; and
   when a file marked *Skip Worktree* has local changes the target changes, named by git's refusal or not (git names
   one kind of refusal only: a checkout the untracked files in the way first, `git reset --keep` of
   `branch.reset-local-to-remote` the first file it stops at). Read on the refusal only
@@ -407,7 +424,11 @@ Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
   already exists*, *A branch named '<other>' exists: git can't also have '<name>' below it. Rename or delete '<other>'
   first*, *'<name>' is a folder of branches ('<other>'): git can't also have a branch named '<name>'*, and the rules
   of `ops::ref_name_problem` (*A name can't contain spaces: use "-" or "_"*, *A name can't start with "-"*, *No part
-  of a name can end with ".lock"*, …). git's refusal: *Error: <message>*. A repository the checkout of `<at>` would
+  of a name can end with ".lock"*, …). Where the disk ignores case (looked at, not read from `core.ignoreCase`; not with a `reftable`), a name
+  that differs only by case from a branch there: *A branch named 'feat' exists, and this disk does not tell 'Feat' from
+  it: git would take one for the other. Give it another name, or rename that
+  one*; the core refuses it too, for every new branch (a
+  checkout of a remote branch, a worktree, a branch from a stash), reading the names in process, and only on such a disk. git's refusal: *Error: <message>*. A repository the checkout of `<at>` would
   delete is refused as in `branch.checkout`, before the branch is made.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`.
@@ -418,7 +439,9 @@ Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
   `crates/ctrlgit-core/tests/checkout_over_a_gitlink.rs::branch_create__refuses_to_check_out_a_new_branch_where_a_repository_is_in_the_way`,
   `crates/ctrlgit-core/tests/branch_ops.rs::branch_create__a_branch_beside_a_tag_or_the_stash_of_its_name_starts_at_the_branch`,
-  `crates/ctrlgit-core/tests/branch_ops.rs::branch_create__a_revision_with_a_reflog_or_upstream_suffix_is_passed_as_it_is`.
+  `crates/ctrlgit-core/tests/branch_ops.rs::branch_create__a_revision_with_a_reflog_or_upstream_suffix_is_passed_as_it_is`,
+  `crates/ctrlgit-core/tests/names_alike.rs::branch_create__a_name_of_another_case_is_refused_where_the_disk_ignores_it`,
+  `app/prompt_modal.rs::branch_create__a_name_of_another_case_is_said_as_it_is_typed`.
 
 Acceptance:
 
@@ -443,12 +466,14 @@ Gives a local branch another name; its upstream and its place in the graph follo
 - **Commands**: `PaletteCommand::RenameCurrentBranch` (*Git: Rename Current Branch…*).
 - **Asks**: **Rename Branch**: *Rename branch '<old>'*, **New name:** (the old name, selected), **Rename Branch** or
   *Cancel*; off while the name is unchanged or has a problem (as `branch.create`).
-- **Plan**: `git branch -m <old> <new>`.
+- **Plan**: `git branch -m <old> <new>` (`-M` where only the case changes and the disk ignores it: git takes the branch
+  itself for another one in the way).
 - **Thread**: background, queued.
 - **Danger**: None.
 - **Undo**: not undone; rename it back.
 - **After**: *Renamed '<old>' to '<new>'*.
-- **Refuses**: palette: "HEAD is not on a branch"; git: *Error: <message>*.
+- **Refuses**: palette: "HEAD is not on a branch"; a name taken in another case, as `branch.create` (*feat* to *Feat* is
+  fine); git: *Error: <message>*.
 - **Tested by**: `e2e_tests/branches.rs::e2e_graph_branch_label_menu_renames_the_branch`,
   `branches.rs::e2e_a_hidden_branch_renamed_stays_hidden`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.

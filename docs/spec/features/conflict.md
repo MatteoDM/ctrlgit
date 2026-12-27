@@ -450,7 +450,8 @@ deletes the file stages the deletion.
   `ctrlgit-ui/src/inspector/conflict_merge/tests/output.rs::conflict_use_side__a_file_added_on_one_side_says_so_with_keep_the_file`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/output.rs::conflict_use_side__a_binary_file_one_side_deleted_says_who_and_offers_delete_the_file`,
   `ctrlgit-core/src/ops/tests.rs::conflict_use_side__a_deleted_file_kept_or_deleted_runs_few_processes`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_use_side__cancel_stops_a_side_and_a_restart_waiting_in_the_queue`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::conflict_use_side__cancel_stops_a_side_and_a_restart_waiting_in_the_queue`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::conflict_use_side__deleting_a_submodule_looks_in_those_nested_in_it`.
 
 Acceptance:
 

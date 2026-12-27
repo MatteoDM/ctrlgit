@@ -800,6 +800,24 @@ pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessT
     stop_process_tree_with_hooks(child, tree, false)
 }
 
+/// [`stop_process_tree`] without asking first: on Unix `SIGKILL` for the whole group, waited for
+/// [`STOP_GRACE`] at most. For a clone, whose git empties the folder when it is asked to end, with the
+/// files others put there: the caller takes away what git left.
+pub(crate) fn kill_process_tree(child: &mut std::process::Child, tree: &ProcessTree) {
+    #[cfg(unix)]
+    if let (StopScope::Everything, Ok(group)) = (tree.scope, i32::try_from(child.id())) {
+        // SAFETY: `kill` only reads its two integers. `process_group(0)` made the group.
+        let signal = |signal| unsafe { libc::kill(-group, signal) } == 0;
+        signal(libc::SIGKILL);
+        let deadline = Instant::now() + STOP_GRACE;
+        while child.try_wait().is_ok() && signal(0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    // What is left on Unix, everything on Windows, where stopping is always by force.
+    stop_process_tree(child, tree);
+}
+
 /// [`stop_process_tree`] of a git that may be running the repository's hooks (`hooks`): on Unix
 /// the group first gets `SIGINT`, as `Ctrl+C` gives it in a terminal, and [`HOOK_GRACE`] to end on
 /// it. A hook may have taken the user's changes out of the files while it checks what is staged
@@ -1337,6 +1355,10 @@ fn git_command(
     if !config {
         ignore_fsmonitor(&mut cmd);
         no_signatures_in_logs(&mut cmd);
+        if command.is_some_and(leaves_the_submodules) {
+            // Over the setting: see there.
+            cmd.arg("-c").arg("submodule.recurse=false");
+        }
     }
     refuse_hidden_bare_repositories(&mut cmd, &folder, dot_git, !config);
     let mut without_hooks = false;
@@ -1837,6 +1859,7 @@ fn git_exec_raw<S: AsRef<str>>(
         crate::trust_nested::before(repo_path, &str_args, at)?;
         let edited = envs.iter().any(|(name, _)| *name == "GIT_SEQUENCE_EDITOR");
         crate::over_repositories::before(repo_path, &str_args, at, stdin_data, edited)?;
+        crate::ops::sparse_untracked::before(repo_path, &str_args, at, stdin_data, edited)?;
     }
     let mut cmd = git_command(&git_bin, repo_path, &str_args, envs, prompts)?;
 
@@ -2388,6 +2411,19 @@ fn replays_commits(cmd: &str) -> bool {
 /// `-c` as the setting's value, and *Repository Health* would read the monitor as off.
 pub(crate) fn ignore_fsmonitor(cmd: &mut Command) {
     cmd.arg("-c").arg("core.fsmonitor=false");
+}
+
+/// Whether `command` moves no submodule: these leave each where it is, whatever `submodule.recurse`
+/// says (Git 2.39 to 2.56), but with it on one that git refuses, *Abort* and *Skip* take every
+/// submodule back to its last commit, the uncommitted changes in it lost and never said
+/// (SOTTOMODULI2-1 of the search for lost work), and git 2.35's rebase does it on its way. So git
+/// gets the setting off for them. A pull that brings the first submodule needs it on: not `pull`,
+/// which runs in steps with a submodule checked out (`ops::pull_steps`).
+fn leaves_the_submodules(command: &str) -> bool {
+    matches!(
+        command,
+        "merge" | "rebase" | "cherry-pick" | "revert" | "am"
+    )
 }
 
 /// `log.showSignature=false` for a git CtrlGit starts, after [`ignore_fsmonitor`] and for the

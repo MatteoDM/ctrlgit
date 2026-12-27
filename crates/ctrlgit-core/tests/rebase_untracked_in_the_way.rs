@@ -162,6 +162,34 @@ fn a_base_that_ignores_the_folder_too_no_longer_loses_its_files() {
     assert_build_output_kept(&repo);
 }
 
+/// RESET-5 of the search for lost work: with a cherry-pick stopped because it was empty the working tree is
+/// clean, git starts the rebase, and the folder was not set aside: its files were gone.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn rebase_onto__is_refused_while_an_empty_cherry_pick_is_stopped() {
+    let repo = Repo::formerly_tracked_folder(true);
+    for branch in ["main", "feature"] {
+        repo.git(&["switch", "-q", branch]);
+        repo.write("same.txt", "same\n");
+        repo.git(&["add", "same.txt"]);
+        repo.git(&["commit", "-q", "-m", "the same on both"]);
+    }
+    repo.write("gen/f1", "MY BUILD OUTPUT\n");
+    repo.write("gen/f2", "generated 2\n");
+    repo.write("gen/extra", "extra\n");
+    let picked = common::git()
+        .args(["cherry-pick", "main"])
+        .current_dir(&repo.0)
+        .output()
+        .expect("start git");
+    assert!(!picked.status.success(), "nothing to pick: it stops");
+    let error = rebase(repo.root(), "main", None)
+        .expect_err("refused")
+        .to_string();
+    assert!(error.contains("cherry-pick is in progress"), "{error}");
+    assert_build_output_kept(&repo);
+}
+
 /// The menus name branches: `git rebase main` takes a tag `main` first ("refname 'main' is
 /// ambiguous") and said "Current branch feature is up to date" with the tag on the old base.
 #[test]

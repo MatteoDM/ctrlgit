@@ -2331,7 +2331,7 @@ pub fn checkout_pull_request(
     source_repo: Option<&str>,
 ) -> Result<String, String> {
     crate::ops::refuse_checkout_during_operation(root).map_err(|e| e.to_string())?;
-    let (done, left) = crate::ops::with_submodules(root, &[], || {
+    let (done, left) = crate::ops::with_submodules(root, false, || {
         check_out_pull_request(root, provider, number_or_id, source_branch, source_repo)
             .map_err(crate::error::AppError::PartlyDone)
     });

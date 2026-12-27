@@ -82,7 +82,7 @@ branch, with the files git leaves out brought over and the submodules cloned.
 - **After**: *Created worktree at '<folder>'*, *Created worktree at '<folder>' with its submodules*, followed by *;
   copied …* or *; linked …*; the new worktree is listed but not opened.
 - **Refuses**: in the dialog, with **Create Worktree** off: *Choose the branch, tag or commit to check out*; *A branch
-  named '<b>' already exists: choose it as the reference, or another name*; *'<reference>' is already checked out in
+  named '<b>' already exists: choose it as the reference, or another name*; one taken in another case, as `branch.create`; *'<reference>' is already checked out in
   '<folder>': name a new branch to create from it*; *'<reference>' is being rebased in '<folder>': name a new branch to
   create from it* (or bisected). From the job: *Could not create the worktree: <error>*; *Created the worktree at
   '<folder>', but could not bring <entry>: <error>*; *Submodules failed in the new worktree at '<folder>': <error>*.
@@ -96,7 +96,8 @@ branch, with the files git leaves out brought over and the submodules cloned.
   `crates/ctrlgit-ui/src/modals/add_worktree.rs::a_branch_checked_out_elsewhere_or_a_taken_name_is_said_before_git_refuses`,
   `crates/ctrlgit-ui/src/app/e2e_tests/branches.rs::e2e_a_worktree_is_added_next_to_the_repository_from_a_branch`,
   `crates/ctrlgit-core/tests/branch_ops.rs::worktree_add__a_tag_or_a_new_branch_beside_a_name_of_the_other_kind_starts_where_meant`,
-  `crates/ctrlgit-ui/src/modals/add_worktree.rs::worktree_add__a_tag_beside_a_local_branch_of_its_name_is_named_in_full`.
+  `crates/ctrlgit-ui/src/modals/add_worktree.rs::worktree_add__a_tag_beside_a_local_branch_of_its_name_is_named_in_full`,
+  `crates/ctrlgit-ui/src/modals/add_worktree.rs::worktree_add__a_new_branch_of_another_case_is_refused_where_the_disk_ignores_it`.
 
 Acceptance:
 

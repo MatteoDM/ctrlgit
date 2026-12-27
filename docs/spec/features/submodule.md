@@ -179,7 +179,8 @@ submodule, for all of them, or after a checkout.
   the repository with its uncommitted work and says only *checked out*: refused before anything moves, at any depth, as
   `branch.checkout` refuses it, for every update: this card's, `submodule.update-from-remote`, the one a pull does with
   `submodule.recurse` (`sync.pull`), a submodule's side of a conflict. Not where git leaves the submodule
-  (`submodule.<name>.update` `none`, or `rebase` and `merge` with nothing to bring). What a `!…` command of the user's
+  (`submodule.<name>.update` `none`, or `rebase` and `merge` with nothing to bring). With `rebase` or `merge` the commits
+  of its own are followed too (`over_repositories::before`): one may have a file where the repository is. What a `!…` command of the user's
   own does is not looked at, only the submodules git goes into after it.
 - **Undo**: not by Undo; `submodule.discard` puts a submodule back at its recorded commit.
 - **After**: *Submodule '<path>' is at its recorded commit*; all: *Updated all submodules (recursive)*; the files git
@@ -219,7 +220,8 @@ submodule, for all of them, or after a checkout.
   `crates/ctrlgit-ui/src/app/e2e_tests/submodules.rs::e2e_a_submodule_not_checked_out_is_initialized_from_the_palette_and_edit`,
   `submodules.rs::e2e_initialize_never_writes_over_a_users_file_named_like_a_tracked_one`,
   `submodules.rs::e2e_a_submodule_update_cancelled_halfway_names_what_it_left`,
-  `crates/ctrlgit-core/tests/operation_in_progress.rs::submodule_update__is_refused_while_an_operation_is_stopped_in_it`.
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::submodule_update__is_refused_while_an_operation_is_stopped_in_it`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::submodule_update__a_rebase_keeps_a_repository_its_own_commits_replace`.
 
 Acceptance:
 

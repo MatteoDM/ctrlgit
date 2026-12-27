@@ -2567,7 +2567,7 @@ impl CtrlGitApp {
                 {
                     return;
                 }
-                let _ = ctrlgit_core::ops::lfs_prune(&root, keep_days);
+                let _ = ctrlgit_core::ops::lfs_prune(&root, keep_days, true);
             })
             .ok();
     }
@@ -5512,6 +5512,7 @@ impl CtrlGitApp {
             .map_or_else(|| self.repo_root.clone(), |w| w.path.clone());
         let mut form = AddWorktreeForm {
             local_branches: repo.branches.iter().map(|b| b.name.clone()).collect(),
+            refs_ignore_case: repo.refs_ignore_case,
             remote_branches: repo
                 .remote_branches
                 .iter()

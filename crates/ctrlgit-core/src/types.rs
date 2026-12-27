@@ -799,6 +799,10 @@ pub struct RepoState {
     #[serde(rename = "remoteBranches")]
     pub remote_branches: Vec<NamedRef>,
     pub tags: Vec<NamedRef>,
+    /// Two branches, or two tags, whose names differ only by case are one file here (Windows and macOS):
+    /// a new name is checked for it as it is typed (`ops::taken_in_another_case`).
+    #[serde(rename = "refsIgnoreCase", default)]
+    pub refs_ignore_case: bool,
     /// Tags on a remote but not local (e.g. deleted locally), from the last fetch.
     #[serde(rename = "remoteOnlyTags", default)]
     pub remote_only_tags: Vec<RemoteTag>,

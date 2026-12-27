@@ -299,7 +299,8 @@ message typed in the panel.
   `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_continue_operation__staged_after_a_squash_made_by_hand_is_committed_first`,
   `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_continue_operation__never_leaves_out_a_commit_of_a_series_in_silence`,
   `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_continue_operation__a_series_of_reverts_a_hook_stopped_goes_on`,
-  `app/e2e_tests/stopped_operation.rs::operation_continue__e2e_with_nothing_staged_asks_before_leaving_the_commit_out`.
+  `app/e2e_tests/stopped_operation.rs::operation_continue__e2e_with_nothing_staged_asks_before_leaving_the_commit_out`,
+  `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::operation_continue__in_a_sparse_checkout_refuses_over_an_untracked_file`.
 
 Acceptance:
 
@@ -543,7 +544,8 @@ Stops the operation and puts the branch, the index and the files back as they we
   `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_abort__a_commit_fast_forwarded_to_is_not_one_made_during_the_rebase`,
   `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_abort__a_patch_inside_a_rebase_is_the_operation_until_it_ends`,
   `app/e2e_tests/stopped_operation.rs::operation_abort__e2e_the_question_names_the_commits_made_at_the_stop`,
-  `app/e2e_tests/stopped_operation.rs::operation_abort__e2e_an_unreadable_working_tree_leaves_the_choice`.
+  `app/e2e_tests/stopped_operation.rs::operation_abort__e2e_an_unreadable_working_tree_leaves_the_choice`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::operation_abort__leaves_the_work_in_the_submodules`.
 
 Acceptance:
 

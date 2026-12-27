@@ -567,7 +567,30 @@ pub(super) fn git_autostash_question(
         Resets::GitAutostash => format!("then the {what} runs and puts your changes back"),
         Resets::Stash { .. } => "then the stash runs".to_string(),
     };
-    let fate = if preview.said_the_bin() {
+    // Files git takes in no stash for their name (`aux.h` on Windows): the bin takes none either.
+    let unsaved: Vec<&String> = match run.resets {
+        Resets::GitAutostash => Vec::new(),
+        Resets::Stash { .. } => preview
+            .lost
+            .iter()
+            .filter(|path| ctrlgit_core::ops::git_refuses_the_name(path))
+            .collect(),
+    };
+    let how = match unsaved.first() {
+        Some(name) => {
+            format!("{how}. Nor does it save a file with a name git refuses, as '{name}'")
+        }
+        None => how,
+    };
+    let fate = if !unsaved.is_empty() && unsaved.len() == preview.lost.len() {
+        format!(
+            "{they} would be lost for good, whatever the {bin} setting: rename {them} to stash {them}."
+        )
+    } else if preview.said_the_bin() && !unsaved.is_empty() {
+        format!(
+            "Those with a name git refuses would be lost for good; the others go to the {bin} first; {then}."
+        )
+    } else if preview.said_the_bin() {
         format!("{they} {go} to the {bin} first; {then}.")
     } else {
         format!(
@@ -950,6 +973,31 @@ mod tests {
         assert!(text.contains(": ignored files where"), "{text}");
         assert!(text.contains("first; then the stash runs."), "{text}");
         assert!(text.ends_with("and stash again."), "{text}");
+    }
+
+    /// A file whose name git refuses is lost whatever the bin's setting, and the question says so
+    /// (WINDOWS-W1 of the search for lost work).
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn stash_save__the_question_says_the_bin_takes_no_file_git_refuses_by_name() {
+        let stash = GitAutostashRun::stash("Stash", true, |_| Ok(String::new()));
+        let mut preview = WorkingTreePreview {
+            lost: vec!["git~1".into()],
+            ..WorkingTreePreview::default()
+        };
+        let text = git_autostash_question(&stash, &preview);
+        assert!(text.contains("as 'git~1'"), "{text}");
+        assert!(
+            text.contains("It would be lost for good, whatever the"),
+            "{text}"
+        );
+        preview.lost.push("x/keep.log".into());
+        preview.to_trash.push("x".into());
+        let text = git_autostash_question(&stash, &preview);
+        assert!(
+            text.contains("Those with a name git refuses would be lost for good; the others go"),
+            "{text}"
+        );
     }
 
     #[test]

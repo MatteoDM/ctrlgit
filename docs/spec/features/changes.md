@@ -209,7 +209,12 @@ staged stays staged.
   at another commit. With the bin on, the files git throws away are moved to the system's bin first, in one call. A
   folder whose files of the index are all marked Skip Worktree, where git writes nothing (none of them with a staged
   change but one the index adds, no file deleted from the index), is left out of `git restore`, its files named kept
-  by the question (git refuses a pathspec its marked files leave empty).
+  by the question (git refuses a pathspec its marked files leave empty). So with a file that stands where such a folder
+  was, or one a sparse checkout leaves out, which goes to the bin (one `git ls-files -t`, only for such a row).
+  With the bin on, once it took the files and just before git writes, what was saved meanwhile is looked for: a `stat` of
+  each tracked file the bin took and, when a folder or the whole list is discarded, one `git diff --name-status`
+  (`Guard::look_for_saves`); such a file is left as saved. A file added with `git add -N` given by its row or its folder
+  leaves the index first (`git rm --cached -q`), then goes as the untracked ones do.
 - **Thread**: *background*, the repository's job queue; the preview on a read thread. Once the bin has taken files,
   *Cancel* lets the discard finish.
 - **Danger**: Destructive, because changes not staged are lost; asked unless turned off
@@ -220,7 +225,8 @@ staged stays staged.
   the bin took something; a file still listed is named in red (*Not discarded: git reported no error, but …*); the diff
   shown closes. A `post-checkout` hook that fails, which git runs for a restore too, does not undo it: *The files were put
   back, but the post-checkout hook failed. The hook said: …*. A restore that stops part way names what it had put back:
-  *'a.txt' was already put back, not 'b.bin': <git's error>*.
+  *'a.txt' was already put back, not 'b.bin': <git's error>*. A file saved while it ran: *Discarded the other changes (in
+  the Trash), but 'b.txt' was saved while the discard ran, so it is left as saved.*
 - **Refuses**: the confirmation re-reads before the first command: *"Nothing was discarded: the working tree changed
   since the question. …"*; a folder that is a Git repository of its own is refused before git runs (the question says
   *"… CtrlGit does not delete repositories, so this discard can't run…"*); a file in conflict or a name not valid
@@ -228,7 +234,9 @@ staged stays staged.
   (`changes.discard-all`); on Windows, a file the bin would take that another program holds open
   without sharing its deletion: *"Nothing was discarded: '<file>' is open in another program, which keeps Windows
   from moving, deleting or replacing it, and the <bin> would take the files before it and stop there. Close it (or
-  the program), then try again."*, before the bin takes anything; a bin that refuses stops git from running (on Windows
+  the program), then try again."*, before the bin takes anything; on Windows a name that ends with a dot
+  or a space, which Windows reads as another file's: *Nothing was discarded: 'odd.' ends with a dot or a space, which
+  Windows drops: git would delete 'odd' instead. …*; a bin that refuses stops git from running (on Windows
   a file named as a device, `aux.txt`, before any file goes; on Linux a symbolic link when the Trash is on another
   file system, before any file goes too; one on another disk that stops inside a folder names the files it had taken, and
   where their copies are); a list holding only
@@ -254,7 +262,13 @@ staged stays staged.
   `ctrlgit-core/src/trash.rs::changes_discard__links_go_to_the_trash_before_the_files` (Linux),
   `tests/halfway.rs::changes_discard__a_failed_post_checkout_is_still_a_discard`,
   `tests/halfway.rs::changes_discard__a_failure_of_gits_is_not_put_on_the_hook`,
-  `ops/working_tree_guard.rs::changes_discard_all__a_bin_that_stops_inside_a_folder_names_what_it_took`.
+  `ops/working_tree_guard.rs::changes_discard_all__a_bin_that_stops_inside_a_folder_names_what_it_took`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__a_file_added_with_no_content_goes_whole`,
+  `crates/ctrlgit-core/tests/names_alike.rs::changes_discard__two_files_told_apart_by_case_stay_two`,
+  `names_alike.rs::changes_discard__a_name_windows_reads_as_another_is_refused`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__keeps_a_deleted_or_clean_file_saved_meanwhile`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__a_file_in_place_of_a_folder_goes_to_the_bin`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__a_file_in_place_of_a_skipped_folder_stops_nothing`.
 
 Acceptance:
 
@@ -300,9 +314,11 @@ cherry-pick or revert it also ends that operation.
 - **Plan**, the clean last, first or not at all as `changes.discard`:
   `git -c core.quotePath=false reset --no-quiet HEAD`, `git checkout --no-recurse-submodules -- .`, `git clean -fd`
   (repositories kept out), then `git submodule update --checkout -- <paths>`; before the first commit
-  `git read-tree --empty`. With the bin on, what is thrown away goes there first.
+  `git read-tree --empty`. With the bin on, what is thrown away goes there first; what is saved meanwhile is looked for
+  between the `reset` and the `checkout`, and left as saved (`changes.discard`).
 - **Thread**: *background*, the repository's job queue.
-- **Danger**: Destructive, because staged and unstaged work is lost; `ctrlgit.confirm.discardAll`, except that ending
+- **Danger**: Destructive, because staged and unstaged work is lost; a file renamed only by case, on a
+  disk that ignores it, is one file, by the name it has there; `ctrlgit.confirm.discardAll`, except that ending
   a merge, cherry-pick or revert is always asked; the bin with `ctrlgit.discard.moveToTrash`.
 - **Undo**: none; the bin keeps the files.
 - **After**: *Discarded all working tree changes*, with *(in the Trash)* when the bin took something. The staged
@@ -354,7 +370,12 @@ cherry-pick or revert it also ends that operation.
   `tests/odd_names.rs::changes_discard_all__two_names_that_read_the_same_are_refused`,
   `tests/read_before_discarding.rs::changes_discard_all__before_the_first_commit_still_works`,
   `tests/read_before_discarding.rs::changes_discard_all__every_way_a_branch_is_kept_is_read`,
-  `tests/head_reads.rs::whether_there_is_a_commit_is_asked_in_one_place`.
+  `tests/head_reads.rs::whether_there_is_a_commit_is_asked_in_one_place`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard_all__keeps_a_file_saved_meanwhile`,
+  `saved_meanwhile.rs::changes_discard_all__says_nothing_of_a_save_when_there_is_none`,
+  `saved_meanwhile.rs::changes_discard_all__runs_no_clean_after_the_bin`,
+  `crates/ctrlgit-core/tests/names_alike.rs::changes_discard_all__a_case_only_rename_is_one_file`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard_all__keeps_what_came_where_a_deleted_file_goes`.
 
 Acceptance:
 
@@ -581,8 +602,8 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
 `git checkout <rev> -- <file>` does; the rest of the working tree is not touched.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::restore_file_reporting(root, rev, path, remove_if_absent) ->
-  AppResult<FileRestored>` (`restore_file_from`), with `ops::uncommitted_paths` and `ops::marked_paths` for the
+- **Function**: `ctrlgit_core::ops::restore_file_known(root, rev, path, remove_if_absent, known) ->
+  AppResult<FileRestored>` (`restore_file_reporting`, `restore_file_from`), with `ops::uncommitted_paths` and `ops::marked_paths` for the
   question (`crates/ctrlgit-core/src/ops/restore.rs`).
 - **Implemented in**: `crates/ctrlgit-ui/src/app/restore_file.rs`: `restore_file_version`, `restore_commit_file`,
   `take_file_from_branch`, `take_file_pick_items`, `shown_file_version`, `shown_file_path`; the pick answered in
@@ -601,8 +622,12 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   but the one checked out, then tags). Then *Restore File*, only when the file has work no commit holds (changed,
   staged, untracked or ignored, or a folder or file in its way) or is marked Skip Worktree / Assume Unchanged:
   *"Bring '<path>' back as <rev> has it? Its uncommitted changes, staged and unstaged, are replaced. …"*, button
-  *Restore file*.
-- **Reads**: on a thread, before deciding: `uncommitted_paths` (git is asked at the click) and `marked_paths`; then
+  *Restore file*. What else goes is named (*It also replaces 'dir/a.txt/notes.md', which no commit holds.*): what is in a
+  folder that stands where the file goes, its files marked Skip Worktree or Assume Unchanged too, or a file where a folder
+  goes, marked so or not; so also in the question of Compare's restores of several files.
+- **Reads**: on a thread, before deciding: `uncommitted_paths` (git is asked at the click) and `marked_paths`, which on a
+  disk that ignores case look at the file under its other names too, the disk's and the index's (`Readme.txt` of an old
+  commit is `readme.txt` now); then
   `git ls-tree` for the path at `rev` and the guard's plan.
 - **Plan**: `git restore --no-recurse-submodules --source=<rev> --staged --worktree -- :(literal)<path>`; with the bin
   on, what it replaces goes to the bin first.
@@ -617,7 +642,11 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   resolve it, or abort the operation in progress, before restoring it."*; *"'<path>' is a folder in '<rev>', not a
   file."*; *"'<path>' is a submodule in '<rev>': update the submodule instead."*; *"'<rev>' has no file '<path>'."*;
   a Skip Worktree file git would leave, and a folder holding a repository where the file goes, refused before anything
-  is touched (*Nothing was restored…*); *Restore of '<path>' failed: …*. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (the guard's read, `ops::working_tree_preview`, from `prompt_modal::guarded_action`; a read that fails keeps the button off too, *Could not check what the restore would do*) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns *Restore file* off (Compare's restores too).
+  is touched (*Nothing was restored…*); work no commit holds that neither the read nor the question knew of, a file saved
+  while the restore waited behind another action: *Nothing was restored: 'a.txt' has uncommitted changes now, made since
+  you asked. Look at it, then restore again.* (one saved while the bin takes the file is left as saved, and said); *Remove
+  File* where a folder has that name now: *'config' is a folder now, not the file '<rev>' lacks: nothing was removed.*;
+  *Restore of '<path>' failed: …*. With the bin on, where it may refuse (Windows' Recycle Bin; the Trash of macOS and Linux never does), the question first reads what the bin would take (the guard's read, `ops::working_tree_preview`, from `prompt_modal::guarded_action`; a read that fails keeps the button off too, *Could not check what the restore would do*) and, when the bin would not keep it (a drive without a bin, *Remove files immediately*, *NoRecycleFiles*, or the bin's size), says why and turns *Restore file* off (Compare's restores too).
 - **Settings**: `ctrlgit.confirm.discardFiles`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `history.file-history`, `compare.show`, `app.command-palette`.
 - **Tested by**: `tests/restore_file.rs::a_restored_file_is_staged_and_written_as_git_checkout_leaves_it`,
@@ -630,7 +659,16 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   `tests/bin_read.rs::changes_restore_file__the_bin_read_says_its_refusal_before_the_restore`,
   `app/e2e_tests/bin_refusals.rs::changes_restore_file__e2e_a_bin_that_would_not_keep_the_file_is_said_before_the_click`,
   `crates/ctrlgit-core/tests/branch_ops.rs::changes_restore_file__take_file_from_a_branch_beside_a_tag_of_its_name_takes_the_branchs`,
-  `tests/halfway.rs::changes_restore_file__one_that_stops_names_the_files_already_replaced`.
+  `tests/halfway.rs::changes_restore_file__one_that_stops_names_the_files_already_replaced`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_restore_file__refuses_over_a_save_nobody_asked_about`,
+  `saved_meanwhile.rs::changes_restore_file__names_a_marked_file_in_the_folder_it_replaces`,
+  `saved_meanwhile.rs::changes_restore_file__remove_leaves_a_folder_that_has_its_name_now`,
+  `app/e2e_tests/restore.rs::changes_restore_file__e2e_a_folder_restored_names_what_stands_where_a_file_goes`,
+  `app/e2e_tests/restore.rs::changes_restore_file__e2e_a_file_saved_while_the_restore_waits_is_kept`,
+  `crates/ctrlgit-core/tests/names_alike.rs::changes_restore_file__a_name_of_another_case_asks_about_the_file_it_replaces`,
+  `names_alike.rs::changes_restore_file__both_names_of_a_case_only_rename_leave_the_file`,
+  `names_alike.rs::changes_restore_file__a_file_of_another_case_where_the_folder_goes_is_asked_about`,
+  `saved_meanwhile.rs::changes_restore_file__keeps_what_came_where_a_deleted_file_goes`.
 
 Acceptance:
 
@@ -773,7 +811,8 @@ Keeps a file, every file of its extension, or a folder out of the repository's c
   *Directory '/src/'*, *Top Directory '/target/'*; *Add N Selected Files* for a selection; a folder's menu in the tree;
   a nested repository's row.
 - **Plan**: no git: reads `.gitignore`, appends each pattern not already on a line, writes it back (created if
-  missing; CRLF kept when the file uses it).
+  missing; CRLF kept when the file uses it). One the sparse checkout left out of the disk (`git ls-files -v`, only when it
+  is not there) is started from its version in the index.
 - **Thread**: *background*, the repository's job queue.
 - **Danger**: None.
 - **Undo**: none; edit `.gitignore`.
@@ -783,7 +822,8 @@ Keeps a file, every file of its extension, or a folder out of the repository's c
   `app/e2e_tests/changes.rs::e2e_add_extension_and_directory_to_gitignore`,
   `src/ops/tests.rs::gitignore_patterns_name_one_file_literally`,
   `src/ops/tests.rs::test_add_to_gitignore_creates_and_appends`,
-  `src/ops/tests.rs::test_gitignore_options_for_various_paths`.
+  `src/ops/tests.rs::test_gitignore_options_for_various_paths`,
+  `crates/ctrlgit-core/tests/small_losses.rs::changes_add_to_gitignore__keeps_the_lines_of_one_the_sparse_checkout_left_out`.
 
 Acceptance:
 

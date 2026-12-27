@@ -1955,14 +1955,18 @@ fn e2e_a_rebase_moves_the_stacked_branches_unless_settings_say_no() {
                 .expect("the repository's false")
                 .center;
             d.click(this_repository_false);
-            d.run_until("rebase.updateRefs written by its job", |_| {
+            // Never a git reading the file while the job's writes it: Windows can refuse it.
+            d.run_until("rebase.updateRefs written by its job", |app| {
+                app.settings_state.feedback_message.is_some()
+            });
+            assert_eq!(
                 git_stdout(
                     &repo,
                     &["config", "--local", "--default=", "rebase.updateRefs"],
                 )
-                .trim()
-                    == "false"
-            });
+                .trim(),
+                "false"
+            );
             let part1 = git_stdout(&repo, &["rev-parse", "part1"]);
             git(&repo, &["checkout", "-q", "main"]);
             commit("m2.txt", "main moved again");

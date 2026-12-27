@@ -2280,6 +2280,14 @@ fn inspect_raw_versions(content: &str) -> Option<(u32, Option<String>)> {
     Some((schema, app))
 }
 
+/// Whether the JSON object in `content` has a setting of CtrlGit.
+fn has_a_setting(content: &str) -> bool {
+    matches!(
+        serde_json::from_str(content),
+        Ok(serde_json::Value::Object(map)) if map.keys().any(|key| key.starts_with("ctrlgit."))
+    )
+}
+
 pub fn load_config() -> AppConfig {
     load_config_checked().0
 }
@@ -2786,7 +2794,9 @@ pub fn export_config_to_path(config: &AppConfig, path: &Path) -> AppResult<()> {
 
 /// Imports and validates a configuration from a JSON string.
 ///
-/// - Rejects non-object payloads with an error instead of silently resetting settings.
+/// - Rejects non-object payloads with an error instead of silently resetting settings, and an object with
+///   no setting of CtrlGit in it: a `package.json` set every preference back to its default (SETTINGS-7
+///   of the search for lost work).
 /// - Migrates older schema versions (`v1` -> `v2`), preserves unknown future keys, and clamps
 ///   out-of-range values.
 /// - Never takes a secret from the file (the tokens and keys versions before 2026-11-02 wrote
@@ -2802,6 +2812,13 @@ pub fn import_config_from_str(
             "The selected file is not a valid CtrlGit JSON settings object".to_string(),
         ));
     };
+    if !has_a_setting(content) {
+        return Err(AppError::General(
+            "The selected file has no setting of CtrlGit (their names start with 'ctrlgit.'). Nothing was \
+             changed"
+                .to_string(),
+        ));
+    }
 
     let stripped = without_secrets(content);
     let (mut config, had_warnings) = parse_config(stripped.as_deref().unwrap_or(content));
@@ -4134,6 +4151,13 @@ mod tests {
         // Non-JSON or array input is rejected cleanly on import
         assert!(import_config_from_str("not json", None).is_err());
         assert!(import_config_from_str("[1, 2, 3]", None).is_err());
+        // Another program's file: every preference went back to its default.
+        for other in [r#"{"name": "app", "version": "1.0.0"}"#, "{}"] {
+            let error = import_config_from_str(other, None)
+                .expect_err("refused")
+                .to_string();
+            assert!(error.contains("no setting of CtrlGit"), "{error}");
+        }
     }
 
     #[test]

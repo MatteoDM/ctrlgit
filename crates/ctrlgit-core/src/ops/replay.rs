@@ -284,6 +284,10 @@ pub fn reset(root: &str, hash: &str, mode: &str) -> AppResult<()> {
         }
     };
     refuse_but_at_an_applied_step(root, "reset")?;
+    if flag == "--keep" {
+        super::working_tree_guard::refuse_repositories_a_move_deletes(root, hash, false)?;
+        super::sparse::refuse_to_write_over_untracked(root, hash)?;
+    }
     git_exec(root, &["reset", flag, hash])?;
     Ok(())
 }

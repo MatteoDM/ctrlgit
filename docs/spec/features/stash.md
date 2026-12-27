@@ -169,7 +169,9 @@ or from the Stash Changes dialog with a message and the choice of including the 
 - **Thread**: background: the read of what would be deleted on a thread (`read_then_in`), the quick stash in
   `run_git_action_async` (cancellable), the dialog's stash as a queued job of the repository.
 - **Danger**: Confirm, because the reset after the stash deletes ignored files where the last commit has a file, the
-  untracked ones too without *Include untracked*, and the changes of a file marked *Assume Unchanged*: asked only then.
+  untracked ones too without *Include untracked*, the changes of a file marked *Assume Unchanged*, and with *Include
+  untracked* a file whose name git keeps in no stash (`ops::git_refuses_the_name`: `aux.h`, `com1.log` on Windows,
+  `git~1` everywhere), lost with the bin on too, which the question says: asked only then.
   *Stash Anyway* puts those files in the bin first when `ctrlgit.discard.moveToTrash` is on; with *Include untracked*,
   of such a folder only its ignored files (`git ls-files --others --ignored --directory`, a folder all ignored as one;
   file by file when git lists nothing there, a `.gitignore` naming the folder itself): its untracked files go into the
@@ -203,7 +205,10 @@ or from the Stash Changes dialog with a message and the choice of including the 
   `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__is_refused_while_an_operation_is_stopped`,
   `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__asks_nothing_with_no_operation_nor_during_a_bisect`,
   `crates/ctrlgit-core/tests/operation_in_progress.rs::stash_save__of_chosen_files_never_says_that_the_rest_may_be_discarded`,
-  `crates/ctrlgit-core/tests/operation_in_progress.rs::changes_discard_all__refused_leaves_the_series_where_it_was`.
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::changes_discard_all__refused_leaves_the_series_where_it_was`,
+  `crates/ctrlgit-core/tests/names_alike.rs::stash_save__a_file_git_keeps_in_no_stash_is_named_first`,
+  `crates/ctrlgit-core/src/ops/letter_case.rs::stash_save__the_names_git_keeps_in_no_stash`,
+  `app/git_autostash.rs::stash_save__the_question_says_the_bin_takes_no_file_git_refuses_by_name`.
 - **Differs**: the palette offers *Git: Stash Changes…* (and *Git: Stash Staged Changes Only*) while files are in
   conflict with no operation in progress (a stash applied in conflict), which `stash_push_with_options` refuses only once run: the prerequisite is not said before the action
   (`feature-completeness` rule 4), `crates/ctrlgit-ui/src/modals/command_palette.rs:998-1002` has no `has_conflicts`
@@ -297,10 +302,16 @@ Stashes only the files picked in the working changes, in one stash whatever thei
   nothing.
 - **Plan**: `git stash push --include-untracked [-m <message>] -- ':(literal)<path>' …`; past the command-line budget
   the paths go on standard input: `git stash push --include-untracked --pathspec-from-file=- --pathspec-file-nul`.
+  First `git diff --cached --name-status -z --find-renames --diff-filter=R`: a file renamed in the index is one row, by its
+  new name; after the stash, `git restore --source=HEAD --staged --worktree -- <old names>` puts the old ones back; where
+  something else is there now, or where their folder goes, that stays and the deletion is only unstaged (`git reset`). git given the old name too makes the stash, then stops.
 - **Thread**: background, a queued job of the repository.
-- **Danger**: None: a stash of chosen files never deletes files it does not save, and nothing is asked.
+- **Danger**: None: a stash of chosen files never deletes files it does not save, and nothing is asked; one with a file
+  git keeps in no stash is refused (*Nothing was stashed: git keeps no file with a name such as 'aux.h' in a stash, and
+  would delete it without saving it. Leave it out, or rename it.*).
 - **Undo**: not by `undo.undo`; `stash.pop` brings them back.
-- **After**: *Stashed N selected file(s)*.
+- **After**: *Stashed N selected file(s)*; the old file of a rename that can't be put back: *The files are in the stash,
+  but 'a.txt' could not be put back: <error>*.
 - **Refuses**: past what the command lines of git's own commands hold (each path as `:(literal,prefix:0)<path>`): on
   Windows 32,767 characters, about 260 files whose paths have 100 characters; with `ARG_MAX`, about 12,000 on Linux
   and 6,000 on macOS: "Nothing was stashed: N files are more than git can stash by name, as the commands git runs for them could not
@@ -310,7 +321,10 @@ Stashes only the files picked in the working changes, in one stash whatever thei
   `ctrlgit-core/tests/test_stash_ops.rs::a_stash_of_1500_selected_files_is_one_stash_with_a_short_command_line`,
   `ctrlgit-core/src/ops/stash.rs::stash_save_files__fits_each_systems_command_line`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_save_files__refuses_26000_files_before_anything_is_done`,
-  `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`.
+  `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`,
+  `crates/ctrlgit-core/tests/small_losses.rs::stash_save_files__a_renamed_file_leaves_the_old_one_as_committed`,
+  `small_losses.rs::stash_save_files__what_is_at_the_old_name_now_stays`,
+  `small_losses.rs::stash_save_files__what_is_where_the_old_name_goes_stays`.
 
 Acceptance:
 
@@ -369,7 +383,8 @@ Brings a stash's changes back into the working tree and keeps it in the list.
   `ctrlgit-core/tests/test_stash_ops.rs::a_stash_apply_is_not_remembered_over_the_users_own_files`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_apply__a_conflict_says_the_stash_stays_and_nothing_to_continue_or_abort`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_apply__a_conflict_in_another_repository_names_it_without_continue_or_abort`,
-  `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_apply__the_stash_picked_is_applied_or_popped_where_it_is_now`.
+  `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_apply__the_stash_picked_is_applied_or_popped_where_it_is_now`,
+  `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::stash_apply__in_a_sparse_checkout_refuses_over_a_file_taken_out_of_the_index`.
 
 Acceptance:
 

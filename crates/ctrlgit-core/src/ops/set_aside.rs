@@ -944,7 +944,7 @@ fn tracked_in(root: &str, commit: &str, paths: &[&String]) -> AppResult<HashSet<
 /// case-only rename leaves the folder `Docs` on disk while anything untracked keeps it there,
 /// and the tracked `docs/guide.md` is the file found at `Docs/guide.md`. Each path found maps to
 /// the index's own spelling of it.
-fn tracked_among(root: &str, paths: &[String]) -> AppResult<HashMap<String, String>> {
+pub(super) fn tracked_among(root: &str, paths: &[String]) -> AppResult<HashMap<String, String>> {
     if let Ok(tracked) = crate::git::inproc_state::index_tracks(root, paths) {
         return Ok(tracked);
     }
@@ -979,7 +979,7 @@ fn tracked_at(tracked: &HashMap<String, String>, disk: &mut Disk, path: &str) ->
 }
 
 /// What the working tree holds, read once per folder.
-struct Disk<'a> {
+pub(super) struct Disk<'a> {
     top: &'a Path,
     /// Folder (from the top, "" for the top) → the names in it; `None` when it is no plain
     /// folder (missing, a symbolic link, a nested repository or submodule).
@@ -987,7 +987,7 @@ struct Disk<'a> {
 }
 
 impl<'a> Disk<'a> {
-    fn new(top: &'a Path) -> Self {
+    pub(super) fn new(top: &'a Path) -> Self {
         Self {
             top,
             folders: HashMap::new(),
@@ -1014,6 +1014,31 @@ impl<'a> Disk<'a> {
                     .then_some(names)
             })
             .as_ref()
+    }
+
+    /// The name the disk has for what it finds at `path`: another case of it, where the disk ignores
+    /// case. `None` when nothing is there, or below a link or a repository of its own.
+    pub(super) fn spelling(&mut self, path: &str) -> Option<String> {
+        std::fs::symlink_metadata(self.top.join(path)).ok()?;
+        let mut found = String::new();
+        for part in path.split('/') {
+            let names = self.names_in(&found)?;
+            let name = if names.contains(std::ffi::OsStr::new(part)) {
+                part.to_string()
+            } else {
+                let wanted = part.to_lowercase();
+                names
+                    .iter()
+                    .filter_map(|name| name.to_str())
+                    .find(|name| name.to_lowercase() == wanted)?
+                    .to_string()
+            };
+            if !found.is_empty() {
+                found.push('/');
+            }
+            found.push_str(&name);
+        }
+        Some(found)
     }
 
     /// Whether `path` is a file or a symbolic link on disk under that exact name, with plain

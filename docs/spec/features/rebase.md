@@ -74,7 +74,8 @@ Replays the commits of the branch checked out on top of another branch or a comm
   `tests/stacked_branches.rs::a_branch_checked_out_in_another_worktree_stays`,
   `app/e2e_tests/autostash_config.rs::e2e_the_graph_menu_merge_rebase_and_fast_forward_with_autostash_ask_first`,
   `tests/ops_workflows_e2e.rs::rebase_abort_continue_and_worktree_lifecycle_are_end_to_end`,
-  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_banner__nothing_else_starts_while_an_operation_is_stopped`.
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_banner__nothing_else_starts_while_an_operation_is_stopped`,
+  `crates/ctrlgit-core/tests/rebase_untracked_in_the_way.rs::rebase_onto__is_refused_while_an_empty_cherry_pick_is_stopped`.
 
 Acceptance:
 

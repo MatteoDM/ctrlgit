@@ -69,7 +69,7 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 | 2 | Un'azione interrotta a metà rimette le modifiche, o dice dove sono | a sé | L | fatta: 25/12/2026, vedi sotto e [`STUDIO_FASE2_0.36.md`](STUDIO_FASE2_0.36.md) |
 | 3 | Chi scarta o riscrive si ferma se non ha potuto leggere | R2 | M | fatta: 26/12/2026, vedi sotto |
 | 4 | Lo stage di righe non cambia un byte che non hai scelto | a sé | L | fatta: 27/12/2026, vedi sotto e [`STUDIO_FASE4_0.36.md`](STUDIO_FASE4_0.36.md) |
-| 5 | Le perdite che nessuno guarda e nessuna decisione copre | R5 | M–L | da fare |
+| 5 | Le perdite che nessuno guarda e nessuna decisione copre | R5 | L | fatta: 27/12/2026, vedi sotto e [`STUDIO_FASE5_0.36.md`](STUDIO_FASE5_0.36.md) |
 
 **Fase 1, operazione in corso.**
 - *Oggi*: *Stash*, *Reset* e *Unstage All* chiudono un merge senza dirlo; *Skip* a una fermata *Edit* butta le modifiche e tiene il
@@ -147,6 +147,17 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
   *Remove File* tolgono più di ciò che nominano. Con lo sparse checkout acceso, merge, fast-forward, pull, rebase, cherry-pick,
   bisect, *Reset Local* e *stash apply* scrivono sopra un file non tracciato (checkout, *Undo* e *Redo* sono già nella 0.35).
 - *Dopo*: ognuna rifiuta, o nomina ciò che va via. Dopo il Cestino nessun `clean` dei file non tracciati.
+- *Fatta il 27/12/2026* nei sette passi dello studio: chiusi 34 dei 35 difetti della riga 5 dell'appendice; CINQUEB-4 e un pezzo di
+  CINQUEB-3 sono in roadmap, CINQUEB-5 fra i casi di sicurezza. Decisioni di Matteo:
+  - il fetch **automatico** non cancella mai ciò che esiste solo qui; *Fetch* e *Pull* chiesti dall'utente seguono le impostazioni di git;
+  - un file salvato mentre *Discard all* lavora resta com'è, ed è nominato alla fine;
+  - la pulizia LFS chiede prima al server, e senza risposta non cancella niente. Con un remoto su disco, un agente di trasferimento
+    proprio o un git-lfs prima della 3.5 è rifiutata, con il motivo.
+  E dal lavoro: nello sparse checkout si rifiuta dove git rifiuta altrove, seguendo la serie passo per passo; se due nomi sono lo stesso
+  file lo dice il disco, non `core.ignoreCase`.
+  I guardiani sono `crates/ctrlgit-core/tests/other_ways_to_lose.rs` (i comandi che scrivono per un'altra strada, quelli che tolgono
+  riferimenti, i file che CtrlGit cancella da sé, ognuno con il suo motivo) e il confronto generato in `sparse_writes_over_nothing.rs`.
+  I resti sono in roadmap.
 
 ## Blocco A2: il resto di ciò che si perde
 

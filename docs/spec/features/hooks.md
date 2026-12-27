@@ -173,7 +173,8 @@ palette, only where it was refused.
   `app/e2e_tests/hooks.rs::e2e_a_rebase_refused_by_pre_rebase_is_retried_without_hooks`,
   `app/e2e_tests/hooks.rs::e2e_a_pull_refused_by_pre_rebase_is_retried_with_every_hook_off`,
   `app/e2e_tests/hooks.rs::e2e_a_rebase_retry_never_rebases_a_branch_checked_out_since`,
-  `app/e2e_tests/hooks.rs::e2e_a_hooks_retry_is_in_the_palette`.
+  `app/e2e_tests/hooks.rs::e2e_a_hooks_retry_is_in_the_palette`,
+  `crates/ctrlgit-core/tests/lfs_ops.rs::hooks_retry_without_hooks__knows_the_lfs_patterns_of_a_folder`.
 
 Acceptance:
 

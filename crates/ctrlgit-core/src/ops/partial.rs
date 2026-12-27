@@ -318,6 +318,13 @@ pub(crate) fn checkout_step(
         super::working_tree_guard::refuse_repositories_a_move_deletes(root, target, branch_first)?;
         let (target, _) = super::working_tree_guard::moves_to(root, target, branch_first);
         super::sparse::refuse_to_write_over_untracked(root, &target)?;
+    } else if args.first() == Some(&"bisect") && updates_submodules(root) {
+        // git picks the commit, and moves the submodules too.
+        for step in crate::over_repositories::steps_of(Path::new(root), args, 0, None, false) {
+            if let crate::over_repositories::Taken::Move { to } = step {
+                super::submodule::refuse_what_a_recursive_move_deletes(root, &to)?;
+            }
+        }
     }
     let (stdout, stderr) = match crate::git::exec::git_exec_env_with_stderr(root, args, envs) {
         Ok(output) => output,

@@ -137,6 +137,64 @@ and stops if the section is missing.
   changes are also in the files: what was saved is whole only in the stash.
 - **Abort is no longer stuck** when a filter of the repository fails on a file: the question says that what would be lost is
   not known, and leaves the choice.
+- **A fetch no longer deletes a tag, a note or a branch that is only here.** With *Auto-Prune* on, as it is from the start, and
+  `fetch.pruneTags` in your Git settings, or a remote that also fetches tags, notes or branches of yours, every fetch, the one
+  every few minutes too, deleted those never pushed and said nothing. CtrlGit now asks Git to forget only the remote branches the
+  remote no longer has, in the submodules too; *Prune Stale Branches* and *Prune All Remotes* do the same. What your own
+  `fetch.prune` says still counts for a fetch or a pull you ask for, never for the background one.
+- **Work in a submodule no longer goes away with an action on the repository around it.** With `submodule.recurse=true` in the
+  Git settings, a merge or a pull Git refused, *Abort* and *Skip* took every submodule back to its last commit, with the
+  uncommitted changes in it, and said nothing: they now leave the submodules alone. A checkout, *Reset Local to Here*, *Undo* or
+  a bisect that would move a submodule over such changes is refused, and names the files.
+- **Files put by hand in the folder of a submodule that is not checked out are kept.** Where the branch has a file there Git deletes
+  the folder, and no list ever showed them: a checkout, a merge, a pull, a rebase, a cherry-pick or a *Pop* is now refused, and
+  names them. So is a checkout over a repository made with `git init` in a folder of tracked files, over a submodule whose name is
+  not UTF-8 (Linux), and an *Update Submodule* that rebases over a repository inside it.
+- **Deleting a submodule in conflict looks in the submodules inside it too**: files they ignore, or marked *Assume Unchanged*,
+  went with it.
+- **A file saved while a discard or a Hard Reset runs is no longer lost.** While the bin takes many files, for seconds on Windows,
+  what an editor saved in the meantime was written over and in no bin. *Discard* now leaves such a file as saved, and names it; *Hard
+  Reset* sends it to the bin with the others. A *Restore* that waited behind another action no longer writes over a file saved
+  since: it is refused, and says so.
+- **A file in place of a folder you deleted by hand** (`d`, where the commit has `d/x`) goes to the bin with a *Hard Reset*, and its
+  question names it, also where the folder had a new file staged, a file marked *Assume Unchanged* or a submodule: Git deletes it
+  to make the folder again. So with *Discard* of its row, and with *Restore This Version* where the file itself is marked, whose changes
+  Git does not list. Where the folder's files are marked *Skip Worktree*, or left out by a sparse checkout, the discard no longer stops
+  halfway, with the other files in the bin and not put back.
+- **Restoring a file names all it replaces.** Where the file goes there may be a folder now: the files in it marked *Assume
+  Unchanged* or *Skip Worktree* went with no question and in no bin, and *Restore Folder* did not name what was in such a folder.
+  *Remove File, as Before This Commit* took a whole folder out when one has that name now: it is refused.
+- **Discarding a file added with `git add -N`** takes it away, as *Discard All* does. It emptied the file, and the status bar said
+  *Not discarded*.
+- **In a sparse checkout, a file you have not added is no longer written over.** Git refuses that everywhere else, and there it
+  writes over the file and says nothing. CtrlGit refused it for a checkout, *Undo* and *Redo*; it now does for a merge, a
+  fast-forward, a pull, a rebase, a cherry-pick, a revert, a bisect, *Reset Local to Here*, a stash put back and *Apply as Commit*
+  too, in Git's own words.
+- **Turning a sparse checkout on** no longer deletes the changes of a file marked *Skip Worktree* in a folder left out: it is
+  refused, and names the file. A sparse checkout whose patterns were written by hand is no longer taken for one of folders, which
+  *Apply* wrote over: the window says that applying switches it.
+- **Apply Patch** no longer writes over a file that is not tracked, or that has changes you have not staged, where the patch renames
+  another one: it is refused. *Test Patch Cleanliness* says the same, and no longer puts back on disk a file you deleted or renamed
+  by hand.
+- **A file whose name changed only by case, on Windows and macOS.** Restoring the version from before the rename (`Readme.txt`, now
+  `readme.txt`) replaced the changes of today's file without a question and without the bin: it asks and bins now. *Discard All*,
+  *Hard Reset* and a discard of the two rows count it as one file, where the bin took it and then stopped on its other name.
+- **A branch or a tag whose name differs only by case from one that is there** is refused, on Windows and macOS: Git takes it when
+  the first is packed, as after a clone, and deleting one of the two could then delete both. Renaming `feat` to `Feat` still works.
+- **Stash** names the files Git keeps in no stash for their name (`aux.h`, `com1.log` on Windows; `git~1` everywhere) before it
+  deletes them; a stash of chosen files and a checkout that would stash your changes are refused over one.
+- **Discard** of a file such as `odd.`, which Windows reads as `odd`, is refused: with the bin off Git deleted `odd` instead.
+- **Pruning the Git LFS cache** asks the server for each file before deleting the copy here, and keeps those it does not have: a
+  prune deleted the only copy of files in commits no branch reaches, such as the one *Undo* would bring back or those of a
+  worktree on no branch. Without an answer it deletes nothing. It is refused, and says why, with Git LFS before 3.5 and with a
+  remote in a folder, which Git LFS deletes for without looking.
+- **Push without hooks** uploads the Git LFS files first also when only a folder's `.gitattributes` names them.
+- **Quick Stash File** and **Stash File…** on a renamed file put the old file back as committed: it stayed deleted and staged, so
+  neither file was on disk and the next commit deleted it. The stash brings the rename back.
+- **Cancel** of a clone takes away only what Git wrote: a file you put in the folder meanwhile stays, and the message names it.
+- **Add to .gitignore** and **Track with Git LFS** keep the other lines of the file when a sparse checkout left it out of the disk.
+- **Import Settings** refuses a JSON file with no setting of CtrlGit in it, such as a `package.json`, which set every preference
+  back to its default.
 
 ## [0.35.0] - 2026-12-25
 

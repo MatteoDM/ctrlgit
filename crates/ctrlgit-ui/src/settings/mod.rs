@@ -219,7 +219,7 @@ impl LfsAction {
             Self::Install => ops::lfs_install(root)
                 .map(|_| "Initialized Git LFS in repository".to_string())
                 .map_err(|e| format!("LFS init failed: {e}")),
-            Self::Prune(days) => ops::lfs_prune(root, *days)
+            Self::Prune(days) => ops::lfs_prune(root, *days, false)
                 .map(|out| {
                     said(
                         out,

@@ -3,15 +3,14 @@
 use super::*;
 
 /// `git fetch --all`; with `prune` (the Auto-Prune setting) `--prune` too, removing the
-/// remote-tracking branches whose branch is gone from the remote. Without it git's own
+/// remote-tracking branches whose branch is gone from the remote, and never a tag, a note or a branch
+/// that is only here ([`Pruning`]). Without it git's own
 /// `fetch.prune` / `remote.<name>.prune` decide. Then in the submodules whose commits changed
 /// ([`with_submodules`]); returns those left out.
 pub fn fetch(root: &str, prune: bool) -> AppResult<NotEntered> {
-    let mut args = vec!["fetch", "--all"];
-    if prune {
-        args.push("--prune");
-    }
-    let (fetched, left) = with_submodules(root, prune_too(prune), || {
+    let pruning = Pruning::of(root, prune, None);
+    let args = pruning.given_to(&["fetch", "--all"]);
+    let (fetched, left) = with_submodules(root, prune, || {
         let fetched = git_exec(root, &args);
         // What the remotes have: a tag deleted here shows as theirs (until a fetch follows it
         // again).
@@ -19,11 +18,6 @@ pub fn fetch(root: &str, prune: bool) -> AppResult<NotEntered> {
         fetched
     });
     fetched.map(|_| left)
-}
-
-/// The options of a fetch that git passes on to those in the submodules.
-fn prune_too(prune: bool) -> &'static [&'static str] {
-    if prune { &["--prune"] } else { &[] }
 }
 
 /// After `git fetch --all`: the tag lists of the remotes that answered. When a remote failed
@@ -126,24 +120,23 @@ fn pull_remote(root: &str) -> String {
 /// Nothing may ask the user — not CtrlGit's dialog, not ssh, not a credential manager: a remote
 /// that needs an answer fails instead, and the user's next fetch or pull asks. `FETCH_HEAD` is not written, so a fetch that brings nothing new leaves the
 /// repository untouched and does not trigger a refresh.
-/// `prune` as for [`fetch`].
+/// `prune` as for [`fetch`]; nobody asked for this fetch, so it deletes nothing that is only here,
+/// even where git's own settings say so ([`Pruning::in_background`]).
 ///
 /// Never inside the submodules (`-c fetch.recurseSubmodules=false`, over `submodule.recurse`
 /// too): a fetch there runs with the submodule's own settings and hooks, which nobody asked
 /// for in the background. Their commits come with the user's own Fetch or Pull (review of the
 /// 0.34, decision of 20/12/2026).
 pub fn fetch_in_background(root: &str, prune: bool) -> AppResult<()> {
-    let mut args = vec![
+    let pruning = Pruning::in_background(root, prune);
+    let args = pruning.given_to(&[
         "-c",
         "fetch.recurseSubmodules=false",
         "fetch",
         "--all",
         "--no-write-fetch-head",
         "--quiet",
-    ];
-    if prune {
-        args.push("--prune");
-    }
+    ]);
     let fetched = crate::git::exec::git_exec_without_prompts(root, &args);
     // Also when a remote could not be fetched (one that asks for a password, one offline): the
     // others' lists are read, and that one keeps its last (the 0.33 plan, phase 4).
@@ -866,9 +859,16 @@ pub fn git_autostash_asked(
 /// `git pull`, as `mode` and `options` say; returns the submodules it did not fetch in
 /// ([`with_submodules`]).
 pub fn pull(root: &str, mode: PullMode, options: PullOptions) -> AppResult<NotEntered> {
-    let args = pull_args(root, mode, options);
     let remote = pull_remote(root);
-    run_pull(root, mode, options, &args, &remote, None)
+    let pruning = Pruning::of(root, options.prune, Some(&remote));
+    let auto_prune = options.prune;
+    let options = PullOptions {
+        prune: pruning.option.is_some(),
+        ..options
+    };
+    let args = pull_args(root, mode, options);
+    let pruned = (&pruning, auto_prune);
+    run_pull(root, mode, options, &args, &remote, None, pruned)
 }
 
 /// Runs the `git pull` of `args` from `remote`, then fetches in the submodules whose commits
@@ -889,6 +889,7 @@ fn run_pull(
     args: &[String],
     remote: &str,
     from: Option<(&str, &str)>,
+    (pruning, auto_prune): (&Pruning, bool),
 ) -> AppResult<NotEntered> {
     refuse_during_an_operation(root, "pull")?;
     let top = Path::new(root);
@@ -901,6 +902,8 @@ fn run_pull(
     };
     let in_steps = crate::trust_nested::has_nested(top)
         || crate::over_repositories::has_some(top)
+        // git alone writes over an untracked file there: looked at once fetched.
+        || super::sparse::is_sparse(root)
         || may_cost();
     let updates = in_steps && updates_submodules(root);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -909,7 +912,7 @@ fn run_pull(
     let was_at = tip();
     let mut rebased = false;
     let mut done = false;
-    let (pulled, left) = with_submodules(root, prune_too(options.prune), || {
+    let (pulled, left) = with_submodules(root, auto_prune, || {
         let words = ("Pulled", "pulled");
         let pulled =
             super::hidden_autostash::with_the_changes_back(root, words, "FETCH_HEAD", || {
@@ -920,9 +923,12 @@ fn run_pull(
                         args: &args,
                         from,
                         updates,
+                        settings: &pruning.settings,
                     };
                     super::pull_steps::pull_in_steps(root, how, &mut rebased)
                 } else {
+                    let settings = pruning.settings.iter().map(String::as_str);
+                    let args: Vec<&str> = settings.chain(args.iter().copied()).collect();
                     git_exec(root, &args)
                 }
             });
@@ -997,6 +1003,12 @@ pub fn pull_from(
             "'{remote} {branch}' is not a remote branch."
         )));
     }
+    let pruning = Pruning::of(root, options.prune, Some(remote));
+    let auto_prune = options.prune;
+    let options = PullOptions {
+        prune: pruning.option.is_some(),
+        ..options
+    };
     let mut args = pull_args(root, mode, options);
     args.push(remote.to_string());
     // The remote's branch in full: `git pull origin b` fetches a tag `b` when the remote has
@@ -1008,7 +1020,8 @@ pub fn pull_from(
         format!("refs/heads/{branch}")
     });
     let from = args.last().cloned().unwrap_or_default();
-    run_pull(root, mode, options, &args, remote, Some((remote, &from)))
+    let (from, pruned) = (Some((remote, from.as_str())), (&pruning, auto_prune));
+    run_pull(root, mode, options, &args, remote, from, pruned)
 }
 
 /// Whether a failed `git push` is git refusing to guess where to push: with `push.default`
@@ -2520,14 +2533,15 @@ pub fn remove_remote(root: &str, name: &str) -> AppResult<()> {
     Ok(())
 }
 
-/// Prunes stale remote-tracking branches: `git remote prune <name>`.
+/// Prunes stale remote-tracking branches, and nothing else: `git remote prune <name>`
+/// ([`super::prune::stale_branches`]).
 pub fn prune_remote(root: &str, name: &str) -> AppResult<String> {
     not_an_option(name, "remote")?;
     let name = name.trim();
     if name.is_empty() {
         return Err(AppError::General("Remote name cannot be empty".to_string()));
     }
-    git_exec(root, &["remote", "prune", name])
+    super::prune::stale_branches(root, &[name])
 }
 
 /// Fetches a specific remote, optionally pruning stale branches:
@@ -2539,12 +2553,9 @@ pub fn fetch_remote_named(root: &str, name: &str, prune: bool) -> AppResult<NotE
     if name.is_empty() {
         return Err(AppError::General("Remote name cannot be empty".to_string()));
     }
-    let mut args = vec!["fetch"];
-    if prune {
-        args.push("--prune");
-    }
-    args.push(name);
-    let (fetched, left) = with_submodules(root, prune_too(prune), || git_exec(root, &args));
+    let pruning = Pruning::of(root, prune, Some(name));
+    let args = pruning.given_to(&["fetch", name]);
+    let (fetched, left) = with_submodules(root, prune, || git_exec(root, &args));
     fetched?;
     // Its tag list too, as a fetch of every remote reads theirs: *Delete Tag* then knows what
     // it has (the targeted review of 0.33, minor 5). An unreachable remote keeps its last list.
@@ -2563,9 +2574,7 @@ pub fn prune_all_remotes(root: &str) -> AppResult<String> {
     if remotes.is_empty() {
         return Ok("No remote is configured".to_string());
     }
-    let mut args = vec!["remote", "prune"];
-    args.extend(remotes);
-    let out = git_exec(root, &args)?;
+    let out = super::prune::stale_branches(root, &remotes)?;
     let pruned: Vec<&str> = out.lines().filter(|l| l.contains("[pruned]")).collect();
     Ok(match pruned.len() {
         0 => "No stale remote branches to prune".to_string(),

@@ -26,6 +26,7 @@ mod in_progress;
 mod index;
 mod init;
 mod leaving;
+mod letter_case;
 mod lfs;
 mod line_history;
 mod lost;
@@ -36,6 +37,7 @@ mod patch;
 mod permissions;
 mod picked_lines;
 mod preview;
+mod prune;
 mod pull_steps;
 mod range_diff;
 mod refused_merge;
@@ -45,6 +47,7 @@ mod restore;
 mod reword;
 mod set_aside;
 mod sparse;
+pub(crate) mod sparse_untracked;
 mod speedups;
 mod stash;
 mod submodule;
@@ -71,6 +74,8 @@ pub use history::*;
 pub use in_progress::*;
 pub use index::*;
 pub use init::*;
+pub(crate) use letter_case::refs_ignore_case;
+pub use letter_case::{git_refuses_the_name, taken_in_another_case, twin_sentence};
 pub use lfs::*;
 pub use line_history::*;
 pub use lost::*;
@@ -80,6 +85,7 @@ pub use partial::*;
 pub use patch::*;
 pub use picked_lines::*;
 pub use preview::*;
+pub(crate) use prune::{Pruning, RemoteFetch};
 pub use range_diff::*;
 pub use remote::*;
 pub use replay::*;
@@ -97,8 +103,8 @@ pub use tag::*;
 pub use tools::*;
 pub use undo::*;
 pub(crate) use working_tree_guard::{
-    holds_a_repository_in, refuse_repositories_a_fast_forward_deletes, refuse_repositories_deleted,
-    repositories_deleted,
+    deleted_for_a_file, holds_something_in, refuse_repositories_a_fast_forward_deletes,
+    refuse_repositories_deleted, repositories_a_move_deletes,
 };
 pub use working_tree_preview::*;
 pub use worktree::*;

@@ -251,7 +251,10 @@ commands.
   <paths>`, `checkout-index`, `rm`, `stash push`, `submodule update`, `reset --hard`, a move to the bin) is written in
   `ops/working_tree_guard.rs`, which reads first what it must keep and says what goes. *Source:
   `docs/ARCHITECTURE.md` §5.3.* *Enforced: `cargo test -p ctrlgit-core --test working_tree_rewrites`
-  (`only_the_guard_throws_away_or_rewrites_the_working_tree`).*
+  (`only_the_guard_throws_away_or_rewrites_the_working_tree`).* The commands that write over files by another road
+  (`reset --keep`, `read-tree`, `apply --3way`, `sparse-checkout`, a stash put back, `am`), those that delete references
+  or objects (`--prune`, `remote prune`, `lfs prune`) and the files CtrlGit deletes itself (`remove_file`,
+  `remove_dir_all`) are each listed with what keeps the user's work. *Enforced: `--test other_ways_to_lose`.*
 - **R9.6** The git versions CtrlGit depends on are named constants: `RECOMMENDED_GIT` (2.39, the oldest tested),
   `UPDATE_REFS_GIT` and `MERGE_TREE_GIT` (2.38), `MERGE_TREE_TREES_GIT` (2.45), `PULL_AUTOSTASH_GIT` (2.51),
   `MAINTENANCE_GIT` (2.30). An older git runs with a warning, never a block; what it lacks fails with a sentence naming

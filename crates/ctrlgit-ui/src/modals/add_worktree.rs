@@ -21,6 +21,8 @@ pub struct AddWorktreeForm {
     /// Clone the submodules of the new worktree; `None` when the repository has none.
     pub init_submodules: Option<bool>,
     pub local_branches: Vec<String>,
+    /// `RepoState::refs_ignore_case`: a new branch can't differ from one there only by case.
+    pub refs_ignore_case: bool,
     pub remote_branches: Vec<String>,
     pub tags: Vec<String>,
     /// Branches checked out in a worktree, with its folder: git refuses them a second time.
@@ -148,6 +150,15 @@ impl AddWorktreeForm {
             return Some("Choose the branch, tag or commit to check out".to_string());
         }
         if !new_branch.is_empty() {
+            if self.refs_ignore_case
+                && let Some(other) = ctrlgit_core::ops::taken_in_another_case(
+                    new_branch,
+                    self.local_branches.iter().map(String::as_str),
+                )
+            {
+                let why = ctrlgit_core::ops::twin_sentence("branch", new_branch, other);
+                return Some(format!("A{}", &why[1..]));
+            }
             return self
                 .local_branches
                 .iter()
@@ -420,6 +431,20 @@ mod tests {
             repo_root: "/src/app".into(),
             ..Default::default()
         }
+    }
+
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn worktree_add__a_new_branch_of_another_case_is_refused_where_the_disk_ignores_it() {
+        let mut form = form();
+        form.new_branch = "Topic".into();
+        assert_eq!(form.problem(), None);
+        form.refs_ignore_case = true;
+        let problem = form.problem().expect("refused");
+        assert!(
+            problem.starts_with("A branch named 'topic' exists"),
+            "{problem}"
+        );
     }
 
     #[test]

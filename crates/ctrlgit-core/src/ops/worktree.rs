@@ -42,6 +42,7 @@ pub fn worktree_add(
     };
     let mut args = vec!["worktree", "add"];
     if let Some(branch) = new_branch {
+        super::letter_case::refuse_taken_in_another_case(root, "refs/heads/", branch, None)?;
         args.extend(["-b", branch]);
     }
     args.extend([path, reference]);

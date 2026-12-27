@@ -1039,6 +1039,7 @@ fn assemble_repo_state_with_status(
         tags_on_remotes: remote_tags.on_remotes,
         remote_tag_lists_read: remote_tags.read,
         tags: parsed_refs.tags,
+        refs_ignore_case: crate::ops::refs_ignore_case(root),
         stashes,
         worktrees,
         worktrees_error,

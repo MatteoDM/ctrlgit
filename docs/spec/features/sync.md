@@ -17,7 +17,10 @@ Brings every remote's branches and tags up to date without touching the local br
 - **Entry points**: the action bar's **Fetch** (when its arrow is set to *Fetch All*); *Repository → Fetch All
   Remotes*; the palette.
 - **Commands**: `PaletteCommand::Fetch` (*Git: Fetch All Remotes*).
-- **Plan**: `git fetch --all [--prune]` (`--prune` while `ctrlgit.fetch.autoPrune` is on), then `git ls-remote --tags
+- **Plan**: `git fetch --all [--prune]` (`--prune` while `ctrlgit.fetch.autoPrune` is on, and only for what is under
+  `refs/remotes/`: a remote whose `remote.<name>.fetch` also writes tags, notes or branches of this repository is left to
+  git's own settings, the others then get `-c remote.<name>.prune=true` in its place; with `fetch.pruneTags`,
+  `-c remote.<name>.pruneTags=false`, but where git's own settings prune), then `git ls-remote --tags
   <remote>` for each remote, for `tag.remote-tags`: also when the fetch failed for one remote (*could not fetch
   <remote>*, or *could not fetch '<remote>' (exit code: <n>)* with `fetch.parallel`: the others' lists are read, that one keeps its last list and is not asked again); none when the fetch
   failed without naming a remote (the only one could not be reached), or was cancelled. Then **the submodules** whose
@@ -25,10 +28,12 @@ Brings every remote's branches and tags up to date without touching the local br
   `submodule.<name>.fetchRecurseSubmodules`, `submodule.<name>.active`, `submodule.fetchJobs`; one not checked out in
   its clone, a commit on no branch by its id, those inside a submodule too): git fetches the repository alone (`-c
   fetch.recurseSubmodules=false`, given to every fetch of CtrlGit and not shown in the Git Console), then CtrlGit runs
-  `git fetch [--prune]` in each of them, unless `repo.trust` found that it runs commands (`ops::submodule_fetch`). In a repository
-  the user trusts, git does it all by itself.
+  `git fetch [--prune]` in each of them, as its own remotes allow, unless `repo.trust` found that it runs commands (`ops::submodule_fetch`). In a repository
+  the user trusts, git does it all by itself, with no `--prune` where a submodule's fetch writes more than remote
+  branches.
 - **Thread**: background, as a git action (*Fetch all remotes*); cancellable (`sync.cancel`).
-- **Danger**: None: only remote branches and tags move; with prune, the remote branches the remote no longer has go.
+- **Danger**: None: only remote branches and tags move; with prune, the remote branches the remote no longer has go, and
+  nothing that is only here (`ops::prune`).
 - **Undo**: nothing to undo.
 - **After**: *Fetch all remotes completed*; the ahead/behind counts and the remote tags are read again
   (not those of a remote with `skipFetchAll`, which git skips too). A submodule whose folder was a repository with commands
@@ -47,7 +52,11 @@ Brings every remote's branches and tags up to date without touching the local br
   `refresh_ops.rs::tag_remote_tags__a_fetch_failing_for_one_remote_still_lists_the_others`,
   `refresh_ops.rs::tag_remote_tags__a_parallel_fetch_failing_for_one_remote_still_lists_the_others`,
   `refresh_ops.rs::tag_remote_tags__a_fetch_of_an_unreachable_only_remote_lists_nothing`,
-  `ordinary_submodules.rs::sync_fetch__brings_what_git_brings_of_ordinary_submodules`.
+  `ordinary_submodules.rs::sync_fetch__brings_what_git_brings_of_ordinary_submodules`,
+  `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::sync_fetch__keeps_what_exists_only_here`,
+  `fetch_keeps_what_is_only_here.rs::sync_fetch__a_fetch_asked_for_follows_the_users_own_settings`,
+  `fetch_keeps_what_is_only_here.rs::sync_fetch__a_remote_that_fetches_tags_does_not_stop_the_others_pruning`,
+  `fetch_keeps_what_is_only_here.rs::sync_fetch__keeps_what_exists_only_in_a_submodule`.
 
 Acceptance:
 
@@ -55,6 +64,8 @@ Acceptance:
       completed*.
 - [ ] With auto-prune off a branch deleted on the remote keeps its `refs/remotes/origin/<b>`.
 - [ ] No local branch moves.
+- [ ] With auto-prune on and `fetch.pruneTags=true`, or a remote that fetches `refs/tags/*`, `refs/notes/*` or branches of this
+      repository, a tag, a note and a branch never pushed are still there after the fetch.
 - [ ] Without a remote the command is dimmed with "This repository has no remote".
 - [ ] After a fetch that brings a commit recording a new commit of the submodule `lib`, `lib` has that commit.
 
@@ -73,8 +84,9 @@ current; it never asks anything.
   in the repository, no Performance Report measures (the fetch runs when it ends), and it has a remote. Only the
   repository shown is fetched.
 - **Reads**: an `Instant` per frame, no git and no file.
-- **Plan**: `git -c fetch.recurseSubmodules=false fetch --all --no-write-fetch-head --quiet [--prune]`, with git's
-  prompts off: the background fetch never fetches inside submodules (over `submodule.recurse` and
+- **Plan**: `git -c fetch.recurseSubmodules=false fetch --all --no-write-fetch-head --quiet [--prune]`, pruning as
+  `sync.fetch`, but nothing that is only here even where git's own settings say so (`-c remote.<name>.prune=false`:
+  nobody asked for this fetch; Matteo, 27/12/2026), with git's prompts off: the background fetch never fetches inside submodules (over `submodule.recurse` and
   `fetch.recurseSubmodules`), so a submodule's own settings and hooks never run unasked; its commits come with *Update
   Submodule* (`submodule.update`) or the user's own Fetch or Pull (`sync.fetch`, `sync.pull`); then `git ls-remote
   --tags <remote>` for each remote (`tag.remote-tags`), also when the fetch failed for one of them, as `sync.fetch`
@@ -101,12 +113,15 @@ current; it never asks anything.
   `refresh_ops.rs::tag_remote_tags__a_background_fetch_failing_for_one_remote_still_lists_the_others`,
   `e2e_tests/remote_tags.rs::tag_delete__a_tag_deleted_from_the_graph_stays_as_the_remotes_after_a_failed_background_fetch`,
   `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::sync_background_fetch__a_fetch_of_the_repository_left_keeps_it_busy_and_not_the_one_shown`,
-  `crates/ctrlgit-core/tests/refresh_ops.rs::sync_background_fetch__never_fetches_inside_a_submodule`.
+  `crates/ctrlgit-core/tests/refresh_ops.rs::sync_background_fetch__never_fetches_inside_a_submodule`,
+  `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::sync_background_fetch__keeps_what_exists_only_here`,
+  `fetch_keeps_what_is_only_here.rs::sync_background_fetch__still_forgets_a_branch_the_remote_deleted`.
 
 Acceptance:
 
 - [ ] After the interval a commit pushed by someone else shows as `origin/main` without a click, and `FETCH_HEAD` is
       not written.
+- [ ] With `fetch.prune` and `fetch.pruneTags` on, a tag never pushed is still there after it.
 - [ ] A remote whose key needs a passphrase is skipped with the *needs an answer* message, never a dialog.
 - [ ] With `ctrlgit.fetch.autoIntervalMinutes` at 0 no background fetch runs.
 - [ ] A force push with lease after a background fetch still refuses the commits the branch never had.
@@ -164,7 +179,8 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   and `pull.ff`.
 - **Plan**: `git pull` with, by mode: as set in git (adds `--no-rebase` only when neither `pull.rebase`,
   `branch.<b>.rebase` nor `pull.ff` is set), `--no-rebase`, `--rebase` (`--rebase=merges` when the configuration says
-  merges), `--ff-only`; then `--autostash` with `ctrlgit.pull.autostash`, `--prune` with `ctrlgit.fetch.autoPrune`.
+  merges), `--ff-only`; then `--autostash` with `ctrlgit.pull.autostash`, `--prune` with `ctrlgit.fetch.autoPrune`,
+  as `sync.fetch` prunes.
   When the pull fetched (`FETCH_HEAD` written, even if a conflict or a hook stopped it after),
   `git ls-remote --tags <remote>` of the remote it fetched from (`branch.<b>.remote`, else `origin`;
   `tag.remote-tags`), on the pull's thread; the other remotes' lists stay as the last fetch read them. Then the
@@ -237,7 +253,10 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   `pull_steps_as_git.rs::sync_pull__the_steps_of_a_pull_leave_what_git_pull_leaves`,
   `submodule_over_a_gitlink.rs::sync_pull__does_not_delete_a_repository_in_a_submodule_with_submodule_recurse`,
   `submodule_over_a_gitlink.rs::sync_pull__with_submodule_recurse_git_fetches_and_refuses_as_ever`,
-  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_banner__nothing_else_starts_while_an_operation_is_stopped`.
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_banner__nothing_else_starts_while_an_operation_is_stopped`,
+  `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::sync_pull__and_the_others_in_a_sparse_checkout_refuse_over_an_untracked_file`,
+  `sparse_writes_over_nothing.rs::sync_pull__the_first_one_in_a_sparse_checkout_refuses_over_an_untracked_file`,
+  `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::sync_pull__without_an_upstream_keeps_what_exists_only_here`.
 
 Acceptance:
 

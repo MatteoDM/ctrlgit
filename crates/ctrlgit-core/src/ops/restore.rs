@@ -47,6 +47,9 @@ fn entry_at(root: &str, rev: &str, path: &str) -> AppResult<Option<(String, Stri
 /// it), and a file or a link where a folder of a path is (a restore of `d/x` over a file `d`
 /// deletes it, code review 2026-11-26, section 13, R2). A restore of one of them replaces work
 /// no commit holds. A `stat` per folder above the paths, each once.
+///
+/// Where the disk ignores case, a file that has another case of a path is that path's, and is named as
+/// git lists it ([`super::letter_case::other_names`]).
 pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
     let files: Vec<(&str, bool)> = paths.iter().map(|path| (path.as_str(), false)).collect();
     let in_the_way: Vec<String> = super::working_tree_guard::in_the_way(root, &files)
@@ -56,6 +59,11 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
             super::working_tree_guard::InTheWay::Folder { .. } => None,
         })
         .collect();
+    let mut in_the_way = in_the_way;
+    in_the_way.extend(super::letter_case::other_names(root, &in_the_way)?);
+    let mut paths = paths.to_vec();
+    paths.extend(super::letter_case::other_names(root, &paths)?);
+    let paths = &paths[..];
     let pathspecs: Vec<String> = paths
         .iter()
         .chain(&in_the_way)
@@ -87,6 +95,29 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
             found.push(path.to_string());
         }
     }
+    // Where the file goes there is a folder now: git deletes it with the files in it marked Skip
+    // Worktree or Assume Unchanged, which no status lists (RESTOREFILE-2 of the search for lost work); so
+    // it does a marked file where a folder goes.
+    let folders: Vec<String> = paths
+        .iter()
+        .filter(|path| {
+            std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|meta| meta.is_dir())
+        })
+        .map(|path| format!("{}/", path.trim_end_matches('/')))
+        .collect();
+    if !folders.is_empty() || !in_the_way.is_empty() {
+        let (assumed, skipped) = super::working_tree_guard::locally_marked_files(root)?;
+        found.extend(
+            assumed
+                .union(&skipped)
+                .filter(|path| {
+                    in_the_way.contains(path)
+                        || folders.iter().any(|folder| path.starts_with(folder))
+                })
+                .filter(|path| std::fs::symlink_metadata(Path::new(root).join(path)).is_ok())
+                .cloned(),
+        );
+    }
     // A path asked for, a file under one that is a folder now, or one in the way of a folder.
     found.retain(|path| {
         in_the_way.contains(path)
@@ -109,14 +140,19 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
 /// differs from the index's). Their
 /// restore asks first, naming them (the roadmap's *Trovati dalla fase 4*, 02/12/2026). A file
 /// with both marks is *Skip Worktree*. In process, or one `git ls-files -v`; a `stat` per marked
-/// file given.
+/// file given. One marked under another case of a path is named so, as in [`uncommitted_paths`].
 pub fn marked_paths(root: &str, paths: &[String]) -> AppResult<Vec<LocalIgnoredFile>> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
     let (assumed, skipped) = super::working_tree_guard::locally_marked_files(root)?;
+    if assumed.is_empty() && skipped.is_empty() {
+        return Ok(Vec::new());
+    }
+    let others = super::letter_case::other_names(root, paths)?;
     Ok(paths
         .iter()
+        .chain(&others)
         .filter_map(|path| {
             let kind = if skipped.contains(path) {
                 LocalIgnoreKind::SkipWorktree
@@ -165,6 +201,20 @@ pub fn restore_file_reporting(
     path: &str,
     remove_if_absent: bool,
 ) -> AppResult<FileRestored> {
+    restore_file_known(root, rev, path, remove_if_absent, None)
+}
+
+/// [`restore_file_reporting`], refused with nothing changed when the restore would now replace work no
+/// commit holds that is not in `known`: the paths the window read, or named in its question
+/// ([`uncommitted_paths`], [`marked_paths`]). One saved after git was asked, while the bin took it, is
+/// left as saved, and said.
+pub fn restore_file_known(
+    root: &str,
+    rev: &str,
+    path: &str,
+    remove_if_absent: bool,
+    known: Option<&[String]>,
+) -> AppResult<FileRestored> {
     not_an_option(rev, "revision")?;
     if get_unresolved_conflict_paths(root)?
         .iter()
@@ -189,7 +239,16 @@ pub fn restore_file_reporting(
                 "'{path}' is a submodule in '{shown}': update the submodule instead."
             )));
         }
-        None if remove_if_absent => RestoredFile::Removed,
+        None if remove_if_absent => {
+            if std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|meta| meta.is_dir())
+            {
+                // As `git checkout <rev> -- <path>`: `git restore` would take the whole folder out.
+                return Err(AppError::General(format!(
+                    "'{path}' is a folder now, not the file '{shown}' lacks: nothing was removed."
+                )));
+            }
+            RestoredFile::Removed
+        }
         None => {
             return Err(AppError::General(format!(
                 "'{shown}' has no file '{path}'."
@@ -201,17 +260,43 @@ pub fn restore_file_reporting(
         guard.names_from_git([&path.to_string()]);
     }
     guard.plan_a_restore(rev, &[path.to_string()], "Nothing was restored")?;
-    let done = guard.bin_planned("Nothing was restored").and_then(|()| {
-        guard.restore(
-            super::working_tree_guard::Restore::From(rev),
-            &[format!(":(literal){path}")],
-        )
-    });
+    guard.check_known(known, "Nothing was restored")?;
+    let done = put_back_from(&mut guard, rev, &[format!(":(literal){path}")]);
     guard.finish(done)?;
     Ok(FileRestored {
         file: restored,
         binned: guard.binned(),
     })
+}
+
+/// The bin, then git: `pathspecs`, each a file, back as `rev` has them, but those saved again while the
+/// bin took them, which are left as saved and said.
+fn put_back_from(
+    guard: &mut super::working_tree_guard::Guard<'_>,
+    rev: &str,
+    pathspecs: &[String],
+) -> AppResult<()> {
+    guard.bin_planned("Nothing was restored")?;
+    guard.look_for_saves(true, &[])?;
+    guard.restore(super::working_tree_guard::Restore::From(rev), pathspecs)?;
+    let saved: Vec<&String> = guard.saved_meanwhile().iter().collect();
+    if saved.is_empty() {
+        return Ok(());
+    }
+    let (was, it) = match saved.len() {
+        1 => ("was", "it is"),
+        _ => ("were", "they are"),
+    };
+    let bin = crate::trash::bin_name();
+    let versions = match saved.iter().filter(|path| guard.bins(path)).count() {
+        0 => String::new(),
+        1 => format!(" The version before is in the {bin}."),
+        _ => format!(" The versions before are in the {bin}."),
+    };
+    Err(AppError::PartlyDone(format!(
+        "{} {was} saved while the restore ran, so {it} left as saved.{versions}",
+        super::working_tree_guard::quoted_names(&saved)
+    )))
 }
 
 /// What [`restore_files_from`] did: the files written as the revision has them, and the ones
@@ -237,18 +322,25 @@ pub fn restore_files_from(
     paths: &[String],
     remove_if_absent: bool,
 ) -> AppResult<RestoredFiles> {
+    restore_files_known(root, rev, paths, remove_if_absent, None)
+}
+
+/// [`restore_files_from`] with what the question knew, as [`restore_file_known`].
+pub fn restore_files_known(
+    root: &str,
+    rev: &str,
+    paths: &[String],
+    remove_if_absent: bool,
+    known: Option<&[String]>,
+) -> AppResult<RestoredFiles> {
     let Some((mut guard, done)) = plan_restore_files(root, rev, paths, remove_if_absent)? else {
         return Ok(RestoredFiles::default());
     };
     let all: Vec<String> = done.written.iter().chain(&done.removed).cloned().collect();
     // Each file is given exactly: a file of the user's marked Assume Unchanged in it is restored
     // too, as asked (and in the bin first, with the bin on).
-    let restored = guard.bin_planned("Nothing was restored").and_then(|()| {
-        guard.restore(
-            super::working_tree_guard::Restore::From(rev),
-            &super::index::literal_pathspecs(&all),
-        )
-    });
+    guard.check_known(known, "Nothing was restored")?;
+    let restored = put_back_from(&mut guard, rev, &super::index::literal_pathspecs(&all));
     guard.finish(restored)?;
     Ok(RestoredFiles {
         binned: guard.binned(),
@@ -348,6 +440,9 @@ fn plan_restore_files<'r>(
                 .map(str::to_string),
         );
     }
+    // Not the files of a folder that has the name of one `rev` lacks: that file is not there.
+    let asked: std::collections::HashSet<&String> = absent.iter().collect();
+    removed.retain(|path| asked.contains(path));
     removed.sort();
     removed.dedup();
     let all: Vec<String> = written.iter().chain(&removed).cloned().collect();

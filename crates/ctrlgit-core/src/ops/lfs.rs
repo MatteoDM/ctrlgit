@@ -459,7 +459,13 @@ pub fn get_lfs_state(root: &str) -> LfsState {
     state
 }
 
+/// Tracks `pattern`: `git lfs track`, which writes the top-level `.gitattributes`. One the sparse checkout
+/// left out is put on disk first: Git LFS makes a new one with this line alone.
 pub fn lfs_track(root: &str, pattern: &str) -> AppResult<String> {
+    if let Some(bytes) = super::gitignore::left_out_by_the_sparse_checkout(root, ".gitattributes")?
+    {
+        crate::whole_files::write(root, &Path::new(root).join(".gitattributes"), &bytes)?;
+    }
     git_exec(root, &["lfs", "track", pattern])
 }
 
@@ -542,7 +548,14 @@ pub fn lfs_install(root: &str) -> AppResult<String> {
 /// Refused while a merge, a pull or a rebase has uncommitted changes set aside: git-lfs keeps the
 /// objects of the stashes in the list, not of git's own autostash, and those of files changed and
 /// not committed are nowhere else (LFS-1 of the search for lost work).
-pub fn lfs_prune(root: &str, keep_days: u32) -> AppResult<String> {
+///
+/// The server is asked for each object first, and what it does not have stays, as does everything when
+/// it does not answer: git-lfs alone deletes the objects of the commits only the reflog has, which *Undo*
+/// brings back, and of a detached worktree (BIGREPO-4 and LFS-4 of the search for lost work). Refused
+/// where nobody would answer: [`why_no_server_answers`]. One `git lfs env` more, and the requests.
+///
+/// `unasked` is the prune after a fetch: it may ask for no password.
+pub fn lfs_prune(root: &str, keep_days: u32, unasked: bool) -> AppResult<String> {
     if super::hidden_autostash::changes_set_aside_anywhere(root) {
         let end_it = if crate::git::gitdir::detect_operation(Path::new(root)).is_some() {
             " Continue or Abort it first."
@@ -554,20 +567,128 @@ pub fn lfs_prune(root: &str, keep_days: u32) -> AppResult<String> {
              set aside, and their Git LFS files may be only here.{end_it}"
         )));
     }
-    let days = keep_days.to_string();
-    git_exec(
-        root,
-        &[
-            "-c",
-            &format!("lfs.fetchrecentrefsdays={days}"),
-            "-c",
-            &format!("lfs.fetchrecentcommitsdays={days}"),
-            "-c",
-            "lfs.pruneoffsetdays=0",
-            "lfs",
-            "prune",
-        ],
-    )
+    let env = git_exec(root, &["lfs", "env"])?;
+    let setting = |args: &[&str]| {
+        git_exec(root, &[&["config"], args].concat())
+            .ok()
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
+    };
+    let remote = setting(&["--get", "lfs.pruneremotetocheck"]).unwrap_or_else(|| "origin".into());
+    let agents = r"^lfs\.(.*\.)?standalonetransferagent$";
+    let agents = git_exec(root, &["config", "-z", "--get-regexp", agents]).unwrap_or_default();
+    let agent = lfs_address(&env, &remote).and_then(|url| agent_for(&agents, url));
+    if let Some(why) = why_no_server_answers(&env, &remote, agent.as_deref()) {
+        return Err(AppError::Refused(format!("Nothing was pruned: {why}")));
+    }
+    let refs_days = format!("lfs.fetchrecentrefsdays={keep_days}");
+    let commits_days = format!("lfs.fetchrecentcommitsdays={keep_days}");
+    let args = [
+        "-c",
+        &refs_days,
+        "-c",
+        &commits_days,
+        "-c",
+        "lfs.pruneoffsetdays=0",
+        "lfs",
+        "prune",
+        "--verify-remote",
+        "--verify-unreachable",
+        "--when-unverified=continue",
+    ];
+    if unasked {
+        crate::git::exec::git_exec_without_prompts(root, &args)
+    } else {
+        git_exec(root, &args)
+    }
+}
+
+/// Where the files of `remote` are kept, as `git lfs env` prints it.
+fn lfs_address<'a>(env: &'a str, remote: &str) -> Option<&'a str> {
+    let endpoint = |name: &str| {
+        env.lines()
+            .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('='))
+            .map(|address| address.split(" (auth=").next().unwrap_or(address).trim())
+    };
+    endpoint(&format!("Endpoint ({remote})"))
+        .or_else(|| endpoint("Endpoint"))
+        .filter(|address| !address.is_empty())
+}
+
+/// The standalone transfer agent git-lfs may use for `address`, of those `git config -z` lists: one for every
+/// address, or one for an address of the same host, whatever its path (git-lfs has rules of its own for
+/// which it takes).
+fn agent_for(listed: &str, address: &str) -> Option<String> {
+    let host = |url: &str| {
+        let after = url.split_once("://").map_or(url, |(_, after)| after);
+        let host = after.split(['/', '?', '#']).next().unwrap_or(after);
+        let host = host.rsplit('@').next().unwrap_or(host);
+        host.split(':').next().unwrap_or(host).to_ascii_lowercase()
+    };
+    listed
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .find(|(key, value)| {
+            let of = key
+                .strip_prefix("lfs.")
+                .and_then(|key| key.strip_suffix("standalonetransferagent"));
+            // `lfs.standalonetransferagent` has no address.
+            !value.is_empty()
+                && of.is_some_and(|url| {
+                    url.is_empty() || host(url.trim_end_matches('.')) == host(address)
+                })
+        })
+        .map(|(_, agent)| agent.to_string())
+}
+
+/// Why a prune can't ask a server for each object before it deletes it, from what `git lfs env` prints,
+/// the remote the prune asks and the standalone transfer agent set, if any: git-lfs before 3.5 can't ask
+/// for those no branch reaches; for a remote on disk, or with an agent of its own, it takes every one for
+/// there, and deletes it.
+fn why_no_server_answers(env: &str, remote: &str, agent: Option<&str>) -> Option<String> {
+    let version = env
+        .split_whitespace()
+        .find_map(|word| word.strip_prefix("git-lfs/"))
+        .unwrap_or_default();
+    let mut numbers = version
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|number| number.parse::<u32>().unwrap_or(0));
+    let version_read = (numbers.next().unwrap_or(0), numbers.next().unwrap_or(0));
+    if version_read < (3, 5) {
+        let this = if version.is_empty() {
+            String::new()
+        } else {
+            format!("; this is {version}")
+        };
+        return Some(format!(
+            "Git LFS 3.5 or newer is needed, which asks the server for each file before deleting the copy \
+             here{this}."
+        ));
+    }
+    let address = lfs_address(env, remote);
+    let on_disk = address.is_some_and(|address| {
+        !["http://", "https://", "ssh://"]
+            .iter()
+            .any(|scheme| address.starts_with(scheme))
+    });
+    if on_disk {
+        return Some(format!(
+            "'{remote}' is a folder, not a server, and Git LFS deletes files without checking that a \
+             folder has them."
+        ));
+    }
+    if let Some(agent) = agent {
+        return Some(format!(
+            "the files go through '{agent}' (lfs.standalonetransferagent), and Git LFS deletes them without \
+             checking that it has them."
+        ));
+    }
+    if address.is_none() {
+        return Some(format!(
+            "no Git LFS server is known for '{remote}', so nothing can say which files it has."
+        ));
+    }
+    None
 }
 
 pub fn lfs_pull(root: &str) -> AppResult<String> {

@@ -47,6 +47,19 @@ pub fn stash_push_with_options(
     // standard input (a Windows command line holds 32,767 characters), never over several
     // commands: each would make a stash of its own.
     let literal = paths.map(literal_pathspecs).unwrap_or_default();
+    // git leaves such a file out of the stash, then deletes it with the others.
+    let refused: Vec<&String> = paths
+        .into_iter()
+        .flatten()
+        .filter(|path| super::git_refuses_the_name(path))
+        .collect();
+    if !refused.is_empty() {
+        return Err(AppError::Refused(format!(
+            "Nothing was stashed: git keeps no file with a name such as {} in a stash, and would delete it \
+             without saving it. Leave it out, or rename it.",
+            super::working_tree_guard::quoted_names(&refused)
+        )));
+    }
     if !stash_paths_fit(&literal, THIS_SYSTEM_LINE) {
         return Err(AppError::GitError(format!(
             "Nothing was stashed: {} files are more than git can stash by name, \
@@ -56,6 +69,10 @@ pub fn stash_push_with_options(
         )));
     }
 
+    let old_names = match paths {
+        Some(paths) if has_paths => renamed_from(root, paths)?,
+        _ => Vec::new(),
+    };
     let previous_stash = latest_stash(root)?;
     let stashed = if literal.is_empty() {
         git_exec(root, &args).map(drop)
@@ -86,7 +103,84 @@ pub fn stash_push_with_options(
                 .to_string(),
         ));
     }
-    Ok(())
+    put_back_the_old_names(root, &old_names)
+}
+
+/// The names the files at `paths` had in `HEAD`, for those the index has renamed: the list shows such a
+/// file in one row, by its new name. One `git diff --cached`.
+fn renamed_from(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
+    let listed = git_exec(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            "--diff-filter=R",
+            "--no-ext-diff",
+            "--ignore-submodules=all",
+        ],
+    )?;
+    let chosen: std::collections::HashSet<&String> = paths.iter().collect();
+    let mut fields = listed.split('\0');
+    let mut old_names = Vec::new();
+    while let (Some(_), Some(old), Some(new)) = (fields.next(), fields.next(), fields.next()) {
+        if chosen.contains(&new.to_string()) {
+            old_names.push(old.to_string());
+        }
+    }
+    Ok(old_names)
+}
+
+/// Puts back the file a rename stashed under its new name had before: git's stash takes the new name
+/// alone, and left the old one deleted and staged, so that neither was on disk and the next commit deleted
+/// it (STASHSAVE-6 of the search for lost work). git can't be given the old name: it makes the stash, then
+/// stops ("did not match any files"). The rename is in the stash, which brings it back. Where something else
+/// is at the old name now, or where its folder goes, that stays, and the deletion is only taken out of the
+/// staged changes.
+fn put_back_the_old_names(root: &str, old_names: &[String]) -> AppResult<()> {
+    let there = |old: &String| std::fs::symlink_metadata(Path::new(root).join(old)).is_ok();
+    let gone: Vec<String> = old_names
+        .iter()
+        .filter(|old| !there(old))
+        .cloned()
+        .collect();
+    let mut failure = None;
+    if !gone.is_empty() {
+        // Through the guard, which keeps out what is where a folder of an old name goes.
+        let mut guard = super::working_tree_guard::Guard::new(root);
+        guard.names_from_git(&gone);
+        let restored = guard.restore(
+            super::working_tree_guard::Restore::From("HEAD"),
+            &literal_pathspecs(&gone),
+        );
+        failure = guard.finish(restored).err();
+    }
+    let blocked: Vec<String> = old_names
+        .iter()
+        .filter(|old| !gone.contains(old) || !there(old))
+        .cloned()
+        .collect();
+    if !blocked.is_empty() {
+        let unstaged = super::index::git_exec_pathspecs(
+            root,
+            &["reset", "-q", "HEAD"],
+            &literal_pathspecs(&blocked),
+        );
+        failure = failure.or(unstaged.err());
+    }
+    match failure {
+        None => Ok(()),
+        Some(error) => {
+            let names: Vec<&String> = old_names.iter().collect();
+            Err(AppError::PartlyDone(format!(
+                "The files are in the stash, but {} could not be put back: {}",
+                super::working_tree_guard::quoted_names(&names),
+                git_message(&error)
+            )))
+        }
+    }
 }
 
 /// The line of each system, `(characters per spec, budget)` ([`stash_paths_fit`]).
@@ -1380,6 +1474,7 @@ pub fn stash_branch(root: &str, branch_name: &str, ref_name: &str) -> AppResult<
         &format!("{ref_name}^1"),
         false,
     )?;
+    super::letter_case::refuse_taken_in_another_case(root, "refs/heads/", branch_name, None)?;
     git_exec(root, &["stash", "branch", branch_name, ref_name])?;
     Ok(())
 }

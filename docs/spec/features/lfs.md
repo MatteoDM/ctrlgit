@@ -161,29 +161,39 @@ need, keeping those of the retention period.
   command palette.
 - **Commands**: `PaletteCommand::LfsPrune`
 - **Offered when**: a repository is open (no other palette rule; see `lfs.pull`).
+- **Reads**: `git lfs env` (the version, and where the files are kept) and two `git config` (the remote asked, the transfer agents).
 - **Plan**: `git -c lfs.fetchrecentrefsdays=<days> -c lfs.fetchrecentcommitsdays=<days> -c lfs.pruneoffsetdays=0 lfs
-  prune`, `<days>` from `ctrlgit.lfs.pruneOlderThanDays`.
+  prune --verify-remote --verify-unreachable --when-unverified=continue`, `<days>` from `ctrlgit.lfs.pruneOlderThanDays`:
+  the server is asked for every object that would go, and one it does not have stays, as do all without an answer.
 - **Thread**: background (the repository's job queue).
-- **Danger**: None: only local copies go; git-lfs keeps the objects of the checked-out commit, of commits not pushed
-  and of the retention period, and the others can be downloaded again.
+- **Danger**: None: only copies of what the server has go; git-lfs keeps the objects of the checked-out commit, of commits
+  not pushed and of the retention period, and the others can be downloaded again.
 - **Undo**: not by Undo (`lfs.pull` or `lfs.fetch-all` download them again).
 - **After**: *LFS cache pruned (no unreferenced objects)*, or *LFS prune complete: <what git-lfs printed>*.
 - **Refuses**: *Nothing was pruned: a merge, a pull or a rebase that stopped has uncommitted changes set aside, and their
   Git LFS files may be only here.*, with *Continue or Abort it first.* when one is in progress here: git-lfs keeps the
   objects of the listed stashes, not of git's own autostash (`MERGE_AUTOSTASH`, the rebase's `autostash`), in any worktree.
+  Where nobody can say what the server has: *Nothing was pruned: Git LFS 3.5 or newer is needed, …*; *… 'origin' is a
+  folder, not a server, and Git LFS deletes files without checking that a folder has them.*; *… the files go through
+  '<agent>' (lfs.standalonetransferagent), …*; *… no Git LFS server is known for 'origin', …*.
   *LFS prune failed: <error>*.
 - **Settings**: `ctrlgit.lfs.pruneOlderThanDays` (default 30, 1 to 180).
 - **Uses**: `lfs.auto-prune`.
 - **Tested by**: `crates/ctrlgit-core/tests/lfs_ops.rs::prune_keeps_the_objects_of_the_retention_period`,
   `lfs_ops.rs::lfs_prune__waits_for_a_stopped_pull`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_settings_lfs_actions_run_on_the_job_queue`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_settings_lfs_actions_run_on_the_job_queue`,
+  `lfs_ops.rs::lfs_prune__keeps_what_the_server_does_not_have`,
+  `lfs_ops.rs::lfs_prune__is_refused_where_no_server_answers`.
 
 Acceptance:
 
 - [ ] *Git LFS: Prune Local LFS Objects* with the retention at 30 runs `git -c lfs.fetchrecentrefsdays=30 -c
-      lfs.fetchrecentcommitsdays=30 -c lfs.pruneoffsetdays=0 lfs prune`.
+      lfs.fetchrecentcommitsdays=30 -c lfs.pruneoffsetdays=0 lfs prune --verify-remote --verify-unreachable
+      --when-unverified=continue`.
 - [ ] An object of a commit older than the retention period on no recent branch is deleted from `.git/lfs/objects`.
 - [ ] The object of the checked-out commit is kept.
+- [ ] The object of a commit only the reflog has, which the server never got, is kept; with the server off all are.
+- [ ] With `origin` in a folder nothing is deleted, and the status bar says why.
 - [ ] With a pull stopped on a conflict over an uncommitted change of an LFS file, nothing is deleted and the refusal says why.
 - [ ] With nothing to delete, the status bar says *LFS cache pruned (no unreferenced objects)*.
 
@@ -199,7 +209,8 @@ With the setting on, prunes the local LFS cache in the background after a backgr
 - **Entry points**: none: it follows `sync.background-fetch`, `sync.fetch` and `sync.pull`.
 - **Offered when**: `ctrlgit.lfs.autoPrune` is on, `git-lfs` is installed, and `.gitattributes` has a `filter=lfs`
   pattern.
-- **Plan**: as `lfs.prune`.
+- **Plan**: as `lfs.prune`, a request to the server each time there is something to delete; it never asks for a password
+  (`git_exec_without_prompts`): a server that wants one deletes nothing.
 - **Thread**: background (its own thread, `ctrlgit-lfs-auto-prune`, not the job queue), which first looks whether
   `git-lfs` is installed and the repository has a pattern.
 - **Danger**: None (as `lfs.prune`).
@@ -230,7 +241,8 @@ Adds a glob pattern to `.gitattributes` so that matching files are stored in LFS
 - **Offered when**: `git-lfs` is installed (the page); the file menu shows *Git LFS...* when LFS is installed or used.
 - **Plan**: `git lfs track <pattern>`; `git lfs untrack <pattern>`. Git LFS leaves a pattern git reads in another
   way than it is written (`"a b.psd"`, `\!a.psd`, the first line after a byte order mark) where it is and says nothing
-  (3.8): CtrlGit takes its lines out of the top-level `.gitattributes` itself.
+  (3.8): CtrlGit takes its lines out of the top-level `.gitattributes` itself. One the sparse checkout left out is written
+  on disk first: Git LFS would make a new one with this pattern alone.
 - **Thread**: background (the repository's job queue).
 - **Danger**: None (`.gitattributes` changes, to commit).
 - **Undo**: not by Undo; each is the other's reverse.
@@ -238,7 +250,8 @@ Adds a glob pattern to `.gitattributes` so that matching files are stored in LFS
 - **Refuses**: *Failed to track '<pattern>': <error>*; *Untrack failed: <error>*.
 - **Uses**: `changes.stage`, `commit.create`.
 - **Tested by**: `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`,
-  `rerere_and_lfs_tests.rs::lfs_untrack__the_lines_of_a_quoted_pattern_go_and_the_others_stay`.
+  `rerere_and_lfs_tests.rs::lfs_untrack__the_lines_of_a_quoted_pattern_go_and_the_others_stay`,
+  `crates/ctrlgit-core/tests/lfs_ops.rs::lfs_track__keeps_the_lines_of_a_gitattributes_the_sparse_checkout_left_out`.
 
 Acceptance:
 

@@ -11,6 +11,7 @@ pub fn create_tag(
 ) -> AppResult<()> {
     not_an_option(name, "tag name")?;
     not_an_option(at, "revision")?;
+    super::letter_case::refuse_taken_in_another_case(root, "refs/tags/", name, None)?;
     // `git tag t b` takes a tag `b` before the branch `b` the menu meant.
     let at = &named_revision(root, at);
     let mut args = vec!["tag"];
@@ -265,7 +266,7 @@ pub fn fetch_remote_tag(root: &str, remote: &str, tag: &str) -> AppResult<NotEnt
     not_an_option(remote, "remote")?;
     not_an_option(tag, "tag name")?;
     let refspec = format!("refs/tags/{tag}:refs/tags/{tag}");
-    let (fetched, left) = with_submodules(root, &[], || {
+    let (fetched, left) = with_submodules(root, false, || {
         git_exec(root, &["fetch", "--no-write-fetch-head", remote, &refspec])
     });
     fetched.map(|_| left)

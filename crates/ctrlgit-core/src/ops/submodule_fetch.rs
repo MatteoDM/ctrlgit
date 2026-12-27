@@ -116,17 +116,17 @@ fn last_recursion(root: &str) -> Option<(String, String)> {
 }
 
 /// Runs `fetch`, which fetches the repository at `root` (a fetch, a pull, or another program that
-/// runs one), then fetches in its submodules as the module says; `options` are those of the fetch
-/// that git passes on to them (`--prune`). In a repository the user trusts, `fetch` alone.
+/// runs one), then fetches in its submodules as the module says; `prune`: the Auto-Prune setting, read
+/// again in each of them ([`super::prune`]). In a repository the user trusts, `fetch` alone.
 ///
 /// A submodule that could not be fetched is an error, as it is git's, after what `fetch` did.
 pub(crate) fn with_submodules<T>(
     root: &str,
-    options: &[&str],
+    prune: bool,
     fetch: impl FnOnce() -> AppResult<T>,
 ) -> (AppResult<T>, NotEntered) {
     let mut left = NotEntered::default();
-    let fetched = fetch_level(root, "", options, 0, fetch, &mut left);
+    let fetched = fetch_level(root, "", prune, 0, fetch, &mut left);
     (fetched, left)
 }
 
@@ -134,7 +134,7 @@ pub(crate) fn with_submodules<T>(
 fn fetch_level<T>(
     root: &str,
     prefix: &str,
-    options: &[&str],
+    prune: bool,
     depth: usize,
     fetch: impl FnOnce() -> AppResult<T>,
     left: &mut NotEntered,
@@ -160,7 +160,7 @@ fn fetch_level<T>(
     {
         return fetched;
     }
-    let entered = before.and_then(|before| enter(root, prefix, options, depth, set, &before, left));
+    let entered = before.and_then(|before| enter(root, prefix, prune, depth, set, &before, left));
     let fetched = fetched?;
     entered.map(|()| fetched)
 }
@@ -201,7 +201,7 @@ enum Place {
 fn enter(
     root: &str,
     prefix: &str,
-    options: &[&str],
+    prune: bool,
     depth: usize,
     set: Option<Recursion>,
     before: &[String],
@@ -245,7 +245,7 @@ fn enter(
     let done = crate::worker_pool::map_on(jobs, &tasks, |task| {
         let run = || {
             let mut left = NotEntered::default();
-            let fetched = fetch_in(task, options, depth, &mut left);
+            let fetched = fetch_in(task, prune, depth, &mut left);
             (fetched, left)
         };
         match &cancel {
@@ -488,7 +488,7 @@ fn own_recursion(root: &str, names: &[&str]) -> HashMap<String, Recursion> {
 
 /// Fetches in one submodule, and in those inside it: nothing when its references reach the
 /// commits recorded already.
-fn fetch_in(task: &Task, options: &[&str], depth: usize, left: &mut NotEntered) -> AppResult<()> {
+fn fetch_in(task: &Task, prune: bool, depth: usize, left: &mut NotEntered) -> AppResult<()> {
     let (at, before): (&Path, &[&str]) = match &task.place {
         Place::Folder(folder) => (folder, &[]),
         Place::GitFolder(clone) => (clone, &["--git-dir=.", "--work-tree=."]),
@@ -497,12 +497,13 @@ fn fetch_in(task: &Task, options: &[&str], depth: usize, left: &mut NotEntered) 
     if !task.always && has_commits(&sub, before, &task.commits) {
         return Ok(());
     }
-    let run =
-        |more: &[&str]| git_exec(&sub, &[before, &["fetch"], options, more].concat()).map(drop);
+    let pruning = super::prune::Pruning::in_submodule(&sub, before, prune);
+    let fetch = pruning.given_to(&["fetch"]);
+    let run = |more: &[&str]| git_exec(&sub, &[before, &fetch, more].concat()).map(drop);
     match &task.place {
         Place::Folder(_) => {
             let inside = format!("{}/", task.shown);
-            fetch_level(&sub, &inside, options, depth + 1, || run(&[]), left)?;
+            fetch_level(&sub, &inside, prune, depth + 1, || run(&[]), left)?;
         }
         Place::GitFolder(_) => run(&[])?,
     }

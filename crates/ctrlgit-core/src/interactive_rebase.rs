@@ -1421,6 +1421,7 @@ fn run_interactive_rebase_as(
         fast_forward: fast_forwardable(steps, &stacked),
     };
     let (result, kept) = crate::ops::with_files_set_aside(root, &replay, || {
+        crate::ops::sparse_untracked::before_picks(root, onto, &applied, as_they_are)?;
         crate::ops::after_a_rebase(root, git_exec_env(root, &args, &env))
     });
     let in_progress = || crate::git::gitdir::rebase_in_progress(Path::new(root));

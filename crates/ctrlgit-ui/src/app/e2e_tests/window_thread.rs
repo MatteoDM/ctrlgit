@@ -91,11 +91,9 @@ fn settings_autocrlf__e2e_a_choice_is_written_off_the_window_thread() {
             d.click(this_repository);
             let work = window_work();
             assert!(work.git.is_empty(), "the click: {work:?}");
-            d.run_until("core.autocrlf written", |_| {
-                git_stdout(&repo, &["config", "--local", "--default=", "core.autocrlf"]).trim()
-                    == "input"
-            });
-            d.run_until("read again after the write", |app| {
+            // The app's own words first, the file after: on Windows a git that reads the
+            // configuration while another replaces it can be refused (Permission denied).
+            d.run_until("written, and read again after the write", |app| {
                 app.settings_state
                     .git_config
                     .as_ref()
@@ -104,6 +102,10 @@ fn settings_autocrlf__e2e_a_choice_is_written_off_the_window_thread() {
             });
             let work = window_work();
             assert!(work.git.is_empty(), "after the click: {work:?}");
+            assert_eq!(
+                git_stdout(&repo, &["config", "--local", "--default=", "core.autocrlf"]).trim(),
+                "input"
+            );
         }
     );
 }

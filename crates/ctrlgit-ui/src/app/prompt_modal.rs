@@ -78,6 +78,9 @@ pub enum DestructiveAction {
         remove_if_absent: bool,
         also: Vec<String>,
         marked: Option<ctrlgit_core::types::LocalIgnoreKind>,
+        /// The paths with uncommitted work the read or the question knew of: the restore is refused
+        /// over any other (`ops::restore_file_known`).
+        known: Vec<String>,
     },
     /// Several files brought back as `rev` has them, staged, over their uncommitted changes;
     /// the ones `rev` lacks removed (`ops::restore_files_from`).
@@ -87,6 +90,8 @@ pub enum DestructiveAction {
         /// The files as the comparison shows them, which the confirmation counts and names: a
         /// rename once (`old → new`), though both its paths are restored.
         names: Vec<String>,
+        /// The other paths with work no commit holds that the restore replaces, as `RestoreFile`'s.
+        also: Vec<String>,
     },
 }
 
@@ -2057,6 +2062,7 @@ fn destructive_question_counting(
             remove_if_absent,
             also,
             marked,
+            ..
         } => (
             if *remove_if_absent {
                 format!(
@@ -2078,19 +2084,23 @@ fn destructive_question_counting(
             },
             "Restore file",
         ),
-        DestructiveAction::RestoreFiles { rev, names, .. } => {
+        DestructiveAction::RestoreFiles {
+            rev, names, also, ..
+        } => {
             let short = super::restore_file::short_rev(rev);
             (
                 match names.as_slice() {
                     // A renamed file, by both its names.
                     [name] => format!(
-                        "Bring '{name}' back as {short} has it? Its uncommitted changes, staged and unstaged, are replaced, and the name {short} does not have is removed. {}",
+                        "Bring '{name}' back as {short} has it? Its uncommitted changes, staged and unstaged, are replaced, and the name {short} does not have is removed.{} {}",
+                        also_replaced(also),
                         undo_note()
                     ),
                     _ => format!(
-                        "Bring {} files back as {short} has them ({})? Their uncommitted changes, staged and unstaged, are replaced, and the ones {short} does not have are removed. {}",
+                        "Bring {} files back as {short} has them ({})? Their uncommitted changes, staged and unstaged, are replaced, and the ones {short} does not have are removed.{} {}",
                         names.len(),
                         listed_names(names),
+                        also_replaced(also),
                         undo_note()
                     ),
                 },
@@ -2654,16 +2664,18 @@ pub(super) fn run_destructive(
             path,
             remove_if_absent,
             also,
+            known,
             ..
         } => {
             let short = super::restore_file::short_rev(rev);
             // An error, not a message: a refusal or a restore stopped after the bin took files
             // is said even when another repository is shown by the time it ends.
-            let done = match ctrlgit_core::ops::restore_file_reporting(
+            let done = match ctrlgit_core::ops::restore_file_known(
                 repo_root,
                 rev,
                 path,
                 *remove_if_absent,
+                Some(known),
             ) {
                 Ok(done) => done,
                 Err(e) => return Err(format!("Restore of '{path}' failed: {e}")),
@@ -2686,9 +2698,16 @@ pub(super) fn run_destructive(
                 format!("{said}{}", replaced_too(also, done.binned))
             }
         }
-        DestructiveAction::RestoreFiles { rev, paths, names } => {
+        DestructiveAction::RestoreFiles {
+            rev,
+            paths,
+            names,
+            also,
+        } => {
             let short = super::restore_file::short_rev(rev);
-            match ctrlgit_core::ops::restore_files_from(repo_root, rev, paths, true) {
+            let known: Vec<String> = paths.iter().chain(also).cloned().collect();
+            match ctrlgit_core::ops::restore_files_known(repo_root, rev, paths, true, Some(&known))
+            {
                 Ok(done) if done.removed.is_empty() => format!(
                     "Restored {} files as {short} has them{}",
                     done.written.len(),
@@ -2801,6 +2820,9 @@ fn name_problem(
         NameOf::Tag if repo.tags.iter().any(|tag| tag.name == name) => {
             Some(format!("A tag named '{name}' already exists"))
         }
+        _ if repo.refs_ignore_case && twin_of(name, of, repo, renamed).is_some() => {
+            twin_of(name, of, repo, renamed)
+        }
         NameOf::Branch => ctrlgit_core::ops::ref_folder_clash(
             name,
             repo.branches
@@ -2814,6 +2836,36 @@ fn name_problem(
                 .map(|other| folder_clash_sentence("tag", name, other))
         }
     }
+}
+
+/// Why `name` can't be made next to one that differs only by case, on a disk that ignores it.
+fn twin_of(
+    name: &str,
+    of: NameOf,
+    repo: &ctrlgit_core::types::RepoState,
+    renamed: Option<&str>,
+) -> Option<String> {
+    let (what, other) = match of {
+        NameOf::Branch => {
+            let others = (repo.branches.iter().map(|branch| branch.name.as_str()))
+                .filter(|other| Some(*other) != renamed);
+            (
+                "branch",
+                ctrlgit_core::ops::taken_in_another_case(name, others),
+            )
+        }
+        NameOf::Tag => {
+            let others = repo.tags.iter().map(|tag| tag.name.as_str());
+            (
+                "tag",
+                ctrlgit_core::ops::taken_in_another_case(name, others),
+            )
+        }
+    };
+    other.map(|other| {
+        let why = ctrlgit_core::ops::twin_sentence(what, name, other);
+        format!("A{}", &why[1..])
+    })
 }
 
 /// Why `name` can't be made next to `other` (`feature/x` next to `feature`, or the reverse).
@@ -7195,6 +7247,43 @@ mod tests {
         ] {
             assert_eq!(super::shell_word(name), word);
         }
+    }
+
+    /// On a disk that ignores case a name that differs only by case from one that is there is refused as
+    /// it is typed, but for the branch being renamed (REFS-W1 of the search for lost work).
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn branch_create__a_name_of_another_case_is_said_as_it_is_typed() {
+        let named = |name: &str| ctrlgit_core::types::Branch {
+            name: name.into(),
+            hash: String::new(),
+            current: false,
+            upstream: None,
+        };
+        let mut repo = RepoState {
+            branches: vec![named("feat"), named("main")],
+            ..RepoState::default()
+        };
+        let said = |repo: &RepoState, renamed| {
+            super::name_problem("Feat", super::NameOf::Branch, Some(repo), renamed)
+        };
+        assert_eq!(
+            said(&repo, None),
+            None,
+            "two branches, where the disk tells them apart"
+        );
+        repo.refs_ignore_case = true;
+        let problem = said(&repo, None).expect("refused");
+        assert!(
+            problem.starts_with("A branch named 'feat' exists"),
+            "{problem}"
+        );
+        assert_eq!(
+            said(&repo, Some("feat")),
+            None,
+            "a rename that changes only the case"
+        );
+        assert!(said(&repo, Some("main")).is_some());
     }
 
     /// The second review of phase 4: deleting several tags, one of them a remote's, says each

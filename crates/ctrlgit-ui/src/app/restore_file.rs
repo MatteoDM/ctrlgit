@@ -89,12 +89,19 @@ impl CtrlGitApp {
                     .find(|file| file.path == path)
                     .map(|file| file.kind);
                 let unasked = read.is_ok() && uncommitted.is_empty() && marked.is_none();
+                // Checked again as it runs, behind what else is queued: a file saved since is not
+                // written over unasked. The question speaks of the file's own changes, whatever it has.
+                let mut known = uncommitted.to_vec();
+                if !unasked || changed {
+                    known.push(path.clone());
+                }
                 let action = DestructiveAction::RestoreFile {
                     rev,
                     path,
                     remove_if_absent,
                     also,
                     marked,
+                    known,
                 };
                 // A file the list shows changed is asked about whatever the read says; the read
                 // still names what else the restore replaces (a folder where the deleted file
@@ -130,7 +137,28 @@ impl CtrlGitApp {
                         None => file.path.clone(),
                     })
                     .collect();
-                self.request_destructive(DestructiveAction::RestoreFiles { rev, paths, names })
+                // What stands where a file goes is in no list of theirs: named in the question
+                // (RESTOREFILE-3 of the search for lost work).
+                self.read_then(
+                    "changes of the files",
+                    {
+                        let paths = paths.clone();
+                        move |root| ctrlgit_core::ops::uncommitted_paths(root, &paths)
+                    },
+                    move |app, read| {
+                        let also: Vec<String> = read
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|path| !paths.contains(path))
+                            .collect();
+                        app.request_destructive(DestructiveAction::RestoreFiles {
+                            rev,
+                            paths,
+                            names,
+                            also,
+                        });
+                    },
+                );
             }
         }
     }

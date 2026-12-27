@@ -447,7 +447,8 @@ Tra parentesi, i client che ce l'hanno.
   3. ✅ chi scarta o riscrive si ferma se non ha potuto leggere: fatta il 26/12/2026; i resti qui sotto;
   4. ✅ lo stage di righe non cambia un byte che non hai scelto: fatta il 27/12/2026 ([studio](reviews/STUDIO_FASE4_0.36.md)); i
      resti qui sotto;
-  5. le perdite che nessuno guarda e nessuna decisione copre (**M–L**);
+  5. ✅ le perdite che nessuno guarda e nessuna decisione copre: fatta il 27/12/2026 ([studio](reviews/STUDIO_FASE5_0.36.md)); i
+     resti qui sotto;
   6. la ricerca corretta, passo 1 della voce *La storia lunga*, sotto. L'ultimo posto, e quindi la prima a essere rimandata,
      è una proposta da confermare.
 
@@ -519,6 +520,38 @@ Tra parentesi, i client che ce l'hanno.
     codice, *Discard*) può prendere quella: 1 caso su circa 1 150 generati, il testo è identico a quello dopo un clic giusto. **Fatto quando** è rifiutato. **S–M**;
   - *Stash Staged Changes Only* in un file di 300 000 righe con 10 000 modifiche in stage e altrettante no: circa 8 s, sul thread del
     lavoro. **Fatto quando** è sotto 2 s. **S–M**.
+- [ ] **I resti della fase 5 della 0.36** (trovati lavorando il 27/12/2026, nessuno corretto):
+  - in uno sparse checkout, una serie di oltre 50 commit, o con un git prima della 2.45, dove uno rinomina la cartella di un file
+    non tracciato: git può scriverci sopra (**perde lavoro**). Fino a 50 commit la serie è seguita con `git merge-tree`. **Fatto
+    quando** lo è tutta, senza rallentare un rebase lungo. **S–M**;
+  - nello stesso caso, un file ignorato che un commit della serie smette di ignorare, e uno con un nome non UTF-8 (Linux): git ci
+    scrive sopra (**perde lavoro**, provati, rari). **Fatto quando** sono rifiutati. **S–M**;
+  - nello stesso caso, un rebase che rifà i merge, dove un merge del ramo scartava ciò che portava l'altro lato: git lo rifà davvero e
+    può scrivere sopra il file (**perde lavoro**, 1 volta su 1 175 soste generate). **Fatto quando** il merge è seguito per intero. **S**;
+  - il primo pull in uno sparse checkout, su un ramo senza commit, fa il fetch due volte: un remoto senza credenziali salvate può
+    chiederle due volte. **Fatto quando** è uno. **S**;
+  - *Test Patch Cleanliness* rimette ancora sul disco un file cancellato a mano in 1 patch generata su 250. Niente è perso, e la causa non è
+    trovata. **Fatto quando** non tocca il disco. **S**;
+  - un checkout che mette da parte le modifiche è rifiutato quando al posto di un sottomodulo c'è un file già in stage, che lo stash
+    salverebbe. Niente è perso, c'era già nella 0.35. **Fatto quando** passa. **S**;
+  - *Discard* e *Restore* di più righe, quando una è un file al posto di una cartella e un'altra è un file di quella cartella (`s` e `s/t`), anche fuori da uno sparse checkout:
+    git rifiuta un nome e l'azione si ferma a metà, con gli altri file nel Cestino e la frase che lo dice. Niente è perso, c'era già nella 0.35
+    con la stessa frequenza (30 su 1 031 scarti generati, tutti con cartelle e file scambiati). **Fatto quando** arriva in fondo. **S–M**;
+  - annullando un clone, un file messo a mano con lo stesso nome di uno del commit, prima che git lo scriva, è tolto con gli altri
+    (**perde lavoro**, provato, molto raro). **Fatto quando** resta. **S**;
+  - accendere lo sparse checkout toglie il segno *Skip Worktree* ai file delle cartelle tenute, senza dirlo: le modifiche restano,
+    ma *Stage all* le prende. **Fatto quando** è detto alla fine. **S**;
+  - con `submodule.recurse`, un file *Skip Worktree* cambiato, o solo cancellato, dentro il sottomodulo che si sposta: il checkout è
+    rifiutato anche se git lo lascerebbe com'è. Niente è perso. **Fatto quando** passa. **S**;
+  - con `core.protectNTFS` spento *Stash* rifiuta ancora `git~1`, che git allora accetta. **Fatto quando** la guarda. **S**;
+  - *Prune LFS Cache* con il server che non risponde non cancella niente, ma dice solo che ha finito. **Fatto quando** dice che
+    non ha avuto risposta. **S**;
+  - due repository che tengono i file LFS nella stessa cartella (l'opzione *storage* di Git LFS): la pulizia di uno può toccare i file che solo l'altro usa; ciò che il server non ha
+    resta (letto, non provato). **Fatto quando** è rifiutata o li conta. **S**;
+  - solo nei test: sette prove dell'interfaccia chiedono a git l'indice o l'ultimo commit mentre l'app sta ancora lavorando. Con `.git/config` la stessa attesa
+    fa cadere un test su Windows ogni tanto («Permission denied», corretto in `b0d9c8b3`); con l'indice non è provato. **Fatto quando** aspettano
+    prima l'app. **S**;
+  - CINQUEB-3 e CINQUEB-4: nelle loro voci, più sotto.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
   con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11
@@ -2142,17 +2175,15 @@ Pull request e CI (dallo stesso piano):
   un merge 142 → 148 ms, un cherry-pick 61 → 66 ms, un rebase di 100 commit 313 → 331 ms e uno di 1000 2,42 → 2,51 s,
   senza processi git in più; un pull con un sottomodulo estratto va a passi, con 2 processi in più se fa un merge e 6 se
   fa un rebase.
-  **Resta**: con git 2.35.8 `rebase` con `submodule.recurse` muove i sottomoduli e cancella ciò che hanno dentro (da
-  2.39.5 in poi no); un bisect limitato ad alcuni percorsi, che CtrlGit non avvia, può rifiutare un passo di troppo, e
+  **Resta**: un bisect limitato ad alcuni percorsi, che CtrlGit non avvia, può rifiutare un passo di troppo, e
   così un merge fra due rami che si sono già uniti l'un l'altro con git prima della 2.38.
 - [ ] **Un sottomodulo tolto dall'indice dove arriva un file** (CINQUEB-1, il resto, 24/12/2026; provato): dopo `git rm --cached
   lib`, che CtrlGit non offre, un merge, un pull o un rebase con autostash e lo *Skip* cancellano ancora `lib/` con il
   lavoro dentro: i percorsi si leggono solo dall'indice. **Fatto quando** sono rifiutati come gli altri, con un test, senza
   leggere tutto l'albero di `HEAD` a ogni merge. **M**, dopo la 0.35.
-- [ ] **La cartella di un sottomodulo non estratto, con dei file dentro** (CINQUEB-2, 24/12/2026; provato): dove il commit d'arrivo
-  ha un file, git la cancella e CtrlGit non lo dice, perché guarda solo le cartelle con un repository. **Fatto quando** checkout,
-  merge e pull rifiutano e nominano i file, con una frase sua (non è un repository, e *Deinitialize it first* sarebbe falso) e un
-  test. **S**, dopo la 0.35.
+- [ ] **Un clone dove una serie di cherry-pick aggiunge un sottomodulo e poi lo cambia in un file** (CINQUEB-4, provato, lasciato fuori
+  dalla fase 5 della 0.36): il clone, non tracciato, è cancellato con il suo lavoro. **Fatto quando** la serie è rifiutata, senza
+  letture in più dove i commit non aggiungono sottomoduli. **S–M**.
 - [ ] **Un clone in una cartella ignorata dove il ramo ha un file** (contro-revisione della fase
   1b della 0.34, 16/12/2026, provato con git 2.56; vale anche dentro un sottomodulo e per *Check Out Pull
   Request*, che dal punto 5b della 0.35 guardano gli stessi gitlink): dove `HEAD` non ha un gitlink, un clone in una
@@ -2162,8 +2193,9 @@ Pull request e CI (dallo stesso piano):
   il checkout rifiuta anche questo, nominandolo, con un test, senza leggere le cartelle ignorate a
   ogni checkout (solo i percorsi dove il ramo scrive un file che `HEAD` non ha). **S–M** per il checkout, **M** per
   merge, pull, rebase e le altre operazioni coperte dal punto 5b. **Deciso da Matteo il 24/12/2026: dopo la 0.35.**
-  Lo stesso vale per un repository fatto con `git init` dentro una cartella tracciata (CINQUEB-3, provato): **fatto quando**
-  il controllo rifiuta anche questo, con un test.
+  Lo stesso vale per un repository fatto con `git init` dentro una cartella tracciata (CINQUEB-3): dalla fase 5 della 0.36 il
+  checkout, *Reset Local* e il fast-forward che lo segue lo rifiutano. **Fatto quando** lo rifiutano anche merge, pull, rebase,
+  cherry-pick e il fast-forward dal menu, che oggi costerebbero una lettura in più ogni volta.
 - [ ] **R4 dentro un sottomodulo** (contro-revisione della fase 1b della 0.34, 16/12/2026,
   plausibile, non riprodotto): *Discard Submodule Changes* (`submodule.rs`, `discard_changes_in`)
   non passa `unstaged_in` del discard al messaggio: i file in stage di un repository rotto dentro il

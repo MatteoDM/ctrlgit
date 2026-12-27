@@ -1194,6 +1194,34 @@ pub fn config_strings(root: &str, key: &str) -> InprocResult<Vec<String>> {
         .collect())
 }
 
+/// What `ops::prune` reads of the remotes: their `fetch` settings, and whether a fetch prunes them and
+/// their tags.
+pub(crate) fn remote_fetches(root: &str) -> InprocResult<Vec<crate::ops::RemoteFetch>> {
+    let repo = open(root)?;
+    let snapshot = repo.config_snapshot();
+    let on = |key: &str| snapshot.try_boolean(key).map_err(err);
+    let (prunes, prunes_tags) = (on("fetch.prune")?, on("fetch.pruneTags")?);
+    let mut found = Vec::new();
+    for name in repo.remote_names() {
+        let name = lossy(name.as_ref());
+        let own = |key: &str| on(&format!("remote.{name}.{key}"));
+        let specs = snapshot
+            .plumbing()
+            .strings(format!("remote.{name}.fetch").as_str())
+            .unwrap_or_default()
+            .iter()
+            .map(|spec| lossy(spec.as_ref()))
+            .collect();
+        found.push(crate::ops::RemoteFetch {
+            specs,
+            prunes: own("prune")?.or(prunes).unwrap_or(false),
+            prunes_tags: own("pruneTags")?.or(prunes_tags).unwrap_or(false),
+            name,
+        });
+    }
+    Ok(found)
+}
+
 /// `git config --type=bool --get-regexp` of `remote.<name>.skipFetchAll` and
 /// `skipDefaultUpdate`. A remote with both is left to git, whose order says which counts.
 pub fn remotes_skipped_by_fetch_all(root: &str) -> InprocResult<String> {
@@ -1333,6 +1361,21 @@ pub fn branches_at(root: &str, rev: &str) -> InprocResult<Vec<String>> {
         }
     }
     names.sort();
+    Ok(names)
+}
+
+/// `git for-each-ref --format=%(refname) <prefix>`: the full names of the references under `prefix`
+/// (`refs/tags/`), in no order.
+pub(crate) fn reference_names(root: &str, prefix: &str) -> InprocResult<Vec<String>> {
+    let repo = open(root)?;
+    let platform = repo.references().map_err(err)?;
+    let mut names = Vec::new();
+    for reference in platform
+        .prefixed(prefix.as_bytes().as_bstr())
+        .map_err(err)?
+    {
+        names.push(lossy(reference.map_err(err)?.name().as_bstr()));
+    }
     Ok(names)
 }
 

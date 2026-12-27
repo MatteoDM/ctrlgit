@@ -4,7 +4,8 @@
 //! submodule, git may enter it before the pull ends (an autostash put back ends with a `git
 //! status`), and whether it has a file where a repository is, which git deletes: `git pull` leaves
 //! no moment to look. So too where a merge git refuses would cost files here
-//! (`ops::refused_merge`). Every other pull is `git pull`.
+//! (`ops::refused_merge`), and in a sparse checkout, where git writes over untracked files
+//! (`ops::sparse_untracked`). Every other pull is `git pull`.
 //!
 //! Same result as `git pull`, reflog included: `tests/pull_steps_as_git.rs` compares the two, for
 //! each mode, setting and shape of history.
@@ -30,6 +31,8 @@ pub(super) struct Pull<'a> {
     pub(super) from: Option<(&'a str, &'a str)>,
     /// The submodules are updated after it (`submodule.recurse`).
     pub(super) updates: bool,
+    /// What its fetch prunes, before the command ([`Pruning`]).
+    pub(super) settings: &'a [String],
 }
 
 /// Runs `pull`; `rebased` says whether it was one that rebases.
@@ -40,10 +43,26 @@ pub(super) fn pull_in_steps(root: &str, pull: Pull<'_>, rebased: &mut bool) -> A
     if let Some(done) = in_steps(root, &pull, autostash, rebased, &mut fetched) {
         return done;
     }
+    if !fetched
+        && super::sparse::is_sparse(root)
+        && commit_checked_out(root, "Nothing was pulled")?.is_none()
+    {
+        // The first pull, on a branch with no commit: fetched apart, so as to look at what it brings. One
+        // that fails, fails again in the pull, which says so.
+        let mut fetch: Vec<&str> = pull.settings.iter().map(String::as_str).collect();
+        fetch.push("fetch");
+        fetch.extend(
+            pull.from
+                .iter()
+                .flat_map(|(remote, branch)| [*remote, *branch]),
+        );
+        fetched = git_exec(root, &fetch).is_ok();
+    }
     // What it merges, several branches at once: another way git ends by itself.
     if fetched && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) {
         let fetched = all_to_merge(&dirs.git_dir.join("FETCH_HEAD"));
         crate::over_repositories::before_merging(Path::new(root), &fetched)?;
+        super::sparse_untracked::before_merging(root, &fetched)?;
     }
     // One git ends before it merges, or does its own way: without an autostash, which is what
     // may enter a submodule that runs commands of its own at its end, whatever git's settings say.
@@ -56,6 +75,7 @@ pub(super) fn pull_in_steps(root: &str, pull: Pull<'_>, rebased: &mut bool) -> A
         // Updated after it, once looked at.
         plain.splice(0..0, ["-c", "submodule.recurse=false"]);
     }
+    plain.splice(0..0, pull.settings.iter().map(String::as_str));
     let reflog = args.join(" ");
     git_exec_env(root, &plain, &[("GIT_REFLOG_ACTION", &reflog)])
 }
@@ -75,6 +95,7 @@ fn in_steps(
         args,
         from,
         updates,
+        settings,
     } = *pull;
     let top = Path::new(root);
     let git_dir = crate::git::gitdir::resolve_git_dirs(top)?.git_dir;
@@ -118,6 +139,7 @@ fn in_steps(
     if let Some((remote, branch)) = from {
         fetch.extend([remote, branch]);
     }
+    fetch.splice(0..0, settings.iter().map(String::as_str));
     // The remote branch's reflog has the pull, as git writes it.
     let reflog = args.join(" ");
     let action = [("GIT_REFLOG_ACTION", reflog.as_str())];

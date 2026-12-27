@@ -86,7 +86,10 @@ Chooses, from the folders of `HEAD`, which ones are in the working tree, turning
 - **After**: *Sparse checkout: only the files at the top*, *Sparse checkout: 1 folder checked out*, *Sparse checkout:
   <n> folders checked out*, followed by *; kept because they have changes: <paths> (commit, stash or discard them, then
   apply again)*; the Files tab and the health are read again.
-- **Refuses**: another git at work (its `index.lock`), before git writes the settings; a repository or a linked worktree in a folder left out that git would delete with it (one git ignores,
+- **Refuses**: another git at work (its `index.lock`), before git writes the settings; turning it on, a file marked *Skip
+  Worktree* with changes in a folder left out, which git would delete, taking the mark for its own: *Nothing was changed:
+  'gone/a' is marked Skip Worktree and has local changes, and git would delete it with the folders left out. …* (one in a
+  folder kept stays, and git takes its mark off); a repository or a linked worktree in a folder left out that git would delete with it (one git ignores,
   at any depth, a folder already left out included): *Could not change the sparse checkout: Nothing was changed: git
   deletes the folders left out with all it ignores in them, and with them would go the repository '<path>', their
   history and unsaved work included. Keep those folders ticked, or move what they hold out of them, then apply
@@ -102,7 +105,9 @@ Chooses, from the folders of `HEAD`, which ones are in the working tree, turning
   `large_repos.rs::folders_with_any_name_round_trip_and_kept_files_are_named`,
   `large_repos.rs::a_sparse_checkout_without_the_cone_key_is_not_cone_mode`,
   `crates/ctrlgit-ui/src/app/e2e_tests/large_repos.rs::e2e_sparse_checkout_folders_are_chosen_from_the_tree`,
-  `crates/ctrlgit-ui/src/modals/sparse_checkout.rs::the_folders_checked_out_are_ticked_and_their_parents_open`.
+  `crates/ctrlgit-ui/src/modals/sparse_checkout.rs::the_folders_checked_out_are_ticked_and_their_parents_open`,
+  `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::large_repo_sparse_folders__turning_it_on_keeps_the_changes_marked_skip_worktree`,
+  `sparse_writes_over_nothing.rs::large_repo_sparse_folders__patterns_written_by_hand_are_not_folders`.
 
 Acceptance:
 
@@ -115,7 +120,8 @@ Acceptance:
       both on its input and says *Sparse checkout: 2 folders checked out*.
 - [ ] A changed file in a folder left out is kept and named after *kept because they have changes:*.
 - [ ] A folder named with spaces, accents or quotes round-trips unchanged.
-- [ ] A sparse checkout set with patterns shows **Switch to Cone Mode and Apply**.
+- [ ] A sparse checkout set with patterns shows **Switch to Cone Mode and Apply**; so does one whose
+      `info/sparse-checkout` was written by hand (a comment, a pattern that is no folder) with `core.sparseCheckoutCone` on.
 - [ ] In an empty repository, the command is dimmed with *The repository has no commit yet*.
 
 ### `large-repo.disable-sparse` — Turn off the sparse checkout

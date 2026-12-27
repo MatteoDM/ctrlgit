@@ -1,6 +1,8 @@
 //! A file brought back as a commit or a branch has it, and a version of a file saved elsewhere:
 //! the menus of a commit's files, of a file's history and of Changes, and the palette.
 
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
 use super::*;
 use crate::inspector::file_tree;
 use crate::modals::command_palette::{PaletteCommand, PaletteMode, PickKind};
@@ -499,6 +501,7 @@ fn restore_of(rev: String, path: &str) -> DestructiveAction {
         remove_if_absent: false,
         also: Vec::new(),
         marked: None,
+        known: vec![path.into()],
     }
 }
 
@@ -886,6 +889,88 @@ fn e2e_restoring_a_file_marked_skip_worktree_or_assume_unchanged_asks_first() {
                 assert!(!marks.starts_with(tag), "{mark}: {marks}");
                 assert!(staged_names(&repo).lines().any(|name| name == "a.txt"));
             }
+        }
+    );
+}
+
+/// RESTOREFILE-3 of the search for lost work: from a comparison, what stands where a file goes is in
+/// none of its lists, and with the bin off it goes for good.
+#[test]
+fn changes_restore_file__e2e_a_folder_restored_names_what_stands_where_a_file_goes() {
+    run_isolated!(
+        "changes_restore_file__e2e_a_folder_restored_names_what_stands_where_a_file_goes",
+        |area| {
+            let repo = fixture_repo(area);
+            git(&repo, &["checkout", "-q", "--", "."]);
+            fs::write(repo.join("dir/a.txt"), "one\n").unwrap();
+            fs::write(repo.join("dir/c.txt"), "one\n").unwrap();
+            git(&repo, &["add", "-A"]);
+            git(&repo, &["commit", "-qm", "one"]);
+            fs::write(repo.join("dir/a.txt"), "two\n").unwrap();
+            fs::write(repo.join("dir/c.txt"), "two\n").unwrap();
+            git(&repo, &["commit", "-qam", "two"]);
+            fs::remove_file(repo.join("dir/a.txt")).unwrap();
+            fs::create_dir(repo.join("dir/a.txt")).unwrap();
+            fs::write(repo.join("dir/a.txt/notes.md"), "my notes\n").unwrap();
+
+            let config = CtrlGitConfig {
+                discard_to_trash: false,
+                ..test_config()
+            };
+            let mut d = Driver::open_with_config(&repo, config);
+            d.app.compare_base = "HEAD~1".into();
+            d.app.compare_target = "HEAD".into();
+            open_compare(&mut d);
+            d.context_click_label("dir");
+            d.click_label("Restore Folder as in 'HEAD~1' (2 files)");
+            d.run_until("the question", |app| app.prompt_modal.is_some());
+            d.settle();
+            let asked = d.visible_labels().join("\n");
+            assert!(
+                asked.contains("It also replaces 'dir/a.txt/notes.md'"),
+                "{asked}"
+            );
+            d.click_label("Cancel");
+            d.settle();
+            assert!(repo.join("dir/a.txt/notes.md").exists());
+        }
+    );
+}
+
+/// RESTOREFILE-6: a clean file is restored unasked, and one saved while that waits is not written over.
+#[test]
+fn changes_restore_file__e2e_a_file_saved_while_the_restore_waits_is_kept() {
+    run_isolated!(
+        "changes_restore_file__e2e_a_file_saved_while_the_restore_waits_is_kept",
+        |area| {
+            let repo = fixture_repo(area);
+            let base = git_stdout(&repo, &["rev-parse", "HEAD~1"])
+                .trim()
+                .to_string();
+            let mut d = Driver::open(&repo);
+            d.settle_until_still();
+            let (go, wait) = std::sync::mpsc::channel::<()>();
+            d.app.queue_local_job("Something slow", None, move |_| {
+                let _ = wait.recv();
+                Ok("Done".into())
+            });
+            d.app.restore_file_version(base, "a.txt".into(), false);
+            d.run_until("the restore behind it", |app| app.local_jobs_pending == 2);
+            assert!(d.app.prompt_modal.is_none(), "a clean file asks nothing");
+            fs::write(repo.join("a.txt"), "saved while it waited\n").unwrap();
+            go.send(()).unwrap();
+            d.run_until("both", |app| app.local_jobs_pending == 0);
+            d.settle();
+            assert_eq!(
+                fs::read_to_string(repo.join("a.txt")).unwrap(),
+                "saved while it waited\n"
+            );
+            let said = d.app.status_message.clone().map(|(said, _)| said);
+            assert!(
+                said.as_ref()
+                    .is_some_and(|said| said.contains("'a.txt' has uncommitted changes now")),
+                "{said:?}"
+            );
         }
     );
 }
