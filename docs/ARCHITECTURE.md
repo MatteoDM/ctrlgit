@@ -101,7 +101,9 @@ ctrlgit/
     │   │   │   ├── held_files.rs # The files a git apply writes, held under a second name while it runs: back when it fails halfway
     │   │   │   ├── hidden_autostash.rs # The changes git set aside for a pull, merge or rebase that then failed: back in the files, or in the list
     │   │   │   ├── partial.rs    # Actions git did in part: a checkout or submodule update with a file in use, a stash saved but not cleaned
-    │   │   │   ├── patch.rs      # Hunks and selected lines staged, unstaged or discarded; patches and archives
+    │   │   │   ├── patch.rs      # Patches and archives exported and applied
+    │   │   │   ├── permissions.rs # The permissions git does not keep, given back to a file it writes again
+    │   │   │   ├── picked_lines.rs # Hunks and selected lines staged, unstaged or discarded, in the file's own bytes
     │   │   │   ├── preview.rs    # Conflict preview of a merge or a rebase (git merge-tree --write-tree)
     │   │   │   ├── range_diff.rs # Two versions of a branch compared (git range-diff)
     │   │   │   ├── remote.rs     # Fetch, pull, push (with its lease), the remotes
@@ -116,6 +118,7 @@ ctrlgit/
     │   │   │   ├── submodule_push.rs # Before a push: the submodule commits it records that no remote of the submodule has
     │   │   │   ├── tag.rs        # Tags, their signatures, tags on remotes
     │   │   │   ├── tools.rs      # External tools: terminal and editor
+    │   │   │   ├── twin_blocks.rs # A change that fits more than one place of a file: merged as git stash apply merges it
     │   │   │   ├── undo.rs       # Undo and redo of the last action that moved HEAD
     │   │   │   ├── worktree.rs   # Linked worktrees
     │   │   │   ├── working_tree_guard.rs # The one place that throws away or rewrites working-tree files (see below)
@@ -433,9 +436,9 @@ inside CtrlGit with [gitoxide (`gix`)](https://github.com/GitoxideLabs/gitoxide)
 Their output matches the `git` commands they replace (`show -s`, `diff-tree -r --name-status`,
 `diff -U5 --no-ext-diff --submodule=short`) in everything the app shows or uses, so parsers and
 the UI don't change. For a diff that is everything from the first hunk on, and whether a
-`--- /dev/null` line marks a new file; the header lines before it (`diff --git`, modes, `index`,
-the `---`/`+++` paths) are skipped by the diff view (`parse_diff`) and by the patch of selected
-lines (`build_selected_patch`), so they only look like git's (ids cut to 7 digits, paths not
+`--- /dev/null` line marks a new file; of the header lines before it (`diff --git`, modes, `index`,
+the `---`/`+++` paths), skipped by the diff view (`parse_diff`), the patch of selected
+lines (`ops/picked_lines.rs`) reads only the modes, so the others only look like git's (ids cut to 7 digits, paths not
 quoted) and options that change only them (`diff.noprefix`, `core.abbrev`, ...) are ignored.
 Diffs use git's algorithm from `diff.algorithm` (Myers, minimal or histogram) with its indent
 heuristic (`diff.indentHeuristic`), git's hunk headers and function names (cut at 80 bytes and at
@@ -483,19 +486,22 @@ its ends are kept, the value never trimmed).
 - **`parse_stashes`**: Extracts stash reference (`stash@{N}`), commit hash, parent hash, subject message, and timestamp.
 - **`parse_worktrees`**: Parses `git worktree list --porcelain`, with `-z` or without, into `Worktree` records with branch, path, and lock indicators.
 
-### 3.4 Partial Diff Patch Generation (`ops/patch.rs`)
-When a user selects specific lines in the diff viewer to stage, unstage or discard:
-1. `build_selected_patch` receives:
-   - The original file diff
-   - The selected lines as `(hunk, line)` pairs, numbered as the diff view numbers them (see 4.3, *Hunk lines*)
-   - A `SelectedPatchMode`: `Stage`, `Unstage` or `Discard`
-2. It reads the hunks (`@@ -old,len +new,len @@`); the header before the first `@@` only says whether the file is new or deleted.
-3. Selected lines keep their `-` or `+`. An unselected removed line becomes context when staging (it stays in the index) and is left out otherwise; an unselected added line becomes context when unstaging or discarding (it stays in the file) and is left out when staging. A run of removed lines and the added lines after it is walked row by row, as the side-by-side view pairs them, so what is staged of a row lands where the row is. Hunks without a selected change are left out, and the headers are rewritten with the new counts and offsets. A new file of which some lines stay, or a deleted file of which some lines go, is patched as a change instead of created or deleted.
-4. The patch is piped via stdin to:
-   - Staging: `git apply --cached --recount -`
-   - Unstaging: `git apply --cached --reverse --recount -`
-   - Discarding: `git apply --reverse --recount -`
-5. This guarantees that only the user-selected lines are modified, preserving untouched surrounding changes.
+### 3.4 Staging, Unstaging and Discarding Lines (`ops/picked_lines.rs`)
+The window passes what was picked and the diff it shows (`PickedLines`), never a patch: the text on screen has no
+permissions, may not be the file's bytes, and may be old.
+1. `read_shown_diff` gives the diff to show, the bytes git gave when the text is not them (a file that is not UTF-8, or
+   read in another encoding), and why its lines are off when they are not the file's (`textconv`, a file that became a
+   link, an encoding that moves the lines).
+2. At the click, on the job's thread, `apply_picked_lines` reads the change again in the file's bytes
+   (`diff_for_lines`: in process when it can, without `textconv`, 5 lines of context) and finds the lines picked in it
+   (`find_again`): the same bytes at the same place of the version the action leaves alone, which must be the blob named
+   in the `index` line of the diff shown (or at the same places of both, when only that one changed). Not there: refused, and the window reads the diff again.
+3. `patch_of` writes the patch of those lines alone, applied forward whatever the action. A run of removed lines and the
+   added lines after it is walked in the rows the side-by-side view shows (`DiffSelectionState::rows_of_hunk`), or as
+   `inline_block_diff` pairs them, so what is staged of a row lands where the row is.
+4. `own_apply` has the options of every `git apply` of a patch CtrlGit makes: `--whitespace=nowarn
+   --no-ignore-whitespace`, over the user's `apply.*`. `tests/patches_keep_their_bytes.rs` reads the sources and fails on
+   a `git apply` without them, or on a patch written elsewhere; a user's patch file is applied with the user's settings.
 
 ---
 
@@ -579,7 +585,7 @@ The commit graph uses a multi-lane routing algorithm:
 - **Blame of a diff**: `BlameSource` is the revision and path the open diff shows (`committed_version`, shared with the file as committed; `HEAD` for a file gone from the working tree; nothing for the working tree's file). `ops::get_file_blame_at` reads `git blame <commit>`, whose `--line-porcelain` holds the file's lines too, and caches it by commit (`Key::BlameAt`); `keep_blame_on` (`app/file_reads.rs`) asks again when the source changes under it, and `follow_files_changed_on_disk` after a refresh that changed the file or `HEAD`. The file view reads there too (`ops::file_to_show`), and both refuse over `DIFF_SIZE_LIMIT` until *Show Anyway*.
 - **Overview ruler** (`code_view::overview_ruler`): replaces the vertical scrollbar of the diff and file views, in three lanes (removed and added lines under the view's slider on the right; caret, occurrences and find matches on the left), and scrolls by setting the `ScrollArea` offset on the next frame. Each lane joins its marks per pixel row on its own, so a unified diff whose removed and added lines alternate draws a few hundred rectangles, not one per line. Sideways scrolling is per column with a slide bar, or off when lines wrap.
 - **Text selection and find** (`code_view::CodeViewState`, `CodeDocument`): both views implement `CodeDocument` (a diff's lines in order, side by side the removed ones only on the left and the added ones only on the right) so the caret, the selection, the keyboard, Ctrl+C, the occurrences of the selection and the Ctrl+F bar are one implementation. One `interact` over the visible content turns presses, drags and multi-clicks into positions (`hit_test`, `nearest_byte`), found once a frame. Searches run once per query over the whole document (`find_all`, capped at 19 999 matches) and are cached with the layout (`MatchCache`); a frame looks up the visible lines' matches by binary search. The Compare stream's diffs select the same way (`EmbeddedSelection` passed to `render_diff_content`): one selection for the stream, in the file that holds it (`Stream::selection`); the other files drawn get a blank state the stream takes over once something is selected there, so a file out of view costs nothing. In a working-tree diff, the lines the selection touches (and those picked with Ctrl+click) are what the stage, unstage and discard actions take (`selected_lines`), derived again only when the selection, the picked lines or the layout change. The occurrences of a selection are searched once the drag ends, not on every move.
-- **Hunk lines**: `parse_diff` and `ops::build_selected_patch` read a file header (`diff`, `index`, `---`, `+++`) only before a file's first `@@`; inside a hunk, `--- x` is the removed line `-- x`. Both number a hunk's lines the same way (without `\ No newline` lines), which is what the selection's `(hunk, line)` pairs refer to.
+- **Hunk lines**: `parse_diff` and `ops::PickedLines` read a file header (`diff`, `index`, `---`, `+++`) only before a file's first `@@`; inside a hunk, `--- x` is the removed line `-- x`. Both number a hunk's lines the same way (without `\ No newline` lines), which is what the selection's `(hunk, line)` pairs refer to.
 - **Which commits are in which ones' history** (`GraphCanvasState::is_ancestor`,
   `branch_menu::Ancestry`): the inspector's "on HEAD's branch", the graph's commit and
   branch menus, the sidebar's branch menus and the branch drop menu ask whether a commit is in

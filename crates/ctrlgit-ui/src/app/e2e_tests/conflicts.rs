@@ -4659,3 +4659,80 @@ fn operation_abort__e2e_a_rebase_stopped_before_it_began_is_ended() {
         }
     );
 }
+
+/// A repository stopped on a merge both sides of `side.txt` changed, git told not to merge it (`-merge`).
+fn unmerged_side(area: &Path, theirs: &[u8]) -> std::path::PathBuf {
+    let repo = area.join("sides");
+    fs::create_dir_all(&repo).unwrap();
+    git(&repo, &["init", "-q", "-b", "main"]);
+    git(&repo, &["config", "user.name", "CtrlGit UI E2E"]);
+    git(&repo, &["config", "user.email", "ui-e2e@example.invalid"]);
+    git(&repo, &["config", "core.autocrlf", "false"]);
+    fs::write(repo.join(".gitattributes"), "side.txt -merge\n").unwrap();
+    let commit = |text: &[u8]| {
+        fs::write(repo.join("side.txt"), text).unwrap();
+        git(&repo, &["add", "-A"]);
+        git(&repo, &["commit", "-qm", "side"]);
+    };
+    commit(b"base\n");
+    git(&repo, &["checkout", "-q", "-b", "incoming"]);
+    commit(theirs);
+    git(&repo, &["checkout", "-q", "main"]);
+    commit(b"ours\n");
+    assert!(!git_output_ok(&repo, &["merge", "incoming"]));
+    canonical_path(&repo).unwrap()
+}
+
+/// CONFLICT-2: a side that is not UTF-8 has no lines to tick, whose letters were saved in place of its
+/// bytes: it is taken whole, with the button that has git write it.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn conflict_resolve__e2e_a_side_not_utf8_is_taken_with_its_bytes() {
+    run_isolated!(
+        "conflict_resolve__e2e_a_side_not_utf8_is_taken_with_its_bytes",
+        |area| {
+            let theirs = b"citt\xe0, perch\xe9\n";
+            let repo = unmerged_side(area, theirs);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "side.txt");
+            let labels = d.visible_labels();
+            let says = |hit: &str| hit.contains("The incoming version is binary or not UTF-8");
+            assert!(d.texts.iter().any(|hit| says(&hit.text)), "{labels:?}");
+            assert!(!d.has("Take all of B"), "{labels:?}");
+            let take = d
+                .widgets
+                .iter()
+                .find(|widget| widget.label.starts_with("Use incoming version"))
+                .expect("the button of the whole side")
+                .center;
+            d.click(take);
+            d.run_until("resolved", |app| {
+                jobs_and_their_refresh_done(app) && !has_unmerged_files(&repo)
+            });
+            assert_eq!(fs::read(repo.join("side.txt")).unwrap(), theirs);
+        }
+    );
+}
+
+/// *Take all of B* of a side with `\r\n`, over a file with `\n`: saved with its own.
+#[test]
+#[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+fn conflict_save__e2e_a_side_taken_whole_keeps_its_line_breaks() {
+    run_isolated!(
+        "conflict_save__e2e_a_side_taken_whole_keeps_its_line_breaks",
+        |area| {
+            let theirs = b"theirs\r\nmore\r\n";
+            let repo = unmerged_side(area, theirs);
+            let mut d = Driver::open_with_config(&repo, fill_window_config());
+            merge_tool_on(&mut d, "side.txt");
+            // Side A is ticked, as the file on disk is it.
+            d.click_label("Take all of A");
+            d.settle();
+            d.click_label("Take all of B");
+            d.settle();
+            d.click_label("Save and mark resolved");
+            saved(&mut d);
+            assert_eq!(fs::read(repo.join("side.txt")).unwrap(), theirs);
+        }
+    );
+}

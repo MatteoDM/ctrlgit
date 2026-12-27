@@ -737,9 +737,7 @@ impl CtrlGitApp {
                     // A gitlink's lines are commits, not text: no line of them is staged or
                     // discarded (`git apply` of one changes nothing in the working tree, M24).
                     let has_text_selection = is_working_tree && !is_hex && !is_image && !gitlink && sel_count > 0
-                        && !self.diff_lines_off().is_some_and(|off| {
-                            off.everywhere || self.inspector_state.diff_selection.selected_other_bytes
-                        });
+                        && self.diff_lines_off.is_none();
                     // What applies to what is shown stays lit, the rest stays in its place.
                     let diff_shown = self.diff_shown();
                     let text_diff_shown = diff_shown && !is_hex;
@@ -1124,14 +1122,10 @@ impl CtrlGitApp {
                             ui.label(egui::RichText::new(error).font(font_small()).color(text_muted()));
                         });
                     } else {
-                        // Lines read in another encoding than UTF-8 can't be staged one by one.
                         // With whitespace changes hidden, the lines are mapped back to the real diff.
                         // A gitlink's diff has no hunk buttons nor lines to pick: its row's Stage,
                         // and Discard (Discard Submodule Changes… for work inside), are its own.
-                        // Nor the hunks that show bytes that are not UTF-8: the patch would
-                        // write others (until the patch is made from the file's own).
                         let selectable = self.inspector_state.is_working_tree && !gitlink;
-                        let lines_off = self.diff_lines_off();
                         if let Some(sub) = &work_inside {
                             // At another commit too: the work inside above the commit's diff.
                             if let Some(action) = super::submodules::render_work_inside_submodule(ui, sub, false, &self.repo_root) {
@@ -1152,7 +1146,7 @@ impl CtrlGitApp {
                                 whitespace_only_hidden: self.diff_whitespace_hidden.as_ref().is_some_and(|(shown, raw, _)| {
                                     shown.trim().is_empty() && !raw.trim().is_empty()
                                 }),
-                                lines_off,
+                                lines_off: self.diff_lines_off,
                             },
                         ) {
                             diff_action = Some(act);
@@ -1184,94 +1178,22 @@ impl CtrlGitApp {
                         }
                         DiffAction::ShowLineHistory => self.show_selected_lines_history(),
                         DiffAction::StageSelectedLines => {
-                            let patch_opt = self.build_diff_selection_patch(diff, &file.path, SelectedPatchMode::Stage);
-                            if let Some(patch) = patch_opt {
-                                let path = file.path.clone();
-                                self.queue_local_job(
-                                    "Staging selected lines",
-                                    Some(JobFollowUp::ReloadDiff { file: file.clone(), source: DiffSource::Unstaged }),
-                                    move |root| {
-                                        stage_selected_patch(root, &patch)
-                                            .map(|_| format!("Staged selected changes in {}", path))
-                                            .map_err(|e| format!("Stage selected failed: {}", e))
-                                    },
-                                );
-                            } else {
-                                self.set_status("No valid changes selected to stage");
-                            }
-                        }
-                        DiffAction::DiscardSelectedLines => {
-                            let patch_opt = self.build_diff_selection_patch(diff, &file.path, SelectedPatchMode::Discard);
-                            if let Some(patch) = patch_opt {
-                                self.request_destructive(DestructiveAction::DiscardSelectedPatch {
-                                    file: file.clone(),
-                                    patch,
-                                });
-                            } else {
-                                self.set_status("No valid changes selected to discard");
-                            }
+                            self.change_picked_lines(diff, file, LineAction::Stage, None)
                         }
                         DiffAction::UnstageSelectedLines => {
-                            let patch_opt = self.build_diff_selection_patch(diff, &file.path, SelectedPatchMode::Unstage);
-                            if let Some(patch) = patch_opt {
-                                let path = file.path.clone();
-                                self.queue_local_job(
-                                    "Unstaging selected lines",
-                                    Some(JobFollowUp::ReloadDiff { file: file.clone(), source: DiffSource::Staged }),
-                                    move |root| {
-                                        unstage_selected_patch(root, &patch)
-                                            .map(|_| format!("Unstaged selected changes in {}", path))
-                                            .map_err(|e| format!("Unstage selected failed: {}", e))
-                                    },
-                                );
-                            } else {
-                                self.set_status("No valid changes selected to unstage");
-                            }
+                            self.change_picked_lines(diff, file, LineAction::Unstage, None)
                         }
-                        DiffAction::StageHunk(hunk_idx) => {
-                            let patch_opt = self.build_hunk_patch(diff, &file.path, hunk_idx, SelectedPatchMode::Stage);
-                            if let Some(patch) = patch_opt {
-                                let path = file.path.clone();
-                                self.queue_local_job(
-                                    "Staging hunk",
-                                    Some(JobFollowUp::ReloadDiff { file: file.clone(), source: DiffSource::Unstaged }),
-                                    move |root| {
-                                        stage_hunk(root, &patch)
-                                            .map(|_| format!("Staged hunk in {}", path))
-                                            .map_err(|e| format!("Stage hunk failed: {}", e))
-                                    },
-                                );
-                            } else {
-                                self.set_status("No valid changes in hunk to stage");
-                            }
+                        DiffAction::DiscardSelectedLines => {
+                            self.change_picked_lines(diff, file, LineAction::Discard, None)
                         }
-                        DiffAction::DiscardHunk(hunk_idx) => {
-                            let patch_opt = self.build_hunk_patch(diff, &file.path, hunk_idx, SelectedPatchMode::Discard);
-                            if let Some(patch) = patch_opt {
-                                self.request_destructive(DestructiveAction::DiscardHunkPatch {
-                                    file: file.clone(),
-                                    patch,
-                                });
-                            } else {
-                                self.set_status("No valid changes in hunk to discard");
-                            }
+                        DiffAction::StageHunk(hunk) => {
+                            self.change_picked_lines(diff, file, LineAction::Stage, Some(hunk))
                         }
-                        DiffAction::UnstageHunk(hunk_idx) => {
-                            let patch_opt = self.build_hunk_patch(diff, &file.path, hunk_idx, SelectedPatchMode::Unstage);
-                            if let Some(patch) = patch_opt {
-                                let path = file.path.clone();
-                                self.queue_local_job(
-                                    "Unstaging hunk",
-                                    Some(JobFollowUp::ReloadDiff { file: file.clone(), source: DiffSource::Staged }),
-                                    move |root| {
-                                        unstage_hunk(root, &patch)
-                                            .map(|_| format!("Unstaged hunk in {}", path))
-                                            .map_err(|e| format!("Unstage hunk failed: {}", e))
-                                    },
-                                );
-                            } else {
-                                self.set_status("No valid changes in hunk to unstage");
-                            }
+                        DiffAction::UnstageHunk(hunk) => {
+                            self.change_picked_lines(diff, file, LineAction::Unstage, Some(hunk))
+                        }
+                        DiffAction::DiscardHunk(hunk) => {
+                            self.change_picked_lines(diff, file, LineAction::Discard, Some(hunk))
                         }
                     }
                 }

@@ -90,10 +90,9 @@ pub fn is_conflict_changed_on_disk(message: &str) -> bool {
     message.contains(CHANGED_ON_DISK)
 }
 
-/// *Overwrite* of a conflicted file another program changed: with the bin on, the file goes
-/// there before the Save writes its path again, through the guard's bin (`move_to_bin`: the
-/// working tree git uses, git not at work, the file not held open).
-pub fn put_conflict_file_in_the_bin(root: &str, path: &str) -> AppResult<()> {
+/// With the bin on, the file goes there before the Save writes its path again, through the guard's
+/// bin (`move_to_bin`: the working tree git uses, git not at work, the file not held open).
+fn put_conflict_file_in_the_bin(root: &str, path: &str) -> AppResult<()> {
     let full = Path::new(root).join(path);
     let is_file = std::fs::symlink_metadata(&full).is_ok_and(|meta| meta.is_file());
     if !crate::trash::discards_go_to_trash() || !is_file {
@@ -329,34 +328,48 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
     let stage_entries = conflict_stage_entries(root, path)?;
     let is_gitlink = stage_entries.values().any(|(mode, _)| mode == "160000");
     let symbolic_link = is_symbolic_link_conflict(root, path, &stage_entries);
-    // The three versions in one in-process read; git shows each one otherwise.
+    // The three versions in one in-process read; git shows each one otherwise. As they are stored: the
+    // merge tool writes the lines of a side, so one that is not text it does not show.
     let blobs: Vec<(u8, &str)> = (1..=3)
         .filter_map(|stage| match stage_entries.get(&stage) {
             Some((mode, object_id)) if mode != "160000" => Some((stage, object_id.as_str())),
             _ => None,
         })
         .collect();
-    let mut texts: std::collections::HashMap<u8, String> = std::collections::HashMap::new();
+    let mut texts: std::collections::HashMap<u8, Vec<u8>> = std::collections::HashMap::new();
     if crate::git::inproc::enabled() && !blobs.is_empty() {
         let ids: Vec<&str> = blobs.iter().map(|(_, id)| *id).collect();
-        match crate::git::inproc::blob_texts(root, &ids) {
+        match crate::git::inproc::blob_bytes(root, &ids) {
             Ok(found) => texts = blobs.iter().map(|(stage, _)| *stage).zip(found).collect(),
             Err(e) => log::debug!("in-process conflict versions fell back to git: {e}"),
         }
     }
-    let stage_content = |stage: u8| -> AppResult<Option<String>> {
-        if let Some((mode, object_id)) = stage_entries.get(&stage) {
-            if mode == "160000" {
-                return Ok(Some(object_id.clone()));
-            }
-            if let Some(text) = texts.get(&stage) {
-                return Ok(Some(text.clone()));
-            }
-            git_exec(root, &["show", &format!(":{stage}:{path}")]).map(Some)
-        } else {
-            Ok(None)
+    let mut other_bytes = Vec::new();
+    let mut stage_content = |stage: u8| -> AppResult<Option<String>> {
+        let Some((mode, object_id)) = stage_entries.get(&stage) else {
+            return Ok(None);
+        };
+        if mode == "160000" {
+            return Ok(Some(object_id.clone()));
         }
+        let bytes = match texts.remove(&stage) {
+            Some(bytes) => bytes,
+            None => git_exec_bytes(root, &["cat-file", "blob", object_id])?,
+        };
+        // A zero in it: UTF-16 with no mark is good UTF-8.
+        if bytes.contains(&0) || std::str::from_utf8(&bytes).is_err() {
+            other_bytes.push(stage);
+        }
+        Ok(Some(super::diff::lossy_utf8(bytes)))
     };
+    let (base, current, incoming) = (stage_content(1)?, stage_content(2)?, stage_content(3)?);
+    // Picked, its lines would be saved with other bytes; a whole side is git's to write.
+    let side_not_text = [(2, "current"), (3, "incoming")]
+        .into_iter()
+        .find(|(stage, _)| other_bytes.contains(stage))
+        .map(|(_, side)| {
+            format!("The {side} version is binary or not UTF-8; use a side or external editor.")
+        });
 
     let relative_path = std::path::Path::new(path);
     if relative_path
@@ -386,13 +399,13 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
     if parent_missing {
         return Ok(ConflictVersions {
             stages: stage_entries.clone().into_iter().collect(),
-            base: stage_content(1)?,
-            current: stage_content(2)?,
-            incoming: stage_content(3)?,
+            base,
+            current,
+            incoming,
             working: None,
-            working_error: is_gitlink.then(|| {
-                "The working-tree entry is a submodule; choose one of its commits.".into()
-            }),
+            working_error: is_gitlink
+                .then(|| "The working-tree entry is a submodule; choose one of its commits.".into())
+                .or(side_not_text),
             whole_conflicts: None,
             symbolic_link,
             marker_size: 7,
@@ -446,7 +459,10 @@ fn conflict_versions(root: &str, path: &str) -> AppResult<ConflictVersions> {
         }
     };
 
-    let (base, current, incoming) = (stage_content(1)?, stage_content(2)?, stage_content(3)?);
+    let working_result = match side_not_text {
+        Some(why) if working_result.1.is_none() => (None, Some(why)),
+        _ => working_result,
+    };
     // Both sides must exist; a file both added has no base.
     let whole_conflicts = match (
         working_result.0.as_deref(),
@@ -538,13 +554,82 @@ pub fn resolve_conflict_with_base(root: &str, path: &str) -> AppResult<Vec<Strin
     super::working_tree_guard::keep_a_conflict_version(root, path, 1, stage_entries.get(&1))
 }
 
+/// The executable bit the merge gives each of `paths`, for the files whose versions have different ones
+/// and only where git does not read it from the disk (`core.fileMode` off, as on Windows): there `git
+/// add` keeps the one of a version it finds first, and the bit the other side gave a script was lost.
+/// Read before the files are staged.
+fn modes_of_the_merge(root: &str, paths: &[String]) -> Vec<(String, String)> {
+    if crate::git::inproc::executable_bit_counts(root).unwrap_or(true) {
+        return Vec::new();
+    }
+    let merged = |[base, ours, theirs]: [Option<String>; 3]| match (ours, theirs) {
+        (Some(ours), Some(theirs)) if base.as_ref() == Some(&ours) => Some(theirs),
+        (ours, theirs) => ours.or(theirs),
+    };
+    let mode_of = |path: &String| Some((path.clone(), one_of_the_modes(root, path, merged)?));
+    paths.iter().filter_map(mode_of).collect()
+}
+
+/// [`modes_of_the_merge`] when the version `chosen` (its mode, its blob) is kept.
+pub(super) fn mode_to_stage(
+    root: &str,
+    path: &str,
+    chosen: Option<&(String, String)>,
+) -> Vec<(String, String)> {
+    let Some((mode, _)) = chosen else {
+        return Vec::new();
+    };
+    if crate::git::inproc::executable_bit_counts(root).unwrap_or(true) {
+        return Vec::new();
+    }
+    one_of_the_modes(root, path, |_| Some(mode.clone()))
+        .map(|mode| (path.to_string(), mode))
+        .into_iter()
+        .collect()
+}
+
+/// The mode `pick` takes of those the versions of the conflict have (base, current, incoming), when they
+/// are not all the same.
+fn one_of_the_modes(
+    root: &str,
+    path: &str,
+    pick: impl FnOnce([Option<String>; 3]) -> Option<String>,
+) -> Option<String> {
+    let stages = conflict_stage_entries(root, path).ok()?;
+    let modes = [1, 2, 3].map(|stage| {
+        let (mode, _) = stages.get(&stage)?;
+        mode.starts_with("100").then(|| mode.clone())
+    });
+    let there: std::collections::HashSet<String> = modes.iter().flatten().cloned().collect();
+    (there.len() > 1).then(|| pick(modes)).flatten()
+}
+
+/// Gives the staged `files` their modes, `100755` or `100644`.
+pub(super) fn stage_modes(root: &str, files: &[(String, String)]) -> AppResult<()> {
+    for (mode, bit) in [("100755", "--chmod=+x"), ("100644", "--chmod=-x")] {
+        let paths: Vec<String> = files
+            .iter()
+            .filter(|(_, wanted)| wanted == mode)
+            .map(|(path, _)| path.clone())
+            .collect();
+        for batch in command_line_batches(&paths) {
+            let mut args = vec!["update-index", bit, "--"];
+            args.extend(batch.iter().map(String::as_str));
+            git_exec(root, &args)?;
+        }
+    }
+    Ok(())
+}
+
 pub fn mark_conflict_resolved(root: &str, path: &str) -> AppResult<()> {
     let literal_path = format!(":(literal){path}");
     let (_, exists) = resolved_files(root, &[path.to_string()], false)
         .pop()
         .expect("one path, one answer");
     if exists? {
+        let modes = modes_of_the_merge(root, &[path.to_string()]);
         git_exec(root, &["add", "--", &literal_path])?;
+        stage_modes(root, &modes)?;
     } else {
         // Gone from the disk: only its index entry goes (`--cached`), so a file saved there in
         // the meantime stays.
@@ -659,6 +744,7 @@ fn mark_conflicts_resolved_checked(
             Err(error) => failures.push((path, error)),
         }
     }
+    let modes = modes_of_the_merge(root, &add);
     // A file gone from the disk: only its index entry goes, as in `mark_conflict_resolved`.
     for (command, paths) in [(&["add"][..], add), (&["rm", "--cached", "-f"][..], remove)] {
         for batch in command_line_batches(&paths) {
@@ -675,6 +761,13 @@ fn mark_conflicts_resolved_checked(
                 }
             }
         }
+    }
+    let staged = |(path, _): &(String, String)| !failures.iter().any(|(failed, _)| failed == path);
+    let modes: Vec<(String, String)> = modes.into_iter().filter(staged).collect();
+    if let Err(error) = stage_modes(root, &modes) {
+        let why = git_message(&error);
+        let failed = |(path, _): (String, String)| (path, AppError::GitError(why.clone()));
+        failures.extend(modes.into_iter().map(failed));
     }
     failures
 }
@@ -727,6 +820,8 @@ pub enum LineEnding {
     Auto,
     Lf,
     Crlf,
+    /// As the text has them.
+    AsGiven,
 }
 
 impl LineEnding {
@@ -743,6 +838,7 @@ impl LineEnding {
         let target = match self {
             LineEnding::Lf => LineEnding::Lf,
             LineEnding::Crlf => LineEnding::Crlf,
+            LineEnding::AsGiven => return content.to_string(),
             LineEnding::Auto => {
                 let Some(existing) = existing else {
                     return content.to_string();
@@ -774,6 +870,41 @@ pub fn save_conflict_resolution_with(
     path: &str,
     content: &str,
     line_ending: LineEnding,
+) -> AppResult<()> {
+    save_resolution(root, path, content, line_ending, false)
+}
+
+/// *Overwrite* of a conflicted file another program changed: with the bin on the file goes there, and
+/// [`save_conflict_resolution_with`] writes it anew, with the permissions and the line endings it had.
+pub fn save_conflict_over_changed_file(
+    root: &str,
+    path: &str,
+    content: &str,
+    line_ending: LineEnding,
+) -> AppResult<()> {
+    save_resolution(root, path, content, line_ending, true)
+}
+
+/// Whether `content` is the current or the incoming version of the conflict, with `\r\n` in it.
+fn is_a_side_with_crlf(root: &str, path: &str, content: &str) -> bool {
+    content.contains("\r\n")
+        && conflict_stage_entries(root, path).is_ok_and(|stages| {
+            [2, 3]
+                .iter()
+                .filter_map(|side| stages.get(side))
+                .any(|(_, id)| {
+                    super::twin_blocks::blobs(root, &[id])
+                        .is_ok_and(|blobs| blobs[0] == content.as_bytes())
+                })
+        })
+}
+
+fn save_resolution(
+    root: &str,
+    path: &str,
+    content: &str,
+    line_ending: LineEnding,
+    over_a_change: bool,
 ) -> AppResult<()> {
     conflict_stage_numbers(root, path)?;
     let relative_path = std::path::Path::new(path);
@@ -808,8 +939,25 @@ pub fn save_conflict_resolution_with(
     let existing = crate::contained::read_regular_file_within(root, path, DIFF_SIZE_LIMIT)
         .ok()
         .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+    // A side taken whole that has `\r\n` in git keeps them, whatever the other one ends its lines with.
+    let line_ending = match line_ending {
+        LineEnding::Auto if is_a_side_with_crlf(root, path, content) => LineEnding::AsGiven,
+        other => other,
+    };
     let text = line_ending.apply(content, existing.as_deref());
+    #[cfg(unix)]
+    let permissions = std::fs::symlink_metadata(&full_path)
+        .ok()
+        .map(|metadata| metadata.permissions());
+    if over_a_change {
+        put_conflict_file_in_the_bin(root, path)?;
+    }
     crate::whole_files::write(root, &full_path, text.as_bytes())?;
+    // A file made anew has not those of the one in the bin.
+    #[cfg(unix)]
+    if let (true, Some(permissions)) = (over_a_change, permissions) {
+        std::fs::set_permissions(&full_path, permissions)?;
+    }
     mark_conflict_resolved(root, path)
 }
 

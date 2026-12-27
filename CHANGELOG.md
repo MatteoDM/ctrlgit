@@ -54,6 +54,36 @@ and stops if the section is missing.
   on with the next one, said *completed*, and the commit was only in the Reflog. It now applies that commit again. Where
   that is not safe (inside a squash, a fixup or a merge the rebase makes again) *Continue* and *Skip* are off, and *Abort*
   goes back. *Continue* also said *completed* for a rebase stopped before its first commit, which had moved nothing.
+- **Staging, unstaging and discarding lines and hunks changes only what you picked, byte for byte.** The patch was made from
+  the text on screen. Now the change is read again from the file, and if the lines are not there any more nothing is
+  touched and the diff is shown again. What went wrong, without a word:
+  - a last line with no line break was joined to the line staged after it (`requestspandas`);
+  - in a file with equal blocks, *Unstage Hunk* and *Discard Hunk* could change another one;
+  - side by side, with a line added above two changed ones, the line staged could land below the next one;
+  - a new script lost its executable permission;
+  - with `apply.whitespace=fix` spaces at the end of the lines went away, *Apply This File from Stash* included;
+  - with `x[1].txt` and `x1.txt` both changed, the change of the second could be staged for the first;
+  - a file shown through a `textconv` program got the program's text in the commit: there lines and hunks are now off, with
+    the reason.
+- **Apply This File from Stash and Stash Staged Changes Only no longer take the first block that looks right.** In a file of
+  equal blocks (YAML, JSON, tests) the change could go in another one, and nothing said so. A stashed change is now merged as
+  `git stash apply` merges it, with Git 2.38 or newer, and is no longer staged. A staged one is taken out of the file line by
+  line; where your other changes touch the same lines, nothing is stashed and the status bar names the file.
+- **The merge tool keeps the bytes, the permission and the line breaks of the side you take.** *Take all of B* of a side that is
+  not UTF-8 (UTF-16, Latin-1) saved `�` for its letters: such a file now offers *Use current version* and *Use incoming
+  version*, which Git writes. *Overwrite* took the executable permission off a script. On Windows, a script the other branch
+  had made executable lost that in the commit.
+- **A private file stays private** (Linux and macOS): a checkout that sets your changes aside, *Discard Hunk*, *Apply Patch*
+  and *Apply This File from Stash* gave a file of permissions `0600` back as `0644`, readable by everyone.
+- **A patch exported with `diff.context=0` in the Git configuration can be applied**: it had no line around its changes.
+- **A patch says which files of Git LFS it has only the pointer of**, and *Save This Version As…* no longer saves a pointer in
+  place of the file.
+- **A new empty line in a file with mixed line endings** no longer changes the line endings of the lines below it, in the
+  editor.
+- **Lines and hunks work again in files that are not UTF-8** (Latin-1, Shift-JIS…), and in a diff read in another
+  encoding. They were off since 0.35.
+- **Lines of a file whose name ends like a date** (`backup 2026-12-24`) can be staged: Git took the end of the name for the
+  time of the change.
 - **Discard Hunk, Apply Patch and Apply This File from Stash put every file back when Git fails halfway.** Git deletes the files
   of a patch before it writes them: one it could not write, held open by another program or for want of room, took the
   uncommitted changes of the ones after it with it.

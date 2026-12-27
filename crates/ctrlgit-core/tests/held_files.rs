@@ -166,29 +166,31 @@ fn changes_discard_hunk__a_failed_filter_keeps_the_file() {
     let mine = lines(&[(3, "MINE"), (18, "MINE TOO")]);
     repo.write("z.txt", &mine);
     // The second hunk of the two.
-    let diff = repo.git(&["diff", "--", "z.txt"]);
-    let (first, last) = (diff.find("@@").unwrap(), diff.rfind("\n@@").unwrap() + 1);
-    let hunk = format!("{}{}", &diff[..first], &diff[last..]);
-    assert!(
-        hunk.contains("+MINE TOO") && !hunk.contains("+MINE\n"),
-        "{hunk}"
-    );
+    let file = FileChange {
+        status: "M".into(),
+        path: "z.txt".into(),
+        old_path: None,
+    };
+    let source = ctrlgit_core::types::DiffSource::Unstaged;
+    let diff = ops::get_change_diff(repo.root(), &source, &file).unwrap();
+    let hunk = ops::PickedLines::of_hunk(ops::LineAction::Discard, &file, diff.as_bytes(), 1);
+    let hunk = hunk.expect("two hunks");
     repo.git(&["config", "filter.held.clean", "cat"]);
     repo.git(&["config", "filter.held.required", "true"]);
     repo.git(&["config", "filter.held.smudge", "false"]);
 
-    for discard in [ops::discard_hunk, ops::discard_selected_patch] {
-        let error = discard(repo.root(), &hunk).unwrap_err().to_string();
-        assert_eq!(repo.read("z.txt"), mine, "{error}");
-        assert!(
-            error.starts_with("Nothing was discarded, and every file is as it was."),
-            "{error}"
-        );
-        assert!(repo.nothing_kept());
-    }
+    let error = ops::apply_picked_lines(repo.root(), &hunk)
+        .unwrap_err()
+        .to_string();
+    assert_eq!(repo.read("z.txt"), mine, "{error}");
+    assert!(
+        error.starts_with("Nothing was discarded, and every file is as it was."),
+        "{error}"
+    );
+    assert!(repo.nothing_kept());
 
     repo.git(&["config", "filter.held.smudge", "cat"]);
-    ops::discard_hunk(repo.root(), &hunk).unwrap();
+    ops::apply_picked_lines(repo.root(), &hunk).unwrap();
     assert_eq!(repo.read("z.txt"), lines(&[(3, "MINE")]));
     assert!(repo.nothing_kept());
 }
@@ -419,7 +421,12 @@ fn every_git_apply_that_writes_files_holds_them_first() {
                     problems.push(format!("{name}, without `-c HELD`: {line}"));
                 }
             }
-            for (at, _) in text.match_indices("HELD, \"apply\"") {
+            // `own_apply` has `HELD` in it.
+            let written = text.match_indices("HELD, \"apply\"");
+            let called = text
+                .match_indices("own_apply(")
+                .filter(|(at, _)| !text[..*at].ends_with("fn "));
+            for (at, _) in written.chain(called) {
                 let line = &text[at..at + text[at..].find('\n').unwrap_or(0)];
                 let reads = ["--cached", "--check", "--numstat"]
                     .iter()
@@ -430,7 +437,8 @@ fn every_git_apply_that_writes_files_holds_them_first() {
                     .filter_map(|start| text[..at].rfind(start))
                     .max()
                     .unwrap_or(0);
-                if reads {
+                // What writes the options calls nothing: who calls it does.
+                if reads || text[start..at].contains("fn own_apply") {
                     continue;
                 }
                 let end = at + text[at..].find("\n}\n").unwrap_or(0);
@@ -447,5 +455,5 @@ fn every_git_apply_that_writes_files_holds_them_first() {
         "held first with `ops::held_files`:\n{}",
         problems.join("\n")
     );
-    assert!(held >= 4, "{held}");
+    assert!(held >= 5, "{held}");
 }

@@ -1,6 +1,5 @@
 //! The stash.
 
-use super::held_files::HELD;
 use super::*;
 
 pub fn stash_push(
@@ -29,6 +28,9 @@ pub fn stash_push_with_options(
     }
 
     let has_paths = paths.is_some_and(|p| !p.is_empty());
+    if staged && !has_paths && super::twin_blocks::stash_staged(root, message)?.is_some() {
+        return Ok(());
+    }
     let mut args = vec!["stash", "push"];
     if staged && !has_paths {
         args.push("--staged");
@@ -379,7 +381,7 @@ fn file_states(root: &str, paths: &[String]) -> AppResult<Vec<(String, String)>>
         // `"` or holding a newline is read back as it is.
         let list: String = regular
             .iter()
-            .map(|&at| format!("{}\n", super::patch::patch_path("", &paths[at])))
+            .map(|&at| format!("{}\n", super::patch_path("", &paths[at])))
             .collect();
         let hashed = git_exec_stdin(
             root,
@@ -1235,28 +1237,30 @@ pub fn stash_apply_file(
     }
 
     let added = !untracked && file.status.starts_with('A');
-    let apply: &[&str] = if added {
-        &["-c", HELD, "apply", "--index", "-"]
-    } else {
-        &["-c", HELD, "apply", "-"]
-    };
+    let apply = super::picked_lines::own_apply(if added { &["--index"] } else { &[] });
     const NOTHING_DONE: &str = "Nothing was applied";
     let paths: Vec<PathBuf> = std::iter::once(&file.path)
         .chain(&file.old_path)
         .map(PathBuf::from)
         .collect();
-    let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
-    let error = match super::held_files::applying(&mut held, NOTHING_DONE, || {
-        git_exec_stdin_raw(root, apply, &patch)
-    }) {
-        Ok(_) => return Ok(false),
-        // The change applies to the file: it could not be written (a full disk).
-        Err(failed) if failed.had_begun => return Err(failed.error),
-        Err(failed) => failed.error,
+    use super::twin_blocks::{Placed, place};
+    let mut placed = match added || untracked {
+        true => Placed::AsItIs { can_merge: false },
+        false => place(root, &file.path, &patch, false)?,
     };
-    // A new file has nothing to merge with: it already exists, or the index differs.
-    if added || untracked {
-        return Err(error);
+    let mut held = super::held_files::hold(root, &paths, NOTHING_DONE)?;
+    if let Placed::AsItIs { can_merge } = placed {
+        match super::held_files::applying(&mut held, NOTHING_DONE, || {
+            git_exec_stdin_raw(root, &apply, &patch)
+        }) {
+            Ok(_) => return Ok(false),
+            // The change applies to the file: it could not be written (a full disk).
+            Err(failed) if failed.had_begun => return Err(failed.error),
+            // A new file has nothing to merge with: it already exists, or the index differs.
+            Err(failed) if added || untracked => return Err(failed.error),
+            Err(_) if can_merge => placed = place(root, &file.path, &patch, true)?,
+            Err(_) => {}
+        }
     }
     // git keeps the resolve-undo records of resolutions already committed: cleared once the
     // 3-way merge applied, so *Restart Conflict Resolution* restarts this apply's conflict alone
@@ -1265,8 +1269,28 @@ pub fn stash_apply_file(
         root,
         super::patch::unmerged_paths(root).is_ok_and(|paths| paths.is_empty()),
     );
-    match git_exec_stdin_raw(root, &["-c", HELD, "apply", "--3way", "-"], &patch) {
+    match placed {
+        Placed::At(patch) => {
+            return super::held_files::applying(&mut held, NOTHING_DONE, || {
+                git_exec_stdin_raw(root, &apply, &patch)
+            })
+            .map(|_| false)
+            .map_err(|failed| failed.error);
+        }
+        Placed::Clash(clash) => {
+            clash.leave(root, NOTHING_DONE)?;
+            if forget {
+                super::conflict::forget_old_resolutions(root);
+            }
+            return Ok(true);
+        }
+        // A file gone from the disk, or a Git older than 2.38.
+        Placed::AsItIs { .. } => {}
+    }
+    let three_way = super::picked_lines::own_apply(&["--3way"]);
+    match git_exec_stdin_raw(root, &three_way, &patch) {
         Ok(_) => {
+            held.keep_permissions();
             if forget {
                 super::conflict::forget_old_resolutions(root);
             }
@@ -1288,6 +1312,7 @@ pub fn stash_apply_file(
                     file.path
                 )))
             } else {
+                held.keep_permissions();
                 if forget {
                     super::conflict::forget_old_resolutions(root);
                 }

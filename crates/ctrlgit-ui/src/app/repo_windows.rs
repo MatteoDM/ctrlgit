@@ -484,6 +484,8 @@ impl CtrlGitApp {
             preview_origin: _,
             diff_encoding: _,
             diff_has_invalid_utf8: _,
+            diff_bytes: _,
+            diff_lines_off: _,
             diff_error: _,
             diff_too_large: _,
             diff_whitespace_hidden: _,

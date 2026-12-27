@@ -68,7 +68,7 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 | 1 | Un merge o un rebase fermo non si chiude per sbaglio | R6, R5 | M–L | fatta: 25/12/2026, vedi sotto |
 | 2 | Un'azione interrotta a metà rimette le modifiche, o dice dove sono | a sé | L | fatta: 25/12/2026, vedi sotto e [`STUDIO_FASE2_0.36.md`](STUDIO_FASE2_0.36.md) |
 | 3 | Chi scarta o riscrive si ferma se non ha potuto leggere | R2 | M | fatta: 26/12/2026, vedi sotto |
-| 4 | Lo stage di righe non cambia un byte che non hai scelto | a sé | da studiare | da fare |
+| 4 | Lo stage di righe non cambia un byte che non hai scelto | a sé | L | fatta: 27/12/2026, vedi sotto e [`STUDIO_FASE4_0.36.md`](STUDIO_FASE4_0.36.md) |
 | 5 | Le perdite che nessuno guarda e nessuna decisione copre | R5 | M–L | da fare |
 
 **Fase 1, operazione in corso.**
@@ -127,6 +127,19 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 - *Oggi*: righe in ordine sbagliato, incollate a fine file o messe in un blocco gemello; permessi persi; testo convertito nell'indice.
 - *Dopo*: per ogni caso il file è uguale a quello che dà git con la stessa scelta. Toglie il rimedio provvisorio della 0.35 per i file
   non UTF-8.
+- *Fatta il 27/12/2026* nei cinque passi dello studio: chiusi i 17 difetti della riga 4 dell'appendice, più STUDIO-1 e STUDIO-2
+  trovati studiando. Decisioni:
+  - la finestra passa la scelta e il diff mostrato, mai una patch: al clic la modifica si rilegge nei byte del file, e se il file non è
+    più quello mostrato si rifiuta e si rilegge. Vale anche per un secondo clic sullo stesso blocco di righe, per uno scarto seguito
+    subito da uno stage, e se un altro programma ha cambiato altro nel file: potevano prendere un blocco uguale;
+  - righe e blocchi sono spenti, con il motivo, solo dove il diff non mostra le righe del file: `textconv`, una codifica che le sposta,
+    un file diventato collegamento (scelta di Matteo). L'ultima riga senza a capo lo prende, se non è più l'ultima (scelta di Matteo);
+  - uno stash torna nel suo blocco: dove il posto non è certo decide `git merge-tree`, il motore di `git stash apply`. Per lo stash
+    delle sole modifiche in stage, se le modifiche si scontrano, si rifiuta prima di toccare qualcosa;
+  - ogni `git apply` interno ha le stesse opzioni; una patch dell'utente segue ancora le sue impostazioni;
+  - i permessi dei file che git riscrive per conto di CtrlGit tornano com'erano, anche con *Apply Patch*.
+  Il guardiano è `crates/ctrlgit-core/tests/patches_keep_their_bytes.rs`; il confronto generato con git è in `lines_like_git.rs` e
+  `twin_blocks.rs`. I resti sono in roadmap.
 
 **Fase 5, perdite non guardate.**
 - *Oggi*: il fetch automatico può cancellare tag e rami che esistono solo qui; un checkout con `submodule.recurse` cancella le modifiche

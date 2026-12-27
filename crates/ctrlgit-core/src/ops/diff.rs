@@ -25,6 +25,42 @@ fn context_flag() -> String {
     format!("-U{}", diff_context_lines())
 }
 
+/// How the diff of a file is read.
+#[derive(Clone, Copy)]
+struct Reading {
+    context: u32,
+    /// What a program the user configured makes of the file (`textconv`), not the file.
+    converted: bool,
+}
+
+impl Reading {
+    /// To show it.
+    fn shown() -> Self {
+        Self {
+            context: diff_context_lines(),
+            converted: true,
+        }
+    }
+
+    /// To change the index or the file with it: the file's own bytes.
+    const FOR_LINES: Self = Self {
+        context: 5,
+        converted: false,
+    };
+
+    /// The options of `git diff` that say so.
+    fn flags(self) -> (String, Option<&'static str>) {
+        let textconv = (!self.converted).then_some("--no-textconv");
+        (format!("-U{}", self.context), textconv)
+    }
+}
+
+/// `path` as a pathspec that names that file alone: `x[1].txt` is a pattern for git, which `x1.txt`
+/// matches too.
+fn only(path: &str) -> String {
+    format!(":(literal){path}")
+}
+
 /// The two commits a diff of `source` compares, when both are fixed (full object ids) and its
 /// result can be cached: `(from, to)`, `from` being `None` for the empty tree.
 fn fixed_revisions(source: &DiffSource) -> Option<(Option<&str>, &str)> {
@@ -66,7 +102,7 @@ fn change_diff(root: &str, source: &DiffSource, file: &FileChange) -> AppResult<
     if let Some(old_path) = file.old_path.as_deref() {
         // Read by git (the in-process reader looks a path up under one name), never cached:
         // the same commits list the new name as an added file where renames aren't detected.
-        return renamed_file_diff_cli(root, source, old_path, &file.path);
+        return renamed_file_diff_cli(root, source, old_path, file);
     }
     let (file_path, status) = (file.path.as_str(), file.status.as_str());
     use crate::git::inproc_cache;
@@ -164,45 +200,198 @@ fn read_file_diff(
     status: &str,
 ) -> AppResult<String> {
     // Everything but a conflicted file's combined diff runs in process when it can.
-    use crate::git::inproc::{self, WorktreeDiff};
+    use crate::git::inproc;
+    let between = match source {
+        DiffSource::Commit { hash, parent } => Some((parent.as_deref(), hash)),
+        DiffSource::Compare { from, to } => Some((Some(from.as_str()), to)),
+        _ => None,
+    };
+    let Some((from, to)) = between else {
+        return worktree_diff_bytes(root, source, file_path, status, Reading::shown())
+            .map(|(diff, _)| lossy_utf8(diff));
+    };
     if inproc::enabled() {
-        let diff = match source {
-            DiffSource::Commit { hash, parent } => Some(inproc::tree_file_diff(
-                root,
-                parent.as_deref(),
-                hash,
-                file_path,
-            )),
-            DiffSource::Compare { from, to } => {
-                Some(inproc::tree_file_diff(root, Some(from), to, file_path))
-            }
-            DiffSource::Staged => Some(inproc::worktree_file_diff(
-                root,
-                WorktreeDiff::Staged,
-                file_path,
-            )),
-            DiffSource::Unstaged => {
-                let which = if status == "?" {
-                    WorktreeDiff::Untracked
-                } else {
-                    WorktreeDiff::Unstaged
-                };
-                Some(inproc::worktree_file_diff(root, which, file_path))
-            }
-            DiffSource::Worktree => Some(inproc::worktree_file_diff(
-                root,
-                WorktreeDiff::Head,
-                file_path,
-            )),
-            DiffSource::Conflict => None,
-        };
-        match diff {
-            Some(Ok(diff)) => return Ok(diff),
-            Some(Err(e)) => log::debug!("in-process diff of {file_path} fell back to git: {e}"),
-            None => {}
+        match inproc::tree_file_diff(root, from, to, file_path) {
+            Ok(diff) => return Ok(diff),
+            Err(e) => log::debug!("in-process diff of {file_path} fell back to git: {e}"),
         }
     }
     get_file_diff_cli(root, source, file_path, status)
+}
+
+/// The diff of a file in the working tree or the index, in its own bytes, and whether `git` read it:
+/// in process when it can.
+fn worktree_diff_bytes(
+    root: &str,
+    source: &DiffSource,
+    file_path: &str,
+    status: &str,
+    reading: Reading,
+) -> AppResult<(Vec<u8>, bool)> {
+    use crate::git::inproc::{self, WorktreeDiff};
+    let which = match source {
+        DiffSource::Staged => Some(WorktreeDiff::Staged),
+        DiffSource::Unstaged if status == "?" => Some(WorktreeDiff::Untracked),
+        DiffSource::Unstaged => Some(WorktreeDiff::Unstaged),
+        DiffSource::Worktree => Some(WorktreeDiff::Head),
+        _ => None,
+    };
+    if let Some(which) = which.filter(|_| inproc::enabled()) {
+        match inproc::worktree_file_diff_bytes(root, which, file_path, reading.context) {
+            Ok(diff) => return Ok((diff, false)),
+            Err(e) => log::debug!("in-process diff of {file_path} fell back to git: {e}"),
+        }
+    }
+    // A new file whose last lines were just discarded: `git diff --no-index` can't open it.
+    let on_disk = std::fs::symlink_metadata(Path::new(root).join(file_path));
+    if status == "?" && on_disk.is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok((Vec::new(), false));
+    }
+    file_diff_cli_bytes(root, source, file_path, status, reading).map(|diff| (diff, true))
+}
+
+/// The status of `file` as it was listed, but of a new file some lines of which were put in the index since:
+/// its changes are what is not there, not the whole file. A git process only where gitoxide can't read the
+/// repository.
+fn status_now<'a>(root: &str, file: &'a FileChange) -> AppResult<&'a str> {
+    use crate::git::inproc;
+    if file.status != "?" {
+        return Ok(&file.status);
+    }
+    let read = inproc::enabled().then(|| inproc::is_tracked(root, &file.path));
+    let tracked = match read {
+        Some(Ok(tracked)) => tracked,
+        _ => !git_exec_bytes(root, &["ls-files", "-z", "--", &only(&file.path)])?.is_empty(),
+    };
+    Ok(if tracked { "A" } else { "?" })
+}
+
+/// The changes of `file` its lines are staged, unstaged or discarded from, read again in the bytes of
+/// the file: `source` is [`DiffSource::Unstaged`] or [`DiffSource::Staged`].
+pub(super) fn diff_for_lines(
+    root: &str,
+    source: &DiffSource,
+    file: &FileChange,
+) -> AppResult<Vec<u8>> {
+    let reading = Reading::FOR_LINES;
+    crate::git::inproc::config_checked_once(|| {
+        if let Some(old_path) = file.old_path.as_deref() {
+            return renamed_file_diff_cli_bytes(root, source, old_path, file, reading);
+        }
+        let status = status_now(root, file)?;
+        worktree_diff_bytes(root, source, &file.path, status, reading).map(|(diff, _)| diff)
+    })
+}
+
+/// A file's diff as the window shows it.
+#[derive(Debug, Clone, Default)]
+pub struct ShownDiff {
+    pub text: String,
+    /// What git gave, when `text` is not it: the file is not UTF-8, or is read in another encoding.
+    /// Only of a diff whose lines can be staged, unstaged or discarded, which are found in it.
+    pub bytes: Option<std::sync::Arc<[u8]>>,
+    /// The encoding it was read in, when one was asked for.
+    pub read_in: Option<&'static str>,
+    /// Read as UTF-8, it has bytes that are not: `text` shows U+FFFD for them.
+    pub not_utf8: bool,
+    /// Why no line nor hunk of it can be staged, unstaged or discarded.
+    pub lines_off: Option<&'static str>,
+}
+
+impl ShownDiff {
+    /// A diff between commits, whose lines are only read. A file may also hold U+FFFD itself: there it
+    /// is taken for one that is not UTF-8, which only marks the encoding's list.
+    pub fn only_read(text: String, read_in: Option<&'static str>) -> Self {
+        Self {
+            not_utf8: read_in.is_none() && text.contains(char::REPLACEMENT_CHARACTER),
+            text,
+            read_in,
+            ..Default::default()
+        }
+    }
+}
+
+/// Why the lines of a diff are off: what they show is not a line of the file.
+pub const LINES_CONVERTED: &str = "Single lines and hunks are off: this diff shows what the file's textconv program makes of it, not the file's own lines. Use Stage, Unstage or Discard of the whole file";
+pub const LINES_SHIFTED: &str = "Single lines and hunks are off: read in this encoding, the lines are not the ones git sees in the file. Use Stage, Unstage or Discard of the whole file, or read the diff as UTF-8";
+pub const LINES_OF_TWO_KINDS: &str = "Single lines and hunks are off: a file became a link, or a link a file, which is one change. Use Stage, Unstage or Discard of the whole file";
+
+/// [`get_change_diff`], or with `encoding` [`get_change_diff_in_encoding`], with what staging,
+/// unstaging or discarding its lines needs.
+pub fn read_shown_diff(
+    root: &str,
+    source: &DiffSource,
+    file: &FileChange,
+    encoding: Option<&str>,
+) -> AppResult<ShownDiff> {
+    if !matches!(source, DiffSource::Staged | DiffSource::Unstaged) {
+        let (text, read_in) = match encoding {
+            Some(encoding) => get_change_diff_in_encoding(root, source, file, encoding)
+                .map(|(text, name)| (text, Some(name)))?,
+            None => (get_change_diff(root, source, file)?, None),
+        };
+        return Ok(ShownDiff::only_read(text, read_in));
+    }
+    crate::git::inproc::config_checked_once(|| {
+        let reading = Reading::shown();
+        let (bytes, by_git) = match file.old_path.as_deref() {
+            Some(old) => (
+                renamed_file_diff_cli_bytes(root, source, old, file, reading)?,
+                true,
+            ),
+            None => {
+                worktree_diff_bytes(root, source, &file.path, status_now(root, file)?, reading)?
+            }
+        };
+        // Such a file is always git's to read: a named driver.
+        let converted = by_git
+            && !bytes.is_empty()
+            && crate::git::inproc::shown_converted(root, &file.path).unwrap_or(false);
+        let two_kinds = by_git && super::picked_lines::sections(&bytes) > 1;
+        let (text, read_in) = match encoding {
+            Some(encoding) => {
+                let (text, name) = crate::encoding::decode_diff(&bytes, encoding);
+                (text, Some(name))
+            }
+            None => match String::from_utf8(bytes) {
+                Ok(text) => {
+                    return Ok(ShownDiff {
+                        text,
+                        lines_off: why_off(converted, two_kinds, false),
+                        ..Default::default()
+                    });
+                }
+                Err(error) => {
+                    let bytes = error.into_bytes();
+                    return Ok(ShownDiff {
+                        text: String::from_utf8_lossy(&bytes).into_owned(),
+                        bytes: Some(bytes.into()),
+                        read_in: None,
+                        not_utf8: true,
+                        lines_off: why_off(converted, two_kinds, false),
+                    });
+                }
+            },
+        };
+        let shifted = !super::picked_lines::same_lines(&bytes, &text);
+        Ok(ShownDiff {
+            bytes: (text.as_bytes() != &bytes[..]).then(|| bytes.into()),
+            text,
+            read_in,
+            not_utf8: false,
+            lines_off: why_off(converted, two_kinds, shifted),
+        })
+    })
+}
+
+fn why_off(converted: bool, two_kinds: bool, shifted: bool) -> Option<&'static str> {
+    if converted {
+        Some(LINES_CONVERTED)
+    } else if two_kinds {
+        Some(LINES_OF_TWO_KINDS)
+    } else {
+        shifted.then_some(LINES_SHIFTED)
+    }
 }
 
 /// [`get_file_diff`] through `git diff`; tests compare both paths.
@@ -213,7 +402,7 @@ pub fn get_file_diff_cli(
     file_path: &str,
     status: &str,
 ) -> AppResult<String> {
-    file_diff_cli_bytes(root, source, file_path, status).map(lossy_utf8)
+    file_diff_cli_bytes(root, source, file_path, status, Reading::shown()).map(lossy_utf8)
 }
 
 /// `git diff` of a file as git printed it, in the file's own encoding.
@@ -222,34 +411,34 @@ fn file_diff_cli_bytes(
     source: &DiffSource,
     file_path: &str,
     status: &str,
+    reading: Reading,
 ) -> AppResult<Vec<u8>> {
-    let context_arg = context_flag();
+    let (context, textconv) = reading.flags();
+    let pathspec = only(file_path);
     let mut args = vec![
         "diff",
-        &context_arg,
+        &context,
         "--no-color",
         "--no-ext-diff",
         "--submodule=short",
     ];
-
+    args.extend(textconv);
     push_diff_revisions(&mut args, source);
     args.push("--");
-    args.push(file_path);
+    args.push(&pathspec);
 
     if status == "?" {
-        let untracked_diff = git_exec_bytes(
-            root,
-            &[
-                "diff",
-                &context_arg,
-                "--no-color",
-                "--no-ext-diff",
-                "--no-index",
-                "--",
-                "/dev/null",
-                file_path,
-            ],
-        );
+        // Two files, not a pathspec.
+        let mut two_files = vec![
+            "diff",
+            &context,
+            "--no-color",
+            "--no-ext-diff",
+            "--no-index",
+        ];
+        two_files.extend(textconv);
+        two_files.extend(["--", "/dev/null", file_path]);
+        let untracked_diff = git_exec_bytes(root, &two_files);
         match untracked_diff {
             Ok(diff) => return Ok(diff),
             // Added to the index since the list was read: its diff is the staged one below.
@@ -297,61 +486,13 @@ pub fn get_change_diff_in_encoding(
     file: &FileChange,
     encoding: &str,
 ) -> AppResult<(String, &'static str)> {
+    let reading = Reading::shown();
     let bytes = match file.old_path.as_deref() {
-        Some(old_path) => renamed_file_diff_cli_bytes(root, source, old_path, &file.path)?,
-        None => file_diff_cli_bytes(root, source, &file.path, &file.status)?,
+        Some(old_path) => renamed_file_diff_cli_bytes(root, source, old_path, file, reading)?,
+        None => file_diff_cli_bytes(root, source, &file.path, &file.status, reading)?,
     };
     Ok(crate::encoding::decode_diff(&bytes, encoding))
 }
-
-/// Whether the change of `file` has bytes that are not UTF-8, `diff` being what [`get_change_diff`]
-/// gave of it: its letters there are not the file's, so a patch made from them would write others
-/// (U+FFFD, `EF BF BD`) in the index or the file. A file may also hold that very character, in good
-/// UTF-8: only a diff that shows one is asked of `git diff` again, for its bytes.
-pub fn change_is_not_utf8(root: &str, source: &DiffSource, file: &FileChange, diff: &str) -> bool {
-    if !diff.contains(char::REPLACEMENT_CHARACTER) {
-        return false;
-    }
-    let bytes = match file.old_path.as_deref() {
-        Some(old_path) => renamed_file_diff_cli_bytes(root, source, old_path, &file.path),
-        None => file_diff_cli_bytes(root, source, &file.path, &file.status),
-    };
-    // Not read: taken as not, which only keeps the lines from being staged one by one.
-    bytes.map_or(true, |bytes| std::str::from_utf8(&bytes).is_err())
-}
-
-/// Refuses a patch of single lines or of a hunk of a file that is not UTF-8
-/// ([`change_is_not_utf8`]): the window offers none there, and whatever asks for one all the same
-/// must not write bytes the file never had. `staged`: a patch of the staged changes.
-pub(super) fn refuse_patch_of_other_bytes(root: &str, patch: &str, staged: bool) -> AppResult<()> {
-    if !patch.contains(char::REPLACEMENT_CHARACTER) {
-        return Ok(());
-    }
-    let Some(path) = super::patch::patched_path(patch) else {
-        return Ok(());
-    };
-    let source = if staged {
-        DiffSource::Staged
-    } else {
-        DiffSource::Unstaged
-    };
-    let not_utf8 = |status: &str| {
-        file_diff_cli_bytes(root, &source, &path, status).map_or(Some(true), |bytes| {
-            (!bytes.is_empty()).then(|| std::str::from_utf8(&bytes).is_err())
-        })
-    };
-    // No difference from the index: a file git does not track yet.
-    if not_utf8("").or_else(|| not_utf8("?")).unwrap_or(false) {
-        return Err(AppError::Refused(format!(
-            "Nothing was changed: '{path}' is not UTF-8. {LINES_NEED_UTF8}"
-        )));
-    }
-    Ok(())
-}
-
-/// Why single lines and hunks of a file in another encoding are not staged, unstaged nor
-/// discarded, and what is there instead.
-pub const LINES_NEED_UTF8: &str = "Staging, unstaging or discarding single lines or hunks needs a UTF-8 file: use Stage, Unstage or Discard of the whole file";
 
 pub(super) fn lossy_utf8(bytes: Vec<u8>) -> String {
     String::from_utf8(bytes).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
@@ -376,35 +517,44 @@ fn push_diff_revisions<'a>(args: &mut Vec<&'a str>, source: &'a DiffSource) {
     }
 }
 
-/// The diff of a file renamed from `old_path` to `new_path`, as one change: `git diff -M`
+/// The diff of `file`, renamed or copied from `old_path`, as one change: `git diff -M` (`-C`)
 /// limited to both names pairs them.
 fn renamed_file_diff_cli(
     root: &str,
     source: &DiffSource,
     old_path: &str,
-    new_path: &str,
+    file: &FileChange,
 ) -> AppResult<String> {
-    renamed_file_diff_cli_bytes(root, source, old_path, new_path).map(lossy_utf8)
+    renamed_file_diff_cli_bytes(root, source, old_path, file, Reading::shown()).map(lossy_utf8)
 }
 
 fn renamed_file_diff_cli_bytes(
     root: &str,
     source: &DiffSource,
     old_path: &str,
-    new_path: &str,
+    file: &FileChange,
+    reading: Reading,
 ) -> AppResult<Vec<u8>> {
-    let context_arg = context_flag();
+    let (context, textconv) = reading.flags();
+    let (old, new) = (only(old_path), only(&file.path));
+    let copied = file.status.starts_with('C');
     let mut args = vec![
         "diff",
-        &context_arg,
-        "-M",
+        &context,
+        if copied { "-C" } else { "-M" },
         "--no-color",
         "--no-ext-diff",
         "--submodule=short",
     ];
+    args.extend(textconv);
     push_diff_revisions(&mut args, source);
-    args.extend(["--", old_path, new_path]);
-    git_exec_bytes(root, &args)
+    args.extend(["--", &old, &new]);
+    let diff = git_exec_bytes(root, &args)?;
+    // git finds a copy of a file that changed too, whose own change comes with it.
+    match copied {
+        true => Ok(super::picked_lines::section_of_the_copy(&diff).to_vec()),
+        false => Ok(diff),
+    }
 }
 
 pub fn get_commit_diff(root: &str, hash: &str) -> AppResult<Vec<FilePatch>> {
@@ -526,6 +676,7 @@ fn working_tree_change_diff(
     file: &FileChange,
 ) -> AppResult<String> {
     let context_arg = context_flag();
+    let (old, new) = (file.old_path.as_deref().map(only), only(&file.path));
     let mut args = vec![
         "diff",
         &context_arg,
@@ -540,10 +691,8 @@ fn working_tree_change_diff(
         args.push("-M");
     }
     args.extend([rev, "--"]);
-    if let Some(old_path) = file.old_path.as_deref() {
-        args.push(old_path);
-    }
-    args.push(&file.path);
+    args.extend(old.as_deref());
+    args.push(&new);
     git_exec(root, &args)
 }
 
@@ -577,7 +726,7 @@ pub fn get_compare_change_diff(
                 from: base.to_string(),
                 to: target.to_string(),
             };
-            renamed_file_diff_cli(root, &source, old_path, &file.path)
+            renamed_file_diff_cli(root, &source, old_path, file)
         }
         None => get_compare_file_diff(root, base, target, &file.path),
     }
@@ -628,7 +777,7 @@ fn read_compare_file_diff(root: &str, base: &str, target: &str, path: &str) -> A
             base,
             target,
             "--",
-            path,
+            &only(path),
         ],
     )?;
     Ok(output)

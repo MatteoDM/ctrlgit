@@ -847,17 +847,21 @@ impl CtrlGitApp {
             ctrlgit_core::ops::check_same_conflict(root, &path, &opened)
                 .and_then(|()| {
                     if overwrite {
-                        ctrlgit_core::ops::put_conflict_file_in_the_bin(root, &path)
-                    } else {
-                        ctrlgit_core::ops::check_conflict_file_unchanged(
+                        return ctrlgit_core::ops::save_conflict_over_changed_file(
                             root,
                             &path,
-                            opened_text.as_deref(),
-                            &ours,
-                        )
+                            &output,
+                            line_ending,
+                        );
                     }
+                    ctrlgit_core::ops::check_conflict_file_unchanged(
+                        root,
+                        &path,
+                        opened_text.as_deref(),
+                        &ours,
+                    )?;
+                    save_conflict_resolution_with(root, &path, &output, line_ending)
                 })
-                .and_then(|()| save_conflict_resolution_with(root, &path, &output, line_ending))
                 .map_err(|error| failed("Could not save conflict resolution", error))?;
             Ok(format!("Resolved '{path}'"))
         });

@@ -382,34 +382,56 @@ Stages (from an unstaged diff) or unstages (from a staged diff) only the lines s
 rest where it is.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::stage_selected_patch(root, patch)`, `unstage_selected_patch(root, patch)`,
-  `stage_hunk(root, patch)`, `unstage_hunk(root, patch)` (`crates/ctrlgit-core/src/ops/patch.rs`), each `->
-  AppResult<()>`.
-- **Implemented in**: `crates/ctrlgit-ui/src/app/graph_tab.rs` (`DiffAction::StageSelectedLines`,
-  `UnstageSelectedLines`, `StageHunk`, `UnstageHunk`); the selection in `inspector/diff_view.rs`
-  (`DiffSelectionState`, `selection_menu`).
+- **Function**: `ctrlgit_core::ops::apply_picked_lines(root, picked) -> AppResult<()>`, `picked` made by
+  `PickedLines::of_lines(action, file, diff, lines)` or `PickedLines::of_hunk(action, file, diff, hunk)` with
+  `LineAction::Stage` or `Unstage` (`crates/ctrlgit-core/src/ops/picked_lines.rs`); the diff comes from
+  `ctrlgit_core::ops::read_shown_diff(root, source, file, encoding) -> AppResult<ShownDiff>` (`ops/diff.rs`).
+- **Implemented in**: `crates/ctrlgit-ui/src/app/diffs.rs` (`change_picked_lines`, `picked_lines`), from
+  `app/graph_tab.rs` (`DiffAction::StageSelectedLines`, `UnstageSelectedLines`, `StageHunk`, `UnstageHunk`); the
+  selection in `inspector/diff_view.rs` (`DiffSelectionState`, `selection_menu`).
 - **Entry points**: in the diff of an uncommitted file, select lines (drag, `Shift` + arrows, line numbers,
   `Ctrl + Click` for single lines); the diff header's **Stage (N)** / **Unstage (N)**; the selection's right-click
   menu **Stage Selected Lines (N)** / **Unstage Selected Lines (N)**; a hunk's stage and unstage buttons.
 - **Offered when**: a working-tree diff is shown and lines are selected (N, the added and removed lines selected, is
   above 0).
-- **Plan**: `git apply --cached --recount -` (stage) or `git apply --cached --reverse --recount -` (unstage), the
-  patch of `changes.selected-patch` on standard input.
+- **Reads**: on the job's thread, the change of the file again in its own bytes (in process; `git diff --no-textconv`
+  where the diff on screen is git's too). The lines picked are found in it: the same bytes at the same place of the
+  version the action leaves alone (the file for a stage, `HEAD` for an unstage), which must be the blob the diff was read
+  from; or, when only that one changed (a log that grows), at the same places of both versions. When the version the
+  action changes is another, the changes there now must be those shown, in their order, less those done already; or all of
+  them, and lines added since at the end of the file. So a second click of the same action on another block of changes,
+  before the diff is read again, finds its own; where git then pairs equal lines in another way it is refused, and nothing
+  is touched. So is a pick in the last block when a line added at the end is equal to one of it, and any pick to unstage
+  or discard when the file that grew had no line break at its end.
+- **Plan**: `git -c core.trustctime=false apply --whitespace=nowarn --no-ignore-whitespace --cached -`, the patch of
+  `changes.selected-patch` on standard input.
 - **Thread**: *background*, the repository's job queue.
 - **Danger**: None.
 - **Undo**: not by `undo.undo`; the opposite action takes it back.
 - **After**: *Staged selected changes in <path>* / *Unstaged selected changes in <path>* (*Staged hunk in <path>*);
   the same diff is read again without those lines and closes when nothing is left.
-- **Refuses**: a hunk that shows bytes that are not UTF-8, and every hunk of a diff read in another encoding
-  (`diff.encoding`): the buttons and the menu entries are off with *Staging, unstaging or discarding single lines or
-  hunks needs a UTF-8 file: use Stage, Unstage or Discard of the whole file*, and the core says *Nothing was changed:
-  '<path>' is not UTF-8. …*, because the diff shows other characters than the file's bytes and the patch would write
-  them. The other hunks of the same file, and a UTF-8 file that holds the character `�` itself, are staged as any
-  other. *"No valid changes selected to stage"* / *"… to unstage"*; git's error as *Stage selected failed: …*.
+- **Refuses**: with nothing changed and the diff read again, lines that are not there any more or that moved, and
+  before the diff is read again a second click on the same block of changes, or a discard and then a stage: *Nothing was
+  staged: '<path>' changed since its changes were read. They are shown again: choose the lines again.*; one of the two
+  lines of a symbolic link: *Nothing was staged: '<path>' is a symbolic link, which leads to one place: choose the whole hunk.*
+  The buttons and the menu entries of the whole diff are off, with the reason, when it shows what the file's `textconv`
+  program makes of it, when the encoding picked for it moves the lines (UTF-16), and for a file that became a link or a
+  link that became a file. *"No valid changes selected to stage"* / *"… to unstage"*; git's error as *Stage selected
+  failed: …*.
 - **Uses**: `changes.selected-patch`, `diff.show`.
-- **Tested by**: `crates/ctrlgit-core/tests/lines_keep_their_bytes.rs::changes_stage_lines__a_file_that_is_not_utf8_is_refused_and_nothing_changes`,
-  `lines_keep_their_bytes.rs::changes_stage_lines__a_utf8_file_with_the_replacement_character_is_staged_as_it_is`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::changes_stage_lines__e2e_off_with_the_reason_in_a_file_that_is_not_utf8`,
+- **Tested by**: `crates/ctrlgit-core/tests/lines_like_git.rs::changes_stage_lines__generated_choices_give_what_git_gives`
+  (generated files, choices, names and settings against `git add -p`, `reset -p` and `checkout -p`),
+  `crates/ctrlgit-core/tests/lines_keep_their_bytes.rs::changes_stage_lines__a_file_not_utf8_keeps_its_bytes`,
+  `lines_keep_their_bytes.rs::changes_stage_lines__a_last_line_without_newline_is_not_joined`,
+  `lines_keep_their_bytes.rs::changes_stage_lines__a_new_script_keeps_its_permission`,
+  `lines_keep_their_bytes.rs::changes_stage_lines__a_name_like_a_pattern_names_one_file`,
+  `lines_keep_their_bytes.rs::changes_stage_lines__a_file_changed_since_the_diff_was_drawn_is_refused`,
+  `lines_keep_their_bytes.rs::changes_stage_lines__two_quick_clicks_both_work`,
+  `lines_keep_their_bytes.rs::changes_stage_lines__the_lines_of_a_copy_are_its_own`,
+  `crates/ctrlgit-core/tests/patches_keep_their_bytes.rs::a_patch_is_made_in_one_place`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/diffs.rs::changes_stage_lines__e2e_a_file_not_utf8_keeps_its_bytes`,
+  `app/e2e_tests/diffs.rs::changes_stage_lines__e2e_off_with_the_reason_when_the_diff_is_converted`,
+  `app/e2e_tests/diffs.rs::changes_stage_lines__e2e_side_by_side_a_line_goes_in_its_row`,
   `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
   `tests/ops_workflows_e2e.rs::some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded`,
   `tests/ops_workflows_e2e.rs::stage_and_unstage_individual_hunk_workflow`,
@@ -419,13 +441,20 @@ rest where it is.
 
 Acceptance:
 
-- [ ] In a Latin-1 file with two changes, one with `é` and one of plain ASCII, the first hunk's buttons are off with
-      the reason, the second is staged, and *Stage* of the whole file stages its bytes as they are.
+- [ ] In a Latin-1 file with two changes, staging the hunk with `é` gives an index with the byte `E9`, whether the diff
+      is read as UTF-8 or as `windows-1252`.
 - [ ] Selecting the first of two modified lines and staging gives an index with the new first line followed by the
       old second one.
-- [ ] Staging one line of a new untracked file stages the file with that line only.
-- [ ] A CRLF file keeps `\r\n` and trailing whitespace on the lines staged.
-- [ ] Unstaging selected lines from a staged diff runs `git apply --cached --reverse --recount -`.
+- [ ] Side by side, with a line added above two modified ones, staging the row of the first gives an index with the new
+      first line followed by the old second one.
+- [ ] Staging one line of a new untracked file stages the file with that line only; of a script, with mode `100755`.
+- [ ] Of a file that ended in `requests` with no line break, `+pandas` staged alone gives `requests` and `pandas` on two
+      lines.
+- [ ] A CRLF file keeps `\r\n` and trailing whitespace on the lines staged, with `apply.whitespace=fix` too.
+- [ ] With `x[1].txt` and `x1.txt` both changed, *Stage Hunk* on the first stages nothing of the second.
+- [ ] Unstaging selected lines from a staged diff runs `git apply --cached` with the patch that takes them back.
+- [ ] A file saved by an editor after its diff was drawn, with another line where the one picked was: nothing is staged,
+      and the diff shows the file as it is.
 - [ ] With no change line selected, the menu entries are disabled.
 
 ### `changes.discard-lines` — Discard selected lines or a hunk
@@ -433,29 +462,42 @@ Acceptance:
 Throws away only the selected lines (or one hunk) of the working-tree file.
 
 - **Kind**: Operation
-- **Function**: `ctrlgit_core::ops::discard_selected_patch(root, patch) -> AppResult<()>`,
-  `ctrlgit_core::ops::discard_hunk(root, patch) -> AppResult<()>` (`ops/patch.rs`).
-- **Implemented in**: `crates/ctrlgit-ui/src/app/graph_tab.rs` (`DiffAction::DiscardSelectedLines`, `DiscardHunk`),
-  `app.rs` `request_destructive`, `app/prompt_modal.rs` `run_destructive`
-  (`DestructiveAction::DiscardSelectedPatch`, `DiscardHunkPatch`).
+- **Function**: `ctrlgit_core::ops::apply_picked_lines(root, picked) -> AppResult<()>` with `LineAction::Discard`
+  (`ops/picked_lines.rs`), as `changes.stage-lines`.
+- **Implemented in**: `crates/ctrlgit-ui/src/app/diffs.rs` (`change_picked_lines`), from `app/graph_tab.rs`
+  (`DiffAction::DiscardSelectedLines`, `DiscardHunk`), `app.rs` `request_destructive`, `app/prompt_modal.rs`
+  `run_destructive` (`DestructiveAction::DiscardSelectedLines`, `DiscardHunk`).
 - **Entry points**: the diff header's **Discard (N)**; the selection's menu **Discard Selected Lines (N)...**; a hunk's
   discard button.
 - **Offered when**: an unstaged diff is shown with lines selected.
 - **Asks**: *Discard Selected Lines*: *"Discard the selected lines in <path>? These changes will be lost. This cannot
   be undone."*, button *Discard selected lines*; *Discard Hunk*: *"Discard this change block in <path>? …"*.
-- **Plan**: `git apply --reverse --recount -`.
+- **Reads**: once confirmed, the change again, as `changes.stage-lines`: the lines are looked for at their place in the
+  index.
+- **Plan**: `git -c core.trustctime=false apply --whitespace=nowarn --no-ignore-whitespace -`, with the patch that takes
+  the lines back. In a file of `\n` with `core.autocrlf=true` git writes the whole file with `\r\n`, as `git checkout -p`.
 - **Thread**: *background*, the repository's job queue.
 - **Danger**: Destructive, because the lines are lost and not moved to the bin; `ctrlgit.confirm.discardSelectedLines`.
 - **Undo**: none.
 - **After**: *Discarded selected changes in <path>* / *Discarded hunk in <path>*; the diff is read again.
-- **Refuses**: when git fails once it has begun to write the file (a filter that fails, a full disk): *Nothing was
-  discarded, and every file is as it was. <git's error>* (`ops::held_files`). a hunk that shows bytes that are not UTF-8, as `changes.stage-lines`; *"No valid changes selected to
-  discard"*; a submodule's or embedded repository's commit line: *"Nothing was discarded: '<path>' is a repository
-  recorded at a commit (a submodule, or an embedded repository), and its change is the commit it is at, not lines.
-  …"*; git's error as *Discard selected failed: …*.
+- **Refuses**: as `changes.stage-lines` (*Nothing was discarded: '<path>' changed since its changes were read. …*); when
+  git fails once it has begun to write the file (a filter that fails, a full disk): *Nothing was discarded, and every
+  file is as it was. <git's error>* (`ops::held_files`); *"No valid changes selected to discard"*; a submodule's or
+  embedded repository's commit line: *"Nothing was discarded: '<path>' is a repository recorded at a commit (a
+  submodule, or an embedded repository), and its change is the commit it is at, not lines. …"*; git's error as *Discard
+  selected failed: …*.
 - **Settings**: `ctrlgit.confirm.discardSelectedLines`.
 - **Uses**: `changes.selected-patch`.
 - **Tested by**: `ctrlgit-core/tests/held_files.rs::changes_discard_hunk__a_failed_filter_keeps_the_file`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__takes_the_one_clicked_of_the_equal_ones`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__what_was_not_shown_is_never_discarded`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__another_action_since_is_refused`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_block_taken_away_above_is_refused`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_section_in_the_place_of_another_is_refused`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_new_file_staged_since_is_not_deleted`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_line_does_not_go_past_a_row_shown_unchanged`,
+  `tests/permissions_kept.rs::changes_discard_lines__the_file_keeps_its_permissions`,
+  `ctrlgit-ui/src/app/e2e_tests/diffs.rs::changes_discard_lines__e2e_a_file_changed_since_is_refused_and_shown_again`,
   `tests/ops_workflows_e2e.rs::a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place`,
   `tests/ops_workflows_e2e.rs::lines_that_look_like_file_headers_are_staged_and_discarded_like_the_others`,
   `src/ops/tests.rs::test_build_selected_patch_discard_partial`,
@@ -464,6 +506,9 @@ Throws away only the selected lines (or one hunk) of the working-tree file.
 Acceptance:
 
 - [ ] Discarding one added line of three removes that line from the file and leaves the two others.
+- [ ] Of four equal blocks changed alike, below lines added above them, the hunk clicked is the one discarded.
+- [ ] The file saved with another line while the question is open: nothing goes, and the diff shows that line.
+- [ ] A file with permissions `0600` still has them after a discard of one of its lines.
 - [ ] The question says *This cannot be undone.* whatever `ctrlgit.discard.moveToTrash` says.
 - [ ] With `ctrlgit.confirm.discardSelectedLines` off, the lines go at once.
 - [ ] A discard of a gitlink's `Subproject commit` lines is refused with *Nothing was discarded: '<path>' is a
@@ -474,43 +519,52 @@ Acceptance:
 The patch `git apply` takes to stage, unstage or discard exactly the lines selected in a diff.
 
 - **Kind**: Derivation
-- **Function**: `ctrlgit_core::ops::build_selected_patch(diff_text, file_path, selected_lines, mode) ->
-  Option<String>` and `ctrlgit_core::ops::build_hunk_patch(diff_text, file_path, hunk_index, mode) -> Option<String>`
-  (`crates/ctrlgit-core/src/ops/patch.rs`). (`ops/partial.rs` is not part of it: it reads what a git command left done
-  in part.)
-- **Implemented in**: `CtrlGitApp::build_diff_selection_patch`, `CtrlGitApp::build_hunk_patch` (`app/graph_tab.rs`
-  callers).
+- **Function**: private to `ctrlgit_core::ops::apply_picked_lines`: `patch_of(diff, path, lines, orders, action, mode_of_new)
+  -> Option<Vec<u8>>` (`crates/ctrlgit-core/src/ops/picked_lines.rs`), from the change read again in the file's bytes,
+  never from the text shown.
+- **Implemented in**: `crates/ctrlgit-core/src/ops/picked_lines.rs`; every `git apply` of a patch CtrlGit makes has the
+  options of its `own_apply`.
 - **Tested by**: `src/ops/tests.rs::test_build_selected_patch_stage_partial`,
   `src/ops/tests.rs::test_build_selected_patch_crlf_preserves_line_endings`,
   `src/ops/tests.rs::test_build_selected_patch_empty_or_context_only`,
   `src/ops/tests.rs::test_build_selected_patch_new_file`,
   `src/ops/tests.rs::paths_git_would_quote_are_quoted_in_patch_headers`,
+  `tests/patches_keep_their_bytes.rs::every_git_apply_of_ctrlgit_has_the_common_options`,
+  `tests/lines_keep_their_bytes.rs::changes_stage_lines__a_line_goes_in_the_row_it_is_seen_in`,
+  `tests/lines_keep_their_bytes.rs::changes_stage_lines__a_hidden_change_keeps_its_row`,
   `tests/ops_workflows_e2e.rs::lines_of_a_file_with_a_tab_in_its_name_are_staged`.
 
 Rules of the result:
 
-- Inputs: the diff of one file as git writes it, the selected lines as `(hunk index, line index)` pairs (a `\ No
-  newline at end of file` line takes no index), and the mode `Stage`, `Unstage` or `Discard`.
+- Inputs: the change of one file as git writes it, the selected lines as `(hunk index, line index)` pairs (a `\ No
+  newline at end of file` line takes no index), and the action `Stage`, `Unstage` or `Discard`.
 - No selection, or a selection of context lines only, gives `None`.
-- A run of removed lines and the added lines after it pair up row by row: the k-th removed line with the k-th added
-  one, and the patch keeps that order, so what moves lands where its row is.
-- An unselected removed line stays as context when staging (it stays in the index) and is dropped otherwise; an
-  unselected added line stays as context when unstaging or discarding (it stays in the file) and is dropped when
-  staging.
-- A new file stays a creation (`--- /dev/null`) only when staging, or when every added line is selected; a deleted
-  file stays a deletion only when every removed line is staged; otherwise the patch changes the file.
-- Hunk headers are recounted: each hunk's new start is its old start plus the lines added minus removed by the hunks
-  before it; hunks with no selected change are left out.
-- Lines keep their bytes: a `\r` before `\n` and trailing whitespace stay. Paths with a tab, newline, control
-  character, `"` or `\` are written C-quoted (`"a/a\tb.txt"`).
+- The patch is always applied forward: for an unstage or a discard it is the one that takes the change back (an added
+  line of the diff is a removed one of the patch).
+- What is picked of a run of removed lines and the added lines after it lands where its row is. Side by side, the rows
+  are the ones on screen (`PickedLines::shown_side_by_side`), a change of whitespace hidden included; in the unified view
+  each changed line pairs with the one that looks like it (`inline_diff::inline_block_diff`, in order past 20,000
+  characters), between the lines shown unchanged (`PickedLines::shown_unified`).
+- An unselected line that is in the version changed (a removed one when staging, an added one otherwise) stays as
+  context; the other unselected ones are left out.
+- The header is git's: `diff --git`, and the mode of a file the patch creates or deletes. A file is created or deleted
+  only when every line of it is selected on the side that goes; otherwise the patch changes it. A mode changed along with
+  the lines is not in the patch: it is staged with the whole file.
+- Each hunk starts where the lines are in the version changed, after the hunks before it: git looks there first, and
+  takes no block that looks like it. Hunks with no selected change are left out.
+- Lines keep their bytes: a `\r` before `\n`, trailing whitespace, bytes that are not UTF-8. A last line with no line
+  break that is not the last any more takes one, `\r\n` where the lines around it end so. Paths with a tab, newline,
+  control character, `"` or `\` are written C-quoted (`"a/a\tb.txt"`), and a tab ends each path.
 
 Examples:
 
 - Hunk `@@ -1,2 +1,2 @@` with `-old1`, `-old2`, `+new1`, `+new2`; `-old1` and `+new1` selected (the first row of the
   side-by-side view), Stage → `@@ -1,2 +1,2 @@`, `-old1`, `+new1`, ` old2`: the index gets `new1` then `old2`.
 - Same hunk, only `+new1` selected, Stage → `@@ -1,2 +1,3 @@`, ` old1`, `+new1`, ` old2`.
-- Same hunk, `-old1` and `+new1` selected, Discard → `@@ -1,2 +1,2 @@`, `-old1`, `+new1`, ` new2`, applied with
-  `--reverse`: the file becomes `old1`, `new2`.
+- Same hunk, `-old1` and `+new1` selected, Discard → `@@ -1,2 +1,2 @@`, `+old1`, `-new1`, ` new2`: the file becomes
+  `old1`, `new2`.
+- `-one`, `-two`, `+a comment`, `+one more`, `+two more`; `-one` and `+one more` selected (one row), Stage → `one more`
+  then `two`, not `two` then `one more`.
 - Nothing but context selected → `None`, and the status says *No valid changes selected to stage*.
 
 Acceptance:

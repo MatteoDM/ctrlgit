@@ -9,20 +9,19 @@ use ctrlgit_core::interactive_rebase::{
     cherry_pick_plan, run_interactive_rebase, validate_rebase_steps,
 };
 use ctrlgit_core::ops::{
-    CLONE_CANCELLED, SelectedPatchMode, build_hunk_patch, checkout, cherry_pick,
+    CLONE_CANCELLED, LineAction, PickedLines, apply_picked_lines, checkout, cherry_pick,
     cherry_pick_multiple, clone_progress_percent, clone_repository, clone_repository_with_progress,
     commit_changes, create_branch, create_tag, delete_branch, delete_remote_branch,
-    delete_remote_tag, delete_tag, discard_all, discard_files, discard_hunk,
-    discard_selected_patch, discard_unstaged_changes, discard_unstaged_files,
-    extract_repo_name_from_url, fast_forward, fetch, get_blame, get_commit_diff, get_compare_diff,
-    get_compare_file_diff, get_compare_files, get_conflict_versions, get_file_blame,
-    get_file_content, get_file_diff, get_merge_side_labels, get_repo_files,
-    get_unresolved_conflict_paths, hard_reset, mark_conflicts_resolved, merge, push_tag, rebase,
-    rebase_abort, rebase_continue, rename_branch, reset, revert, revert_multiple, reword_commit,
-    search_commits, stage_all, stage_files, stage_hunk, stage_selected_patch, stash_apply,
-    stash_branch, stash_clear, stash_drop, stash_pop, stash_push, stash_push_with_options, undo,
-    unstage_all, unstage_files, unstage_hunk, unstage_selected_patch, update_submodules,
-    worktree_add, worktree_lock, worktree_prune, worktree_remove, worktree_unlock,
+    delete_remote_tag, delete_tag, discard_all, discard_files, discard_unstaged_changes,
+    discard_unstaged_files, extract_repo_name_from_url, fast_forward, fetch, get_blame,
+    get_commit_diff, get_compare_diff, get_compare_file_diff, get_compare_files,
+    get_conflict_versions, get_file_blame, get_file_content, get_file_diff, get_merge_side_labels,
+    get_repo_files, get_unresolved_conflict_paths, hard_reset, mark_conflicts_resolved, merge,
+    push_tag, rebase, rebase_abort, rebase_continue, rename_branch, reset, revert, revert_multiple,
+    reword_commit, search_commits, stage_all, stage_files, stash_apply, stash_branch, stash_clear,
+    stash_drop, stash_pop, stash_push, stash_push_with_options, undo, unstage_all, unstage_files,
+    update_submodules, worktree_add, worktree_lock, worktree_prune, worktree_remove,
+    worktree_unlock,
 };
 use ctrlgit_core::repo::assemble_repo_state;
 use ctrlgit_core::{DiffSource, git_exec};
@@ -250,33 +249,26 @@ fn working_tree_diff_patch_and_commit_workflows() {
             .contains("+ONE")
     );
 
-    let unstaged = get_file_diff(root, &DiffSource::Unstaged, "tracked.txt", "M")
-        .expect("prepare patch operations");
-    stage_hunk(root, &unstaged).expect("stage hunk");
+    change_hunk(root, LineAction::Stage, "tracked.txt", 0);
     let staged_after_hunk =
         get_file_diff(root, &DiffSource::Staged, "tracked.txt", "M").expect("read staged hunk");
     assert!(staged_after_hunk.contains("+ONE"));
-    unstage_hunk(root, &staged_after_hunk).expect("unstage hunk");
+    change_hunk(root, LineAction::Unstage, "tracked.txt", 0);
     assert!(status(&repo).contains("tracked.txt"));
 
-    let unstaged = get_file_diff(root, &DiffSource::Unstaged, "tracked.txt", "M")
-        .expect("prepare selected patch");
-    stage_selected_patch(root, &unstaged).expect("stage selected patch");
-    let staged_patch = get_file_diff(root, &DiffSource::Staged, "tracked.txt", "M")
-        .expect("read selected staged patch");
-    unstage_selected_patch(root, &staged_patch).expect("unstage selected patch");
-    let unstaged = get_file_diff(root, &DiffSource::Unstaged, "tracked.txt", "M")
-        .expect("prepare discard patch");
-    discard_selected_patch(root, &unstaged).expect("discard selected patch");
+    // Every line of `-one +ONE keep -three +THREE`.
+    let all = [(0, 0), (0, 1), (0, 3), (0, 4)];
+    change_lines(root, LineAction::Stage, "tracked.txt", "M", &all);
+    assert_eq!(git(&repo, &["show", ":tracked.txt"]), "ONE\nkeep\nTHREE");
+    change_lines(root, LineAction::Unstage, "tracked.txt", "M", &all);
+    change_lines(root, LineAction::Discard, "tracked.txt", "M", &all);
     assert_eq!(
         fs::read_to_string(repo.join("tracked.txt")).expect("read discarded file"),
         "one\nkeep\nthree\n"
     );
 
     fs::write(repo.join("tracked.txt"), "changed\nkeep\nthree\n").expect("modify for discard hunk");
-    let patch =
-        get_file_diff(root, &DiffSource::Unstaged, "tracked.txt", "M").expect("read discard hunk");
-    discard_hunk(root, &patch).expect("discard hunk");
+    change_hunk(root, LineAction::Discard, "tracked.txt", 0);
     assert_eq!(
         fs::read_to_string(repo.join("tracked.txt")).expect("read discarded hunk"),
         "one\nkeep\nthree\n"
@@ -1016,11 +1008,11 @@ fn bisect_optional_arguments_and_checkout_undo_are_supported() {
     let mut selected = HashSet::new();
     selected.insert((0, 0));
     assert!(
-        ctrlgit_core::ops::build_selected_patch(
-            "diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n+new\n",
-            "file.txt",
+        PickedLines::of_lines(
+            LineAction::Stage,
+            &change("file.txt", "M"),
+            &b"diff --git a/file.txt b/file.txt\n--- a/file.txt\n+++ b/file.txt\n@@ -1 +1 @@\n-old\n+new\n"[..],
             &selected,
-            ctrlgit_core::ops::SelectedPatchMode::Stage,
         )
         .is_some()
     );
@@ -3085,9 +3077,48 @@ fn selected(lines: &[(usize, usize)]) -> HashSet<(usize, usize)> {
     lines.iter().copied().collect()
 }
 
+fn change(path: &str, status: &str) -> ctrlgit_core::types::FileChange {
+    ctrlgit_core::types::FileChange {
+        status: status.to_string(),
+        path: path.to_string(),
+        old_path: None,
+    }
+}
+
+/// The diff of `path` an action on its lines starts from.
+fn diff_of(root: &str, action: LineAction, path: &str, status: &str) -> String {
+    let source = match action {
+        LineAction::Unstage => DiffSource::Staged,
+        LineAction::Stage | LineAction::Discard => DiffSource::Unstaged,
+    };
+    get_file_diff(root, &source, path, status).expect("diff")
+}
+
+/// Stages, unstages or discards `lines` of the diff of `path`, as the window does.
+fn change_lines(
+    root: &str,
+    action: LineAction,
+    path: &str,
+    status: &str,
+    lines: &[(usize, usize)],
+) {
+    let diff = diff_of(root, action, path, status);
+    let file = change(path, status);
+    let picked = PickedLines::of_lines(action, &file, diff.as_bytes(), &selected(lines));
+    apply_picked_lines(root, &picked.expect("changed lines"))
+        .unwrap_or_else(|error| panic!("{action:?} {path}: {error}\n{diff}"));
+}
+
+/// The same for a whole hunk.
+fn change_hunk(root: &str, action: LineAction, path: &str, hunk: usize) {
+    let diff = diff_of(root, action, path, "M");
+    let picked = PickedLines::of_hunk(action, &change(path, "M"), diff.as_bytes(), hunk);
+    apply_picked_lines(root, &picked.expect("a hunk"))
+        .unwrap_or_else(|error| panic!("{action:?} {path}: {error}\n{diff}"));
+}
+
 #[test]
 fn some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded() {
-    use ctrlgit_core::ops::{SelectedPatchMode, build_selected_patch};
     let area = TestArea::new("partial_new_deleted");
     let repo = area.repo("repo");
     let root = root(&repo);
@@ -3096,15 +3127,7 @@ fn some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded() {
     // Unstage the middle line of a staged new file: the other two stay staged.
     fs::write(repo.join("new.txt"), "l1\nl2\nl3\n").expect("write new file");
     git(&repo, &["add", "new.txt"]);
-    let diff = get_file_diff(root, &DiffSource::Staged, "new.txt", "A").expect("staged diff");
-    let patch = build_selected_patch(
-        &diff,
-        "new.txt",
-        &selected(&[(0, 1)]),
-        SelectedPatchMode::Unstage,
-    )
-    .expect("patch");
-    unstage_selected_patch(root, &patch).expect("unstage one line of a new file");
+    change_lines(root, LineAction::Unstage, "new.txt", "A", &[(0, 1)]);
     assert_eq!(git(&repo, &["show", ":new.txt"]), "l1\nl3");
     assert_eq!(
         fs::read_to_string(repo.join("new.txt")).unwrap(),
@@ -3113,16 +3136,7 @@ fn some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded() {
 
     // Discard the middle line of an untracked file.
     fs::write(repo.join("untracked.txt"), "u1\nu2\nu3\n").expect("write untracked file");
-    let diff =
-        get_file_diff(root, &DiffSource::Unstaged, "untracked.txt", "?").expect("untracked diff");
-    let patch = build_selected_patch(
-        &diff,
-        "untracked.txt",
-        &selected(&[(0, 1)]),
-        SelectedPatchMode::Discard,
-    )
-    .expect("patch");
-    discard_selected_patch(root, &patch).expect("discard one line of an untracked file");
+    change_lines(root, LineAction::Discard, "untracked.txt", "?", &[(0, 1)]);
     assert_eq!(
         fs::read_to_string(repo.join("untracked.txt")).unwrap(),
         "u1\nu3\n"
@@ -3130,40 +3144,15 @@ fn some_lines_of_new_and_deleted_files_are_staged_unstaged_and_discarded() {
 
     // Stage the first line of a deletion: the file stays with the others.
     fs::remove_file(repo.join("gone.txt")).expect("delete file");
-    let diff = get_file_diff(root, &DiffSource::Unstaged, "gone.txt", "D").expect("deletion diff");
-    let patch = build_selected_patch(
-        &diff,
-        "gone.txt",
-        &selected(&[(0, 0)]),
-        SelectedPatchMode::Stage,
-    )
-    .expect("patch");
-    stage_selected_patch(root, &patch).expect("stage part of a deletion");
+    change_lines(root, LineAction::Stage, "gone.txt", "D", &[(0, 0)]);
     assert_eq!(git(&repo, &["show", ":gone.txt"]), "b\nc");
 
     // Every line of it: the file is deleted, not left empty.
-    let diff =
-        get_file_diff(root, &DiffSource::Unstaged, "gone.txt", "D").expect("rest of the deletion");
-    let patch = build_selected_patch(
-        &diff,
-        "gone.txt",
-        &selected(&[(0, 0), (0, 1)]),
-        SelectedPatchMode::Stage,
-    )
-    .expect("patch");
-    stage_selected_patch(root, &patch).expect("stage the rest of the deletion");
+    change_lines(root, LineAction::Stage, "gone.txt", "D", &[(0, 0), (0, 1)]);
     assert!(status(&repo).contains("D  gone.txt"), "{}", status(&repo));
 
     // Unstage one line of the staged deletion: the index gets that line back.
-    let diff = get_file_diff(root, &DiffSource::Staged, "gone.txt", "D").expect("staged deletion");
-    let patch = build_selected_patch(
-        &diff,
-        "gone.txt",
-        &selected(&[(0, 0)]),
-        SelectedPatchMode::Unstage,
-    )
-    .expect("patch");
-    unstage_selected_patch(root, &patch).expect("unstage part of a deletion");
+    change_lines(root, LineAction::Unstage, "gone.txt", "D", &[(0, 0)]);
     assert_eq!(git(&repo, &["show", ":gone.txt"]), "a");
 }
 
@@ -3187,29 +3176,18 @@ fn apply_selection(
     base: &str,
     work: &str,
     lines: &[(usize, usize)],
-    mode: ctrlgit_core::ops::SelectedPatchMode,
+    mode: LineAction,
 ) -> (String, String) {
-    use ctrlgit_core::ops::{SelectedPatchMode, build_selected_patch};
     let area = TestArea::new(name);
     let repo = area.repo("repo");
     let root = root(&repo);
     git(&repo, &["config", "core.autocrlf", "false"]);
     commit_file(&repo, "f.txt", base, "base");
     fs::write(repo.join("f.txt"), work).expect("edit file");
-    let source = if mode == SelectedPatchMode::Unstage {
+    if mode == LineAction::Unstage {
         git(&repo, &["add", "f.txt"]);
-        DiffSource::Staged
-    } else {
-        DiffSource::Unstaged
-    };
-    let diff = get_file_diff(root, &source, "f.txt", "M").expect("diff");
-    let patch = build_selected_patch(&diff, "f.txt", &selected(lines), mode).expect("patch");
-    match mode {
-        SelectedPatchMode::Stage => stage_selected_patch(root, &patch),
-        SelectedPatchMode::Unstage => unstage_selected_patch(root, &patch),
-        SelectedPatchMode::Discard => discard_selected_patch(root, &patch),
     }
-    .unwrap_or_else(|e| panic!("{name}: {e:?}\n{patch}"));
+    change_lines(root, mode, "f.txt", "M", lines);
     let index = String::from_utf8(index_bytes(&repo, "f.txt")).expect("UTF-8 index");
     (
         index,
@@ -3219,18 +3197,12 @@ fn apply_selection(
 
 #[test]
 fn a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place() {
-    use ctrlgit_core::ops::SelectedPatchMode::{Discard, Stage, Unstage};
+    use ctrlgit_core::ops::LineAction::{Discard, Stage, Unstage};
     // The hunk: 0 ` a`, 1 `-b`, 2 `-c`, 3 `+B`, 4 `+C`, 5 ` d`. Side by side, its rows are
     // `-b | +B` and `-c | +C`: the k-th removed line beside the k-th added one.
     let (base, work) = ("a\nb\nc\nd\n", "a\nB\nC\nd\n");
     // (name, selected lines, action, index after it, working tree after it)
-    type Case<'a> = (
-        &'a str,
-        &'a [(usize, usize)],
-        ctrlgit_core::ops::SelectedPatchMode,
-        &'a str,
-        &'a str,
-    );
+    type Case<'a> = (&'a str, &'a [(usize, usize)], LineAction, &'a str, &'a str);
     let cases: &[Case] = &[
         // Staging: the index changes, the working tree stays.
         (
@@ -3319,7 +3291,7 @@ fn a_selected_row_of_a_modification_is_staged_unstaged_or_discarded_in_its_place
 
 #[test]
 fn selected_lines_keep_their_line_endings_and_whitespace() {
-    use ctrlgit_core::ops::SelectedPatchMode::{Discard, Stage};
+    use ctrlgit_core::ops::LineAction::{Discard, Stage};
     // A CRLF file: the staged line keeps its `\r\n`, the others are untouched.
     let (base, work) = ("a\r\nb\r\nc\r\n", "a\r\nB\r\nC\r\n");
     let (index, _) = apply_selection("crlf_stage", base, work, &[(0, 1), (0, 3)], Stage);
@@ -3338,35 +3310,18 @@ fn selected_lines_keep_their_line_endings_and_whitespace() {
 
 #[test]
 fn lines_that_look_like_file_headers_are_staged_and_discarded_like_the_others() {
-    use ctrlgit_core::ops::{SelectedPatchMode, build_selected_patch};
     let area = TestArea::new("header_like_lines");
     let repo = area.repo("repo");
     let root = root(&repo);
     // Removing `-- old` and adding `++ new` print as `--- old` and `+++ new` in the hunk.
     commit_file(&repo, "q.sql", "a\n-- old\nb\n", "base");
     fs::write(repo.join("q.sql"), "a\n++ new\nb\n-- extra\n").expect("edit file");
-    let diff = get_file_diff(root, &DiffSource::Unstaged, "q.sql", "M").expect("diff");
+    let diff = diff_of(root, LineAction::Stage, "q.sql", "M");
     assert!(diff.contains("\n--- old\n+++ new\n"), "{diff}");
-
-    let patch = build_selected_patch(
-        &diff,
-        "q.sql",
-        &selected(&[(0, 1), (0, 2)]),
-        SelectedPatchMode::Stage,
-    )
-    .expect("patch");
-    stage_selected_patch(root, &patch).expect("stage the replaced line");
+    change_lines(root, LineAction::Stage, "q.sql", "M", &[(0, 1), (0, 2)]);
     assert_eq!(git(&repo, &["show", ":q.sql"]), "a\n++ new\nb");
 
-    let diff = get_file_diff(root, &DiffSource::Unstaged, "q.sql", "M").expect("rest of the diff");
-    let patch = build_selected_patch(
-        &diff,
-        "q.sql",
-        &selected(&[(0, 3)]),
-        SelectedPatchMode::Discard,
-    )
-    .expect("patch");
-    discard_selected_patch(root, &patch).expect("discard the added line");
+    change_lines(root, LineAction::Discard, "q.sql", "M", &[(0, 3)]);
     assert_eq!(
         fs::read_to_string(repo.join("q.sql")).unwrap(),
         "a\n++ new\nb\n"
@@ -3559,19 +3514,13 @@ fn a_diff_git_cannot_give_is_an_error_not_an_empty_diff() {
 #[test]
 fn lines_of_a_file_with_a_tab_in_its_name_are_staged() {
     // docs/reviews/GIT_SEMANTICS_AUDIT.md, 21: git reads an unquoted name only up to a tab.
-    use ctrlgit_core::ops::{SelectedPatchMode, build_selected_patch};
     let area = TestArea::new("tab_path");
     let repo = area.repo("repo");
     let root = root(&repo);
     for name in ["tab\there.txt", "back\\slash.txt", "q\"uote.txt"] {
         commit_file(&repo, name, "one\ntwo\n", "add");
         fs::write(repo.join(name), "one\nTWO\nthree\n").unwrap();
-        let diff = get_file_diff(root, &DiffSource::Unstaged, name, "M").expect("diff");
-        let patch =
-            build_selected_patch(&diff, name, &selected(&[(0, 3)]), SelectedPatchMode::Stage)
-                .expect("patch");
-        stage_selected_patch(root, &patch)
-            .unwrap_or_else(|error| panic!("{name}: {error}\n{patch}"));
+        change_lines(root, LineAction::Stage, name, "M", &[(0, 3)]);
         assert_eq!(
             git(&repo, &["show", &format!(":{name}")]),
             "one\ntwo\nthree",
@@ -4270,17 +4219,7 @@ fn stage_and_unstage_individual_hunk_workflow() {
     modified.push_str("BLOCK2_A\nBLOCK2_B\nfooter\n");
     fs::write(repo.join("multi.txt"), modified).expect("write modified");
 
-    let unstaged =
-        get_file_diff(r, &DiffSource::Unstaged, "multi.txt", "M").expect("read unstaged diff");
-
-    // Build patch for hunk 0 only
-    let patch_hunk0 = build_hunk_patch(&unstaged, "multi.txt", 0, SelectedPatchMode::Stage)
-        .expect("build patch for hunk 0");
-    assert!(patch_hunk0.contains("+BLOCK1_A"));
-    assert!(!patch_hunk0.contains("+BLOCK2_A"));
-
-    // Stage hunk 0
-    stage_hunk(r, &patch_hunk0).expect("stage hunk 0");
+    change_hunk(r, LineAction::Stage, "multi.txt", 0);
 
     // Verify index has hunk 0 staged and hunk 1 unstaged
     let staged_diff =
@@ -4294,21 +4233,14 @@ fn stage_and_unstage_individual_hunk_workflow() {
     assert!(remaining_unstaged.contains("+BLOCK2_A"));
 
     // Now unstage hunk 0
-    let unstage_hunk0 = build_hunk_patch(&staged_diff, "multi.txt", 0, SelectedPatchMode::Unstage)
-        .expect("build unstage patch for hunk 0");
-    unstage_hunk(r, &unstage_hunk0).expect("unstage hunk 0");
+    change_hunk(r, LineAction::Unstage, "multi.txt", 0);
 
     let staged_after_unstage =
         get_file_diff(r, &DiffSource::Staged, "multi.txt", "M").unwrap_or_default();
     assert!(!staged_after_unstage.contains("+BLOCK1_A"));
 
     // Now discard hunk 0 from working tree
-    let unstaged_again = get_file_diff(r, &DiffSource::Unstaged, "multi.txt", "M")
-        .expect("read unstaged diff again");
-    let discard_hunk0 =
-        build_hunk_patch(&unstaged_again, "multi.txt", 0, SelectedPatchMode::Discard)
-            .expect("build discard patch for hunk 0");
-    discard_hunk(r, &discard_hunk0).expect("discard hunk 0");
+    change_hunk(r, LineAction::Discard, "multi.txt", 0);
 
     let content_after_discard = fs::read_to_string(repo.join("multi.txt")).expect("read file");
     assert!(content_after_discard.contains("block1_a")); // Reverted back to original

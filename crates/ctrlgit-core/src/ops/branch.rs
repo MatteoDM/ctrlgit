@@ -544,6 +544,7 @@ pub fn checkout_with_autostash<T>(
     if let Some(why) = skip_worktree_in_the_refusal(root, &refused.to_string(), target)? {
         return Err(AppError::Refused(format!("{refused}\n{why}")));
     }
+    let permissions = super::permissions::Permissions::of_the_changes(root);
     if let Err(e) = super::working_tree_guard::autostash_push(root, &message) {
         // Saved, but the files could not be cleaned: the changes are in both places, and
         // applying the stash now would collide with them.
@@ -575,7 +576,12 @@ pub fn checkout_with_autostash<T>(
     // Applies them on the branch checked out (`after` true), or back where they were: `None`
     // when it did, else what became of them.
     let not_applied_again = |after: bool| {
-        let e = pop_autostash_of(root, &id).err()?;
+        let popped = pop_autostash_of(root, &id);
+        // Only of the files that came back.
+        if matches!(popped, Ok(_) | Err(PopFailed::Conflicts)) {
+            permissions.put_back();
+        }
+        let e = popped.err()?;
         Some(match e {
             PopFailed::Gone => gone(),
             PopFailed::Conflicts => format!(

@@ -1098,12 +1098,17 @@ pub fn unmerged_entries(root: &str, path: &str) -> InprocResult<Vec<(u8, String,
 /// The contents of the blobs `ids`, as `git show` prints them: as stored, no filters or
 /// text conversion.
 pub fn blob_texts(root: &str, ids: &[&str]) -> InprocResult<Vec<String>> {
+    let blobs = blob_bytes(root, ids)?;
+    Ok(blobs.into_iter().map(text_of).collect())
+}
+
+/// The contents of the blobs `ids` as stored.
+pub(crate) fn blob_bytes(root: &str, ids: &[&str]) -> InprocResult<Vec<Vec<u8>>> {
     let repo = open(root)?;
     ids.iter()
         .map(|id| {
             let id = gix::ObjectId::from_hex(id.as_bytes()).map_err(err)?;
-            let blob = repo.find_blob(id).map_err(err)?;
-            Ok(String::from_utf8_lossy(&blob.data).into_owned())
+            Ok(repo.find_blob(id).map_err(err)?.detach().data)
         })
         .collect()
 }
@@ -1475,7 +1480,7 @@ pub fn tree_file_diff(
         if old.is_some() && new.is_some() && is_gitlink(old) != is_gitlink(new) {
             return Err("type change to or from a submodule".into());
         }
-        return submodule_diff(&repo, path, old.map(|s| s.0), new.map(|s| s.0));
+        return submodule_diff(&repo, path, old.map(|s| s.0), new.map(|s| s.0)).map(text_of);
     }
     if let (Some((_, old_mode)), Some((_, new_mode))) = (old, new)
         && old_mode.is_link() != new_mode.is_link()
@@ -1483,7 +1488,13 @@ pub fn tree_file_diff(
         return Err("type change between file and symlink".into());
     }
 
-    blob_diff(&repo, path, old, new, false)
+    let context = crate::ops::diff_context_lines();
+    blob_diff(&repo, path, old, new, false, context).map(text_of)
+}
+
+/// A diff as text, what is not UTF-8 in it shown as U+FFFD.
+fn text_of(diff: Vec<u8>) -> String {
+    String::from_utf8(diff).unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned())
 }
 
 /// Which two versions of a file a working-tree diff compares.
@@ -1503,6 +1514,63 @@ pub enum WorktreeDiff {
 /// matching source: `git diff -U5 --no-color --no-ext-diff --submodule=short [--cached|HEAD]`.
 /// Conflicted, intent-to-add and submodule paths in the working tree are left to git.
 pub fn worktree_file_diff(root: &str, which: WorktreeDiff, path: &str) -> InprocResult<String> {
+    worktree_file_diff_bytes(root, which, path, crate::ops::diff_context_lines()).map(text_of)
+}
+
+/// Whether the diff of `path` git shows is of what a program makes of the file (`textconv`), not of
+/// the file: its `diff=<name>` attribute names a driver the configuration gives one.
+pub(crate) fn shown_converted(root: &str, path: &str) -> InprocResult<bool> {
+    let repo = open(root)?;
+    let mut cache = repo
+        .diff_resource_cache(
+            gix::diff::blob::pipeline::Mode::ToGit,
+            gix::diff::blob::pipeline::WorktreeRoots::default(),
+        )
+        .map_err(err)?;
+    let mut attributes = cache.attr_stack.selected_attribute_matches(["diff"]);
+    let entry = cache
+        .attr_stack
+        .at_entry(path.as_bytes().as_bstr(), None, &repo.objects)
+        .map_err(err)?;
+    if !entry.matching_attributes(&mut attributes) {
+        return Ok(false);
+    }
+    let config = repo.config_snapshot();
+    Ok(attributes
+        .iter_selected()
+        .any(|found| match found.assignment.state {
+            gix::attrs::StateRef::Value(name) => {
+                let key = format!("diff.{}.textconv", lossy(name.as_bstr()));
+                config
+                    .string(key.as_str())
+                    .is_some_and(|program| !program.is_empty())
+            }
+            _ => false,
+        }))
+}
+
+/// Whether the index has `path`.
+pub(crate) fn is_tracked(root: &str, path: &str) -> InprocResult<bool> {
+    let repo = open(root)?;
+    let index = repo.index_or_empty().map_err(err)?;
+    Ok(index.entry_range(path.as_bytes().as_bstr()).is_some())
+}
+
+/// Whether git takes a file's executable bit from the disk (`core.fileMode`).
+pub(crate) fn executable_bit_counts(root: &str) -> InprocResult<bool> {
+    Ok(open(root)?
+        .filesystem_options()
+        .map_err(err)?
+        .executable_bit)
+}
+
+/// [`worktree_file_diff`] in the file's own bytes, with `context` lines around each change.
+pub(crate) fn worktree_file_diff_bytes(
+    root: &str,
+    which: WorktreeDiff,
+    path: &str,
+    context: u32,
+) -> InprocResult<Vec<u8>> {
     let repo = open(root)?;
     reproducible_diff_config(&repo)?;
     let rela_path: &BStr = path.as_bytes().as_bstr();
@@ -1585,7 +1653,7 @@ pub fn worktree_file_diff(root: &str, which: WorktreeDiff, path: &str) -> Inproc
             let old = staged()?;
             if old.is_none() {
                 // Not in the index: git prints nothing for it.
-                return Ok(String::new());
+                return Ok(Vec::new());
             }
             (old, worktree(old)?)
         }
@@ -1597,14 +1665,14 @@ pub fn worktree_file_diff(root: &str, which: WorktreeDiff, path: &str) -> Inproc
             }
             let old = head()?;
             if old.is_none() && staged()?.is_none() {
-                return Ok(String::new());
+                return Ok(Vec::new());
             }
             (old, worktree(old.or(staged()?))?)
         }
         WorktreeDiff::Untracked => (None, worktree(None)?),
     };
     match (old, new) {
-        (None, None) => return Ok(String::new()),
+        (None, None) => return Ok(Vec::new()),
         (Some((a, _)), Some((b, _))) if a == b => return Err("mode-only change".into()),
         _ => {}
     }
@@ -1623,7 +1691,77 @@ pub fn worktree_file_diff(root: &str, which: WorktreeDiff, path: &str) -> Inproc
     {
         return Err("type change between file and symlink".into());
     }
-    blob_diff(&repo, path, old, new, which == WorktreeDiff::Untracked)
+    let raw_worktree = which == WorktreeDiff::Untracked;
+    blob_diff(&repo, path, old, new, raw_worktree, context)
+}
+
+/// The file at `path` on disk as git would store it (`autocrlf`, `eol`, clean filters), as `git diff`
+/// compares it. A binary file is left to git.
+pub(crate) fn file_as_stored(root: &str, path: &str) -> InprocResult<Vec<u8>> {
+    let repo = open(root)?;
+    let workdir = repo.workdir().ok_or("no working tree")?.to_path_buf();
+    let raw = std::fs::read(workdir.join(path)).map_err(err)?;
+    let roots = gix::diff::blob::pipeline::WorktreeRoots {
+        old_root: None,
+        new_root: Some(workdir),
+    };
+    let mut cache = repo
+        .diff_resource_cache(gix::diff::blob::pipeline::Mode::ToGit, roots)
+        .map_err(err)?;
+    let on_disk = gix::ObjectId::null(repo.object_hash());
+    for (id, side) in [
+        (None, gix::diff::blob::ResourceKind::OldOrSource),
+        (
+            Some(on_disk),
+            gix::diff::blob::ResourceKind::NewOrDestination,
+        ),
+    ] {
+        let path: &BStr = path.as_bytes().as_bstr();
+        cache
+            .set_resource(id, EntryKind::Blob, path, side, &repo.objects)
+            .map_err(err)?;
+    }
+    let prepared = cache.prepare_diff().map_err(err)?;
+    let stored = prepared
+        .new
+        .data
+        .as_slice()
+        .ok_or("a binary file")?
+        .to_vec();
+    if stored == raw || !index_has_cr(&repo, path)? {
+        return Ok(stored);
+    }
+    // git leaves the `\r\n` of a file that has them in the index alone, unless `.gitattributes` says it is
+    // text; gitoxide takes them away in both.
+    let names = [
+        "text",
+        "eol",
+        "crlf",
+        "filter",
+        "ident",
+        "working-tree-encoding",
+    ];
+    let mut attributes = cache.attr_stack.selected_attribute_matches(names);
+    let entry = cache
+        .attr_stack
+        .at_entry(path.as_bytes().as_bstr(), None, &repo.objects)
+        .map_err(err)?;
+    entry.matching_attributes(&mut attributes);
+    let (mut guessed, mut text) = (false, false);
+    for found in attributes.iter_selected() {
+        use gix::attrs::StateRef;
+        let state = found.assignment.state;
+        if matches!(state, StateRef::Unspecified) {
+            continue;
+        }
+        match (found.assignment.name.as_str(), state) {
+            ("text", StateRef::Value(value)) if value.as_bstr() == "auto" => guessed = true,
+            ("text", StateRef::Set) | ("eol", _) => text = true,
+            _ => return Err("CRLF in the indexed version of a converted file".into()),
+        }
+    }
+    // `eol` alone says text; beside `text=auto` git still guesses.
+    Ok(if text && !guessed { stored } else { raw })
 }
 
 fn index_has_cr(repo: &gix::Repository, path: &str) -> InprocResult<bool> {
@@ -1645,7 +1783,8 @@ fn blob_diff(
     old: Option<(gix::ObjectId, EntryMode)>,
     new: Option<(gix::ObjectId, EntryMode)>,
     raw_worktree: bool,
-) -> InprocResult<String> {
+    context: u32,
+) -> InprocResult<Vec<u8>> {
     let new_in_worktree = new.is_some_and(|(id, _)| id.is_null());
     let roots = gix::diff::blob::pipeline::WorktreeRoots {
         old_root: None,
@@ -1715,13 +1854,22 @@ fn blob_diff(
         if old.is_some() && old_data.is_some() && old_data == new_data {
             // Only the stat data or the mode changed: git prints no hunk.
             return match old.zip(new) {
-                Some(((_, a), (_, b))) if a == b => Ok(String::new()),
+                Some(((_, a), (_, b))) if a == b => Ok(Vec::new()),
                 _ => Err("mode-only change".into()),
             };
         }
     }
 
-    let mut out = file_header(repo, path, old, new);
+    // The blob the file on disk would be, as git says: it tells whether the file is the one shown.
+    let new = match (new, prepared.new.data.as_slice()) {
+        (Some((id, mode)), Some(data)) if id.is_null() => {
+            let hash = repo.object_hash();
+            let id = gix::objs::compute_hash(hash, gix::objs::Kind::Blob, data).map_err(err)?;
+            Some((id, mode))
+        }
+        _ => new,
+    };
+    let mut out = file_header(repo, path, old, new).into_bytes();
     match prepared.operation {
         Operation::SourceOrDestinationIsBinary => {
             let a = if old.is_some() {
@@ -1734,7 +1882,7 @@ fn blob_diff(
             } else {
                 "/dev/null".into()
             };
-            out.push_str(&format!("Binary files {a} and {b} differ\n"));
+            out.extend_from_slice(format!("Binary files {a} and {b} differ\n").as_bytes());
             Ok(out)
         }
         Operation::NeitherExists => Err("neither side exists".into()),
@@ -1745,12 +1893,18 @@ fn blob_diff(
             }
             let old_data = prepared.old.data.as_slice().unwrap_or_default();
             let new_data = prepared.new.data.as_slice().unwrap_or_default();
-            let hunks = unified_hunks(algorithm, HunkOptions::of(repo), old_data, new_data)?;
+            let hunks = unified_hunks(
+                algorithm,
+                HunkOptions::of(repo),
+                old_data,
+                new_data,
+                context,
+            )?;
             // git prints `---` and `+++` only above hunks: an empty file added or deleted has
             // no `--- /dev/null`, which is how a patch of selected lines tells a new file.
             if !hunks.is_empty() {
-                out.push_str(&side_lines(path, old.is_some(), new.is_some()));
-                out.push_str(&hunks);
+                out.extend_from_slice(side_lines(path, old.is_some(), new.is_some()).as_bytes());
+                out.extend_from_slice(&hunks);
             }
             Ok(out)
         }
@@ -1852,7 +2006,7 @@ fn submodule_diff(
     path: &str,
     old: Option<gix::ObjectId>,
     new: Option<gix::ObjectId>,
-) -> InprocResult<String> {
+) -> InprocResult<Vec<u8>> {
     let mode = EntryMode::from(EntryKind::Commit);
     let mut out = file_header(
         repo,
@@ -1869,7 +2023,7 @@ fn submodule_diff(
     if let Some(id) = new {
         out.push_str(&format!("+Subproject commit {id}\n"));
     }
-    Ok(out)
+    Ok(out.into_bytes())
 }
 
 /// More entries than this whose stat data is stale (after a checkout by another tool, or a
@@ -2895,15 +3049,16 @@ fn git_reads_what_gix_does_not(folder: &std::path::Path) -> bool {
     }
 }
 
-/// Hunks with [`crate::ops::diff_context_lines`] lines of context (5 by default), in git's format: `@@ -a,b +c,d @@ <function>` headers where a
-/// count of 1 is omitted and an empty side starts at the line before, and
+/// Hunks with `context` lines of context, in git's format: `@@ -a,b +c,d @@ <function>` headers
+/// where a count of 1 is omitted and an empty side starts at the line before, and
 /// `\ No newline at end of file` after a last line without one.
 pub(crate) fn unified_hunks(
     algorithm: gix::diff::blob::Algorithm,
     options: HunkOptions,
     old: &[u8],
     new: &[u8],
-) -> InprocResult<String> {
+    context: u32,
+) -> InprocResult<Vec<u8>> {
     let input = gix::diff::blob::InternedInput::new(
         gix::diff::blob::sources::byte_lines(old),
         gix::diff::blob::sources::byte_lines(new),
@@ -2920,15 +3075,41 @@ pub(crate) fn unified_hunks(
         old_lines,
         suppress_blank_empty: options.suppress_blank_empty,
     };
-    let out = UnifiedDiff::new(
-        &diff,
-        &input,
-        sink,
-        ContextSize::symmetrical(crate::ops::diff_context_lines()),
-    )
-    .consume()
-    .map_err(err)?;
-    String::from_utf8(out).or_else(|e| Ok(String::from_utf8_lossy(e.as_bytes()).into_owned()))
+    UnifiedDiff::new(&diff, &input, sink, ContextSize::symmetrical(context))
+        .consume()
+        .map_err(err)
+}
+
+/// The lines (from 0) that changed between two versions of a file, in each of them, in order.
+pub(crate) fn changed_ranges(
+    old: &[u8],
+    new: &[u8],
+) -> Vec<(std::ops::Range<usize>, std::ops::Range<usize>)> {
+    let input = gix::diff::blob::InternedInput::new(
+        gix::diff::blob::sources::byte_lines(old),
+        gix::diff::blob::sources::byte_lines(new),
+    );
+    let lines = |range: std::ops::Range<u32>| range.start as usize..range.end as usize;
+    let mut diff = Diff::compute(gix::diff::blob::Algorithm::Histogram, &input);
+    // As git's merge compares them.
+    diff.postprocess_no_heuristic(&input);
+    diff.hunks()
+        .map(|hunk| (lines(hunk.before), lines(hunk.after)))
+        .collect()
+}
+
+/// The hunks between two versions of a file, with `context` lines around each change.
+pub(crate) fn hunks_between(
+    old: &[u8],
+    new: &[u8],
+    context: u32,
+) -> crate::error::AppResult<Vec<u8>> {
+    let options = HunkOptions {
+        indent_heuristic: true,
+        suppress_blank_empty: false,
+    };
+    let algorithm = gix::diff::blob::Algorithm::Histogram;
+    unified_hunks(algorithm, options, old, new, context).map_err(crate::error::AppError::General)
 }
 
 /// The settings that change how git computes and prints hunks.

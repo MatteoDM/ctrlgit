@@ -431,6 +431,33 @@ fn test_add_to_gitignore_creates_and_appends() {
     ));
 }
 
+/// The patch `git apply` gets for `lines` of `diff`.
+fn patch_of_lines(
+    diff: &str,
+    path: &str,
+    lines: &HashSet<(usize, usize)>,
+    action: LineAction,
+) -> Option<String> {
+    picked_lines::patch_of_text(diff, path, |at| lines.contains(&at), action)
+}
+
+/// `lines` of the diff of `path` staged, unstaged or discarded, as the window does.
+fn change_lines(
+    root: &str,
+    action: LineAction,
+    path: &str,
+    diff: &str,
+    lines: &HashSet<(usize, usize)>,
+) {
+    let file = FileChange {
+        status: "M".to_string(),
+        path: path.to_string(),
+        old_path: None,
+    };
+    let picked = PickedLines::of_lines(action, &file, diff.as_bytes(), lines);
+    apply_picked_lines(root, &picked.expect("changed lines")).expect("the lines changed");
+}
+
 #[test]
 fn test_build_hunk_patch_stage_and_unstage() {
     let diff = r#"diff --git a/multi.txt b/multi.txt
@@ -452,21 +479,29 @@ index 84275f9..1913d68 100644
 "#;
 
     // Stage Hunk 0 only
-    let patch0 = build_hunk_patch(diff, "multi.txt", 0, SelectedPatchMode::Stage)
-        .expect("hunk 0 patch should be generated");
+    let patch0 =
+        picked_lines::patch_of_text(diff, "multi.txt", |(hunk, _)| hunk == 0, LineAction::Stage)
+            .expect("hunk 0 patch should be generated");
     assert!(patch0.contains("+line2_mod"));
     assert!(!patch0.contains("+line11_mod"));
 
     // Stage Hunk 1 only
-    let patch1 = build_hunk_patch(diff, "multi.txt", 1, SelectedPatchMode::Stage)
-        .expect("hunk 1 patch should be generated");
+    let patch1 =
+        picked_lines::patch_of_text(diff, "multi.txt", |(hunk, _)| hunk == 1, LineAction::Stage)
+            .expect("hunk 1 patch should be generated");
     assert!(!patch1.contains("+line2_mod"));
     assert!(patch1.contains("+line11_mod"));
 
     // Unstage Hunk 1
-    let unstage_patch1 = build_hunk_patch(diff, "multi.txt", 1, SelectedPatchMode::Unstage)
-        .expect("unstage hunk 1 patch");
-    assert!(unstage_patch1.contains("+line11_mod"));
+    let unstage_patch1 = picked_lines::patch_of_text(
+        diff,
+        "multi.txt",
+        |(hunk, _)| hunk == 1,
+        LineAction::Unstage,
+    )
+    .expect("unstage hunk 1 patch");
+    // It takes the change back.
+    assert!(unstage_patch1.contains("+line11\n-line11_mod\n") && !unstage_patch1.contains("line2"));
 }
 
 #[test]
@@ -497,10 +532,12 @@ index 84275f9..1913d68 100644
     sel.insert((0, 1));
     sel.insert((0, 3));
 
-    let patch = build_selected_patch(diff, "foo.txt", &sel, SelectedPatchMode::Stage)
+    let patch = patch_of_lines(diff, "foo.txt", &sel, LineAction::Stage)
         .expect("patch should be generated");
 
-    assert!(patch.starts_with("--- a/foo.txt\n+++ b/foo.txt\n@@ -1,4 +1,4 @@\n"));
+    assert!(patch.starts_with(
+        "diff --git a/foo.txt b/foo.txt\n--- a/foo.txt\t\n+++ b/foo.txt\t\n@@ -1,4 +1,4 @@\n"
+    ));
     // The row -line2 | +line2_mod is staged where it is, before line3 which stays.
     assert!(patch.contains(" line1\n-line2\n+line2_mod\n line3\n line4\n"));
     assert!(!patch.contains("+line3_mod"));
@@ -527,12 +564,12 @@ index 84275f9..1913d68 100644\n\
     sel.insert((0, 1));
     sel.insert((0, 3));
 
-    let patch = build_selected_patch(diff, "foo.txt", &sel, SelectedPatchMode::Stage)
+    let patch = patch_of_lines(diff, "foo.txt", &sel, LineAction::Stage)
         .expect("patch should be generated");
 
     assert_eq!(
         patch,
-        "--- a/foo.txt\n+++ b/foo.txt\n@@ -1,4 +1,4 @@\n line1\r\n-line2\r\n+line2_mod\r\n line3\r\n line4\r\n"
+        "diff --git a/foo.txt b/foo.txt\n--- a/foo.txt\t\n+++ b/foo.txt\t\n@@ -1,4 +1,4 @@\n line1\r\n-line2\r\n+line2_mod\r\n line3\r\n line4\r\n"
     );
 }
 
@@ -555,11 +592,13 @@ fn test_build_selected_patch_discard_partial() {
     sel.insert((0, 1));
     sel.insert((0, 3));
 
-    let patch = build_selected_patch(diff, "foo.txt", &sel, SelectedPatchMode::Discard)
+    let patch = patch_of_lines(diff, "foo.txt", &sel, LineAction::Discard)
         .expect("patch should be generated");
 
-    assert!(patch.starts_with("--- a/foo.txt\n+++ b/foo.txt\n@@ -1,5 +1,5 @@\n"));
-    assert!(patch.contains(" line1\n-line2\n+line2_mod\n line3_mod\n line4\n"));
+    assert!(patch.starts_with(
+        "diff --git a/foo.txt b/foo.txt\n--- a/foo.txt\t\n+++ b/foo.txt\t\n@@ -1,5 +1,5 @@\n"
+    ));
+    assert!(patch.contains(" line1\n+line2\n-line2_mod\n line3_mod\n line4\n"));
     assert!(!patch.contains("-line3"));
 }
 
@@ -575,20 +614,19 @@ fn test_build_selected_patch_empty_or_context_only() {
 "#;
 
     let sel_empty = HashSet::new();
-    assert!(build_selected_patch(diff, "foo.txt", &sel_empty, SelectedPatchMode::Stage).is_none());
+    assert!(patch_of_lines(diff, "foo.txt", &sel_empty, LineAction::Stage).is_none());
 
     let mut sel_context_only = HashSet::new();
     sel_context_only.insert((0, 0)); // line1 is context
     sel_context_only.insert((0, 3)); // line3 is context
-    assert!(
-        build_selected_patch(diff, "foo.txt", &sel_context_only, SelectedPatchMode::Stage)
-            .is_none()
-    );
+    assert!(patch_of_lines(diff, "foo.txt", &sel_context_only, LineAction::Stage).is_none());
 }
 
 #[test]
 fn test_build_selected_patch_new_file() {
-    let diff = r#"--- /dev/null
+    let diff = r#"diff --git a/new_file.txt b/new_file.txt
+new file mode 100755
+--- /dev/null
 +++ b/new_file.txt
 @@ -0,0 +1,3 @@
 +first
@@ -600,10 +638,10 @@ fn test_build_selected_patch_new_file() {
     sel.insert((0, 0)); // +first
     sel.insert((0, 2)); // +third
 
-    let patch = build_selected_patch(diff, "new_file.txt", &sel, SelectedPatchMode::Stage)
+    let patch = patch_of_lines(diff, "new_file.txt", &sel, LineAction::Stage)
         .expect("patch should be generated");
 
-    assert!(patch.starts_with("--- /dev/null\n+++ b/new_file.txt\n@@ -0,0 +1,2 @@\n"));
+    assert!(patch.starts_with("diff --git a/new_file.txt b/new_file.txt\nnew file mode 100755\n--- /dev/null\n+++ b/new_file.txt\t\n@@ -0,0 +1,2 @@\n"));
     assert!(patch.contains("+first\n+third\n"));
     assert!(!patch.contains("+second"));
 }
@@ -634,9 +672,7 @@ fn test_live_selected_patch_operations() {
     sel.insert((0, 1));
     sel.insert((0, 3));
 
-    let stage_patch = build_selected_patch(&diff, "foo.txt", &sel, SelectedPatchMode::Stage)
-        .expect("build stage patch");
-    stage_selected_patch(root, &stage_patch).expect("stage patch");
+    change_lines(root, LineAction::Stage, "foo.txt", &diff, &sel);
 
     let staged_diff =
         get_file_diff(root, &DiffSource::Staged, "foo.txt", "M").expect("staged diff");
@@ -654,10 +690,7 @@ fn test_live_selected_patch_operations() {
     // Now unstage line2_mod
     // In the staged diff the row is -line2 (idx 1), +line2_mod (idx 2).
     let sel: HashSet<(usize, usize)> = [(0, 1), (0, 2)].into_iter().collect();
-    let unstage_patch =
-        build_selected_patch(&staged_diff, "foo.txt", &sel, SelectedPatchMode::Unstage)
-            .expect("build unstage patch");
-    unstage_selected_patch(root, &unstage_patch).expect("unstage patch");
+    change_lines(root, LineAction::Unstage, "foo.txt", &staged_diff, &sel);
 
     let staged_diff_after =
         get_file_diff(root, &DiffSource::Staged, "foo.txt", "M").unwrap_or_default();
@@ -668,14 +701,13 @@ fn test_live_selected_patch_operations() {
         get_file_diff(root, &DiffSource::Unstaged, "foo.txt", "M").expect("unstaged diff");
     let mut sel_discard = HashSet::new();
     sel_discard.insert((0, 6)); // +line5_add
-    let discard_patch = build_selected_patch(
-        &unstaged_diff,
+    change_lines(
+        root,
+        LineAction::Discard,
         "foo.txt",
+        &unstaged_diff,
         &sel_discard,
-        SelectedPatchMode::Discard,
-    )
-    .expect("build discard patch");
-    discard_selected_patch(root, &discard_patch).expect("discard patch");
+    );
 
     let content_after = std::fs::read_to_string(&file_path).expect("read content");
     assert!(!content_after.contains("line5_add"));
@@ -715,10 +747,7 @@ fn test_live_selected_patch_operations_crlf() {
     sel.insert((0, 1));
     sel.insert((0, 3));
 
-    let stage_patch = build_selected_patch(&diff, "crlf_file.txt", &sel, SelectedPatchMode::Stage)
-        .expect("build stage patch");
-    assert!(stage_patch.contains("\r\n"), "patch must preserve CRLF");
-    stage_selected_patch(root, &stage_patch).expect("stage patch on CRLF file must succeed");
+    change_lines(root, LineAction::Stage, "crlf_file.txt", &diff, &sel);
 
     let staged_diff =
         get_file_diff(root, &DiffSource::Staged, "crlf_file.txt", "M").expect("staged diff");
@@ -735,14 +764,13 @@ fn test_live_selected_patch_operations_crlf() {
     // Unstage line2_mod
     // In the staged diff the row is -line2 (idx 1), +line2_mod (idx 2).
     let sel: HashSet<(usize, usize)> = [(0, 1), (0, 2)].into_iter().collect();
-    let unstage_patch = build_selected_patch(
-        &staged_diff,
+    change_lines(
+        root,
+        LineAction::Unstage,
         "crlf_file.txt",
+        &staged_diff,
         &sel,
-        SelectedPatchMode::Unstage,
-    )
-    .expect("build unstage patch");
-    unstage_selected_patch(root, &unstage_patch).expect("unstage patch on CRLF file must succeed");
+    );
 
     let staged_diff_after =
         get_file_diff(root, &DiffSource::Staged, "crlf_file.txt", "M").unwrap_or_default();
@@ -753,14 +781,13 @@ fn test_live_selected_patch_operations_crlf() {
         get_file_diff(root, &DiffSource::Unstaged, "crlf_file.txt", "M").expect("unstaged diff");
     let mut sel_discard = HashSet::new();
     sel_discard.insert((0, 6)); // +line5_add
-    let discard_patch = build_selected_patch(
-        &unstaged_diff,
+    change_lines(
+        root,
+        LineAction::Discard,
         "crlf_file.txt",
+        &unstaged_diff,
         &sel_discard,
-        SelectedPatchMode::Discard,
-    )
-    .expect("build discard patch");
-    discard_selected_patch(root, &discard_patch).expect("discard patch on CRLF file must succeed");
+    );
 
     let content_after = std::fs::read(&file_path).expect("read content");
     let content_str = String::from_utf8_lossy(&content_after);

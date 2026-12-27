@@ -146,7 +146,7 @@ into context, with a map back to the lines of the original diff.
   `ctrlgit_core::text_diff::hide_trim_whitespace_changes_mapped(diff) -> (String, HiddenWhitespaceMap)` (and
   `hide_trim_whitespace_changes(diff) -> String`).
 - **Implemented in**: `crates/ctrlgit-core/src/text_diff.rs`; used by `app/messages.rs` (the diff received),
-  `app/compare_view.rs`, `app/diffs.rs` (`build_diff_selection_patch`, `build_hunk_patch`) and the merge tool.
+  `app/compare_view.rs`, `app/diffs.rs` (`picked_lines`) and the merge tool.
 - **Rules of the result**:
   - `line_hunks` cuts both texts after each `\n` and compares lines with their line endings (histogram diff, then
     git's post-processing); each `LineHunk` is `before` → `after`, as 0-based ranges of lines, in order. Equal texts
@@ -327,7 +327,8 @@ common encoding, or guesses it.
 - **Thread**: background: the diff reader for a diff, the file's read for the file view (`diff.file-view`).
 - **After**: the choice is kept per path until CtrlGit closes; picking UTF-8 forgets it. The tooltip says
   *Encoding: <label>*, *(guessed)* when guessed, *Some bytes aren't valid UTF-8: pick the file's encoding or Guess
-  encoding* when they are not, and *Staging single lines needs UTF-8* for a diff read otherwise.
+  encoding* when they are not. The lines of a working-tree diff are staged in the file's own bytes whatever the encoding
+  (`changes.stage-lines`).
 - **Uses**: `diff.guess-encoding`, `diff.read-file-diff`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/diffs.rs::e2e_diff_view_rereads_another_encoding_wraps_and_highlights_a_word`,
   `…/diffs.rs::e2e_file_view_reads_a_file_in_the_guessed_encoding`.
@@ -926,10 +927,13 @@ repository changes.
 - **Undo**: nothing in the repository to undo; a file written over outside it is not given back.
 - **After**: *Saved '<path>' as <rev> has it to <destination>*.
 - **Refuses**: the palette's *Open a file of a commit, or a commit of a file's history, first*; *'<rev>' has no file
-  '<path>'.*; *'<path>' is not a file in '<rev>'.*; *Could not save '<path>': <error>*; a place chosen after another
+  '<path>'.*; *'<path>' is not a file in '<rev>'.*; *Could not save '<path>': <error>*; a file of Git LFS whose content Git
+  LFS does not give, tracked by it now or in that version (Git 2.40 or newer): *Nothing was saved: Git gave the Git LFS pointer of '<path>', not its content. Git LFS is not
+  installed for this repository, or is set not to download files (--skip-smudge).*; a place chosen after another
   repository was shown: *'<path>' was not saved: it was asked in <repository>, which is no longer shown*.
 - **Uses**: `changes.restore-file`, `history.file-history`.
 - **Tested by**: `ctrlgit-ui/src/app/e2e_tests/restore.rs::e2e_the_palette_saves_and_restores_the_version_shown`,
+  `ctrlgit-core/tests/patch_files.rs::changes_save_version_as__a_pointer_is_never_saved_for_its_file`,
   `ctrlgit-core/tests/restore_file.rs::a_saved_version_goes_through_the_filters_and_changes_nothing_here`,
   `…/restore_file.rs::a_saved_version_of_a_path_with_spaces_and_accents`,
   `ctrlgit-ui/src/app/restore_file.rs::a_saved_version_is_offered_under_a_name_that_says_the_revision`.

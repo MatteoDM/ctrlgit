@@ -101,7 +101,9 @@ resolution by picking lines and conflicts or by typing, then save it.
   a new step's) is not held back; a commit CtrlGit selects itself (the first one the graph's filter finds after a
   refresh, a bisect step) is not selected, and nothing is said (`select_commit_quietly`).
 - **Offered when**: a file is unmerged. A working file that is a submodule, a symbolic link, binary or not UTF-8, or
-  too large ("The working file is too large to edit here (N MB)…") shows no text: only the side buttons.
+  too large ("The working file is too large to edit here (N MB)…") shows no text: only the side buttons. So does a file
+  one of whose sides is binary or not UTF-8, UTF-16 too (*The incoming version is binary or not UTF-8; use a side or
+  external editor.*): its lines, picked, would be saved with other bytes.
 - **Reads**: the three versions, the working file, the sides' names and the external tool on a thread when the file
   opens; the syntax colours in the background. Nothing per frame. One file is read at a time: asked for another
   meanwhile, the last one asked opens.
@@ -122,6 +124,8 @@ resolution by picking lines and conflicts or by typing, then save it.
   `conflicts.rs::conflict_resolve__e2e_an_answer_about_something_else_keeps_picks_not_saved`,
   `conflicts.rs::conflict_resolve__e2e_without_picks_the_graph_shows_as_ever`,
   `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__e2e_a_marker_forgotten_by_hand_keeps_the_text_and_holds_save`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_resolve__e2e_a_side_not_utf8_is_taken_with_its_bytes`,
+  `crates/ctrlgit-core/tests/conflict_keeps_bytes.rs::conflict_resolve__a_side_that_is_not_utf8_is_taken_whole`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/picks.rs::ticking_both_sides_cascades_in_the_order_clicked`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/picks.rs::combining_keeps_each_change_and_the_shared_lines_once`,
   `ctrlgit-ui/src/inspector/conflict_merge/tests/output.rs::an_unresolved_conflict_keeps_both_sides_between_markers`,
@@ -239,7 +243,7 @@ Writes the Output over the working file and stages it, which marks the conflict 
 - **Kind**: Operation
 - **Function**: `ctrlgit_core::ops::save_conflict_resolution_with(root, path, text, line_ending) -> AppResult<()>`,
   after `ctrlgit_core::ops::check_conflict_file_unchanged(root, path, opened, output)` (or, for *Overwrite*,
-  `ctrlgit_core::ops::put_conflict_file_in_the_bin(root, path)`).
+  `ctrlgit_core::ops::save_conflict_over_changed_file(root, path, text, line_ending)`).
 - **Implemented in**: `CtrlGitApp::save_conflict_output` and `save_conflict_output_over`
   (`crates/ctrlgit-ui/src/app/conflicts.rs`), from the `InspectorAction` arm of **Save and mark resolved** in
   `crates/ctrlgit-ui/src/app/graph_tab.rs`; **File Changed on Disk** is `PromptModal::SaveConflictOverChangedFile`
@@ -258,7 +262,10 @@ Writes the Output over the working file and stages it, which marks the conflict 
 - **Plan**: the file read again and compared with the text the merge tool opened (or with an Output a save of it wrote
   already, whose `git add` failed); changed, nothing is written and **File Changed on Disk** asks. Otherwise the
   file written with the line endings of `ctrlgit.editor.lineEnding`, then `git add -- ':(literal)<path>'`.
-  **Overwrite** moves the file to the bin first when `ctrlgit.discard.moveToTrash` is on, then writes and stages it;
+  A side taken whole that has `\r\n` in git keeps them with *Auto*. **Overwrite** moves the file to the bin first when
+  `ctrlgit.discard.moveToTrash` is on, then writes it with the permissions and the line endings it had, and stages it.
+  Where git does not read the executable bit from the disk (`core.fileMode` off, as on Windows) and the versions have
+  different ones, `git update-index --chmod=+x` (or `-x`) gives the one the merge gives (the side that changed it);
   **Reload from Disk** opens the file again as it is on disk. A file one side deleted is not saved here: its own
   buttons resolve it (`conflict.use-side`, `conflict.keep-base`).
 - **Thread**: background, a queued job (*Saving '<path>'*): the write and `git add`, with the repository's write lock.
@@ -304,7 +311,10 @@ Writes the Output over the working file and stages it, which marks the conflict 
   `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_save__e2e_the_next_file_resolved_in_another_editor_is_kept`,
   `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_save__e2e_a_resolution_rerere_wrote_is_kept`,
   `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_save__e2e_a_tick_replaces_the_text_from_disk_and_reset_brings_it_back`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_save__e2e_a_file_changed_by_another_program_is_asked_about`.
+  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_save__e2e_a_file_changed_by_another_program_is_asked_about`,
+  `crates/ctrlgit-core/tests/conflict_keeps_bytes.rs::conflict_save__the_permission_is_the_one_the_merge_gives`,
+  `crates/ctrlgit-core/tests/conflict_keeps_bytes.rs::conflict_save__overwrite_keeps_the_permission_and_the_line_breaks`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/conflicts.rs::conflict_save__e2e_a_side_taken_whole_keeps_its_line_breaks`.
 
 Acceptance:
 
@@ -329,6 +339,8 @@ Acceptance:
       the file stays unmerged and **File Changed on Disk** asks; **Cancel** keeps the picks, **Reload from Disk** opens
       the file as it is on disk, **Overwrite** puts the changed file in the bin and writes and stages the Output.
 - [ ] A Save whose `git add` git refused, then other picks saved: written and staged, without **File Changed on Disk**.
+- [ ] **Overwrite** on a script changed by another program, with the bin on: it is still executable, on disk and staged.
+- [ ] With `core.fileMode=false`, a script the incoming branch made executable is staged as `100755`, saved or taken.
 
 ### `conflict.mark-resolved` — Mark files resolved as they are on disk
 

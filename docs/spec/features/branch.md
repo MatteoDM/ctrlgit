@@ -124,7 +124,9 @@ them back on the new branch, as other git clients do.
   applied is the one just made, by its commit id, never an older one with the same message.
 - **Plan**: the checkout; on the refusal, a stash of the working changes, untracked files included, with the message
   *CtrlGit autostash before checking out '<target>'*; the checkout again; the stash applied back by its id, the staged
-  changes staged.
+  changes staged. On Linux and macOS the files come back with the permissions they had (`ops/permissions.rs`: one `git
+  status --untracked-files=all` before the stash), of which a stash keeps only the executable bit. The line endings are
+  the stash's: with `core.autocrlf=true` a file of `\n` comes back with `\r\n`.
 - **Thread**: background, in the checkout's job; cancellable (`branch.cancelled-checkout`).
 - **Danger**: None: nothing is thrown away. When applying the changes conflicts with the new branch, the files keep
   conflict markers and the stash is kept.
@@ -149,7 +151,8 @@ them back on the new branch, as other git clients do.
   are.
 - **Settings**: `ctrlgit.checkout.autostash` (on by default; off, the checkout is refused as with git).
 - **Uses**: `branch.checkout`, `stash.save`, `conflict.resolve`.
-- **Tested by**: `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::branch_checkout_with_changes__in_a_sparse_checkout_keeps_the_untracked_file_in_the_stash`,
+- **Tested by**: `ctrlgit-core/tests/permissions_kept.rs::branch_checkout__the_changes_set_aside_come_back_with_their_permissions`,
+  `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::branch_checkout_with_changes__in_a_sparse_checkout_keeps_the_untracked_file_in_the_stash`,
   `e2e_tests/branches.rs::e2e_a_branch_created_at_a_commit_takes_the_changes_git_would_refuse_along`,
   `crates/ctrlgit-core/tests/discard_protections.rs::the_autostash_keeps_a_broken_repository_in_an_untracked_folder`,
   `discard_protections.rs::the_autostash_keeps_a_bare_repository_in_an_untracked_folder`,
@@ -163,6 +166,7 @@ them back on the new branch, as other git clients do.
 
 Acceptance:
 
+- [ ] An untracked private key with permissions `0600` still has them after a checkout that stashed it and put it back.
 - [ ] A change to `a.txt`, which `other` changes too, is carried to `other` and the status ends with *your uncommitted
       changes were stashed and applied again*; the stash list is as before.
 - [ ] A change that conflicts with `other` leaves `a.txt` with conflict markers and the stash *CtrlGit autostash
