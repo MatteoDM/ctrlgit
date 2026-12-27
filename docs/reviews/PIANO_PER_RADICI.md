@@ -69,7 +69,7 @@ commit dei sottomoduli non inviati, e il dialogo che li elenca prima viene con l
 | 2 | Un'azione interrotta a metà rimette le modifiche, o dice dove sono | a sé | L | fatta: 25/12/2026, vedi sotto e [`STUDIO_FASE2_0.36.md`](STUDIO_FASE2_0.36.md) |
 | 3 | Chi scarta o riscrive si ferma se non ha potuto leggere | R2 | M | fatta: 26/12/2026, vedi sotto |
 | 4 | Lo stage di righe non cambia un byte che non hai scelto | a sé | L | fatta: 27/12/2026, vedi sotto e [`STUDIO_FASE4_0.36.md`](STUDIO_FASE4_0.36.md) |
-| 5 | Le perdite che nessuno guarda e nessuna decisione copre | R5 | M–L | da fare |
+| 5 | Le perdite che nessuno guarda e nessuna decisione copre | R5 | L | studiata il 27/12/2026, vedi [`STUDIO_FASE5_0.36.md`](STUDIO_FASE5_0.36.md) |
 
 **Fase 1, operazione in corso.**
 - *Oggi*: *Stash*, *Reset* e *Unstage All* chiudono un merge senza dirlo; *Skip* a una fermata *Edit* butta le modifiche e tiene il
