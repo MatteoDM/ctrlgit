@@ -655,14 +655,14 @@ fn changes_discard_lines__a_block_that_joined_another_is_refused() {
     let second = pick(Discard, "f.txt", "M", &shown, &["-delta"]);
     ops::apply_picked_lines(repo.root(), &first).unwrap();
     let left = repo.file("f.txt");
-    if ops::apply_picked_lines(repo.root(), &second).is_err() {
-        assert_eq!(repo.file("f.txt"), left);
-    } else {
-        let now = String::from_utf8(repo.file("f.txt")).unwrap();
-        let at = |line: &str| now.lines().position(|other| other == line);
-        assert!(at("delta") <= at("delta changed").map(|at| at + 1), "{now}");
-        assert!(at("}") < at("delta"), "{now}");
-    }
+    let why = ops::apply_picked_lines(repo.root(), &second)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        why.starts_with("Nothing was discarded: 'f.txt' changed"),
+        "{why}"
+    );
+    assert_eq!(repo.file("f.txt"), left);
 }
 
 /// A new file staged since from the same row: its lines are staged, not new any more, and a discard of

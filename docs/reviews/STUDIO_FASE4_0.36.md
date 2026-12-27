@@ -235,7 +235,7 @@ Fatta fra il 26 e il 27/12/2026, nei cinque passi e in quest'ordine. I 17 difett
 - **I permessi** tornano in ogni `git apply`, anche di una patch dell'utente.
 
 **La contro-revisione** ha fatto tre giri, con due revisori. Ha trovato difetti veri nelle correzioni a ogni giro; i più seri: la finestra bloccata scegliendo migliaia di blocchi nella vista
-affiancata (circa 280 s, ora meno di 0,1), il salvataggio lentissimo di un file con a capo misti, e i blocchi uguali presi per errore. Tutti corretti, con un test ciascuno.
+affiancata (circa 280 s, stimati, con 15 000 blocchi), il salvataggio lentissimo di un file con a capo misti, e i blocchi uguali presi per errore. Tutti corretti, con un test ciascuno.
 
 | Confronto | Prima della fase | Ora |
 | :--- | ---: | ---: |
@@ -249,3 +249,7 @@ Le righe dello stash in stage sono misurate su `df5ba056`; dopo sono cambiati so
 
 **I costi** (Linux, mediana di 7): uno stage di un blocco passa da 1,8 a 2,0 ms in un file di 1 000 righe, e da circa 66 a 97 ms in uno di 300 000. I processi git sono gli stessi. *Apply This File from
 Stash* resta a 3 ms quando il posto è certo; altrimenti circa 20 ms e una dozzina di processi.
+
+**Le suite complete**, una volta sola, su `386e7443`: Linux 4 108 passati, 3 falliti, 56 ignorati; Windows 3 940 passati, 3 falliti, 57 ignorati, clippy pulito. I tre falliti sono gli stessi sui due sistemi
+e leggono come è scritto il codice o quali comandi partono: l'elenco dei comandi controllati, la lettura delle versioni di un conflitto (ora `git cat-file`), la riga d'inizio di un file di test. Aggiornati in
+`70135681`, passano sui due sistemi. macOS è controllato solo da clippy: la suite la fa GitHub dopo il push.
