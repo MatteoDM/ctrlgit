@@ -108,15 +108,22 @@ fn written_by(
     steps: &[Taken],
     conflicts: &mut HashSet<String>,
 ) -> AppResult<Vec<Written>> {
-    let nothing = empty_tree(root)?;
+    let first = steps
+        .iter()
+        .any(|step| matches!(step, Taken::Apply { from: None, .. }));
+    let head = match &ours {
+        Some(_) => None,
+        None => super::submodule::head_of(root),
+    };
+    // Asked of git only where there is no commit to compare with.
+    let nothing = match first || (ours.is_none() && head.is_none()) {
+        true => empty_tree(root)?,
+        false => String::new(),
+    };
     // On a branch with no commit yet everything a merge brings is new.
-    let start = ours.unwrap_or_else(|| {
-        let head = ["rev-parse", "--verify", "-q", "HEAD^{commit}"];
-        git_exec(root, &head).map_or_else(|_| nothing.clone(), |head| head.trim().to_string())
-    });
+    let mut now_is_a_commit = head.is_some();
+    let start = ours.or(head).unwrap_or_else(|| nothing.clone());
     let mut now = start.clone();
-    let mut now_is_a_commit = !matches!(steps.first(), Some(Taken::Apply { .. }))
-        || git_exec(root, &["cat-file", "-t", &now]).is_ok_and(|kind| kind.trim() == "commit");
     let mut trees = None;
     let mut takes_trees = || {
         *trees.get_or_insert_with(|| {
@@ -162,8 +169,10 @@ fn written_by(
         }
         let from = match base {
             Some(base) => base.clone(),
-            None => git_exec(root, &["merge-base", &start, to])
-                .map_or_else(|_| nothing.clone(), |base| base.trim().to_string()),
+            None => match git_exec(root, &["merge-base", &start, to]) {
+                Ok(base) => base.trim().to_string(),
+                Err(_) => empty_tree(root)?,
+            },
         };
         touched.push((from, to.clone()));
     }
@@ -184,11 +193,17 @@ fn written_by(
     Ok(written)
 }
 
-/// The files written from each commit or tree of `pairs` to the other. One `git rev-parse` and one `git
-/// diff-tree` whatever their number.
+/// The files written from each commit or tree of `pairs` to the other. One `git diff-tree`, and one `git
+/// cat-file` before it for more than one pair.
 fn between(root: &str, pairs: &[(String, String)]) -> AppResult<Vec<Written>> {
+    let how = ["-r", "--raw", "-z", "--no-abbrev", "--no-renames"];
     if pairs.is_empty() {
         return Ok(Vec::new());
+    }
+    if let [(from, to)] = pairs {
+        let args = [&["diff-tree"], &how[..], &[from, to, "--"]].concat();
+        // What can't be read adds nothing.
+        return Ok(written_in(&git_exec(root, &args).unwrap_or_default()));
     }
     let mut asked = String::new();
     for name in pairs.iter().flat_map(|(from, to)| [from, to]) {
@@ -211,14 +226,6 @@ fn between(root: &str, pairs: &[(String, String)]) -> AppResult<Vec<Written>> {
             ))
         })
         .collect();
-    let args = [
-        "diff-tree",
-        "--stdin",
-        "-r",
-        "--raw",
-        "-z",
-        "--no-abbrev",
-        "--no-renames",
-    ];
+    let args = [&["diff-tree", "--stdin"], &how[..]].concat();
     Ok(written_in(&git_exec_stdin(root, &args, &input)?))
 }
