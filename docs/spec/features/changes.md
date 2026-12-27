@@ -401,7 +401,8 @@ rest where it is.
   action changes is another, the changes there now must be those shown, in their order, less those done already; or all of
   them, and lines added since at the end of the file. So a second click of the same action on another block of changes,
   before the diff is read again, finds its own; where git then pairs equal lines in another way it is refused, and nothing
-  is touched.
+  is touched. So is a pick in the last block when a line added at the end is equal to one of it, and any pick to unstage
+  or discard when the file that grew had no line break at its end.
 - **Plan**: `git -c core.trustctime=false apply --whitespace=nowarn --no-ignore-whitespace --cached -`, the patch of
   `changes.selected-patch` on standard input.
 - **Thread**: *background*, the repository's job queue.

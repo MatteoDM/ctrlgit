@@ -513,6 +513,10 @@ Tra parentesi, i client che ce l'hanno.
     file. **Fatto quando** la copia è una sola. **S**;
   - un secondo clic veloce su un altro blocco, prima che il diff si rilegga, a volte è rifiutato senza motivo (25 su 1 121 su file veri della
     storia di CtrlGit): niente è toccato e il diff si rilegge. **Fatto quando** sono meno di 1 su 1 000, sempre con nessun blocco sbagliato. **S**;
+  - *Discard* e *Unstage* in un file che cresce di continuo sono rifiutati ogni volta se il file non aveva un a capo in fondo, o se si sceglie
+    nell'ultimo blocco e una riga nuova è uguale a una sua. **Fatto quando** passano. **S**;
+  - se un altro programma toglie una sezione e lascia al suo posto, in quella vicina, la stessa riga alla stessa altezza, *Unstage* (e, dal
+    codice, *Discard*) può prendere quella: 1 caso su circa 1 150 generati, il testo è identico a quello dopo un clic giusto. **Fatto quando** è rifiutato. **S–M**;
   - *Stash Staged Changes Only* in un file di 300 000 righe con 10 000 modifiche in stage e altrettante no: circa 8 s, sul thread del
     lavoro. **Fatto quando** è sotto 2 s. **S–M**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
