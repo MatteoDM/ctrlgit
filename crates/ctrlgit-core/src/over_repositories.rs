@@ -67,8 +67,12 @@ pub(crate) enum Taken {
     Apply { from: Option<String>, to: String },
     /// `to` is merged, from where the two parted.
     Merge { to: String },
-    /// A patch that writes these paths, merged where it does not apply as it is.
-    Patch { paths: Vec<String> },
+    /// A patch that writes these paths (`true`: it makes the file), merged where it does not apply as it is.
+    Patch { paths: Vec<(String, bool)> },
+    /// What is there now has a name in a list of commits that makes merges again.
+    Label { name: String },
+    /// What had that name is checked out again.
+    Back { name: String },
 }
 
 /// The steps the git command `args` (its subcommand at `at`) takes, as far as they are known: what [`before`] follows for the folders with a repository, for one who looks
@@ -272,7 +276,10 @@ impl Followed {
                     from: Some(from),
                     to,
                 } => (from.as_str(), to),
-                Taken::Apply { from: None, .. } | Taken::Patch { .. } => continue,
+                Taken::Apply { from: None, .. }
+                | Taken::Patch { .. }
+                | Taken::Label { .. }
+                | Taken::Back { .. } => continue,
                 Taken::Merge { to } => {
                     let base = git_exec(&self.root, &["merge-base", "HEAD", to]);
                     merged_from = base.unwrap_or_default().trim().to_string();
@@ -668,6 +675,9 @@ impl Followed {
             None => self.leave_all(),
         }
         let on_the_base = self.now.clone();
+        let label = |name: &str| Taken::Label { name: name.into() };
+        let back = |name: &str| Taken::Back { name: name.into() };
+        self.take(|| label("onto"));
         let parents: HashMap<&String, &Vec<String>> =
             reached.iter().map(|(id, parents)| (id, parents)).collect();
         let made: HashSet<&String> = commits.iter().map(|(id, _)| id).collect();
@@ -682,7 +692,10 @@ impl Followed {
                 from = above.first();
             }
             match from {
-                Some(parent) if after.contains_key(parent) => self.now = after[parent].clone(),
+                Some(parent) if after.contains_key(parent) => {
+                    self.take(|| back(parent));
+                    self.now = after[parent].clone();
+                }
                 Some(parent)
                     if parted
                         .as_ref()
@@ -690,9 +703,13 @@ impl Followed {
                 {
                     self.move_to(parent, parent)?;
                 }
-                _ => self.now.clone_from(&on_the_base),
+                _ => {
+                    self.take(|| back("onto"));
+                    self.now.clone_from(&on_the_base);
+                }
             }
             self.go_through(vec![Todo::Apply(step(id, its_parents.first()))])?;
+            self.take(|| label(id));
             after.insert(id.clone(), self.now.clone());
         }
         Some(())
@@ -913,7 +930,11 @@ impl Followed {
                 paths: files
                     .iter()
                     .filter(|file| file.file_after && !file.path.is_empty())
-                    .map(|file| file.path.clone())
+                    .map(|file| {
+                        // A renamed one may be renamed here too, a conflict.
+                        let new = !file.file_before && file.renamed_from.is_none();
+                        (file.path.clone(), new)
+                    })
                     .collect(),
             });
         }
@@ -1151,11 +1172,13 @@ impl Followed {
         for todo in &todo {
             match todo {
                 Todo::Label(name) => {
+                    self.take(|| Taken::Label { name: name.clone() });
                     labels.insert(name.clone(), self.now.clone());
                 }
                 Todo::Reset(name) => match labels.get(name) {
                     Some(then) => {
                         // Back to what the list had there, checked out before.
+                        self.take(|| Taken::Back { name: name.clone() });
                         self.now = then.clone();
                     }
                     None => {

@@ -18,7 +18,7 @@
 use super::sparse::{Written, untracked_written_over, written_in};
 use super::*;
 use crate::over_repositories::{Taken, is_followed, steps_of, steps_of_picks};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 /// Refuses the git command `args` (its subcommand at `at`), given `stdin`, when it would write over an
 /// untracked file in the sparse checkout at `root`; `edited` as for `over_repositories::before`.
@@ -33,12 +33,14 @@ pub(crate) fn before(
     if !is_followed(args, at) || !super::sparse::is_sparse(&top) {
         return Ok(());
     }
-    // A stash is merged into the index, the rest into `HEAD`.
-    let ours = (args[at] == "stash")
+    // A stash is merged into the index, and what goes on starts from the resolution staged; the rest from
+    // `HEAD`.
+    let stash = args[at] == "stash";
+    let ours = (stash || args.contains(&"--continue"))
         .then(|| git_exec(root, &["write-tree"]).ok())
         .flatten()
         .map(|tree| tree.trim().to_string());
-    refuse(&top, ours, &steps_of(root, args, at, stdin, edited))
+    refuse(&top, ours, stash, &steps_of(root, args, at, stdin, edited))
 }
 
 /// The same for an interactive rebase of `commits` onto `base` (`over_repositories::before_picks`).
@@ -54,6 +56,7 @@ pub(crate) fn before_picks(
     refuse(
         root,
         None,
+        false,
         &steps_of_picks(Path::new(root), base, commits, as_they_are),
     )
 }
@@ -67,21 +70,25 @@ pub(super) fn before_merging(root: &str, commits: &[String]) -> AppResult<()> {
         .iter()
         .map(|to| Taken::Merge { to: to.clone() })
         .collect();
-    refuse(root, None, &steps)
+    refuse(root, None, false, &steps)
 }
 
 /// How many commits of a series are followed one by one, a `git merge-tree` each.
 const FOLLOWED: usize = 50;
 
-fn refuse(root: &str, ours: Option<String>, steps: &[Taken]) -> AppResult<()> {
+fn refuse(root: &str, ours: Option<String>, stash: bool, steps: &[Taken]) -> AppResult<()> {
     if steps.is_empty() {
         return Ok(());
     }
     let mut conflicts = HashSet::new();
-    let of_a_stash = ours.is_some();
     let written = written_by(root, ours, steps, &mut conflicts)?;
-    if of_a_stash {
-        // git writes the files a stash adds wherever they are, and gives the one there another name.
+    let merges = steps
+        .iter()
+        .filter(|step| matches!(step, Taken::Merge { .. }))
+        .count();
+    if stash || merges > 1 {
+        // git writes the files a stash or a merge of several branches adds wherever they are; it gives the
+        // one there another name, for a stash.
         conflicts.extend(written.iter().map(|file| file.path.clone()));
     }
     let lost = untracked_written_over(root, &written, &conflicts)?;
@@ -134,6 +141,9 @@ fn written_by(
     let mut written = Vec::new();
     // From one to the next: what git certainly writes, and what the commits touch.
     let (mut followed, mut touched) = (Vec::new(), Vec::new());
+    let makes_merges = steps.iter().any(|step| matches!(step, Taken::Back { .. }));
+    let mut labels: HashMap<&String, (String, bool)> = HashMap::new();
+    let mut adrift = false;
     for step in steps {
         let (base, to) = match step {
             Taken::Move { to } => {
@@ -142,18 +152,36 @@ fn written_by(
                 continue;
             }
             Taken::Patch { paths } => {
-                written.extend(paths.iter().map(|path| Written {
-                    path: path.clone(),
-                    id: String::new(),
-                    submodule: false,
-                    new: true,
-                }));
+                for (path, new) in paths {
+                    // One it changes git writes wherever the file is, one a patch before made too.
+                    if !new {
+                        conflicts.insert(path.clone());
+                    }
+                    written.push(Written {
+                        path: path.clone(),
+                        id: String::new(),
+                        submodule: false,
+                        new: true,
+                    });
+                }
+                continue;
+            }
+            Taken::Label { name } => {
+                labels.insert(name, (now.clone(), now_is_a_commit));
+                continue;
+            }
+            Taken::Back { name } => {
+                if let Some((then, commit)) = labels.get(name) {
+                    followed.push((now, then.clone()));
+                    (now, now_is_a_commit) = (then.clone(), *commit);
+                }
                 continue;
             }
             Taken::Merge { to } => (None, to),
             Taken::Apply { from, to } => (Some(from.as_ref().unwrap_or(&nothing)), to),
         };
-        let can = touched.is_empty()
+        let can = !adrift
+            && touched.is_empty()
             && followed.len() < FOLLOWED
             && ((now_is_a_commit && base != Some(&nothing)) || takes_trees());
         if can && let Ok((tree, left)) = super::merge_tree(root, base.map(String::as_str), &now, to)
@@ -161,9 +189,13 @@ fn written_by(
             followed.push((now, tree.clone()));
             (now, now_is_a_commit) = (tree, false);
             if !left.is_empty() {
-                // git stops here, and what goes on is looked at again.
                 conflicts.extend(left);
-                break;
+                if !makes_merges {
+                    // git stops here, and what goes on is looked at again.
+                    break;
+                }
+                // It may not: a merge made again is followed as what its commit changed.
+                adrift = true;
             }
             continue;
         }

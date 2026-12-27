@@ -69,7 +69,7 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   words: *The following untracked working tree files would be overwritten by merge: …*. What git would write is `git
   merge-tree`'s answer, step by step to the first conflict, for up to 50 commits (Git 2.38; 2.45 for a series), and
   past that every path the commits touch: a folder one of them renames is not seen there. A stash is merged into the
-  index, as git does. Not refused: a file with the content git writes, one
+  index, as git does, and *Continue* starts from the resolution staged. Not refused: a file with the content git writes, one
   git ignores, one out of the folders chosen but where the merge leaves a conflict. Elsewhere nothing is read but the
   setting, in process; there, a pull runs in steps (`sync.pull`).
 - **Undo**: not by `undo.undo`: Undo refuses a merge with *Cannot undo "merge <name>": only a commit, an amend, a

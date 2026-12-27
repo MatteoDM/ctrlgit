@@ -168,8 +168,9 @@ and stops if the section is missing.
 - **Turning a sparse checkout on** no longer deletes the changes of a file marked *Skip Worktree* in a folder left out: it is
   refused, and names the file. A sparse checkout whose patterns were written by hand is no longer taken for one of folders, which
   *Apply* wrote over: the window says that applying switches it.
-- **Apply Patch** no longer writes over a file that is not tracked where the patch renames another one: it is refused, as `git
-  apply` refuses it. *Test Patch Cleanliness* no longer puts back on disk a file you deleted or renamed by hand.
+- **Apply Patch** no longer writes over a file that is not tracked, or that has changes you have not staged, where the patch renames
+  another one: it is refused. *Test Patch Cleanliness* says the same, and no longer puts back on disk a file you deleted or renamed
+  by hand.
 - **A file whose name changed only by case, on Windows and macOS.** Restoring the version from before the rename (`Readme.txt`, now
   `readme.txt`) replaced the changes of today's file without a question and without the bin: it asks and bins now. *Discard All*,
   *Hard Reset* and a discard of the two rows count it as one file, where the bin took it and then stopped on its other name.

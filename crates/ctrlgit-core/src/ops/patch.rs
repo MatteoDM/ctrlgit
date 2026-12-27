@@ -648,6 +648,47 @@ fn refuse_over_an_untracked_file(root: &str, patch: &Path) -> AppResult<()> {
     )))
 }
 
+/// What git says of the files the patch touches, or writes, that have changes not staged: the 3-way merge
+/// refuses over them, but over the one it renames another to, whose changes it takes away while it says that it
+/// applied. One `git diff-files`, and the files marked *Assume Unchanged* or *Skip Worktree*.
+fn changes_the_merge_would_take(root: &str, patch: &Path) -> AppResult<Option<AppError>> {
+    let touched: Vec<String> = super::held_files::paths_of(&std::fs::read(patch)?)
+        .iter()
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    let mut changed = changed_on_disk(root, &touched, "AMT")?;
+    // Those marked, which git compares too as it applies.
+    let (assumed, skipped) = super::working_tree_guard::locally_marked_files(root)?;
+    if touched
+        .iter()
+        .any(|path| assumed.contains(path) || skipped.contains(path))
+    {
+        let marked = super::working_tree_guard::marked_with_changes_on_disk(root)?;
+        changed.extend(marked.into_iter().filter(|path| touched.contains(path)));
+    }
+    if changed.is_empty() {
+        return Ok(None);
+    }
+    let said: Vec<String> = changed
+        .iter()
+        .map(|path| format!("error: {path}: does not match index"))
+        .collect();
+    Ok(Some(AppError::GitError(said.join("\n"))))
+}
+
+/// Of `paths`, those `git diff-files` lists with one of the letters `kinds`.
+fn changed_on_disk(root: &str, paths: &[String], kinds: &str) -> AppResult<Vec<String>> {
+    let kinds = format!("--diff-filter={kinds}");
+    let mut changed = Vec::new();
+    for batch in super::index::command_line_batches(&super::index::literal_pathspecs(paths)) {
+        // The files held for the apply have another ctime: no change (`held_files`).
+        let mut args = vec!["-c", HELD, "diff-files", "--name-only", "-z", &kinds, "--"];
+        args.extend(batch.iter().map(String::as_str));
+        changed.extend(super::index::nul_separated(&git_exec(root, &args)?));
+    }
+    Ok(changed)
+}
+
 /// Checks whether a patch applies, changing nothing, as [`apply_patch`] or [`am_patch`] would
 /// apply it with these choices, and says how: as it is, or with a 3-way merge. A patch that
 /// would leave conflicts, or not apply, is an error saying why. git's exit status decides:
@@ -664,7 +705,14 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
     // `git am` applies through the index: a changed file it touches stops it.
     let mut args = vec!["-c", HELD, "apply", "--check"];
     if how.index || how.as_commit {
-        args.push("--index");
+        // `--index` puts back a file deleted by hand as it looks: the index alone then, as the apply too
+        // starts by putting it back.
+        let touched: Vec<String> = super::held_files::paths_of(&std::fs::read(&patch)?)
+            .iter()
+            .map(|path| path.to_string_lossy().replace('\\', "/"))
+            .collect();
+        let deleted = !changed_on_disk(root, &touched, "D")?.is_empty();
+        args.push(if deleted { "--cached" } else { "--index" });
     }
     args.push(&patch_str);
     let direct = match git_exec(root, &args) {
@@ -715,37 +763,11 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
         return Err(direct);
     }
     refuse_over_an_untracked_file(root, &patch)?;
+    if let Some(changed) = changes_the_merge_would_take(root, &patch)? {
+        return Err(three_way_refusal(direct, changed));
+    }
     // In the index alone: `git apply --check --3way` puts back on disk a file deleted or renamed by hand
-    // (PICKAPPLY-X1 of the search for lost work). What it says of the files first is read apart.
-    let touched: Vec<String> = super::held_files::paths_of(&std::fs::read(&patch)?)
-        .iter()
-        .map(|path| path.to_string_lossy().replace('\\', "/"))
-        .collect();
-    let mut changed = Vec::new();
-    for batch in super::index::command_line_batches(&super::index::literal_pathspecs(&touched)) {
-        let mut args = vec!["diff-files", "--name-only", "-z", "--diff-filter=AMT", "--"];
-        args.extend(batch.iter().map(String::as_str));
-        changed.extend(super::index::nul_separated(&git_exec(root, &args)?));
-    }
-    // Those marked *Assume Unchanged* or *Skip Worktree*, which git compares too as it applies.
-    let (assumed, skipped) = super::working_tree_guard::locally_marked_files(root)?;
-    if touched
-        .iter()
-        .any(|path| assumed.contains(path) || skipped.contains(path))
-    {
-        let marked = super::working_tree_guard::marked_with_changes_on_disk(root)?;
-        changed.extend(marked.into_iter().filter(|path| touched.contains(path)));
-    }
-    if !changed.is_empty() {
-        let said: Vec<String> = changed
-            .iter()
-            .map(|path| format!("error: {path}: does not match index"))
-            .collect();
-        return Err(three_way_refusal(
-            direct,
-            AppError::GitError(said.join("\n")),
-        ));
-    }
+    // (PICKAPPLY-X1 of the search for lost work). What it says of the files first was read apart.
     let args = [
         "-c", HELD, "apply", "--check", "--3way", "--cached", &patch_str,
     ];
@@ -831,6 +853,9 @@ pub fn apply_patch(
         return Err(direct);
     }
     refuse_over_an_untracked_file(root, &patch)?;
+    if let Some(changed) = changes_the_merge_would_take(root, &patch)? {
+        return Err(three_way_refusal(direct, changed));
+    }
     // `--3way` reports "Applied patch to 'x' cleanly." on stderr: only the exit status fails.
     // The 3-way merge works in the index: what it applies is staged, `index` or not.
     let staged = if index {

@@ -48,7 +48,8 @@ commits it with its author and message (`git am`).
   changes (it applies in reverse)*; *Nothing was committed from <path>: the patch's changes are already in this branch
   (git: No changes -- Patch already applied)*.
 - **Refuses**: a file that is there and not tracked where the patch writes one (it renames another there, renamed by hand
-  already or not), which the 3-way merge would write over: *Nothing was applied: 'g.txt' is there and not tracked, and the patch writes a file in its
+  already or not), which the 3-way merge would write over; one it touches or writes with changes not staged, which git takes
+  away where the patch renames another there (*The 3-way merge was not tried: …*, one `git diff-files`): *Nothing was applied: 'g.txt' is there and not tracked, and the patch writes a file in its
   place. Move it away, or commit it, then apply the patch again.* Also: when git fails once it has begun to write (a file another program holds open, a full disk, a filter that
   fails), every file goes back and the new ones git made go: *Nothing was applied, and every file is as it was. <git's
   error>*, and the 3-way merge is not tried. "Failed to apply patch: …", among them "This patch has no author or commit message: it is a plain diff
@@ -77,7 +78,8 @@ commits it with its author and message (`git am`).
   `app/e2e_tests/stopped_operation.rs::patch_apply__e2e_a_patch_git_could_not_apply_is_never_said_resolved`,
   `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::patch_apply__no_three_way_over_an_untracked_file`,
   `sparse_writes_over_nothing.rs::patch_apply__still_merges_over_a_tracked_file`,
-  `sparse_writes_over_nothing.rs::patch_apply__no_three_way_over_a_file_renamed_by_hand`.
+  `sparse_writes_over_nothing.rs::patch_apply__no_three_way_over_a_file_renamed_by_hand`,
+  `sparse_writes_over_nothing.rs::patch_apply__no_three_way_over_changes_not_staged`.
 
 Acceptance:
 

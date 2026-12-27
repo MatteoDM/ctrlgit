@@ -275,8 +275,8 @@ pub(crate) struct Guard<'r> {
     saved: Vec<String>,
     /// Every path the plan of a discard found differing: what it left there on purpose is no save.
     known: HashSet<String>,
-    /// What was at each path given exactly that the bin does not take, when the plan ended: a file there was
-    /// as committed, one missing deleted.
+    /// What was at each path given exactly before the plan read anything: of those the bin does not take, a
+    /// file there was as committed, one missing deleted.
     before: HashMap<String, Option<FileStamp>>,
     /// The files with work no commit holds a restore replaces, as [`Guard::plan_a_restore`] read them.
     replaced: Vec<String>,
@@ -547,6 +547,19 @@ impl<'r> Guard<'r> {
             self.names_from_git(tracked.pathspecs);
             // The gitlinks among the paths given are known: a folder with a `.git` among them
             // is not asked about again ([`Guard::covers_others`]).
+            if bin {
+                let given = tracked.pathspecs.iter();
+                self.remember(
+                    given
+                        .map(|pathspec| plain(pathspec).trim_end_matches('/'))
+                        .filter(|path| {
+                            tracked
+                                .files
+                                .binary_search_by(|file| file.as_str().cmp(path))
+                                .is_ok()
+                        }),
+                );
+            }
             if !tracked.files.is_empty() {
                 for pathspec in tracked.pathspecs {
                     let path = plain(pathspec).trim_end_matches('/');
@@ -980,19 +993,16 @@ impl<'r> Guard<'r> {
             // in the way): handed to the bin again, it would be missing.
             drop_nested(&mut files);
             self.to_bin = files;
-            self.remember(exact_files);
         }
         Ok(())
     }
 
-    /// Takes note of what is at `paths` now, but for those the bin takes ([`Guard::look_for_saves`]). A
-    /// `stat` each.
-    fn remember(&mut self, paths: impl IntoIterator<Item = String>) {
-        let taken: HashSet<&String> = self.to_bin.iter().collect();
+    /// Takes note of what is at `paths` before the plan reads anything ([`Guard::look_for_saves`]): a save
+    /// that comes while it reads is one too. A `stat` each.
+    fn remember<'p>(&mut self, paths: impl IntoIterator<Item = &'p str>) {
         self.before = paths
             .into_iter()
-            .filter(|path| !taken.contains(path))
-            .map(|path| (path.clone(), stamp_at(self.root, &path)))
+            .map(|path| (path.to_string(), stamp_at(self.root, path)))
             .collect();
     }
 
@@ -1037,9 +1047,11 @@ impl<'r> Guard<'r> {
             .filter(|path| !deleted.contains(path.as_str()) && there(path))
             .cloned()
             .collect();
+        let taken: HashSet<&String> = self.to_bin.iter().collect();
         saved.extend(
             self.before
                 .iter()
+                .filter(|(path, _)| !taken.contains(path))
                 .filter(|(path, before)| {
                     // A folder the bin took files of is no save.
                     let now = stamp_at(root, path);
@@ -1509,6 +1521,9 @@ impl<'r> Guard<'r> {
         paths: &[String],
         nothing_done: &str,
     ) -> AppResult<()> {
+        if crate::trash::discards_go_to_trash() {
+            self.remember(paths.iter().map(String::as_str));
+        }
         let files: Vec<(&str, bool)> = paths.iter().map(|path| (path.as_str(), false)).collect();
         let ways = in_the_way(self.root, &files);
         let folders: Vec<String> = ways
@@ -1580,7 +1595,6 @@ impl<'r> Guard<'r> {
         files.dedup();
         drop_nested(&mut files);
         self.to_bin = files;
-        self.remember(paths.iter().cloned());
         Ok(())
     }
 

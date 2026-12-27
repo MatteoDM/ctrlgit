@@ -196,8 +196,8 @@ impl Dice {
     }
 }
 
-const FILES: [&str; 9] = [
-    "in/a", "in/b", "in/d/x", "in/d/y", "in/new", "moved/x", "top", "out/o", "out/n",
+const FILES: [&str; 10] = [
+    "in/a", "in/b", "in/d/x", "in/d/y", "in/new", "in/late", "moved/x", "top", "out/o", "out/n",
 ];
 
 /// One commit of a branch: a file written, taken away, a folder renamed, a file made a folder.
@@ -316,6 +316,25 @@ fn merge_into_current__in_a_sparse_checkout_loses_and_refuses_what_git_does_else
                     .is_err_and(|said| said.contains("untracked") && said.contains("overwritten"))
             };
             refused += usize::from(over(&here));
+            // Past the first stop: resolved the same way, and gone on with.
+            let stopped = |repo: &Path| ctrlgit_core::git::gitdir::detect_operation(repo);
+            let same = |args: &[&str]| git(&plain, args) == git(&narrow, args);
+            if let Some(kind @ ("rebase" | "cherry-pick")) = stopped(&plain).as_deref()
+                && stopped(&narrow).as_deref() == Some(kind)
+                && same(&["rev-parse", "HEAD^{tree}"])
+                && same(&["diff", "--name-only", "--diff-filter=U"])
+                && !git(&plain, &["ls-files"]).contains("in/late")
+            {
+                for copy in [&plain, &narrow] {
+                    resolve(copy, &format!("{}theirs 1\n", "line\n".repeat(6)));
+                    write(copy, "in/late", MINE);
+                    let _ = ops::continue_operation(text(copy), kind, None);
+                }
+                let kept = |repo: &Path| read(repo, "in/late").as_deref() == Some(MINE);
+                if kept(&plain) && !kept(&narrow) {
+                    wrong.push(format!("LOST going on, {action}, seed {seed}"));
+                }
+            }
             let case = || format!("{action}, seed {seed}, '{file}': {elsewhere:?} / {here:?}");
             if kept(&plain) && !kept(&narrow) {
                 wrong.push(format!("LOST {}", case()));
@@ -456,6 +475,86 @@ fn stash_apply__in_a_sparse_checkout_refuses_over_a_file_taken_out_of_the_index(
     let done = run(&repo, "stash apply");
     assert_eq!(read(&repo, "in/k").as_deref(), Some(MINE), "{done:?}");
     done.expect_err("refused");
+}
+
+/// Each file in conflict made `with`, and staged.
+fn resolve(at: &Path, with: &str) {
+    let names = git(at, &["diff", "--name-only", "--diff-filter=U"]);
+    for name in names.lines() {
+        let _ = std::fs::remove_file(at.join(name));
+        write(at, name, with);
+        git(at, &["add", "--sparse", "--", name]);
+    }
+}
+
+/// What goes on starts from the resolution staged, not from `HEAD`: a commit that builds on it conflicts with
+/// `HEAD` alone, and those after it are looked at all the same. So with a rebase that makes merges again,
+/// whose sides start from the same commit.
+#[test]
+fn operation_continue__in_a_sparse_checkout_refuses_over_an_untracked_file() {
+    for action in ["cherry-pick several", "rebase", "rebase with merges"] {
+        let area = Area::new("goeson");
+        let repo = area.0.join("repo");
+        init(&repo);
+        for file in ["in/a", "top", "out/o"] {
+            write(&repo, file, "base\n");
+        }
+        commit(&repo, "base");
+        git(&repo, &["checkout", "-q", "-b", "theirs"]);
+        let resolved = if action == "rebase with merges" {
+            write(&repo, "top", "theirs\n");
+            commit(&repo, "stops here");
+            git(&repo, &["checkout", "-q", "-b", "side"]);
+            write(&repo, "in/a", "side\n");
+            commit(&repo, "of the side");
+            git(&repo, &["checkout", "-q", "theirs"]);
+            write(&repo, "in/a", "theirs\n");
+            commit(&repo, "changes the same");
+            write(&repo, "in/new", "theirs\n");
+            commit(&repo, "adds the file");
+            let _ = try_git(&repo, &["merge", "-q", "side"]);
+            write(&repo, "in/a", "both\n");
+            commit(&repo, "merges the side");
+            git(&repo, &["checkout", "-q", "main"]);
+            write(&repo, "top", "ours\n");
+            git(&repo, &["config", "rebase.rebaseMerges", "true"]);
+            "theirs\n"
+        } else {
+            write(&repo, "in/a", "theirs\n");
+            commit(&repo, "stops here");
+            write(&repo, "in/a", "theirs\nand more\n");
+            commit(&repo, "goes on from it");
+            write(&repo, "in/new", "theirs\n");
+            commit(&repo, "adds the file");
+            git(&repo, &["checkout", "-q", "main"]);
+            write(&repo, "in/a", "ours\n");
+            "theirs\n"
+        };
+        commit(&repo, "ours");
+        let kind = if action == "cherry-pick several" {
+            "cherry-pick"
+        } else {
+            git(&repo, &["branch", "onto"]);
+            git(&repo, &["checkout", "-q", "theirs"]);
+            "rebase"
+        };
+        sparse(&repo);
+        let stopped = match kind {
+            "rebase" => ops::rebase(text(&repo), "onto", None).map(drop).is_err(),
+            _ => run(&repo, action).is_err(),
+        };
+        assert!(stopped, "{action}");
+        resolve(&repo, resolved);
+        write(&repo, "in/new", MINE);
+        let done = ops::continue_operation(text(&repo), kind, None);
+        assert_eq!(
+            read(&repo, "in/new").as_deref(),
+            Some(MINE),
+            "{action}: {done:?}"
+        );
+        let said = done.expect_err(action).to_string();
+        assert!(said.contains("in/new"), "{action}: {said}");
+    }
 }
 
 /// Turning the sparse checkout on: git takes the user's *Skip Worktree* for its own mark.
@@ -605,6 +704,31 @@ fn patch_apply__no_three_way_over_a_file_renamed_by_hand() {
     }
 }
 
+/// Nor over a tracked one with changes not staged, where git says that it applied and takes them away.
+#[test]
+fn patch_apply__no_three_way_over_changes_not_staged() {
+    let area = Area::new("unstagedtarget");
+    let (repo, patch) = renaming_patch(&area.0);
+    let there = git(&repo, &["show", "theirs:g.txt"]).replace("\n9\n", "\nnine\n") + "\n";
+    write(&repo, "g.txt", &there);
+    commit(&repo, "one of its own");
+    let mine = there.replace("\n15\n", "\n15\nhours of work\n");
+    write(&repo, "g.txt", &mine);
+    for index in [false, true] {
+        let how = PatchApply { index, ..HOW };
+        let tested = ops::check_patch(text(&repo), &patch, how)
+            .expect_err("refused")
+            .to_string();
+        let applied = ops::apply_patch(text(&repo), &patch, true, index);
+        assert_eq!(
+            read(&repo, "g.txt").as_deref(),
+            Some(mine.as_str()),
+            "{applied:?}"
+        );
+        assert_eq!(applied.expect_err("refused").to_string(), tested);
+    }
+}
+
 /// What stops the merge is found by the test too: a file added with `git add -N`, and changes no list shows.
 #[test]
 fn patch_check__says_what_stops_the_merge() {
@@ -660,6 +784,11 @@ fn patch_check__puts_back_no_file_deleted_by_hand() {
     let _ = ops::check_patch(text(&repo), &patch, HOW);
     assert!(!repo.join("f.txt").exists());
     assert_eq!(git(&repo, &["status", "--porcelain"]), "D f.txt");
+    // With *Stage* on too.
+    for index in [false, true] {
+        let _ = ops::check_patch(text(&repo), &patch, PatchApply { index, ..HOW });
+        assert!(!repo.join("f.txt").exists(), "{index}");
+    }
     // A change not staged is still what stops the merge.
     git(&repo, &["checkout", "-q", "--", "f.txt"]);
     let lines = read(&repo, "f.txt").expect("the file");
