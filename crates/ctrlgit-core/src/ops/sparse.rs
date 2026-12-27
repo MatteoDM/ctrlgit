@@ -906,6 +906,7 @@ pub fn fetch_full_history(root: &str) -> AppResult<NotEntered> {
             "This repository already has its whole history".to_string(),
         ));
     }
-    let (fetched, left) = with_submodules(root, &[], || git_exec(root, &["fetch", "--unshallow"]));
+    let (fetched, left) =
+        with_submodules(root, false, || git_exec(root, &["fetch", "--unshallow"]));
     fetched.map(|_| left)
 }

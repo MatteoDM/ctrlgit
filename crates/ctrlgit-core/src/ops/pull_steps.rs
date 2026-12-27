@@ -30,6 +30,8 @@ pub(super) struct Pull<'a> {
     pub(super) from: Option<(&'a str, &'a str)>,
     /// The submodules are updated after it (`submodule.recurse`).
     pub(super) updates: bool,
+    /// What its fetch prunes, before the command ([`Pruning`]).
+    pub(super) settings: &'a [String],
 }
 
 /// Runs `pull`; `rebased` says whether it was one that rebases.
@@ -56,6 +58,7 @@ pub(super) fn pull_in_steps(root: &str, pull: Pull<'_>, rebased: &mut bool) -> A
         // Updated after it, once looked at.
         plain.splice(0..0, ["-c", "submodule.recurse=false"]);
     }
+    plain.splice(0..0, pull.settings.iter().map(String::as_str));
     let reflog = args.join(" ");
     git_exec_env(root, &plain, &[("GIT_REFLOG_ACTION", &reflog)])
 }
@@ -75,6 +78,7 @@ fn in_steps(
         args,
         from,
         updates,
+        settings,
     } = *pull;
     let top = Path::new(root);
     let git_dir = crate::git::gitdir::resolve_git_dirs(top)?.git_dir;
@@ -118,6 +122,7 @@ fn in_steps(
     if let Some((remote, branch)) = from {
         fetch.extend([remote, branch]);
     }
+    fetch.splice(0..0, settings.iter().map(String::as_str));
     // The remote branch's reflog has the pull, as git writes it.
     let reflog = args.join(" ");
     let action = [("GIT_REFLOG_ACTION", reflog.as_str())];

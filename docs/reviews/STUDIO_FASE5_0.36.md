@@ -1,6 +1,6 @@
 # Studio della fase 5 della 0.36: le perdite che nessuno guarda
 
-Stato: del 27/12/2026, **in attesa del sì di Matteo**. È la fase 5 del [piano per radici](PIANO_PER_RADICI.md); le schede dei difetti sono nella
+Stato: deciso da Matteo il 27/12/2026, **sì ai sette passi e ai consigli** ([in fondo](#le-domande-per-matteo)); in corso. È la fase 5 del [piano per radici](PIANO_PER_RADICI.md); le schede dei difetti sono nella
 [caccia](CACCIA_PERDITE_DATI_0.35.md). Codice letto e provato su `cc5456d4`. Prove e misure sono fuori dal repository, in `~/.cache/ctrlgit-review/fase5-036/`.
 Una contro-revisione indipendente ha provato a smentirlo: ciò che ha trovato è già corretto qui ([in fondo](#che-cosa-ha-cambiato-la-contro-revisione)).
 

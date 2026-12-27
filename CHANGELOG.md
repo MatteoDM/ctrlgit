@@ -137,6 +137,11 @@ and stops if the section is missing.
   changes are also in the files: what was saved is whole only in the stash.
 - **Abort is no longer stuck** when a filter of the repository fails on a file: the question says that what would be lost is
   not known, and leaves the choice.
+- **A fetch no longer deletes a tag, a note or a branch that is only here.** With *Auto-Prune* on, as it is from the start, and
+  `fetch.pruneTags` in your Git settings, or a remote that also fetches tags, notes or branches of yours, every fetch, the one
+  every few minutes too, deleted those never pushed and said nothing. CtrlGit now asks Git to forget only the remote branches the
+  remote no longer has, in the submodules too; *Prune Stale Branches* and *Prune All Remotes* do the same. What your own
+  `fetch.prune` says still counts for a fetch or a pull you ask for, never for the background one.
 
 ## [0.35.0] - 2026-12-25
 

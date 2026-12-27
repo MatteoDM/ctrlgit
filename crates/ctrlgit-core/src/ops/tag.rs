@@ -265,7 +265,7 @@ pub fn fetch_remote_tag(root: &str, remote: &str, tag: &str) -> AppResult<NotEnt
     not_an_option(remote, "remote")?;
     not_an_option(tag, "tag name")?;
     let refspec = format!("refs/tags/{tag}:refs/tags/{tag}");
-    let (fetched, left) = with_submodules(root, &[], || {
+    let (fetched, left) = with_submodules(root, false, || {
         git_exec(root, &["fetch", "--no-write-fetch-head", remote, &refspec])
     });
     fetched.map(|_| left)

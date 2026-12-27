@@ -801,7 +801,7 @@ yet, or that do not name the key yet, are the ones that should.
 | `ctrlgit.editor.lineEnding` | `auto` | Editor & Line Endings | Line endings of the merge tool's Output when it is saved: `auto` (the file's), `lf` or `crlf`; the file editor keeps each file's own | `conflict.save` |
 | `ctrlgit.editor.tabSize` | `4` (1–8) | Editor & Line Endings | Columns a tab advances to | `diff.show`, `diff.file-view`, `diff.edit-file` |
 | `ctrlgit.fetch.autoIntervalMinutes` | `5` (0 off, at most 1440; Settings 0–60) | General | Minutes between background fetches | `sync.background-fetch` |
-| `ctrlgit.fetch.autoPrune` | `true` | General | Every fetch and pull passes `--prune`; off, git's `fetch.prune` decides | `sync.fetch`, `sync.background-fetch`, `sync.pull`, `sync.pull-from`, `remote.fetch` |
+| `ctrlgit.fetch.autoPrune` | `true` | General | Every fetch and pull passes `--prune`, for the remote branches alone; off, git's `fetch.prune` decides | `sync.fetch`, `sync.background-fetch`, `sync.pull`, `sync.pull-from`, `remote.fetch` |
 | `ctrlgit.fileBlame.age.enabled` | `true` | Diff, Blame & Merge | The blame's age heat-map | `history.blame-age` |
 | `ctrlgit.fileBlame.age.oldAfterDays` | `730` (1–36,500; Settings 30–3650) | Diff, Blame & Merge | Days after which a line counts as old | `history.blame-age` |
 | `ctrlgit.fileBlame.age.oldColor` | `#316dca` | *not shown* (the file only) | Color of the oldest lines | `history.blame-age` |

@@ -193,7 +193,9 @@ Removes the remote branches whose branch the remote no longer has, for one remot
 - **Implemented in**: `CtrlGitApp::prune_remote_named` and `prune_all_remotes` (`crates/ctrlgit-ui/src/app.rs`).
 - **Entry points**: **Prune Stale Branches ('<name>')** in a remote's menu in REMOTE; the palette for all remotes.
 - **Commands**: `PaletteCommand::PruneRemotes` (*Git: Prune All Remotes*).
-- **Plan**: `git remote prune <name>`; all: one `git remote prune <remote> <remote>…`.
+- **Plan**: `git remote prune <name>`; all: one `git remote prune <remote> <remote>…`. For a remote that also fetches tags,
+  notes or branches of this repository, which that would delete: `git fetch --prune --no-prune-tags --no-tags
+  --no-recurse-submodules --no-write-fetch-head <name> <its refspecs under refs/remotes/>`.
 - **Thread**: background, queued (*Pruning remote '<name>'*, *Pruning all remotes*); cancellable.
 - **Danger**: None, so it does not ask, as `git remote prune` does not: only remote branches the remote no longer has
   go; local branches are kept (they show *GONE*).
@@ -207,7 +209,8 @@ Removes the remote branches whose branch the remote no longer has, for one remot
 - **Uses**: `branch.tracking-status`, `branch.clean-up`.
 - **Tested by**: `crates/ctrlgit-core/tests/test_repo.rs::test_remote_crud_operations`,
   `crates/ctrlgit-core/tests/test_push_ops.rs::auto_prune_removes_the_remote_branches_deleted_on_the_remote_and_only_when_asked`,
-  `crates/ctrlgit-ui/src/app.rs::remote_prune__says_how_many_branches_went_and_which`.
+  `crates/ctrlgit-ui/src/app.rs::remote_prune__says_how_many_branches_went_and_which`,
+  `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::remote_prune__takes_the_stale_branches_of_a_remote_that_fetches_tags`.
 
 Acceptance:
 
@@ -215,5 +218,6 @@ Acceptance:
       `git remote prune origin`.
 - [ ] With nothing stale the status says *Nothing to prune: every remote branch of 'origin' listed here is still on
       it*; with two, *Pruned 2 stale branches of 'origin': origin/a, origin/b*.
+- [ ] On a remote with `+refs/tags/*:refs/tags/*` among its fetch settings it takes the stale branches and no tag.
 - [ ] *Git: Prune All Remotes* with nothing stale says *No stale remote branches to prune*.
 - [ ] Without a remote *Git: Prune All Remotes* is dimmed with "This repository has no remote".
