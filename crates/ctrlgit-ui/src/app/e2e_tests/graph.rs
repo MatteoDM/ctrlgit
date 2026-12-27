@@ -733,7 +733,7 @@ fn e2e_graph_search_highlights_matching_commits_and_steps_through_them() {
                 Some(2)
             );
 
-            d.click_label("Message, author or SHA");
+            d.click_label("Subject, author, email or start of a hash");
             d.type_text("ec");
             d.settle();
             assert_eq!(
@@ -2138,7 +2138,9 @@ fn e2e_the_graph_search_searches_only_the_commits_appended_and_finds_what_search
                     .iter()
                     .filter(|row| row.hash != "WORKTREE")
                     .filter(|row| {
-                        query.matches(&row.hash, &row.subject, &row.author, &row.email, row.date)
+                        !query
+                            .rows_found(std::slice::from_ref(*row), &Default::default())
+                            .is_empty()
                     })
                     .map(|row| row.hash.clone())
                     .collect();

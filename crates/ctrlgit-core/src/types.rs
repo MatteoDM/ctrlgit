@@ -584,7 +584,7 @@ impl WorkingState {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Filter {
     #[serde(rename = "path")]
@@ -600,14 +600,31 @@ pub enum Filter {
         #[serde(default)]
         lost: bool,
     },
+    /// The commits a question of the graph's search box finds ([`crate::commit_search`]), among
+    /// those that changed `path` when there is one.
     #[serde(rename = "message")]
-    Message { query: String },
+    Message {
+        query: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        path: Option<String>,
+    },
     #[serde(rename = "author")]
     Author { query: String },
     #[serde(rename = "pickaxe")]
     Pickaxe { query: String },
     #[serde(rename = "regex")]
     Regex { query: String },
+}
+
+/// How a search of the whole history ended, besides the commits it found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SearchEnd {
+    /// git failed before the end, and said this: there may be more.
+    pub error: Option<String>,
+    /// How many of the commits found are not among those the graph shows: a hash was asked for.
+    pub outside: usize,
+    /// What the answer depends on (`repo::KnownSearch`); `None` when it is not to be kept.
+    pub key: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -849,6 +866,12 @@ pub struct RepoState {
     pub bisect: Option<Bisect>,
     pub identity: Identity,
     pub filter: Option<Filter>,
+    /// How the search that gave `rows` ended ([`Filter::Message`]).
+    #[serde(skip)]
+    pub search: Option<SearchEnd>,
+    /// The other names of the authors, for a search among `rows`.
+    #[serde(skip)]
+    pub mailmap: crate::git::mailmap::Mailmap,
     pub scope: Option<Scope>,
     /// `rows` follow only each commit's first parent (`git log --first-parent`,
     /// `ctrlgit.graph.firstParent`); a merge's other parents are not walked.

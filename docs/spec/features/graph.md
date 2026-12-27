@@ -419,28 +419,46 @@ Acceptance:
 
 ### `graph.find` — Find commits in the graph
 
-Highlights the loaded commits whose subject, author or hash match what the user types, dims the others and steps
-through them.
+Highlights the loaded commits that match what the user types, dims the others and steps through them.
 
 - **Kind**: View
-- **Function**: `search_rows(query: &str, rows: &[Row]) -> Vec<String>` (`crates/ctrlgit-ui/src/app/graph_search.rs`),
-  with `ctrlgit_core::repo::CommitSearchQuery::parse` and `matches`.
-- **Implemented in**: `render_graph_search`, `update_graph_search`, `step_graph_search`, `close_graph_search`
-  (`app/graph_search.rs`).
+- **Function**: `CommitSearchQuery::parse(query: &str)` and `rows_found(&self, rows: &[Row], mailmap: &Mailmap) -> Vec<&Row>`
+  (`crates/ctrlgit-core/src/commit_search.rs`), the one place that compares a commit with a question, also for the
+  funnel; `search_rows` (`crates/ctrlgit-ui/src/app/graph_search.rs`).
+- **Implemented in**: `render_graph_search`, `graph_search_label`, `update_graph_search`, `step_graph_search`,
+  `close_graph_search` (`app/graph_search.rs`).
 - **Entry points**: the action bar's **Search**; `Ctrl+F` (`Shortcut::Find`) when no diff or file is open; *View →
   Find in Graph*; the palette.
 - **Commands**: `PaletteCommand::FindInGraph` (*View: Find in Graph*).
 - **Offered when**: a repository is open.
+- **The question** (the funnel's too): every word must be there, in any order; a phrase in quotes as written, over a
+  line end too; letters in any case, accents included, whatever the system's language. A word is looked for in the
+  subject, the author's name and email (the commit's and those of `.mailmap`), and at the **start** of the hash, from 4
+  characters. `author:`, `since:` (`after:`), `until:` (`before:`), `regex:` and `/…/` are filters, their names in any
+  case: two `author:` are both of one person; the dates are the author's, those of the graph's column, a day
+  (`2026-01-31`) or seconds since 1970 of nine digits or more; a regular expression is read as typed, in any case, one
+  line at a time, and not on the hash.
 - **Thread**: *window*, no git; the matches are kept per query and per history read, a page appended searches only its
-  rows, and a full read finds them on the refresh thread.
+  rows, and a full read finds them on the refresh thread. `.mailmap` is read once with each full read
+  (`git/mailmap.rs`).
 - **After**: the first match (the newest) is selected; the counter reads *1 of 2*, *? of 2* when the selected commit
-  is not a match; `Enter`/`↓` the next (*Next Result (Enter, Down)*), `Shift+Enter`/`↑` the previous, wrapping around;
-  `Esc` closes. Several words must all match; `author:`, `since:` (`after:`), `until:` (`before:`), `regex:` and
-  `/…/` are read as filters.
-  `path:<p>` or `-- <p>` and `Enter` sets the path filter (`graph.path-filter`).
-- **Refuses**: the palette: *Open a repository first*. No match: *No results*.
+  is not a match, with *in 1000 loaded* while the history has more; `Enter`/`↓` the next (*Next Result (Enter,
+  Down)*), `Shift+Enter`/`↑` the previous, wrapping around; `Esc` closes. `path:<p>` or `-- <p>`: *Enter shows only
+  this path*, and `Enter` sets the path filter (`graph.path-filter`).
+- **Refuses**: the palette: *Open a repository first*. No match: *None in 1000 loaded*, or *No results* when every
+  commit is loaded, with *Search the whole history* (the funnel) beside it. A question it cannot ask finds nothing and
+  selects nothing: *author: wants a name or an email*, *since: wants a date, as 2026-01-31*, *regex: <reason>*,
+  *path: goes alone, then Enter*; in grey while it is only not finished, else in red.
 - **Uses**: `graph.filter-search`, `graph.select-commit`.
-- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_graph_search_highlights_matching_commits_and_steps_through_them`,
+- **Tested by**: `crates/ctrlgit-ui/src/app/e2e_tests/commit_search.rs::graph_find__no_match_says_it_looked_in_the_loaded_commits_only`,
+  `commit_search.rs::graph_find__a_short_word_of_hex_digits_is_no_hash`,
+  `commit_search.rs::graph_find__a_regex_is_read_as_typed_and_sees_the_email`,
+  `commit_search.rs::graph_find__a_filter_not_understood_is_said_and_selects_nothing`,
+  `commit_search.rs::graph_find__a_name_of_the_mailmap_is_found_as_the_one_in_the_commit`,
+  `crates/ctrlgit-core/tests/commit_search.rs::graph_find__finds_what_the_funnel_finds_but_for_bodies_and_names_of_refs`,
+  `tests/commit_search.rs::graph_find__the_mailmap_is_read_as_git_reads_it`,
+  `crates/ctrlgit-core/src/commit_search.rs::a_question_that_cannot_be_asked_says_why`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_graph_search_highlights_matching_commits_and_steps_through_them`,
   `e2e_tests/graph.rs::e2e_graph_search_follows_a_rewritten_history`,
   `e2e_tests/graph.rs::e2e_the_graph_search_searches_only_the_commits_appended_and_finds_what_searching_all_finds`,
   `e2e_tests/repos.rs::e2e_each_repository_keeps_its_own_searches_drafts_and_comparison`,
@@ -450,41 +468,67 @@ Acceptance:
 
 - [ ] `Ctrl+F` and `s` in a history with two subjects containing `s` select the newest and show *1 of 2*.
 - [ ] *Next Result (Enter, Down)* shows *2 of 2*; once more, *1 of 2*.
-- [ ] A query nothing matches shows *No results*.
+- [ ] With 50 commits loaded of 120, a word only an older commit has shows *None in 50 loaded*, and *Search the whole
+      history* finds it.
+- [ ] Three characters of a hash, or seven from its middle, find nothing; its first four find it.
+- [ ] `since:20260101` shows *since: wants a date, as 2026-01-31*, dims no row and leaves the selection.
+- [ ] `regex:^\S+$` finds the subjects without a space, not those with one.
 - [ ] `Esc` closes the search and no row stays dimmed.
 - [ ] Each repository tab keeps its own query.
 
 ### `graph.filter-search` — Show only the matching commits
 
-The funnel of the search box asks git for the commits that match over the whole history and shows only them, as dots
-in one column.
+The funnel of the search box looks for the commits that match in the whole history the graph can show, and shows only
+them, as dots in one column.
 
 - **Kind**: Read
-- **Function**: `ctrlgit_core::repo::search_commits_universal(root, query, limit, parsed_refs, stashes, scope) ->
-  Vec<Commit>` (`crates/ctrlgit-core/src/repo.rs`), reached through `refresh_repo_state` with `Filter::Message`.
-- **Implemented in**: the funnel toggle in `render_graph_search` and `history_filter` (`app/graph_search.rs`);
-  `start_refresh` (`app/refresh.rs`).
+- **Function**: `ctrlgit_core::commit_search::search_history(root, query, searched, limit, stop) -> AppResult<Found>`
+  (`crates/ctrlgit-core/src/commit_search.rs`), reached through `refresh_repo_state_until` with `Filter::Message`.
+- **Implemented in**: `Funnel`, `set_graph_search_filter`, `search_the_history`, `settle_the_found` and
+  `history_filter` (`app/graph_search.rs`); `start_refresh` (`app/refresh.rs`).
 - **Entry points**: the funnel in the graph's search box (*Show only matching commits (searches the whole history)*);
-  each change of the query then reads again.
+  *Search the whole history* beside a *Find* with no match; the palette; each change of the query then searches again,
+  once the typing pauses for 200 ms or with `Enter`.
+- **Commands**: `PaletteCommand::SearchHistory` (*View: Search the Whole History*).
 - **Offered when**: the search box is open.
-- **Plan**, in order: the tips of branches, tags and stashes whose name (or a stash's message) contains the query; for
-  a hex query of 3 characters or more, `git rev-parse --disambiguate=<q>` and
-  `git rev-parse --verify --quiet <q>^{commit}`; `git log -z --no-walk --stdin` on those;
-  `git log -z -i --fixed-strings --grep=<q> --max-count=<cap+50>` and
-  `git log -z -i --fixed-strings --author=<q> --max-count=<cap+50>`, each with
-  `--branches --remotes --tags --ignore-missing HEAD` (or the refs of solo or of the refs not hidden) and the stashes
-  on standard input; merged newest first. With filters (`author:`, `since:`, …): one
-  `git log -z -i --max-count=<cap+50> [--fixed-strings --author=<a>] [--since=@<ts>] [--until=@<ts>]`, filtered after: the other words match the subject, author,
-  email or SHA, not the rest of the message.
-- **Thread**: *background* (the refresh thread); requests while one runs are folded into one; it cannot be cancelled.
-  At most `max(initial commits, 2 000)` rows; no pages.
-- **After**: the counter shows the number of rows (*N+* when there are more); the first row is selected; first-parent
-  is not applied; closing the search reads the whole graph again.
-- **Refuses**: nothing found: the counter shows *0* and the graph *No commits to show*. With a path filter set, the
-  path filter is read instead.
-- **Uses**: `graph.lanes` (dots in one column), `graph.find`.
-- **Tested by**: `crates/ctrlgit-core/tests/test_repo.rs::searching_commits_matches_the_text_not_a_pattern`,
-  `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_graph_search_highlights_matching_commits_and_steps_through_them`,
+- **The question**: as `graph.find`, looked for also in the rest of the message and in the names the graph shows on a
+  commit: branches, tags and stashes, not the hidden ones.
+- **Plan**: one `git log -z --encoding=UTF-8 --format=… --branches --remotes --tags --ignore-missing HEAD` from the
+  graph's own starting points (those of solo, or of the refs not hidden; the stashes and a long list of refs on
+  standard input), `-- <path>` with a path filter: every commit, looked at as git writes it. In solo, `git log
+  --no-walk` too for the stashes made on what it found there. A question that is only a hash of 7 characters or more,
+  not in the graph: `git rev-parse --disambiguate=<hash>` and `git log --no-walk` on what it gives.
+- **Thread**: *background* (the refresh thread). git and the search stop, with what git started, at another question, at
+  `Esc`, at a switch of tab, before the refresh of a Git action, and as the window closes. At most
+  `max(initial commits, 2 000)` commits found, then git is stopped; near the end of the list 500 more, searched again.
+  Held in memory: the commits found, not the history. A refresh whose refs, `HEAD`, stashes, configuration and
+  `.mailmap` did not move keeps the answer without git.
+- **After**: the counter reads *Searching…* until the rows are the question's, then *1 of 37* (*1 of 2000+* when there
+  are more). The first row is selected for a new question, unless the user went on to something else meanwhile; a
+  refresh leaves the selection and an open diff alone, also when the commit selected is not among those found. The rows
+  are by the author's date, the newest first; one whose row does not show the match says where it is: the line of the
+  message, the branch or tag, *.mailmap: Name <email>*. `Enter`/`↓` and `Shift+Enter`/`↑` step as in `graph.find`.
+  Closing the search, or turning the funnel off, keeps the commit selected and scrolls the graph to it, loading the
+  pages up to it (`graph.load-more`) when it is at most 50 000 commits down; farther, the status says how far. A
+  commit found by its hash outside the graph is listed as *Not in the commits the graph shows*, and counted (*1 of 1,
+  not in the graph*). First-parent is not applied: the whole history of the branches shown is searched.
+- **Refuses**: nothing found: *No results*, and the graph *No commits to show*. git failing: what it found before stays,
+  *3 of 12, then git failed* (*Git failed* with none), and the status *The search stopped before the end: <error>*.
+  A question that cannot be asked: as `graph.find`; the graph stays on the question before.
+- **Uses**: `graph.lanes` (dots in one column), `graph.find`, `graph.load-more`.
+- **Tested by**: `crates/ctrlgit-core/tests/commit_search.rs::graph_filter_search__several_words_are_found_in_any_order`,
+  `tests/commit_search.rs::graph_filter_search__one_word_finds_what_git_finds`,
+  `tests/commit_search.rs::graph_filter_search__a_search_is_one_git_log`,
+  `tests/commit_search.rs::graph_filter_search__a_refresh_searches_again_only_when_something_moved`,
+  `crates/ctrlgit-ui/src/app/e2e_tests/commit_search.rs::graph_filter_search__a_refresh_keeps_the_commit_selected_and_closing_stays_on_it`,
+  `e2e_tests/commit_search.rs::graph_filter_search__a_stage_and_a_commit_of_the_terminal_leave_the_diff_open`,
+  `e2e_tests/commit_search.rs::graph_filter_search__a_commit_not_among_the_found_stays_selected`,
+  `e2e_tests/commit_search.rs::graph_filter_search__closing_on_a_commit_not_loaded_reaches_it`,
+  `e2e_tests/commit_search.rs::graph_filter_search__a_search_nobody_waits_for_is_stopped`,
+  `e2e_tests/commit_search.rs::graph_filter_search__the_counter_says_searching_until_the_rows_are_the_querys`,
+  `e2e_tests/commit_search.rs::graph_filter_search__esc_during_a_search_brings_the_whole_history_back`,
+  `e2e_tests/commit_search.rs::graph_filter_search__a_git_that_fails_is_said_not_zero_results`,
+  `crates/ctrlgit-core/tests/test_repo.rs::searching_commits_matches_the_text_not_a_pattern`,
   `crates/ctrlgit-ui/src/graph/lanes.rs::the_commits_a_search_found_are_dots_in_one_lane_without_lines`,
   `crates/ctrlgit-core/tests/history_pages.rs::a_message_search_has_no_cursor_and_the_end_of_the_history_none_either`,
   `history_pages.rs::a_thousand_refs_in_a_search_or_a_muted_scope_go_on_gits_standard_input`.
@@ -492,9 +536,12 @@ in one column.
 Acceptance:
 
 - [ ] `[WIP]` with the funnel on lists the commit *[WIP] draft* only; `[fix` lists *[fix later*.
+- [ ] `usb fix` lists *fix usb hub*; `"usb fix"` does not.
+- [ ] `author:rossi login` and `regex:^login` list a commit older than 2 200 others of the same author.
 - [ ] With the funnel on, every row is in lane 0 with no line, and `base` (not matching) is gone.
-- [ ] `Esc` brings every commit back.
-- [ ] The read runs `git log` with `-i --fixed-strings --grep=<query>`.
+- [ ] With a found commit selected, a refresh keeps it; `Esc` brings every commit back, that one selected and in view.
+- [ ] With the diff of a change open, a stage and a commit of the terminal's leave the diff and the funnel open.
+- [ ] A search runs one `git log`, however fast the word was typed; `Esc` during it ends that git.
 - [ ] A thousand refs in scope go on git's standard input, not the command line.
 
 ### `graph.path-filter` — Filter the graph by a path

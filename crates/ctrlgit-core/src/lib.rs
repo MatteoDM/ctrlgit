@@ -7,6 +7,7 @@ pub mod avatars;
 pub mod bisect;
 pub mod ci_status;
 pub mod commit_message;
+pub mod commit_search;
 pub mod config;
 mod config_merge;
 pub mod conflict_text;
@@ -53,6 +54,7 @@ pub mod whole_files;
 mod worker_pool;
 
 pub use bisect::*;
+pub use commit_search::CommitSearchQuery;
 pub use config::CtrlGitConfig;
 pub use error::{AppError, AppResult};
 pub use fuzzy::*;

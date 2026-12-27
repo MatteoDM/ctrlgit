@@ -342,6 +342,7 @@ mod tests {
         let mut search = state();
         search.filter = Some(Filter::Message {
             query: "fix".into(),
+            path: None,
         });
         search.changes = 1;
         vec![

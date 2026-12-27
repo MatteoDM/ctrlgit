@@ -214,7 +214,13 @@ impl CtrlGitApp {
         let changes = repo.changes > 0 || repo.operation.is_some();
         self.selected_hashes.retain(|hash| match hash.as_str() {
             "WORKTREE" => changes,
-            hash => stashes.contains(hash) || rows.contains(hash) || repo.has_more,
+            // Not among the commits a filter shows is not gone.
+            hash => {
+                stashes.contains(hash)
+                    || rows.contains(hash)
+                    || repo.has_more
+                    || repo.filter.is_some()
+            }
         });
         if self.selected_hashes.len() != before || self.selected_hashes.len() > 1 {
             if self.selected_hashes.is_empty() {
@@ -311,13 +317,14 @@ impl CtrlGitApp {
         self.graph_search_current = None;
         // The hits are found again without selecting the first: the commit in view stays.
         self.graph_search_key = Some((
-            self.search_query.trim().to_lowercase(),
+            self.search_query.trim().to_string(),
             self.graph_rows_epoch.wrapping_sub(1),
         ));
         self.graph_search_unsearched = None;
         self.graph_search_ahead = None;
         self.graph_state.search_matches = None;
         self.graph_path_filter = view.graph_path_filter;
+        self.restore_the_search();
         self.solo_ref = view.solo_ref;
         self.graph_state.current_scroll_y = view.graph_scroll_y;
         self.graph_state.pending_scroll_y = Some(view.graph_scroll_y);

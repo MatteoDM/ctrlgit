@@ -14,7 +14,7 @@ use ctrlgit_core::ops::*;
 use ctrlgit_core::prefetch::{PrefetchTask, prefetch};
 use ctrlgit_core::repo::{
     HistoryPage, RefreshCursor, RefreshOutcome, cached_commit_detail, get_commit_detail,
-    load_more_history, refresh_repo_state,
+    load_more_history, refresh_repo_state_until,
 };
 use ctrlgit_core::types::{
     CommitDetail, DiffSource, FileChange, FileHistoryStart, Filter, RepoState, Row, Scope,
@@ -747,6 +747,7 @@ pub struct CtrlGitApp {
     /// count and first commit while holding other commits (a side branch rewritten).
     graph_rows_epoch: u64,
     pub graph_search_focus: bool,
+    pub(crate) graph_funnel: graph_search::Funnel,
     /// An optional file or directory path filter for the commit graph.
     pub graph_path_filter: Option<String>,
     /// The branch the graph is in solo mode on, as a full ref (`refs/heads/topic`,
@@ -1682,6 +1683,7 @@ impl CtrlGitApp {
             graph_search_ahead: None,
             graph_rows_epoch: 0,
             graph_search_focus: false,
+            graph_funnel: Default::default(),
             graph_path_filter: None,
             solo_ref: None,
             muted_branches: HashSet::new(),
@@ -3726,10 +3728,8 @@ impl CtrlGitApp {
                 ui.separator();
                 if self.graph_search_open {
                     // The search box is one block: the row wraps before it, not inside it.
-                    let search_w = ui_px(130.0)
-                        + crate::fit::text_width(ui, "999+ of 999", font_small())
-                        + 4.0 * (ui_px(11.0) + 9.0)
-                        + 40.0;
+                    let search_w =
+                        graph_search::wanted_width(ui, self.graph_search_label().as_ref());
                     if ui.max_rect().right() - ui.cursor().min.x < search_w {
                         ui.end_row();
                     }
@@ -5847,6 +5847,12 @@ impl CtrlGitApp {
             return;
         }
 
+        self.scroll_graph_to(hash, usize::MAX);
+    }
+
+    /// Scrolls the graph to the commit `hash`, selected: one not loaded once the pages up to it
+    /// are read, when it is not more than `most` rows down.
+    pub(super) fn scroll_graph_to(&mut self, hash: String, most: usize) {
         self.graph_state.scroll_to_hash = Some(hash.clone());
 
         if let Some(ref repo) = self.repo_state {
@@ -5881,7 +5887,7 @@ impl CtrlGitApp {
                             .ok()
                             .and_then(|out| out.trim().parse::<usize>().ok())
                         },
-                        move |app, before| app.load_up_to(hash, before),
+                        move |app, before| app.load_up_to(hash, before, most),
                     );
                 }
             }
@@ -5890,8 +5896,8 @@ impl CtrlGitApp {
 
     /// Reads the pages up to the commit `hash` selected past the loaded rows, `before` commits
     /// after the newest (`None`: not counted, 1 000 rows), and 150 more; only while it is still
-    /// the selection and still not loaded.
-    fn load_up_to(&mut self, hash: String, before: Option<usize>) {
+    /// the selection and still not loaded, and not past `most` rows.
+    fn load_up_to(&mut self, hash: String, before: Option<usize>, most: usize) {
         if self.selected_hashes.len() != 1 || !self.selected_hashes.contains(&hash) {
             return;
         }
@@ -5903,6 +5909,15 @@ impl CtrlGitApp {
             .iter()
             .any(|r| r.hash == hash || r.hash.starts_with(&hash) || hash.starts_with(&r.hash));
         if loaded || !repo.has_more {
+            return;
+        }
+        if let Some(before) = before.filter(|before| *before > most) {
+            self.graph_state.scroll_to_hash = None;
+            self.set_status(format!(
+                "{} is {before} commits down the graph, too many to load: it stays selected, with \
+                 its details",
+                &hash[..7.min(hash.len())]
+            ));
             return;
         }
         let needed_count = before.map_or(1000, |before| before + 150);
@@ -6923,6 +6938,7 @@ impl eframe::App for CtrlGitApp {
     /// save (a width still being dragged, say).
     fn on_exit(&mut self) {
         self.save_settings();
+        self.stop_the_search_and_wait();
         // A passphrase just typed is checked and handed to the secrets first (when it goes to
         // the keychain); then a token typed just before closing is still to be written there.
         ctrlgit_core::ssh::passphrase::settle(Duration::from_secs(2));
@@ -7996,7 +8012,7 @@ mod tests {
         for ahead in [
             ("other".to_string(), epoch, vec!["b".to_string()]),
             (
-                "fix".to_string(),
+                "Fix".to_string(),
                 epoch.wrapping_sub(1),
                 vec!["b".to_string()],
             ),
@@ -8012,7 +8028,7 @@ mod tests {
         // here finds; a list no search gives shows it was taken), the rows not searched here.
         app.graph_search_key = None;
         let searched = app.graph_search_rows_searched;
-        app.graph_search_ahead = Some(("fix".into(), epoch, vec!["a".into()]));
+        app.graph_search_ahead = Some(("Fix".into(), epoch, vec!["a".into()]));
         app.update_graph_search();
         assert_eq!(found(&app), ["a"]);
         assert_eq!(app.graph_search_rows_searched, searched);
@@ -8022,7 +8038,7 @@ mod tests {
         );
 
         // Closed: nothing kept.
-        app.graph_search_ahead = Some(("fix".into(), epoch, vec!["a".into()]));
+        app.graph_search_ahead = Some(("Fix".into(), epoch, vec!["a".into()]));
         app.graph_search_open = false;
         app.update_graph_search();
         assert!(app.graph_search_ahead.is_none() && app.graph_search_hits.is_empty());
@@ -8308,61 +8324,43 @@ mod tests {
         let q = CommitSearchQuery::parse(
             "author:alice since:2026-01-01 until:2026-12-31 regex:^feat\\(.*\\): my_feature",
         );
-        assert_eq!(q.authors, vec!["alice"]);
-        assert!(q.since_ts.is_some());
-        assert!(q.until_ts.is_some());
-        assert_eq!(q.regexes.len(), 1);
-        assert_eq!(q.plain_terms, vec!["my_feature"]);
-
-        let dt = chrono::NaiveDate::from_ymd_opt(2026, 5, 10)
-            .unwrap()
-            .and_hms_opt(12, 0, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp();
-        assert!(q.matches(
-            "abc1234",
-            "feat(auth): my_feature implemented",
-            "Alice Walker",
-            "alice@example.com",
-            dt
-        ));
-
-        assert!(!q.matches(
-            "abc1234",
-            "feat(auth): my_feature implemented",
-            "Bob Smith",
-            "bob@example.com",
-            dt
-        ));
-
-        let old_dt = chrono::NaiveDate::from_ymd_opt(2025, 5, 10)
-            .unwrap()
-            .and_hms_opt(12, 0, 0)
-            .unwrap()
-            .and_utc()
-            .timestamp();
-        assert!(!q.matches(
-            "abc1234",
-            "feat(auth): my_feature implemented",
-            "Alice Walker",
-            "alice@example.com",
-            old_dt
-        ));
-
-        assert!(!q.matches(
-            "abc1234",
-            "fix: my_feature implemented",
-            "Alice Walker",
-            "alice@example.com",
-            dt
-        ));
+        assert_eq!(q.problem(), None);
+        let day = |year| {
+            chrono::NaiveDate::from_ymd_opt(year, 5, 10)
+                .unwrap()
+                .and_hms_opt(12, 0, 0)
+                .unwrap()
+                .and_utc()
+                .timestamp()
+        };
+        let commit = ctrlgit_core::commit_search::SearchedCommit {
+            hash: "abc1234",
+            subject: "feat(auth): my_feature implemented",
+            author: "Alice Walker",
+            email: "alice@example.com",
+            date: day(2026),
+            ..Default::default()
+        };
+        assert!(q.matches(&commit));
+        let mut other = commit;
+        (other.author, other.email) = ("Bob Smith", "bob@example.com");
+        assert!(!q.matches(&other));
+        other = commit;
+        other.date = day(2025);
+        assert!(!q.matches(&other));
+        other = commit;
+        other.subject = "fix: my_feature implemented";
+        assert!(!q.matches(&other));
 
         let q_slash = CommitSearchQuery::parse("/(fix|feat):/");
-        assert_eq!(q_slash.regexes.len(), 1);
-        assert!(q_slash.matches("111", "fix: broken parser", "Dev", "dev@test.com", 0));
-        assert!(q_slash.matches("222", "feat: new parser", "Dev", "dev@test.com", 0));
-        assert!(!q_slash.matches("333", "docs: update readme", "Dev", "dev@test.com", 0));
+        for (subject, found) in [
+            ("fix: broken parser", true),
+            ("feat: new parser", true),
+            ("docs: update readme", false),
+        ] {
+            other.subject = subject;
+            assert_eq!(q_slash.matches(&other), found, "{subject}");
+        }
     }
 }
 

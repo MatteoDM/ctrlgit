@@ -1517,14 +1517,48 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
     cancel: &AtomicBool,
     on_output: &mut dyn FnMut(&[u8]),
 ) -> AppResult<()> {
+    git_exec_stream_until(
+        repo_path,
+        args,
+        envs,
+        None,
+        &|| cancel.load(Ordering::Relaxed),
+        on_output,
+    )
+}
+
+/// [`git_exec_stream`] with `input` on git's standard input, ended once `stopped` says so. git is
+/// ended with what it started: on Windows the `git.exe` found can be a launcher, and the git it
+/// runs, still walking the history, holds the output open after the launcher is gone.
+pub(crate) fn git_exec_stream_until<P: AsRef<Path>, S: AsRef<str>>(
+    repo_path: P,
+    args: &[S],
+    envs: &[(&str, &str)],
+    input: Option<&[u8]>,
+    stopped: &(dyn Fn() -> bool + Sync),
+    on_output: &mut dyn FnMut(&[u8]),
+) -> AppResult<()> {
+    if stopped() {
+        return Ok(());
+    }
     let start_time = Instant::now();
     let repo_path = repo_path.as_ref();
     let git_bin = find_git()?;
     let str_args: Vec<&str> = args.iter().map(|s| s.as_ref()).collect();
     let mut cmd = git_command(&git_bin, repo_path, &str_args, envs, true)?;
-    cmd.stdin(Stdio::null());
+    cmd.stdin(if input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    });
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
+    // A group of its own, stopped whole.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
     let spawned = cmd.spawn().map_err(|e| {
         let message = format!("{GIT_NOT_STARTED}: {e}");
         log_git_command(
@@ -1539,6 +1573,8 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
         AppError::GitError(message)
     });
     let mut child = spawned?;
+    let tree = ProcessTree::of(&child, StopScope::Everything);
+    let stdin = child.stdin.take();
     let (Some(mut stdout), Some(mut stderr)) = (child.stdout.take(), child.stderr.take()) else {
         return Err(AppError::General(
             "git started without its output".to_string(),
@@ -1546,19 +1582,26 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
     };
 
     let (status, errors) = std::thread::scope(|scope| {
+        if let (Some(input), Some(mut stdin)) = (input, stdin) {
+            // Aside too, and dropped once written, so git sees the end of its input.
+            scope.spawn(move || {
+                let _ = stdin.write_all(input);
+            });
+        }
         // Read aside: git would stop when a full pipe of messages went unread.
         let errors = scope.spawn(move || {
             let mut text = Vec::new();
             let _ = stderr.read_to_end(&mut text);
             text
         });
-        // Apart from the reading, which can't see `cancel` while git writes nothing.
+        // Apart from the reading, which can't see `stopped` while git writes nothing.
         let child = &mut child;
+        let tree = &tree;
         let watcher = scope.spawn(move || {
             let mut pause = PollPause::default();
             loop {
-                if cancel.load(Ordering::Relaxed) {
-                    let _ = child.kill();
+                if stopped() {
+                    stop_process_tree(child, tree);
                     return child.wait();
                 }
                 match child.try_wait() {
@@ -1569,7 +1612,7 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
             }
         });
         let mut buffer = vec![0; 64 * 1024];
-        while !cancel.load(Ordering::Relaxed) {
+        while !stopped() {
             match stdout.read(&mut buffer) {
                 Ok(0) | Err(_) => break,
                 Ok(read) => on_output(&buffer[..read]),
@@ -1581,8 +1624,7 @@ pub(crate) fn git_exec_stream<P: AsRef<Path>, S: AsRef<str>>(
 
     let stderr = String::from_utf8_lossy(&errors.unwrap_or_default()).into_owned();
     let status = status.ok().and_then(Result::ok);
-    let cancelled = cancel.load(Ordering::Relaxed);
-    let success = cancelled || status.is_some_and(|s| s.success());
+    let success = stopped() || status.is_some_and(|s| s.success());
     let code = status.and_then(|s| s.code());
     log_git_command(
         repo_path,

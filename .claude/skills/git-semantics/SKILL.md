@@ -1054,7 +1054,9 @@ states (an earlier CtrlGit) is not offered. Tests: `undo_stash_apply_keeps_work_
 `undo_stash_apply_bins_what_it_takes_back`, `e2e_undo_stash_apply_names_and_keeps_the_files_changed_since`.
 
 **Searching and comparing.** A query typed by the user is text (`--fixed-strings`), not a
-pattern, unless the UI says *regex*. Two commits compared go from the older to the newer, as
+pattern, unless the UI says *regex*. The graph's search is not `git log --grep`: every word in any order,
+the author's date, `.mailmap`'s names and the commit's, letters folded whatever the locale, a
+filter not understood said (`commit_search.rs`; audit, 77). Two commits compared go from the older to the newer, as
 `git diff old new`. Tests: `searching_commits_matches_the_text_not_a_pattern`,
 `two_compared_commits_go_from_the_older_to_the_newer`.
 

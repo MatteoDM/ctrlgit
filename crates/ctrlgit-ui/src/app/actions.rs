@@ -1983,6 +1983,12 @@ impl CtrlGitApp {
                 self.graph_search_focus = true;
                 self.active_tab = AppTab::Graph;
             }
+            PaletteCommand::SearchHistory => {
+                self.graph_search_open = true;
+                self.graph_search_focus = true;
+                self.active_tab = AppTab::Graph;
+                self.set_graph_search_filter(true);
+            }
             PaletteCommand::ToggleSidebar => {
                 self.toggle_sidebar();
             }

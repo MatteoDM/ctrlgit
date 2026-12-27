@@ -484,6 +484,13 @@ pub fn common_dir_unread(git_dir: &Path) -> bool {
     probe(|| commondir.exists()) && probe(|| read_small_text(&commondir)).is_none()
 }
 
+/// The size and time of the file that says where a shallow clone ends, if it is one.
+pub(crate) fn shallow_stamp(root: &Path) -> Option<(u64, Option<SystemTime>)> {
+    let shallow = resolve_git_dirs(root)?.common_dir.join("shallow");
+    let meta = std::fs::metadata(shallow).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
 /// Hashes everything that changes when history or refs change: `HEAD`, every loose ref,
 /// `packed-refs`, the stash reflog, the repository config and the cached remote tag list. Loose refs and the other
 /// files contribute their size and modification time, so no file is read except `HEAD`.

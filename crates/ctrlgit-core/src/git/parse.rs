@@ -55,21 +55,28 @@ pub fn description_preview(description: &str) -> String {
         line.split_once(':')
             .is_some_and(|(key, _)| !key.contains(' ') && key.to_ascii_lowercase().ends_with("-by"))
     };
+    on_one_line(description.lines().filter(|line| !is_by_trailer(line)))
+}
+
+/// A line of a message for a list: its spaces joined, cut to the length of a preview.
+pub(crate) fn bounded_line(line: &str) -> String {
+    on_one_line(std::iter::once(line))
+}
+
+fn on_one_line<'a>(lines: impl Iterator<Item = &'a str>) -> String {
     let mut preview = String::new();
-    for line in description.lines().filter(|line| !is_by_trailer(line)) {
-        for word in line.split_whitespace() {
-            if !preview.is_empty() {
-                preview.push(' ');
-            }
-            preview.push_str(word);
-            if preview.len() >= DESCRIPTION_PREVIEW_BYTES {
-                let end = (0..=DESCRIPTION_PREVIEW_BYTES)
-                    .rev()
-                    .find(|&end| preview.is_char_boundary(end))
-                    .unwrap_or(0);
-                preview.truncate(end);
-                return preview;
-            }
+    for word in lines.flat_map(str::split_whitespace) {
+        if !preview.is_empty() {
+            preview.push(' ');
+        }
+        preview.push_str(word);
+        if preview.len() >= DESCRIPTION_PREVIEW_BYTES {
+            let end = (0..=DESCRIPTION_PREVIEW_BYTES)
+                .rev()
+                .find(|&end| preview.is_char_boundary(end))
+                .unwrap_or(0);
+            preview.truncate(end);
+            return preview;
         }
     }
     preview
@@ -734,8 +741,9 @@ pub fn parse_identity(output: &str) -> Identity {
 
 /// The keys `git config --get-regexp` reads for [`parse_identity`]: who commits, how the
 /// commits are signed, the template their message starts from, and where the hooks that run
-/// around a commit are (`core.hooksPath`).
-pub const IDENTITY_CONFIG_PATTERN: &str = "^(user\\.(name|email|signingkey)|gpg\\.format|commit\\.(gpgsign|template)|core\\.(comment(char|string)|hookspath))$";
+/// around a commit are (`core.hooksPath`); and where the other names of the authors are
+/// (`git::mailmap`).
+pub const IDENTITY_CONFIG_PATTERN: &str = "^(user\\.(name|email|signingkey)|gpg\\.format|commit\\.(gpgsign|template)|core\\.(comment(char|string)|hookspath)|mailmap\\.(blob|file))$";
 
 /// A boolean of git's configuration as git reads it: `true`, `yes`, `on` or a number other
 /// than 0; anything else (`false`, `no`, `off`, `0`, empty) is false.

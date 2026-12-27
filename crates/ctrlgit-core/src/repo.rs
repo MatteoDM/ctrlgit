@@ -1,13 +1,17 @@
+use crate::commit_search::{CommitSearchQuery, Searched, search_history};
 use crate::config::CtrlGitConfig;
 use crate::error::{AppError, AppResult};
 use crate::git::exec::{git_exec, git_exec_stdin};
 use crate::git::inproc_state;
 use crate::git::inproc_state::LogWalk;
+use crate::git::mailmap::Mailmap;
 use crate::git::parse::*;
 use crate::types::*;
 use std::collections::{HashMap, HashSet, VecDeque};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 
 /// Everything a refresh needs to tell whether the repository changed since the last one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -134,7 +138,27 @@ pub fn refresh_repo_state(
     config: &CtrlGitConfig,
     cursor: Option<&RefreshCursor>,
 ) -> AppResult<(RefreshOutcome, RefreshCursor)> {
-    crate::git::inproc::config_checked_once(|| refresh(root, limit, filter, scope, config, cursor))
+    let never = AtomicBool::new(false);
+    refresh_repo_state_until(root, limit, filter, scope, config, cursor, None, &never)
+}
+
+/// [`refresh_repo_state`] whose search of the whole history ([`Filter::Message`]) ends, git too,
+/// once `stop` is set: with the error [`crate::git::exec::is_cancelled`] knows, for a question
+/// nobody waits for any more. Without a search `stop` changes nothing. `known` is the search the
+/// caller shows, kept when its answer cannot have changed.
+pub fn refresh_repo_state_until(
+    root: &str,
+    limit: usize,
+    filter: Option<&Filter>,
+    scope: Option<&Scope>,
+    config: &CtrlGitConfig,
+    cursor: Option<&RefreshCursor>,
+    known: Option<KnownSearch>,
+    stop: &AtomicBool,
+) -> AppResult<(RefreshOutcome, RefreshCursor)> {
+    crate::git::inproc::config_checked_once(|| {
+        refresh(root, limit, filter, scope, config, cursor, known, stop)
+    })
 }
 
 fn refresh(
@@ -144,6 +168,8 @@ fn refresh(
     scope: Option<&Scope>,
     config: &CtrlGitConfig,
     cursor: Option<&RefreshCursor>,
+    known: Option<KnownSearch>,
+    stop: &AtomicBool,
 ) -> AppResult<(RefreshOutcome, RefreshCursor)> {
     // The one above it is not the repository of this tab.
     crate::git::exec::refuse_a_repository_gone(Path::new(root))?;
@@ -155,7 +181,7 @@ fn refresh(
             cursor.cloned().unwrap_or_default(),
         ));
     }
-    read(root, limit, filter, scope, config, cursor)
+    read(root, limit, filter, scope, config, cursor, known, stop)
 }
 
 /// [`refresh`], its submodules looked at.
@@ -166,14 +192,17 @@ fn read(
     scope: Option<&Scope>,
     config: &CtrlGitConfig,
     cursor: Option<&RefreshCursor>,
+    known: Option<KnownSearch>,
+    stop: &AtomicBool,
 ) -> AppResult<(RefreshOutcome, RefreshCursor)> {
     let root_path = Path::new(root);
     // Taken before reading anything, so a change made during the refresh is seen next time.
     let history = crate::git::gitdir::history_fingerprint(root_path);
 
     let Some(previous) = cursor.filter(|c| history.is_some() && c.history == history) else {
-        let (mut state, status, unlisted_submodule_paths) =
-            assemble_repo_state_with_status(root, limit, filter, scope, config, history)?;
+        let (mut state, status, unlisted_submodule_paths) = assemble_repo_state_with_status(
+            root, limit, filter, scope, config, history, known, stop,
+        )?;
         state.working.index_stamp = index_stamp(root_path);
         let submodule_paths: Vec<String> =
             state.submodules.iter().map(|s| s.path.clone()).collect();
@@ -666,7 +695,17 @@ pub fn assemble_repo_state(
 ) -> AppResult<RepoState> {
     crate::git::inproc::config_checked_once(|| {
         let fingerprint = crate::git::gitdir::history_fingerprint(Path::new(root));
-        assemble_repo_state_with_status(root, limit, filter, scope, config, fingerprint)
+        let never = AtomicBool::new(false);
+        assemble_repo_state_with_status(
+            root,
+            limit,
+            filter,
+            scope,
+            config,
+            fingerprint,
+            None,
+            &never,
+        )
     })
     .map(|(state, _, _)| state)
 }
@@ -680,6 +719,8 @@ fn assemble_repo_state_with_status(
     scope: Option<&Scope>,
     config: &CtrlGitConfig,
     fingerprint: Option<u64>,
+    known: Option<KnownSearch>,
+    stop: &AtomicBool,
 ) -> AppResult<(RepoState, String, Vec<String>)> {
     let repo_path = Path::new(root);
     if !repo_path.exists() {
@@ -702,7 +743,7 @@ fn assemble_repo_state_with_status(
         (worktrees, worktrees_error),
         (remotes, remote_details),
         (status_out, working),
-        (identity, hooks),
+        (identity, hooks, mailmap),
         op,
         bisect,
         parent_repo,
@@ -803,7 +844,7 @@ fn assemble_repo_state_with_status(
             );
             // One look at the hooks folder, where `core.hooksPath` just read says it is.
             let hooks = crate::hooks::active_hooks_with(root, &identity.hooks_path);
-            (identity, hooks)
+            (identity, hooks, Mailmap::of(root, &identity_out))
         });
         let t_op = checks.spawn(s, || crate::git::gitdir::detect_operation(repo_path));
         let t_bisect = checks.spawn(s, || detect_bisect(root));
@@ -848,34 +889,69 @@ fn assemble_repo_state_with_status(
     // A message search lists what it found in the whole history, as without first parent.
     let first_parent =
         config.graph_first_parent.contains(root) && !matches!(filter, Some(Filter::Message { .. }));
-    let (commits, has_more, history) = if let Some(Filter::Message { query }) = filter {
-        let search_cap = limit.max(2000);
-        let mut matched =
-            search_commits_universal(root, query, search_cap, &parsed_refs, &stashes, scope);
-        matched.retain(|commit| !internal_stash_hashes.contains(&commit.hash));
-        let more = matched.len() > search_cap;
-        matched.truncate(search_cap);
-        // Several searches merged by date: no walk to continue, the next page reads them again.
-        (matched, more, None)
+    let mut search = None;
+    let mut known_rows = None;
+    let (commits, has_more, history) = if let Some(Filter::Message { query, path }) = filter {
+        let (args, stdin_tips) = view_tips(scope, &parsed_refs.tags, &stashes);
+        let soloed = matches!(scope, Some(Scope::Refs { .. }));
+        let searched = Searched {
+            args,
+            stdin_tips,
+            path: path.as_deref().and_then(clean_path),
+            names: names_by_commit(scope, &parsed_refs, &stashes),
+            internal: &internal_stash_hashes,
+            stashes_if_based: if soloed { &stashes } else { &[] },
+        };
+        let limit = limit.max(SEARCH_ROWS);
+        // What the answer depends on. The refs as read, not the fingerprint alone: that one does
+        // not see a repository whose refs are in a `reftable`.
+        let key = fingerprint.map(|fingerprint| {
+            let mut hasher = DefaultHasher::new();
+            (fingerprint, query, path, limit).hash(&mut hasher);
+            (&searched.args, &searched.stdin_tips, soloed, &head).hash(&mut hasher);
+            for (name, hash) in (parsed_refs.branches.iter().map(|b| (&b.name, &b.hash)))
+                .chain(
+                    parsed_refs
+                        .remote_branches
+                        .iter()
+                        .map(|r| (&r.name, &r.hash)),
+                )
+                .chain(parsed_refs.tags.iter().map(|t| (&t.name, &t.hash)))
+                .chain(stashes.iter().map(|s| (&s.message, &s.hash)))
+            {
+                (name, hash).hash(&mut hasher);
+            }
+            mailmap.stamp().hash(&mut hasher);
+            crate::git::gitdir::shallow_stamp(repo_path).hash(&mut hasher);
+            hasher.finish()
+        });
+        if let Some(known) = known.filter(|known| key.is_some() && known.end.key == key) {
+            search = Some(known.end);
+            known_rows = Some(known.rows);
+            (Vec::new(), known.has_more, None)
+        } else {
+            let query = CommitSearchQuery::parse(query);
+            let found = search_history(root, &query, &searched, limit, stop)?;
+            search = Some(SearchEnd {
+                key: key.filter(|_| found.error.is_none()),
+                error: found.error,
+                outside: found.outside,
+            });
+            // In the order of the author's dates: no walk to continue, the next page searches again.
+            (found.commits, found.more, None)
+        }
     } else {
         let start = |scope: Option<&Scope>| -> HistoryWalk {
             let mut log_args: Vec<String> = Vec::new();
             if first_parent {
                 log_args.push("--first-parent".to_string());
             }
-            // Stashes and solo tips go through standard input: a repository can have more
-            // of them than a command line holds (32 767 characters on Windows).
-            let mut stdin_tips: Vec<String> = Vec::new();
-
             let mut path_arg: Option<String> = None;
             if let Some(f) = filter {
                 match f {
                     Filter::Path { path, .. } => {
                         log_args.push("--parents".to_string());
-                        let clean = path.trim_start_matches('/').to_string();
-                        if !clean.is_empty() {
-                            path_arg = Some(clean);
-                        }
+                        path_arg = clean_path(path);
                     }
                     Filter::Ref { r#ref, .. } => {
                         log_args.push(r#ref.clone());
@@ -897,51 +973,11 @@ fn assemble_repo_state_with_status(
                 }
             }
 
+            let mut stdin_tips: Vec<String> = Vec::new();
             if !matches!(filter, Some(Filter::Ref { .. })) {
-                match scope {
-                    Some(Scope::Current) => {
-                        log_args.push("HEAD".to_string());
-                        stdin_tips.extend(stashes.iter().map(|s| s.hash.clone()));
-                    }
-                    Some(Scope::Local) => {
-                        log_args.push("--branches".to_string());
-                        stdin_tips.extend(stashes.iter().map(|s| s.hash.clone()));
-                    }
-                    Some(Scope::Refs { refs }) => stdin_tips.extend(refs.iter().cloned()),
-                    Some(Scope::Muted {
-                        visible_refs,
-                        hide_tags,
-                        hide_stashes,
-                        muted_tags,
-                        muted_stashes,
-                        ..
-                    }) => {
-                        // On git's standard input: every branch not muted, of a repository
-                        // with thousands, would not fit on a Windows command line.
-                        stdin_tips.extend(visible_refs.iter().cloned());
-                        if !*hide_tags && muted_tags.is_empty() {
-                            log_args.push("--tags".to_string());
-                        } else if !*hide_tags || !muted_tags.is_empty() {
-                            for t in &parsed_refs.tags {
-                                if tag_shown(*hide_tags, muted_tags, &t.name) {
-                                    stdin_tips.push(format!("refs/tags/{}", t.name));
-                                }
-                            }
-                        }
-                        log_args.push("HEAD".to_string());
-                        for s in stashes.iter() {
-                            let listed =
-                                muted_stashes.contains(&s.r#ref) || muted_stashes.contains(&s.hash);
-                            if *hide_stashes == listed {
-                                stdin_tips.push(s.hash.clone());
-                            }
-                        }
-                    }
-                    None => {
-                        add_user_history_refs(&mut log_args, &[]);
-                        stdin_tips.extend(stashes.iter().map(|s| s.hash.clone()));
-                    }
-                }
+                let (args, tips) = view_tips(scope, &parsed_refs.tags, &stashes);
+                log_args.extend(args);
+                stdin_tips = tips;
             }
 
             if !stdin_tips.is_empty() {
@@ -1006,7 +1042,7 @@ fn assemble_repo_state_with_status(
     let names = history
         .as_ref()
         .map_or_else(Names::default, |history| history.0.names.clone());
-    let rows: Vec<Row> = names.rows(children_before_parents(commits));
+    let rows: Vec<Row> = known_rows.unwrap_or_else(|| names.rows(children_before_parents(commits)));
 
     let conflict_files = conflict_files_from(&working);
     let (submodules, unlisted_submodules) = crate::git::parse::read_submodules_and_unlisted(
@@ -1058,6 +1094,8 @@ fn assemble_repo_state_with_status(
         bisect,
         identity,
         filter: filter.cloned(),
+        search,
+        mailmap,
         scope: chosen_scope.cloned(),
         first_parent,
         favorites: Vec::new(),
@@ -1822,26 +1860,142 @@ fn graph_walk_inproc(
     }
 }
 
+/// The most commits a search of the whole history lists at first: more, when more rows than this
+/// are loaded.
+const SEARCH_ROWS: usize = 2000;
+
+/// Where the graph's history starts from in a scope: what goes on `git log`'s command line, and
+/// what goes on its standard input. Stashes, solo and hidden tips go there: a repository can have
+/// more of them than a command line holds (32 767 characters on Windows). The search of the whole
+/// history starts from them too, so that it finds what the graph shows.
+fn view_tips(
+    scope: Option<&Scope>,
+    tags: &[NamedRef],
+    stashes: &[Stash],
+) -> (Vec<String>, Vec<String>) {
+    let all_stashes = || stashes.iter().map(|s| s.hash.clone()).collect();
+    match scope {
+        Some(Scope::Current) => (vec!["HEAD".to_string()], all_stashes()),
+        Some(Scope::Local) => (vec!["--branches".to_string()], all_stashes()),
+        Some(Scope::Refs { refs }) => (Vec::new(), refs.clone()),
+        Some(Scope::Muted {
+            visible_refs,
+            hide_tags,
+            hide_stashes,
+            muted_tags,
+            muted_stashes,
+            ..
+        }) => {
+            let mut args = Vec::new();
+            let mut tips = visible_refs.clone();
+            if !*hide_tags && muted_tags.is_empty() {
+                args.push("--tags".to_string());
+            } else {
+                tips.extend(
+                    tags.iter()
+                        .filter(|tag| tag_shown(*hide_tags, muted_tags, &tag.name))
+                        .map(|tag| format!("refs/tags/{}", tag.name)),
+                );
+            }
+            args.push("HEAD".to_string());
+            tips.extend(
+                stashes
+                    .iter()
+                    .filter(|s| {
+                        let listed =
+                            muted_stashes.contains(&s.r#ref) || muted_stashes.contains(&s.hash);
+                        *hide_stashes == listed
+                    })
+                    .map(|s| s.hash.clone()),
+            );
+            (args, tips)
+        }
+        None => {
+            let mut args = Vec::new();
+            add_user_history_refs(&mut args, &[]);
+            (args, all_stashes())
+        }
+    }
+}
+
+/// A path filter as git takes it after `--`; `None` when it is the whole repository.
+fn clean_path(path: &str) -> Option<String> {
+    let clean = path.trim_start_matches('/');
+    (!clean.is_empty()).then(|| clean.to_string())
+}
+
+/// The names a search finds a commit by, those the graph draws on it: its branches, tags and
+/// stashes, these by what they say too. Not a hidden one, though its commit is another's as well,
+/// nor in solo a branch that is not the soloed one.
+fn names_by_commit(
+    scope: Option<&Scope>,
+    refs: &ParsedRefs,
+    stashes: &[Stash],
+) -> HashMap<String, Vec<String>> {
+    let branch_shown = |kind: &str, name: &String, current: bool| match scope {
+        Some(Scope::Refs { refs }) => refs.contains(&format!("refs/{kind}/{name}")),
+        Some(Scope::Muted { muted_branches, .. }) => current || !muted_branches.contains(name),
+        _ => true,
+    };
+    let mut names: HashMap<String, Vec<String>> = HashMap::new();
+    let mut add = |hash: &str, name: &str| {
+        names
+            .entry(hash.to_string())
+            .or_default()
+            .push(name.to_string());
+    };
+    for branch in &refs.branches {
+        if branch_shown("heads", &branch.name, branch.current) {
+            add(&branch.hash, &branch.name);
+        }
+    }
+    for branch in &refs.remote_branches {
+        if branch_shown("remotes", &branch.name, false) {
+            add(&branch.hash, &branch.name);
+        }
+    }
+    for tag in &refs.tags {
+        if !matches!(scope, Some(Scope::Muted { hide_tags, muted_tags, .. })
+            if !tag_shown(*hide_tags, muted_tags, &tag.name))
+        {
+            add(&tag.hash, &tag.name);
+        }
+    }
+    // A hidden stash is not walked, so its names find nothing.
+    for stash in stashes {
+        add(&stash.hash, &stash.r#ref);
+        add(&stash.hash, &stash.message);
+    }
+    names
+}
+
+/// A search of the whole history already answered, for [`refresh_repo_state_until`]: its rows
+/// stay when nothing it depends on moved, and git reads the history again only when something
+/// did. Every stage, on the Linux kernel, waited for it: 16 s.
+#[derive(Debug, Clone)]
+pub struct KnownSearch {
+    pub rows: Vec<Row>,
+    pub has_more: bool,
+    pub end: SearchEnd,
+}
+
+impl KnownSearch {
+    /// The search `state` shows, when it shows one that ended well.
+    pub fn of(state: &RepoState) -> Option<Self> {
+        let end = state.search.as_ref()?;
+        end.key?;
+        Some(Self {
+            rows: state.rows.clone(),
+            has_more: state.has_more,
+            end: end.clone(),
+        })
+    }
+}
+
 /// Whether a muted scope walks the tag `name`: every tag but the listed ones, or with all tags
 /// hidden (`hide_all`) only the listed ones, shown again one by one.
 fn tag_shown(hide_all: bool, listed: &[String], name: &str) -> bool {
     hide_all == listed.iter().any(|t| t == name)
-}
-
-/// `git log` with `args` and the revisions of `scope` (options such as `--branches` among them):
-/// the options on the command line, the revisions (refs and hashes, one per branch or tag shown,
-/// one per tag whose name a search matches: thousands in some repositories) on git's standard
-/// input, where they do not make the command line too long for Windows (32,767 characters).
-fn log_in_scope(root: &str, mut args: Vec<String>, scope: &[String]) -> AppResult<String> {
-    let (options, revisions): (Vec<&String>, Vec<&String>) =
-        scope.iter().partition(|arg| arg.starts_with('-'));
-    args.extend(options.into_iter().cloned());
-    if revisions.is_empty() {
-        return git_exec(root, &args);
-    }
-    args.push("--stdin".to_string());
-    let input = crate::interactive_rebase::stdin_lines(revisions.iter().map(|r| r.as_str()));
-    git_exec_stdin(root, &args, &input)
 }
 
 fn add_user_history_refs(args: &mut Vec<String>, stashes: &[Stash]) {
@@ -2377,397 +2531,6 @@ fn detect_bisect(root: &str) -> Option<Bisect> {
         skipped,
         suspects: None,
     })
-}
-
-#[derive(Debug, Clone, Default)]
-pub struct CommitSearchQuery {
-    pub plain_terms: Vec<String>,
-    pub authors: Vec<String>,
-    pub since_ts: Option<i64>,
-    pub until_ts: Option<i64>,
-    pub regexes: Vec<regex::Regex>,
-}
-
-/// `date` at `h:m:s` on the user's clock, as git reads `--since=2026-01-31`.
-fn local_timestamp(date: chrono::NaiveDate, h: u32, m: u32, s: u32) -> Option<i64> {
-    use chrono::TimeZone;
-    let naive = date.and_hms_opt(h, m, s)?;
-    chrono::Local
-        .from_local_datetime(&naive)
-        .earliest()
-        .map(|t| t.timestamp())
-        .or_else(|| Some(naive.and_utc().timestamp()))
-}
-
-fn split_search_tokens(input: &str) -> Vec<String> {
-    let mut tokens = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    for ch in input.chars() {
-        if ch == '"' {
-            in_quotes = !in_quotes;
-            current.push(ch);
-        } else if ch.is_whitespace() && !in_quotes {
-            if !current.is_empty() {
-                tokens.push(std::mem::take(&mut current));
-            }
-        } else {
-            current.push(ch);
-        }
-    }
-    if !current.is_empty() {
-        tokens.push(current);
-    }
-    tokens
-}
-
-impl CommitSearchQuery {
-    pub fn parse(query: &str) -> Self {
-        let mut parsed = Self::default();
-        let trimmed = query.trim();
-        if trimmed.is_empty() {
-            return parsed;
-        }
-
-        for token in split_search_tokens(trimmed) {
-            if let Some(author) = token.strip_prefix("author:") {
-                let clean = author.trim_matches('"').to_lowercase();
-                if !clean.is_empty() {
-                    parsed.authors.push(clean);
-                }
-            } else if let Some(since) = token
-                .strip_prefix("since:")
-                .or_else(|| token.strip_prefix("after:"))
-            {
-                let s = since.trim_matches('"');
-                if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                    parsed.since_ts = local_timestamp(dt, 0, 0, 0);
-                } else if let Ok(ts) = s.parse::<i64>() {
-                    parsed.since_ts = Some(ts);
-                }
-            } else if let Some(until) = token
-                .strip_prefix("until:")
-                .or_else(|| token.strip_prefix("before:"))
-            {
-                let s = until.trim_matches('"');
-                if let Ok(dt) = chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d") {
-                    parsed.until_ts = local_timestamp(dt, 23, 59, 59);
-                } else if let Ok(ts) = s.parse::<i64>() {
-                    parsed.until_ts = Some(ts);
-                }
-            } else if let Some(re) = token.strip_prefix("regex:") {
-                let pattern = re.trim_matches('"');
-                if let Ok(compiled) = regex::RegexBuilder::new(pattern)
-                    .case_insensitive(true)
-                    .build()
-                {
-                    parsed.regexes.push(compiled);
-                }
-            } else if token.starts_with('/') && token.ends_with('/') && token.len() > 2 {
-                let pattern = &token[1..token.len() - 1];
-                if let Ok(compiled) = regex::RegexBuilder::new(pattern)
-                    .case_insensitive(true)
-                    .build()
-                {
-                    parsed.regexes.push(compiled);
-                }
-            } else {
-                let clean = token.trim_matches('"').to_lowercase();
-                if !clean.is_empty() {
-                    parsed.plain_terms.push(clean);
-                }
-            }
-        }
-        parsed
-    }
-
-    pub fn has_structured_filters(&self) -> bool {
-        !self.authors.is_empty()
-            || self.since_ts.is_some()
-            || self.until_ts.is_some()
-            || !self.regexes.is_empty()
-    }
-
-    pub fn matches(&self, hash: &str, subject: &str, author: &str, email: &str, date: i64) -> bool {
-        if !self.authors.is_empty() {
-            let author_lower = author.to_lowercase();
-            let email_lower = email.to_lowercase();
-            for a in &self.authors {
-                if !author_lower.contains(a) && !email_lower.contains(a) {
-                    return false;
-                }
-            }
-        }
-
-        if let Some(since) = self.since_ts
-            && date < since
-        {
-            return false;
-        }
-        if let Some(until) = self.until_ts
-            && date > until
-        {
-            return false;
-        }
-
-        for re in &self.regexes {
-            if !re.is_match(subject) && !re.is_match(author) && !re.is_match(hash) {
-                return false;
-            }
-        }
-
-        let subj_lower = subject.to_lowercase();
-        let author_lower = author.to_lowercase();
-        let email_lower = email.to_lowercase();
-        let hash_lower = hash.to_lowercase();
-        for term in &self.plain_terms {
-            if !subj_lower.contains(term)
-                && !author_lower.contains(term)
-                && !email_lower.contains(term)
-                && !hash_lower.starts_with(term)
-                && !hash_lower.contains(term)
-            {
-                return false;
-            }
-        }
-
-        true
-    }
-}
-
-fn search_commits_universal(
-    root: &str,
-    query: &str,
-    limit: usize,
-    parsed_refs: &ParsedRefs,
-    stashes: &[Stash],
-    scope: Option<&Scope>,
-) -> Vec<Commit> {
-    let q_lower = query.trim().to_lowercase();
-    if q_lower.is_empty() {
-        return Vec::new();
-    }
-
-    let parsed_query = CommitSearchQuery::parse(query);
-    if parsed_query.has_structured_filters() {
-        let mut scope_args: Vec<String> = Vec::new();
-        match scope {
-            Some(Scope::Current) => scope_args.push("HEAD".to_string()),
-            Some(Scope::Local) => scope_args.push("--branches".to_string()),
-            Some(Scope::Refs { refs }) => {
-                for r in refs {
-                    scope_args.push(r.clone());
-                }
-            }
-            Some(Scope::Muted {
-                visible_refs,
-                hide_tags,
-                muted_tags,
-                ..
-            }) => {
-                for r in visible_refs {
-                    scope_args.push(r.clone());
-                }
-                if !*hide_tags && muted_tags.is_empty() {
-                    scope_args.push("--tags".to_string());
-                } else if !*hide_tags || !muted_tags.is_empty() {
-                    for t in &parsed_refs.tags {
-                        if tag_shown(*hide_tags, muted_tags, &t.name) {
-                            scope_args.push(format!("refs/tags/{}", t.name));
-                        }
-                    }
-                }
-                scope_args.push("HEAD".to_string());
-            }
-            None => add_user_history_refs(&mut scope_args, stashes),
-        }
-        let max_fetch = limit.max(2000);
-        let mut log_args = vec![
-            "log".to_string(),
-            "-z".to_string(),
-            "-i".to_string(),
-            format!("--max-count={}", max_fetch + 50),
-            "--encoding=UTF-8".to_string(),
-            format!("--format={}", LOG_FORMAT),
-        ];
-        if !parsed_query.authors.is_empty() {
-            log_args.push("--fixed-strings".to_string());
-            for a in &parsed_query.authors {
-                log_args.push(format!("--author={a}"));
-            }
-        }
-        if let Some(since) = parsed_query.since_ts {
-            log_args.push(format!("--since=@{since}"));
-        }
-        if let Some(until) = parsed_query.until_ts {
-            log_args.push(format!("--until=@{until}"));
-        }
-        let mut commits: Vec<Commit> = log_in_scope(root, log_args, &scope_args)
-            .map(|out| parse_log(&out))
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|c| parsed_query.matches(&c.hash, &c.subject, &c.author, &c.email, c.date))
-            .collect();
-        commits.sort_by_key(|a| std::cmp::Reverse(a.date));
-        return commits;
-    }
-
-    let mut target_hashes: HashSet<String> = HashSet::new();
-
-    // 1. Check matching tags, branches, remote branches, stashes
-    for tag in &parsed_refs.tags {
-        if tag.name.to_lowercase().contains(&q_lower) {
-            target_hashes.insert(tag.hash.clone());
-        }
-    }
-    for b in &parsed_refs.branches {
-        if b.name.to_lowercase().contains(&q_lower) {
-            target_hashes.insert(b.hash.clone());
-        }
-    }
-    for rb in &parsed_refs.remote_branches {
-        if rb.name.to_lowercase().contains(&q_lower) {
-            target_hashes.insert(rb.hash.clone());
-        }
-    }
-    for s in stashes {
-        if s.r#ref.to_lowercase().contains(&q_lower) || s.message.to_lowercase().contains(&q_lower)
-        {
-            target_hashes.insert(s.hash.clone());
-        }
-    }
-
-    // 2. Check direct commit hash (prefix or full SHA across repo)
-    let q_trimmed = query.trim();
-    if q_trimmed.len() >= 3 && q_trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
-        if let Ok(disambiguated) = git_exec(
-            root,
-            &["rev-parse", &format!("--disambiguate={}", q_trimmed)],
-        ) {
-            for line in disambiguated.lines() {
-                let h = line.trim();
-                if !h.is_empty() {
-                    target_hashes.insert(h.to_string());
-                }
-            }
-        }
-        if let Ok(resolved) = git_exec(
-            root,
-            &[
-                "rev-parse",
-                "--verify",
-                "--quiet",
-                &format!("{}^{{commit}}", q_trimmed),
-            ],
-        ) {
-            let r_hash = resolved.trim().to_string();
-            if !r_hash.is_empty() {
-                target_hashes.insert(r_hash);
-            }
-        }
-    }
-
-    let mut all_commits: Vec<Commit> = Vec::new();
-    let mut seen_hashes: HashSet<String> = HashSet::new();
-
-    // 3. Fetch commit details for matched refs & SHAs
-    if !target_hashes.is_empty() {
-        let no_walk_args: Vec<String> = vec![
-            "log".to_string(),
-            "-z".to_string(),
-            "--no-walk".to_string(),
-            "--encoding=UTF-8".to_string(),
-            format!("--format={}", LOG_FORMAT),
-        ];
-        let hashes: Vec<String> = target_hashes.into_iter().collect();
-        if let Ok(out) = log_in_scope(root, no_walk_args, &hashes) {
-            for c in parse_log(&out) {
-                if seen_hashes.insert(c.hash.clone()) {
-                    all_commits.push(c);
-                }
-            }
-        }
-    }
-
-    // Default history includes user-facing refs, not private refs such as agent checkpoints.
-    let mut scope_args: Vec<String> = Vec::new();
-    match scope {
-        Some(Scope::Current) => scope_args.push("HEAD".to_string()),
-        Some(Scope::Local) => scope_args.push("--branches".to_string()),
-        Some(Scope::Refs { refs }) => {
-            for r in refs {
-                scope_args.push(r.clone());
-            }
-        }
-        Some(Scope::Muted {
-            visible_refs,
-            hide_tags,
-            muted_tags,
-            ..
-        }) => {
-            for r in visible_refs {
-                scope_args.push(r.clone());
-            }
-            if !*hide_tags && muted_tags.is_empty() {
-                scope_args.push("--tags".to_string());
-            } else if !*hide_tags || !muted_tags.is_empty() {
-                for t in &parsed_refs.tags {
-                    if tag_shown(*hide_tags, muted_tags, &t.name) {
-                        scope_args.push(format!("refs/tags/{}", t.name));
-                    }
-                }
-            }
-            scope_args.push("HEAD".to_string());
-        }
-        None => add_user_history_refs(&mut scope_args, stashes),
-    }
-
-    let max_fetch = limit.max(2000);
-    let count_arg = format!("--max-count={}", max_fetch + 50);
-
-    // 4. Git log --grep (case-insensitive across commit messages)
-    let grep_args = vec![
-        "log".to_string(),
-        "-z".to_string(),
-        "-i".to_string(),
-        // The query is text: `[WIP]` must not match every message with a w, i or p, and `[fix`
-        // must not be an invalid pattern that finds nothing.
-        "--fixed-strings".to_string(),
-        format!("--grep={}", q_trimmed),
-        count_arg.clone(),
-        "--encoding=UTF-8".to_string(),
-        format!("--format={}", LOG_FORMAT),
-    ];
-    if let Ok(out) = log_in_scope(root, grep_args, &scope_args) {
-        for c in parse_log(&out) {
-            if seen_hashes.insert(c.hash.clone()) {
-                all_commits.push(c);
-            }
-        }
-    }
-
-    // 5. Git log --author (case-insensitive across author name and email)
-    let author_args = vec![
-        "log".to_string(),
-        "-z".to_string(),
-        "-i".to_string(),
-        "--fixed-strings".to_string(),
-        format!("--author={}", q_trimmed),
-        count_arg,
-        "--encoding=UTF-8".to_string(),
-        format!("--format={}", LOG_FORMAT),
-    ];
-    if let Ok(out) = log_in_scope(root, author_args, &scope_args) {
-        for c in parse_log(&out) {
-            if seen_hashes.insert(c.hash.clone()) {
-                all_commits.push(c);
-            }
-        }
-    }
-
-    // 6. Sort all commits by commit date descending
-    all_commits.sort_by_key(|a| std::cmp::Reverse(a.date));
-    all_commits
 }
 
 /// How the error of [`read_file_raw_bytes`] ends when the path is a submodule at that revision:

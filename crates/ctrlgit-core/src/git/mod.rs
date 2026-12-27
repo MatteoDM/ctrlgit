@@ -10,6 +10,7 @@ pub mod inproc_push;
 pub mod inproc_state;
 mod inproc_walk;
 mod left_locks;
+pub mod mailmap;
 pub mod parse;
 pub mod status_choice;
 pub mod submodule_url;

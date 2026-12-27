@@ -289,7 +289,7 @@ fn bench_graph_navigation() {
     if let Some(query) = &search {
         // The hits kept over the pages are the ones a search of all the rows finds.
         d.step(Vec::new());
-        let parsed = CommitSearchQuery::parse(&query.trim().to_lowercase());
+        let parsed = CommitSearchQuery::parse(query);
         let expected: Vec<String> = d
             .app
             .repo_state
@@ -299,7 +299,9 @@ fn bench_graph_navigation() {
             .iter()
             .filter(|row| row.hash != "WORKTREE")
             .filter(|row| {
-                parsed.matches(&row.hash, &row.subject, &row.author, &row.email, row.date)
+                !parsed
+                    .rows_found(std::slice::from_ref(*row), &Default::default())
+                    .is_empty()
             })
             .map(|row| row.hash.clone())
             .collect();

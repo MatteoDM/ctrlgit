@@ -2401,6 +2401,7 @@ mod budgets;
 mod changes;
 mod ci;
 mod commit_box;
+mod commit_search;
 mod compare;
 mod config_file;
 mod conflicts;

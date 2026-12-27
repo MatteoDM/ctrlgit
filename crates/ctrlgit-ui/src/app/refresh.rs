@@ -124,11 +124,12 @@ impl CtrlGitApp {
             .rows
             .as_ref()
             .filter(|before| {
-                self.selected_hashes.iter().all(|hash| {
-                    hash == "WORKTREE"
-                        || before.rows.iter().any(|row| row.hash == *hash)
-                        || before.stashes.iter().any(|stash| stash.hash == *hash)
-                })
+                before.filter == new_state.filter
+                    && self.selected_hashes.iter().all(|hash| {
+                        hash == "WORKTREE"
+                            || before.rows.iter().any(|row| row.hash == *hash)
+                            || before.stashes.iter().any(|stash| stash.hash == *hash)
+                    })
             })
             .unwrap_or(shown);
         let worktree_only =
@@ -150,6 +151,12 @@ impl CtrlGitApp {
             }
             return;
         }
+        // Another filter shows other commits, and says nothing of those it does not.
+        if shown.filter != new_state.filter {
+            self.follow_from.place = None;
+            return;
+        }
+        let searching = matches!(new_state.filter, Some(Filter::Message { .. }));
         let listed = |hash: &str| {
             hash == "WORKTREE"
                 || new_state.rows.iter().any(|row| row.hash == hash)
@@ -167,12 +174,21 @@ impl CtrlGitApp {
                     None => old_state.head != new_state.head,
                 }
         };
-        let gone: Vec<String> = self
+        let mut gone: Vec<String> = self
             .selected_hashes
             .iter()
             .filter(|hash| !listed(hash) && (was_stash(hash) || gone_from_history(hash)))
             .cloned()
             .collect();
+        if searching {
+            // Not found is not gone: a branch clicked in the sidebar, a commit whose branch, found
+            // by its name, moved on. Only a stash dropped is, or a commit with a new version.
+            gone.retain(|hash| {
+                was_stash(hash)
+                    || !new_versions(&[(old_state, false)], new_state, std::slice::from_ref(hash))
+                        .is_empty()
+            });
+        }
         if gone.is_empty() {
             return;
         }
@@ -294,6 +310,7 @@ impl CtrlGitApp {
             rows: rows.by_ref().take(deepest + FOLLOWED_ROWS).collect(),
             stashes: std::mem::take(&mut before.stashes),
             head: before.head.take(),
+            filter: before.filter.take(),
             ..RepoState::default()
         });
         self.follow_from.selected = self.selected_hashes.clone();
@@ -385,7 +402,11 @@ impl CtrlGitApp {
         }
 
         let scope = self.solo_scope();
+        if full {
+            self.take_the_search_typed_for_a_refresh();
+        }
         let filter = self.history_filter();
+        let (stop, known) = self.search_to_run(filter.as_ref(), full);
         // The commit whose details are shown: whether it is on HEAD's branch is found again
         // for the rows this refresh reads, on its thread.
         let shown = self
@@ -401,28 +422,35 @@ impl CtrlGitApp {
                 // A panic still answers (as a failed refresh): otherwise `is_refreshing` would
                 // stay set and the app would never refresh again.
                 let mut refused = None;
+                let mut stopped = false;
                 let res = repo_work::run_caught(|| {
-                    refresh_repo_state(
+                    refresh_repo_state_until(
                         &root,
                         limit,
                         filter.as_ref(),
                         scope.as_ref(),
                         &config,
                         cursor.as_ref(),
+                        known,
+                        &stop,
                     )
                 })
                 .ok()
                 .and_then(|read| match read {
                     Ok(read) => Some(read),
                     Err(error) => {
-                        if let ctrlgit_core::AppError::Refused(why) = error {
-                            refused = Some(why);
+                        match error {
+                            ctrlgit_core::AppError::Refused(why) => refused = Some(why),
+                            error => {
+                                stopped = ctrlgit_core::git::exec::is_cancelled(&error.to_string());
+                            }
                         }
                         None
                     }
                 });
                 let mut ahead = read_ahead(&res, shown.as_deref(), search.as_deref());
                 ahead.refused = refused;
+                ahead.stopped = stopped;
                 let _ = tx.send((epoch, root, res, announce, ahead));
             })
             .ok();
@@ -464,6 +492,10 @@ impl CtrlGitApp {
             ),
         );
         let Some(cursor) = cursor else {
+            // A search lists more than the limit at first (2 000): more is more than those.
+            if matches!(repo.filter, Some(Filter::Message { .. })) {
+                self.commit_limit = self.commit_limit.max(repo.rows.len());
+            }
             self.commit_limit += count;
             self.refresh_state();
             return;
@@ -811,6 +843,7 @@ impl CtrlGitApp {
     /// git finished, and would undo what is shown now (a merge tool just opened on a conflict
     /// that refresh does not list closes, for the next refresh to open it again).
     pub(super) fn drop_refresh_in_flight(&mut self) {
+        self.stop_the_search_running();
         self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
         self.is_refreshing = false;
     }
@@ -839,6 +872,9 @@ pub(super) fn lay_out_page(
 pub struct RefreshAhead {
     /// Why the repository could not be read, when CtrlGit itself refused to (its `.git` is gone).
     pub refused: Option<String>,
+    /// Its search was stopped, for a question nobody waits for any more: nothing was read, and
+    /// nothing failed.
+    pub stopped: bool,
     /// The graph's rows laid out: the canvas takes this layout instead of laying out every row
     /// on the UI thread, and draws the old rows with theirs until it comes. `None`, and the
     /// canvas lays out itself, when the history was not read again or laying it out failed.
@@ -857,7 +893,7 @@ pub struct RefreshAhead {
 }
 
 /// [`RefreshAhead`] for what a refresh read, `shown` the commit whose details are shown and
-/// `search` the graph search's lowercased query. The walk of HEAD's history and the search run
+/// `search` the graph search's query. The walk of HEAD's history and the search run
 /// beside the layout, which takes longer, so the state comes no later.
 pub(super) fn read_ahead(
     res: &Option<(RefreshOutcome, RefreshCursor)>,
@@ -895,7 +931,10 @@ pub(super) fn read_ahead(
             std::thread::Builder::new()
                 .name("ctrlgit-bg-search".into())
                 .spawn_scoped(scope, move || {
-                    repo_work::run_caught(|| super::graph_search::search_rows(query, &state.rows))
+                    let asked = CommitSearchQuery::parse(query);
+                    let search =
+                        || super::graph_search::search_rows(&asked, &state.rows, &state.mailmap);
+                    repo_work::run_caught(search)
                         .ok()
                         .map(|hits| (query.to_string(), hits))
                 })
@@ -926,6 +965,7 @@ pub(super) fn read_ahead(
     });
     RefreshAhead {
         refused: None,
+        stopped: false,
         layout,
         on_head,
         search,
@@ -1183,7 +1223,10 @@ mod tests {
                 row("c", &["b"]),
                 row("d", &["a"]),
                 row("b", &["a", "x"]),
-                row("a", &[]),
+                Row {
+                    subject: "a".to_string(),
+                    ..row("a", &[])
+                },
             ],
             head: Some("c".into()),
             branch: Some("main".into()),
@@ -1225,7 +1268,11 @@ mod tests {
             unreachable!()
         };
         assert_eq!(
-            super::super::graph_search::search_rows("a", &read.rows),
+            super::super::graph_search::search_rows(
+                &CommitSearchQuery::parse("a"),
+                &read.rows,
+                &read.mailmap
+            ),
             ["a"]
         );
 
