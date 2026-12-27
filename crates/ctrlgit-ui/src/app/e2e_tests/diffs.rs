@@ -744,13 +744,24 @@ fn e2e_settings_lfs_actions_run_on_the_job_queue() {
             assert!(d.has("\u{E4E0} git-lfs binary was not found on PATH. Install Git LFS (https://git-lfs.com) to track files."));
             return;
         }
+        // What the page reads on its thread adds rows above the button: a click aimed before
+        // would land beside it (the Linux runner, which has git-lfs).
+        d.run_until("the page has read the repository's Git LFS state", |app| {
+            app.settings_state.cached_lfs_state.is_some()
+                && app.settings_state.lfs_state_rx.is_none()
+        });
+        d.settle();
+        ctrlgit_core::git::exec::take_window_thread_work();
         d.click_label("\u{EC54} Prune LFS Cache Now");
-        assert_eq!(
-            d.app.settings_state.lfs_actions_pending, 1,
-            "queued, not run in the click's frame"
+        // The answer may be here already: with no remote the prune is refused in a moment.
+        let work = ctrlgit_core::git::exec::take_window_thread_work();
+        assert!(
+            work.git.is_empty(),
+            "queued, not run in the click's frame: {work:?}"
         );
         d.run_until("the prune answers", |app| {
             app.settings_state.lfs_actions_pending == 0
+                && app.settings_state.feedback_message.is_some()
         });
         let (message, _) = d
             .app
