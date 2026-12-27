@@ -171,8 +171,12 @@ fn written_by_a_clone(top: &Path, files: &mut Vec<PathBuf>, folders: &mut Vec<Pa
     if std::fs::symlink_metadata(&git_dir).is_err() {
         return;
     }
-    // Its own Git directory by name: a repository around the folder is not looked at.
-    let git_dir = format!("--git-dir={}", git_dir.display());
+    // Its own Git directory by name: a repository around the folder is not looked at. With `/` alone: git
+    // reads a submodule's `.git` file from after the last one, and Windows' `deps/lib\\.git` misled it.
+    let mut git_dir = format!("--git-dir={}", git_dir.display());
+    if cfg!(windows) {
+        git_dir = git_dir.replace('\\', "/");
+    }
     // Nor does it ask the server for a tree a partial clone lacks.
     let args = [
         "-c",
