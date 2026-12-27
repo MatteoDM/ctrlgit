@@ -1018,6 +1018,7 @@ fn discard_files_as(
         }
         if !tracked.is_empty() {
             if has_head {
+                guard.look_for_saves(true, tracked)?;
                 guard.restore(Restore::From("HEAD"), tracked)?;
                 guard.unstage_assumed()?;
             } else {
@@ -1080,6 +1081,8 @@ struct Split {
     /// Of the paths given, those only `HEAD` has (a deletion staged, the old name of a rename),
     /// sorted: what [`Tracked::only_in_head`] takes.
     only_in_head: Vec<String>,
+    /// Files of the index with nothing in it: staged empty, or added with `git add -N`.
+    empty: Vec<String>,
 }
 
 impl Split {
@@ -1100,6 +1103,7 @@ fn split_tracked(root: &str, paths: &[String], with_head: bool) -> AppResult<Spl
     let mut tracked_files = BTreeSet::new();
     let mut gitlinks = BTreeSet::new();
     let mut gitlink_ids = std::collections::HashMap::new();
+    let mut empty = Vec::new();
     for batch in command_line_batches(&literal) {
         let mut args = vec!["ls-files", "-z", "--stage", "--"];
         args.extend(batch.iter().map(String::as_str));
@@ -1112,6 +1116,11 @@ fn split_tracked(root: &str, paths: &[String], with_head: bool) -> AppResult<Spl
                         path.to_string(),
                         id.split(' ').next().unwrap_or_default().to_string(),
                     );
+                } else if super::working_tree_guard::EMPTY_BLOBS
+                    .iter()
+                    .any(|empty| meta.contains(empty))
+                {
+                    empty.push(path.to_string());
                 }
                 tracked_files.insert(path.to_string());
             }
@@ -1160,6 +1169,7 @@ fn split_tracked(root: &str, paths: &[String], with_head: bool) -> AppResult<Spl
         gitlink_paths: BTreeSet::new(),
         index_files: Vec::new(),
         only_in_head,
+        empty,
     };
     for (path, literal) in paths.iter().zip(literal) {
         if !is_tracked(&tracked_files, path) {
@@ -1345,6 +1355,27 @@ pub(crate) fn discard_unstaged_files_preview(
     Ok(plan_discard_unstaged_files(root, paths)?.0.preview())
 }
 
+/// Of `split`'s files, those added with `git add -N`: git has no version of one, and a restore to the
+/// index empties it (DISCARD-7 of the search for lost work). One `git diff-files`, only when a file of
+/// the index is empty there and not on disk.
+fn added_with_no_content(root: &str, split: &Split) -> AppResult<Vec<String>> {
+    let candidates: Vec<String> = split
+        .empty
+        .iter()
+        .filter(|path| {
+            std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|meta| meta.len() > 0)
+        })
+        .cloned()
+        .collect();
+    let mut found = Vec::new();
+    for batch in command_line_batches(&literal_pathspecs(&candidates)) {
+        let mut args = vec!["diff-files", "--name-only", "-z", "--diff-filter=A", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        found.extend(nul_separated(&git_exec(root, &args)?));
+    }
+    Ok(found)
+}
+
 fn plan_discard_unstaged_files<'r>(
     root: &'r str,
     paths: &[String],
@@ -1393,13 +1424,36 @@ fn discard_unstaged_files_as(
     }
     let (mut guard, split, folders_changed) = plan_discard_unstaged_files(root, paths)?;
     guard.check_asked(shown, "Nothing was discarded")?;
+    let added = added_with_no_content(root, &split)?;
     guard.bin_planned("Nothing was discarded")?;
     let binned = guard.binned();
     let (tracked, untracked) = (&split.tracked, &split.untracked);
     let mut discard = || -> AppResult<()> {
+        // As *Discard All* does: out of the index, then gone as the untracked files are.
+        for batch in command_line_batches(&literal_pathspecs(&added)) {
+            git_exec_paths(root, &["rm", "--cached", "-q"], batch)?;
+        }
+        let gone: std::collections::HashSet<&String> = added.iter().collect();
+        let restores = |pathspec: &&String| {
+            let path = pathspec
+                .strip_prefix(":(literal)")
+                .unwrap_or(pathspec)
+                .trim_end_matches('/');
+            let folder = format!("{path}/");
+            added.is_empty()
+                || split
+                    .index_files
+                    .iter()
+                    .any(|file| (file == path || file.starts_with(&folder)) && !gone.contains(file))
+        };
+        let tracked: Vec<String> = tracked.iter().filter(restores).cloned().collect();
         let then = (!tracked.is_empty()).then_some("Nothing was discarded");
         let mut removed = guard.clean_first(Clean::Untracked, untracked, then)?;
-        guard.restore(Restore::Worktree, tracked)?;
+        if !added.is_empty() && !binned {
+            removed |= guard.clean(Clean::FilesEvenIgnored, &literal_pathspecs(&added))?;
+        }
+        guard.look_for_saves(false, &tracked)?;
+        guard.restore(Restore::Worktree, &tracked)?;
         removed |= guard.clean_last()?;
         let kept = guard.nested_repositories();
         let embedded = super::nested::embedded_left(root, paths);
@@ -1548,6 +1602,7 @@ fn discard_unstaged_changes_as(
         // empty, and git refuses a pathspec that matches nothing in it.
         if restores {
             // A file marked Assume Unchanged is left out: its changes are listed nowhere (C4).
+            guard.look_for_saves(false, &whole_tree)?;
             guard.restore(Restore::WorktreeKeepingConflicts, &whole_tree)?;
         }
         removed |= guard.clean_last()?;

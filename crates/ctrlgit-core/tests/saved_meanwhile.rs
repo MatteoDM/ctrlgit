@@ -1,0 +1,411 @@
+//! What a discard, a Hard Reset or a restore does with a file another program saves while it runs, or
+//! while it waits (DISCARD-4, RESET-6 and RESTOREFILE-6 of the search for lost work), and with what it
+//! used to pass over in its question (DISCARD-7, RESTOREFILE-2 and RESTOREFILE-4).
+
+#![allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+
+mod common;
+
+use ctrlgit_core::AppError;
+use ctrlgit_core::ops::{self, WorkingTreeAction, working_tree_preview};
+use ctrlgit_core::types::FileChange;
+use std::path::PathBuf;
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
+/// The tests' bin, and whether discards go there, are the process's.
+static BIN: Mutex<()> = Mutex::new(());
+
+struct Repo(PathBuf);
+
+impl Repo {
+    fn new() -> Self {
+        let id = NEXT.fetch_add(1, Ordering::Relaxed);
+        let root = std::env::temp_dir().join(format!("ctrlgit_saved_{}_{id}", std::process::id()));
+        std::fs::create_dir_all(&root).expect("create the repository");
+        let repo = Self(root.canonicalize().expect("canonical"));
+        repo.git(&["init", "-q", "-b", "main"]);
+        for (key, value) in [
+            ("user.name", "CtrlGit Test"),
+            ("user.email", "ctrlgit@example.invalid"),
+            ("core.autocrlf", "false"),
+            ("maintenance.auto", "false"),
+        ] {
+            repo.git(&["config", key, value]);
+        }
+        repo
+    }
+
+    fn root(&self) -> &str {
+        self.0.to_str().expect("a UTF-8 path")
+    }
+
+    fn git(&self, args: &[&str]) -> String {
+        let output = common::git()
+            .args(args)
+            .current_dir(&self.0)
+            .output()
+            .expect("start git");
+        assert!(
+            output.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    fn write(&self, file: &str, contents: &str) {
+        let file = self.0.join(file);
+        std::fs::create_dir_all(file.parent().expect("a parent")).expect("create the folder");
+        std::fs::write(file, contents).expect("write");
+    }
+
+    fn read(&self, file: &str) -> Option<String> {
+        std::fs::read_to_string(self.0.join(file)).ok()
+    }
+
+    fn commit(&self, message: &str) -> String {
+        self.git(&["add", "-A"]);
+        self.git(&["commit", "-qm", message]);
+        self.git(&["rev-parse", "HEAD"])
+    }
+
+    fn unstaged(&self) -> Vec<FileChange> {
+        let output = common::git()
+            .args(["status", "--porcelain=v1", "-z"])
+            .current_dir(&self.0)
+            .output()
+            .expect("start git");
+        String::from_utf8_lossy(&output.stdout)
+            .split('\0')
+            .filter(|entry| entry.len() > 3)
+            .filter(|entry| entry.as_bytes()[1] != b' ')
+            .map(|entry| FileChange {
+                status: entry[1..2].to_string(),
+                path: entry[3..].to_string(),
+                old_path: None,
+            })
+            .collect()
+    }
+}
+
+impl Drop for Repo {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn in_the_bin(contents: &str) -> bool {
+    let mut pending = vec![ctrlgit_core::trash::stand_in_folder()];
+    while let Some(folder) = pending.pop() {
+        for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+            if entry.path().is_dir() {
+                pending.push(entry.path());
+            } else if std::fs::read_to_string(entry.path()).is_ok_and(|text| text == contents) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Another program: as soon as the bin has taken `once_gone`, writes `file`.
+fn saves(repo: &Repo, once_gone: &str, file: &str, contents: &str) -> std::thread::JoinHandle<()> {
+    let (gone, file, contents) = (
+        repo.0.join(once_gone),
+        repo.0.join(file),
+        contents.to_string(),
+    );
+    std::thread::spawn(move || {
+        let started = Instant::now();
+        while gone.exists() {
+            assert!(
+                started.elapsed() < Duration::from_secs(60),
+                "the bin never took it"
+            );
+            std::hint::spin_loop();
+        }
+        std::fs::create_dir_all(file.parent().expect("a parent")).expect("create the folder");
+        std::fs::write(file, contents).expect("save");
+    })
+}
+
+const SAVED: &str = "typed while it ran\n";
+const MANY: usize = 1500;
+
+/// Many files changed, so that the bin takes a while after the first (`m/0000`), and `b.txt` as
+/// committed.
+fn changed_files() -> Repo {
+    let repo = Repo::new();
+    repo.write("b.txt", "b\n");
+    repo.write("d/c.txt", "c\n");
+    for n in 0..MANY {
+        repo.write(&format!("m/{n:04}"), "m\n");
+    }
+    repo.commit("files");
+    for n in 0..MANY {
+        repo.write(&format!("m/{n:04}"), "changed\n");
+    }
+    repo
+}
+
+#[test]
+fn changes_discard_all__keeps_a_file_saved_meanwhile() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for how in ["all", "unstaged", "folder"] {
+        // A file that was clean, and one the bin takes, saved again.
+        for file in ["b.txt", "m/0000"] {
+            let repo = changed_files();
+            repo.write("b-was/x", "x\n");
+            let target = if how == "folder" { "m/0001" } else { file };
+            let root = repo.root();
+            let list = repo.unstaged();
+            let rows = vec!["m".to_string()];
+            let action = match how {
+                "all" => WorkingTreeAction::DiscardAll,
+                "unstaged" => WorkingTreeAction::DiscardUnstagedChanges(list.clone()),
+                _ => WorkingTreeAction::DiscardUnstagedFiles(rows.clone()),
+            };
+            let shown = working_tree_preview(root, &action).expect("the question");
+            let editor = saves(&repo, "m/0002", target, SAVED);
+            let done = match how {
+                "all" => ops::discard_all_asked(root, &shown).map(drop),
+                "unstaged" => ops::discard_unstaged_changes_asked(root, &list, &shown).map(drop),
+                _ => ops::discard_unstaged_files_asked(root, &rows, &shown).map(drop),
+            };
+            editor.join().expect("the save");
+            // One saved before the bin came to it goes there with the others, as any change.
+            if repo.read(target).as_deref() == Some(SAVED) {
+                let said = done.expect_err("said").to_string();
+                assert!(
+                    said.contains(&format!("'{target}' was saved while")),
+                    "{how}: {said}"
+                );
+            } else {
+                assert!(in_the_bin(SAVED), "{how}, {target}: gone, {done:?}");
+            }
+            assert_eq!(
+                repo.read("m/0700").as_deref(),
+                Some("m\n"),
+                "{how}: the rest is back"
+            );
+        }
+    }
+}
+
+#[test]
+fn reset_hard__a_file_saved_meanwhile_goes_to_the_bin_too() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    // A clean file; one only the commit has; one marked Assume Unchanged; one the bin took.
+    for file in ["b.txt", "old.txt", "d/c.txt", "m/0000"] {
+        let repo = changed_files();
+        repo.git(&["stash", "push", "-q"]);
+        repo.write("old.txt", "old\n");
+        let target = repo.commit("has old.txt");
+        repo.git(&["rm", "-q", "old.txt"]);
+        repo.git(&["commit", "-qm", "without it"]);
+        repo.git(&["stash", "pop", "-q"]);
+        repo.git(&["update-index", "--assume-unchanged", "d/c.txt"]);
+        let contents = format!("{SAVED}{file}");
+        let shown = working_tree_preview(
+            repo.root(),
+            &WorkingTreeAction::HardReset {
+                commit: target.clone(),
+            },
+        )
+        .expect("the question");
+        let editor = saves(&repo, "m/0002", file, &contents);
+        let done = ops::hard_reset_asked(repo.root(), &target, &shown);
+        editor.join().expect("the save");
+        assert!(
+            repo.read(file).as_deref() == Some(&contents) || in_the_bin(&contents),
+            "{file}: gone, {done:?}"
+        );
+        done.unwrap_or_else(|error| panic!("{file}: {error}"));
+        assert_eq!(repo.git(&["rev-parse", "HEAD"]), target);
+        assert_eq!(repo.read("old.txt").as_deref(), Some("old\n"));
+    }
+}
+
+/// Nothing is saved meanwhile: nothing is said, whatever the plan left as it was on purpose.
+#[test]
+fn changes_discard_all__says_nothing_of_a_save_when_there_is_none() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = Repo::new();
+    for file in ["a.txt", "back.txt", "marked.txt", "touched.txt"] {
+        repo.write(file, "1\n");
+    }
+    let head = repo.commit("c1");
+    repo.write("a.txt", "2\n");
+    // Staged, then put back by hand; marked and changed; only touched.
+    repo.write("back.txt", "2\n");
+    repo.git(&["add", "back.txt"]);
+    repo.write("back.txt", "1\n");
+    repo.git(&["update-index", "--assume-unchanged", "marked.txt"]);
+    repo.write("marked.txt", "mine\n");
+    repo.write("touched.txt", "1\n");
+    let done = ops::discard_all(repo.root()).expect("nothing to say");
+    assert!(done.binned);
+    assert_eq!(repo.read("marked.txt").as_deref(), Some("mine\n"));
+    repo.write("a.txt", "3\n");
+    repo.write("touched.txt", "1\n");
+    let action = WorkingTreeAction::HardReset {
+        commit: head.clone(),
+    };
+    let shown = working_tree_preview(repo.root(), &action).expect("the question");
+    ops::hard_reset_asked(repo.root(), &head, &shown).expect("the reset");
+}
+
+/// *Restore This Version* of a file saved since the window looked at it.
+#[test]
+fn changes_restore_file__refuses_over_a_save_nobody_asked_about() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    for bin in [true, false] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        let repo = Repo::new();
+        repo.write("a.txt", "1\n");
+        let first = repo.commit("c1");
+        repo.write("a.txt", "2\n");
+        repo.commit("c2");
+        let known = ops::uncommitted_paths(repo.root(), &["a.txt".into()]).expect("the read");
+        assert!(known.is_empty());
+        repo.write("a.txt", SAVED);
+        let refused = ops::restore_file_known(repo.root(), &first, "a.txt", false, Some(&known))
+            .expect_err("refused");
+        assert!(matches!(refused, AppError::Refused(_)), "{refused}");
+        assert!(
+            refused
+                .to_string()
+                .contains("'a.txt' has uncommitted changes now"),
+            "{refused}"
+        );
+        assert_eq!(repo.read("a.txt").as_deref(), Some(SAVED));
+        let paths = ["a.txt".to_string()];
+        ops::restore_files_known(repo.root(), &first, &paths, true, Some(&[]))
+            .expect_err("refused");
+        // Asked about: replaced.
+        ops::restore_file_known(repo.root(), &first, "a.txt", false, Some(&paths))
+            .expect("the restore");
+        assert_eq!(repo.read("a.txt").as_deref(), Some("1\n"));
+    }
+    ctrlgit_core::trash::set_discard_to_trash(true);
+}
+
+#[test]
+fn changes_restore_file__names_a_marked_file_in_the_folder_it_replaces() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        let repo = Repo::new();
+        repo.write("config", "a file\n");
+        let file = repo.commit("a file");
+        repo.git(&["rm", "-q", "config"]);
+        repo.write("config/local.toml", "tracked\n");
+        repo.write("config/same.toml", "tracked\n");
+        repo.commit("a folder");
+        repo.git(&["update-index", mark, "config/local.toml"]);
+        let mine = format!("my settings {mark}\n");
+        repo.write("config/local.toml", &mine);
+        let asked = ops::uncommitted_paths(repo.root(), &["config".into()]).expect("the read");
+        assert_eq!(asked, ["config/local.toml"], "{mark}");
+        let done = ops::restore_file_known(repo.root(), &file, "config", false, Some(&asked))
+            .expect("the restore");
+        assert!(done.binned && in_the_bin(&mine), "{mark}");
+        assert_eq!(repo.read("config").as_deref(), Some("a file\n"));
+    }
+}
+
+#[test]
+fn changes_restore_file__remove_leaves_a_folder_that_has_its_name_now() {
+    let repo = Repo::new();
+    repo.write("a.txt", "a\n");
+    let before = repo.commit("before");
+    repo.write("config", "a file\n");
+    repo.commit("adds config");
+    repo.git(&["rm", "-q", "config"]);
+    repo.write("config/one.toml", "1\n");
+    repo.write("config/two.toml", "2\n");
+    repo.commit("a folder");
+    let refused = ops::restore_file_from(repo.root(), &before, "config", true)
+        .expect_err("refused")
+        .to_string();
+    assert!(refused.contains("'config' is a folder now"), "{refused}");
+    let both = ["config".to_string(), "a.txt".to_string()];
+    let done = ops::restore_files_from(repo.root(), &before, &both, true).expect("the restore");
+    assert!(done.removed.is_empty(), "{done:?}");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+    // The file, when it is there, still goes.
+    repo.write("new.txt", "new\n");
+    repo.commit("adds new.txt");
+    ops::restore_file_from(repo.root(), &before, "new.txt", true).expect("removed");
+    assert!(repo.read("new.txt").is_none());
+}
+
+/// A row added with `git add -N`: gone, as *Discard All* takes it, never emptied and left there.
+#[test]
+fn changes_discard__a_file_added_with_no_content_goes_whole() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    for bin in [true, false] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        for rows in [&["n.txt"][..], &["d"], &["d", "a.txt"], &["n.txt", "a.txt"]] {
+            let repo = Repo::new();
+            repo.write("a.txt", "a\n");
+            repo.commit("c1");
+            let text = format!("my notes {bin} {rows:?}\n");
+            repo.write("a.txt", "changed\n");
+            repo.write("n.txt", &text);
+            repo.write("d/n.txt", &text);
+            repo.write("empty", "");
+            repo.git(&["add", "-N", "n.txt", "d/n.txt"]);
+            repo.git(&["add", "empty"]);
+            let paths: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+            let action = WorkingTreeAction::DiscardUnstagedFiles(paths.clone());
+            let shown = working_tree_preview(repo.root(), &action).expect("the question");
+            let file = if rows[0] == "d" { "d/n.txt" } else { "n.txt" };
+            assert!(shown.loses(file), "{rows:?}: {shown:?}");
+            ops::discard_unstaged_files_asked(repo.root(), &paths, &shown)
+                .unwrap_or_else(|error| panic!("bin {bin}, {rows:?}: {error}"));
+            assert_eq!(repo.read(file), None, "bin {bin}, {rows:?}");
+            assert_eq!(in_the_bin(&text), bin, "{rows:?}");
+            let listed = repo.git(&["ls-files"]);
+            assert!(!listed.lines().any(|line| line == file), "{listed}");
+            assert_eq!(
+                repo.read("a.txt").as_deref(),
+                Some(if rows.contains(&"a.txt") {
+                    "a\n"
+                } else {
+                    "changed\n"
+                })
+            );
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(true);
+}
+
+/// *Discard all changes* and *Hard Reset* in a repository at the root of a mounted disk kept, but for a
+/// `git clean` after the bin, what the bin had just taken there (DISCARD-2): none runs.
+#[test]
+fn changes_discard_all__runs_no_clean_after_the_bin() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = Repo::new();
+    repo.write("a.txt", "a\n");
+    repo.commit("c1");
+    repo.write("a.txt", "2\n");
+    repo.write("new.txt", "new\n");
+    ops::discard_all(repo.root()).expect("the discard");
+    let ran: Vec<String> = ctrlgit_core::git::exec::get_git_command_log()
+        .into_iter()
+        .filter(|entry| entry.repo_path == repo.root())
+        .map(|entry| entry.command)
+        .collect();
+    assert!(
+        !ran.is_empty() && !ran.iter().any(|command| command.contains("clean")),
+        "{ran:?}"
+    );
+}

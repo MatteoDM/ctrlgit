@@ -152,6 +152,15 @@ and stops if the section is missing.
   not UTF-8 (Linux), and an *Update Submodule* that rebases over a repository inside it.
 - **Deleting a submodule in conflict looks in the submodules inside it too**: files they ignore, or marked *Assume Unchanged*,
   went with it.
+- **A file saved while a discard or a Hard Reset runs is no longer lost.** While the bin takes many files, for seconds on Windows,
+  what an editor saved in the meantime was written over and in no bin. *Discard* now leaves such a file as saved, and names it; *Hard
+  Reset* sends it to the bin with the others. A *Restore* that waited behind another action no longer writes over a file saved
+  since: it is refused, and says so.
+- **Restoring a file names all it replaces.** Where the file goes there may be a folder now: the files in it marked *Assume
+  Unchanged* or *Skip Worktree* went with no question and in no bin, and *Restore Folder* did not name what was in such a folder.
+  *Remove File, as Before This Commit* took a whole folder out when one has that name now: it is refused.
+- **Discarding a file added with `git add -N`** takes it away, as *Discard All* does. It emptied the file, and the status bar said
+  *Not discarded*.
 
 ## [0.35.0] - 2026-12-25
 

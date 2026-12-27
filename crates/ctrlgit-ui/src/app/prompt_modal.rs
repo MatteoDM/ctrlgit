@@ -78,6 +78,9 @@ pub enum DestructiveAction {
         remove_if_absent: bool,
         also: Vec<String>,
         marked: Option<ctrlgit_core::types::LocalIgnoreKind>,
+        /// The paths with uncommitted work the read or the question knew of: the restore is refused
+        /// over any other (`ops::restore_file_known`).
+        known: Vec<String>,
     },
     /// Several files brought back as `rev` has them, staged, over their uncommitted changes;
     /// the ones `rev` lacks removed (`ops::restore_files_from`).
@@ -87,6 +90,8 @@ pub enum DestructiveAction {
         /// The files as the comparison shows them, which the confirmation counts and names: a
         /// rename once (`old → new`), though both its paths are restored.
         names: Vec<String>,
+        /// The other paths with work no commit holds that the restore replaces, as `RestoreFile`'s.
+        also: Vec<String>,
     },
 }
 
@@ -2057,6 +2062,7 @@ fn destructive_question_counting(
             remove_if_absent,
             also,
             marked,
+            ..
         } => (
             if *remove_if_absent {
                 format!(
@@ -2078,19 +2084,23 @@ fn destructive_question_counting(
             },
             "Restore file",
         ),
-        DestructiveAction::RestoreFiles { rev, names, .. } => {
+        DestructiveAction::RestoreFiles {
+            rev, names, also, ..
+        } => {
             let short = super::restore_file::short_rev(rev);
             (
                 match names.as_slice() {
                     // A renamed file, by both its names.
                     [name] => format!(
-                        "Bring '{name}' back as {short} has it? Its uncommitted changes, staged and unstaged, are replaced, and the name {short} does not have is removed. {}",
+                        "Bring '{name}' back as {short} has it? Its uncommitted changes, staged and unstaged, are replaced, and the name {short} does not have is removed.{} {}",
+                        also_replaced(also),
                         undo_note()
                     ),
                     _ => format!(
-                        "Bring {} files back as {short} has them ({})? Their uncommitted changes, staged and unstaged, are replaced, and the ones {short} does not have are removed. {}",
+                        "Bring {} files back as {short} has them ({})? Their uncommitted changes, staged and unstaged, are replaced, and the ones {short} does not have are removed.{} {}",
                         names.len(),
                         listed_names(names),
+                        also_replaced(also),
                         undo_note()
                     ),
                 },
@@ -2654,16 +2664,18 @@ pub(super) fn run_destructive(
             path,
             remove_if_absent,
             also,
+            known,
             ..
         } => {
             let short = super::restore_file::short_rev(rev);
             // An error, not a message: a refusal or a restore stopped after the bin took files
             // is said even when another repository is shown by the time it ends.
-            let done = match ctrlgit_core::ops::restore_file_reporting(
+            let done = match ctrlgit_core::ops::restore_file_known(
                 repo_root,
                 rev,
                 path,
                 *remove_if_absent,
+                Some(known),
             ) {
                 Ok(done) => done,
                 Err(e) => return Err(format!("Restore of '{path}' failed: {e}")),
@@ -2686,9 +2698,16 @@ pub(super) fn run_destructive(
                 format!("{said}{}", replaced_too(also, done.binned))
             }
         }
-        DestructiveAction::RestoreFiles { rev, paths, names } => {
+        DestructiveAction::RestoreFiles {
+            rev,
+            paths,
+            names,
+            also,
+        } => {
             let short = super::restore_file::short_rev(rev);
-            match ctrlgit_core::ops::restore_files_from(repo_root, rev, paths, true) {
+            let known: Vec<String> = paths.iter().chain(also).cloned().collect();
+            match ctrlgit_core::ops::restore_files_known(repo_root, rev, paths, true, Some(&known))
+            {
                 Ok(done) if done.removed.is_empty() => format!(
                     "Restored {} files as {short} has them{}",
                     done.written.len(),
