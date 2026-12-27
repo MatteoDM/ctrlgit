@@ -96,7 +96,8 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
         }
     }
     // Where the file goes there is a folder now: git deletes it with the files in it marked Skip
-    // Worktree or Assume Unchanged, which no status lists (RESTOREFILE-2 of the search for lost work).
+    // Worktree or Assume Unchanged, which no status lists (RESTOREFILE-2 of the search for lost work); so
+    // it does a marked file where a folder goes.
     let folders: Vec<String> = paths
         .iter()
         .filter(|path| {
@@ -104,12 +105,15 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
         })
         .map(|path| format!("{}/", path.trim_end_matches('/')))
         .collect();
-    if !folders.is_empty() {
+    if !folders.is_empty() || !in_the_way.is_empty() {
         let (assumed, skipped) = super::working_tree_guard::locally_marked_files(root)?;
         found.extend(
             assumed
                 .union(&skipped)
-                .filter(|path| folders.iter().any(|folder| path.starts_with(folder)))
+                .filter(|path| {
+                    in_the_way.contains(path)
+                        || folders.iter().any(|folder| path.starts_with(folder))
+                })
                 .filter(|path| std::fs::symlink_metadata(Path::new(root).join(path)).is_ok())
                 .cloned(),
         );

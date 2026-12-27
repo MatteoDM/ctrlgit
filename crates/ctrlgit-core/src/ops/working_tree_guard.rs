@@ -548,6 +548,8 @@ impl<'r> Guard<'r> {
         let mut gitlinks_moved: Vec<String> = Vec::new();
         // Of `changed`, the files `base` lacks (the index adds them).
         let mut added_by_index: HashSet<String> = HashSet::new();
+        // The paths given that git has as folders.
+        let mut folders_given: Vec<String> = Vec::new();
         if let Some(tracked) = &tracked {
             refuse_names_not_utf8(self.root, tracked.pathspecs).map_err(refused)?;
             self.names_from_git(tracked.pathspecs);
@@ -584,6 +586,11 @@ impl<'r> Guard<'r> {
                 .iter()
                 .cloned()
                 .partition(|pathspec| known(plain(pathspec).trim_end_matches('/')));
+            folders_given.extend(
+                folders
+                    .iter()
+                    .map(|pathspec| plain(pathspec).trim_end_matches('/').to_string()),
+            );
             for pathspec in tracked.pathspecs {
                 let path = plain(pathspec).trim_end_matches('/');
                 if tracked.gitlinks.contains(path) {
@@ -850,9 +857,25 @@ impl<'r> Guard<'r> {
             .map(|(file, gitlink)| (file.as_str(), *gitlink))
             .collect();
         let mut ways = in_the_way(self.root, &written);
+        // A file given that stands where git has a folder, which the restore writes over: one whose files
+        // are all marked Assume Unchanged is in no diff. A `stat` of each folder given.
+        let root = self.root;
+        let named: HashSet<String> = ways.iter().map(|way| way.path().to_string()).collect();
+        ways.extend(
+            folders_given
+                .into_iter()
+                .filter(|path| !path.is_empty() && path != "." && !named.contains(path))
+                .filter(|path| {
+                    std::fs::symlink_metadata(Path::new(root).join(path))
+                        .is_ok_and(|meta| !meta.is_dir())
+                })
+                .map(|path| InTheWay::File {
+                    at: path.clone(),
+                    file: path,
+                }),
+        );
         // A file the index adds that is a folder now: the clean takes the folder once the file
         // is out of the index.
-        let root = self.root;
         let is_dir = |file: &str| {
             std::fs::symlink_metadata(Path::new(root).join(file)).is_ok_and(|meta| meta.is_dir())
         };
@@ -1572,14 +1595,32 @@ impl<'r> Guard<'r> {
         paths: &[String],
         nothing_done: &str,
     ) -> AppResult<()> {
-        if crate::trash::discards_go_to_trash() {
-            self.remember(paths.iter().map(String::as_str));
-        }
         let files: Vec<(&str, bool)> = paths.iter().map(|path| (path.as_str(), false)).collect();
         let ways = in_the_way(self.root, &files);
+        // A file that stands where a folder goes is known by its stamp: the same one is no save.
+        let above: HashSet<&str> = ways
+            .iter()
+            .filter_map(|way| match way {
+                InTheWay::File { at, .. } => Some(at.as_str()),
+                InTheWay::Folder { .. } => None,
+            })
+            .collect();
+        if crate::trash::discards_go_to_trash() {
+            self.remember(
+                paths
+                    .iter()
+                    .map(String::as_str)
+                    .chain(above.iter().copied()),
+            );
+        }
         // Those that are not there, or where an empty folder is: what comes there is a save.
         self.deleted_when_read = paths
             .iter()
+            .filter(|path| {
+                !path
+                    .match_indices('/')
+                    .any(|(at, _)| above.contains(&path[..at]))
+            })
             .filter(|path| match stamp_at(self.root, path) {
                 None => true,
                 Some((_, folder)) => {
@@ -5347,7 +5388,13 @@ fn what_the_stash_would_delete(root: &str) -> AppResult<Vec<String>> {
                 }
             }
             InTheWay::File { at, .. } => {
-                if gitlinks.contains(&at) || ignored(&at, true)? {
+                // One the index has no more is an untracked file, which the stash saves.
+                let replaced = || -> AppResult<bool> {
+                    Ok(gitlinks.contains(&at)
+                        && super::set_aside::tracked_among(root, std::slice::from_ref(&at))?
+                            .contains_key(&at))
+                };
+                if replaced()? || ignored(&at, true)? {
                     found.push(at);
                 }
             }
@@ -6296,6 +6343,8 @@ impl Guard<'_> {
         // Where the index and the commit differ: `:<commit's mode> <index's mode> <ids> <status>`.
         let mut commit_has: HashMap<String, String> = HashMap::new();
         let mut commit_lacks: HashSet<String> = HashSet::new();
+        // Of `commit_lacks`, the submodules: a file in place of one is read by no diff of files.
+        let mut gitlinks_lacked: HashSet<String> = HashSet::new();
         let mut index_lacks: Vec<String> = Vec::new();
         let mut fields = out.split('\0');
         while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
@@ -6307,6 +6356,9 @@ impl Guard<'_> {
             };
             if theirs == "000000" {
                 commit_lacks.insert(path.to_string());
+                if ours == "160000" {
+                    gitlinks_lacked.insert(path.to_string());
+                }
                 continue;
             }
             // A file in conflict has no mode of the index's: it is in the index all the same.
@@ -6399,8 +6451,10 @@ impl Guard<'_> {
             }
             let Some(found) = meta(file) else {
                 // Not on disk: git writes the commit's version, over what stands where its folder goes, or
-                // has nothing to delete.
-                candidates.push((file.clone(), false));
+                // has nothing to delete. One marked Skip Worktree that the commit keeps it leaves missing.
+                if only_assumed || commit_changes(file) {
+                    candidates.push((file.clone(), false));
+                }
                 continue;
             };
             if found.is_dir() {
@@ -6560,10 +6614,12 @@ impl Guard<'_> {
                 }
                 InTheWay::File { at, file } => {
                     // A file of the index git deletes itself: its work is read above.
-                    if mode_of(file).is_none() || commit_lacks.contains(at) {
+                    let read_above = commit_lacks.contains(at) && !gitlinks_lacked.contains(at);
+                    if mode_of(file).is_none() || read_above {
                         self.stays_in_the_way.insert(at.clone());
                         continue;
                     }
+                    self.stays_in_the_way.remove(at);
                     aside.push(at.clone());
                 }
             }

@@ -111,6 +111,18 @@ fn in_the_bin(contents: &str) -> bool {
     false
 }
 
+/// A repository of its own at `path`, with one commit, to add as a submodule.
+fn submodule_at(repo: &Repo, path: &str) {
+    let folder = repo.0.join(path);
+    std::fs::create_dir_all(&folder).expect("create the folder");
+    let inside = std::mem::ManuallyDrop::new(Repo(folder));
+    inside.git(&["init", "-q", "-b", "main"]);
+    inside.git(&["config", "user.name", "CtrlGit Test"]);
+    inside.git(&["config", "user.email", "ctrlgit@example.invalid"]);
+    inside.write("in", "in\n");
+    inside.commit("one");
+}
+
 /// Another program: as soon as the bin has taken `once_gone`, writes `file`.
 fn saves(repo: &Repo, once_gone: &str, file: &str, contents: &str) -> std::thread::JoinHandle<()> {
     let (gone, file, contents) = (
@@ -353,19 +365,12 @@ fn reset_hard__a_file_in_place_of_a_folder_goes_to_the_bin() {
         "one the commit lacks",
         "marked",
         "a submodule",
+        "a submodule in its place",
     ] {
         let repo = Repo::new();
         repo.write("other", "other\n");
         if what == "a submodule" {
-            let sub = repo.0.join("d").join("s");
-            std::fs::create_dir_all(&sub).expect("create the folder");
-            let inside = Repo(sub);
-            inside.git(&["init", "-q", "-b", "main"]);
-            inside.git(&["config", "user.name", "CtrlGit Test"]);
-            inside.git(&["config", "user.email", "ctrlgit@example.invalid"]);
-            inside.write("in", "in\n");
-            inside.commit("one");
-            std::mem::forget(inside);
+            submodule_at(&repo, "d/s");
         } else {
             repo.write("d/x", "x\n");
         }
@@ -379,6 +384,11 @@ fn reset_hard__a_file_in_place_of_a_folder_goes_to_the_bin() {
                 }
             }
             "marked" => drop(repo.git(&["update-index", "--assume-unchanged", "d/x"])),
+            "a submodule in its place" => {
+                repo.git(&["rm", "-rq", "d"]);
+                submodule_at(&repo, "d");
+                repo.commit("a submodule");
+            }
             _ => {}
         }
         std::fs::remove_dir_all(repo.0.join("d")).expect("delete the folder");
@@ -395,6 +405,28 @@ fn reset_hard__a_file_in_place_of_a_folder_goes_to_the_bin() {
         ops::hard_reset_asked(repo.root(), &to, &shown).unwrap_or_else(|e| panic!("{what}: {e}"));
         assert!(in_the_bin(&mine), "{what}: gone");
     }
+}
+
+/// git leaves a file that stands where the folder of one marked Skip Worktree was, when the commit has
+/// the same version of it: so does the reset, without naming it.
+#[test]
+fn reset_hard__leaves_a_file_where_the_folder_of_a_skipped_one_was() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = Repo::new();
+    repo.write("d/x", "x\n");
+    repo.write("other", "other\n");
+    let to = repo.commit("a folder");
+    repo.git(&["update-index", "--skip-worktree", "d/x"]);
+    std::fs::remove_dir_all(repo.0.join("d")).expect("delete the folder");
+    repo.write("d", "mine\n");
+    repo.write("other", "changed\n");
+    let action = WorkingTreeAction::HardReset { commit: to.clone() };
+    let shown = working_tree_preview(repo.root(), &action).expect("the question");
+    assert_eq!(shown.lost, ["other"]);
+    ops::hard_reset_asked(repo.root(), &to, &shown).expect("the reset");
+    assert_eq!(repo.read("d").as_deref(), Some("mine\n"));
+    assert_eq!(repo.read("other").as_deref(), Some("other\n"));
 }
 
 /// A folder that comes where the commit writes a file stops the reset, which says where the files are.
@@ -538,6 +570,183 @@ fn changes_restore_file__keeps_what_came_where_a_deleted_file_goes() {
             repo.read(to).as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
             "{to}: gone, {done:?}"
         );
+    }
+}
+
+/// A file that stood where the folder goes from the start is no save: the restore replaces it. One saved
+/// again meanwhile is.
+#[test]
+fn changes_restore_file__a_file_in_place_of_the_folder_is_replaced() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for (rows, mine) in [
+        (["d/x"].as_slice(), None),
+        (&["d", "d/x"], None),
+        (&["d/x"], Some("mine, one row\n")),
+        (&["d", "d/x"], Some("mine, both\n")),
+    ] {
+        let repo = Repo::new();
+        repo.write("d/x", "x\n");
+        let folder = repo.commit("a folder");
+        repo.git(&["rm", "-rq", "d"]);
+        repo.write("d", "a file\n");
+        repo.commit("a file");
+        if let Some(mine) = mine {
+            repo.write("d", mine);
+        }
+        let rows: Vec<String> = rows.iter().map(|row| row.to_string()).collect();
+        ops::restore_files_from(repo.root(), &folder, &rows, true)
+            .unwrap_or_else(|e| panic!("{rows:?} {mine:?}: {e}"));
+        assert_eq!(
+            repo.read("d/x").as_deref(),
+            Some("x\n"),
+            "{rows:?} {mine:?}"
+        );
+        assert!(mine.is_none_or(in_the_bin), "{rows:?} {mine:?}: gone");
+    }
+
+    let repo = changed_files();
+    let folder = repo.git(&["rev-parse", "HEAD"]);
+    repo.git(&["rm", "-rq", "--cached", "d"]);
+    std::fs::remove_dir_all(repo.0.join("d")).expect("delete");
+    repo.write("d", "a file\n");
+    repo.git(&["add", "d"]);
+    repo.git(&["commit", "-qm", "a file"]);
+    let mut rows: Vec<String> = (0..MANY).map(|n| format!("m/{n:04}")).collect();
+    rows.push("d/c.txt".into());
+    let mine = format!("{SAVED}over the file\n");
+    let editor = saves(&repo, "m/0002", "d", &mine);
+    let done = ops::restore_files_from(repo.root(), &folder, &rows, true);
+    editor.join().expect("the save");
+    assert!(
+        repo.read("d").as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
+        "gone, {done:?}"
+    );
+}
+
+/// `git stash --include-untracked` saves a file that stands where a submodule removed from the index was:
+/// a checkout that puts the changes aside is not refused for it. It is where the index still has the
+/// submodule: the stash would delete the file.
+#[test]
+fn branch_checkout_with_changes__a_file_where_a_removed_submodule_was_is_put_aside() {
+    for removed in [true, false] {
+        let repo = Repo::new();
+        repo.write("other", "other\n");
+        submodule_at(&repo, "sub");
+        repo.commit("a submodule");
+        repo.git(&["checkout", "-qb", "side"]);
+        repo.write("other", "side\n");
+        repo.git(&["commit", "-qam", "side"]);
+        repo.git(&["checkout", "-q", "main"]);
+        if removed {
+            repo.git(&["rm", "-q", "--cached", "sub"]);
+        }
+        std::fs::remove_dir_all(repo.0.join("sub")).expect("delete the submodule");
+        repo.write("sub", "mine\n");
+        repo.write("other", "changed\n");
+        let done = ops::checkout_with_autostash(repo.root(), "side", || {
+            let output = common::git()
+                .args(["checkout", "-q", "side"])
+                .current_dir(&repo.0)
+                .output()
+                .expect("start git");
+            match output.status.success() {
+                true => Ok(()),
+                false => Err(AppError::GitError(
+                    String::from_utf8_lossy(&output.stderr).into_owned(),
+                )),
+            }
+        });
+        if removed {
+            assert!(
+                !matches!(done, Err(AppError::Refused(_))),
+                "refused: {done:?}"
+            );
+            assert_eq!(repo.git(&["branch", "--show-current"]), "side");
+            let saved = repo.read("sub").is_some_and(|text| text == "mine\n")
+                || repo.git(&["show", "stash^3:sub"]) == "mine";
+            assert!(saved, "gone: {done:?}");
+        } else {
+            assert!(matches!(done, Err(AppError::Refused(_))), "{done:?}");
+            assert_eq!(repo.read("sub").as_deref(), Some("mine\n"));
+        }
+    }
+}
+
+/// The row of a file that stands where a tracked folder was: it is named and goes to the bin, also when
+/// what the folder had is marked Assume Unchanged, which no diff lists. With the bin off it stays.
+#[test]
+fn changes_discard__a_file_in_place_of_a_folder_goes_to_the_bin() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    for bin in [true, false] {
+        ctrlgit_core::trash::set_discard_to_trash(bin);
+        for marked in [false, true] {
+            for staged_too in [false, true] {
+                let case = format!("bin {bin}, marked {marked}, staged too {staged_too}");
+                let repo = Repo::new();
+                repo.write("d/x", "x\n");
+                repo.write("other", "other\n");
+                repo.commit("a folder");
+                if marked {
+                    repo.git(&["update-index", "--assume-unchanged", "d/x"]);
+                }
+                std::fs::remove_dir_all(repo.0.join("d")).expect("delete the folder");
+                let mine = format!("mine, {case}\n");
+                repo.write("d", &mine);
+                repo.write("other", "changed\n");
+                let rows = ["d".to_string(), "other".to_string()];
+                let action = match staged_too {
+                    true => WorkingTreeAction::DiscardFiles(rows.to_vec()),
+                    false => WorkingTreeAction::DiscardUnstagedFiles(rows.to_vec()),
+                };
+                let shown = working_tree_preview(repo.root(), &action).expect("the question");
+                assert_eq!(
+                    shown.lost.contains(&"d".to_string()),
+                    bin,
+                    "{case}: {shown:?}"
+                );
+                let done = match staged_too {
+                    true => ops::discard_files_asked(repo.root(), &rows, &shown).map(drop),
+                    false => {
+                        ops::discard_unstaged_files_asked(repo.root(), &rows, &shown).map(drop)
+                    }
+                };
+                let stays = repo.read("d").as_deref() == Some(mine.as_str());
+                assert!(
+                    stays != bin && (stays || in_the_bin(&mine)),
+                    "{case}: {done:?}"
+                );
+                assert_eq!(repo.read("other").as_deref(), Some("other\n"), "{case}");
+            }
+        }
+    }
+    ctrlgit_core::trash::set_discard_to_trash(true);
+}
+
+/// A marked file, whose changes no status lists, that stands where the restore makes a folder.
+#[test]
+fn changes_restore_file__names_a_marked_file_where_the_folder_goes() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for mark in ["--assume-unchanged", "--skip-worktree"] {
+        let repo = Repo::new();
+        repo.write("d/x", "x\n");
+        let folder = repo.commit("a folder");
+        repo.git(&["rm", "-rq", "d"]);
+        repo.write("d", "a file\n");
+        repo.commit("a file");
+        repo.git(&["update-index", mark, "d"]);
+        let mine = format!("mine, {mark}\n");
+        repo.write("d", &mine);
+        let rows = ["d/x".to_string()];
+        assert_eq!(
+            ops::uncommitted_paths(repo.root(), &rows).expect("the question"),
+            ["d"],
+            "{mark}"
+        );
+        let done = ops::restore_files_from(repo.root(), &folder, &rows, true);
+        let stays = repo.read("d").as_deref() == Some(mine.as_str());
+        assert!(stays || in_the_bin(&mine), "{mark}: gone, {done:?}");
     }
 }
 

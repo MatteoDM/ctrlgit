@@ -621,7 +621,7 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   *"Bring '<path>' back as <rev> has it? Its uncommitted changes, staged and unstaged, are replaced. …"*, button
   *Restore file*. What else goes is named (*It also replaces 'dir/a.txt/notes.md', which no commit holds.*): what is in a
   folder that stands where the file goes, its files marked Skip Worktree or Assume Unchanged too, or a file where a folder
-  goes; so also in the question of Compare's restores of several files.
+  goes, marked so or not; so also in the question of Compare's restores of several files.
 - **Reads**: on a thread, before deciding: `uncommitted_paths` (git is asked at the click) and `marked_paths`, which on a
   disk that ignores case look at the file under its other names too, the disk's and the index's (`Readme.txt` of an old
   commit is `readme.txt` now); then
