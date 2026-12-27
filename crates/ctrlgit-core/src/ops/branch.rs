@@ -143,6 +143,7 @@ pub fn checkout(root: &str, ref_name: &str) -> AppResult<String> {
     // The remote branch, not a local branch or a tag of its name, which git would take first.
     let remote = remote_branch_revision(root, ref_name);
     if !reference_exists(root, &local) {
+        super::letter_case::refuse_taken_in_another_case(root, "refs/heads/", branch_name, None)?;
         match checkout_step(
             root,
             &["checkout", "-b", branch_name, "--track", &remote],
@@ -463,6 +464,7 @@ pub fn create_branch(root: &str, name: &str, at: &str, checkout_after: bool) -> 
     if checkout_after {
         refuse_checkout_during_operation(root)?;
     }
+    super::letter_case::refuse_taken_in_another_case(root, "refs/heads/", name, None)?;
     // `git branch new b` takes a tag `b` before the branch `b` the menu meant.
     let at = &named_revision(root, at);
     if checkout_after {
@@ -1322,6 +1324,12 @@ pub fn commits_of_a_branch(root: &str, name: &str) -> AppResult<BranchCommits> {
 pub fn rename_branch(root: &str, old_name: &str, new_name: &str) -> AppResult<()> {
     not_an_option(old_name, "branch name")?;
     not_an_option(new_name, "branch name")?;
+    super::letter_case::refuse_taken_in_another_case(
+        root,
+        "refs/heads/",
+        new_name,
+        Some(old_name),
+    )?;
     git_exec(root, &["branch", "-m", old_name, new_name])?;
     Ok(())
 }

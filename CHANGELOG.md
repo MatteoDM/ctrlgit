@@ -170,6 +170,14 @@ and stops if the section is missing.
   *Apply* wrote over: the window says that applying switches it.
 - **Apply Patch** no longer writes over a file that is not tracked where the patch renames another one: it is refused, as `git
   apply` refuses it. *Test Patch Cleanliness* no longer puts back on disk a file you deleted or renamed by hand.
+- **A file whose name changed only by case, on Windows and macOS.** Restoring the version from before the rename (`Readme.txt`, now
+  `readme.txt`) replaced the changes of today's file without a question and without the bin: it asks and bins now. *Discard All*,
+  *Hard Reset* and a discard of the two rows count it as one file, where the bin took it and then stopped on its other name.
+- **A branch or a tag whose name differs only by case from one that is there** is refused, on Windows and macOS: Git takes it when
+  the first is packed, as after a clone, and deleting one of the two could then delete both. Renaming `feat` to `Feat` still works.
+- **Stash** names the files Git keeps in no stash for their name (`aux.h`, `com1.log` on Windows; `git~1` everywhere) before it
+  deletes them; a stash of chosen files and a checkout that would stash your changes are refused over one.
+- **Discard** of a file such as `odd.`, which Windows reads as `odd`, is refused: with the bin off Git deleted `odd` instead.
 
 ## [0.35.0] - 2026-12-25
 

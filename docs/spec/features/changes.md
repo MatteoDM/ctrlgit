@@ -233,7 +233,9 @@ staged stays staged.
   (`changes.discard-all`); on Windows, a file the bin would take that another program holds open
   without sharing its deletion: *"Nothing was discarded: '<file>' is open in another program, which keeps Windows
   from moving, deleting or replacing it, and the <bin> would take the files before it and stop there. Close it (or
-  the program), then try again."*, before the bin takes anything; a bin that refuses stops git from running (on Windows
+  the program), then try again."*, before the bin takes anything; on Windows a name that ends with a dot
+  or a space, which Windows reads as another file's: *Nothing was discarded: 'odd.' ends with a dot or a space, which
+  Windows drops: git would delete 'odd' instead. …*; a bin that refuses stops git from running (on Windows
   a file named as a device, `aux.txt`, before any file goes; on Linux a symbolic link when the Trash is on another
   file system, before any file goes too; one on another disk that stops inside a folder names the files it had taken, and
   where their copies are); a list holding only
@@ -260,7 +262,9 @@ staged stays staged.
   `tests/halfway.rs::changes_discard__a_failed_post_checkout_is_still_a_discard`,
   `tests/halfway.rs::changes_discard__a_failure_of_gits_is_not_put_on_the_hook`,
   `ops/working_tree_guard.rs::changes_discard_all__a_bin_that_stops_inside_a_folder_names_what_it_took`,
-  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__a_file_added_with_no_content_goes_whole`.
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__a_file_added_with_no_content_goes_whole`,
+  `crates/ctrlgit-core/tests/names_alike.rs::changes_discard__two_files_told_apart_by_case_stay_two`,
+  `names_alike.rs::changes_discard__a_name_windows_reads_as_another_is_refused`.
 
 Acceptance:
 
@@ -309,7 +313,8 @@ cherry-pick or revert it also ends that operation.
   `git read-tree --empty`. With the bin on, what is thrown away goes there first; what is saved meanwhile is looked for
   between the `reset` and the `checkout`, and left as saved (`changes.discard`).
 - **Thread**: *background*, the repository's job queue.
-- **Danger**: Destructive, because staged and unstaged work is lost; `ctrlgit.confirm.discardAll`, except that ending
+- **Danger**: Destructive, because staged and unstaged work is lost; a file renamed only by case, on a
+  disk that ignores it, is one file, by the name it has there; `ctrlgit.confirm.discardAll`, except that ending
   a merge, cherry-pick or revert is always asked; the bin with `ctrlgit.discard.moveToTrash`.
 - **Undo**: none; the bin keeps the files.
 - **After**: *Discarded all working tree changes*, with *(in the Trash)* when the bin took something. The staged
@@ -364,7 +369,8 @@ cherry-pick or revert it also ends that operation.
   `tests/head_reads.rs::whether_there_is_a_commit_is_asked_in_one_place`,
   `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard_all__keeps_a_file_saved_meanwhile`,
   `saved_meanwhile.rs::changes_discard_all__says_nothing_of_a_save_when_there_is_none`,
-  `saved_meanwhile.rs::changes_discard_all__runs_no_clean_after_the_bin`.
+  `saved_meanwhile.rs::changes_discard_all__runs_no_clean_after_the_bin`,
+  `crates/ctrlgit-core/tests/names_alike.rs::changes_discard_all__a_case_only_rename_is_one_file`.
 
 Acceptance:
 
@@ -614,7 +620,9 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   *Restore file*. What else goes is named (*It also replaces 'dir/a.txt/notes.md', which no commit holds.*): what is in a
   folder that stands where the file goes, its files marked Skip Worktree or Assume Unchanged too, or a file where a folder
   goes; so also in the question of Compare's restores of several files.
-- **Reads**: on a thread, before deciding: `uncommitted_paths` (git is asked at the click) and `marked_paths`; then
+- **Reads**: on a thread, before deciding: `uncommitted_paths` (git is asked at the click) and `marked_paths`, which on a
+  disk that ignores case look at the file under its other names too, the disk's and the index's (`Readme.txt` of an old
+  commit is `readme.txt` now); then
   `git ls-tree` for the path at `rev` and the guard's plan.
 - **Plan**: `git restore --no-recurse-submodules --source=<rev> --staged --worktree -- :(literal)<path>`; with the bin
   on, what it replaces goes to the bin first.
@@ -651,7 +659,9 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   `saved_meanwhile.rs::changes_restore_file__names_a_marked_file_in_the_folder_it_replaces`,
   `saved_meanwhile.rs::changes_restore_file__remove_leaves_a_folder_that_has_its_name_now`,
   `app/e2e_tests/restore.rs::changes_restore_file__e2e_a_folder_restored_names_what_stands_where_a_file_goes`,
-  `app/e2e_tests/restore.rs::changes_restore_file__e2e_a_file_saved_while_the_restore_waits_is_kept`.
+  `app/e2e_tests/restore.rs::changes_restore_file__e2e_a_file_saved_while_the_restore_waits_is_kept`,
+  `crates/ctrlgit-core/tests/names_alike.rs::changes_restore_file__a_name_of_another_case_asks_about_the_file_it_replaces`,
+  `names_alike.rs::changes_restore_file__both_names_of_a_case_only_rename_leave_the_file`.
 
 Acceptance:
 

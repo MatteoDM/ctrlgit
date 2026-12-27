@@ -19,7 +19,8 @@ Creates a lightweight tag, an annotated one when a message is typed, or a signed
 - **Commands**: `PaletteCommand::CreateTag` (*Git: Create New Tag…*, at HEAD).
 - **Asks**: **Create Tag**: **Tag name:**, **Message (optional, creates an annotated tag):**, *Sign tag with GPG / SSH
   key (-s)*; the button reads **Create Tag**, **Create Annotated Tag** or **Create Signed Tag**; *Cancel*. The name's
-  problem is said under the field (*A tag named '<name>' already exists*, the rules of `ops::ref_name_problem`) and the
+  problem is said under the field (*A tag named '<name>' already exists*, one taken in another case as `branch.create`,
+  the rules of `ops::ref_name_problem`) and the
   button stays off.
 - **Plan**: `git tag <name> <at>`; with a message `git tag -a -m <message> <name> <at>`; signed `git tag -s -m
   <message> <name> <at>` (an empty message when none is typed).

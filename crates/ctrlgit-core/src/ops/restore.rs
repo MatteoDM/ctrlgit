@@ -47,7 +47,13 @@ fn entry_at(root: &str, rev: &str, path: &str) -> AppResult<Option<(String, Stri
 /// it), and a file or a link where a folder of a path is (a restore of `d/x` over a file `d`
 /// deletes it, code review 2026-11-26, section 13, R2). A restore of one of them replaces work
 /// no commit holds. A `stat` per folder above the paths, each once.
+///
+/// Where the disk ignores case, a file that has another case of a path is that path's, and is named as
+/// git lists it ([`super::letter_case::other_names`]).
 pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
+    let mut paths = paths.to_vec();
+    paths.extend(super::letter_case::other_names(root, &paths)?);
+    let paths = &paths[..];
     let files: Vec<(&str, bool)> = paths.iter().map(|path| (path.as_str(), false)).collect();
     let in_the_way: Vec<String> = super::working_tree_guard::in_the_way(root, &files)
         .into_iter()
@@ -128,14 +134,19 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
 /// differs from the index's). Their
 /// restore asks first, naming them (the roadmap's *Trovati dalla fase 4*, 02/12/2026). A file
 /// with both marks is *Skip Worktree*. In process, or one `git ls-files -v`; a `stat` per marked
-/// file given.
+/// file given. One marked under another case of a path is named so, as in [`uncommitted_paths`].
 pub fn marked_paths(root: &str, paths: &[String]) -> AppResult<Vec<LocalIgnoredFile>> {
     if paths.is_empty() {
         return Ok(Vec::new());
     }
     let (assumed, skipped) = super::working_tree_guard::locally_marked_files(root)?;
+    if assumed.is_empty() && skipped.is_empty() {
+        return Ok(Vec::new());
+    }
+    let others = super::letter_case::other_names(root, paths)?;
     Ok(paths
         .iter()
+        .chain(&others)
         .filter_map(|path| {
             let kind = if skipped.contains(path) {
                 LocalIgnoreKind::SkipWorktree

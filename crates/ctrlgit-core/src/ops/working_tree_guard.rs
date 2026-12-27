@@ -913,6 +913,7 @@ impl<'r> Guard<'r> {
             .cloned()
             .collect();
         lost.retain(|path| !self.in_kept(path) && !self.in_blocked(path));
+        refuse_read_as_another(&lost, nothing_done)?;
         self.lost.extend(lost);
         written_over.retain(|path| !self.in_kept(path) && !self.in_blocked(path));
         written_over.sort_unstable();
@@ -1194,9 +1195,12 @@ impl<'r> Guard<'r> {
         }
         lost.sort_unstable();
         lost.dedup();
+        let mut to_trash = self.to_bin.clone();
+        super::letter_case::one_name_per_file(self.root, &mut lost);
+        super::letter_case::one_name_per_file(self.root, &mut to_trash);
         WorkingTreePreview {
             lost,
-            to_trash: self.to_bin.clone(),
+            to_trash,
             aside: self.aside.clone(),
             aside_ignored: self.aside_ignored.clone(),
             written_over: self.written_over.clone(),
@@ -1495,6 +1499,10 @@ impl<'r> Guard<'r> {
             return Ok(());
         }
         self.refuse_skip_worktree_git_keeps(rev, paths, nothing_done)?;
+        // The names the same files have in another case, where the disk ignores it.
+        let mut paths = paths.to_vec();
+        paths.extend(super::letter_case::other_names(self.root, &paths)?);
+        let paths = &paths[..];
         let mut listed = super::restore::uncommitted_paths(self.root, paths)?;
         listed.extend(self.assumed_given(&literal_pathspecs(paths))?);
         // `git restore --staged --worktree` writes over a file marked Skip Worktree too, and
@@ -1682,10 +1690,11 @@ impl<'r> Guard<'r> {
         {
             let root = self.root;
             let names_from_git = &self.names_from_git.clone();
-            return self.put_files_back(how, pathspecs, &|batch| {
+            self.put_files_back(how, pathspecs, &|batch| {
                 refuse_names_not_from_git(root, batch, names_from_git)?;
                 git_exec_named_paths(root, &command, batch)
-            });
+            })?;
+            return put_back_a_twin_deleted(root, pathspecs);
         }
         self.refuse_assumed_not_utf8(&folders, "Nothing was restored")?;
         let mut assumed = self.assumed.clone().unwrap_or_default();
@@ -1720,7 +1729,8 @@ impl<'r> Guard<'r> {
             all.extend(excluded);
             git_exec_pathspecs(root, &command, &all)
         };
-        self.put_files_back(how, pathspecs, &run)
+        self.put_files_back(how, pathspecs, &run)?;
+        put_back_a_twin_deleted(root, pathspecs)
     }
 
     /// Runs `run`, the restore `how`, on `pathspecs` in as few commands as fit, and one path at a time
@@ -2640,6 +2650,34 @@ fn refuse_names_not_from_git(
     refuse_names_not_utf8(root, &others)
 }
 
+/// Writes again the files of `pathspecs` that git wrote, then deleted under the other name it was
+/// given: of `Readme.txt` and `readme.txt` on a disk that ignores case, it writes the one the version
+/// has, then removes the one it lacks, which is the same file. Nothing without two such names; then
+/// one `git ls-files`, and one `git checkout-index` when a file is missing.
+fn put_back_a_twin_deleted(root: &str, pathspecs: &[String]) -> AppResult<()> {
+    let twins: Vec<String> =
+        super::letter_case::with_a_twin(pathspecs.iter().map(|pathspec| plain(pathspec)))
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+    if twins.is_empty() {
+        return Ok(());
+    }
+    for batch in command_line_batches(&literal_pathspecs(&twins)) {
+        let mut args = vec!["ls-files", "-z", "--deleted", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        let missing = git_exec(root, &args)?;
+        if !missing.is_empty() {
+            git_exec_stdin(
+                root,
+                &["checkout-index", "-q", "-u", "-z", "--stdin"],
+                &missing,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Drops from `files` (paths from the top) each one under a folder that is in `files` too.
 fn drop_nested(files: &mut Vec<String>) {
     let all: HashSet<String> = files
@@ -2652,6 +2690,38 @@ fn drop_nested(files: &mut Vec<String>) {
             .match_indices('/')
             .any(|(at, _)| all.contains(&file[..at]))
     });
+}
+
+/// Refuses, on Windows, an action that would delete one of `files` whose name Windows reads as another
+/// file's: `odd.`, made by WSL or by an archive, is `odd` to git, which deleted that one (WINDOWS-4 of
+/// the search for lost work).
+fn refuse_read_as_another(files: &[String], nothing_done: &str) -> AppResult<()> {
+    if !cfg!(windows) {
+        return Ok(());
+    }
+    let odd: Vec<&String> = files
+        .iter()
+        .filter(|file| super::letter_case::windows_reads_as_another(file.trim_end_matches('/')))
+        .collect();
+    let Some(first) = odd.first() else {
+        return Ok(());
+    };
+    let (ends, it) = if odd.len() == 1 {
+        ("ends", "it")
+    } else {
+        ("end", "them")
+    };
+    Err(AppError::Refused(format!(
+        "{nothing_done}: {} {ends} with a dot or a space, which Windows drops: git would delete '{}' \
+         instead. Rename or delete {it} with the program that made {it} (WSL, for one), then try again.",
+        quoted_names(&odd),
+        first
+            .trim_end_matches('/')
+            .split('/')
+            .map(|part| part.trim_end_matches(['.', ' ']))
+            .collect::<Vec<_>>()
+            .join("/")
+    )))
 }
 
 /// Refuses names that are not UTF-8 among the `files` a discard is about to hand to the bin:
@@ -2905,16 +2975,28 @@ fn kept_repositories_with(
     pathspecs: &[String],
     listed: &mut Option<Vec<String>>,
 ) -> AppResult<Vec<KeptRepository>> {
+    kept_and_refused_names(root, pathspecs, listed).map(|(kept, _)| kept)
+}
+
+/// [`kept_repositories_with`], and the untracked files the same walk met whose name git takes in no
+/// index ([`git_refuses_the_name`]), ignored ones among them.
+fn kept_and_refused_names(
+    root: &str,
+    pathspecs: &[String],
+    listed: &mut Option<Vec<String>>,
+) -> AppResult<(Vec<KeptRepository>, Vec<String>)> {
+    let mut refused_names: Vec<String> = Vec::new();
     let mut pending: Vec<String> = Vec::new();
     for pathspec in pathspecs {
         let path = plain(pathspec);
         if path == "." {
-            pending.extend(
-                untracked_of_the_whole_tree(root, listed)?
-                    .iter()
-                    .filter(|path| path.ends_with('/'))
-                    .cloned(),
-            );
+            for path in untracked_of_the_whole_tree(root, listed)? {
+                if path.ends_with('/') {
+                    pending.push(path.clone());
+                } else if git_refuses_the_name(path) {
+                    refused_names.push(path.clone());
+                }
+            }
         } else if std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|m| m.is_dir()) {
             pending.push(format!("{}/", path.trim_end_matches('/')));
         }
@@ -2948,7 +3030,7 @@ fn kept_repositories_with(
     pending.sort_unstable();
     pending.dedup();
     if pending.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), refused_names));
     }
     let repo = crate::git::inproc::enabled()
         .then(|| crate::git::inproc::open(root).ok())
@@ -2992,6 +3074,8 @@ fn kept_repositories_with(
                 }
                 if is_dir {
                     subfolders.push(format!("{folder}{name}/"));
+                } else if git_refuses_the_name(name) || git_refuses_the_name(&folder) {
+                    refused_names.push(format!("{folder}{name}"));
                 }
             } else if is_dir {
                 refuse_a_repository_not_utf8(&entry.path())?;
@@ -3011,7 +3095,7 @@ fn kept_repositories_with(
     // Folders given one inside another reach the same repositories twice.
     kept.sort_by(|a, b| a.path.cmp(&b.path));
     kept.dedup();
-    Ok(kept)
+    Ok((kept, refused_names))
 }
 
 /// The ignored folders, as `git clean` without `-x` sees them: in process (gix's exclude stack,
@@ -4157,7 +4241,7 @@ fn move_to_bin_then(
             })
         })
     };
-    let files: Vec<String> = files
+    let mut files: Vec<String> = files
         .iter()
         .filter(|file| {
             let file = file.trim_end_matches('/');
@@ -4165,6 +4249,7 @@ fn move_to_bin_then(
         })
         .cloned()
         .collect();
+    super::letter_case::one_name_per_file(root, &mut files);
     let files = &files[..];
     if files.is_empty() {
         return Ok(false);
@@ -5037,10 +5122,24 @@ pub(crate) fn remove_folders_left_empty(root: &str, pathspecs: &[String]) {
 /// ls-files --others --directory`, and only with files marked *Assume Unchanged* one `git
 /// hash-object` of them against the index.
 pub(crate) fn autostash_refusal(root: &str) -> AppResult<Option<String>> {
-    let kept = kept_repositories(root, &[".".to_string()])?;
+    let (kept, names) = kept_and_refused_names(root, &[".".to_string()], &mut None)?;
+    let names = super::letter_case::deleted_unsaved_by_a_stash(root, &names)?;
     let assumed = assumed_with_changes(root)?;
     let in_the_way = what_the_stash_would_delete(root)?;
     let mut sentences = Vec::new();
+    if !names.is_empty() {
+        let names: Vec<&String> = names.iter().collect();
+        let (has, it) = if names.len() == 1 {
+            ("has a name", "it")
+        } else {
+            ("have names", "them")
+        };
+        sentences.push(format!(
+            "{} {has} git keeps in no stash, which would delete {it} without saving {it}: rename {it}, \
+             or move {it} out of this repository",
+            quoted_names(&names)
+        ));
+    }
     if !in_the_way.is_empty() {
         let paths: Vec<&String> = in_the_way.iter().collect();
         let (stand, them) = if paths.len() == 1 {
@@ -5378,7 +5477,10 @@ impl Guard<'_> {
     ///   stands where the last commit has a file, untracked files too, which this stash does
     ///   not save;
     /// - either way, the changes of a file marked *Assume Unchanged*, which the stash skips and
-    ///   its `reset --hard` writes over.
+    ///   its `reset --hard` writes over;
+    /// - with the untracked files, those whose name git keeps in no stash (`aux.h` on Windows), which
+    ///   it leaves out and then deletes (WINDOWS-W1 of the search for lost work): lost, with the bin
+    ///   on too.
     ///
     /// A repository is refused, starting with `nothing_done`; the rest is lost, and with the bin
     /// on goes there first (a file marked *Assume Unchanged* whole: the reset then writes the
@@ -5393,6 +5495,7 @@ impl Guard<'_> {
         nothing_done: &str,
     ) -> AppResult<()> {
         let root = self.root;
+        let mut unsaved = Vec::new();
         let (mut repositories, mut aside) = if include_untracked {
             let mut repositories = Vec::new();
             let mut aside = Vec::new();
@@ -5408,11 +5511,9 @@ impl Guard<'_> {
                     None => aside.push(path),
                 }
             }
-            repositories.extend(
-                kept_repositories(root, &[".".to_string()])?
-                    .into_iter()
-                    .map(|kept| kept.path),
-            );
+            let (kept, names) = kept_and_refused_names(root, &[".".to_string()], &mut None)?;
+            repositories.extend(kept.into_iter().map(|kept| kept.path));
+            unsaved = super::letter_case::deleted_unsaved_by_a_stash(root, &names)?;
             (repositories, aside)
         } else {
             in_the_way_of_a_reset(root, &written_by_git_autostash(root, nothing_done)?)
@@ -5438,7 +5539,11 @@ impl Guard<'_> {
         aside.sort();
         aside.dedup();
         let assumed = assumed_with_changes(root)?;
-        self.plan_lost_to_the_bin(aside, assumed, nothing_done)
+        refuse_read_as_another(&unsaved, nothing_done)?;
+        self.plan_lost_to_the_bin(aside, assumed, nothing_done)?;
+        // Not to the bin: the Recycle Bin refuses such names too, and would stop the stash.
+        self.lost.extend(unsaved);
+        Ok(())
     }
 
     /// Adds `paths` to the versions only the index holds that the action throws away.

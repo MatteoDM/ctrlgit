@@ -150,7 +150,7 @@ them back on the new branch, as other git clients do.
   uncommitted changes to tracked files were applied again, but not your untracked files, which are kept in the stash
   <name>: …*.
 - **Refuses**: the stash is not made and git's refusal stands, followed by why, when it would destroy what it never
-  saves: a broken or bare repository in an untracked folder, a file marked *Assume Unchanged* with local changes; and
+  saves: a broken or bare repository in an untracked folder, a file whose name git keeps in no stash (`stash.save`), a file marked *Assume Unchanged* with local changes; and
   when a file marked *Skip Worktree* has local changes the target changes, named by git's refusal or not (git names
   one kind of refusal only: a checkout the untracked files in the way first, `git reset --keep` of
   `branch.reset-local-to-remote` the first file it stops at). Read on the refusal only
@@ -421,7 +421,11 @@ Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
   already exists*, *A branch named '<other>' exists: git can't also have '<name>' below it. Rename or delete '<other>'
   first*, *'<name>' is a folder of branches ('<other>'): git can't also have a branch named '<name>'*, and the rules
   of `ops::ref_name_problem` (*A name can't contain spaces: use "-" or "_"*, *A name can't start with "-"*, *No part
-  of a name can end with ".lock"*, …). git's refusal: *Error: <message>*. A repository the checkout of `<at>` would
+  of a name can end with ".lock"*, …). Where the disk ignores case (`core.ignoreCase`, not with a `reftable`), a name
+  that differs only by case from a branch there: *A branch named 'feat' exists, and this disk does not tell 'Feat' from
+  it: git would take one for the other. Give it another name, or rename that
+  one*; the core refuses it too, for every new branch (a
+  checkout of a remote branch, a worktree, a branch from a stash), with one `git for-each-ref` on such a disk. git's refusal: *Error: <message>*. A repository the checkout of `<at>` would
   delete is refused as in `branch.checkout`, before the branch is made.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`.
@@ -432,7 +436,9 @@ Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
   `crates/ctrlgit-core/tests/checkout_over_a_gitlink.rs::branch_create__refuses_to_check_out_a_new_branch_where_a_repository_is_in_the_way`,
   `crates/ctrlgit-core/tests/branch_ops.rs::branch_create__a_branch_beside_a_tag_or_the_stash_of_its_name_starts_at_the_branch`,
-  `crates/ctrlgit-core/tests/branch_ops.rs::branch_create__a_revision_with_a_reflog_or_upstream_suffix_is_passed_as_it_is`.
+  `crates/ctrlgit-core/tests/branch_ops.rs::branch_create__a_revision_with_a_reflog_or_upstream_suffix_is_passed_as_it_is`,
+  `crates/ctrlgit-core/tests/names_alike.rs::branch_create__a_name_of_another_case_is_refused_where_the_disk_ignores_it`,
+  `app/prompt_modal.rs::branch_create__a_name_of_another_case_is_said_as_it_is_typed`.
 
 Acceptance:
 
@@ -462,7 +468,8 @@ Gives a local branch another name; its upstream and its place in the graph follo
 - **Danger**: None.
 - **Undo**: not undone; rename it back.
 - **After**: *Renamed '<old>' to '<new>'*.
-- **Refuses**: palette: "HEAD is not on a branch"; git: *Error: <message>*.
+- **Refuses**: palette: "HEAD is not on a branch"; a name taken in another case, as `branch.create` (*feat* to *Feat* is
+  fine); git: *Error: <message>*.
 - **Tested by**: `e2e_tests/branches.rs::e2e_graph_branch_label_menu_renames_the_branch`,
   `branches.rs::e2e_a_hidden_branch_renamed_stays_hidden`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`.
