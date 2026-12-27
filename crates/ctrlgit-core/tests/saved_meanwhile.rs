@@ -341,6 +341,86 @@ fn reset_hard__a_file_saved_while_the_plan_reads_is_kept() {
     }
 }
 
+/// A folder replaced by hand with a file of its name: git deletes that file to make the folder again. It is
+/// named in the question, and goes to the bin, whatever stood in the folder.
+#[test]
+fn reset_hard__a_file_in_place_of_a_folder_goes_to_the_bin() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for what in [
+        "alone",
+        "a new file staged in it",
+        "one the commit lacks",
+        "marked",
+        "a submodule",
+    ] {
+        let repo = Repo::new();
+        repo.write("other", "other\n");
+        if what == "a submodule" {
+            let sub = repo.0.join("d").join("s");
+            std::fs::create_dir_all(&sub).expect("create the folder");
+            let inside = Repo(sub);
+            inside.git(&["init", "-q", "-b", "main"]);
+            inside.git(&["config", "user.name", "CtrlGit Test"]);
+            inside.git(&["config", "user.email", "ctrlgit@example.invalid"]);
+            inside.write("in", "in\n");
+            inside.commit("one");
+            std::mem::forget(inside);
+        } else {
+            repo.write("d/x", "x\n");
+        }
+        let to = repo.commit("a folder");
+        match what {
+            "a new file staged in it" | "one the commit lacks" => {
+                repo.write("d/a", "new\n");
+                repo.git(&["add", "d/a"]);
+                if what == "one the commit lacks" {
+                    repo.commit("adds it");
+                }
+            }
+            "marked" => drop(repo.git(&["update-index", "--assume-unchanged", "d/x"])),
+            _ => {}
+        }
+        std::fs::remove_dir_all(repo.0.join("d")).expect("delete the folder");
+        let mine = format!("mine, {what}\n");
+        repo.write("d", &mine);
+        repo.write("other", "changed\n");
+        let action = WorkingTreeAction::HardReset { commit: to.clone() };
+        let shown = working_tree_preview(repo.root(), &action).expect("the question");
+        assert!(
+            shown.lost.contains(&"d".to_string()),
+            "{what}: {:?}",
+            shown.lost
+        );
+        ops::hard_reset_asked(repo.root(), &to, &shown).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert!(in_the_bin(&mine), "{what}: gone");
+    }
+}
+
+/// A folder that comes where the commit writes a file stops the reset, which says where the files are.
+#[test]
+fn reset_hard__a_folder_that_came_meanwhile_stops_it() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = changed_files();
+    std::fs::remove_file(repo.0.join("b.txt")).expect("delete");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    let editor = saves(&repo, "m/0002", "b.txt/in", SAVED);
+    let error = ops::hard_reset(repo.root(), &head)
+        .expect_err("stopped")
+        .to_string();
+    editor.join().expect("the save");
+    assert!(
+        error.contains("'b.txt/' came where the commit writes"),
+        "{error}"
+    );
+    assert!(
+        error.contains("already"),
+        "it says where the others are: {error}"
+    );
+    assert_eq!(repo.read("b.txt/in").as_deref(), Some(SAVED));
+}
+
 /// Nothing is taken for a save where the commit has a folder and this branch a file, or the reverse, or where
 /// something stands that git leaves.
 #[test]
@@ -405,7 +485,6 @@ fn reset_hard__a_staged_change_put_back_by_hand_is_no_save() {
     );
 }
 
-/// Nothing is saved meanwhile: nothing is said, whatever the plan left as it was on purpose.
 /// A file put meanwhile where the folder of a deleted one goes, or in an empty folder where one goes.
 #[test]
 fn changes_discard_all__keeps_what_came_where_a_deleted_file_goes() {
@@ -435,6 +514,34 @@ fn changes_discard_all__keeps_what_came_where_a_deleted_file_goes() {
     }
 }
 
+/// So when several files are restored from a commit.
+#[test]
+fn changes_restore_file__keeps_what_came_where_a_deleted_file_goes() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for (folder, to) in [(false, "d"), (true, "b.txt/in")] {
+        let repo = changed_files();
+        let mut rows: Vec<String> = (0..MANY).map(|n| format!("m/{n:04}")).collect();
+        if folder {
+            std::fs::remove_file(repo.0.join("b.txt")).expect("delete");
+            std::fs::create_dir(repo.0.join("b.txt")).expect("a folder there");
+            rows.push("b.txt".into());
+        } else {
+            std::fs::remove_dir_all(repo.0.join("d")).expect("delete");
+            rows.push("d/c.txt".into());
+        }
+        let mine = format!("{SAVED}restore {to}\n");
+        let editor = saves(&repo, "m/0002", to, &mine);
+        let done = ops::restore_files_from(repo.root(), "HEAD", &rows, true);
+        editor.join().expect("the save");
+        assert!(
+            repo.read(to).as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
+            "{to}: gone, {done:?}"
+        );
+    }
+}
+
+/// Nothing is saved meanwhile: nothing is said, whatever the plan left as it was on purpose.
 #[test]
 fn changes_discard_all__says_nothing_of_a_save_when_there_is_none() {
     let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());

@@ -85,9 +85,11 @@ what no commit holds goes to the system's bin first.
   first command.
 - **Plan**: with files for the bin, git's own check, which changes nothing (`git read-tree -n --reset -u <commit>`); the
   files named move to the bin (with `ctrlgit.discard.moveToTrash`), then `git -c submodule.recurse=false reset --hard -q
-  <commit>`. In between, once the bin took them, one `git diff --name-only` and a `stat` of what it does not list (the
+  <commit>`. In between, with the bin on, one `git diff --name-only` and a `stat` of what it does not list (the
   files the commit has and the index does not, those marked Assume Unchanged) find what was saved meanwhile, which goes
-  to the bin too, before git writes over it; a folder that came where the commit has a file stops the reset there.
+  to the bin too, before git writes over it; a folder that came where the commit has a file, or a
+  file where it has a folder, stops the reset there: *Nothing was reset: 'b.txt/' came where the commit writes while the
+  reset was being prepared. Move it away, or reset again to see what would go.*, and where the files the bin took are.
 - **Thread**: *background*: the read and the reset each on a thread; the window keeps drawing.
 - **Danger**: Destructive, because uncommitted changes are thrown away: asked with `ctrlgit.confirm.hardReset`
   (default on). With the question off, a reset that would throw away anything no commit holds is refused, and one that
@@ -138,6 +140,8 @@ what no commit holds goes to the system's bin first.
   `crates/ctrlgit-core/tests/saved_meanwhile.rs::reset_hard__a_file_saved_meanwhile_goes_to_the_bin_too`,
   `saved_meanwhile.rs::reset_hard__a_file_saved_while_the_plan_reads_is_kept`,
   `saved_meanwhile.rs::reset_hard__a_file_that_becomes_a_folder_is_no_save`,
+  `saved_meanwhile.rs::reset_hard__a_folder_that_came_meanwhile_stops_it`,
+  `saved_meanwhile.rs::reset_hard__a_file_in_place_of_a_folder_goes_to_the_bin`,
   `saved_meanwhile.rs::reset_hard__a_staged_change_put_back_by_hand_is_no_save`.
 
 Acceptance:

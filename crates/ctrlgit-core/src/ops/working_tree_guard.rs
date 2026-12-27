@@ -1046,28 +1046,7 @@ impl<'r> Guard<'r> {
         }
         let root = self.root;
         let there = |path: &str| std::fs::symlink_metadata(Path::new(root).join(path)).is_ok();
-        let deleted: HashSet<&str> = self.deleted.iter().map(String::as_str).collect();
-        // Taken by the bin, and there again. One the discard deletes stays anyway: git cleans nothing
-        // after the bin.
-        let mut saved: Vec<String> = self
-            .to_bin
-            .iter()
-            .filter(|path| !deleted.contains(path.as_str()) && there(path))
-            .cloned()
-            .collect();
-        let taken: HashSet<&String> = self.to_bin.iter().collect();
-        saved.extend(
-            self.before
-                .iter()
-                .filter(|(path, _)| !taken.contains(path))
-                .filter(|(path, before)| {
-                    // A folder the bin took files of is no save.
-                    let now = stamp_at(root, path);
-                    let folder = |at: &Option<FileStamp>| at.is_some_and(|(_, folder)| folder);
-                    now.is_some() && now != **before && !(folder(&now) && folder(before))
-                })
-                .map(|(path, _)| path.clone()),
-        );
+        let mut saved: Vec<String> = Vec::new();
         let folders: Vec<String> = pathspecs
             .iter()
             .filter(|pathspec| self.covers_others(pathspec))
@@ -1098,6 +1077,29 @@ impl<'r> Guard<'r> {
                 }
             }
         }
+        let deleted: HashSet<&str> = self.deleted.iter().map(String::as_str).collect();
+        // Taken by the bin, and there again. One the discard deletes stays anyway: git cleans nothing
+        // after the bin.
+        // After git's own look, which takes the longest.
+        saved.extend(
+            self.to_bin
+                .iter()
+                .filter(|path| !deleted.contains(path.as_str()) && there(path))
+                .cloned(),
+        );
+        let taken: HashSet<&String> = self.to_bin.iter().collect();
+        saved.extend(
+            self.before
+                .iter()
+                .filter(|(path, _)| !taken.contains(path))
+                .filter(|(path, before)| {
+                    // A folder the bin took files of is no save.
+                    let now = stamp_at(root, path);
+                    let folder = |at: &Option<FileStamp>| at.is_some_and(|(_, folder)| folder);
+                    now.is_some() && now != **before && !(folder(&now) && folder(before))
+                })
+                .map(|(path, _)| path.clone()),
+        );
         // Where a file read as deleted goes: a folder that holds something now, or a file in place of its
         // folder.
         let deleted_when_read: Vec<(&str, bool)> = self
@@ -1575,6 +1577,17 @@ impl<'r> Guard<'r> {
         }
         let files: Vec<(&str, bool)> = paths.iter().map(|path| (path.as_str(), false)).collect();
         let ways = in_the_way(self.root, &files);
+        // Those that are not there, or where an empty folder is: what comes there is a save.
+        self.deleted_when_read = paths
+            .iter()
+            .filter(|path| match stamp_at(self.root, path) {
+                None => true,
+                Some((_, folder)) => {
+                    folder && !holds_anything_but_folders(&Path::new(self.root).join(path))
+                }
+            })
+            .cloned()
+            .collect();
         let folders: Vec<String> = ways
             .iter()
             .filter_map(|way| match way {
@@ -2481,8 +2494,8 @@ struct WorktreeDiff {
     deleted: Vec<String>,
     /// In conflict.
     unmerged: Vec<String>,
-    /// Gitlinks (a submodule, an embedded repository) whose folder is a file or a link now: git
-    /// deletes it to make the folder (code review 2026-11-26, section 13, counter-review of 9a).
+    /// Gitlinks (a submodule, an embedded repository) whose folder is a file or a link now, or is gone with
+    /// one above it ([`in_the_way`] tells): git deletes it to make the folder (code review 2026-11-26, section 13, counter-review of 9a).
     gitlinks_in_the_way: Vec<String>,
     /// Gitlinks at another commit than `base` (of the index's, for one marked *Assume
     /// Unchanged*): never a change to restore (a checkout does not move a submodule), but a
@@ -2538,10 +2551,9 @@ fn worktree_diff(
             };
             let list = match status.chars().next() {
                 Some('U') => &mut diff.unmerged,
-                // A gitlink replaced by a file or a link.
-                _ if old == "160000" && new != "160000" && new != "000000" => {
-                    &mut diff.gitlinks_in_the_way
-                }
+                // A gitlink replaced by a file or a link, or whose folder is gone: a file may stand where a
+                // folder above it goes.
+                _ if old == "160000" && new != "160000" => &mut diff.gitlinks_in_the_way,
                 _ if old == "160000" && new == "160000" && !only_deleted => {
                     &mut diff.gitlinks_moved
                 }
@@ -6386,7 +6398,9 @@ impl Guard<'_> {
                 not_utf8 = Some(file.clone());
             }
             let Some(found) = meta(file) else {
-                // Not on disk: git writes the commit's version, or has nothing to delete.
+                // Not on disk: git writes the commit's version, over what stands where its folder goes, or
+                // has nothing to delete.
+                candidates.push((file.clone(), false));
                 continue;
             };
             if found.is_dir() {
@@ -6482,6 +6496,9 @@ impl Guard<'_> {
                 .filter(|path| !commit_has.contains_key(*path))
                 .map(|path| (path.clone(), false)),
         );
+        // Where the commit has nothing git writes nothing: what stands there stays.
+        candidates.retain(|(path, _)| !commit_lacks.contains(path));
+        self.stays_in_the_way.extend(commit_lacks.iter().cloned());
         candidates.sort();
         candidates.dedup();
         // The same for names that are not UTF-8: what stands there, and an untracked file.
