@@ -615,21 +615,14 @@ fn three_way_refusal(direct: AppError, three_way: AppError) -> AppError {
     AppError::GitError(said)
 }
 
-/// Refuses the 3-way merge after `git apply` stopped at a file that is there and not tracked (`direct`):
-/// it would write over that file where the patch renames another one there, and say that it applied
-/// (PICKAPPLY-4 of the search for lost work). A file git tracks is merged. One `git ls-files`, only
-/// after such an error.
-fn refuse_over_an_untracked_file(root: &str, direct: &AppError) -> AppResult<()> {
-    let said = git_message(direct);
-    let there: Vec<String> = said
-        .lines()
-        .filter_map(|line| {
-            line.trim()
-                .strip_prefix("error: ")
-                .unwrap_or(line.trim())
-                .split_once(": already exists in working")
-                .map(|(path, _)| path.to_string())
-        })
+/// Refuses the 3-way merge of a patch that writes where a file is that git does not track: it would write over
+/// it, and say that it applied, where the patch renames another one there (PICKAPPLY-4 of the search for lost
+/// work), also when the user renamed it by hand first. A file git tracks is merged. One `git ls-files`, only
+/// with a file there.
+fn refuse_over_an_untracked_file(root: &str, patch: &Path) -> AppResult<()> {
+    let there: Vec<String> = crate::over_repositories::written_by_a_patch(&std::fs::read(patch)?)
+        .into_iter()
+        .filter(|path| std::fs::symlink_metadata(Path::new(root).join(path)).is_ok())
         .collect();
     let mut tracked = std::collections::HashSet::new();
     for batch in super::index::command_line_batches(&super::index::literal_pathspecs(&there)) {
@@ -721,7 +714,7 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
     if !how.three_way {
         return Err(direct);
     }
-    refuse_over_an_untracked_file(root, &direct)?;
+    refuse_over_an_untracked_file(root, &patch)?;
     // In the index alone: `git apply --check --3way` puts back on disk a file deleted or renamed by hand
     // (PICKAPPLY-X1 of the search for lost work). What it says of the files first is read apart.
     let touched: Vec<String> = super::held_files::paths_of(&std::fs::read(&patch)?)
@@ -730,9 +723,18 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
         .collect();
     let mut changed = Vec::new();
     for batch in super::index::command_line_batches(&super::index::literal_pathspecs(&touched)) {
-        let mut args = vec!["diff-files", "--name-only", "-z", "--diff-filter=MT", "--"];
+        let mut args = vec!["diff-files", "--name-only", "-z", "--diff-filter=AMT", "--"];
         args.extend(batch.iter().map(String::as_str));
         changed.extend(super::index::nul_separated(&git_exec(root, &args)?));
+    }
+    // Those marked *Assume Unchanged* or *Skip Worktree*, which git compares too as it applies.
+    let (assumed, skipped) = super::working_tree_guard::locally_marked_files(root)?;
+    if touched
+        .iter()
+        .any(|path| assumed.contains(path) || skipped.contains(path))
+    {
+        let marked = super::working_tree_guard::marked_with_changes_on_disk(root)?;
+        changed.extend(marked.into_iter().filter(|path| touched.contains(path)));
     }
     if !changed.is_empty() {
         let said: Vec<String> = changed
@@ -828,7 +830,7 @@ pub fn apply_patch(
     if !three_way {
         return Err(direct);
     }
-    refuse_over_an_untracked_file(root, &direct)?;
+    refuse_over_an_untracked_file(root, &patch)?;
     // `--3way` reports "Applied patch to 'x' cleanly." on stderr: only the exit status fails.
     // The 3-way merge works in the index: what it applies is staged, `index` or not.
     let staged = if index {

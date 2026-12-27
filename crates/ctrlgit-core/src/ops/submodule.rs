@@ -268,8 +268,8 @@ impl<'a> Look<'a> {
             _ => ("are", "them"),
         };
         Some(format!(
-            "{} {is} changed in a submodule that git moves too (submodule.recurse is on), and git \
-             would write over {it}. Commit, stash or discard {it} in the submodule first, then try \
+            "{} {is} changed, or not tracked, in a submodule that git moves too (submodule.recurse is \
+             on), and git would write over {it}. Commit, stash or discard {it} in the submodule first, then try \
              again.",
             super::working_tree_guard::quoted_names(&names)
         ))
@@ -278,9 +278,16 @@ impl<'a> Look<'a> {
     /// Takes note of the changes to tracked files in the submodule checked out at `sub`, shown as
     /// `shown`, and in those inside it: staged or not, and in a file marked *Assume Unchanged*. git
     /// (2.39 to 2.56) writes over most of them without a word where it moves the submodule, or one
-    /// inside a submodule it takes away; it leaves the untracked and the ignored ones. One `git
-    /// status` and one `git ls-files -v` in each.
-    fn note_changes(&mut self, sub: &str, shown: &str, depth: usize) -> AppResult<()> {
+    /// inside a submodule it takes away; and, as silently, over an untracked file where `to`, the commit it
+    /// moves the submodule to, has one. The others stay, and an ignored one is written over as in every
+    /// checkout. One `git status`, one `git ls-files -v` and one `git diff-tree` in each.
+    fn note_changes(
+        &mut self,
+        sub: &str,
+        shown: &str,
+        to: Option<&str>,
+        depth: usize,
+    ) -> AppResult<()> {
         self.may_run_git_in(shown)?;
         let listed = git_exec(
             sub,
@@ -299,6 +306,13 @@ impl<'a> Look<'a> {
             .map(str::to_string)
             .collect();
         changed.extend(super::working_tree_guard::marked_with_changes_on_disk(sub)?);
+        if let Some(to) = to
+            && self.is_here(sub, shown, to)?
+        {
+            changed.extend(super::sparse::untracked_where_another_commit_writes(
+                sub, to,
+            )?);
+        }
         changed.sort();
         changed.dedup();
         self.changes
@@ -310,6 +324,7 @@ impl<'a> Look<'a> {
                     self.note_changes(
                         &folder.to_string_lossy(),
                         &format!("{shown}/{path}"),
+                        None,
                         depth + 1,
                     )?;
                 }
@@ -351,6 +366,26 @@ impl<'a> Look<'a> {
         if seen == Seen::NotInside {
             self.seen = seen;
         }
+        // A gitlink staged here that the commit has as `HEAD` does stays staged: git moves no submodule for
+        // it.
+        let mut indexed = indexed;
+        if matches!(self.by, Mover::Checkout) && read && depth == 0 {
+            let another = |(path, id): &(String, String)| {
+                tree.iter()
+                    .find(|(other, _)| other == path)
+                    .map(|(_, id)| id)
+                    != Some(id)
+            };
+            if indexed.iter().any(another) {
+                let head = tree_gitlinks(root, "HEAD").unwrap_or_default();
+                indexed.retain(|link| {
+                    !another(link)
+                        || !tree
+                            .iter()
+                            .any(|kept| kept.0 == link.0 && head.contains(kept))
+                });
+            }
+        }
         if matches!(self.by, Mover::Checkout) && read {
             // Those whose gitlink changes or goes.
             let stays: std::collections::HashSet<(&str, &str)> = tree
@@ -365,9 +400,11 @@ impl<'a> Look<'a> {
                     && taken(path)
                     && folder.join(".git").exists()
                 {
+                    let to = tree.iter().find(|(other, _)| other == path);
                     self.note_changes(
                         &folder.to_string_lossy(),
                         &format!("{prefix}{path}"),
+                        to.map(|(_, id)| id.as_str()),
                         depth,
                     )?;
                 }

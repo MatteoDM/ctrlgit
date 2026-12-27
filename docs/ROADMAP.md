@@ -520,12 +520,22 @@ Tra parentesi, i client che ce l'hanno.
   - *Stash Staged Changes Only* in un file di 300 000 righe con 10 000 modifiche in stage e altrettante no: circa 8 s, sul thread del
     lavoro. **Fatto quando** è sotto 2 s. **S–M**.
 - [ ] **I resti della fase 5 della 0.36** (trovati lavorando il 27/12/2026, nessuno corretto):
-  - in uno sparse checkout, una serie di commit (rebase, cherry-pick di più commit, *Apply as Commit*) dove uno rinomina la cartella
-    di un file non tracciato: se la rinomina arriva con la serie git può scriverci sopra (**perde lavoro**, letto, non provato), se
-    l'ha fatta il ramo attuale CtrlGit rifiuta senza motivo (3 casi su 4 294 generati). **Fatto quando** la serie è seguita con
-    `git merge-tree`, commit per commit, senza rallentare un rebase lungo. **S–M**;
+  - in uno sparse checkout, una serie di oltre 50 commit, o con un git prima della 2.45, dove uno rinomina la cartella di un file
+    non tracciato: git può scriverci sopra (**perde lavoro**). Fino a 50 commit la serie è seguita con `git merge-tree`. **Fatto
+    quando** lo è tutta, senza rallentare un rebase lungo. **S–M**;
+  - nello stesso caso, un file ignorato che un commit della serie smette di ignorare, e uno con un nome non UTF-8 (Linux): git ci
+    scrive sopra (**perde lavoro**, provati, rari). **Fatto quando** sono rifiutati. **S–M**;
+  - annullando un clone, un file messo a mano con lo stesso nome di uno del commit, prima che git lo scriva, è tolto con gli altri
+    (**perde lavoro**, provato, molto raro). **Fatto quando** resta. **S**;
   - accendere lo sparse checkout toglie il segno *Skip Worktree* ai file delle cartelle tenute, senza dirlo: le modifiche restano,
     ma *Stage all* le prende. **Fatto quando** è detto alla fine. **S**;
+  - con `submodule.recurse`, un file *Skip Worktree* cambiato, o solo cancellato, dentro il sottomodulo che si sposta: il checkout è
+    rifiutato anche se git lo lascerebbe com'è. Niente è perso. **Fatto quando** passa. **S**;
+  - con `core.protectNTFS` spento *Stash* rifiuta ancora `git~1`, che git allora accetta. **Fatto quando** la guarda. **S**;
+  - *Prune LFS Cache* con il server che non risponde non cancella niente, ma dice solo che ha finito. **Fatto quando** dice che
+    non ha avuto risposta. **S**;
+  - due repository che tengono i file LFS nella stessa cartella (l'opzione *storage* di Git LFS): la pulizia di uno può toccare i file che solo l'altro usa; ciò che il server non ha
+    resta (letto, non provato). **Fatto quando** è rifiutata o li conta. **S**;
   - CINQUEB-3 e CINQUEB-4: nelle loro voci, più sotto.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede

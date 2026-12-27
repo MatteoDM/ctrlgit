@@ -264,7 +264,8 @@ staged stays staged.
   `ops/working_tree_guard.rs::changes_discard_all__a_bin_that_stops_inside_a_folder_names_what_it_took`,
   `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__a_file_added_with_no_content_goes_whole`,
   `crates/ctrlgit-core/tests/names_alike.rs::changes_discard__two_files_told_apart_by_case_stay_two`,
-  `names_alike.rs::changes_discard__a_name_windows_reads_as_another_is_refused`.
+  `names_alike.rs::changes_discard__a_name_windows_reads_as_another_is_refused`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard__keeps_a_deleted_or_clean_file_saved_meanwhile`.
 
 Acceptance:
 
@@ -661,7 +662,8 @@ Brings one file back as a commit, its parent, a branch or a tag has it, staged a
   `app/e2e_tests/restore.rs::changes_restore_file__e2e_a_folder_restored_names_what_stands_where_a_file_goes`,
   `app/e2e_tests/restore.rs::changes_restore_file__e2e_a_file_saved_while_the_restore_waits_is_kept`,
   `crates/ctrlgit-core/tests/names_alike.rs::changes_restore_file__a_name_of_another_case_asks_about_the_file_it_replaces`,
-  `names_alike.rs::changes_restore_file__both_names_of_a_case_only_rename_leave_the_file`.
+  `names_alike.rs::changes_restore_file__both_names_of_a_case_only_rename_leave_the_file`,
+  `names_alike.rs::changes_restore_file__a_file_of_another_case_where_the_folder_goes_is_asked_about`.
 
 Acceptance:
 

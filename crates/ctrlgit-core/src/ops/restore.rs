@@ -51,9 +51,6 @@ fn entry_at(root: &str, rev: &str, path: &str) -> AppResult<Option<(String, Stri
 /// Where the disk ignores case, a file that has another case of a path is that path's, and is named as
 /// git lists it ([`super::letter_case::other_names`]).
 pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
-    let mut paths = paths.to_vec();
-    paths.extend(super::letter_case::other_names(root, &paths)?);
-    let paths = &paths[..];
     let files: Vec<(&str, bool)> = paths.iter().map(|path| (path.as_str(), false)).collect();
     let in_the_way: Vec<String> = super::working_tree_guard::in_the_way(root, &files)
         .into_iter()
@@ -62,6 +59,11 @@ pub fn uncommitted_paths(root: &str, paths: &[String]) -> AppResult<Vec<String>>
             super::working_tree_guard::InTheWay::Folder { .. } => None,
         })
         .collect();
+    let mut in_the_way = in_the_way;
+    in_the_way.extend(super::letter_case::other_names(root, &in_the_way)?);
+    let mut paths = paths.to_vec();
+    paths.extend(super::letter_case::other_names(root, &paths)?);
+    let paths = &paths[..];
     let pathspecs: Vec<String> = paths
         .iter()
         .chain(&in_the_way)
@@ -277,13 +279,18 @@ fn put_back_from(
     if saved.is_empty() {
         return Ok(());
     }
-    let (was, it, versions) = match saved.len() {
-        1 => ("was", "it is", "The version before is"),
-        _ => ("were", "they are", "The versions before are"),
+    let (was, it) = match saved.len() {
+        1 => ("was", "it is"),
+        _ => ("were", "they are"),
     };
     let bin = crate::trash::bin_name();
+    let versions = match saved.iter().filter(|path| guard.bins(path)).count() {
+        0 => String::new(),
+        1 => format!(" The version before is in the {bin}."),
+        _ => format!(" The versions before are in the {bin}."),
+    };
     Err(AppError::PartlyDone(format!(
-        "{} {was} saved while the {bin} took the file, so {it} left as saved. {versions} in the {bin}.",
+        "{} {was} saved while the {bin} took the files, so {it} left as saved.{versions}",
         super::working_tree_guard::quoted_names(&saved)
     )))
 }

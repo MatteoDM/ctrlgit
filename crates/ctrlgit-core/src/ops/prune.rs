@@ -26,9 +26,14 @@ pub(crate) struct RemoteFetch {
 }
 
 impl RemoteFetch {
-    /// Whether all it writes is under `refs/remotes/`.
+    /// Whether all it writes is under `refs/remotes/`. Not known of one whose name is not UTF-8.
     fn only_remote_branches(&self) -> bool {
-        self.specs.iter().all(|spec| writes_remote_branches(spec))
+        self.name_is_whole() && self.specs.iter().all(|spec| writes_remote_branches(spec))
+    }
+
+    /// Whether its name is the one git has: read in process, one that is not UTF-8 has `\u{FFFD}` in it.
+    fn name_is_whole(&self) -> bool {
+        !self.name.contains('\u{FFFD}')
     }
 }
 
@@ -63,6 +68,10 @@ impl Pruning {
         let Some(remotes) = remotes(root, &[], only) else {
             return Self::default();
         };
+        // The one named is not there: git may take another, which this knows nothing of.
+        if only.is_some() && remotes.is_empty() {
+            return Self::default();
+        }
         let asked = Self::decided(&remotes, auto, false);
         // git goes into the submodules by itself in a repository the user trusts, and takes these
         // along: each has remotes of its own.
@@ -104,7 +113,7 @@ impl Pruning {
         let never =
             |remote: &RemoteFetch| unasked && remote.prunes && !remote.only_remote_branches();
         // A `-c` ends its key at the first `=`.
-        let named = |remote: &RemoteFetch| !remote.name.contains('=');
+        let named = |remote: &RemoteFetch| !remote.name.contains('=') && remote.name_is_whole();
         let tags_too = |remote: &RemoteFetch| ours(remote) && remote.prunes_tags;
         if remotes
             .iter()
@@ -278,6 +287,14 @@ fn prunes_only_remote_branches(config: &Path) -> bool {
         if lower.starts_with("[include") || lower.starts_with("prunetags") {
             return false;
         }
+        // `[remote "x"] fetch = …`, all on one line.
+        let line = match line.split_once(']') {
+            Some((section, rest)) if section.starts_with('[') => rest.trim(),
+            _ => line,
+        };
+        if line.to_ascii_lowercase().starts_with("prunetags") {
+            return false;
+        }
         match line.split_once('=') {
             Some((key, spec)) if key.trim().eq_ignore_ascii_case("fetch") => {
                 writes_remote_branches(spec.trim().trim_matches('"'))
@@ -314,7 +331,8 @@ pub(super) fn stale_branches(root: &str, names: &[&str]) -> AppResult<String> {
         out = git_exec(root, &[&["remote", "prune"][..], &plain].concat())?;
     }
     for remote in names.iter().filter_map(writes_more) {
-        // git prunes by the refspecs named, and by nothing else.
+        // git prunes by the refspecs named, and by nothing else. `--refmap=`: without it git also writes
+        // what the settings fetch besides, and moved a branch of this repository back to the remote's.
         let specs: Vec<&str> = remote
             .specs
             .iter()
@@ -331,6 +349,7 @@ pub(super) fn stale_branches(root: &str, names: &[&str]) -> AppResult<String> {
             "--no-tags",
             "--no-recurse-submodules",
             "--no-write-fetch-head",
+            "--refmap=",
             &remote.name,
         ];
         let command = [&command[..], &specs].concat();
@@ -394,6 +413,39 @@ mod tests {
             asked(&[remote("origin", &[BRANCHES], true, true)]),
             "fetch --prune"
         );
+    }
+
+    /// A name that is not UTF-8 is not the one git has: what it fetches is not known.
+    #[test]
+    fn sync_background_fetch__a_remote_whose_name_is_not_utf8_prunes_nothing() {
+        let odd = |prunes| [remote("or\u{FFFD}gin", &[], prunes, false)];
+        assert_eq!(said(Pruning::decided(&odd(false), true, true)), "fetch");
+        assert_eq!(
+            said(Pruning::decided(&odd(true), true, true)),
+            "fetch --no-prune"
+        );
+    }
+
+    /// git reads a section and its first setting on one line too.
+    #[test]
+    fn sync_fetch__a_submodules_settings_on_one_line_are_read() {
+        let file = std::env::temp_dir().join(format!("ctrlgit_one_line_{}", std::process::id()));
+        for (line, keeps) in [
+            ("[remote \"a\"] fetch = +refs/tags/*:refs/tags/*", false),
+            ("[fetch] pruneTags = true", false),
+            (
+                "[remote \"a]b\"]\n\tfetch = +refs/heads/*:refs/remotes/a/*",
+                true,
+            ),
+            (
+                "[remote \"a\"] fetch = +refs/heads/*:refs/remotes/a/*",
+                true,
+            ),
+        ] {
+            std::fs::write(&file, format!("{line}\n")).unwrap();
+            assert_eq!(prunes_only_remote_branches(&file), keeps, "{line}");
+        }
+        std::fs::remove_file(&file).unwrap();
     }
 
     #[test]

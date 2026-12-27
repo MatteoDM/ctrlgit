@@ -47,8 +47,8 @@ commits it with its author and message (`git am`).
   then stage the files.*; *Patch committed from <path>*; *Nothing was applied from <path>: the files already have its
   changes (it applies in reverse)*; *Nothing was committed from <path>: the patch's changes are already in this branch
   (git: No changes -- Patch already applied)*.
-- **Refuses**: a file that is there and not tracked where the patch writes one (it renames another there), which the 3-way
-  merge would write over: *Nothing was applied: 'g.txt' is there and not tracked, and the patch writes a file in its
+- **Refuses**: a file that is there and not tracked where the patch writes one (it renames another there, renamed by hand
+  already or not), which the 3-way merge would write over: *Nothing was applied: 'g.txt' is there and not tracked, and the patch writes a file in its
   place. Move it away, or commit it, then apply the patch again.* Also: when git fails once it has begun to write (a file another program holds open, a full disk, a filter that
   fails), every file goes back and the new ones git made go: *Nothing was applied, and every file is as it was. <git's
   error>*, and the 3-way merge is not tried. "Failed to apply patch: …", among them "This patch has no author or commit message: it is a plain diff
@@ -76,7 +76,8 @@ commits it with its author and message (`git am`).
   `crates/ctrlgit-core/tests/operation_in_progress.rs::patch_apply__as_a_commit_is_refused_over_a_changed_file_it_touches`,
   `app/e2e_tests/stopped_operation.rs::patch_apply__e2e_a_patch_git_could_not_apply_is_never_said_resolved`,
   `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::patch_apply__no_three_way_over_an_untracked_file`,
-  `sparse_writes_over_nothing.rs::patch_apply__still_merges_over_a_tracked_file`.
+  `sparse_writes_over_nothing.rs::patch_apply__still_merges_over_a_tracked_file`,
+  `sparse_writes_over_nothing.rs::patch_apply__no_three_way_over_a_file_renamed_by_hand`.
 
 Acceptance:
 
@@ -113,7 +114,8 @@ Says what applying the patch would do, with the choices of the dialog, without c
 - **Tested by**: `ctrlgit-core/tests/patch_files.rs::the_check_says_what_apply_would_do_with_the_same_choices`,
   `ctrlgit-core/tests/patch_files.rs::a_patch_already_applied_is_said_so_where_it_would_be_applied`,
   `ctrlgit-ui/src/app/e2e_tests/dialogs.rs::e2e_a_patch_test_answered_under_quit_is_not_lost`,
-  `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::patch_check__puts_back_no_file_deleted_by_hand`.
+  `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::patch_check__puts_back_no_file_deleted_by_hand`,
+  `sparse_writes_over_nothing.rs::patch_check__says_what_stops_the_merge`.
 
 Acceptance:
 

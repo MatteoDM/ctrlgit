@@ -179,6 +179,47 @@ fn changes_restore_file__a_name_of_another_case_asks_about_the_file_it_replaces(
     }
 }
 
+/// A file where a folder of the path goes, under another case, is asked about and goes to the bin too; and
+/// the disk is what counts, not `core.ignoreCase`.
+#[test]
+fn changes_restore_file__a_file_of_another_case_where_the_folder_goes_is_asked_about() {
+    let _bin = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for (tracked, setting) in [
+        (false, None),
+        (true, None),
+        (false, Some("false")),
+        (true, Some("true")),
+    ] {
+        let repo = Repo::new();
+        let one_file = repo.ignores_case();
+        repo.write("Foo/x", "one\n");
+        let before = repo.commit("one");
+        repo.git(&["rm", "-q", "Foo/x"]);
+        repo.write("other", "other\n");
+        if tracked {
+            repo.write("foo", "old\n");
+        }
+        repo.commit("two");
+        if let Some(setting) = setting {
+            repo.git(&["config", "core.ignorecase", setting]);
+        }
+        let work = format!("work, {tracked} {setting:?}\n");
+        repo.write("foo", &work);
+        let asked = ops::uncommitted_paths(repo.root(), &names(&["Foo/x"])).expect("read");
+        let done = ops::restore_file_known(repo.root(), &before, "Foo/x", false, None)
+            .unwrap_or_else(|error| panic!("{tracked} {setting:?}: {error}"));
+        assert_eq!(repo.read("Foo/x").as_deref(), Some("one\n"));
+        if one_file {
+            assert_eq!(asked, names(&["foo"]), "{tracked} {setting:?}");
+            assert!(done.binned && bin_holds(&work), "{tracked} {setting:?}");
+        } else {
+            assert!(asked.is_empty(), "{asked:?}");
+            assert_eq!(repo.read("foo").as_deref(), Some(work.as_str()));
+        }
+    }
+}
+
 /// Restoring both sides of such a rename leaves the file on disk, not deleted under its new name.
 #[test]
 fn changes_restore_file__both_names_of_a_case_only_rename_leave_the_file() {
@@ -284,6 +325,12 @@ fn branch_create__a_name_of_another_case_is_refused_where_the_disk_ignores_it() 
     repo.commit("two");
     let root = repo.root();
     let tree = repo.0.with_extension("linked");
+    // The disk is asked, not the setting, which another machine may have written.
+    repo.git(&[
+        "config",
+        "core.ignorecase",
+        if one_file { "false" } else { "true" },
+    ]);
     let refs = repo.git(&["for-each-ref"]);
     let refused = |what: &str, done: ctrlgit_core::AppResult<()>, twin: &str| {
         let Err(error) = done else {

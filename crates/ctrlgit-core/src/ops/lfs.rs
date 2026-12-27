@@ -568,13 +568,16 @@ pub fn lfs_prune(root: &str, keep_days: u32, unasked: bool) -> AppResult<String>
         )));
     }
     let env = git_exec(root, &["lfs", "env"])?;
-    let setting = |key: &str| {
-        git_exec(root, &["config", "--get-regexp", key])
+    let setting = |args: &[&str]| {
+        git_exec(root, &[&["config"], args].concat())
             .ok()
-            .and_then(|found| Some(found.lines().next()?.split_once(' ')?.1.to_string()))
+            .map(|value| value.trim().to_string())
+            .filter(|value| !value.is_empty())
     };
-    let remote = setting(r"^lfs\.pruneremotetocheck$").unwrap_or_else(|| "origin".to_string());
-    let agent = setting(r"^lfs\.(.*\.)?standalonetransferagent$");
+    let remote = setting(&["--get", "lfs.pruneremotetocheck"]).unwrap_or_else(|| "origin".into());
+    // The agent of the address asked: `lfs.<url>.standalonetransferagent` may be another server's.
+    let agent = lfs_address(&env, &remote)
+        .and_then(|url| setting(&["--get-urlmatch", "lfs.standalonetransferagent", url]));
     if let Some(why) = why_no_server_answers(&env, &remote, agent.as_deref()) {
         return Err(AppError::Refused(format!("Nothing was pruned: {why}")));
     }
@@ -598,6 +601,18 @@ pub fn lfs_prune(root: &str, keep_days: u32, unasked: bool) -> AppResult<String>
     } else {
         git_exec(root, &args)
     }
+}
+
+/// Where the files of `remote` are kept, as `git lfs env` prints it.
+fn lfs_address<'a>(env: &'a str, remote: &str) -> Option<&'a str> {
+    let endpoint = |name: &str| {
+        env.lines()
+            .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('='))
+            .map(|address| address.split(" (auth=").next().unwrap_or(address).trim())
+    };
+    endpoint(&format!("Endpoint ({remote})"))
+        .or_else(|| endpoint("Endpoint"))
+        .filter(|address| !address.is_empty())
 }
 
 /// Why a prune can't ask a server for each object before it deletes it, from what `git lfs env` prints,
@@ -624,11 +639,7 @@ fn why_no_server_answers(env: &str, remote: &str, agent: Option<&str>) -> Option
              here{this}."
         ));
     }
-    let endpoint = |name: &str| {
-        env.lines()
-            .find_map(|line| line.trim().strip_prefix(name)?.strip_prefix('='))
-    };
-    let address = endpoint(&format!("Endpoint ({remote})")).or_else(|| endpoint("Endpoint"));
+    let address = lfs_address(env, remote);
     let on_disk = address.is_some_and(|address| {
         !["http://", "https://", "ssh://"]
             .iter()
@@ -646,7 +657,7 @@ fn why_no_server_answers(env: &str, remote: &str, agent: Option<&str>) -> Option
              checking that it has them."
         ));
     }
-    if address.is_none_or(str::is_empty) {
+    if address.is_none() {
         return Some(format!(
             "no Git LFS server is known for '{remote}', so nothing can say which files it has."
         ));

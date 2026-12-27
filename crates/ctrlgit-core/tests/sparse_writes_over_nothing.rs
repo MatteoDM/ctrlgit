@@ -196,8 +196,8 @@ impl Dice {
     }
 }
 
-const FILES: [&str; 7] = [
-    "in/a", "in/b", "in/d/x", "in/d/y", "in/new", "moved/x", "top",
+const FILES: [&str; 9] = [
+    "in/a", "in/b", "in/d/x", "in/d/y", "in/new", "moved/x", "top", "out/o", "out/n",
 ];
 
 /// One commit of a branch: a file written, taken away, a folder renamed, a file made a folder.
@@ -253,7 +253,8 @@ fn two_alike(area: &Path, seed: u64, action: &str) -> Option<(PathBuf, PathBuf, 
     }
     prepare(&made, action);
     let file = dice.one(&[
-        "in/a", "in/b", "in/d/x", "in/new", "moved/x", "moved", "in/d", "in/new/n",
+        "in/a", "in/b", "in/d/x", "in/new", "moved/x", "moved", "in/d", "in/new/n", "out/o",
+        "out/n",
     ]);
     let tracked = git(&made, &["ls-files"]);
     let meets = |tracked: &str| {
@@ -298,6 +299,8 @@ fn merge_into_current__in_a_sparse_checkout_loses_and_refuses_what_git_does_else
         Some(seed) => seed..seed + 1,
         None => 1..1 + cases * 3,
     };
+    let follows = ops::git_version(&std::env::temp_dir().to_string_lossy())
+        .is_some_and(|(major, minor, _)| (major, minor) >= (2, 45));
     let (mut met, mut refused, mut wrong) = (0, 0, Vec::new());
     for action in ACTIONS {
         for seed in seeds.clone() {
@@ -319,10 +322,11 @@ fn merge_into_current__in_a_sparse_checkout_loses_and_refuses_what_git_does_else
             } else if !over(&elsewhere)
                 && over(&here)
                 && (elsewhere.is_ok() || !kept(&plain))
-                // Of a series every path its commits touch counts: one too many where `main` renamed the
-                // folder the file is in, which git follows (3 of 4 294 cases).
-                && !(git(&narrow, &["ls-tree", "-r", "--name-only", "main"]).contains("moved/")
-                    && matches!(action, "cherry-pick several" | "rebase" | "patch as commit"))
+                // Of the patches of a series every path they touch counts, and with a git before 2.45 of its
+                // commits: one too many where one brings the file and another takes it away, or where
+                // `main` renamed its folder.
+                && !(action == "patch as commit"
+                    || !follows && matches!(action, "cherry-pick several" | "rebase"))
             {
                 wrong.push(format!("REFUSED {}", case()));
             }
@@ -361,14 +365,24 @@ fn sync_pull__and_the_others_in_a_sparse_checkout_refuse_over_an_untracked_file(
                 commit(&repo, "main");
             }
             prepare(&repo, action);
+            let whole = area.0.join("whole");
+            copy_folder(&repo, &whole);
+            git(&whole, &["update-index", "-q", "--refresh"]);
             sparse(&repo);
-            write(&repo, "in/new", if same { "theirs\n" } else { MINE });
+            for copy in [&repo, &whole] {
+                write(copy, "in/new", if same { "theirs\n" } else { MINE });
+            }
             let done = run(&repo, action);
             if same {
-                // git itself refuses some with the same content too: never CtrlGit in its place.
+                // git itself refuses some with the same content too, nowhere else CtrlGit in its place.
                 assert!(
-                    read(&repo, "in/new").is_some() || done.is_ok(),
+                    done.is_ok() || run(&whole, action).is_err(),
                     "{action}: {done:?}"
+                );
+                assert_eq!(
+                    read(&repo, "in/new").as_deref(),
+                    Some("theirs\n"),
+                    "{action}"
                 );
                 continue;
             }
@@ -386,6 +400,62 @@ fn sync_pull__and_the_others_in_a_sparse_checkout_refuse_over_an_untracked_file(
             );
         }
     }
+}
+
+/// On a branch with no commit yet everything is new, and git writes over what is there.
+#[test]
+fn sync_pull__the_first_one_in_a_sparse_checkout_refuses_over_an_untracked_file() {
+    for action in ["merge", "fast-forward", "reset local", "pull merge"] {
+        let area = Area::new("unborn");
+        let made = area.0.join("made");
+        init(&made);
+        write(&made, "in/a", "theirs\n");
+        commit(&made, "one");
+        let repo = area.0.join("repo");
+        init(&repo);
+        git(
+            &repo,
+            &[
+                "fetch",
+                "-q",
+                text(&made),
+                "main:theirs",
+                "main:refs/remotes/origin/main",
+            ],
+        );
+        if action == "pull merge" {
+            git(&repo, &["remote", "add", "origin", text(&made)]);
+            git(&repo, &["config", "branch.main.remote", "origin"]);
+            git(&repo, &["config", "branch.main.merge", "refs/heads/main"]);
+        }
+        sparse(&repo);
+        write(&repo, "in/a", MINE);
+        let done = run(&repo, action);
+        assert_eq!(
+            read(&repo, "in/a").as_deref(),
+            Some(MINE),
+            "{action}: {done:?}"
+        );
+        done.expect_err(action);
+    }
+}
+
+/// git merges a stash into the index: a file taken out of it, and kept on disk, is not tracked there.
+#[test]
+fn stash_apply__in_a_sparse_checkout_refuses_over_a_file_taken_out_of_the_index() {
+    let area = Area::new("outofindex");
+    let repo = area.0.join("repo");
+    init(&repo);
+    write(&repo, "in/k", "one\ntwo\nthree\n");
+    commit(&repo, "base");
+    write(&repo, "in/k", "one\ntwo\nthree, stashed\n");
+    git(&repo, &["stash", "push", "-q"]);
+    sparse(&repo);
+    git(&repo, &["rm", "-q", "--cached", "in/k"]);
+    write(&repo, "in/k", MINE);
+    let done = run(&repo, "stash apply");
+    assert_eq!(read(&repo, "in/k").as_deref(), Some(MINE), "{done:?}");
+    done.expect_err("refused");
 }
 
 /// Turning the sparse checkout on: git takes the user's *Skip Worktree* for its own mark.
@@ -514,6 +584,49 @@ fn patch_apply__no_three_way_over_an_untracked_file() {
             .expect_err("the test says it too")
             .to_string();
         assert!(test.contains("'g.txt' is there and not tracked"), "{test}");
+    }
+}
+
+/// The file renamed by hand already, and changed: the patch does not find the old one, git merges it, and
+/// wrote over the new one.
+#[test]
+fn patch_apply__no_three_way_over_a_file_renamed_by_hand() {
+    let area = Area::new("byhandrename");
+    let (repo, patch) = renaming_patch(&area.0);
+    std::fs::rename(repo.join("f.txt"), repo.join("g.txt")).expect("rename");
+    write(&repo, "g.txt", MINE);
+    let tested = ops::check_patch(text(&repo), &patch, HOW).map_err(|error| error.to_string());
+    let applied =
+        ops::apply_patch(text(&repo), &patch, true, false).map_err(|error| error.to_string());
+    assert_eq!(read(&repo, "g.txt").as_deref(), Some(MINE), "{applied:?}");
+    for said in [tested, applied] {
+        let said = said.expect_err("refused");
+        assert!(said.contains("'g.txt' is there and not tracked"), "{said}");
+    }
+}
+
+/// What stops the merge is found by the test too: a file added with `git add -N`, and changes no list shows.
+#[test]
+fn patch_check__says_what_stops_the_merge() {
+    for (what, mark) in [
+        ("added", &["add", "-N", "f.txt"][..]),
+        ("assumed", &["update-index", "--assume-unchanged", "f.txt"]),
+    ] {
+        let area = Area::new("stops");
+        let (repo, patch) = renaming_patch(&area.0);
+        let text_there = read(&repo, "f.txt").expect("the file");
+        if what == "added" {
+            git(&repo, &["rm", "-q", "--cached", "f.txt"]);
+        }
+        git(&repo, mark);
+        write(&repo, "f.txt", &text_there.replace("\n3\n", "\ntre\n"));
+        let applied = ops::apply_patch(text(&repo), &patch, true, false);
+        let tested = ops::check_patch(text(&repo), &patch, HOW);
+        assert_eq!(
+            tested.is_ok(),
+            applied.is_ok(),
+            "{what}: {tested:?} / {applied:?}"
+        );
     }
 }
 

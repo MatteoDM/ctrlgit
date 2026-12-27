@@ -6,10 +6,11 @@
 //! through [`before`], which refuses it first, in the words git uses elsewhere. A checkout and `git reset
 //! --keep` are refused where they are asked for (`sparse::refuse_to_write_over_untracked`).
 //!
-//! What git would write is `git merge-tree`'s answer for a single merge, pick or stash: a file one side
-//! changed and the other took away, or one in a folder the other side renamed, is written too, though
-//! no commit adds it. For a series of commits it is every path they touch: a folder renamed on the way
-//! is not seen there. A file with the content git writes loses nothing, one git ignores is written over
+//! What git would write is `git merge-tree`'s answer, step by step, as far as the first conflict, where git
+//! stops: a file one side changed and the other took away, or one in a folder the other side renamed, is
+//! written too, though no commit adds it. Where `merge-tree` can't say (a git before 2.38, or before 2.45 for
+//! a series, and past [`FOLLOWED`] commits) it is every path the commits touch: a folder renamed on the way is
+//! not seen there. A file with the content git writes loses nothing, one git ignores is written over
 //! in every repository, and one out of the folders chosen stays, but in a conflict.
 //!
 //! Outside a sparse checkout nothing is read but the setting, in process.
@@ -32,7 +33,12 @@ pub(crate) fn before(
     if !is_followed(args, at) || !super::sparse::is_sparse(&top) {
         return Ok(());
     }
-    refuse(&top, &steps_of(root, args, at, stdin, edited))
+    // A stash is merged into the index, the rest into `HEAD`.
+    let ours = (args[at] == "stash")
+        .then(|| git_exec(root, &["write-tree"]).ok())
+        .flatten()
+        .map(|tree| tree.trim().to_string());
+    refuse(&top, ours, &steps_of(root, args, at, stdin, edited))
 }
 
 /// The same for an interactive rebase of `commits` onto `base` (`over_repositories::before_picks`).
@@ -47,6 +53,7 @@ pub(crate) fn before_picks(
     }
     refuse(
         root,
+        None,
         &steps_of_picks(Path::new(root), base, commits, as_they_are),
     )
 }
@@ -60,56 +67,71 @@ pub(super) fn before_merging(root: &str, commits: &[String]) -> AppResult<()> {
         .iter()
         .map(|to| Taken::Merge { to: to.clone() })
         .collect();
-    refuse(root, &steps)
+    refuse(root, None, &steps)
 }
 
-fn refuse(root: &str, steps: &[Taken]) -> AppResult<()> {
+/// How many commits of a series are followed one by one, a `git merge-tree` each.
+const FOLLOWED: usize = 50;
+
+fn refuse(root: &str, ours: Option<String>, steps: &[Taken]) -> AppResult<()> {
+    if steps.is_empty() {
+        return Ok(());
+    }
     let mut conflicts = HashSet::new();
-    let written = written_by(root, steps, &mut conflicts);
+    let of_a_stash = ours.is_some();
+    let written = written_by(root, ours, steps, &mut conflicts)?;
+    if of_a_stash {
+        // git writes the files a stash adds wherever they are, and gives the one there another name.
+        conflicts.extend(written.iter().map(|file| file.path.clone()));
+    }
     let lost = untracked_written_over(root, &written, &conflicts)?;
     if lost.is_empty() {
         return Ok(());
     }
     let named: String = lost.iter().map(|path| format!("\t{path}\n")).collect();
+    let (by, before) = if steps.iter().all(|step| matches!(step, Taken::Move { .. })) {
+        ("checkout", "switch branches")
+    } else {
+        ("merge", "merge")
+    };
     Err(AppError::GitError(format!(
-        "error: The following untracked working tree files would be overwritten by merge:\n\
-         {named}Please move or remove them before you merge.\nAborting"
+        "error: The following untracked working tree files would be overwritten by {by}:\n\
+         {named}Please move or remove them before you {before}.\nAborting"
     )))
 }
 
-/// The files `steps` write, in their order; those left in conflict in `conflicts` too. A step that
-/// cannot be read adds nothing: git says what it says.
-fn written_by(root: &str, steps: &[Taken], conflicts: &mut HashSet<String>) -> Vec<Written> {
-    let added = |from: &str, to: &str| {
-        let args = [
-            "diff-tree",
-            "-r",
-            "--raw",
-            "-z",
-            "--no-abbrev",
-            "--no-renames",
-            "--diff-filter=A",
-            from,
-            to,
-            "--",
-        ];
-        git_exec(root, &args)
-            .map(|listed| written_in(&listed))
-            .unwrap_or_default()
+/// The files `steps` write from `ours` (`HEAD` when not given), in their order; those git may leave in
+/// conflict in `conflicts` too. A step that cannot be read adds nothing: git says what it says.
+fn written_by(
+    root: &str,
+    ours: Option<String>,
+    steps: &[Taken],
+    conflicts: &mut HashSet<String>,
+) -> AppResult<Vec<Written>> {
+    let nothing = empty_tree(root)?;
+    // On a branch with no commit yet everything a merge brings is new.
+    let start = ours.unwrap_or_else(|| {
+        let head = ["rev-parse", "--verify", "-q", "HEAD^{commit}"];
+        git_exec(root, &head).map_or_else(|_| nothing.clone(), |head| head.trim().to_string())
+    });
+    let mut now = start.clone();
+    let mut now_is_a_commit = !matches!(steps.first(), Some(Taken::Apply { .. }))
+        || git_exec(root, &["cat-file", "-t", &now]).is_ok_and(|kind| kind.trim() == "commit");
+    let mut trees = None;
+    let mut takes_trees = || {
+        *trees.get_or_insert_with(|| {
+            super::replay::git_version(root)
+                .is_some_and(|(major, minor, _)| (major, minor) >= MERGE_TREE_TREES_GIT)
+        })
     };
-    let merges = steps
-        .iter()
-        .filter(|step| matches!(step, Taken::Apply { .. } | Taken::Merge { .. }))
-        .count();
     let mut written = Vec::new();
-    let mut touched = String::new();
-    // What is checked out as the one merge is made.
-    let mut ours = "HEAD";
+    // From one to the next: what git certainly writes, and what the commits touch.
+    let (mut followed, mut touched) = (Vec::new(), Vec::new());
     for step in steps {
         let (base, to) = match step {
             Taken::Move { to } => {
-                written.extend(added("HEAD", to));
-                ours = to;
+                followed.push((now, to.clone()));
+                (now, now_is_a_commit) = (to.clone(), true);
                 continue;
             }
             Taken::Patch { paths } => {
@@ -117,42 +139,86 @@ fn written_by(root: &str, steps: &[Taken], conflicts: &mut HashSet<String>) -> V
                     path: path.clone(),
                     id: String::new(),
                     submodule: false,
+                    new: true,
                 }));
                 continue;
             }
             Taken::Merge { to } => (None, to),
-            Taken::Apply { from, to } => (from.as_deref(), to),
+            Taken::Apply { from, to } => (Some(from.as_ref().unwrap_or(&nothing)), to),
         };
-        let merge = matches!(step, Taken::Merge { .. });
-        if merges == 1
-            && (merge || base.is_some())
-            && let Ok((tree, left)) = super::merge_tree(root, base, ours, to)
+        let can = touched.is_empty()
+            && followed.len() < FOLLOWED
+            && ((now_is_a_commit && base != Some(&nothing)) || takes_trees());
+        if can && let Ok((tree, left)) = super::merge_tree(root, base.map(String::as_str), &now, to)
         {
-            written.extend(added("HEAD", &tree));
-            conflicts.extend(left);
-        } else if merge {
-            // One git `merge-tree` does not make (before 2.38, nothing in common).
-            written.extend(added("HEAD", to));
-        } else {
-            // `<commit> <the one it is compared with>`.
-            touched += &format!("{to} {}\n", base.unwrap_or_default());
+            followed.push((now, tree.clone()));
+            (now, now_is_a_commit) = (tree, false);
+            if !left.is_empty() {
+                // git stops here, and what goes on is looked at again.
+                conflicts.extend(left);
+                break;
+            }
+            continue;
         }
+        let from = match base {
+            Some(base) => base.clone(),
+            None => git_exec(root, &["merge-base", &start, to])
+                .map_or_else(|_| nothing.clone(), |base| base.trim().to_string()),
+        };
+        touched.push((from, to.clone()));
     }
-    if !touched.is_empty() {
-        let args = [
-            "diff-tree",
-            "--stdin",
-            "--root",
-            "--no-commit-id",
-            "-r",
-            "--raw",
-            "-z",
-            "--no-abbrev",
-            "--no-renames",
-        ];
-        if let Ok(listed) = git_exec_stdin(root, &args, &touched) {
-            written.extend(written_in(&listed));
+    written.extend(
+        between(root, &followed)?
+            .into_iter()
+            .filter(|file| file.new),
+    );
+    let mut known: HashSet<String> = written.iter().map(|file| file.path.clone()).collect();
+    for file in between(root, &touched)? {
+        // Changed by them and not here, where one did not bring it: a conflict, which git writes wherever
+        // the file is.
+        if known.insert(file.path.clone()) && !file.new {
+            conflicts.insert(file.path.clone());
         }
+        written.push(file);
     }
-    written
+    Ok(written)
+}
+
+/// The files written from each commit or tree of `pairs` to the other. One `git rev-parse` and one `git
+/// diff-tree` whatever their number.
+fn between(root: &str, pairs: &[(String, String)]) -> AppResult<Vec<Written>> {
+    if pairs.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut asked = String::new();
+    for name in pairs.iter().flat_map(|(from, to)| [from, to]) {
+        asked += &format!("{name}^{{tree}}\n");
+    }
+    let check = ["cat-file", "--batch-check=%(objectname) %(objecttype)"];
+    let listed = git_exec_stdin(root, &check, &asked)?;
+    let trees: Vec<Option<&str>> = listed
+        .lines()
+        .map(|line| line.strip_suffix(" tree"))
+        .collect();
+    // One that can't be read adds nothing.
+    let input: String = trees
+        .chunks(2)
+        .filter_map(|pair| {
+            Some(format!(
+                "{} {}\n",
+                pair.first()?.as_ref()?,
+                pair.get(1)?.as_ref()?
+            ))
+        })
+        .collect();
+    let args = [
+        "diff-tree",
+        "--stdin",
+        "-r",
+        "--raw",
+        "-z",
+        "--no-abbrev",
+        "--no-renames",
+    ];
+    Ok(written_in(&git_exec_stdin(root, &args, &input)?))
 }

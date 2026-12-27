@@ -800,6 +800,24 @@ pub(crate) fn stop_process_tree(child: &mut std::process::Child, tree: &ProcessT
     stop_process_tree_with_hooks(child, tree, false)
 }
 
+/// [`stop_process_tree`] without asking first: on Unix `SIGKILL` for the whole group, waited for
+/// [`STOP_GRACE`] at most. For a clone, whose git empties the folder when it is asked to end, with the
+/// files others put there: the caller takes away what git left.
+pub(crate) fn kill_process_tree(child: &mut std::process::Child, tree: &ProcessTree) {
+    #[cfg(unix)]
+    if let (StopScope::Everything, Ok(group)) = (tree.scope, i32::try_from(child.id())) {
+        // SAFETY: `kill` only reads its two integers. `process_group(0)` made the group.
+        let signal = |signal| unsafe { libc::kill(-group, signal) } == 0;
+        signal(libc::SIGKILL);
+        let deadline = Instant::now() + STOP_GRACE;
+        while child.try_wait().is_ok() && signal(0) && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    // What is left on Unix, everything on Windows, where stopping is always by force.
+    stop_process_tree(child, tree);
+}
+
 /// [`stop_process_tree`] of a git that may be running the repository's hooks (`hooks`): on Unix
 /// the group first gets `SIGINT`, as `Ctrl+C` gives it in a terminal, and [`HOOK_GRACE`] to end on
 /// it. A hook may have taken the user's changes out of the files while it checks what is staged

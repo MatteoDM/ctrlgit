@@ -132,6 +132,20 @@ pub(crate) fn before_merging(root: &Path, commits: &[String]) -> AppResult<()> {
     here.refusal()
 }
 
+/// The files the patches of `patch` write, by the names they have after.
+pub(crate) fn written_by_a_patch(patch: &[u8]) -> Vec<String> {
+    let mut files: Vec<PatchedFile> = Vec::new();
+    for line in String::from_utf8_lossy(patch).lines() {
+        if let Some(names) = line.strip_prefix("diff --git ") {
+            files.push(PatchedFile::named(names));
+        } else if let Some(file) = files.last_mut() {
+            file.read(line);
+        }
+    }
+    files.retain(|file| file.file_after && !file.path.is_empty());
+    files.into_iter().map(|file| file.path).collect()
+}
+
 /// Whether the working tree at `root` has a repository, or files, at a gitlink of its index.
 pub(crate) fn has_some(root: &Path) -> bool {
     Followed::new(root).is_some()
@@ -407,7 +421,10 @@ impl Followed {
     /// first: a file there goes over a repository staged in its place, and a submodule whose new
     /// commit is staged is at `HEAD`'s again, for what comes after it. `on`: what the settings say.
     fn autostash(&mut self, given: &[&str], on: fn(&Self) -> bool) -> Option<()> {
-        let head = self.id("HEAD")?;
+        let Some(head) = self.id("HEAD") else {
+            // No commit yet, and nothing to set aside.
+            return Some(());
+        };
         let there = self.at(&head)?;
         let differs = |at: usize| match &there[at] {
             AtPath::File => self.now[at].is_some(),

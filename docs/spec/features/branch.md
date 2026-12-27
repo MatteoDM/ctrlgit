@@ -52,11 +52,12 @@ Switches the working tree to another local branch from the graph, the sidebar or
   every update of them (`submodule.update`). With `submodule.recurse` on git moves the submodules too, and what is in
   them goes the same way: the check looks inside those that move (`submodule::refuse_what_a_recursive_move_deletes`;
   with the setting off, one read of it, in process). git also writes over the changes to tracked files in a submodule it
-  moves, and in one inside a submodule it takes away, without a word: refused, with one `git status` and one `git ls-files
-  -v` in each of those (a bisect too, for the commit git would pick): *Nothing was changed: 'lib/k' is changed in a
-  submodule that git moves too (submodule.recurse is on), and git would write over it. Commit, stash or discard it in the
-  submodule first, then try again.* No autostash then: a stash does not hold them. Untracked and ignored files there are
-  left by git, and refuse nothing. A merge, a rebase and the like look too, commit by commit:
+  moves, and in one inside a submodule it takes away, without a word: refused, with one `git status`, one `git ls-files
+  -v` and one `git diff-tree` in each of those (a bisect too, for the commit git would pick): *Nothing was changed: 'lib/k'
+  is changed, or not tracked, in a submodule that git moves too (submodule.recurse is on), and git would write over it. Commit, stash or discard it in the
+  submodule first, then try again.* No autostash then: a stash does not hold them. An untracked file there refuses only where
+  the submodule's new commit has another one; an ignored one is written over as in every checkout. A gitlink staged here
+  that the branch has as `HEAD` does moves nothing. A merge, a rebase and the like look too, commit by commit:
   `merge.into-current`.
 - **Undo**: `undo.undo` checks the previous branch out again (the reflog's `checkout: moving from A to B`).
 - **After**: the status message *Checked out '<branch>'*; the label shows *Checking out '<branch>'…* while it runs.
@@ -100,7 +101,9 @@ Switches the working tree to another local branch from the graph, the sidebar or
   `submodules_keep_their_work.rs::branch_checkout__keeps_a_repository_made_in_a_tracked_folder`,
   `submodules_keep_their_work.rs::branch_checkout__keeps_a_submodule_whose_name_is_not_utf8`,
   `checkout_over_a_gitlink.rs::branch_checkout__runs_where_the_branch_has_a_folder_or_nothing`,
-  `checkout_over_a_gitlink.rs::branch_checkout__reads_the_branch_not_a_tag_of_its_name`.
+  `checkout_over_a_gitlink.rs::branch_checkout__reads_the_branch_not_a_tag_of_its_name`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_an_untracked_file_in_the_submodule`,
+  `submodules_keep_their_work.rs::branch_checkout__recurse_leaves_a_submodule_staged_where_it_is`.
 
 Acceptance:
 
@@ -421,7 +424,7 @@ Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
   already exists*, *A branch named '<other>' exists: git can't also have '<name>' below it. Rename or delete '<other>'
   first*, *'<name>' is a folder of branches ('<other>'): git can't also have a branch named '<name>'*, and the rules
   of `ops::ref_name_problem` (*A name can't contain spaces: use "-" or "_"*, *A name can't start with "-"*, *No part
-  of a name can end with ".lock"*, …). Where the disk ignores case (`core.ignoreCase`, not with a `reftable`), a name
+  of a name can end with ".lock"*, …). Where the disk ignores case (looked at, not read from `core.ignoreCase`; not with a `reftable`), a name
   that differs only by case from a branch there: *A branch named 'feat' exists, and this disk does not tell 'Feat' from
   it: git would take one for the other. Give it another name, or rename that
   one*; the core refuses it too, for every new branch (a

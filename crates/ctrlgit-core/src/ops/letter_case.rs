@@ -13,24 +13,6 @@ fn folded(name: &str) -> String {
     name.to_lowercase()
 }
 
-/// Whether git takes the disk of the repository at `root` for one that ignores case
-/// (`core.ignoreCase`, which `git init` and `git clone` set from the disk). In process, or one `git
-/// config`.
-pub(crate) fn ignores_case(root: &str) -> bool {
-    if let Ok(value) = crate::git::inproc::config_string(root, "core.ignorecase") {
-        return value.is_some_and(|value| is_true(&value));
-    }
-    git_exec(root, &["config", "--type=bool", "--get", "core.ignorecase"])
-        .is_ok_and(|value| value.trim() == "true")
-}
-
-fn is_true(value: &str) -> bool {
-    matches!(
-        value.trim().to_ascii_lowercase().as_str(),
-        "true" | "yes" | "on" | "1" | ""
-    )
-}
-
 /// Leaves in `paths` (from the top, a folder may end in `/`) one name for each file or folder on disk:
 /// of two that differ only by case, where the disk ignores it, the one the disk has. After a rename
 /// that changes only the case, git lists the old name and the new one, and the bin took the file under
@@ -91,16 +73,17 @@ pub(super) fn one_name_per_file(root: &str, paths: &mut Vec<String>) {
 /// has, where they differ from the one given only by case and the disk ignores it. The version before
 /// a rename of `Readme.txt` to `readme.txt` is asked for by the old name, which no status lists, and it
 /// is written over the file with the new one (RESTOREFILE-W2). Nothing where the disk tells cases apart.
-/// In process: a listing of each folder above the paths, and the index.
+/// The disk itself is asked, not `core.ignoreCase`, which may be another disk's. In process: a listing of
+/// each folder above the paths, and the index.
 pub(super) fn other_names(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
-    if paths.is_empty() || !ignores_case(root) {
-        return Ok(Vec::new());
-    }
     let mut disk = Disk::new(Path::new(root));
     let there: Vec<(&String, String)> = paths
         .iter()
         .filter_map(|path| Some((path, disk.spelling(path)?)))
         .collect();
+    if there.is_empty() {
+        return Ok(Vec::new());
+    }
     let asked: Vec<String> = there.iter().map(|(path, _)| (*path).clone()).collect();
     let tracked = tracked_among(root, &asked)?;
     let mut others = Vec::new();
@@ -152,10 +135,13 @@ pub fn taken_in_another_case<'a>(
 }
 
 /// Whether two branches (or tags) whose names differ only by case are one file here: the disk ignores
-/// case, and the repository keeps its references as files (not in a `reftable`). In process, or two
-/// `git config`.
+/// case, and the repository keeps its references as files (not in a `reftable`). The disk of the Git
+/// directory is asked, as `git init` asks it: its `config` by another name. One `stat`; the setting is read
+/// only where it answers.
 pub(crate) fn refs_ignore_case(root: &str) -> bool {
-    if !ignores_case(root) {
+    let there = crate::git::gitdir::resolve_git_dirs(Path::new(root))
+        .is_some_and(|dirs| dirs.common_dir.join("cOnFiG").exists());
+    if !there {
         return false;
     }
     let storage = crate::git::inproc::config_string(root, "extensions.refstorage").or_else(|_| {

@@ -630,22 +630,7 @@ pub(super) fn refuse_to_write_over_untracked(root: &str, to: &str) -> AppResult<
     if !is_sparse(root) {
         return Ok(());
     }
-    let args = [
-        "diff-tree",
-        "-r",
-        "--raw",
-        "-z",
-        "--no-abbrev",
-        "--no-renames",
-    ];
-    // No commit yet, a name git does not know: git says what it says.
-    let Ok(added) = git_exec(
-        root,
-        &[&args[..], &["--diff-filter=A", "HEAD", to, "--"]].concat(),
-    ) else {
-        return Ok(());
-    };
-    let lost = untracked_written_over(root, &written_in(&added), &Default::default())?;
+    let lost = untracked_where_another_commit_writes(root, to)?;
     if lost.is_empty() {
         return Ok(());
     }
@@ -656,12 +641,53 @@ pub(super) fn refuse_to_write_over_untracked(root: &str, to: &str) -> AppResult<
     )))
 }
 
+/// The files git neither tracks nor ignores in the repository at `root` that have other content where the
+/// commit `to` adds a file. One `git diff-tree`, and what [`untracked_written_over`] reads.
+pub(super) fn untracked_where_another_commit_writes(
+    root: &str,
+    to: &str,
+) -> AppResult<std::collections::BTreeSet<String>> {
+    // On a branch with no commit yet every file is added.
+    let nothing;
+    let from = if git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok() {
+        "HEAD"
+    } else {
+        nothing = empty_tree(root)?;
+        nothing.as_str()
+    };
+    let args = [
+        "diff-tree",
+        "-r",
+        "--raw",
+        "-z",
+        "--no-abbrev",
+        "--no-renames",
+        "--diff-filter=A",
+        from,
+        to,
+        "--",
+    ];
+    // A name git does not know: git says what it says.
+    let Ok(added) = git_exec(root, &args) else {
+        return Ok(Default::default());
+    };
+    untracked_written_over(root, &written_in(&added), &Default::default())
+}
+
 /// A file git writes: its path, the id of what it writes (empty when not known) and whether that is a
 /// submodule.
 pub(super) struct Written {
     pub(super) path: String,
     pub(super) id: String,
     pub(super) submodule: bool,
+    /// It was not there before.
+    pub(super) new: bool,
+}
+
+/// The tree of a commit with no file, which a branch with no commit yet is compared with.
+pub(super) fn empty_tree(root: &str) -> AppResult<String> {
+    git_exec_stdin(root, &["hash-object", "-t", "tree", "--stdin"], "")
+        .map(|tree| tree.trim().to_string())
 }
 
 /// The files that have a new version in the output of `git diff-tree --raw -z --no-abbrev`.
@@ -670,18 +696,22 @@ pub(super) fn written_in(listed: &str) -> Vec<Written> {
     let mut fields = listed.split('\0');
     let mut written = Vec::new();
     while let Some(field) = fields.next() {
-        let Some(about) = field.trim_start().strip_prefix(':') else {
+        // The names of the two trees come before the first, on a line of theirs.
+        let field = field.rsplit('\n').next().unwrap_or(field);
+        let Some(about) = field.strip_prefix(':') else {
             continue;
         };
         let Some(path) = fields.next() else { break };
         let mut about = about.split(' ');
-        let mode = about.nth(1).unwrap_or_default();
+        let before = about.next().unwrap_or_default();
+        let mode = about.next().unwrap_or_default();
         let id = about.nth(1).unwrap_or_default();
         if mode != "000000" {
             written.push(Written {
                 path: path.to_string(),
                 id: id.to_string(),
                 submodule: mode == "160000",
+                new: before == "000000",
             });
         }
     }
@@ -704,6 +734,7 @@ pub(super) fn untracked_written_over(
         path,
         id,
         submodule,
+        ..
     } in written
     {
         // Written more than once: over what is there the first time.
@@ -857,6 +888,9 @@ fn in_the_sparse_checkout(
 ) -> AppResult<std::collections::HashSet<String>> {
     if paths.is_empty() {
         return Ok(Default::default());
+    }
+    if !is_sparse(root) {
+        return Ok(paths.iter().cloned().collect());
     }
     let asked: String = paths.iter().map(|path| format!("{path}\0")).collect();
     if let Ok(said) = git_exec_stdin(root, &["sparse-checkout", "check-rules", "-z"], &asked) {

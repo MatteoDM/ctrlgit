@@ -123,6 +123,35 @@ fn stash_save_files__what_is_at_the_old_name_now_stays() {
     ops::stash_push_with_options(repo.root(), Some(&chosen), false, true, None).expect("stashed");
     assert_eq!(repo.read("a.txt").as_deref(), Some("a new file\n"));
     assert!(repo.read("b2.txt").is_some() && repo.read("b.txt").is_none());
+    // The next commit does not delete it.
+    let staged = ["diff", "--cached", "--name-only", "--no-renames"];
+    assert_eq!(repo.git(&staged), "b.txt\nb2.txt");
+}
+
+/// So with a file where the old name's folder goes, and with a folder where the old file goes.
+#[test]
+fn stash_save_files__what_is_where_the_old_name_goes_stays() {
+    let text: String = (0..30).map(|line| format!("line {line}\n")).collect();
+    for (old, new, mine) in [("d/x", "e", "d"), ("a", "a/b", "a/c")] {
+        let repo = Repo::new();
+        repo.write(old, &text);
+        repo.write("other", "other\n");
+        repo.commit("one");
+        repo.git(&["mv", old, "between"]);
+        std::fs::create_dir_all(repo.0.join(new).parent().expect("a folder")).expect("its folder");
+        repo.git(&["mv", "between", new]);
+        let _ = std::fs::remove_dir(repo.0.join("d"));
+        repo.write(mine, "mine\n");
+        let chosen = [new.to_string()];
+        ops::stash_push_with_options(repo.root(), Some(&chosen), false, true, None)
+            .unwrap_or_else(|error| panic!("{old} to {new}: {error}"));
+        assert_eq!(repo.read(mine).as_deref(), Some("mine\n"), "{old} to {new}");
+        assert_eq!(
+            repo.git(&["diff", "--cached", "--name-only"]),
+            "",
+            "{old} to {new}"
+        );
+    }
 }
 
 /// Patterns written by hand can leave the files at the top out of the disk: the `.gitignore` is not a new

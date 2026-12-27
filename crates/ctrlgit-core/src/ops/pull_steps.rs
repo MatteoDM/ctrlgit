@@ -43,6 +43,18 @@ pub(super) fn pull_in_steps(root: &str, pull: Pull<'_>, rebased: &mut bool) -> A
     if let Some(done) = in_steps(root, &pull, autostash, rebased, &mut fetched) {
         return done;
     }
+    if !fetched && head_of(root).is_none() && super::sparse::is_sparse(root) {
+        // The first pull, on a branch with no commit: fetched apart, so as to look at what it brings. One
+        // that fails, fails again in the pull, which says so.
+        let mut fetch: Vec<&str> = pull.settings.iter().map(String::as_str).collect();
+        fetch.push("fetch");
+        fetch.extend(
+            pull.from
+                .iter()
+                .flat_map(|(remote, branch)| [*remote, *branch]),
+        );
+        fetched = git_exec(root, &fetch).is_ok();
+    }
     // What it merges, several branches at once: another way git ends by itself.
     if fetched && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) {
         let fetched = all_to_merge(&dirs.git_dir.join("FETCH_HEAD"));

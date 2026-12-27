@@ -303,8 +303,8 @@ Stashes only the files picked in the working changes, in one stash whatever thei
 - **Plan**: `git stash push --include-untracked [-m <message>] -- ':(literal)<path>' …`; past the command-line budget
   the paths go on standard input: `git stash push --include-untracked --pathspec-from-file=- --pathspec-file-nul`.
   First `git diff --cached --name-status -z --find-renames --diff-filter=R`: a file renamed in the index is one row, by its
-  new name; after the stash, `git restore --source=HEAD --staged --worktree -- <old names>` puts the old ones back (not over
-  a file made there since). git given the old name too makes the stash, then stops.
+  new name; after the stash, `git restore --source=HEAD --staged --worktree -- <old names>` puts the old ones back; where
+  something else is there now, or where their folder goes, that stays and the deletion is only unstaged (`git reset`). git given the old name too makes the stash, then stops.
 - **Thread**: background, a queued job of the repository.
 - **Danger**: None: a stash of chosen files never deletes files it does not save, and nothing is asked; one with a file
   git keeps in no stash is refused (*Nothing was stashed: git keeps no file with a name such as 'aux.h' in a stash, and
@@ -323,7 +323,8 @@ Stashes only the files picked in the working changes, in one stash whatever thei
   `ctrlgit-core/tests/test_stash_ops.rs::stash_save_files__refuses_26000_files_before_anything_is_done`,
   `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`,
   `crates/ctrlgit-core/tests/small_losses.rs::stash_save_files__a_renamed_file_leaves_the_old_one_as_committed`,
-  `small_losses.rs::stash_save_files__what_is_at_the_old_name_now_stays`.
+  `small_losses.rs::stash_save_files__what_is_at_the_old_name_now_stays`,
+  `small_losses.rs::stash_save_files__what_is_where_the_old_name_goes_stays`.
 
 Acceptance:
 
@@ -382,7 +383,8 @@ Brings a stash's changes back into the working tree and keeps it in the list.
   `ctrlgit-core/tests/test_stash_ops.rs::a_stash_apply_is_not_remembered_over_the_users_own_files`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_apply__a_conflict_says_the_stash_stays_and_nothing_to_continue_or_abort`,
   `ctrlgit-ui/src/app/e2e_tests/stash.rs::stash_apply__a_conflict_in_another_repository_names_it_without_continue_or_abort`,
-  `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_apply__the_stash_picked_is_applied_or_popped_where_it_is_now`.
+  `crates/ctrlgit-core/tests/test_stash_ops.rs::stash_apply__the_stash_picked_is_applied_or_popped_where_it_is_now`,
+  `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::stash_apply__in_a_sparse_checkout_refuses_over_a_file_taken_out_of_the_index`.
 
 Acceptance:
 

@@ -196,6 +196,58 @@ fn changes_discard_all__keeps_a_file_saved_meanwhile() {
     }
 }
 
+/// So with a file that was deleted when the discard began, staged or not, and with one given exactly that had
+/// nothing to lose: by a discard of rows and a restore too.
+#[test]
+fn changes_discard__keeps_a_deleted_or_clean_file_saved_meanwhile() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for how in ["all", "unstaged", "rows", "rows to HEAD", "restore"] {
+        for was in ["deleted", "staged deleted", "clean"] {
+            if was == "staged deleted" && how.starts_with("unstaged") {
+                continue;
+            }
+            let repo = changed_files();
+            match was {
+                "deleted" => std::fs::remove_file(repo.0.join("b.txt")).expect("delete"),
+                "clean" => {}
+                _ => drop(repo.git(&["rm", "-q", "b.txt"])),
+            }
+            let root = repo.root();
+            let list = repo.unstaged();
+            let mut rows: Vec<String> = (0..MANY).map(|n| format!("m/{n:04}")).collect();
+            if !(was == "staged deleted" && how == "rows") {
+                rows.push("b.txt".to_string());
+            }
+            let head = repo.git(&["rev-parse", "HEAD"]);
+            let mine = format!("{SAVED}{how} {was}\n");
+            let editor = saves(&repo, "m/0002", "b.txt", &mine);
+            let done = match how {
+                "all" => ops::discard_all(root).map(drop),
+                "unstaged" => ops::discard_unstaged_changes(root, &list).map(drop),
+                "rows" => ops::discard_unstaged_files(root, &rows).map(drop),
+                "restore" => {
+                    ops::restore_files_known(root, &head, &rows, true, Some(&rows)).map(drop)
+                }
+                _ => ops::discard_files(root, &rows),
+            };
+            editor.join().expect("the save");
+            assert!(
+                repo.read("b.txt").as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
+                "{how}, {was}: gone, {done:?}"
+            );
+            if how == "restore" && repo.read("b.txt").as_deref() == Some(mine.as_str()) {
+                let said = done.expect_err("said").to_string();
+                assert!(said.contains("'b.txt' was saved while"), "{was}: {said}");
+                assert!(
+                    !said.contains("The version before"),
+                    "none is there: {said}"
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn reset_hard__a_file_saved_meanwhile_goes_to_the_bin_too() {
     let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());

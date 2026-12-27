@@ -302,6 +302,63 @@ fn branch_checkout__recurse_refuses_nothing_git_leaves_alone() {
     );
 }
 
+/// git moves the submodule over an untracked file its new commit has, without a word; one it ignores, or of
+/// another name, or with the same content, is not refused.
+#[test]
+fn branch_checkout__recurse_refuses_over_an_untracked_file_in_the_submodule() {
+    let area = Area::new("untracked");
+    let top = with_submodules(&area.0);
+    git(&top, &["config", "submodule.recurse", "true"]);
+    git(&top, &["checkout", "-q", "moved"]);
+    write(&top, "lib/added", "theirs\n");
+    write(&top, "lib/deep/added", "theirs\n");
+    for repo in ["lib/deep", "lib", ""] {
+        commit(&top.join(repo), "adds");
+    }
+    git(&top, &["checkout", "-q", "main"]);
+    for (file, mine, refused) in [
+        ("lib/added", "mine\n", true),
+        ("lib/deep/added", "mine\n", true),
+        ("lib/added", "theirs\n", false),
+        ("lib/other", "mine\n", false),
+    ] {
+        write(&top, file, mine);
+        let done = ops::checkout(text(&top), "moved");
+        assert_eq!(read(&top, file).as_deref(), Some(mine), "{file}: {done:?}");
+        if refused {
+            let error = done.expect_err(file).to_string();
+            assert!(
+                error.contains(&format!("'{file}' is changed, or not tracked")),
+                "{error}"
+            );
+        } else {
+            done.unwrap_or_else(|error| panic!("{file}: {error}"));
+            git(&top, &["checkout", "-q", "main"]);
+        }
+        let _ = std::fs::remove_file(top.join(file));
+    }
+}
+
+/// A submodule's new commit staged, and more changed in it: git moves no submodule to a commit that has it
+/// as `HEAD` does.
+#[test]
+fn branch_checkout__recurse_leaves_a_submodule_staged_where_it_is() {
+    for new_branch in [false, true] {
+        let area = Area::new("stagedlink");
+        let top = with_submodules(&area.0);
+        git(&top, &["config", "submodule.recurse", "true"]);
+        git(&top.join("lib"), &["checkout", "-q", "main"]);
+        git(&top, &["add", "lib"]);
+        write(&top, "lib/k", "mine\n");
+        if new_branch {
+            ops::create_branch(text(&top), "new-one", "HEAD", true).expect("made and checked out");
+        } else {
+            ops::checkout(text(&top), "same").expect("checked out");
+        }
+        assert_eq!(read(&top, "lib/k").as_deref(), Some("mine\n"));
+    }
+}
+
 #[test]
 fn bisect_start__recurse_refuses_over_submodule_changes() {
     let area = Area::new("bisect");

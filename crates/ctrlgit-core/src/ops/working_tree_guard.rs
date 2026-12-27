@@ -275,6 +275,9 @@ pub(crate) struct Guard<'r> {
     saved: Vec<String>,
     /// Every path the plan of a discard found differing: what it left there on purpose is no save.
     known: HashSet<String>,
+    /// What was at each path given exactly that the bin does not take, when the plan ended: a file there was
+    /// as committed, one missing deleted.
+    before: HashMap<String, Option<FileStamp>>,
     /// The files with work no commit holds a restore replaces, as [`Guard::plan_a_restore`] read them.
     replaced: Vec<String>,
     /// What a Hard Reset writes over and `git diff` does not list, or lists and knows: each path with
@@ -329,6 +332,7 @@ impl<'r> Guard<'r> {
             known: HashSet::new(),
             replaced: Vec::new(),
             watched: HashMap::new(),
+            before: HashMap::new(),
             written_to: Vec::new(),
         }
     }
@@ -655,9 +659,12 @@ impl<'r> Guard<'r> {
                             .is_err()
                 });
                 if bin {
+                    // One deleted that is on disk again later is a save.
+                    let root = self.root;
                     self.known = [&diff.changed, &diff.deleted, &diff.unmerged]
                         .into_iter()
                         .flatten()
+                        .filter(|path| stamp_at(root, path).is_some())
                         .cloned()
                         .collect();
                 }
@@ -973,8 +980,20 @@ impl<'r> Guard<'r> {
             // in the way): handed to the bin again, it would be missing.
             drop_nested(&mut files);
             self.to_bin = files;
+            self.remember(exact_files);
         }
         Ok(())
+    }
+
+    /// Takes note of what is at `paths` now, but for those the bin takes ([`Guard::look_for_saves`]). A
+    /// `stat` each.
+    fn remember(&mut self, paths: impl IntoIterator<Item = String>) {
+        let taken: HashSet<&String> = self.to_bin.iter().collect();
+        self.before = paths
+            .into_iter()
+            .filter(|path| !taken.contains(path))
+            .map(|path| (path.clone(), stamp_at(self.root, &path)))
+            .collect();
     }
 
     /// Moves to the bin, in one call, what [`Guard::plan_discarding`] or
@@ -1018,6 +1037,17 @@ impl<'r> Guard<'r> {
             .filter(|path| !deleted.contains(path.as_str()) && there(path))
             .cloned()
             .collect();
+        saved.extend(
+            self.before
+                .iter()
+                .filter(|(path, before)| {
+                    // A folder the bin took files of is no save.
+                    let now = stamp_at(root, path);
+                    let folder = |at: &Option<FileStamp>| at.is_some_and(|(_, folder)| folder);
+                    now.is_some() && now != **before && !(folder(&now) && folder(before))
+                })
+                .map(|(path, _)| path.clone()),
+        );
         let folders: Vec<String> = pathspecs
             .iter()
             .filter(|pathspec| self.covers_others(pathspec))
@@ -1049,6 +1079,11 @@ impl<'r> Guard<'r> {
         saved.dedup();
         self.saved = saved;
         Ok(())
+    }
+
+    /// Whether the bin was to take `path` itself.
+    pub(crate) fn bins(&self, path: &String) -> bool {
+        self.to_bin.contains(path)
     }
 
     /// The files saved meanwhile, as [`Guard::look_for_saves`] found them.
@@ -1545,6 +1580,7 @@ impl<'r> Guard<'r> {
         files.dedup();
         drop_nested(&mut files);
         self.to_bin = files;
+        self.remember(paths.iter().cloned());
         Ok(())
     }
 

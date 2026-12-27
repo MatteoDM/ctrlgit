@@ -136,34 +136,51 @@ fn renamed_from(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
 /// Puts back the file a rename stashed under its new name had before: git's stash takes the new name
 /// alone, and left the old one deleted and staged, so that neither was on disk and the next commit deleted
 /// it (STASHSAVE-6 of the search for lost work). git can't be given the old name: it makes the stash, then
-/// stops ("did not match any files"). The rename is in the stash, which brings it back. A file made at the
-/// old name since is left as it is.
+/// stops ("did not match any files"). The rename is in the stash, which brings it back. Where something else
+/// is at the old name now, or where its folder goes, that stays, and the deletion is only taken out of the
+/// staged changes.
 fn put_back_the_old_names(root: &str, old_names: &[String]) -> AppResult<()> {
+    let there = |old: &String| std::fs::symlink_metadata(Path::new(root).join(old)).is_ok();
     let gone: Vec<String> = old_names
         .iter()
-        .filter(|old| std::fs::symlink_metadata(Path::new(root).join(old)).is_err())
+        .filter(|old| !there(old))
         .cloned()
         .collect();
-    if gone.is_empty() {
-        return Ok(());
+    let mut failure = None;
+    if !gone.is_empty() {
+        // Through the guard, which keeps out what is where a folder of an old name goes.
+        let mut guard = super::working_tree_guard::Guard::new(root);
+        guard.names_from_git(&gone);
+        let restored = guard.restore(
+            super::working_tree_guard::Restore::From("HEAD"),
+            &literal_pathspecs(&gone),
+        );
+        failure = guard.finish(restored).err();
     }
-    // Through the guard: a file made where a folder of the old name goes stays, and is named.
-    let mut guard = super::working_tree_guard::Guard::new(root);
-    guard.names_from_git(&gone);
-    let restored = guard.restore(
-        super::working_tree_guard::Restore::From("HEAD"),
-        &literal_pathspecs(&gone),
-    );
-    guard.finish(restored).map_err(|error| {
-        let names: Vec<&String> = gone.iter().collect();
-        AppError::PartlyDone(format!(
-            "The files are in the stash, but {} could not be put back, and {} deleted in the staged \
-             changes: {}",
-            super::working_tree_guard::quoted_names(&names),
-            if names.len() == 1 { "is" } else { "are" },
-            git_message(&error)
-        ))
-    })
+    let blocked: Vec<String> = old_names
+        .iter()
+        .filter(|old| !gone.contains(old) || !there(old))
+        .cloned()
+        .collect();
+    if !blocked.is_empty() {
+        let unstaged = super::index::git_exec_pathspecs(
+            root,
+            &["reset", "-q", "HEAD"],
+            &literal_pathspecs(&blocked),
+        );
+        failure = failure.or(unstaged.err());
+    }
+    match failure {
+        None => Ok(()),
+        Some(error) => {
+            let names: Vec<&String> = old_names.iter().collect();
+            Err(AppError::PartlyDone(format!(
+                "The files are in the stash, but {} could not be put back: {}",
+                super::working_tree_guard::quoted_names(&names),
+                git_message(&error)
+            )))
+        }
+    }
 }
 
 /// The line of each system, `(characters per spec, budget)` ([`stash_paths_fit`]).

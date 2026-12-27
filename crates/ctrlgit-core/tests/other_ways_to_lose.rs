@@ -1,165 +1,303 @@
 //! The ways to lose a user's work that `working_tree_rewrites.rs` does not look at (phase 5 of 0.36): the
 //! git commands that write over files by another road than the guard's (`reset --keep`, `read-tree`,
-//! `apply --3way`, `sparse-checkout`, a stash put back, `am`), those that delete references or objects
-//! (`--prune`, `remote prune`, `lfs prune`), and what CtrlGit deletes by itself (`remove_file`,
-//! `remove_dir_all`). Each place in the sources is counted, with what keeps the user's work there: one more
-//! fails this test until someone says it. `remove_dir` is not looked at: it takes an empty folder only.
+//! `apply --3way`, `sparse-checkout`, anything with `--force`), those that delete references or objects
+//! (`--prune`, `remote prune`, `lfs prune`, `gc`, `branch -D`), and what CtrlGit deletes by itself
+//! (`remove_file`, `remove_dir_all`). Each place in the sources is counted, with what keeps the user's work
+//! there: one more fails this test until someone says it. `remove_dir` is not looked at: it takes an empty
+//! folder only; what writes a file is in `whole_files.rs`. A command put together from other pieces, or an
+//! option not in [`LOOKED_FOR`], is not seen: a net for the next one written, no proof.
 //!
 //! Merges, rebases, cherry-picks, reverts, bisects, `git am` and stashes put back are looked at in one
 //! place, for every git CtrlGit starts (`git/exec.rs`): that it still looks is checked too.
 //!
 //! Test code is not read (`#[cfg(test)] mod … {`, a file or a folder with `test` in its name), nor comments.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
-/// `(file of ctrlgit-core, argument of a git command, lines, what keeps the user's work)`.
+/// The options and commands looked for, wherever they are written: how a line uses one is for the reason to
+/// say, not for the scan to guess.
+const LOOKED_FOR: &[&str] = &[
+    "\"--keep\"",
+    "\"--merge\"",
+    "\"--prune\"",
+    "\"--prune-tags\"",
+    "--prune=",
+    "--expire",
+    "\"--3way\"",
+    "\"-3\"",
+    "\"--force\"",
+    "\"-f\"",
+    "\"-D\"",
+    "\"--discard-changes\"",
+    "\"read-tree\"",
+    "\"sparse-checkout\"",
+    "\"prune\"",
+    "\"gc\"",
+    "\"expire\"",
+    "\"clear\"",
+];
+
+/// `(crate/file, what is written there, how many times, what keeps the user's work)`.
 const COMMANDS: &[(&str, &str, usize, &str)] = &[
     (
-        "interactive_rebase.rs",
+        "ctrlgit-core/git/inproc.rs",
+        "\"prune\"",
+        1,
+        "a setting read",
+    ),
+    (
+        "ctrlgit-core/git/left_locks.rs",
+        "\"read-tree\"",
+        2,
+        "a name compared: which git left a lock",
+    ),
+    (
+        "ctrlgit-core/git/left_locks.rs",
+        "\"sparse-checkout\"",
+        1,
+        "a name compared: which git left a lock",
+    ),
+    (
+        "ctrlgit-core/interactive_rebase.rs",
         "\"--keep\"",
         1,
         "a drop of the last commits: a checkout step (`checkout_step`), which looks first",
     ),
     (
-        "ops/branch.rs",
+        "ctrlgit-core/ops/branch.rs",
         "\"--keep\"",
         1,
-        "Reset Local to Here: refused over a repository, a submodule's work and, in a sparse checkout, a file git \
-         does not track",
+        "Reset Local to Here: refused over a repository, a submodule's work and, in a sparse checkout, a file git does not track",
     ),
     (
-        "ops/branch.rs",
-        "\"stash\", \"pop\"",
+        "ctrlgit-core/ops/branch.rs",
+        "\"-D\"",
         2,
-        "the autostash of a checkout: looked at in git/exec.rs",
+        "Force Delete, and Clean Up Branches with one not merged: asked, with the commits only it has",
     ),
     (
-        "ops/leaving.rs",
-        "\"read-tree\"",
+        "ctrlgit-core/ops/conflict.rs",
+        "\"-f\"",
+        2,
+        "`rm --cached`: the index alone",
+    ),
+    (
+        "ctrlgit-core/ops/index.rs",
+        "\"--force\"",
         1,
-        "an index and a folder of its own, not the user's",
+        "`rm --cached`: the index alone",
     ),
     (
-        "ops/leaving.rs",
+        "ctrlgit-core/ops/leaving.rs",
         "\"--3way\"",
         1,
         "an index and a folder of its own, not the user's",
     ),
     (
-        "ops/lfs.rs",
+        "ctrlgit-core/ops/leaving.rs",
+        "\"read-tree\"",
+        1,
+        "an index and a folder of its own, not the user's",
+    ),
+    (
+        "ctrlgit-core/ops/lfs.rs",
+        "\"--force\"",
+        1,
+        "Force Unlock: a lock on the server, asked",
+    ),
+    (
+        "ctrlgit-core/ops/lfs.rs",
         "\"prune\"",
         1,
         "Prune LFS Cache: each object only once the server says it has it",
     ),
     (
-        "ops/operation.rs",
-        "\"am\"",
-        4,
-        "Continue, Skip and Abort of a patch: looked at in git/exec.rs and by the operation's own plan",
-    ),
-    (
-        "ops/partial.rs",
+        "ctrlgit-core/ops/partial.rs",
         "\"--keep\"",
         1,
         "read, not run: where the checkout step goes",
     ),
     (
-        "ops/patch.rs",
+        "ctrlgit-core/ops/patch.rs",
         "\"--3way\"",
         4,
-        "two are `--check --cached`, which writes nothing; Apply Patch refuses over a file git does not track; \
-         Apply as Commit is looked at in git/exec.rs",
+        "two are `--check --cached`, which writes nothing; Apply Patch refuses over a file git does not track; Apply as Commit is looked at in git/exec.rs",
     ),
     (
-        "ops/patch.rs",
-        "\"am\"",
-        1,
-        "Apply as Commit: looked at in git/exec.rs",
-    ),
-    (
-        "ops/prune.rs",
+        "ctrlgit-core/ops/prune.rs",
         "\"--prune\"",
         2,
         "the one place that says what a fetch may delete (`Pruning`)",
     ),
     (
-        "ops/prune.rs",
+        "ctrlgit-core/ops/prune.rs",
         "\"prune\"",
-        3,
-        "two are settings read; `remote prune` of a remote that fetches branches alone",
+        4,
+        "three are settings; `remote prune` of a remote that fetches remote branches alone",
     ),
     (
-        "ops/pull_steps.rs",
+        "ctrlgit-core/ops/pull_steps.rs",
         "\"--prune\"",
         1,
         "a pull the user asked for, with the settings of `Pruning`",
     ),
     (
-        "ops/refused_merge.rs",
+        "ctrlgit-core/ops/refused_merge.rs",
         "\"read-tree\"",
         1,
         "`-n`: asks git, writes nothing",
     ),
     (
-        "ops/remote.rs",
+        "ctrlgit-core/ops/remote.rs",
+        "\"--force\"",
+        4,
+        "Force Push, asked",
+    ),
+    (
+        "ctrlgit-core/ops/remote.rs",
         "\"--prune\"",
         1,
         "a pull the user asked for, with the settings of `Pruning`",
     ),
     (
-        "ops/replay.rs",
+        "ctrlgit-core/ops/replay.rs",
         "\"--keep\"",
-        1,
-        "Soft, Mixed and Keep: Keep is refused as Reset Local to Here",
+        2,
+        "Keep: refused as Reset Local to Here",
     ),
     (
-        "ops/sparse.rs",
+        "ctrlgit-core/ops/sparse.rs",
         "\"sparse-checkout\"",
         5,
-        "`list` and `check-rules` read; `set` is refused over a repository or over marked changes; `add` and \
-         `disable` only put files back",
+        "`list` and `check-rules` read; `set` is refused over a repository or over marked changes; `add` and `disable` only put files back",
     ),
     (
-        "ops/stash.rs",
-        "\"stash\", \"apply\"",
-        1,
-        "looked at in git/exec.rs, and by the preview of the stash's conflicts",
-    ),
-    (
-        "ops/stash.rs",
-        "\"stash\", \"pop\"",
-        1,
-        "looked at in git/exec.rs, and by the preview of the stash's conflicts",
-    ),
-    (
-        "ops/stash.rs",
-        "\"stash\", \"branch\"",
-        1,
-        "refused over a repository, then looked at in git/exec.rs",
-    ),
-    (
-        "ops/stash.rs",
+        "ctrlgit-core/ops/stash.rs",
         "\"--3way\"",
         1,
         "Apply a file of a stash, one git knows: a new file is refused before",
     ),
     (
-        "ops/undo.rs",
+        "ctrlgit-core/ops/stash.rs",
+        "\"clear\"",
+        1,
+        "Clear All Stashes, asked",
+    ),
+    (
+        "ctrlgit-core/ops/twin_blocks.rs",
+        "\"-f\"",
+        1,
+        "`add`: into the index",
+    ),
+    (
+        "ctrlgit-core/ops/undo.rs",
         "\"--keep\"",
         1,
         "Undo and Redo: a checkout step (`checkout_step`), which looks first",
     ),
     (
-        "ops/working_tree_guard.rs",
+        "ctrlgit-core/ops/working_tree_guard.rs",
+        "\"--force\"",
+        2,
+        "the guard (`working_tree_rewrites.rs`)",
+    ),
+    (
+        "ctrlgit-core/ops/working_tree_guard.rs",
+        "\"-f\"",
+        5,
+        "the guard (`working_tree_rewrites.rs`)",
+    ),
+    (
+        "ctrlgit-core/ops/working_tree_guard.rs",
         "\"read-tree\"",
         3,
         "the guard: `--empty` before the first commit writes the index alone, the others are `-n`",
     ),
     (
-        "ops/worktree.rs",
+        "ctrlgit-core/ops/worktree.rs",
+        "\"--force\"",
+        1,
+        "Remove Worktree, asked, and refused over commits of a submodule sent nowhere",
+    ),
+    (
+        "ctrlgit-core/ops/worktree.rs",
         "\"prune\"",
         1,
         "Prune Worktrees: those with a submodule's commits sent nowhere are locked first",
+    ),
+    (
+        "ctrlgit-core/over_repositories.rs",
+        "\"--3way\"",
+        1,
+        "read, not run: whether a patch is merged",
+    ),
+    (
+        "ctrlgit-core/over_repositories.rs",
+        "\"-3\"",
+        1,
+        "read, not run: whether a patch is merged",
+    ),
+    (
+        "ctrlgit-core/over_repositories.rs",
+        "\"-f\"",
+        1,
+        "read, not run: the options of a rebase",
+    ),
+    (
+        "ctrlgit-core/trust_nested.rs",
+        "\"--merge\"",
+        1,
+        "read, not run: whether a checkout merges",
+    ),
+    (
+        "ctrlgit-core/trust_nested.rs",
+        "\"gc\"",
+        1,
+        "a name compared: what each command runs",
+    ),
+    (
+        "ctrlgit-core/trust_nested.rs",
+        "\"prune\"",
+        1,
+        "a name compared: what each command runs",
+    ),
+    (
+        "ctrlgit-ui/app/prompt_modal.rs",
+        "\"--force\"",
+        1,
+        "Force Push, asked in this dialog",
+    ),
+    (
+        "ctrlgit-ui/settings/general.rs",
+        "\"clear\"",
+        1,
+        "a word of the search in Settings",
+    ),
+    (
+        "ctrlgit-ui/settings/general.rs",
+        "\"prune\"",
+        1,
+        "a word of the search in Settings",
+    ),
+    (
+        "ctrlgit-ui/settings/large_repos.rs",
+        "\"gc\"",
+        1,
+        "a word of the search in Settings",
+    ),
+    (
+        "ctrlgit-ui/settings/large_repos.rs",
+        "\"sparse-checkout\"",
+        1,
+        "a word of the search in Settings",
+    ),
+    (
+        "ctrlgit-ui/settings/lfs.rs",
+        "\"prune\"",
+        1,
+        "a word of the search in Settings",
     ),
 ];
 
@@ -196,8 +334,8 @@ const DELETIONS: &[(&str, usize, &str)] = &[
     (
         "ctrlgit-core/ops/clone.rs",
         3,
-        "a cancelled clone: its Git directory and the files of its commit, by name, never the folder whole \
-         while something else is in it",
+        "a cancelled clone: its Git directory, and the files git writes there, by name and never through a \
+         link; the folder whole only when it is empty",
     ),
     (
         "ctrlgit-core/ops/held_files.rs",
@@ -300,35 +438,6 @@ fn code_of(source: &str) -> String {
     code
 }
 
-/// The lines of `code` that hand `argument` to git: not those that compare a word with it, nor the arms of
-/// a `match` over git's commands. An argument written on lines of its own is put on one first.
-fn handed_to_git(code: &str, argument: &str) -> usize {
-    let one_line = code.replace(",\n\"", ", \"");
-    one_line
-        .lines()
-        .filter(|line| line.contains(argument))
-        .filter(|line| {
-            // The left of an arm; on its right (`"keep" => "--keep"`) it is an argument.
-            let left_of_an_arm = line
-                .find(argument)
-                .map(|at| line[at + argument.len()..].trim_start())
-                .is_some_and(|after| after.starts_with("=>") || after.starts_with("if "));
-            let compared = [
-                "== ",
-                "!= ",
-                "return \"",
-                "matches!",
-                ".contains(",
-                "Some(\"",
-                "own(\"",
-            ]
-            .iter()
-            .any(|word| line.contains(word));
-            !compared && !left_of_an_arm && !line.starts_with('|') && !line.contains("\" | \"")
-        })
-        .count()
-}
-
 fn against(listed: &[(String, usize)], found: &[(String, usize)]) -> Vec<String> {
     let mut problems = Vec::new();
     for (what, count) in found {
@@ -359,23 +468,21 @@ fn crate_sources(name: &str) -> PathBuf {
 
 #[test]
 fn every_other_command_that_writes_over_files_or_deletes_references_is_known() {
-    let files = sources(&crate_sources("ctrlgit-core"));
-    assert!(files.len() > 50, "the sources are found: {}", files.len());
-    let mut arguments: Vec<&str> = COMMANDS.iter().map(|(_, argument, ..)| *argument).collect();
-    arguments.sort_unstable();
-    arguments.dedup();
     let mut found = Vec::new();
-    for (name, code) in &files {
-        for argument in &arguments {
-            let count = handed_to_git(code, argument);
-            if count > 0 {
-                found.push((format!("{name} {argument}"), count));
+    for name in ["ctrlgit-core", "ctrlgit-ui", "ctrlgit"] {
+        for (file, code) in sources(&crate_sources(name)) {
+            for word in LOOKED_FOR {
+                let count = code.matches(word).count();
+                if count > 0 {
+                    found.push((format!("{name}/{file} {word}"), count));
+                }
             }
         }
     }
+    assert!(found.len() > 20, "the sources are found: {}", found.len());
     let listed: Vec<(String, usize)> = COMMANDS
         .iter()
-        .map(|(name, argument, count, _)| (format!("{name} {argument}"), *count))
+        .map(|(file, word, count, _)| (format!("{file} {word}"), *count))
         .collect();
     let problems = against(&listed, &found);
     assert!(
@@ -436,28 +543,10 @@ fn every_git_started_is_looked_at_first() {
 }
 
 #[test]
-fn the_scan_tells_a_command_from_a_word() {
-    let code = |source: &str, argument: &str| handed_to_git(&code_of(source), argument);
-    assert_eq!(
-        code(
-            "git_exec(root, &[\"reset\", \"--keep\", to])?;",
-            "\"--keep\""
-        ),
-        1
-    );
-    assert_eq!(
-        code(
-            "&[\n    \"stash\",\n    \"pop\",\n    name,\n]",
-            "\"stash\", \"pop\""
-        ),
-        1
-    );
-    assert_eq!(code("if kind == \"am\" {", "\"am\""), 0);
-    assert_eq!(code("\"merge\" | \"am\" => true,", "\"am\""), 0);
-    assert_eq!(code("\"keep\" => \"--keep\",", "\"--keep\""), 1);
-    assert_eq!(code("// git_exec(root, &[\"am\"])", "\"am\""), 0);
+fn the_scan_leaves_out_comments_and_tests_alone() {
     let tests =
         "fn a() {}\n#[cfg(test)]\n#[allow(non_snake_case)]\nmod tests {\n    remove_file(x);\n}\n";
     assert!(!code_of(tests).contains("remove_file"));
     assert!(code_of("#[cfg(test)]\nfn a() {}\nremove_file(x);\n").contains("remove_file"));
+    assert!(!code_of("    // git gc --prune=now\n").contains("--prune="));
 }

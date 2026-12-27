@@ -263,6 +263,51 @@ fn remote_prune__takes_the_stale_branches_of_a_remote_that_fetches_tags() {
     }
 }
 
+/// Nor does it move anything: a fetch of the remote branches alone also wrote what the settings fetch besides,
+/// and took a branch of this repository back to the remote's commit.
+#[test]
+fn remote_prune__moves_no_branch_of_this_repository() {
+    for spec in [
+        "+refs/heads/release/*:refs/heads/release/*",
+        "+refs/heads/*:refs/heads/*",
+    ] {
+        let area = Area::new("prunemoves");
+        let me = clone_with_work_of_its_own(&area.0);
+        git(&me, &["push", "-q", "origin", "release/2.0"]);
+        git(&me, &["checkout", "-q", "release/2.0"]);
+        commit(&me, "mine.txt", "not pushed");
+        git(&me, &["checkout", "-q", "main"]);
+        set(&me, &["--add", "remote.origin.fetch", spec]);
+        let before = git(&me, &["for-each-ref", "refs/heads", "refs/tags"]);
+        prune_remote(text(&me), "origin").expect("prune, main checked out too");
+        assert!(!stale(&me), "{spec}");
+        assert_eq!(
+            git(&me, &["for-each-ref", "refs/heads", "refs/tags"]),
+            before,
+            "{spec}"
+        );
+    }
+}
+
+/// Without an upstream git pulls from the only remote there is, whatever its name: it is not asked to prune
+/// what nobody looked at.
+#[test]
+fn sync_pull__without_an_upstream_keeps_what_exists_only_here() {
+    for (what, setting) in &SETTINGS[..3] {
+        let area = Area::new("noupstream");
+        let me = clone_with_work_of_its_own(&area.0);
+        let setting: Vec<String> = setting
+            .iter()
+            .map(|s| s.replace(".origin.", ".up."))
+            .collect();
+        git(&me, &["remote", "rename", "origin", "up"]);
+        set(&me, &setting.iter().map(String::as_str).collect::<Vec<_>>());
+        git(&me, &["config", "--unset", "branch.main.remote"]);
+        let _ = pull(text(&me), PullMode::Merge, PRUNE);
+        assert_only_here_is_kept(&me, what);
+    }
+}
+
 /// The submodule's own settings say what its fetch may take.
 #[test]
 fn sync_fetch__keeps_what_exists_only_in_a_submodule() {

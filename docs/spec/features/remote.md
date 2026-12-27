@@ -210,7 +210,8 @@ Removes the remote branches whose branch the remote no longer has, for one remot
 - **Tested by**: `crates/ctrlgit-core/tests/test_repo.rs::test_remote_crud_operations`,
   `crates/ctrlgit-core/tests/test_push_ops.rs::auto_prune_removes_the_remote_branches_deleted_on_the_remote_and_only_when_asked`,
   `crates/ctrlgit-ui/src/app.rs::remote_prune__says_how_many_branches_went_and_which`,
-  `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::remote_prune__takes_the_stale_branches_of_a_remote_that_fetches_tags`.
+  `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::remote_prune__takes_the_stale_branches_of_a_remote_that_fetches_tags`,
+  `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::remote_prune__moves_no_branch_of_this_repository`.
 
 Acceptance:
 

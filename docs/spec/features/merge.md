@@ -67,8 +67,9 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   cherry-pick, revert, `git am --3way`, bisect step and stash put back, and *Continue*, *Skip* and *Abort* of one that
   stopped, is looked at first (`ops::sparse_untracked::before`, called for every git CtrlGit starts) and refused in git's
   words: *The following untracked working tree files would be overwritten by merge: …*. What git would write is `git
-  merge-tree`'s answer for one merge, pick or stash (Git 2.38; 2.40 for a pick or a stash), and every path the commits
-  touch for a series: a folder one of them renames is not seen there. Not refused: a file with the content git writes, one
+  merge-tree`'s answer, step by step to the first conflict, for up to 50 commits (Git 2.38; 2.45 for a series), and
+  past that every path the commits touch: a folder one of them renames is not seen there. A stash is merged into the
+  index, as git does. Not refused: a file with the content git writes, one
   git ignores, one out of the folders chosen but where the merge leaves a conflict. Elsewhere nothing is read but the
   setting, in process; there, a pull runs in steps (`sync.pull`).
 - **Undo**: not by `undo.undo`: Undo refuses a merge with *Cannot undo "merge <name>": only a commit, an amend, a
