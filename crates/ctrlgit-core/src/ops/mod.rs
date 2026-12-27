@@ -46,6 +46,7 @@ mod restore;
 mod reword;
 mod set_aside;
 mod sparse;
+pub(crate) mod sparse_untracked;
 mod speedups;
 mod stash;
 mod submodule;

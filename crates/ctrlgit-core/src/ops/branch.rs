@@ -382,6 +382,8 @@ pub fn reset_branch_to_remote(root: &str, remote_branch: &str) -> AppResult<Stri
             ))
         });
     }
+    // In a sparse checkout it writes over a file git does not track, too, which it refuses elsewhere.
+    super::sparse::refuse_to_write_over_untracked(root, &remote)?;
     git_exec(root, &["reset", "--keep", &remote])?;
     Ok(if dropped == 0 {
         format!("Reset '{branch}' to '{remote_branch}'")

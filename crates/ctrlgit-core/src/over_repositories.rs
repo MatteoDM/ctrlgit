@@ -38,12 +38,7 @@ pub(crate) fn before(
     edited: bool,
 ) -> AppResult<()> {
     let given = &args[at + 1..];
-    let look = match args[at] {
-        "merge" | "rebase" | "cherry-pick" | "revert" | "bisect" | "am" => true,
-        "stash" => matches!(given.first(), Some(&("apply" | "pop" | "branch"))),
-        _ => false,
-    };
-    if !look {
+    if !is_followed(args, at) {
         return Ok(());
     }
     let Some(mut here) = Followed::new(root) else {
@@ -53,6 +48,16 @@ pub(crate) fn before(
     here.refusal()
 }
 
+/// Whether the git command `args` (its subcommand at `at`) writes the files of commits over those there
+/// in a way [`before`] follows.
+pub(crate) fn is_followed(args: &[&str], at: usize) -> bool {
+    match args[at] {
+        "merge" | "rebase" | "cherry-pick" | "revert" | "bisect" | "am" => true,
+        "stash" => matches!(args.get(at + 1), Some(&("apply" | "pop" | "branch"))),
+        _ => false,
+    }
+}
+
 /// A step git takes: how the files go from one commit to another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Taken {
@@ -60,21 +65,38 @@ pub(crate) enum Taken {
     Move { to: String },
     /// The changes from `from` (nothing: the first commit) to `to` are merged into what is there.
     Apply { from: Option<String>, to: String },
+    /// `to` is merged, from where the two parted.
+    Merge { to: String },
+    /// A patch that writes these paths, merged where it does not apply as it is.
+    Patch { paths: Vec<String> },
 }
 
-/// The steps the git command `args` (its subcommand at `at`) takes, as far as they are known, and
-/// whether they all are: what [`before`] follows for the folders with a repository, for one who looks
+/// The steps the git command `args` (its subcommand at `at`) takes, as far as they are known: what [`before`] follows for the folders with a repository, for one who looks
 /// at something else in them. A few git commands, those of a rebase or a bisect.
 pub(crate) fn steps_of(
     root: &Path,
     args: &[&str],
     at: usize,
     stdin: Option<&[u8]>,
-) -> (Vec<Taken>, bool) {
+    edited: bool,
+) -> Vec<Taken> {
     let mut here = Followed::of(root, Vec::new());
     here.taken = Some(Vec::new());
-    let known = here.command(args[at], &args[at + 1..], stdin, false);
-    (here.taken.unwrap_or_default(), known.is_some())
+    here.command(args[at], &args[at + 1..], stdin, edited);
+    here.taken.unwrap_or_default()
+}
+
+/// [`steps_of`] of the rebase [`before_picks`] looks at.
+pub(crate) fn steps_of_picks(
+    root: &Path,
+    base: Option<&str>,
+    commits: &[&str],
+    as_they_are: usize,
+) -> Vec<Taken> {
+    let mut here = Followed::of(root, Vec::new());
+    here.taken = Some(Vec::new());
+    here.picks_onto(base, commits, as_they_are);
+    here.taken.unwrap_or_default()
 }
 
 /// Refuses an interactive rebase of `root` onto `base` (none: from the first commit) that applies
@@ -229,13 +251,19 @@ impl Followed {
     /// what they change.
     fn odd_names_refusal(&self) -> AppResult<()> {
         for step in self.taken.iter().flatten().filter(|_| self.odd) {
+            let merged_from;
             let (from, to) = match step {
                 Taken::Move { to } => ("HEAD", to),
                 Taken::Apply {
                     from: Some(from),
                     to,
                 } => (from.as_str(), to),
-                Taken::Apply { from: None, .. } => continue,
+                Taken::Apply { from: None, .. } | Taken::Patch { .. } => continue,
+                Taken::Merge { to } => {
+                    let base = git_exec(&self.root, &["merge-base", "HEAD", to]);
+                    merged_from = base.unwrap_or_default().trim().to_string();
+                    (merged_from.as_str(), to)
+                }
             };
             let found = crate::ops::repositories_a_move_deletes(&self.root, from, to);
             let found: Vec<String> = found
@@ -312,11 +340,14 @@ impl Followed {
         ];
         for name in names(given, &with_a_value) {
             let theirs = self.id(name)?;
+            if !self.keeps_ours(given) {
+                self.take(|| Taken::Merge { to: theirs.clone() });
+            }
             let there = self.at(&theirs)?;
             let in_the_way: Vec<usize> = (0..self.paths.len())
                 .filter(|at| there[*at] == AtPath::File && self.now[*at].is_some())
                 .collect();
-            if in_the_way.is_empty() && self.taken.is_none() {
+            if in_the_way.is_empty() {
                 continue;
             }
             if self.keeps_ours(given) {
@@ -325,11 +356,6 @@ impl Followed {
             // Theirs only when they turned it into a file since the two parted.
             let bases = git_exec(&self.root, &["merge-base", "--all", "HEAD", &theirs]).ok()?;
             let bases: Vec<&str> = bases.lines().collect();
-            let from = bases.first().map(|base| base.to_string());
-            self.take(|| Taken::Apply {
-                from,
-                to: theirs.clone(),
-            });
             // Several, which git merges first: what it makes of the whole.
             if bases.len() > 1
                 && let Ok((merged, _)) = crate::ops::merge_tree(&self.root, None, "HEAD", &theirs)
@@ -865,6 +891,15 @@ impl Followed {
     }
 
     fn patched(&mut self, files: &[PatchedFile], commit: &str) {
+        if !self.only_applies {
+            self.take(|| Taken::Patch {
+                paths: files
+                    .iter()
+                    .filter(|file| file.file_after && !file.path.is_empty())
+                    .map(|file| file.path.clone())
+                    .collect(),
+            });
+        }
         // A submodule renamed, with no line that says it is one: not a file.
         let live = |path: &String| self.paths.contains(path);
         let renamed = |file: &PatchedFile| file.renamed_from.as_ref().is_some_and(live);

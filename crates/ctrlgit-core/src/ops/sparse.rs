@@ -55,6 +55,9 @@ pub fn sparse_checkout(root: &str) -> AppResult<SparseCheckout> {
             root,
             &["-c", "core.quotePath=false", "sparse-checkout", "list"],
         )?;
+        // Written by hand, though the setting says folders: git reads it as patterns, and folders
+        // applied over it threw it away with its comments (BIGREPO-7 of the search for lost work).
+        state.cone = state.cone && !patterns_by_hand(root);
         state.patterns = list
             .lines()
             .map(str::trim_end)
@@ -63,6 +66,40 @@ pub fn sparse_checkout(root: &str) -> AppResult<SparseCheckout> {
             .collect();
     }
     Ok(state)
+}
+
+/// Whether the sparse checkout's file has a line git does not write for folders: a comment, a pattern of
+/// another shape. One read of a file in the Git directory.
+fn patterns_by_hand(root: &str) -> bool {
+    let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) else {
+        return false;
+    };
+    let Ok(text) = std::fs::read(dirs.git_dir.join("info/sparse-checkout")) else {
+        return false;
+    };
+    String::from_utf8_lossy(&text).lines().any(|line| {
+        let line = line.trim_end_matches('\r');
+        // `/*` and `!/*/`, then `/<folder>/` for each, and `!/<folder>/*/` for one above another.
+        let folder = |inside: &str| {
+            let mut escaped = false;
+            !inside.is_empty()
+                && inside.chars().all(|c| {
+                    let plain = escaped || !matches!(c, '*' | '?' | '[');
+                    escaped = c == '\\' && !escaped;
+                    plain
+                })
+        };
+        let shaped = matches!(line, "" | "/*" | "!/*/")
+            || line
+                .strip_prefix("!/")
+                .and_then(|rest| rest.strip_suffix("/*/"))
+                .or_else(|| {
+                    line.strip_prefix('/')
+                        .and_then(|rest| rest.strip_suffix('/'))
+                })
+                .is_some_and(folder);
+        !shaped
+    })
 }
 
 /// The keys of git's configuration (every scope, in the order git reads them) that `keys`, an
@@ -207,6 +244,9 @@ fn cone_folders(folders: &[String]) -> AppResult<String> {
 pub fn sparse_checkout_set(root: &str, folders: &[String]) -> AppResult<Option<String>> {
     let input = cone_folders(folders)?;
     refuse_repositories_left_out(root, &input)?;
+    if !is_sparse(root) {
+        refuse_marked_changes_left_out(root, &input)?;
+    }
     // git writes the settings first, and leaves the sparse checkout on, with no folder, when the
     // index's lock then stops it (BIGREPO-5).
     super::working_tree_guard::refuse_over_a_lock(
@@ -220,6 +260,40 @@ pub fn sparse_checkout_set(root: &str, folders: &[String]) -> AppResult<Option<S
         &input,
     )?;
     Ok(left_despite_patterns(&stderr))
+}
+
+/// Refuses to turn the sparse checkout on when a file marked *Skip Worktree* by hand, with changes, is out
+/// of `cone`: git takes the mark for its own then, and deletes the file with changes no list shows
+/// (BIGREPO-2 of the search for lost work). Later it leaves such a file. One `git ls-files -v`, and the
+/// content of the files marked.
+fn refuse_marked_changes_left_out(root: &str, cone: &str) -> AppResult<()> {
+    let chosen: std::collections::BTreeSet<String> = cone.lines().map(c_unquoted).collect();
+    let (_, skipped) = super::working_tree_guard::locally_marked_files(root)?;
+    if skipped.is_empty() {
+        return Ok(());
+    }
+    let changed = super::working_tree_guard::marked_with_changes_on_disk(root)?;
+    let goes: Vec<&String> = changed
+        .iter()
+        .filter(|path| skipped.contains(*path))
+        .filter(|path| {
+            let folder = path.rfind('/').map_or("", |at| &path[..at]);
+            !in_the_cone(&chosen, folder) && !holds_a_chosen(&chosen, folder)
+        })
+        .collect();
+    if goes.is_empty() {
+        return Ok(());
+    }
+    let (is, has, it) = match goes.len() {
+        1 => ("is", "has", "it"),
+        _ => ("are", "have", "them"),
+    };
+    Err(AppError::Refused(format!(
+        "Nothing was changed: {} {is} marked Skip Worktree and {has} local changes, and git would delete \
+         {it} with the folders left out. Keep those folders ticked, or turn Skip Worktree off for {it} \
+         (Locally Ignored Files) and commit or stash the changes, then apply again.",
+        super::working_tree_guard::quoted_names(&goes)
+    )))
 }
 
 /// What a folder left out of the cone holds that its deletion must not take.
@@ -571,28 +645,86 @@ pub(super) fn refuse_to_write_over_untracked(root: &str, to: &str) -> AppResult<
     ) else {
         return Ok(());
     };
-    // `:<mode> <mode> <id> <id> A`, then the path.
-    let mut fields = added.split('\0');
+    let lost = untracked_written_over(root, &written_in(&added), &Default::default())?;
+    if lost.is_empty() {
+        return Ok(());
+    }
+    let named: String = lost.iter().map(|path| format!("\t{path}\n")).collect();
+    Err(AppError::GitError(format!(
+        "error: The following untracked working tree files would be overwritten by checkout:\n\
+         {named}Please move or remove them before you switch branches.\nAborting"
+    )))
+}
+
+/// A file git writes: its path, the id of what it writes (empty when not known) and whether that is a
+/// submodule.
+pub(super) struct Written {
+    pub(super) path: String,
+    pub(super) id: String,
+    pub(super) submodule: bool,
+}
+
+/// The files that have a new version in the output of `git diff-tree --raw -z --no-abbrev`.
+pub(super) fn written_in(listed: &str) -> Vec<Written> {
+    // `:<mode> <mode> <id> <id> <status>`, then the path.
+    let mut fields = listed.split('\0');
+    let mut written = Vec::new();
+    while let Some(field) = fields.next() {
+        let Some(about) = field.trim_start().strip_prefix(':') else {
+            continue;
+        };
+        let Some(path) = fields.next() else { break };
+        let mut about = about.split(' ');
+        let mode = about.nth(1).unwrap_or_default();
+        let id = about.nth(1).unwrap_or_default();
+        if mode != "000000" {
+            written.push(Written {
+                path: path.to_string(),
+                id: id.to_string(),
+                submodule: mode == "160000",
+            });
+        }
+    }
+    written
+}
+
+/// The files git does not track, nor ignores, that are lost when git writes `written` in a sparse
+/// checkout: other content than it writes, among the folders chosen or in `always` (git writes a file in
+/// conflict wherever it is). A `stat` of each and of the folders above it, and three git commands more
+/// only when one of them is there.
+pub(super) fn untracked_written_over(
+    root: &str,
+    written: &[Written],
+    always: &std::collections::HashSet<String>,
+) -> AppResult<std::collections::BTreeSet<String>> {
     let mut there: Vec<(String, String, String)> = Vec::new();
     let mut looked = std::collections::HashMap::new();
-    while let (Some(about), Some(path)) = (fields.next(), fields.next()) {
-        let mut about = about.split(' ');
-        let submodule = about.nth(1) == Some("160000");
-        let id = about.nth(1).unwrap_or_default();
+    let mut seen = std::collections::HashSet::new();
+    for Written {
+        path,
+        id,
+        submodule,
+    } in written
+    {
+        // Written more than once: over what is there the first time.
+        if !seen.insert(path.as_str()) {
+            continue;
+        }
         if let Some(on_disk) = what_is_in_its_place(root, path, &mut looked) {
             // git leaves the folder a submodule comes back to as it is, with what is in it.
-            let kept = submodule
-                && on_disk == path
+            let kept = *submodule
+                && on_disk == *path
                 && std::fs::symlink_metadata(Path::new(root).join(path)).is_ok_and(|m| m.is_dir());
             if !kept {
-                there.push((on_disk, path.to_string(), id.to_string()));
+                there.push((on_disk, path.clone(), id.clone()));
             }
         }
     }
     if there.is_empty() {
-        return Ok(());
+        return Ok(Default::default());
     }
     let mut places: Vec<String> = there.iter().map(|(on_disk, ..)| on_disk.clone()).collect();
+    places.sort_unstable();
     places.dedup();
     let mut untracked = std::collections::BTreeSet::new();
     for batch in super::index::command_line_batches(&super::index::literal_pathspecs(&places)) {
@@ -622,19 +754,11 @@ pub(super) fn refuse_to_write_over_untracked(root: &str, to: &str) -> AppResult<
     });
     let written: Vec<String> = there.iter().map(|(_, path, _)| path.clone()).collect();
     let written = in_the_sparse_checkout(root, &written)?;
-    let lost: std::collections::BTreeSet<String> = there
+    Ok(there
         .iter()
-        .filter(|(_, path, _)| written.contains(path))
+        .filter(|(_, path, _)| written.contains(path) || always.contains(path))
         .flat_map(|(on_disk, ..)| inside(on_disk))
-        .collect();
-    if lost.is_empty() {
-        return Ok(());
-    }
-    let named: String = lost.iter().map(|path| format!("\t{path}\n")).collect();
-    Err(AppError::GitError(format!(
-        "error: The following untracked working tree files would be overwritten by checkout:\n\
-         {named}Please move or remove them before you switch branches.\nAborting"
-    )))
+        .collect())
 }
 
 /// [`refuse_to_write_over_untracked`] for a fast-forward to `to`, in the words git refuses it with
@@ -685,7 +809,7 @@ fn in_a_nested_repository(
 }
 
 /// Whether the working tree at `root` is a sparse checkout, read in process.
-fn is_sparse(root: &str) -> bool {
+pub(super) fn is_sparse(root: &str) -> bool {
     if crate::git::inproc::enabled()
         && let Ok(sparse) = crate::git::inproc_state::config_bool(root, "core.sparseCheckout")
     {

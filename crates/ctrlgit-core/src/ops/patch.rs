@@ -615,6 +615,46 @@ fn three_way_refusal(direct: AppError, three_way: AppError) -> AppError {
     AppError::GitError(said)
 }
 
+/// Refuses the 3-way merge after `git apply` stopped at a file that is there and not tracked (`direct`):
+/// it would write over that file where the patch renames another one there, and say that it applied
+/// (PICKAPPLY-4 of the search for lost work). A file git tracks is merged. One `git ls-files`, only
+/// after such an error.
+fn refuse_over_an_untracked_file(root: &str, direct: &AppError) -> AppResult<()> {
+    let said = git_message(direct);
+    let there: Vec<String> = said
+        .lines()
+        .filter_map(|line| {
+            line.trim()
+                .strip_prefix("error: ")
+                .unwrap_or(line.trim())
+                .split_once(": already exists in working")
+                .map(|(path, _)| path.to_string())
+        })
+        .collect();
+    let mut tracked = std::collections::HashSet::new();
+    for batch in super::index::command_line_batches(&super::index::literal_pathspecs(&there)) {
+        let mut args = vec!["ls-files", "-z", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        tracked.extend(super::index::nul_separated(&git_exec(root, &args)?));
+    }
+    let untracked: Vec<&String> = there
+        .iter()
+        .filter(|path| !tracked.contains(*path))
+        .collect();
+    if untracked.is_empty() {
+        return Ok(());
+    }
+    let (is, it) = match untracked.len() {
+        1 => ("is", "it"),
+        _ => ("are", "them"),
+    };
+    Err(AppError::Refused(format!(
+        "Nothing was applied: {} {is} there and not tracked, and the patch writes a file in its place. \
+         Move {it} away, or commit {it}, then apply the patch again.",
+        super::working_tree_guard::quoted_names(&untracked)
+    )))
+}
+
 /// Checks whether a patch applies, changing nothing, as [`apply_patch`] or [`am_patch`] would
 /// apply it with these choices, and says how: as it is, or with a 3-way merge. A patch that
 /// would leave conflicts, or not apply, is an error saying why. git's exit status decides:
@@ -681,7 +721,32 @@ pub fn check_patch(root: &str, patch_path: &Path, how: PatchApply) -> AppResult<
     if !how.three_way {
         return Err(direct);
     }
-    let args = ["-c", HELD, "apply", "--check", "--3way", &patch_str];
+    refuse_over_an_untracked_file(root, &direct)?;
+    // In the index alone: `git apply --check --3way` puts back on disk a file deleted or renamed by hand
+    // (PICKAPPLY-X1 of the search for lost work). What it says of the files first is read apart.
+    let touched: Vec<String> = super::held_files::paths_of(&std::fs::read(&patch)?)
+        .iter()
+        .map(|path| path.to_string_lossy().replace('\\', "/"))
+        .collect();
+    let mut changed = Vec::new();
+    for batch in super::index::command_line_batches(&super::index::literal_pathspecs(&touched)) {
+        let mut args = vec!["diff-files", "--name-only", "-z", "--diff-filter=MT", "--"];
+        args.extend(batch.iter().map(String::as_str));
+        changed.extend(super::index::nul_separated(&git_exec(root, &args)?));
+    }
+    if !changed.is_empty() {
+        let said: Vec<String> = changed
+            .iter()
+            .map(|path| format!("error: {path}: does not match index"))
+            .collect();
+        return Err(three_way_refusal(
+            direct,
+            AppError::GitError(said.join("\n")),
+        ));
+    }
+    let args = [
+        "-c", HELD, "apply", "--check", "--3way", "--cached", &patch_str,
+    ];
     match crate::git::exec::git_exec_with_stderr(root, &args) {
         Ok((stdout, stderr)) if left_conflicts(&stdout) || left_conflicts(&stderr) => {
             Err(AppError::GitError(format!(
@@ -763,6 +828,7 @@ pub fn apply_patch(
     if !three_way {
         return Err(direct);
     }
+    refuse_over_an_untracked_file(root, &direct)?;
     // `--3way` reports "Applied patch to 'x' cleanly." on stderr: only the exit status fails.
     // The 3-way merge works in the index: what it applies is staged, `index` or not.
     let staged = if index {

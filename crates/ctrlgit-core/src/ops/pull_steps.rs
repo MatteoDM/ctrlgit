@@ -4,7 +4,8 @@
 //! submodule, git may enter it before the pull ends (an autostash put back ends with a `git
 //! status`), and whether it has a file where a repository is, which git deletes: `git pull` leaves
 //! no moment to look. So too where a merge git refuses would cost files here
-//! (`ops::refused_merge`). Every other pull is `git pull`.
+//! (`ops::refused_merge`), and in a sparse checkout, where git writes over untracked files
+//! (`ops::sparse_untracked`). Every other pull is `git pull`.
 //!
 //! Same result as `git pull`, reflog included: `tests/pull_steps_as_git.rs` compares the two, for
 //! each mode, setting and shape of history.
@@ -46,6 +47,7 @@ pub(super) fn pull_in_steps(root: &str, pull: Pull<'_>, rebased: &mut bool) -> A
     if fetched && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root)) {
         let fetched = all_to_merge(&dirs.git_dir.join("FETCH_HEAD"));
         crate::over_repositories::before_merging(Path::new(root), &fetched)?;
+        super::sparse_untracked::before_merging(root, &fetched)?;
     }
     // One git ends before it merges, or does its own way: without an autostash, which is what
     // may enter a submodule that runs commands of its own at its end, whatever git's settings say.

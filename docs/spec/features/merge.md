@@ -63,6 +63,14 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   process, and runs no git; with one, what the commits have at those paths, in process too, and git only once one of
   them has a file there. Two sides that merged each other are asked of `git merge-tree` (Git 2.38); with an older git
   such a merge may be refused where git would keep the repository.
+  In a sparse checkout git writes over a file it does not track, without refusing: every merge, fast-forward, rebase,
+  cherry-pick, revert, `git am --3way`, bisect step and stash put back, and *Continue*, *Skip* and *Abort* of one that
+  stopped, is looked at first (`ops::sparse_untracked::before`, called for every git CtrlGit starts) and refused in git's
+  words: *The following untracked working tree files would be overwritten by merge: …*. What git would write is `git
+  merge-tree`'s answer for one merge, pick or stash (Git 2.38; 2.40 for a pick or a stash), and every path the commits
+  touch for a series: a folder one of them renames is not seen there. Not refused: a file with the content git writes, one
+  git ignores, one out of the folders chosen but where the merge leaves a conflict. Elsewhere nothing is read but the
+  setting, in process; there, a pull runs in steps (`sync.pull`).
 - **Undo**: not by `undo.undo`: Undo refuses a merge with *Cannot undo "merge <name>": only a commit, an amend, a
   reset, a checkout or a drop of commits can be undone. Use Reset on a commit of the graph to move the branch.*
   `reset.to-commit` moves the branch back.
@@ -109,7 +117,8 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   `app/e2e_tests/autostash_config.rs::e2e_merge_into_current_with_merge_autostash_asks_first`,
   `crates/ctrlgit-core/tests/git_autostash.rs::merge_into_current__autostash_in_a_linked_worktree_reads_gitdir_as_git_reads_it`,
   `app/e2e_tests/conflicts.rs::e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console`,
-  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::merge_into_current__refused_by_git_leaves_the_work_in_the_submodules`.
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::merge_into_current__refused_by_git_leaves_the_work_in_the_submodules`,
+  `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::merge_into_current__in_a_sparse_checkout_loses_and_refuses_what_git_does_elsewhere`.
 
 Acceptance:
 

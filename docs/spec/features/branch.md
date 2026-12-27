@@ -37,7 +37,8 @@ Switches the working tree to another local branch from the graph, the sidebar or
 - **Danger**: None. Uncommitted changes git would overwrite make it refuse, or go through
   `branch.checkout-with-changes`. In a sparse checkout git writes over an untracked file where the branch has one,
   without refusing: CtrlGit refuses it first, in git's words (`sparse::refuse_to_write_over_untracked`, called by
-  `checkout_step`), for a checkout, *Undo*, *Redo* and a drop. A file with the branch's own content, one git ignores
+  `checkout_step`), for a checkout, *Undo*, *Redo*, *Reset Local to Here* and a drop; for a merge and the like:
+  `merge.into-current`. A file with the branch's own content, one git ignores
   (written over in every repository) and one out of the folders chosen are not refused. Elsewhere it costs one read of
   the setting, in process. Where the branch has a file and `HEAD` a gitlink (at that path or a folder above it) whose
   folder holds a repository, git deletes the repository with its `.git` and its uncommitted work and says only

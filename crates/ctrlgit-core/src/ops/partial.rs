@@ -320,7 +320,7 @@ pub(crate) fn checkout_step(
         super::sparse::refuse_to_write_over_untracked(root, &target)?;
     } else if args.first() == Some(&"bisect") && updates_submodules(root) {
         // git picks the commit, and moves the submodules too.
-        for step in crate::over_repositories::steps_of(Path::new(root), args, 0, None).0 {
+        for step in crate::over_repositories::steps_of(Path::new(root), args, 0, None, false) {
             if let crate::over_repositories::Taken::Move { to } = step {
                 super::submodule::refuse_what_a_recursive_move_deletes(root, &to)?;
             }

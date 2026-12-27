@@ -519,6 +519,14 @@ Tra parentesi, i client che ce l'hanno.
     codice, *Discard*) può prendere quella: 1 caso su circa 1 150 generati, il testo è identico a quello dopo un clic giusto. **Fatto quando** è rifiutato. **S–M**;
   - *Stash Staged Changes Only* in un file di 300 000 righe con 10 000 modifiche in stage e altrettante no: circa 8 s, sul thread del
     lavoro. **Fatto quando** è sotto 2 s. **S–M**.
+- [ ] **I resti della fase 5 della 0.36** (trovati lavorando il 27/12/2026, nessuno corretto):
+  - in uno sparse checkout, una serie di commit (rebase, cherry-pick di più commit, *Apply as Commit*) dove uno rinomina la cartella
+    di un file non tracciato: se la rinomina arriva con la serie git può scriverci sopra (**perde lavoro**, letto, non provato), se
+    l'ha fatta il ramo attuale CtrlGit rifiuta senza motivo (3 casi su 4 294 generati). **Fatto quando** la serie è seguita con
+    `git merge-tree`, commit per commit, senza rallentare un rebase lungo. **S–M**;
+  - accendere lo sparse checkout toglie il segno *Skip Worktree* ai file delle cartelle tenute, senza dirlo: le modifiche restano,
+    ma *Stage all* le prende. **Fatto quando** è detto alla fine. **S**;
+  - CINQUEB-3 e CINQUEB-4: nelle loro voci, più sotto.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
   con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11

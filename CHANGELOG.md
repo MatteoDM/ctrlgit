@@ -161,6 +161,15 @@ and stops if the section is missing.
   *Remove File, as Before This Commit* took a whole folder out when one has that name now: it is refused.
 - **Discarding a file added with `git add -N`** takes it away, as *Discard All* does. It emptied the file, and the status bar said
   *Not discarded*.
+- **In a sparse checkout, a file you have not added is no longer written over.** Git refuses that everywhere else, and there it
+  writes over the file and says nothing. CtrlGit refused it for a checkout, *Undo* and *Redo*; it now does for a merge, a
+  fast-forward, a pull, a rebase, a cherry-pick, a revert, a bisect, *Reset Local to Here*, a stash put back and *Apply as Commit*
+  too, in Git's own words.
+- **Turning a sparse checkout on** no longer deletes the changes of a file marked *Skip Worktree* in a folder left out: it is
+  refused, and names the file. A sparse checkout whose patterns were written by hand is no longer taken for one of folders, which
+  *Apply* wrote over: the window says that applying switches it.
+- **Apply Patch** no longer writes over a file that is not tracked where the patch renames another one: it is refused, as `git
+  apply` refuses it. *Test Patch Cleanliness* no longer puts back on disk a file you deleted or renamed by hand.
 
 ## [0.35.0] - 2026-12-25
 

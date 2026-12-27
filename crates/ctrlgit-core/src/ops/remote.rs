@@ -902,6 +902,8 @@ fn run_pull(
     };
     let in_steps = crate::trust_nested::has_nested(top)
         || crate::over_repositories::has_some(top)
+        // git alone writes over an untracked file there: looked at once fetched.
+        || super::sparse::is_sparse(root)
         || may_cost();
     let updates = in_steps && updates_submodules(root);
     let args: Vec<&str> = args.iter().map(String::as_str).collect();

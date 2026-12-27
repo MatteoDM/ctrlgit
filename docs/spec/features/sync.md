@@ -253,7 +253,8 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   `pull_steps_as_git.rs::sync_pull__the_steps_of_a_pull_leave_what_git_pull_leaves`,
   `submodule_over_a_gitlink.rs::sync_pull__does_not_delete_a_repository_in_a_submodule_with_submodule_recurse`,
   `submodule_over_a_gitlink.rs::sync_pull__with_submodule_recurse_git_fetches_and_refuses_as_ever`,
-  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_banner__nothing_else_starts_while_an_operation_is_stopped`.
+  `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_banner__nothing_else_starts_while_an_operation_is_stopped`,
+  `crates/ctrlgit-core/tests/sparse_writes_over_nothing.rs::sync_pull__and_the_others_in_a_sparse_checkout_refuse_over_an_untracked_file`.
 
 Acceptance:
 
