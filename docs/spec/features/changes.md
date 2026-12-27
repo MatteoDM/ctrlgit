@@ -225,7 +225,7 @@ staged stays staged.
   shown closes. A `post-checkout` hook that fails, which git runs for a restore too, does not undo it: *The files were put
   back, but the post-checkout hook failed. The hook said: …*. A restore that stops part way names what it had put back:
   *'a.txt' was already put back, not 'b.bin': <git's error>*. A file saved while it ran: *Discarded the other changes (in
-  the Trash), but 'b.txt' was saved while the Trash took the files, so it is left as saved.*
+  the Trash), but 'b.txt' was saved while the discard ran, so it is left as saved.*
 - **Refuses**: the confirmation re-reads before the first command: *"Nothing was discarded: the working tree changed
   since the question. …"*; a folder that is a Git repository of its own is refused before git runs (the question says
   *"… CtrlGit does not delete repositories, so this discard can't run…"*); a file in conflict or a name not valid
@@ -371,7 +371,8 @@ cherry-pick or revert it also ends that operation.
   `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard_all__keeps_a_file_saved_meanwhile`,
   `saved_meanwhile.rs::changes_discard_all__says_nothing_of_a_save_when_there_is_none`,
   `saved_meanwhile.rs::changes_discard_all__runs_no_clean_after_the_bin`,
-  `crates/ctrlgit-core/tests/names_alike.rs::changes_discard_all__a_case_only_rename_is_one_file`.
+  `crates/ctrlgit-core/tests/names_alike.rs::changes_discard_all__a_case_only_rename_is_one_file`,
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::changes_discard_all__keeps_what_came_where_a_deleted_file_goes`.
 
 Acceptance:
 

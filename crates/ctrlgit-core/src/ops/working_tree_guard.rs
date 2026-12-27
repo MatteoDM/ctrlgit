@@ -275,6 +275,10 @@ pub(crate) struct Guard<'r> {
     saved: Vec<String>,
     /// Every path the plan of a discard found differing: what it left there on purpose is no save.
     known: HashSet<String>,
+    /// The tracked files the plan of a discard read as deleted, which git puts back.
+    deleted_when_read: Vec<String>,
+    /// What stands where a Hard Reset might write, and stays: git writes nothing there, or leaves it.
+    stays_in_the_way: HashSet<String>,
     /// What was at each path given exactly before the plan read anything: of those the bin does not take, a
     /// file there was as committed, one missing deleted.
     before: HashMap<String, Option<FileStamp>>,
@@ -333,6 +337,8 @@ impl<'r> Guard<'r> {
             replaced: Vec::new(),
             watched: HashMap::new(),
             before: HashMap::new(),
+            deleted_when_read: Vec::new(),
+            stays_in_the_way: HashSet::new(),
             written_to: Vec::new(),
         }
     }
@@ -675,6 +681,7 @@ impl<'r> Guard<'r> {
                     // One deleted that is a file again is a save, whenever it came; a folder may stand there.
                     let root = self.root;
                     let a_folder = |path: &&String| Path::new(root).join(path).is_dir();
+                    self.deleted_when_read = diff.deleted.clone();
                     self.known = [&diff.changed, &diff.unmerged]
                         .into_iter()
                         .flatten()
@@ -1026,15 +1033,15 @@ impl<'r> Guard<'r> {
     /// index), for those saved since the plan read them: the bin takes a while (2 000 files, 0.5 s on
     /// Linux; 1 000, 21 s on the Windows node), git then rewrites every file that differs, and such a save
     /// was gone with no copy (DISCARD-4 of the search for lost work). They stay as they are and are
-    /// named at the end ([`Outcome::say`]). A `stat` of each file the bin took; one `git diff` when a
-    /// folder or the whole tree is put back. Nothing with the bin off, where git follows the read at
-    /// once.
+    /// named at the end ([`Outcome::say`]). A `stat` of each file the bin took or was deleted; one `git diff`
+    /// when a folder or the whole tree is put back. Also when there was nothing for the bin: only files
+    /// deleted, say. Nothing with the bin off, where git follows the read at once.
     pub(crate) fn look_for_saves(
         &mut self,
         from_head: bool,
         pathspecs: &[String],
     ) -> AppResult<()> {
-        if !self.binned {
+        if !crate::trash::discards_go_to_trash() {
             return Ok(());
         }
         let root = self.root;
@@ -1066,8 +1073,11 @@ impl<'r> Guard<'r> {
             .filter(|pathspec| self.covers_others(pathspec))
             .cloned()
             .collect();
+        let taken: HashSet<&String> = self.to_bin.iter().collect();
         for batch in command_line_batches(&folders) {
             let mut args = vec![
+                "-c",
+                "diff.autoRefreshIndex=true",
                 "diff",
                 "--name-status",
                 "-z",
@@ -1082,9 +1092,27 @@ impl<'r> Guard<'r> {
             let mut fields = listed.split('\0');
             while let (Some(status), Some(path)) = (fields.next(), fields.next()) {
                 // What the bin took is gone from the disk, and what the plan left there is known.
-                if !status.is_empty() && !self.known.contains(path) && there(path) {
+                let known = |path: &String| self.known.contains(path) && !taken.contains(path);
+                if !status.is_empty() && !known(&path.to_string()) && there(path) {
                     saved.push(path.to_string());
                 }
+            }
+        }
+        // Where a file read as deleted goes: a folder that holds something now, or a file in place of its
+        // folder.
+        let deleted_when_read: Vec<(&str, bool)> = self
+            .deleted_when_read
+            .iter()
+            .map(|path| (path.as_str(), false))
+            .collect();
+        for way in in_the_way(root, &deleted_when_read) {
+            match way {
+                InTheWay::Folder { file } => {
+                    if holds_anything_but_folders(&Path::new(root).join(&file)) {
+                        saved.push(file);
+                    }
+                }
+                InTheWay::File { at, .. } => saved.push(at),
             }
         }
         saved.retain(|path| !self.leaves(path));
@@ -1092,6 +1120,20 @@ impl<'r> Guard<'r> {
         saved.dedup();
         self.saved = saved;
         Ok(())
+    }
+
+    /// Whether `path`, or a folder above it, was saved meanwhile.
+    fn is_saved(&self, path: &str) -> bool {
+        let path = path.trim_end_matches('/');
+        let found = |path: &str| {
+            self.saved
+                .binary_search_by(|saved| saved.as_str().cmp(path))
+        };
+        !self.saved.is_empty()
+            && (found(path).is_ok()
+                || path
+                    .match_indices('/')
+                    .any(|(at, _)| found(&path[..at]).is_ok()))
     }
 
     /// Whether the bin was to take `path` itself.
@@ -1143,6 +1185,8 @@ impl<'r> Guard<'r> {
         let listed = git_exec(
             root,
             &[
+                "-c",
+                "diff.autoRefreshIndex=true",
                 "diff",
                 "--name-only",
                 "-z",
@@ -1152,12 +1196,16 @@ impl<'r> Guard<'r> {
             ],
         )?;
         let listed: Vec<String> = nul_separated(&listed);
+        let holds = |path: &str| holds_anything_but_folders(&Path::new(root).join(path));
         let mut saved: Vec<String> = listed
             .iter()
             .chain(self.watched.keys())
             .filter(|path| {
-                let now = stamp_at(root, path);
-                now.is_some() && self.watched.get(*path).copied().flatten() != now
+                // A folder is one that came only if it holds something.
+                stamp_at(root, path).is_some_and(|(now, folder)| match folder {
+                    true => !self.stays_in_the_way.contains(*path) && holds(path),
+                    false => self.watched.get(*path).copied().flatten() != Some((now, folder)),
+                })
             })
             .cloned()
             .collect();
@@ -1171,28 +1219,28 @@ impl<'r> Guard<'r> {
         let in_the_way = in_the_way(root, &written)
             .into_iter()
             .find_map(|way| match way {
-                InTheWay::Folder { file } => {
-                    let known = self.watched.get(&file).copied().flatten();
-                    (known.is_none() && holds_anything_but_folders(&Path::new(root).join(&file)))
-                        .then(|| format!("{file}/"))
-                }
-                InTheWay::File { at, .. } => self
-                    .watched
-                    .get(&at)
-                    .copied()
-                    .flatten()
-                    .is_none()
-                    .then_some(at),
+                InTheWay::Folder { file } => (!self.stays_in_the_way.contains(&file)
+                    && holds(&file))
+                .then(|| format!("{file}/")),
+                InTheWay::File { at, .. } => (!self.stays_in_the_way.contains(&at)).then_some(at),
             });
         let folder = saved
             .iter()
             .find(|path| Path::new(root).join(path).is_dir())
             .map(|path| format!("{path}/"));
         if let Some(path) = in_the_way.or(folder) {
-            return Err(AppError::Refused(format!(
-                "'{path}' came where the commit writes while the {} took the files",
-                crate::trash::bin_name()
-            )));
+            let why = format!(
+                "{NOTHING_RESET}: '{path}' came where the commit writes while the reset was being \
+                 prepared. Move it away, or reset again to see what would go."
+            );
+            return Err(if self.binned {
+                AppError::PartlyDone(format!(
+                    "{why} The files the reset was to throw away are in the {} already.",
+                    crate::trash::bin_name()
+                ))
+            } else {
+                AppError::Refused(why)
+            });
         }
         Ok(saved)
     }
@@ -1713,10 +1761,7 @@ impl<'r> Guard<'r> {
             .filter(|pathspec| {
                 !self.in_kept(plain(pathspec))
                     && !self.in_blocked(plain(pathspec))
-                    && self
-                        .saved
-                        .binary_search_by(|path| path.as_str().cmp(plain(pathspec)))
-                        .is_err()
+                    && !self.is_saved(plain(pathspec))
                     && !self
                         .left_out_folders
                         .contains(plain(pathspec).trim_end_matches('/'))
@@ -3994,9 +4039,8 @@ impl Outcome {
                 _ => ("were", "they are"),
             };
             sentences.push(format!(
-                "{} {was} saved while the {} took the files, so {it} left as saved.",
+                "{} {was} saved while the discard ran, so {it} left as saved.",
                 quoted_names(&names),
-                crate::trash::bin_name()
             ));
         }
         let text = sentences.join(" ");
@@ -5891,7 +5935,8 @@ impl HardResetPlan<'_> {
         self.guard.bin_planned(NOTHING_RESET)?;
         // What was saved while the bin took the others goes there too: git writes over every file, and
         // that save would have no copy (RESET-6 of the search for lost work).
-        if self.guard.binned {
+        // Looked for with nothing in the bin yet too: a file may come while the plan reads.
+        if crate::trash::discards_go_to_trash() {
             let mut rounds = 0;
             loop {
                 let saved = self.guard.saved_since_the_plan()?;
@@ -5907,7 +5952,7 @@ impl HardResetPlan<'_> {
                     )));
                 }
                 refuse_binned_names_not_utf8(root, &saved, &HashSet::new(), NOTHING_RESET)?;
-                move_to_bin(root, &saved, NOTHING_RESET)?;
+                self.guard.binned |= move_to_bin(root, &saved, NOTHING_RESET)?;
                 for path in saved {
                     self.guard.watched.insert(path, None);
                 }
@@ -6264,19 +6309,17 @@ impl Guard<'_> {
         // index before the first commit.
         let mut added: Vec<String> = Vec::new();
         let mut staged_versions: Vec<String> = Vec::new();
-        // What `base` has of each file the index has another version of, as `(mode, id)`.
-        let mut in_the_base: HashMap<&str, (String, String)> = HashMap::new();
+        // The files the index has another version of than `base`.
+        let mut in_the_base: HashSet<&str> = HashSet::new();
         // `:<modes> <base's id> <index's id> <status>`, then the path.
         let mut fields = staged.split('\0');
         while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
             let mut parts = meta.trim_start_matches(':').split(' ');
-            let (Some(mode), Some(id), Some(index_id), Some(status)) =
-                (parts.next(), parts.nth(1), parts.next(), parts.next())
-            else {
+            let (Some(index_id), Some(status)) = (parts.nth(3), parts.next()) else {
                 continue;
             };
             if status.starts_with(['M', 'T']) {
-                in_the_base.insert(path, (mode.to_string(), id.to_string()));
+                in_the_base.insert(path);
             }
             if status.starts_with('A') {
                 added.push(path.to_string());
@@ -6485,6 +6528,7 @@ impl Guard<'_> {
                 InTheWay::Folder { file } => {
                     // A gitlink goes where the folder is: git leaves it.
                     if !mode_of(file).is_some_and(|mode| mode != "160000") {
+                        self.stays_in_the_way.insert(file.clone());
                         continue;
                     }
                     let dir = Path::new(root).join(file);
@@ -6500,6 +6544,7 @@ impl Guard<'_> {
                 InTheWay::File { at, file } => {
                     // A file of the index git deletes itself: its work is read above.
                     if mode_of(file).is_none() || commit_lacks.contains(at) {
+                        self.stays_in_the_way.insert(at.clone());
                         continue;
                     }
                     aside.push(at.clone());
@@ -6608,18 +6653,33 @@ impl Guard<'_> {
                         .any(|(at, _)| taken.contains(&path[..at]))
             };
             // Of the files `git diff` lists, the plan leaves only those with a staged change put back by
-            // hand to what `base` has: no work to lose, once their content says so. Any other there now came
+            // hand to what `base` has: no work to lose, once git says so again. Any other there now came
             // while the plan read, one it read as deleted above all (RESET-6 of the search for lost work).
-            let put_back: Vec<(String, Vec<(String, String)>)> = staged_elsewhere
+            let put_back: Vec<String> = staged_elsewhere
                 .iter()
-                .filter(|path| !gone(path))
-                .filter_map(|path| Some((path.to_string(), vec![in_the_base.get(path)?.clone()])))
+                .filter(|path| in_the_base.contains(*path) && !gone(path))
+                .map(|path| path.to_string())
                 .collect();
-            for (path, _) in &put_back {
+            for path in &put_back {
                 left.insert(path.clone(), stamp_at(root, path));
             }
-            for path in differing_from_versions(root, &put_back)? {
-                left.remove(&path);
+            for batch in command_line_batches(&literal_pathspecs(&put_back)) {
+                let mut args = vec![
+                    "-c",
+                    "diff.autoRefreshIndex=true",
+                    "diff",
+                    "--name-only",
+                    "-z",
+                    "--no-renames",
+                    "--no-ext-diff",
+                    "--ignore-submodules=all",
+                    base,
+                    "--",
+                ];
+                args.extend(batch.iter().map(String::as_str));
+                for path in nul_separated(&git_exec(root, &args)?) {
+                    left.remove(&path);
+                }
             }
             let watched = staged_elsewhere
                 .iter()

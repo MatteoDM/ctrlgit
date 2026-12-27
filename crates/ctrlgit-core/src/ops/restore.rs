@@ -290,7 +290,7 @@ fn put_back_from(
         _ => format!(" The versions before are in the {bin}."),
     };
     Err(AppError::PartlyDone(format!(
-        "{} {was} saved while the {bin} took the files, so {it} left as saved.{versions}",
+        "{} {was} saved while the restore ran, so {it} left as saved.{versions}",
         super::working_tree_guard::quoted_names(&saved)
     )))
 }

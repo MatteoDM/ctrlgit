@@ -283,42 +283,95 @@ fn reset_hard__a_file_saved_meanwhile_goes_to_the_bin_too() {
     }
 }
 
-/// So with a file read as deleted and saved before the plan ends: a filter of the repository, which git runs
-/// on the file marked *Assume Unchanged* once everything else is read, saves it.
+/// So with what is saved before the plan ends: a filter of the repository, which git runs on the file marked
+/// *Assume Unchanged* once everything else is read, saves it. Where the bin takes nothing too, and in a folder
+/// that stands where a file goes.
 #[test]
-fn reset_hard__a_deleted_file_saved_while_the_plan_reads_is_kept() {
+fn reset_hard__a_file_saved_while_the_plan_reads_is_kept() {
     let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
     ctrlgit_core::trash::set_discard_to_trash(true);
-    for staged in [false, true] {
-        let repo = Repo::new();
-        repo.git(&[
-            "config",
-            "filter.saves.clean",
-            "if test -f .git/now; then rm .git/now; cp .git/typed gone.txt; fi; cat",
-        ]);
-        repo.write(".gitattributes", "marked filter=saves\n");
-        for file in ["changed.txt", "gone.txt", "marked"] {
-            repo.write(file, "as committed\n");
+    for was in ["deleted", "deletion staged", "clean", "a folder"] {
+        for another_changed in [true, false] {
+            let repo = Repo::new();
+            let to = if was == "a folder" {
+                "gone.txt/in"
+            } else {
+                "gone.txt"
+            };
+            repo.git(&[
+                "config",
+                "filter.saves.clean",
+                &format!("if test -f .git/now; then rm .git/now; cp .git/typed {to}; fi; cat"),
+            ]);
+            repo.write(".gitattributes", "marked filter=saves\n");
+            for file in ["changed.txt", "gone.txt", "marked"] {
+                repo.write(file, "as committed\n");
+            }
+            let head = repo.commit("files");
+            repo.git(&["update-index", "--assume-unchanged", "marked"]);
+            if another_changed {
+                repo.write("changed.txt", "changed\n");
+            }
+            let gone = repo.0.join("gone.txt");
+            match was {
+                "clean" => {}
+                "deletion staged" => drop(repo.git(&["rm", "-q", "gone.txt"])),
+                _ => std::fs::remove_file(&gone).expect("delete"),
+            }
+            if was == "a folder" {
+                std::fs::create_dir(&gone).expect("a folder there");
+            }
+            let mine = format!("{SAVED}{was} {another_changed}\n");
+            repo.write(".git/typed", &mine);
+            repo.write(".git/now", "");
+            let done = ops::hard_reset(repo.root(), &head);
+            let case = format!("{was}, another changed: {another_changed}: {done:?}");
+            assert!(!repo.0.join(".git/now").exists(), "the filter ran: {case}");
+            assert!(
+                repo.read(to).as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
+                "gone: {case}"
+            );
+            // It says that something is in the bin, when that is where it went.
+            assert_eq!(
+                in_the_bin(&mine),
+                done.as_ref().is_ok_and(|done| done.binned),
+                "{case}"
+            );
         }
-        let head = repo.commit("files");
-        repo.git(&["update-index", "--assume-unchanged", "marked"]);
-        repo.write("changed.txt", "changed\n");
-        if staged {
-            repo.git(&["rm", "-q", "gone.txt"]);
-        } else {
-            std::fs::remove_file(repo.0.join("gone.txt")).expect("delete");
-        }
-        let mine = format!("{SAVED}staged {staged}\n");
-        repo.write(".git/typed", &mine);
-        repo.write(".git/now", "");
-        let done = ops::hard_reset(repo.root(), &head);
-        assert!(!repo.0.join(".git/now").exists(), "the filter ran");
-        assert!(
-            repo.read("gone.txt").as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
-            "staged {staged}: gone, {done:?}"
-        );
-        assert_eq!(repo.read("changed.txt").as_deref(), Some("as committed\n"));
     }
+}
+
+/// Nothing is taken for a save where the commit has a folder and this branch a file, or the reverse, or where
+/// something stands that git leaves.
+#[test]
+fn reset_hard__a_file_that_becomes_a_folder_is_no_save() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = Repo::new();
+    repo.write("f", "a file\n");
+    repo.write("d/x", "in a folder\n");
+    repo.write("other", "other\n");
+    let files = repo.commit("a file");
+    std::fs::remove_file(repo.0.join("f")).expect("delete");
+    std::fs::remove_dir_all(repo.0.join("d")).expect("delete");
+    repo.write("f/deep", "deep\n");
+    repo.write("d", "a file\n");
+    let folders = repo.commit("a folder");
+    for to in [&files, &folders, &files] {
+        repo.write("other", "changed\n");
+        ops::hard_reset(repo.root(), to).expect("reset");
+        assert_eq!(repo.git(&["status", "--porcelain"]), "");
+        assert_eq!(&repo.git(&["rev-parse", "HEAD"]), to);
+    }
+    // The commit has nothing where this one has a file, and a folder of the user's stands there.
+    repo.git(&["rm", "-q", "f"]);
+    let without = repo.commit("without it");
+    repo.git(&["reset", "-q", "--hard", &files]);
+    std::fs::remove_file(repo.0.join("f")).expect("delete");
+    repo.write("f/mine", "mine\n");
+    repo.write("other", "changed\n");
+    ops::hard_reset(repo.root(), &without).expect("reset");
+    assert_eq!(repo.read("f/mine").as_deref(), Some("mine\n"));
 }
 
 /// A staged change put back by hand is no save: the reset goes through, and says nothing of it. One saved
@@ -353,6 +406,35 @@ fn reset_hard__a_staged_change_put_back_by_hand_is_no_save() {
 }
 
 /// Nothing is saved meanwhile: nothing is said, whatever the plan left as it was on purpose.
+/// A file put meanwhile where the folder of a deleted one goes, or in an empty folder where one goes.
+#[test]
+fn changes_discard_all__keeps_what_came_where_a_deleted_file_goes() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for (folder, to) in [(false, "d"), (true, "b.txt/in")] {
+        let repo = changed_files();
+        if folder {
+            std::fs::remove_file(repo.0.join("b.txt")).expect("delete");
+            std::fs::create_dir(repo.0.join("b.txt")).expect("a folder there");
+        } else {
+            std::fs::remove_dir_all(repo.0.join("d")).expect("delete");
+        }
+        let mine = format!("{SAVED}{to}\n");
+        let editor = saves(&repo, "m/0002", to, &mine);
+        let done = ops::discard_all(repo.root());
+        editor.join().expect("the save");
+        assert!(
+            repo.read(to).as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
+            "{to}: gone, {done:?}"
+        );
+        assert_eq!(
+            repo.read("m/0700").as_deref(),
+            Some("m\n"),
+            "the rest is back"
+        );
+    }
+}
+
 #[test]
 fn changes_discard_all__says_nothing_of_a_save_when_there_is_none() {
     let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
