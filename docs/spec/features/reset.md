@@ -135,7 +135,9 @@ what no commit holds goes to the system's bin first.
   `tests/halfway.rs::reset_hard__one_that_stops_part_way_says_the_branch_has_not_moved`,
   `tests/hard_reset.rs::reset_hard__a_commit_git_refuses_is_refused_before_the_bin`,
   `tests/halfway.rs::reset_hard__one_that_never_began_names_no_change_of_the_users`,
-  `crates/ctrlgit-core/tests/saved_meanwhile.rs::reset_hard__a_file_saved_meanwhile_goes_to_the_bin_too`.
+  `crates/ctrlgit-core/tests/saved_meanwhile.rs::reset_hard__a_file_saved_meanwhile_goes_to_the_bin_too`,
+  `saved_meanwhile.rs::reset_hard__a_deleted_file_saved_while_the_plan_reads_is_kept`,
+  `saved_meanwhile.rs::reset_hard__a_staged_change_put_back_by_hand_is_no_save`.
 
 Acceptance:
 

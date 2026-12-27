@@ -281,7 +281,7 @@ pub(crate) struct Guard<'r> {
     /// The files with work no commit holds a restore replaces, as [`Guard::plan_a_restore`] read them.
     replaced: Vec<String>,
     /// What a Hard Reset writes over and `git diff` does not list, or lists and knows: each path with
-    /// what is there once the bin took its files ([`Guard::saved_since_the_plan`]).
+    /// what the plan read there and leaves on purpose, `None` for anything else, once the bin took its files ([`Guard::saved_since_the_plan`]).
     watched: HashMap<String, Option<FileStamp>>,
     /// The paths a Hard Reset writes, and whether each is a gitlink: what stands in their way.
     written_to: Vec<(String, bool)>,
@@ -672,12 +672,13 @@ impl<'r> Guard<'r> {
                             .is_err()
                 });
                 if bin {
-                    // One deleted that is on disk again later is a save.
+                    // One deleted that is a file again is a save, whenever it came; a folder may stand there.
                     let root = self.root;
-                    self.known = [&diff.changed, &diff.deleted, &diff.unmerged]
+                    let a_folder = |path: &&String| Path::new(root).join(path).is_dir();
+                    self.known = [&diff.changed, &diff.unmerged]
                         .into_iter()
                         .flatten()
-                        .filter(|path| stamp_at(root, path).is_some())
+                        .chain(diff.deleted.iter().filter(a_folder))
                         .cloned()
                         .collect();
                 }
@@ -6263,13 +6264,20 @@ impl Guard<'_> {
         // index before the first commit.
         let mut added: Vec<String> = Vec::new();
         let mut staged_versions: Vec<String> = Vec::new();
+        // What `base` has of each file the index has another version of, as `(mode, id)`.
+        let mut in_the_base: HashMap<&str, (String, String)> = HashMap::new();
         // `:<modes> <base's id> <index's id> <status>`, then the path.
         let mut fields = staged.split('\0');
         while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
             let mut parts = meta.trim_start_matches(':').split(' ');
-            let (Some(index_id), Some(status)) = (parts.nth(3), parts.next()) else {
+            let (Some(mode), Some(id), Some(index_id), Some(status)) =
+                (parts.next(), parts.nth(1), parts.next(), parts.next())
+            else {
                 continue;
             };
+            if status.starts_with(['M', 'T']) {
+                in_the_base.insert(path, (mode.to_string(), id.to_string()));
+            }
             if status.starts_with('A') {
                 added.push(path.to_string());
             }
@@ -6321,8 +6329,13 @@ impl Guard<'_> {
         let mut marked_written: Vec<String> = Vec::new();
         let mut to_hash: Vec<String> = Vec::new();
         let mut candidates: Vec<(String, bool)> = Vec::new();
+        // What the plan leaves on disk, each with its stamp from before it was read.
+        let mut left: HashMap<String, Option<FileStamp>> = HashMap::new();
         for file in assumed.iter().chain(skipped.difference(&assumed)) {
             let only_assumed = !skipped.contains(file);
+            if bin && (only_assumed || commit_changes(file)) {
+                left.insert(file.clone(), stamp_at(root, file));
+            }
             if not_utf8.is_none()
                 && (commit_changes(file) || only_assumed)
                 && read_as.at(file).is_some()
@@ -6594,15 +6607,33 @@ impl Guard<'_> {
                         .match_indices('/')
                         .any(|(at, _)| taken.contains(&path[..at]))
             };
+            // Of the files `git diff` lists, the plan leaves only those with a staged change put back by
+            // hand to what `base` has: no work to lose, once their content says so. Any other there now came
+            // while the plan read, one it read as deleted above all (RESET-6 of the search for lost work).
+            let put_back: Vec<(String, Vec<(String, String)>)> = staged_elsewhere
+                .iter()
+                .filter(|path| !gone(path))
+                .filter_map(|path| Some((path.to_string(), vec![in_the_base.get(path)?.clone()])))
+                .collect();
+            for (path, _) in &put_back {
+                left.insert(path.clone(), stamp_at(root, path));
+            }
+            for path in differing_from_versions(root, &put_back)? {
+                left.remove(&path);
+            }
             let watched = staged_elsewhere
                 .iter()
                 .copied()
                 .filter(|path| !path.is_empty())
                 .chain(index_lacks.iter().map(String::as_str))
-                .chain(assumed.iter().map(String::as_str))
+                .chain(left.keys().map(String::as_str))
                 .filter(|path| commit_has.get(*path).is_none_or(|mode| mode != "160000"))
                 .map(|path| {
-                    let there = (!gone(path)).then(|| stamp_at(root, path)).flatten();
+                    // A folder where the commit has a file is looked at by itself.
+                    let a_folder = || stamp_at(root, path).filter(|(_, folder)| *folder);
+                    let there = (!gone(path))
+                        .then(|| left.get(path).copied().flatten().or_else(a_folder))
+                        .flatten();
                     (path.to_string(), there)
                 })
                 .collect();

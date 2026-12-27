@@ -283,6 +283,75 @@ fn reset_hard__a_file_saved_meanwhile_goes_to_the_bin_too() {
     }
 }
 
+/// So with a file read as deleted and saved before the plan ends: a filter of the repository, which git runs
+/// on the file marked *Assume Unchanged* once everything else is read, saves it.
+#[test]
+fn reset_hard__a_deleted_file_saved_while_the_plan_reads_is_kept() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    for staged in [false, true] {
+        let repo = Repo::new();
+        repo.git(&[
+            "config",
+            "filter.saves.clean",
+            "if test -f .git/now; then rm .git/now; cp .git/typed gone.txt; fi; cat",
+        ]);
+        repo.write(".gitattributes", "marked filter=saves\n");
+        for file in ["changed.txt", "gone.txt", "marked"] {
+            repo.write(file, "as committed\n");
+        }
+        let head = repo.commit("files");
+        repo.git(&["update-index", "--assume-unchanged", "marked"]);
+        repo.write("changed.txt", "changed\n");
+        if staged {
+            repo.git(&["rm", "-q", "gone.txt"]);
+        } else {
+            std::fs::remove_file(repo.0.join("gone.txt")).expect("delete");
+        }
+        let mine = format!("{SAVED}staged {staged}\n");
+        repo.write(".git/typed", &mine);
+        repo.write(".git/now", "");
+        let done = ops::hard_reset(repo.root(), &head);
+        assert!(!repo.0.join(".git/now").exists(), "the filter ran");
+        assert!(
+            repo.read("gone.txt").as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
+            "staged {staged}: gone, {done:?}"
+        );
+        assert_eq!(repo.read("changed.txt").as_deref(), Some("as committed\n"));
+    }
+}
+
+/// A staged change put back by hand is no save: the reset goes through, and says nothing of it. One saved
+/// with other content is.
+#[test]
+fn reset_hard__a_staged_change_put_back_by_hand_is_no_save() {
+    let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let repo = changed_files();
+    repo.write("b.txt", "staged\n");
+    repo.git(&["add", "b.txt"]);
+    repo.write("b.txt", "b\n");
+    let head = repo.git(&["rev-parse", "HEAD"]);
+    ops::hard_reset(repo.root(), &head).expect("reset");
+    assert!(!in_the_bin("b\n"), "nothing of it is taken for a save");
+    assert_eq!(repo.git(&["status", "--porcelain"]), "");
+
+    repo.write("b.txt", "staged\n");
+    repo.git(&["add", "b.txt"]);
+    repo.write("b.txt", "b\n");
+    for n in 0..MANY {
+        repo.write(&format!("m/{n:04}"), "changed again\n");
+    }
+    let mine = format!("{SAVED}over the staged one\n");
+    let editor = saves(&repo, "m/0002", "b.txt", &mine);
+    let done = ops::hard_reset(repo.root(), &head);
+    editor.join().expect("the save");
+    assert!(
+        repo.read("b.txt").as_deref() == Some(mine.as_str()) || in_the_bin(&mine),
+        "gone, {done:?}"
+    );
+}
+
 /// Nothing is saved meanwhile: nothing is said, whatever the plan left as it was on purpose.
 #[test]
 fn changes_discard_all__says_nothing_of_a_save_when_there_is_none() {
