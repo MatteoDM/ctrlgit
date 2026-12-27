@@ -241,7 +241,8 @@ Adds a glob pattern to `.gitattributes` so that matching files are stored in LFS
 - **Offered when**: `git-lfs` is installed (the page); the file menu shows *Git LFS...* when LFS is installed or used.
 - **Plan**: `git lfs track <pattern>`; `git lfs untrack <pattern>`. Git LFS leaves a pattern git reads in another
   way than it is written (`"a b.psd"`, `\!a.psd`, the first line after a byte order mark) where it is and says nothing
-  (3.8): CtrlGit takes its lines out of the top-level `.gitattributes` itself.
+  (3.8): CtrlGit takes its lines out of the top-level `.gitattributes` itself. One the sparse checkout left out is written
+  on disk first: Git LFS would make a new one with this pattern alone.
 - **Thread**: background (the repository's job queue).
 - **Danger**: None (`.gitattributes` changes, to commit).
 - **Undo**: not by Undo; each is the other's reverse.
@@ -249,7 +250,8 @@ Adds a glob pattern to `.gitattributes` so that matching files are stored in LFS
 - **Refuses**: *Failed to track '<pattern>': <error>*; *Untrack failed: <error>*.
 - **Uses**: `changes.stage`, `commit.create`.
 - **Tested by**: `crates/ctrlgit-core/src/ops/rerere_and_lfs_tests.rs::test_rerere_and_lfs_queries`,
-  `rerere_and_lfs_tests.rs::lfs_untrack__the_lines_of_a_quoted_pattern_go_and_the_others_stay`.
+  `rerere_and_lfs_tests.rs::lfs_untrack__the_lines_of_a_quoted_pattern_go_and_the_others_stay`,
+  `crates/ctrlgit-core/tests/lfs_ops.rs::lfs_track__keeps_the_lines_of_a_gitattributes_the_sparse_checkout_left_out`.
 
 Acceptance:
 

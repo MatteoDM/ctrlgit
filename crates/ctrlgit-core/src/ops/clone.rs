@@ -123,12 +123,100 @@ fn remove_after_kill(path: &Path) {
     }
 }
 
+/// Takes away what a killed clone wrote in `target`, and returns what else is there, by its names at the
+/// top (a folder ends in `/`): files put there meanwhile, a `.env` say, which went with the folder
+/// (WORKTREE-8 of the search for lost work). git's are its Git directory and the files of the commit it
+/// was checking out, submodules included. The folder itself goes when it is empty, unless it was there
+/// before (`was_there`). One `git ls-tree` per repository, when git had begun to check out.
+fn remove_what_git_wrote(target: &Path, was_there: bool) -> Vec<String> {
+    let mut files = Vec::new();
+    let mut folders = Vec::new();
+    written_by_a_clone(target, &mut files, &mut folders);
+    remove_after_kill(&target.join(".git"));
+    // Each once, then those still held together: git's processes and an antivirus let go in a moment.
+    files.retain(|file| {
+        let _ = std::fs::remove_file(file);
+        std::fs::symlink_metadata(file).is_ok_and(|meta| !meta.is_dir())
+    });
+    for file in &files {
+        remove_after_kill(file);
+    }
+    folders.sort_by_key(|folder: &PathBuf| std::cmp::Reverse(folder.components().count()));
+    folders.dedup();
+    for folder in folders {
+        let _ = std::fs::remove_dir(folder);
+    }
+    let mut left: Vec<String> = std::fs::read_dir(target)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => format!("{name}/"),
+                _ => name,
+            }
+        })
+        .collect();
+    left.sort();
+    if left.is_empty() && !was_there {
+        remove_after_kill(target);
+    }
+    left
+}
+
+/// The files the checkout of the repository in `top` writes, and the folders above them.
+fn written_by_a_clone(top: &Path, files: &mut Vec<PathBuf>, folders: &mut Vec<PathBuf>) {
+    let git_dir = top.join(".git");
+    if std::fs::symlink_metadata(&git_dir).is_err() {
+        return;
+    }
+    // Its own Git directory by name: a repository around the folder is not looked at.
+    let git_dir = format!("--git-dir={}", git_dir.display());
+    // Nor does it ask the server for a tree a partial clone lacks.
+    let args = [
+        "-c",
+        "protocol.allow=never",
+        git_dir.as_str(),
+        "ls-tree",
+        "-r",
+        "-z",
+        "HEAD",
+    ];
+    let Ok(listed) = git_exec_bytes(top, &args) else {
+        return;
+    };
+    let mut seen: std::collections::HashSet<PathBuf> = Default::default();
+    for entry in listed.split(|byte| *byte == 0) {
+        let Some(tab) = entry.iter().position(|byte| *byte == b'\t') else {
+            continue;
+        };
+        let Ok(path) = gix::path::from_byte_slice(&entry[tab + 1..]) else {
+            continue;
+        };
+        let file = top.join(path);
+        for folder in file.ancestors().skip(1).take_while(|folder| *folder != top) {
+            if !seen.insert(folder.to_path_buf()) {
+                break;
+            }
+            folders.push(folder.to_path_buf());
+        }
+        if entry.starts_with(b"160000 ") {
+            written_by_a_clone(&file, files, folders);
+            files.push(file.join(".git"));
+            folders.push(file);
+        } else {
+            files.push(file);
+        }
+    }
+}
+
 /// Clones like [`clone_repository`], reporting what git prints as it goes ("Receiving objects:
 /// 45% (450/1000)", one line at a time, to `on_progress`) and stopping when `cancel` is set.
 ///
-/// A cancelled clone leaves nothing behind: the folder it was cloning into is removed when
-/// the clone created it, emptied when it was an empty folder already. It returns
-/// [`CLONE_CANCELLED`].
+/// A cancelled clone leaves nothing of its own behind: the folder it was cloning into is removed when
+/// the clone created it, empty again when it was an empty folder already. It returns
+/// [`CLONE_CANCELLED`]; followed by their names when files put there meanwhile stay.
 pub fn clone_repository_with_progress(
     url: &str,
     target_dir: &str,
@@ -308,16 +396,21 @@ pub fn clone_repository_with_options(
 
     if cancelled {
         // git cleans up after itself when it fails, not when it is killed.
-        if target_existed {
-            if let Ok(entries) = std::fs::read_dir(target_path) {
-                for entry in entries.flatten() {
-                    remove_after_kill(&entry.path());
-                }
-            }
-        } else {
-            remove_after_kill(Path::new(target_path));
-        }
-        return Err(AppError::General("Clone cancelled".to_string()));
+        let left = remove_what_git_wrote(target_path, target_existed);
+        let names: Vec<&String> = left.iter().collect();
+        return Err(AppError::General(match names.len() {
+            0 => "Clone cancelled".to_string(),
+            count => format!(
+                "Clone cancelled: {} {} there by the clone, so {} in '{clean_target}'",
+                super::working_tree_guard::quoted_names(&names),
+                if count == 1 {
+                    "was not put"
+                } else {
+                    "were not put"
+                },
+                if count == 1 { "it stays" } else { "they stay" },
+            ),
+        }));
     }
     if success {
         // The remote's tag list from the start, so that a tag deleted here before the first
@@ -398,4 +491,77 @@ fn file_url(url: &str) -> Option<String> {
     } else {
         format!("file:///{text}")
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// WORKTREE-8: what a killed clone wrote goes, submodules too; what else is in the folder stays, and is
+    /// named.
+    #[test]
+    #[allow(non_snake_case)] // R11.1: the card's identifier, then `__`.
+    fn repo_clone__a_cancel_takes_only_what_git_wrote() {
+        let area = std::env::temp_dir().join(format!("ctrlgit_clone_left_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&area);
+        std::fs::create_dir_all(area.join("lib")).unwrap();
+        std::fs::create_dir_all(area.join("app").join("src")).unwrap();
+        let area = crate::git::discover::canonical_path(&area).unwrap();
+        let git = |folder: &str, args: &[&str]| {
+            let mut all = vec!["-c", "protocol.file.allow=always"];
+            all.extend(args);
+            git_exec(area.join(folder), &all).expect("git")
+        };
+        let commit = |folder: &str| {
+            git(folder, &["add", "-A"]);
+            git(
+                folder,
+                &[
+                    "-c",
+                    "user.name=CtrlGit Test",
+                    "-c",
+                    "user.email=ctrlgit@example.invalid",
+                    "commit",
+                    "-qm",
+                    "one",
+                ],
+            );
+        };
+        git("lib", &["init", "-q", "-b", "main"]);
+        std::fs::write(area.join("lib").join("lib.c"), "lib\n").unwrap();
+        commit("lib");
+        git("app", &["init", "-q", "-b", "main"]);
+        std::fs::write(area.join("app").join("src").join("main.c"), "main\n").unwrap();
+        std::fs::write(area.join("app").join("top"), "top\n").unwrap();
+        let lib = area.join("lib").to_string_lossy().replace('\\', "/");
+        git("app", &["submodule", "--quiet", "add", &lib, "deps/lib"]);
+        commit("app");
+
+        for (was_there, mine) in [(false, true), (true, true), (false, false), (true, false)] {
+            let target = area.join("clone");
+            let _ = std::fs::remove_dir_all(&target);
+            git("", &["clone", "-q", "--recurse-submodules", "app", "clone"]);
+            // As killed halfway: a file not written yet.
+            std::fs::remove_file(target.join("top")).unwrap();
+            if mine {
+                std::fs::write(target.join(".env"), "SECRET\n").unwrap();
+                std::fs::write(target.join("src").join("notes"), "mine\n").unwrap();
+                std::fs::write(target.join("deps").join("lib").join("local"), "mine\n").unwrap();
+            }
+            let left = remove_what_git_wrote(&target, was_there);
+            if mine {
+                assert_eq!(left, [".env", "deps/", "src/"]);
+                assert!(target.join("src").join("notes").exists());
+                assert!(!target.join("src").join("main.c").exists());
+                assert!(target.join("deps").join("lib").join("local").exists());
+                assert!(!target.join("deps").join("lib").join("lib.c").exists());
+                assert!(!target.join("deps").join("lib").join(".git").exists());
+                assert!(!target.join(".git").exists());
+            } else {
+                assert!(left.is_empty(), "{left:?}");
+                assert_eq!(target.exists(), was_there);
+            }
+        }
+        std::fs::remove_dir_all(&area).unwrap();
+    }
 }

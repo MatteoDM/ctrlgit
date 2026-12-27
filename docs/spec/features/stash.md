@@ -302,12 +302,16 @@ Stashes only the files picked in the working changes, in one stash whatever thei
   nothing.
 - **Plan**: `git stash push --include-untracked [-m <message>] -- ':(literal)<path>' …`; past the command-line budget
   the paths go on standard input: `git stash push --include-untracked --pathspec-from-file=- --pathspec-file-nul`.
+  First `git diff --cached --name-status -z --find-renames --diff-filter=R`: a file renamed in the index is one row, by its
+  new name; after the stash, `git restore --source=HEAD --staged --worktree -- <old names>` puts the old ones back (not over
+  a file made there since). git given the old name too makes the stash, then stops.
 - **Thread**: background, a queued job of the repository.
 - **Danger**: None: a stash of chosen files never deletes files it does not save, and nothing is asked; one with a file
   git keeps in no stash is refused (*Nothing was stashed: git keeps no file with a name such as 'aux.h' in a stash, and
   would delete it without saving it. Leave it out, or rename it.*).
 - **Undo**: not by `undo.undo`; `stash.pop` brings them back.
-- **After**: *Stashed N selected file(s)*.
+- **After**: *Stashed N selected file(s)*; the old file of a rename that can't be put back: *The files are in the stash,
+  but 'a.txt' could not be put back, and is deleted in the staged changes: <error>*.
 - **Refuses**: past what the command lines of git's own commands hold (each path as `:(literal,prefix:0)<path>`): on
   Windows 32,767 characters, about 260 files whose paths have 100 characters; with `ARG_MAX`, about 12,000 on Linux
   and 6,000 on macOS: "Nothing was stashed: N files are more than git can stash by name, as the commands git runs for them could not
@@ -317,7 +321,9 @@ Stashes only the files picked in the working changes, in one stash whatever thei
   `ctrlgit-core/tests/test_stash_ops.rs::a_stash_of_1500_selected_files_is_one_stash_with_a_short_command_line`,
   `ctrlgit-core/src/ops/stash.rs::stash_save_files__fits_each_systems_command_line`,
   `ctrlgit-core/tests/test_stash_ops.rs::stash_save_files__refuses_26000_files_before_anything_is_done`,
-  `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`.
+  `ctrlgit-ui/src/app/e2e_tests/changes.rs::e2e_export_import_patch_and_archive`,
+  `crates/ctrlgit-core/tests/small_losses.rs::stash_save_files__a_renamed_file_leaves_the_old_one_as_committed`,
+  `small_losses.rs::stash_save_files__what_is_at_the_old_name_now_stays`.
 
 Acceptance:
 

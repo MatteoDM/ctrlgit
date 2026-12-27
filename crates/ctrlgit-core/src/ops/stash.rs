@@ -69,6 +69,10 @@ pub fn stash_push_with_options(
         )));
     }
 
+    let old_names = match paths {
+        Some(paths) if has_paths => renamed_from(root, paths)?,
+        _ => Vec::new(),
+    };
     let previous_stash = latest_stash(root)?;
     let stashed = if literal.is_empty() {
         git_exec(root, &args).map(drop)
@@ -99,7 +103,66 @@ pub fn stash_push_with_options(
                 .to_string(),
         ));
     }
-    Ok(())
+    put_back_the_old_names(root, &old_names)
+}
+
+/// The names the files at `paths` had in `HEAD`, for those the index has renamed: the list shows such a
+/// file in one row, by its new name. One `git diff --cached`.
+fn renamed_from(root: &str, paths: &[String]) -> AppResult<Vec<String>> {
+    let listed = git_exec(
+        root,
+        &[
+            "diff",
+            "--cached",
+            "--name-status",
+            "-z",
+            "--find-renames",
+            "--diff-filter=R",
+            "--no-ext-diff",
+            "--ignore-submodules=all",
+        ],
+    )?;
+    let chosen: std::collections::HashSet<&String> = paths.iter().collect();
+    let mut fields = listed.split('\0');
+    let mut old_names = Vec::new();
+    while let (Some(_), Some(old), Some(new)) = (fields.next(), fields.next(), fields.next()) {
+        if chosen.contains(&new.to_string()) {
+            old_names.push(old.to_string());
+        }
+    }
+    Ok(old_names)
+}
+
+/// Puts back the file a rename stashed under its new name had before: git's stash takes the new name
+/// alone, and left the old one deleted and staged, so that neither was on disk and the next commit deleted
+/// it (STASHSAVE-6 of the search for lost work). git can't be given the old name: it makes the stash, then
+/// stops ("did not match any files"). The rename is in the stash, which brings it back. A file made at the
+/// old name since is left as it is.
+fn put_back_the_old_names(root: &str, old_names: &[String]) -> AppResult<()> {
+    let gone: Vec<String> = old_names
+        .iter()
+        .filter(|old| std::fs::symlink_metadata(Path::new(root).join(old)).is_err())
+        .cloned()
+        .collect();
+    if gone.is_empty() {
+        return Ok(());
+    }
+    super::index::git_exec_pathspecs(
+        root,
+        &["restore", "--source=HEAD", "--staged", "--worktree"],
+        &literal_pathspecs(&gone),
+    )
+    .map(drop)
+    .map_err(|error| {
+        let names: Vec<&String> = gone.iter().collect();
+        AppError::PartlyDone(format!(
+            "The files are in the stash, but {} could not be put back, and {} deleted in the staged \
+             changes: {}",
+            super::working_tree_guard::quoted_names(&names),
+            if names.len() == 1 { "is" } else { "are" },
+            git_message(&error)
+        ))
+    })
 }
 
 /// The line of each system, `(characters per spec, budget)` ([`stash_paths_fit`]).

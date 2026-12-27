@@ -501,7 +501,8 @@ machine, as *Reset Defaults* does.
   invalid values repaired)*; in the status message *Imported settings from <path>. The settings as they were are in
   <copy>.* (without the second sentence when there was no `config.json`).
 - **Refuses**: a file that is not a JSON object: *Failed to import settings: Error: The selected file is not a valid
-  CtrlGit JSON settings object*; a file that cannot be read: *Failed to import settings: I/O error: …*; a
+  CtrlGit JSON settings object*; an object with no `ctrlgit.` key, another program's file: *Failed to import settings: Error:
+  The selected file has no setting of CtrlGit (their names start with 'ctrlgit.'). Nothing was changed*; a file that cannot be read: *Failed to import settings: I/O error: …*; a
   `config.json` that cannot be copied: *Failed to import settings: Could not keep a copy of …*, nothing changed;
   while `config.json` could not be read (`settings.read`): *Failed to import settings: the settings file could not be
   read: retry reading it first*.
@@ -520,7 +521,7 @@ Acceptance:
       "Cyberpunk", "accent": "#ff007f"}}` asks first, then selects *Cyberpunk* and keeps the recent repositories and
       the last repository.
 - [ ] **Cancel** changes nothing; **Import settings** leaves a dated copy of `config.json` and names it.
-- [ ] Importing `not json` or `[1, 2, 3]` changes nothing, asks nothing and says *Failed to import settings: …*.
+- [ ] Importing `not json`, `[1, 2, 3]` or a `package.json` changes nothing, asks nothing and says *Failed to import settings: …*.
 - [ ] After *Reset preferences*, importing a file exported before brings back the theme `custom-2`, its name and its
       accent.
 - [ ] A file with `"ctrlgit.editor.tabSize": 99` imports with `8` and says *(schema v…, invalid values repaired)*.

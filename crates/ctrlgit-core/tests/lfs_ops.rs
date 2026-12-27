@@ -524,3 +524,23 @@ fn hooks_retry_without_hooks__knows_the_lfs_patterns_of_a_folder() {
     git(&work, &["add", "-A"]);
     assert!(needs());
 }
+
+/// RESTOREFILE-10: Track keeps the lines of a `.gitattributes` the sparse checkout left out.
+#[test]
+fn lfs_track__keeps_the_lines_of_a_gitattributes_the_sparse_checkout_left_out() {
+    if !is_lfs_installed() {
+        return;
+    }
+    let area = area();
+    let work = lfs_repo(&area, &[2]);
+    git(&work, &["config", "core.sparseCheckout", "true"]);
+    git(&work, &["config", "core.sparseCheckoutCone", "false"]);
+    let patterns = work.join(".git").join("info").join("sparse-checkout");
+    std::fs::write(patterns, "/a.bin\n").unwrap();
+    git(&work, &["read-tree", "-mu", "HEAD"]);
+    let attributes = work.join(".gitattributes");
+    assert!(!attributes.exists(), "left out");
+    ctrlgit_core::ops::lfs_track(&work.to_string_lossy(), "*.psd").expect("tracked");
+    let text = std::fs::read_to_string(&attributes).unwrap();
+    assert!(text.contains("*.bin") && text.contains("*.psd"), "{text}");
+}

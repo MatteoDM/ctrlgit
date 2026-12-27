@@ -804,7 +804,8 @@ Keeps a file, every file of its extension, or a folder out of the repository's c
   *Directory '/src/'*, *Top Directory '/target/'*; *Add N Selected Files* for a selection; a folder's menu in the tree;
   a nested repository's row.
 - **Plan**: no git: reads `.gitignore`, appends each pattern not already on a line, writes it back (created if
-  missing; CRLF kept when the file uses it).
+  missing; CRLF kept when the file uses it). One the sparse checkout left out of the disk (`git ls-files -v`, only when it
+  is not there) is started from its version in the index.
 - **Thread**: *background*, the repository's job queue.
 - **Danger**: None.
 - **Undo**: none; edit `.gitignore`.
@@ -814,7 +815,8 @@ Keeps a file, every file of its extension, or a folder out of the repository's c
   `app/e2e_tests/changes.rs::e2e_add_extension_and_directory_to_gitignore`,
   `src/ops/tests.rs::gitignore_patterns_name_one_file_literally`,
   `src/ops/tests.rs::test_add_to_gitignore_creates_and_appends`,
-  `src/ops/tests.rs::test_gitignore_options_for_various_paths`.
+  `src/ops/tests.rs::test_gitignore_options_for_various_paths`,
+  `crates/ctrlgit-core/tests/small_losses.rs::changes_add_to_gitignore__keeps_the_lines_of_one_the_sparse_checkout_left_out`.
 
 Acceptance:
 

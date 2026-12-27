@@ -219,7 +219,8 @@ then opens it.
   [--single-branch|--no-single-branch] -- <url> <folder>`, run in the parent folder with `GIT_TERMINAL_PROMPT=0`, git's
   questions going to CtrlGit's dialogs (`account.credential-prompt`, `ssh.passphrase-prompt`, `ssh.known-host-prompt`).
 - **Thread**: background (`ctrlgit-bg-clone`); **Cancel clone** stops git and what it started and removes what it
-  downloaded (the folder, or its contents when it was an empty folder already). The window can't be closed while it
+  wrote: the Git directory and the files of the commit it was checking out (`git ls-tree -r HEAD` there), submodules
+  too, then the folder when it is empty and the clone made it. Files put there meanwhile stay. The window can't be closed while it
   runs.
 - **Danger**: None (it writes only into a folder that does not exist or is empty).
 - **Undo**: none (`undo.undo` does not see it); delete the folder.
@@ -229,7 +230,8 @@ then opens it.
 - **Refuses**: **Clone** is disabled until a URL, a folder name and a usable destination are there: "The folder <parent>
   does not exist", "<folder> is a file", "<folder> already exists and is not empty: choose another folder name". The core
   refuses "Repository URL cannot be empty", "Destination directory cannot be empty", "Destination directory '<folder>'
-  already exists and is not empty.". A failure says "Clone failed: <git's message>"; a cancel says "Clone cancelled".
+  already exists and is not empty.". A failure says "Clone failed: <git's message>"; a cancel says "Clone cancelled", with what
+  it left: "Clone cancelled: '.env' was not put there by the clone, so it stays in '<folder>'".
 - **Settings**: `ctrlgit.clone.defaultFolder`, `ctrlgit.clone.recurseSubmodules`.
 - **Uses**: `account.connect`, `large-repo.sparse-folders`, `repo.open`.
 - **Tested by**: `clone_cancel.rs::a_cancelled_clone_returns_at_once_even_when_the_transport_hangs`,
@@ -237,7 +239,8 @@ then opens it.
   `clone_repo.rs::the_destination_is_looked_at_when_it_changes_not_every_frame`,
   `clone_repo.rs::a_clone_in_progress_survives_reopening_and_closing`,
   `e2e_tests/repo_management.rs::e2e_repository_management_clones_from_an_account`,
-  `crates/ctrlgit-core/tests/refresh_ops.rs::tag_remote_tags__a_clone_lists_the_remotes_tags`.
+  `crates/ctrlgit-core/tests/refresh_ops.rs::tag_remote_tags__a_clone_lists_the_remotes_tags`,
+  `crates/ctrlgit-core/src/ops/clone.rs::repo_clone__a_cancel_takes_only_what_git_wrote`.
 
 Acceptance:
 

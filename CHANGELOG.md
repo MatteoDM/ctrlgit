@@ -183,6 +183,12 @@ and stops if the section is missing.
   worktree on no branch. Without an answer it deletes nothing. It is refused, and says why, with Git LFS before 3.5 and with a
   remote in a folder, which Git LFS deletes for without looking.
 - **Push without hooks** uploads the Git LFS files first also when only a folder's `.gitattributes` names them.
+- **Quick Stash File** and **Stash File…** on a renamed file put the old file back as committed: it stayed deleted and staged, so
+  neither file was on disk and the next commit deleted it. The stash brings the rename back.
+- **Cancel** of a clone takes away only what Git wrote: a file you put in the folder meanwhile stays, and the message names it.
+- **Add to .gitignore** and **Track with Git LFS** keep the other lines of the file when a sparse checkout left it out of the disk.
+- **Import Settings** refuses a JSON file with no setting of CtrlGit in it, such as a `package.json`, which set every preference
+  back to its default.
 
 ## [0.35.0] - 2026-12-25
 

@@ -81,13 +81,21 @@ impl GitignoreOptions {
 }
 
 /// Appends multiple patterns to `.gitignore` at `root`, skipping any already present.
-/// Creates `.gitignore` if it does not exist, and preserves CRLF if already used.
+/// Creates `.gitignore` if it does not exist, and preserves CRLF if already used. One the sparse checkout
+/// took off the disk is not missing ([`left_out_by_the_sparse_checkout`]): the patterns are added to it.
 pub fn add_patterns_to_gitignore(root: &str, patterns: &[String]) -> AppResult<()> {
     let gitignore_path = std::path::Path::new(root).join(".gitignore");
     let mut content = if gitignore_path.exists() {
         std::fs::read_to_string(&gitignore_path)?
     } else {
-        String::new()
+        match left_out_by_the_sparse_checkout(root, ".gitignore")? {
+            Some(bytes) => String::from_utf8(bytes).map_err(|_| {
+                AppError::General(
+                    "'.gitignore' is not in UTF-8, so nothing was added to it".to_string(),
+                )
+            })?,
+            None => String::new(),
+        }
     };
 
     let eol = if content.contains("\r\n") {
@@ -122,6 +130,27 @@ pub fn add_patterns_to_gitignore(root: &str, patterns: &[String]) -> AppResult<(
         crate::whole_files::write(root, &gitignore_path, content.as_bytes())?;
     }
     Ok(())
+}
+
+/// What `path` holds in the index, as a checkout writes it, when it is not on disk because the sparse
+/// checkout leaves it out (patterns written by hand can leave out a file at the top). Writing a new file
+/// there lost its other lines (RESTOREFILE-10 of the search for lost work). `None` for a file that is on
+/// disk, deleted, or never there. Nothing is read when it is on disk; else one `git ls-files`, and one
+/// `git cat-file`.
+pub(super) fn left_out_by_the_sparse_checkout(
+    root: &str,
+    path: &str,
+) -> AppResult<Option<Vec<u8>>> {
+    let there = |name: &str| std::fs::symlink_metadata(Path::new(root).join(name)).is_ok();
+    if there(path) || !there(".git") {
+        return Ok(None);
+    }
+    let pathspec = format!(":(literal){path}");
+    let listed = git_exec(root, &["ls-files", "-v", "--", &pathspec])?;
+    if !listed.starts_with(['S', 's']) {
+        return Ok(None);
+    }
+    git_exec_bytes(root, &["cat-file", "--filters", &format!(":{path}")]).map(Some)
 }
 
 /// Appends a single pattern to `.gitignore` at `root`, skipping it if already present.

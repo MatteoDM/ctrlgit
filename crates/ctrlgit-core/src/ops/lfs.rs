@@ -459,7 +459,13 @@ pub fn get_lfs_state(root: &str) -> LfsState {
     state
 }
 
+/// Tracks `pattern`: `git lfs track`, which writes the top-level `.gitattributes`. One the sparse checkout
+/// left out is put on disk first: Git LFS makes a new one with this line alone.
 pub fn lfs_track(root: &str, pattern: &str) -> AppResult<String> {
+    if let Some(bytes) = super::gitignore::left_out_by_the_sparse_checkout(root, ".gitattributes")?
+    {
+        crate::whole_files::write(root, &Path::new(root).join(".gitattributes"), &bytes)?;
+    }
     git_exec(root, &["lfs", "track", pattern])
 }
 
