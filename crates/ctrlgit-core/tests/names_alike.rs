@@ -341,11 +341,13 @@ fn branch_create__a_name_of_another_case_is_refused_where_the_disk_ignores_it() 
 fn stash_save__a_file_git_keeps_in_no_stash_is_named_first() {
     let _bin = BIN.lock().unwrap_or_else(|e| e.into_inner());
     ctrlgit_core::trash::set_discard_to_trash(true);
-    let mut odd = vec!["git~1", "new/GIT~1"];
-    if cfg!(windows) {
-        odd.extend(["aux.h", "logs/com1.log"]);
-    }
-    for name in odd {
+    // At the top `git~1` is the short name of `.git` on Windows.
+    let odd = if cfg!(windows) {
+        ["new/GIT~1", "aux.h", "logs/com1.log"].as_slice()
+    } else {
+        ["git~1", "new/GIT~1"].as_slice()
+    };
+    for &name in odd {
         let repo = Repo::new();
         repo.write("a", "a\n");
         repo.write(".gitignore", "*.skip\nlogs2/\n");
