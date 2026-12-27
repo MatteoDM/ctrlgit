@@ -1364,6 +1364,21 @@ pub fn branches_at(root: &str, rev: &str) -> InprocResult<Vec<String>> {
     Ok(names)
 }
 
+/// `git for-each-ref --format=%(refname) <prefix>`: the full names of the references under `prefix`
+/// (`refs/tags/`), in no order.
+pub(crate) fn reference_names(root: &str, prefix: &str) -> InprocResult<Vec<String>> {
+    let repo = open(root)?;
+    let platform = repo.references().map_err(err)?;
+    let mut names = Vec::new();
+    for reference in platform
+        .prefixed(prefix.as_bytes().as_bstr())
+        .map_err(err)?
+    {
+        names.push(lossy(reference.map_err(err)?.name().as_bstr()));
+    }
+    Ok(names)
+}
+
 fn tree_of<'r>(repo: &'r gix::Repository, spec: Option<&str>) -> InprocResult<gix::Tree<'r>> {
     match spec {
         None => Ok(repo.empty_tree()),

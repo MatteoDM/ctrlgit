@@ -400,6 +400,11 @@ fn branch_create__a_name_of_another_case_is_refused_where_the_disk_ignores_it() 
         ops::rename_branch(root, "new", "New").expect("only its case changes");
         assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/New");
         repo.git(&["checkout", "-q", "main"]);
+        // A damaged reference, which the read in process stops at: git is asked.
+        repo.write(".git/refs/tags/damaged", "nothing\n");
+        let error = ops::create_tag(root, "V1", "HEAD", None, false).expect_err("next to v1");
+        assert!(error.to_string().contains("'v1' exists"), "{error}");
+        std::fs::remove_file(repo.0.join(".git/refs/tags/damaged")).expect("removed");
     }
     ops::create_branch(root, "older", "HEAD", false).expect("another name");
 }

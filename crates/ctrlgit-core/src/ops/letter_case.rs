@@ -157,8 +157,8 @@ pub(crate) fn refs_ignore_case(root: &str) -> bool {
 /// Refuses to make a branch (`refs/heads/`) or a tag (`refs/tags/`) `name` next to one whose name
 /// differs only by case, where the disk ignores it. git takes it when the first is in `packed-refs`, as
 /// after a clone or a `gc`: the new one then hides it, and deleting either may delete both (REFS-W1).
-/// `renamed` is the branch being renamed: `feat` to `Feat` is fine. One `git for-each-ref`, only on such
-/// a disk.
+/// `renamed` is the branch being renamed: `feat` to `Feat` is fine. The names are read in process, only
+/// on such a disk; by git where that read can't (a damaged reference).
 pub(crate) fn refuse_taken_in_another_case(
     root: &str,
     space: &str,
@@ -168,9 +168,15 @@ pub(crate) fn refuse_taken_in_another_case(
     if !refs_ignore_case(root) {
         return Ok(());
     }
-    let listed = git_exec(root, &["for-each-ref", "--format=%(refname)", space])?;
+    let listed = match crate::git::inproc::reference_names(root, space) {
+        Ok(names) => names,
+        Err(_) => git_exec(root, &["for-each-ref", "--format=%(refname)", space])?
+            .lines()
+            .map(str::to_string)
+            .collect(),
+    };
     let existing = listed
-        .lines()
+        .iter()
         .filter_map(|reference| reference.strip_prefix(space))
         .filter(|other| Some(*other) != renamed);
     match taken_in_another_case(name, existing) {

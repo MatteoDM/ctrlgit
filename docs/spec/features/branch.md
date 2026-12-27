@@ -428,7 +428,7 @@ Creates a branch at HEAD, at a commit, a tag or a branch, and checks it out.
   that differs only by case from a branch there: *A branch named 'feat' exists, and this disk does not tell 'Feat' from
   it: git would take one for the other. Give it another name, or rename that
   one*; the core refuses it too, for every new branch (a
-  checkout of a remote branch, a worktree, a branch from a stash), with one `git for-each-ref` on such a disk. git's refusal: *Error: <message>*. A repository the checkout of `<at>` would
+  checkout of a remote branch, a worktree, a branch from a stash), reading the names in process, and only on such a disk. git's refusal: *Error: <message>*. A repository the checkout of `<at>` would
   delete is refused as in `branch.checkout`, before the branch is made.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`.
