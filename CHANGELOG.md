@@ -142,6 +142,16 @@ and stops if the section is missing.
   every few minutes too, deleted those never pushed and said nothing. CtrlGit now asks Git to forget only the remote branches the
   remote no longer has, in the submodules too; *Prune Stale Branches* and *Prune All Remotes* do the same. What your own
   `fetch.prune` says still counts for a fetch or a pull you ask for, never for the background one.
+- **Work in a submodule no longer goes away with an action on the repository around it.** With `submodule.recurse=true` in the
+  Git settings, a merge or a pull Git refused, *Abort* and *Skip* took every submodule back to its last commit, with the
+  uncommitted changes in it, and said nothing: they now leave the submodules alone. A checkout, *Reset Local to Here*, *Undo* or
+  a bisect that would move a submodule over such changes is refused, and names the files.
+- **Files put by hand in the folder of a submodule that is not checked out are kept.** Where the branch has a file there Git deletes
+  the folder, and no list ever showed them: a checkout, a merge, a pull, a rebase, a cherry-pick or a *Pop* is now refused, and
+  names them. So is a checkout over a repository made with `git init` in a folder of tracked files, over a submodule whose name is
+  not UTF-8 (Linux), and an *Update Submodule* that rebases over a repository inside it.
+- **Deleting a submodule in conflict looks in the submodules inside it too**: files they ignore, or marked *Assume Unchanged*,
+  went with it.
 
 ## [0.35.0] - 2026-12-25
 

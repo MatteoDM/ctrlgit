@@ -234,13 +234,17 @@ fn submodules_keep_what_is_theirs(root: &str, depth: usize) -> bool {
         return false;
     }
     let top = Path::new(root);
-    let declared = super::submodule_push::declared_here(root);
     let clones = crate::git::gitdir::resolve_git_dirs(top).map(|dirs| dirs.git_dir.join("modules"));
+    let gitlinks = super::submodule::index_gitlinks_with_ids(root);
+    if gitlinks.is_empty() && !clones.as_ref().is_some_and(|clones| clones.is_dir()) {
+        // None here, and no git to ask which are declared.
+        return true;
+    }
+    let declared = super::submodule_push::declared_here(root);
     let names: std::collections::HashMap<&str, &str> = declared
         .iter()
         .map(|(name, path)| (path.as_str(), name.as_str()))
         .collect();
-    let gitlinks = super::submodule::index_gitlinks_with_ids(root);
     let paths: std::collections::BTreeSet<&str> = gitlinks
         .iter()
         .map(|(path, _)| path.as_str())

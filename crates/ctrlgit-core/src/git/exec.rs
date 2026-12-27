@@ -1337,6 +1337,10 @@ fn git_command(
     if !config {
         ignore_fsmonitor(&mut cmd);
         no_signatures_in_logs(&mut cmd);
+        if command.is_some_and(leaves_the_submodules) {
+            // Over the setting: see there.
+            cmd.arg("-c").arg("submodule.recurse=false");
+        }
     }
     refuse_hidden_bare_repositories(&mut cmd, &folder, dot_git, !config);
     let mut without_hooks = false;
@@ -2388,6 +2392,19 @@ fn replays_commits(cmd: &str) -> bool {
 /// `-c` as the setting's value, and *Repository Health* would read the monitor as off.
 pub(crate) fn ignore_fsmonitor(cmd: &mut Command) {
     cmd.arg("-c").arg("core.fsmonitor=false");
+}
+
+/// Whether `command` moves no submodule: these leave each where it is, whatever `submodule.recurse`
+/// says (Git 2.39 to 2.56), but with it on one that git refuses, *Abort* and *Skip* take every
+/// submodule back to its last commit, the uncommitted changes in it lost and never said
+/// (SOTTOMODULI2-1 of the search for lost work), and git 2.35's rebase does it on its way. So git
+/// gets the setting off for them. A pull that brings the first submodule needs it on: not `pull`,
+/// which runs in steps with a submodule checked out (`ops::pull_steps`).
+fn leaves_the_submodules(command: &str) -> bool {
+    matches!(
+        command,
+        "merge" | "rebase" | "cherry-pick" | "revert" | "am"
+    )
 }
 
 /// `log.showSignature=false` for a git CtrlGit starts, after [`ignore_fsmonitor`] and for the

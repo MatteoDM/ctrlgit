@@ -42,12 +42,20 @@ Switches the working tree to another local branch from the graph, the sidebar or
   the setting, in process. Where the branch has a file and `HEAD` a gitlink (at that path or a folder above it) whose
   folder holds a repository, git deletes the repository with its `.git` and its uncommitted work and says only
   *Switched to*: CtrlGit refuses before git runs (`working_tree_guard::refuse_repositories_a_move_deletes`, one
-  `git diff-tree HEAD <branch>`), as `reset.hard` does. The same check guards every checkout of a branch or commit,
+  `git diff-tree HEAD <branch>`), as `reset.hard` does. So too when the folder is a submodule's that is not checked out
+  and holds files, which no list shows: *'lib/' is the folder of a submodule that is not checked out, and '<branch>' has
+  a file there: git would delete it with the files of yours it holds ('lib/mine.txt'), which no list shows. Move them
+  elsewhere first, then try again.*; and when `HEAD` has a folder of files there that is a repository of its own. The same check guards every checkout of a branch or commit,
   `git reset --keep` (a drop, Undo and Redo), the fast-forward of `branch.track-remote`, `git stash branch`
   (`stash.branch`, against the stash's parent), *Check Out Pull Request* (`pr.checkout`) and, inside the submodules,
   every update of them (`submodule.update`). With `submodule.recurse` on git moves the submodules too, and what is in
   them goes the same way: the check looks inside those that move (`submodule::refuse_what_a_recursive_move_deletes`;
-  with the setting off, one read of it, in process). A merge, a rebase and the like look too, commit by commit:
+  with the setting off, one read of it, in process). git also writes over the changes to tracked files in a submodule it
+  moves, and in one inside a submodule it takes away, without a word: refused, with one `git status` and one `git ls-files
+  -v` in each of those (a bisect too, for the commit git would pick): *Nothing was changed: 'lib/k' is changed in a
+  submodule that git moves too (submodule.recurse is on), and git would write over it. Commit, stash or discard it in the
+  submodule first, then try again.* No autostash then: a stash does not hold them. Untracked and ignored files there are
+  left by git, and refuse nothing. A merge, a rebase and the like look too, commit by commit:
   `merge.into-current`.
 - **Undo**: `undo.undo` checks the previous branch out again (the reflog's `checkout: moving from A to B`).
 - **After**: the status message *Checked out '<branch>'*; the label shows *Checking out '<branch>'…* while it runs.
@@ -85,6 +93,11 @@ Switches the working tree to another local branch from the graph, the sidebar or
   `checkout_over_a_gitlink.rs::branch_checkout__refuses_a_submodule_whose_history_is_in_the_git_directory`,
   `submodule_over_a_gitlink.rs::branch_checkout__refuses_where_submodule_recurse_would_delete_a_repository_in_a_submodule`,
   `submodule_over_a_gitlink.rs::branch_checkout__looks_at_what_a_partial_clone_downloads_with_submodule_recurse`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_submodule_changes`,
+  `submodules_keep_their_work.rs::branch_checkout__recurse_refuses_nothing_git_leaves_alone`,
+  `submodules_keep_their_work.rs::branch_checkout__keeps_the_files_in_a_submodule_not_checked_out`,
+  `submodules_keep_their_work.rs::branch_checkout__keeps_a_repository_made_in_a_tracked_folder`,
+  `submodules_keep_their_work.rs::branch_checkout__keeps_a_submodule_whose_name_is_not_utf8`,
   `checkout_over_a_gitlink.rs::branch_checkout__runs_where_the_branch_has_a_folder_or_nothing`,
   `checkout_over_a_gitlink.rs::branch_checkout__reads_the_branch_not_a_tag_of_its_name`.
 

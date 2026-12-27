@@ -6447,7 +6447,7 @@ pub(crate) fn refuse_repositories_deleted(
 ) -> AppResult<()> {
     match repositories_a_move_deletes(root, from, to) {
         Some(found) if !found.is_empty() => {
-            Err(AppError::Refused(repositories_deleted(&found, whose, None)))
+            Err(AppError::Refused(deleted_for_a_file(root, &found, whose)))
         }
         _ => Ok(()),
     }
@@ -6476,9 +6476,11 @@ pub(crate) fn is_full_id(name: &str) -> bool {
     matches!(name.len(), 40 | 64) && name.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-/// The folders (from the top, ending in `/`, sorted) that hold a repository and that git deletes
-/// when it moves the working tree at `root` from the commit `from` to the commit `to`: where
-/// `from` has a gitlink and `to` a file or a link, at that path or at a folder above it. `None`
+/// The folders (from the top, ending in `/`, sorted) that git deletes, with what is in them, when it
+/// moves the working tree at `root` from the commit `from` to the commit `to`: where `from` has a
+/// gitlink and `to` a file or a link, at that path or at a folder above it, and the folder holds a
+/// repository, or files (those of a submodule not checked out, which no list shows: CINQUEB-2);
+/// where `from` has a folder of files and `to` a file, one that is a repository of its own. `None`
 /// when a commit cannot be read. One `git diff-tree`, and a walk of each such folder only.
 pub(crate) fn repositories_a_move_deletes(root: &str, from: &str, to: &str) -> Option<Vec<String>> {
     let out = git_exec(
@@ -6498,6 +6500,7 @@ pub(crate) fn repositories_a_move_deletes(root: &str, from: &str, to: &str) -> O
     .ok()?;
     // `:<from's mode> <to's mode> <ids> <status>`, then the path.
     let mut gitlinks_gone: Vec<String> = Vec::new();
+    let mut files_gone: Vec<&str> = Vec::new();
     let mut files_written: HashSet<String> = HashSet::new();
     let mut fields = out.split('\0');
     while let (Some(meta), Some(path)) = (fields.next(), fields.next()) {
@@ -6507,30 +6510,105 @@ pub(crate) fn repositories_a_move_deletes(root: &str, from: &str, to: &str) -> O
         };
         if ours == "160000" && theirs != "160000" {
             gitlinks_gone.push(path.to_string());
+        } else if theirs == "000000" {
+            files_gone.push(path);
         }
         if matches!(theirs, "100644" | "100755" | "120000") {
             files_written.insert(path.to_string());
         }
     }
+    let written_over = |path: &str| {
+        files_written.contains(path)
+            || path
+                .match_indices('/')
+                .any(|(at, _)| files_written.contains(&path[..at]))
+    };
     let mut found: Vec<String> = gitlinks_gone
         .into_iter()
-        .filter(|gitlink| {
-            files_written.contains(gitlink)
-                || gitlink
-                    .match_indices('/')
-                    .any(|(at, _)| files_written.contains(&gitlink[..at]))
-        })
-        .filter(|gitlink| holds_a_repository_in(root, gitlink))
+        .filter(|gitlink| written_over(gitlink))
+        .filter(|gitlink| holds_something_in(root, gitlink))
         .map(|gitlink| format!("{gitlink}/"))
         .collect();
+    // A folder of tracked files where `to` has a file: git deletes them, and a repository made in it
+    // since (`git init`), which no list shows (CINQUEB-3 of the search for lost work). A look only at
+    // the folders that go this way.
+    let folders: BTreeSet<&str> = files_gone
+        .iter()
+        .flat_map(|file| file.match_indices('/').map(|(at, _)| &file[..at]))
+        .filter(|folder| files_written.contains(*folder))
+        .collect();
+    found.extend(
+        folders
+            .into_iter()
+            .filter(|folder| holds_a_repository_in(root, folder))
+            .map(|folder| format!("{folder}/")),
+    );
     found.sort();
+    found.dedup();
     Some(found)
 }
 
 /// Whether the folder at `path` (from the top of `root`), not a link, holds a repository.
 pub(crate) fn holds_a_repository_in(root: &str, path: &str) -> bool {
+    folder_read_as(root, path).is_some_and(|dir| holds_a_repository_at(&dir))
+}
+
+/// Whether the folder at `path`, where the index or a commit has a submodule, holds a repository or
+/// any file: git deletes it whole to write a file there.
+pub(crate) fn holds_something_in(root: &str, path: &str) -> bool {
+    folder_read_as(root, path)
+        .is_some_and(|dir| holds_anything_but_folders(&dir) || holds_a_repository_at(&dir))
+}
+
+/// The folder at `path`, not a link; one whose name is not UTF-8 by what its name reads as
+/// (CINQUEB-6: it was found nowhere, and git deleted it).
+fn folder_read_as(root: &str, path: &str) -> Option<PathBuf> {
     let dir = Path::new(root).join(path);
-    std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) && holds_a_repository_at(&dir)
+    if std::fs::symlink_metadata(&dir).is_ok_and(|meta| meta.is_dir()) {
+        return Some(dir);
+    }
+    match DiskReadAs::new(root).at(path) {
+        Some(ReadAs::Folder(dir)) => Some(dir),
+        _ => None,
+    }
+}
+
+/// The refusal of a move that would delete the folders `found` of the repository at `root`
+/// ([`repositories_a_move_deletes`]) for a file `whose` commit has there: the repositories among
+/// them, then the folders of submodules not checked out that hold files.
+pub(crate) fn deleted_for_a_file(root: &str, found: &[String], whose: &str) -> String {
+    let (repositories, files): (Vec<String>, Vec<String>) = found
+        .iter()
+        .cloned()
+        .partition(|folder| holds_a_repository_in(root, folder.trim_end_matches('/')));
+    let mut sentences = Vec::new();
+    if !repositories.is_empty() {
+        sentences.push(repositories_deleted(&repositories, whose, None));
+    }
+    if !files.is_empty() {
+        let mut named: Vec<String> = files
+            .iter()
+            .flat_map(|folder| files_in_folder(root, folder))
+            .collect();
+        named.sort();
+        let (is, folder, its) = if files.len() == 1 {
+            ("is the folder of a submodule that is", "it", "it holds")
+        } else {
+            (
+                "are the folders of submodules that are",
+                "them",
+                "they hold",
+            )
+        };
+        sentences.push(format!(
+            "{} {is} not checked out, and {whose} has a file there: git would delete {folder} with \
+             the files of yours {its} ({}), which no list shows. Move them elsewhere first, then \
+             try again.",
+            quoted_names(&files.iter().collect::<Vec<_>>()),
+            quoted_names(&named.iter().collect::<Vec<_>>())
+        ));
+    }
+    sentences.join(" ")
 }
 
 /// The refusal of a move that would delete the repositories `found`, for a file `whose` commit
@@ -6959,7 +7037,13 @@ pub(crate) fn remove_a_conflict_submodule(root: &str, path: &str) -> AppResult<(
              the side that has it, then try again."
         ))
     };
-    if holds_work(&folder) {
+    // The submodules nested in it go with it, and its own status shows nothing of what they ignore or
+    // mark (SOTTOMODULI2-4 of the search for lost work): read at every level, as *Delete Submodule*.
+    if holds_work(&folder)
+        || (dot_git.is_some()
+            && super::submodule::work_deinit_deletes(root, path, true)?
+                .is_some_and(|work| !work.is_empty()))
+    {
         return Err(refused());
     }
     let pathspec = format!(":(literal){path}");

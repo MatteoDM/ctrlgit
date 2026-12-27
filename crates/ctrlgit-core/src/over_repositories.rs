@@ -9,10 +9,12 @@
 //! What git would do is followed commit by commit for those folders alone ([`Followed`]): a merge
 //! or a replayed commit takes the folder away only where it turns the gitlink the index has into a
 //! file. Another gitlink there is a conflict, and git leaves the folder; so does a commit that
-//! deletes the gitlink, or puts a folder there. A file that comes after such a commit counts: git
+//! deletes the gitlink, or puts a folder there. The folder of a submodule that is not checked out and
+//! holds files counts as one with a repository: no list shows them (CINQUEB-2 of the search for lost
+//! work). A file that comes after such a commit counts: git
 //! writes over the folder it left when it is ignored by then, and stops there when it is not.
 //!
-//! In a repository with no repository at a gitlink: the index, in process, before one of these
+//! In a repository with nothing in the folder of a gitlink: the index, in process, before one of these
 //! commands, and no git. With one, what the commits have at those paths, in process
 //! (`inproc_state::at_paths`); git is asked only where the in-process reads give up, and, once one
 //! of the commits has a file there, for which of them it takes and in which order.
@@ -47,16 +49,32 @@ pub(crate) fn before(
     let Some(mut here) = Followed::new(root) else {
         return Ok(());
     };
-    match args[at] {
-        "merge" => here.merge(given),
-        "rebase" => here.rebase(given, edited),
-        "cherry-pick" | "revert" => here.picks_named(given, stdin, args[at] == "revert"),
-        "stash" => here.stash(given),
-        "bisect" => here.bisect(given),
-        "am" => here.am(given, stdin),
-        _ => None,
-    };
+    here.command(args[at], given, stdin, edited);
     here.refusal()
+}
+
+/// A step git takes: how the files go from one commit to another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Taken {
+    /// `to` is checked out, over whatever `HEAD` is then.
+    Move { to: String },
+    /// The changes from `from` (nothing: the first commit) to `to` are merged into what is there.
+    Apply { from: Option<String>, to: String },
+}
+
+/// The steps the git command `args` (its subcommand at `at`) takes, as far as they are known, and
+/// whether they all are: what [`before`] follows for the folders with a repository, for one who looks
+/// at something else in them. A few git commands, those of a rebase or a bisect.
+pub(crate) fn steps_of(
+    root: &Path,
+    args: &[&str],
+    at: usize,
+    stdin: Option<&[u8]>,
+) -> (Vec<Taken>, bool) {
+    let mut here = Followed::of(root, Vec::new());
+    here.taken = Some(Vec::new());
+    let known = here.command(args[at], &args[at + 1..], stdin, false);
+    (here.taken.unwrap_or_default(), known.is_some())
 }
 
 /// Refuses an interactive rebase of `root` onto `base` (none: from the first commit) that applies
@@ -92,7 +110,7 @@ pub(crate) fn before_merging(root: &Path, commits: &[String]) -> AppResult<()> {
     here.refusal()
 }
 
-/// Whether the working tree at `root` has a repository at a gitlink of its index.
+/// Whether the working tree at `root` has a repository, or files, at a gitlink of its index.
 pub(crate) fn has_some(root: &Path) -> bool {
     Followed::new(root).is_some()
 }
@@ -113,6 +131,12 @@ struct Followed {
     or_stops: Vec<bool>,
     /// Patches are applied with no merge to fall back on.
     only_applies: bool,
+    /// A folder among those looked for has a name that is not UTF-8, which no read in process finds in
+    /// a commit: the steps themselves are looked at ([`Followed::odd_names_refusal`]).
+    odd: bool,
+    /// The steps taken, when they are asked for ([`steps_of`]): every one is then followed, whatever
+    /// the commits have at `paths`.
+    taken: Option<Vec<Taken>>,
 }
 
 /// A commit git applies: what it changes from `from` (nothing: the first one) to `to`.
@@ -141,21 +165,91 @@ impl Followed {
         }
         let mut paths = Vec::new();
         let mut now = Vec::new();
+        let mut odd = false;
         for (path, id) in crate::ops::index_gitlinks_in_conflict_too(&top) {
-            if crate::ops::holds_a_repository_in(&top, &path) {
+            if crate::ops::holds_something_in(&top, &path) {
+                if path.contains('\u{FFFD}') {
+                    odd = true;
+                    continue;
+                }
                 paths.push(path);
                 now.push(Some(id));
             }
         }
-        (!paths.is_empty()).then(|| Self {
-            root: top,
+        if paths.is_empty() && !odd {
+            return None;
+        }
+        let mut here = Self::of(root, paths);
+        here.now = now;
+        here.odd = odd;
+        here.taken = odd.then(Vec::new);
+        Some(here)
+    }
+
+    fn of(root: &Path, paths: Vec<String>) -> Self {
+        Self {
+            root: root.to_string_lossy().into_owned(),
             deleted: vec![None; paths.len()],
             or_stops: vec![false; paths.len()],
             only_applies: false,
+            now: vec![None; paths.len()],
             paths,
-            now,
             read: HashMap::new(),
-        })
+            odd: false,
+            taken: None,
+        }
+    }
+
+    /// `None` when what git does is not known to its end.
+    fn command(
+        &mut self,
+        command: &str,
+        given: &[&str],
+        stdin: Option<&[u8]>,
+        edited: bool,
+    ) -> Option<()> {
+        match command {
+            "merge" => self.merge(given),
+            "rebase" => self.rebase(given, edited),
+            "cherry-pick" | "revert" => self.picks_named(given, stdin, command == "revert"),
+            "stash" => self.stash(given),
+            "bisect" => self.bisect(given),
+            "am" => self.am(given, stdin),
+            _ => None,
+        }
+    }
+
+    fn take(&mut self, step: impl FnOnce() -> Taken) {
+        if let Some(taken) = &mut self.taken {
+            taken.push(step());
+        }
+    }
+
+    /// The refusal for a folder with a name that is not UTF-8: the steps one by one, as git lists
+    /// what they change.
+    fn odd_names_refusal(&self) -> AppResult<()> {
+        for step in self.taken.iter().flatten().filter(|_| self.odd) {
+            let (from, to) = match step {
+                Taken::Move { to } => ("HEAD", to),
+                Taken::Apply {
+                    from: Some(from),
+                    to,
+                } => (from.as_str(), to),
+                Taken::Apply { from: None, .. } => continue,
+            };
+            let found = crate::ops::repositories_a_move_deletes(&self.root, from, to);
+            let found: Vec<String> = found
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|folder| folder.contains('\u{FFFD}'))
+                .collect();
+            if !found.is_empty() {
+                let whose = format!("'{}'", shown(to));
+                let why = crate::ops::deleted_for_a_file(&self.root, &found, &whose);
+                return Err(AppError::Refused(why));
+            }
+        }
+        Ok(())
     }
 
     fn refusal(&self) -> AppResult<()> {
@@ -173,13 +267,13 @@ impl Followed {
             }
         }
         if by_commit.is_empty() {
-            return Ok(());
+            return self.odd_names_refusal();
         }
         let messages: Vec<String> = by_commit
             .iter()
             .map(|((commit, or_stops), paths)| {
                 let whose = format!("'{}'", shown(commit));
-                let message = crate::ops::repositories_deleted(paths, &whose, None);
+                let message = crate::ops::deleted_for_a_file(&self.root, paths, &whose);
                 match or_stops {
                     true => {
                         message.replacen("git would delete", "git would stop there, or delete", 1)
@@ -222,7 +316,7 @@ impl Followed {
             let in_the_way: Vec<usize> = (0..self.paths.len())
                 .filter(|at| there[*at] == AtPath::File && self.now[*at].is_some())
                 .collect();
-            if in_the_way.is_empty() {
+            if in_the_way.is_empty() && self.taken.is_none() {
                 continue;
             }
             if self.keeps_ours(given) {
@@ -231,6 +325,11 @@ impl Followed {
             // Theirs only when they turned it into a file since the two parted.
             let bases = git_exec(&self.root, &["merge-base", "--all", "HEAD", &theirs]).ok()?;
             let bases: Vec<&str> = bases.lines().collect();
+            let from = bases.first().map(|base| base.to_string());
+            self.take(|| Taken::Apply {
+                from,
+                to: theirs.clone(),
+            });
             // Several, which git merges first: what it makes of the whole.
             if bases.len() > 1
                 && let Ok((merged, _)) = crate::ops::merge_tree(&self.root, None, "HEAD", &theirs)
@@ -960,12 +1059,15 @@ impl Followed {
         let ids: Vec<&str> = commits.iter().map(String::as_str).collect();
         self.read(&ids)?;
         let file = |commit: &String| self.read[commit].contains(&AtPath::File);
-        Some(commits.iter().any(file))
+        Some(self.taken.is_some() || commits.iter().any(file))
     }
 
     /// Checks `commit` out, as a checkout or a reset does: a file there takes the folder's place
     /// whatever the gitlink was.
     fn move_to(&mut self, commit: &str, named: &str) -> Option<()> {
+        self.take(|| Taken::Move {
+            to: commit.to_string(),
+        });
         let there = self.at(commit)?;
         for (at, there) in there.iter().enumerate() {
             self.now[at] = match there {
@@ -1012,6 +1114,10 @@ impl Followed {
                     }
                 },
                 Todo::Apply(step) => {
+                    self.take(|| Taken::Apply {
+                        from: step.from.clone(),
+                        to: step.to.clone(),
+                    });
                     let from = match &step.from {
                         Some(from) => self.read[from].clone(),
                         None => nothing.clone(),
@@ -1075,6 +1181,15 @@ impl Followed {
         missing.sort_unstable();
         missing.dedup();
         if missing.is_empty() {
+            return Some(());
+        }
+        if self.paths.is_empty() {
+            let nothing: Rc<[AtPath]> = Vec::new().into();
+            self.read.extend(
+                missing
+                    .into_iter()
+                    .map(|id| (id.to_string(), nothing.clone())),
+            );
             return Some(());
         }
         if self.read_in_process(&missing).is_some() {

@@ -27,7 +27,8 @@ out to test.
 - **Plan**: `git bisect start HEAD <good>` (It Worked Here), `git bisect start <bad>` (It's Broken Here), `git bisect
   start <HEAD hash>` (palette).
 - **Thread**: *background*, on the repository's serial worker; cancellable.
-- **Danger**: None: git checks out a commit to test; it refuses when uncommitted changes would be overwritten.
+- **Danger**: None: git checks out a commit to test; it refuses when uncommitted changes would be overwritten, and CtrlGit
+  those in a submodule it would move with `submodule.recurse` on (`branch.checkout`).
   Where a repository is and the commit git picks has a file, git deletes it: refused before git runs, as
   `merge.into-current`. git picks by itself, so the commit is found as git finds it (`git merge-base --all`, `git rev-list
   --bisect-vars`, `--bisect-all` with commits skipped), and only when one of those it could pick has a file there; in a
@@ -46,7 +47,8 @@ out to test.
   `app/e2e_tests/rewrite.rs::e2e_bisect_started_on_a_bad_commit_asks_for_a_good_one`,
   `app/e2e_tests/rewrite.rs::e2e_bisect_started_on_a_good_commit_asks_for_a_bad_one`,
   `tests/ops_workflows_e2e.rs::bisect_optional_arguments_and_checkout_undo_are_supported`,
-  `tests/file_in_use.rs::a_bisect_step_with_a_file_in_use_is_an_error`.
+  `tests/file_in_use.rs::a_bisect_step_with_a_file_in_use_is_an_error`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::bisect_start__recurse_refuses_over_submodule_changes`.
 
 Acceptance:
 

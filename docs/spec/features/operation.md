@@ -543,7 +543,8 @@ Stops the operation and puts the branch, the index and the files back as they we
   `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_abort__a_commit_fast_forwarded_to_is_not_one_made_during_the_rebase`,
   `crates/ctrlgit-core/tests/operation_in_progress.rs::operation_abort__a_patch_inside_a_rebase_is_the_operation_until_it_ends`,
   `app/e2e_tests/stopped_operation.rs::operation_abort__e2e_the_question_names_the_commits_made_at_the_stop`,
-  `app/e2e_tests/stopped_operation.rs::operation_abort__e2e_an_unreadable_working_tree_leaves_the_choice`.
+  `app/e2e_tests/stopped_operation.rs::operation_abort__e2e_an_unreadable_working_tree_leaves_the_choice`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::operation_abort__leaves_the_work_in_the_submodules`.
 
 Acceptance:
 

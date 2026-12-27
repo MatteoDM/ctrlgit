@@ -41,8 +41,9 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   the checkout of `<into>` first (`branch.checkout`), then the merge.
 - **Thread**: *background*, on the repository's serial worker (`queue_local_job`); it can be cancelled from the
   action bar's **Cancel**.
-- **Danger**: None: no file of this repository is thrown away (with `submodule.recurse` on, git resets the submodules too
-  when it refuses, and on *Abort*: their uncommitted changes go); git refuses when uncommitted changes would be overwritten. A merge commit
+- **Danger**: None: nothing is thrown away. Nor in a submodule: with `submodule.recurse` on git would reset them too when
+  it refuses, and on *Abort* and *Skip*, so every merge, rebase, cherry-pick, revert and `git am` gets `-c
+  submodule.recurse=false` (`git::exec`; not shown in the Git Console), which moves no submodule either way. git refuses when uncommitted changes would be overwritten. A merge commit
   git refuses (something staged, a file changed or untracked where the merge writes) resets the working tree from Git
   2.38 on, and what git does not save goes: the changes of a file marked *Assume Unchanged*, what stands where the
   last commit has a file or a folder, the changes out of a sparse checkout's folders, or every change with
@@ -51,7 +52,8 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   Elsewhere no git process is added, and nothing is asked: the index and the listing of the tracked folders tell, in
   process. Where `HEAD` has a gitlink whose folder holds a repository (a submodule checked out, or one embedded there)
   and the merge puts a file at that path or at a folder above it, git deletes the repository with its uncommitted work
-  and says nothing: CtrlGit refuses before git runs, as `branch.checkout` does. The same look
+  and says nothing: CtrlGit refuses before git runs, as `branch.checkout` does, and so the files in the folder of a
+  submodule that is not checked out. The same look
   (`over_repositories::before`, called for every git CtrlGit starts) covers a rebase, a cherry-pick, a revert, a stash
   put back, a patch applied as a commit, a bisect, and *Continue*, *Skip* and *Abort* of one that stopped. It follows
   what git would do to those folders, commit by commit, an autostash included, which takes a submodule whose new
@@ -106,7 +108,8 @@ Brings the commits of another branch (local or remote) or of a commit of the gra
   `app/e2e_tests/palette.rs::e2e_the_palette_switches_and_merges_branches_in_two_steps`,
   `app/e2e_tests/autostash_config.rs::e2e_merge_into_current_with_merge_autostash_asks_first`,
   `crates/ctrlgit-core/tests/git_autostash.rs::merge_into_current__autostash_in_a_linked_worktree_reads_gitdir_as_git_reads_it`,
-  `app/e2e_tests/conflicts.rs::e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console`.
+  `app/e2e_tests/conflicts.rs::e2e_a_merge_that_stops_on_conflicts_is_no_error_in_the_git_console`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::merge_into_current__refused_by_git_leaves_the_work_in_the_submodules`.
 
 Acceptance:
 
