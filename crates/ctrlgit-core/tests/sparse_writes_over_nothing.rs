@@ -294,7 +294,7 @@ fn copy_folder(from: &Path, to: &Path) {
 #[test]
 fn merge_into_current__in_a_sparse_checkout_loses_and_refuses_what_git_does_elsewhere() {
     let number = |key: &str| std::env::var(key).ok().and_then(|n| n.parse::<u64>().ok());
-    let cases = number("CTRLGIT_SPARSE_CASES").unwrap_or(if cfg!(windows) { 1 } else { 5 });
+    let cases = number("CTRLGIT_SPARSE_CASES").unwrap_or(if cfg!(windows) { 2 } else { 5 });
     let seeds = match number("CTRLGIT_SPARSE_SEED") {
         Some(seed) => seed..seed + 1,
         None => 1..1 + cases * 3,
