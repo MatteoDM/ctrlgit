@@ -448,29 +448,25 @@ impl<'a> Diff<'a> {
         Some((same(&ours.0, &theirs.0), same(&ours.1, &theirs.1)))
     }
 
-    /// Whether `lines`, a block of changes shown, are one here: lines removed and added of another beside
-    /// them would pair with theirs. Lines only added, or only removed, are in the order they have.
-    fn is_a_block(&self, mut lines: Vec<(usize, usize)>) -> bool {
-        lines.sort_unstable();
-        let (Some(&(hunk, from)), Some(&(last_hunk, to))) = (lines.first(), lines.last()) else {
-            return true;
+    /// The blocks of changed lines of each hunk, in order, and whether each is of one kind.
+    fn blocks(&self) -> Vec<Vec<(Range<usize>, bool)>> {
+        let of = |read: &Hunk| {
+            let mut blocks: Vec<(Range<usize>, bool)> = Vec::new();
+            for (at, line) in read.lines.iter().enumerate() {
+                if line.kind == Kind::Context {
+                    continue;
+                }
+                match blocks.last_mut() {
+                    Some((block, one_kind)) if block.end == at => {
+                        block.end = at + 1;
+                        *one_kind &= line.kind == read.lines[block.start].kind;
+                    }
+                    _ => blocks.push((at..at + 1, true)),
+                }
+            }
+            blocks
         };
-        let read = &self.hunks[hunk].lines;
-        let changed = |at: usize| read.get(at).is_some_and(|line| line.kind != Kind::Context);
-        let start = (0..from)
-            .rev()
-            .take_while(|at| changed(*at))
-            .last()
-            .unwrap_or(from);
-        let end = (to + 1..)
-            .take_while(|at| changed(*at))
-            .last()
-            .unwrap_or(to);
-        let one_kind = read[start..=end]
-            .iter()
-            .all(|line| line.kind == read[start].kind);
-        let whole = start == from && end == to && to - from + 1 == lines.len();
-        hunk == last_hunk && (whole || one_kind)
+        self.hunks.iter().map(of).collect()
     }
 
     /// Whether `lines` has every changed line of the kinds `of`.
@@ -571,10 +567,10 @@ pub(super) fn same_lines(diff: &[u8], text: &str) -> bool {
 /// click of the same action since moved nothing there, so two quick ones on two blocks both find theirs.
 /// `None` when it is another version (a file saved, a discard before a stage: a block like the one picked
 /// could be at its place), when one of `lines` is not there, or it can't be told which one it is.
-fn find_again(
-    shown: &Diff,
+fn find_again<'a>(
+    shown: &Diff<'a>,
     lines: &Picked,
-    now: &Diff,
+    now: &Diff<'a>,
     action: LineAction,
 ) -> Option<HashMap<(usize, usize), (usize, usize)>> {
     // Or, when only that version changed (a log that grows), the other is the same and so are both numbers
@@ -606,6 +602,22 @@ fn find_again(
             .binary_search_by_key(&number, |(number, ..)| *number)
             .ok()
             .map(|found| (in_it[found].1, in_it[found].2))
+    };
+    // Whether these lines, a block of changes shown, are one now: lines removed and added of another beside
+    // them would pair with theirs. Lines only added, or only removed, are in the order they have.
+    let blocks_now = now.blocks();
+    let is_a_block = |mut lines: Vec<(usize, usize)>| {
+        lines.sort_unstable();
+        let (Some(&(hunk, from)), Some(&(last_hunk, to))) = (lines.first(), lines.last()) else {
+            return true;
+        };
+        let blocks = &blocks_now[hunk];
+        let at = blocks.partition_point(|(block, _)| block.end <= from);
+        hunk == last_hunk
+            && blocks.get(at).is_some_and(|(block, one_kind)| {
+                let whole = *block == (from..to + 1) && lines.len() == block.len();
+                whole || *one_kind && block.contains(&to)
+            })
     };
     let mut found = HashMap::with_capacity(lines.len());
     for (hunk, read) in shown.hunks.iter().enumerate() {
@@ -657,7 +669,7 @@ fn find_again(
                     .clone()
                     .map(|at| found.get(&(hunk, at)).copied())
                     .collect();
-                if !now.is_a_block(there?) {
+                if !is_a_block(there?) {
                     return None;
                 }
             }
@@ -671,32 +683,35 @@ fn find_again(
     let in_place = found
         .iter()
         .all(|(before, after)| numbers(shown, before) == numbers(now, after));
-    // Moved: by the same action on other lines, which leaves some of the changes shown and no other. By
-    // anything else (a block like it taken away above by another program), it may not be the one picked.
-    let changes = |diff: &Diff| {
-        let mut changes: HashMap<(usize, bool, Vec<u8>, bool), usize> = HashMap::new();
-        for (_, line) in diff
-            .numbered()
-            .filter(|(_, line)| line.kind != Kind::Context)
-        {
-            let key = (
-                line.still_at(action),
-                line.kind == still,
-                line.text.to_vec(),
-                line.ended,
-            );
-            *changes.entry(key).or_default() += 1;
-        }
-        changes
+    if by_both {
+        return in_place.then_some(found);
+    }
+    // The version the action changes is another. The same action on other lines leaves some of the changes
+    // shown and no other; anything else (a section taken away above by another program) may have put a block
+    // like the one picked where it was. Where no line moved, what changed below them (a log that grows) is no
+    // matter.
+    let last = lines.iter().filter_map(|at| found.get(at)).max();
+    let last = last.filter(|_| in_place).copied();
+    let change = |line: &Line<'a>| {
+        let at = line.still_at(action);
+        (line.kind != Kind::Context).then_some((at, line.kind == still, line.text, line.ended))
     };
-    let of_those_shown = || {
-        let before = changes(shown);
-        let after = changes(now);
-        after
-            .iter()
-            .all(|(change, count)| before.get(change).is_some_and(|before| before >= count))
-    };
-    (in_place || !by_both && of_those_shown()).then_some(found)
+    let mut before: HashMap<_, usize> = HashMap::new();
+    for change in shown.numbered().filter_map(|(_, line)| change(line)) {
+        *before.entry(change).or_default() += 1;
+    }
+    let of_those_shown = now
+        .numbered()
+        .take_while(|(at, _)| last.is_none_or(|last| *at <= last))
+        .filter_map(|(_, line)| change(line))
+        .all(|change| match before.get_mut(&change) {
+            Some(left) if *left > 0 => {
+                *left -= 1;
+                true
+            }
+            _ => false,
+        });
+    of_those_shown.then_some(found)
 }
 
 /// The lines of each hunk in the order the patch has them. In a run of removed lines and the added lines

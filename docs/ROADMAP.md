@@ -510,7 +510,11 @@ Tra parentesi, i client che ce l'hanno.
   - lo stesso *Stash* rifiuta quando la modifica in stage è già stata annullata sul disco, o accanto c'è una copia della riga vicina (circa
     1 caso su 100): niente è toccato, e il messaggio dice come uscirne. **Fatto quando** riesce senza lasciare indietro una riga spostata. **S**;
   - un file con filtri (`filter=`, `ident`, `working-tree-encoding`) e CRLF nell'indice: ogni file copia l'indice, circa 0,4 s con 500 000
-    file. **Fatto quando** la copia è una sola. **S**.
+    file. **Fatto quando** la copia è una sola. **S**;
+  - un secondo clic veloce su un altro blocco, prima che il diff si rilegga, a volte è rifiutato senza motivo (18 su 1 121 su file veri della
+    storia di CtrlGit): niente è toccato e il diff si rilegge. **Fatto quando** sono meno di 1 su 1 000, sempre con nessun blocco sbagliato. **S**;
+  - *Stash Staged Changes Only* in un file di 300 000 righe con 10 000 modifiche in stage e altrettante no: circa 8 s, sul thread del
+    lavoro. **Fatto quando** è sotto 2 s. **S–M**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
   con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11

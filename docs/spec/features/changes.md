@@ -397,9 +397,10 @@ rest where it is.
 - **Reads**: on the job's thread, the change of the file again in its own bytes (in process; `git diff --no-textconv`
   where the diff on screen is git's too). The lines picked are found in it: the same bytes at the same place of the
   version the action leaves alone (the file for a stage, `HEAD` for an unstage), which must be the blob the diff was read
-  from; or, when only that one changed (a log that grows), at the same places of both versions. A line that moved in the
-  other version is taken only when every change there now was among those shown. So a second click of the same action on
-  another block of changes, before the diff is read again, finds its own.
+  from; or, when only that one changed (a log that grows), at the same places of both versions. When the version the
+  action changes is another, every change there now must be among those shown: all of them when a line picked moved, those
+  above it when none did. So a second click of the same action on another block of changes, before the diff is read again,
+  finds its own; where git then pairs equal lines in another way it is refused, and nothing is touched.
 - **Plan**: `git -c core.trustctime=false apply --whitespace=nowarn --no-ignore-whitespace --cached -`, the patch of
   `changes.selected-patch` on standard input.
 - **Thread**: *background*, the repository's job queue.
@@ -490,6 +491,7 @@ Throws away only the selected lines (or one hunk) of the working-tree file.
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__what_was_not_shown_is_never_discarded`,
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__another_action_since_is_refused`,
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_block_taken_away_above_is_refused`,
+  `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_section_in_the_place_of_another_is_refused`,
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_new_file_staged_since_is_not_deleted`,
   `tests/lines_keep_their_bytes.rs::changes_discard_lines__a_line_does_not_go_past_a_row_shown_unchanged`,
   `tests/permissions_kept.rs::changes_discard_lines__the_file_keeps_its_permissions`,

@@ -641,6 +641,60 @@ fn changes_discard_lines__a_block_taken_away_above_is_refused() {
     assert_eq!(repo.file("f.txt"), left.as_bytes());
 }
 
+/// Another program took a section away and added one at the end: at the place shown there is the same line of
+/// the next section, and only its name, which no line picked is close to, says so.
+#[test]
+fn changes_discard_lines__a_section_in_the_place_of_another_is_refused() {
+    let steps = |new: &str| -> String {
+        let step = |at| format!("  step {at}\n{}", if at == 7 { new } else { "" });
+        (0..14).map(step).collect()
+    };
+    let of = |names: &[&str], new: &str| -> String {
+        let section = |name: &&str| format!("name: {name}\n{}", steps(new));
+        names.iter().map(section).collect()
+    };
+    for action in [Discard, Unstage] {
+        let repo = Repo::new("rotated");
+        repo.commit("f.txt", of(&["a", "b", "c"], ""));
+        repo.write("f.txt", of(&["a", "b", "c"], "  NEW\n"));
+        if action == Unstage {
+            repo.git(&["add", "f.txt"]);
+        }
+        let shown = repo.shown(action, "f.txt", "M");
+        let left = of(&["b", "c", "d"], "  NEW\n");
+        repo.write("f.txt", &left);
+        if action == Unstage {
+            repo.git(&["add", "f.txt"]);
+        }
+        let picked = pick_hunk(action, "f.txt", "M", &shown, 0);
+        let why = ops::apply_picked_lines(repo.root(), &picked)
+            .unwrap_err()
+            .to_string();
+        assert!(why.contains("'f.txt' changed"), "{why}");
+        assert_eq!(repo.file("f.txt"), left.as_bytes());
+        let on_disk_only = repo.git(&["diff", "--name-only"]);
+        assert_eq!(on_disk_only.is_empty(), action == Unstage);
+    }
+}
+
+/// A file that grows at its end while a line above is discarded: nothing moved, and it is the one shown.
+#[test]
+fn changes_discard_lines__a_file_that_grew_below_keeps_the_place() {
+    let repo = Repo::new("grew_below");
+    let lines: String = (0..40).map(|at| format!("line {at}\n")).collect();
+    repo.commit("f.txt", &lines);
+    let changed = lines.replace("line 5\n", "line 5\nNEW\n");
+    repo.write("f.txt", format!("{changed}more\n"));
+    let shown = repo.shown(Discard, "f.txt", "M");
+    repo.write("f.txt", format!("{changed}more\nand more\n"));
+    let picked = pick_hunk(Discard, "f.txt", "M", &shown, 0);
+    ops::apply_picked_lines(repo.root(), &picked).unwrap();
+    assert_eq!(
+        repo.file("f.txt"),
+        format!("{lines}more\nand more\n").as_bytes()
+    );
+}
+
 /// Two quick clicks on two blocks close to each other: with the first gone the second is one with what is
 /// left of it, and only the diff read again says where its lines go.
 #[test]

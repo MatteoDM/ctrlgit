@@ -191,10 +191,19 @@ fn expected(
 }
 
 /// Whether `got` is `want`: a last line with no line break that is not the last any more has one.
-/// `converted`: git writes the line breaks of the file as its settings say.
-/// `twice`: two clicks, and a line that took its line break at the first keeps it when it is last again.
-fn is_as_wanted(want: &[Vec<u8>], got: &[Vec<u8>], converted: bool, twice: bool) -> bool {
+/// `converted`: git writes the line breaks of the file as its settings say. `between`: the lines after the
+/// first of two clicks: one that was not the last then, and is again, keeps the line break it took.
+fn is_as_wanted(
+    want: &[Vec<u8>],
+    got: &[Vec<u8>],
+    converted: bool,
+    between: Option<&[Vec<u8>]>,
+) -> bool {
     let lines = got.len();
+    let took_one = |line: &[u8]| {
+        let above = between.and_then(|lines| lines.split_last());
+        above.is_some_and(|(_, above)| above.iter().any(|other| body(other) == body(line)))
+    };
     want.len() == lines
         && want.iter().zip(got).enumerate().all(|(at, (want, got))| {
             let ended = |line: &[u8]| line.ends_with(b"\n");
@@ -202,7 +211,7 @@ fn is_as_wanted(want: &[Vec<u8>], got: &[Vec<u8>], converted: bool, twice: bool)
                 || body(want) == body(got)
                     && match ended(want) {
                         true => converted && ended(got),
-                        false => (at + 1 < lines) == ended(got) || twice,
+                        false => (at + 1 < lines) == ended(got) || took_one(want),
                     }
         })
 }
@@ -689,7 +698,17 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
     }
 
     let state = || (repo.git(&["ls-files", "-s"]), std::fs::read(&file).ok());
+    let now = || match action {
+        LineAction::Discard if !file.exists() => None,
+        LineAction::Discard if attributes.contains("rot13") || encoded => Some(repo.stored(path)),
+        LineAction::Discard => Some(std::fs::read(&file).unwrap()),
+        _ => repo.index(path).map(|(_, text)| text),
+    };
+    let mut between = None;
     for (number, click) in clicks.iter().enumerate() {
+        if number > 0 {
+            between = now().map(|text| split(&text));
+        }
         let before = state();
         if let Err(error) = ops::apply_picked_lines(repo.root(), click) {
             let error = error.to_string();
@@ -720,12 +739,7 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
         LineAction::Stage => diff.deleted && every(b'-'),
         _ => diff.created && every(b'+'),
     };
-    let got = match action {
-        LineAction::Discard if !file.exists() => None,
-        LineAction::Discard if attributes.contains("rot13") || encoded => Some(repo.stored(path)),
-        LineAction::Discard => Some(std::fs::read(&file).unwrap()),
-        _ => repo.index(path).map(|(_, text)| text),
-    };
+    let got = now();
     let converted = action == LineAction::Discard
         && (attributes.starts_with("* text")
             || set.iter().any(|set| {
@@ -742,7 +756,7 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
         shown.collect()
     };
     let lines = split(got.as_deref().unwrap_or_default());
-    if !is_as_wanted(&want, &lines, converted, clicks.len() > 1) {
+    if !is_as_wanted(&want, &lines, converted, between.as_deref()) {
         return Err(told(format!(
             "WANT {:?}\nGOT  {:?}",
             text(&want),
