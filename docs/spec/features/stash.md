@@ -311,7 +311,7 @@ Stashes only the files picked in the working changes, in one stash whatever thei
   would delete it without saving it. Leave it out, or rename it.*).
 - **Undo**: not by `undo.undo`; `stash.pop` brings them back.
 - **After**: *Stashed N selected file(s)*; the old file of a rename that can't be put back: *The files are in the stash,
-  but 'a.txt' could not be put back, and is deleted in the staged changes: <error>*.
+  but 'a.txt' could not be put back: <error>*.
 - **Refuses**: past what the command lines of git's own commands hold (each path as `:(literal,prefix:0)<path>`): on
   Windows 32,767 characters, about 260 files whose paths have 100 characters; with `ARG_MAX`, about 12,000 on Linux
   and 6,000 on macOS: "Nothing was stashed: N files are more than git can stash by name, as the commands git runs for them could not

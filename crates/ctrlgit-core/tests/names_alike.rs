@@ -374,11 +374,32 @@ fn branch_create__a_name_of_another_case_is_refused_where_the_disk_ignores_it() 
     let _ = std::fs::remove_dir_all(&tree);
 
     if one_file {
-        ops::rename_branch(root, "old", "Old").expect("only its case changes");
+        // Packed, then a file of its own, checked out or not.
+        for (from, to) in [("old", "Old"), ("Old", "oLD")] {
+            let commit = repo.git(&["rev-parse", from]);
+            ops::rename_branch(root, from, to).expect("only its case changes");
+            let branches = repo.git(&["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"]);
+            assert!(branches.lines().any(|name| name == to), "{branches}");
+            assert!(!branches.lines().any(|name| name == from), "{branches}");
+            assert_eq!(repo.git(&["rev-parse", to]), commit);
+        }
+        // Never over a branch that has the new name, as one packed with git alone may be.
+        repo.git(&["branch", "twin", "HEAD~1"]);
+        repo.git(&["pack-refs", "--all"]);
+        repo.git(&["branch", "Twin", "HEAD"]);
+        repo.git(&["pack-refs", "--all"]);
+        let twins = repo.git(&["for-each-ref", "refs/heads"]);
         assert!(
-            repo.git(&["for-each-ref", "refs/heads"])
-                .contains("refs/heads/Old")
+            twins.contains("heads/twin") && twins.contains("heads/Twin"),
+            "{twins}"
         );
+        ops::rename_branch(root, "twin", "Twin").expect_err("there already");
+        assert_eq!(repo.git(&["for-each-ref", "refs/heads"]), twins);
+        repo.git(&["branch", "new"]);
+        repo.git(&["checkout", "-q", "new"]);
+        ops::rename_branch(root, "new", "New").expect("only its case changes");
+        assert_eq!(repo.git(&["symbolic-ref", "HEAD"]), "refs/heads/New");
+        repo.git(&["checkout", "-q", "main"]);
     }
     ops::create_branch(root, "older", "HEAD", false).expect("another name");
 }

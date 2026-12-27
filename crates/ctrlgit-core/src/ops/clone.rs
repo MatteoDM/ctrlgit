@@ -169,8 +169,16 @@ fn remove_what_git_wrote(target: &Path, was_there: bool, sparse: bool) -> Vec<St
         })
         .collect();
     left.sort();
-    if left.is_empty() && !was_there {
-        remove_after_kill(target);
+    // Empty, or left as it is: a file may have come since.
+    for _ in 0..30 {
+        if was_there || !left.is_empty() || std::fs::remove_dir(target).is_ok() || !target.exists()
+        {
+            break;
+        }
+        if std::fs::read_dir(target).is_ok_and(|mut entries| entries.next().is_some()) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
     }
     left
 }
@@ -214,9 +222,15 @@ impl Written<'_> {
             git_dir = git_dir.replace('\\', "/");
         }
         // Nor does it ask the server for a tree a partial clone lacks.
-        let mut args = vec!["-c", "protocol.allow=never", &git_dir, "ls-tree", "-z"];
-        args.extend(whole.then_some("-r"));
-        args.push(commit);
+        let args = [
+            "-c",
+            "protocol.allow=never",
+            &git_dir,
+            "ls-tree",
+            "-r",
+            "-z",
+            commit,
+        ];
         let Ok(listed) = git_exec_bytes(top, &args) else {
             return;
         };
@@ -229,13 +243,14 @@ impl Written<'_> {
                 continue;
             };
             let file = top.join(path);
-            if kind.starts_with(b"040000 ")
-                || !file.parent().is_some_and(|above| self.is_real(above))
-            {
+            if !file.parent().is_some_and(|above| self.is_real(above)) {
                 continue;
             }
             if !kind.starts_with(b"160000 ") {
-                self.files.push(file);
+                // A sparse checkout has the files at the top, and every submodule.
+                if whole || !name.contains(&b'/') {
+                    self.files.push(file);
+                }
                 continue;
             }
             let git_file = file.join(".git");
@@ -298,7 +313,9 @@ pub fn clone_repository_with_options(
         ));
     }
 
-    let target_path = Path::new(clean_target);
+    // Whole: git runs in the folder above it, and is asked about it from inside.
+    let absolute = std::path::absolute(clean_target)?;
+    let target_path = absolute.as_path();
     let target_existed = target_path.exists();
     if target_existed {
         if target_path.is_dir() {
@@ -336,7 +353,7 @@ pub fn clone_repository_with_options(
     // `--`: a URL that starts with `-` (`--upload-pack=<command>`) is not an option.
     args.push("--".to_string());
     args.push(url);
-    args.push(clean_target.to_string());
+    args.push(target_path.to_string_lossy().into_owned());
     let str_args: Vec<&str> = args.iter().map(String::as_str).collect();
 
     let start = Instant::now();
@@ -647,7 +664,49 @@ mod tests {
         ] {
             git_exec(&app, args).expect("git");
         }
-        git_exec(&area, &["clone", "-q", "--sparse", "app", "clone"]).expect("clone");
+        // A submodule below the top is cloned all the same.
+        let url = area.join("app").to_string_lossy().replace('\\', "/");
+        let own = area.join("whole");
+        let allow = ["-c", "protocol.file.allow=always"];
+        git_exec(&area, &["clone", "-q", "app", "whole"]).expect("clone");
+        git_exec(
+            &own,
+            &[
+                &allow[..],
+                &["submodule", "--quiet", "add", &url, "deps/lib"],
+            ]
+            .concat(),
+        )
+        .expect("add");
+        git_exec(
+            &own,
+            &[
+                "-c",
+                "user.name=CtrlGit Test",
+                "-c",
+                "user.email=ctrlgit@example.invalid",
+                "commit",
+                "-qm",
+                "two",
+            ],
+        )
+        .expect("commit");
+        let clone = [
+            "clone",
+            "-q",
+            "--sparse",
+            "--recurse-submodules",
+            "whole",
+            "clone",
+        ];
+        git_exec(&area, &[&allow[..], &clone].concat()).expect("clone");
+        assert!(
+            area.join("clone")
+                .join("deps")
+                .join("lib")
+                .join("top")
+                .exists()
+        );
         let target = area.join("clone");
         std::fs::create_dir_all(target.join("conf")).unwrap();
         std::fs::write(target.join("conf").join("x"), "mine\n").unwrap();

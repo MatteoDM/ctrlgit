@@ -1330,7 +1330,17 @@ pub fn rename_branch(root: &str, old_name: &str, new_name: &str) -> AppResult<()
         new_name,
         Some(old_name),
     )?;
-    git_exec(root, &["branch", "-m", old_name, new_name])?;
+    // Only the case changes, on a disk that ignores it: git finds the branch itself there, and takes it for
+    // another one in the way.
+    let itself = old_name != new_name
+        && taken_in_another_case(new_name, [old_name]).is_some()
+        && refs_ignore_case(root)
+        // Not over a branch that has the new name too, packed.
+        && !git_exec(root, &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads"])?
+            .lines()
+            .any(|name| name == new_name);
+    let how = if itself { "-M" } else { "-m" };
+    git_exec(root, &["branch", how, old_name, new_name])?;
     Ok(())
 }
 

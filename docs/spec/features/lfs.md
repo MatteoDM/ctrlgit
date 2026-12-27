@@ -161,7 +161,7 @@ need, keeping those of the retention period.
   command palette.
 - **Commands**: `PaletteCommand::LfsPrune`
 - **Offered when**: a repository is open (no other palette rule; see `lfs.pull`).
-- **Reads**: `git lfs env` (the version, and where the files are kept) and two `git config --get-regexp`.
+- **Reads**: `git lfs env` (the version, and where the files are kept) and two `git config` (the remote asked, the transfer agents).
 - **Plan**: `git -c lfs.fetchrecentrefsdays=<days> -c lfs.fetchrecentcommitsdays=<days> -c lfs.pruneoffsetdays=0 lfs
   prune --verify-remote --verify-unreachable --when-unverified=continue`, `<days>` from `ctrlgit.lfs.pruneOlderThanDays`:
   the server is asked for every object that would go, and one it does not have stays, as do all without an answer.

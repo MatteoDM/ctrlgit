@@ -466,7 +466,8 @@ Gives a local branch another name; its upstream and its place in the graph follo
 - **Commands**: `PaletteCommand::RenameCurrentBranch` (*Git: Rename Current Branch…*).
 - **Asks**: **Rename Branch**: *Rename branch '<old>'*, **New name:** (the old name, selected), **Rename Branch** or
   *Cancel*; off while the name is unchanged or has a problem (as `branch.create`).
-- **Plan**: `git branch -m <old> <new>`.
+- **Plan**: `git branch -m <old> <new>` (`-M` where only the case changes and the disk ignores it: git takes the branch
+  itself for another one in the way).
 - **Thread**: background, queued.
 - **Danger**: None.
 - **Undo**: not undone; rename it back.

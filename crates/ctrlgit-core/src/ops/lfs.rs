@@ -575,9 +575,9 @@ pub fn lfs_prune(root: &str, keep_days: u32, unasked: bool) -> AppResult<String>
             .filter(|value| !value.is_empty())
     };
     let remote = setting(&["--get", "lfs.pruneremotetocheck"]).unwrap_or_else(|| "origin".into());
-    // The agent of the address asked: `lfs.<url>.standalonetransferagent` may be another server's.
-    let agent = lfs_address(&env, &remote)
-        .and_then(|url| setting(&["--get-urlmatch", "lfs.standalonetransferagent", url]));
+    let agents = r"^lfs\.(.*\.)?standalonetransferagent$";
+    let agents = git_exec(root, &["config", "-z", "--get-regexp", agents]).unwrap_or_default();
+    let agent = lfs_address(&env, &remote).and_then(|url| agent_for(&agents, url));
     if let Some(why) = why_no_server_answers(&env, &remote, agent.as_deref()) {
         return Err(AppError::Refused(format!("Nothing was pruned: {why}")));
     }
@@ -613,6 +613,32 @@ fn lfs_address<'a>(env: &'a str, remote: &str) -> Option<&'a str> {
     endpoint(&format!("Endpoint ({remote})"))
         .or_else(|| endpoint("Endpoint"))
         .filter(|address| !address.is_empty())
+}
+
+/// The standalone transfer agent git-lfs may use for `address`, of those `git config -z` lists: one for every
+/// address, or one for an address of the same host, whatever its path (git-lfs has rules of its own for
+/// which it takes).
+fn agent_for(listed: &str, address: &str) -> Option<String> {
+    let host = |url: &str| {
+        let after = url.split_once("://").map_or(url, |(_, after)| after);
+        let host = after.split(['/', '?', '#']).next().unwrap_or(after);
+        let host = host.rsplit('@').next().unwrap_or(host);
+        host.split(':').next().unwrap_or(host).to_ascii_lowercase()
+    };
+    listed
+        .split('\0')
+        .filter_map(|entry| entry.split_once('\n'))
+        .find(|(key, value)| {
+            let of = key
+                .strip_prefix("lfs.")
+                .and_then(|key| key.strip_suffix("standalonetransferagent"));
+            // `lfs.standalonetransferagent` has no address.
+            !value.is_empty()
+                && of.is_some_and(|url| {
+                    url.is_empty() || host(url.trim_end_matches('.')) == host(address)
+                })
+        })
+        .map(|(_, agent)| agent.to_string())
 }
 
 /// Why a prune can't ask a server for each object before it deletes it, from what `git lfs env` prints,

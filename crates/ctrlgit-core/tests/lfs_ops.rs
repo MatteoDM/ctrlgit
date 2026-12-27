@@ -511,6 +511,10 @@ fn lfs_prune__is_refused_where_no_server_answers() {
         assert!(!error.to_string().contains("'mine'"), "{error}");
     }
     assert_eq!(local_objects(&work), 3, "nobody answers");
+    // One of this address, whatever its path: git-lfs has rules of its own for which it takes.
+    let here = "lfs.http://127.0.0.1:9/r.standalonetransferagent";
+    git(&work, &["config", here, "ours"]);
+    refused("through 'ours'");
 }
 
 /// LFS-6: a push without hooks uploads the LFS files first also when only a folder's `.gitattributes`
