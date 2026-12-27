@@ -649,7 +649,7 @@ pub(super) fn untracked_where_another_commit_writes(
 ) -> AppResult<std::collections::BTreeSet<String>> {
     // On a branch with no commit yet every file is added.
     let nothing;
-    let from = if git_exec(root, &["rev-parse", "--verify", "-q", "HEAD"]).is_ok() {
+    let from = if commit_checked_out(root, "Nothing was changed")?.is_some() {
         "HEAD"
     } else {
         nothing = empty_tree(root)?;

@@ -166,6 +166,12 @@ const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
         "part of *Continue* of a rebase git had done: where git was to move them",
     ),
     (
+        "ops/stash.rs",
+        "put_back_the_old_names",
+        1,
+        "the end of a stash of chosen files, refused while an operation is stopped: a deletion out of the index",
+    ),
+    (
         "ops/branch.rs",
         "already_in_the_files",
         1,

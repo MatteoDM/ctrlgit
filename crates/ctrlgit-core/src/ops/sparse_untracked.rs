@@ -120,7 +120,7 @@ fn written_by(
         .any(|step| matches!(step, Taken::Apply { from: None, .. }));
     let head = match &ours {
         Some(_) => None,
-        None => super::submodule::head_of(root),
+        None => commit_checked_out(root, "Nothing was changed")?,
     };
     // Asked of git only where there is no commit to compare with.
     let nothing = match first || (ours.is_none() && head.is_none()) {

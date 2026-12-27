@@ -43,7 +43,10 @@ pub(super) fn pull_in_steps(root: &str, pull: Pull<'_>, rebased: &mut bool) -> A
     if let Some(done) = in_steps(root, &pull, autostash, rebased, &mut fetched) {
         return done;
     }
-    if !fetched && head_of(root).is_none() && super::sparse::is_sparse(root) {
+    if !fetched
+        && super::sparse::is_sparse(root)
+        && commit_checked_out(root, "Nothing was pulled")?.is_none()
+    {
         // The first pull, on a branch with no commit: fetched apart, so as to look at what it brings. One
         // that fails, fails again in the pull, which says so.
         let mut fetch: Vec<&str> = pull.settings.iter().map(String::as_str).collect();
