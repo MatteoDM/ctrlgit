@@ -247,8 +247,8 @@ Acceptance:
 
 ### `large-repo.write-commit-graph` — Write the commit-graph
 
-Writes git's commit-graph with changed-path filters, so that `git log`, the graph and a file's history walk it instead
-of opening every commit.
+Writes git's commit-graph with changed-path filters, so that `git log`, a file's history and `git merge-base` walk it
+instead of opening every commit. The graph's own walk (`graph.show`) reads the commits themselves and does not open it.
 
 - **Kind**: Operation
 - **Function**: `SpeedupAction::WriteCommitGraph.run(root) -> AppResult<String>` (`crates/ctrlgit-core/src/ops/speedups.rs`).

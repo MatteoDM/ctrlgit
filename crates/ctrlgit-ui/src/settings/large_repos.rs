@@ -211,7 +211,7 @@ pub(super) fn render_large_repos_section(
         card_frame(
             ui,
             "Commit-Graph",
-            "objects/info/commit-graph: git log and the graph walk it instead of opening every commit",
+            "objects/info/commit-graph: git log and a file's history walk it instead of opening every commit; the graph reads the commits themselves",
             |ui| {
                 setting_status(
                     ui,

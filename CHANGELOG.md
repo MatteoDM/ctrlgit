@@ -30,6 +30,8 @@ and stops if the section is missing.
   terminal. *Continue Rebase* said it would commit those changes, then Git refused.
 
 ### Fixed
+- **The guide and Settings no longer say that the graph uses Git's commit-graph file.** `git log` and a file's history do;
+  the graph reads the commits themselves.
 - **A branch that can't be read no longer counts as one with no commit.** With the file of the branch (or `packed-refs`)
   left empty or damaged by a power cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage* and *Hard
   Reset* are now refused before anything is touched, and say which file it is and the commit to write in it.

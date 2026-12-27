@@ -398,6 +398,9 @@ hundreds of thousands of commits opens at once.
   `history_pages.rs::graph_load_more__a_commit_in_another_encoding_is_read_by_git_alone_and_the_walk_goes_on`,
   `history_pages.rs::graph_load_more__a_failed_in_process_read_past_the_first_page_reads_on_with_git`,
   `crates/ctrlgit-ui/src/app/e2e_tests/window_thread.rs::graph_load_more__e2e_selecting_a_commit_not_loaded_counts_on_a_thread`.
+- **Differs**: *Show in Graph* from a file's history (`render_history_body`, `app/diffs.rs`) and from *Range-Diff*
+  (`app/range_diff.rs`) selects a commit not loaded yet without reading the pages up to it: both go through
+  `select_commit_in_graph` (`app.rs`), which asks for no page, and the graph stays where it was.
 
 Acceptance:
 

@@ -836,6 +836,8 @@ controllo dei documenti a ogni cambiamento, è chiusa con la fase 6 della 0.32.
   delle patch già prima, D26): `Esc` in modifica da Compare, `Ctrl+S` nel merge tool, la storia delle righe nella
   vista del file di un commit, la lista *Files* riletta quando cambia l'indice; per i fine riga cambia il testo di
   Settings (l'editor tiene quelli del file). RS11 tolto.
+- [ ] **M7 — Il grafo arriva a ogni commit** ([M7](spec/roadmap.md#m7--the-graph-reaches-every-commit)): 2 schede,
+  `graph.load-more` (D1) e `history.search-code` (D12). Con il passo 2 della storia lunga, proposto per la 0.37. **S.**
 - [ ] **Il confronto di tutte le 330 schede con il codice** (dalla fase 6 della 0.32, decisione di Matteo
   del 13/12/2026: dopo, quando lo decide). La fase 6 ha controllato le 86 schede *Differs*, le regole
   *Target* e i rischi, non le altre 244 schede riga per riga (funzione, punti d'ingresso, comandi git,
@@ -1684,16 +1686,14 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
   Cambia il criterio del passo 4 sulla scheda lasciata: il suo test va aggiornato qui. **S–M**.
 - [ ] **Difetti trovati leggendo il codice del grafo** (23/12/2026, [inventario](reviews/ANALISI_F1_F6_dati/inventario.md),
   parte (e), con file e riga; letti, non riprodotti nell'app salvo dove è scritto). Qui quelli che nessun passo della storia
-  lunga tocca, dal più utile; gli altri sono nei passi della voce *La storia lunga*. **S** ciascuno. Eccezione alla regola delle schede
-  (un difetto con una scheda vive nella sua riga **Differs**): `branch.fast-forward`, `large-repo.write-commit-graph`, la
-  scheda di *Search Code* e, per D1, `graph.load-more` dicono il contrario del codice e non hanno ancora la riga. Da
-  decidere (Matteo o la regia, prima della ricerca corretta, nella 0.36) se aggiungerla, con la milestone che richiede, o correggere
-  prima il difetto.
-  1. **D27, impostazioni, guida e scheda dicono che il grafo usa il commit-graph**, e in process non lo apre mai
-     (`settings/large_repos.rs`, `docs/USER_GUIDE.md`, `large-repo.write-commit-graph`; regola R2.9). **Fatto quando** i tre
-     testi parlano di `git log` e della storia di un file, non del grafo.
-  2. **D12, *Search Code* su un commit scelto ma non caricato cerca in HEAD** (`code_search_target`). **Fatto quando** cerca
-     nel commit scelto, con un test.
+  lunga tocca, dal più utile; gli altri sono nei passi della voce *La storia lunga*. **S** ciascuno. Le quattro schede che
+  dicevano il contrario del codice sono state decise il 27/12/2026 (dalla regia, prima della ricerca corretta): per D27 e D11 sono
+  cambiati i testi, il codice era giusto; per D12 e D1 la scheda ha la riga **Differs**, nella milestone
+  [M7](spec/roadmap.md#m7--the-graph-reaches-every-commit).
+  1. ✅ **D27, impostazioni, guida e scheda dicevano che il grafo usa il commit-graph**, che in process non apre mai: i tre
+     testi parlano di `git log` e della storia di un file (27/12/2026).
+  2. **D12, *Search Code* su un commit scelto ma non caricato cerca in HEAD**: vive nella riga **Differs** di
+     `history.search-code` (M7).
   3. **D8, D9, D15, la selezione con commit fuori dalle righe caricate**: con tre scelti e due caricati i dettagli mostrano
      il confronto fra i due; *Cherry-pick*, *Revert* e *Copy* saltano i non caricati, che il titolo conta; frecce e
      *Shift*+clic ripartono dalla prima riga o prendono solo il cliccato. **Fatto quando** il confronto (D8) e
@@ -1710,8 +1710,8 @@ Repository enormi (dal piano Bitbucket, PR e repository enormi):
      quando** la nota c'è, con un test.
   7. **D17, i commit che arrivano in cima fanno scendere le righe sotto gli occhi**, senza compensazione. **Fatto quando**
      Matteo decide se la vista deve restare ferma, e in quel caso un test lo prova.
-  8. **D11 (la scheda), `branch.fast-forward` dice «hidden otherwise»**, ma quando la parentela non è nota la voce c'è.
-     **Fatto quando** la scheda lo dice.
+  8. ✅ **D11 (la scheda), `branch.fast-forward` diceva «hidden otherwise»**: dice che la voce c'è anche quando la
+     parentela non si sa (27/12/2026).
 
   **Scelte volute, non difetti**: D10 e D11, riscrittura, *Fast-forward*, *Merge* e *Rebase* offerti quando dalle righe
   caricate non si sa (git rifiuta se non si può, e nasconderli toglierebbe azioni valide); D16, al ritorno su una scheda un
