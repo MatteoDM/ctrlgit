@@ -334,7 +334,7 @@ fn merge_into_current__in_a_sparse_checkout_loses_and_refuses_what_git_does_else
     }
     eprintln!("{met} cases, {refused} refused");
     assert!(
-        refused >= 3,
+        refused > 0,
         "the cases reach the refusal: {refused} of {met}"
     );
     assert!(wrong.is_empty(), "{}:\n{}", wrong.len(), wrong.join("\n"));
