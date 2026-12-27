@@ -147,13 +147,14 @@ fn put_back_the_old_names(root: &str, old_names: &[String]) -> AppResult<()> {
     if gone.is_empty() {
         return Ok(());
     }
-    super::index::git_exec_pathspecs(
-        root,
-        &["restore", "--source=HEAD", "--staged", "--worktree"],
+    // Through the guard: a file made where a folder of the old name goes stays, and is named.
+    let mut guard = super::working_tree_guard::Guard::new(root);
+    guard.names_from_git(&gone);
+    let restored = guard.restore(
+        super::working_tree_guard::Restore::From("HEAD"),
         &literal_pathspecs(&gone),
-    )
-    .map(drop)
-    .map_err(|error| {
+    );
+    guard.finish(restored).map_err(|error| {
         let names: Vec<&String> = gone.iter().collect();
         AppError::PartlyDone(format!(
             "The files are in the stash, but {} could not be put back, and {} deleted in the staged \
