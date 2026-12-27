@@ -356,7 +356,7 @@ With lines selected:
   - `git apply --cached` stages or unstages them without touching the others
   - `git apply` discards them from the working tree
 
-  If the file changed since its diff was drawn and the lines are not there any more, nothing is changed: the status bar says so and the diff is shown again.
+  If the file changed since its diff was drawn, so that the lines may not be the ones you picked, nothing is changed: the status bar says so and the diff is shown again. Lines added since at the end of the file (a log) do not count, nor does what the same action has already done.
 
   A removed line and the added line beside it stay together in the patch, so what is staged, unstaged or discarded lands where its row is: staging the first of two modified lines gives the new first line followed by the old second one, never the other way round, also when lines added above them push the pairs down. An unselected removed line stays in the index; an unselected added line stays in the file. Lines keep their exact bytes, line endings (`\r\n`) and trailing whitespace included, also in a file that is not UTF-8 (Latin-1, Shift-JIS…) and whatever `apply.whitespace` says; a new script stays executable. When a last line with no line break is not the last any more, it gets one.
 

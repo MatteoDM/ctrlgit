@@ -511,7 +511,7 @@ Tra parentesi, i client che ce l'hanno.
     1 caso su 100): niente è toccato, e il messaggio dice come uscirne. **Fatto quando** riesce senza lasciare indietro una riga spostata. **S**;
   - un file con filtri (`filter=`, `ident`, `working-tree-encoding`) e CRLF nell'indice: ogni file copia l'indice, circa 0,4 s con 500 000
     file. **Fatto quando** la copia è una sola. **S**;
-  - un secondo clic veloce su un altro blocco, prima che il diff si rilegga, a volte è rifiutato senza motivo (18 su 1 121 su file veri della
+  - un secondo clic veloce su un altro blocco, prima che il diff si rilegga, a volte è rifiutato senza motivo (25 su 1 121 su file veri della
     storia di CtrlGit): niente è toccato e il diff si rilegge. **Fatto quando** sono meno di 1 su 1 000, sempre con nessun blocco sbagliato. **S**;
   - *Stash Staged Changes Only* in un file di 300 000 righe con 10 000 modifiche in stage e altrettante no: circa 8 s, sul thread del
     lavoro. **Fatto quando** è sotto 2 s. **S–M**.

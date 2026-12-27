@@ -191,8 +191,8 @@ fn expected(
 }
 
 /// Whether `got` is `want`: a last line with no line break that is not the last any more has one.
-/// `converted`: git writes the line breaks of the file as its settings say. `between`: the lines after the
-/// first of two clicks: one that was not the last then, and is again, keeps the line break it took.
+/// `converted`: git writes the line breaks of the file as its settings say. `between`: what must be there
+/// after the first of two clicks: a last line with no line break took one if it was not the last there.
 fn is_as_wanted(
     want: &[Vec<u8>],
     got: &[Vec<u8>],
@@ -200,9 +200,9 @@ fn is_as_wanted(
     between: Option<&[Vec<u8>]>,
 ) -> bool {
     let lines = got.len();
-    let took_one = |line: &[u8]| {
+    let took_one = |line: &Vec<u8>| {
         let above = between.and_then(|lines| lines.split_last());
-        above.is_some_and(|(_, above)| above.iter().any(|other| body(other) == body(line)))
+        above.is_some_and(|(_, above)| above.contains(line))
     };
     want.len() == lines
         && want.iter().zip(got).enumerate().all(|(at, (want, got))| {
@@ -646,7 +646,9 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
             true => dice.chance(50),
             false => *hunk < second_from,
         });
-    let clicks: Vec<PickedLines> = [first, second]
+    let both = !first.is_empty() && !second.is_empty();
+    let picks = [first, second];
+    let clicks: Vec<PickedLines> = picks
         .iter()
         .filter_map(|lines| PickedLines::of_lines(action, &change, bytes.clone(), lines))
         .map(|picked| match side_by_side {
@@ -684,6 +686,7 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
         _ => repo.index(path).map_or_else(Vec::new, |(_, text)| text),
     };
     let want = expected(&from, &diff, &rows, &picked, action);
+    let between = both.then(|| expected(&from, &diff, &rows, &picks[0], action));
     let twin = Repo(PathBuf::from(format!("{}_git", repo.0.display())));
     // `git add -p` has no untracked file, and takes a rename for a new file.
     // git 2.51 is the first whose `-p` counts `diff.context`.
@@ -698,17 +701,7 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
     }
 
     let state = || (repo.git(&["ls-files", "-s"]), std::fs::read(&file).ok());
-    let now = || match action {
-        LineAction::Discard if !file.exists() => None,
-        LineAction::Discard if attributes.contains("rot13") || encoded => Some(repo.stored(path)),
-        LineAction::Discard => Some(std::fs::read(&file).unwrap()),
-        _ => repo.index(path).map(|(_, text)| text),
-    };
-    let mut between = None;
     for (number, click) in clicks.iter().enumerate() {
-        if number > 0 {
-            between = now().map(|text| split(&text));
-        }
         let before = state();
         if let Err(error) = ops::apply_picked_lines(repo.root(), click) {
             let error = error.to_string();
@@ -739,7 +732,12 @@ fn case(seed: u64, case: u64) -> Result<Option<String>, String> {
         LineAction::Stage => diff.deleted && every(b'-'),
         _ => diff.created && every(b'+'),
     };
-    let got = now();
+    let got = match action {
+        LineAction::Discard if !file.exists() => None,
+        LineAction::Discard if attributes.contains("rot13") || encoded => Some(repo.stored(path)),
+        LineAction::Discard => Some(std::fs::read(&file).unwrap()),
+        _ => repo.index(path).map(|(_, text)| text),
+    };
     let converted = action == LineAction::Discard
         && (attributes.starts_with("* text")
             || set.iter().any(|set| {

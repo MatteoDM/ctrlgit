@@ -398,9 +398,10 @@ rest where it is.
   where the diff on screen is git's too). The lines picked are found in it: the same bytes at the same place of the
   version the action leaves alone (the file for a stage, `HEAD` for an unstage), which must be the blob the diff was read
   from; or, when only that one changed (a log that grows), at the same places of both versions. When the version the
-  action changes is another, every change there now must be among those shown: all of them when a line picked moved, those
-  above it when none did. So a second click of the same action on another block of changes, before the diff is read again,
-  finds its own; where git then pairs equal lines in another way it is refused, and nothing is touched.
+  action changes is another, the changes there now must be those shown, in their order, less those done already; or all of
+  them, and lines added since at the end of the file. So a second click of the same action on another block of changes,
+  before the diff is read again, finds its own; where git then pairs equal lines in another way it is refused, and nothing
+  is touched.
 - **Plan**: `git -c core.trustctime=false apply --whitespace=nowarn --no-ignore-whitespace --cached -`, the patch of
   `changes.selected-patch` on standard input.
 - **Thread**: *background*, the repository's job queue.

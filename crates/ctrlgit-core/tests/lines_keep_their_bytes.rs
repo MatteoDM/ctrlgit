@@ -150,6 +150,33 @@ fn pick(
         .unwrap_or_else(|| panic!("no {texts:?} in\n{}", shown.text))
 }
 
+/// The `nth` line of the diff that is `text`, counted from 0.
+fn pick_nth(
+    action: LineAction,
+    path: &str,
+    status: &str,
+    shown: &ShownDiff,
+    text: &str,
+    nth: usize,
+) -> PickedLines {
+    let body = shown.text.split_terminator('\n');
+    let body = body.skip_while(|line| !line.starts_with("@@"));
+    let (mut hunk, mut at) = (0, 0);
+    let mut found = Vec::new();
+    for line in body {
+        if line.starts_with("@@") {
+            (hunk, at) = (hunk + 1, 0);
+            continue;
+        }
+        if line == text {
+            found.push((hunk - 1, at));
+        }
+        at += 1;
+    }
+    let lines = std::collections::HashSet::from([found[nth]]);
+    PickedLines::of_lines(action, &change(path, status), bytes_of(shown), &lines).unwrap()
+}
+
 fn pick_hunk(
     action: LineAction,
     path: &str,
@@ -575,10 +602,10 @@ fn changes_discard_lines__what_was_not_shown_is_never_discarded() {
         why.starts_with("Nothing was discarded: 'f.txt' changed"),
         "{why}"
     );
-    // Beside what was shown, what was written since stays.
+    // Beside what was shown there is a line written since: is it still the same place?
     repo.write("f.txt", "a\nb\nshown\nwritten since\nc\n");
-    ops::apply_picked_lines(repo.root(), &picked).unwrap();
-    assert_eq!(repo.file("f.txt"), b"a\nb\nwritten since\nc\n");
+    ops::apply_picked_lines(repo.root(), &picked).expect_err("another change");
+    assert_eq!(repo.file("f.txt"), b"a\nb\nshown\nwritten since\nc\n");
     // Of two equal lines there now, which one was shown can't be told.
     repo.write("f.txt", "a\nb\nshown\nshown\nc\n");
     ops::apply_picked_lines(repo.root(), &picked).expect_err("two of them");
@@ -641,39 +668,67 @@ fn changes_discard_lines__a_block_taken_away_above_is_refused() {
     assert_eq!(repo.file("f.txt"), left.as_bytes());
 }
 
-/// Another program took a section away and added one at the end: at the place shown there is the same line of
-/// the next section, and only its name, which no line picked is close to, says so.
+/// Another program put a section like it in its place: the same line is there, in another section, and only a
+/// name says so, above it or below it, that no line picked is close to.
 #[test]
 fn changes_discard_lines__a_section_in_the_place_of_another_is_refused() {
-    let steps = |new: &str| -> String {
-        let step = |at| format!("  step {at}\n{}", if at == 7 { new } else { "" });
-        (0..14).map(step).collect()
-    };
-    let of = |names: &[&str], new: &str| -> String {
-        let section = |name: &&str| format!("name: {name}\n{}", steps(new));
-        names.iter().map(section).collect()
-    };
-    for action in [Discard, Unstage] {
-        let repo = Repo::new("rotated");
-        repo.commit("f.txt", of(&["a", "b", "c"], ""));
-        repo.write("f.txt", of(&["a", "b", "c"], "  NEW\n"));
-        if action == Unstage {
-            repo.git(&["add", "f.txt"]);
+    let section = |name: &str, name_first: bool, new: bool| {
+        let step = |at| {
+            format!(
+                "  step {at}\n{}",
+                if new && at == 7 { "  NEW\n" } else { "" }
+            )
+        };
+        let steps: String = (0..14).map(step).collect();
+        match name_first {
+            true => format!("name: {name}\n{steps}"),
+            false => format!("{steps}name: {name}\n"),
         }
-        let shown = repo.shown(action, "f.txt", "M");
-        let left = of(&["b", "c", "d"], "  NEW\n");
-        repo.write("f.txt", &left);
-        if action == Unstage {
-            repo.git(&["add", "f.txt"]);
+    };
+    let of = |names: &str, first: bool, new: bool| -> String {
+        let names = names.split(' ').filter(|name| !name.is_empty());
+        names.map(|name| section(name, first, new)).collect()
+    };
+    // The sections there were, those of the diff shown, the hunk picked, and those there now.
+    for (old, shown, hunk, now) in [
+        ("a b c", "a b c", 0, "b c d"),
+        ("a b c", "a b c", 0, "b a c"),
+        ("a b c", "a b c", 1, "a c d"),
+        ("a b c", "a b c", 2, "a b d"),
+        ("", "b a", 0, "a b"),
+        ("z", "z b a", 0, "z a b"),
+    ] {
+        for (action, first) in [
+            (Discard, true),
+            (Discard, false),
+            (Unstage, true),
+            (Unstage, false),
+        ] {
+            let what = format!("{action:?}, name first: {first}, {shown} -> {now}");
+            let repo = Repo::new("rotated");
+            let write = |text: &str| {
+                repo.write("f.txt", text);
+                if action == Unstage {
+                    repo.git(&["add", "f.txt"]);
+                }
+            };
+            repo.commit("f.txt", of(old, first, false));
+            write(&of(shown, first, true));
+            let diff = repo.shown(action, "f.txt", "M");
+            let picked = match old == shown {
+                true => pick_hunk(action, "f.txt", "M", &diff, hunk),
+                // Sections added in one block: the first `NEW` of it.
+                false => pick_nth(action, "f.txt", "M", &diff, "+  NEW", 0),
+            };
+            let left = of(now, first, true);
+            write(&left);
+            let before = repo.state("f.txt");
+            let why = ops::apply_picked_lines(repo.root(), &picked)
+                .expect_err(&what)
+                .to_string();
+            assert!(why.contains("'f.txt' changed"), "{what}: {why}");
+            assert_eq!(repo.state("f.txt"), before, "{what}");
         }
-        let picked = pick_hunk(action, "f.txt", "M", &shown, 0);
-        let why = ops::apply_picked_lines(repo.root(), &picked)
-            .unwrap_err()
-            .to_string();
-        assert!(why.contains("'f.txt' changed"), "{why}");
-        assert_eq!(repo.file("f.txt"), left.as_bytes());
-        let on_disk_only = repo.git(&["diff", "--name-only"]);
-        assert_eq!(on_disk_only.is_empty(), action == Unstage);
     }
 }
 

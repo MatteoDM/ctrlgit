@@ -680,38 +680,32 @@ fn find_again<'a>(
         let line = &diff.hunks[at.0].lines[at.1];
         (line.old, line.new)
     };
-    let in_place = found
-        .iter()
-        .all(|(before, after)| numbers(shown, before) == numbers(now, after));
     if by_both {
-        return in_place.then_some(found);
+        let in_place = |(before, after)| numbers(shown, before) == numbers(now, after);
+        return found.iter().all(in_place).then_some(found);
     }
-    // The version the action changes is another. The same action on other lines leaves some of the changes
-    // shown and no other; anything else (a section taken away above by another program) may have put a block
-    // like the one picked where it was. Where no line moved, what changed below them (a log that grows) is no
-    // matter.
-    let last = lines.iter().filter_map(|at| found.get(at)).max();
-    let last = last.filter(|_| in_place).copied();
-    let change = |line: &Line<'a>| {
-        let at = line.still_at(action);
-        (line.kind != Kind::Context).then_some((at, line.kind == still, line.text, line.ended))
+    // The version the action changes is another: by the same action on other lines, which leaves some of the
+    // changes shown, in their order, and no other. After anything else (another program put a section like the
+    // one picked in its place) the lines found may not be the ones picked: only the diff read again tells.
+    let changes = |diff: &Diff<'a>| -> Vec<Line<'a>> {
+        let lines = diff.numbered().map(|(_, line)| *line);
+        lines.filter(|line| line.kind != Kind::Context).collect()
     };
-    let mut before: HashMap<_, usize> = HashMap::new();
-    for change in shown.numbered().filter_map(|(_, line)| change(line)) {
-        *before.entry(change).or_default() += 1;
-    }
-    let of_those_shown = now
-        .numbered()
-        .take_while(|(at, _)| last.is_none_or(|last| *at <= last))
-        .filter_map(|(_, line)| change(line))
-        .all(|change| match before.get_mut(&change) {
-            Some(left) if *left > 0 => {
-                *left -= 1;
-                true
-            }
-            _ => false,
-        });
-    of_those_shown.then_some(found)
+    let same = |a: &Line, b: &Line| {
+        a.kind == b.kind && a.still_at(action) == b.still_at(action) && a.same_text(b)
+    };
+    let (before, after) = (changes(shown), changes(now));
+    let mut left = before.iter();
+    let some_of_them = after.iter().all(|line| left.any(|shown| same(shown, line)));
+    // Or all of them, and lines added since at the end of the file (a log that grows).
+    let grew = || {
+        let added = after.len().saturating_sub(before.len());
+        let all = added > 0 && before.iter().zip(&after).all(|(a, b)| same(a, b));
+        let end = now.hunks.last().map_or(&[][..], |hunk| &hunk.lines);
+        let end = end.len().checked_sub(added).map(|at| &end[at..]);
+        all && end.is_some_and(|end| !end.iter().any(stays))
+    };
+    (some_of_them || grew()).then_some(found)
 }
 
 /// The lines of each hunk in the order the patch has them. In a run of removed lines and the added lines
