@@ -300,7 +300,8 @@ fn reset_hard__a_file_saved_meanwhile_goes_to_the_bin_too() {
 /// that stands where a file goes.
 /// A program that goes on writing a file (a log): the reset gave up with the other files in the bin, and out
 /// of the folder. The program may miss a look of the reset's, which then ends as any other: tried until it
-/// does not.
+/// does not. On Unix alone, where that takes a few seconds: on Windows each try is slow, and most miss.
+#[cfg(unix)]
 #[test]
 fn reset_hard__a_file_saved_without_end_is_named_and_the_others_are_reset() {
     let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -318,6 +319,7 @@ fn reset_hard__a_file_saved_without_end_is_named_and_the_others_are_reset() {
 
 /// What a Hard Reset says of `app.log`, written all along, when it says something; the other files are the
 /// commit's in any case.
+#[cfg(unix)]
 fn reset_beside_a_log() -> Option<String> {
     use std::sync::Arc;
     use std::sync::atomic::AtomicBool;

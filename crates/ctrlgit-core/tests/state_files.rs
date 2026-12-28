@@ -440,7 +440,8 @@ fn worktree_prune__leaves_what_a_link_in_the_git_directory_leads_to() {
     link_to_folder(&there, &me.join(".git/worktrees/wt/ctrlgit-set-aside"));
     ops::worktree_prune(me.to_str().unwrap()).expect("pruned");
     assert!(there.join("folder").is_dir());
-    assert!(!me.join(".git/worktrees/wt").exists());
+    // Git for Windows does not take a junction away: its folder stays.
+    assert_eq!(me.join(".git/worktrees/wt").exists(), cfg!(windows));
 }
 
 /// The list of the remote tags is written after a fetch nobody asked for: in its own place.
