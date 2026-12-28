@@ -397,6 +397,20 @@ fn branch_checkout__a_double_click_on_one_branch_checks_it_out() {
             d.step(frame);
             assert_eq!(branch_after(&mut d, &repo), "b03", "in one frame");
 
+            // Again so on one clicked before, and with the first release in a frame of its own.
+            let row = row_of(&d, "b04");
+            d.click(row);
+            d.clock += 1.0;
+            d.step(vec![Event::PointerMoved(row)]);
+            d.step(clicks(row).to_vec());
+            assert_eq!(branch_after(&mut d, &repo), "b04", "in one frame, again");
+            let row = row_of(&d, "b06");
+            d.clock += 1.0;
+            d.step(vec![Event::PointerMoved(row)]);
+            d.step(clicks(row)[..3].to_vec());
+            d.step(vec![press(row, false)]);
+            assert_eq!(branch_after(&mut d, &repo), "b06", "in two frames");
+
             let row = row_of(&d, "b05");
             d.clock += 1.0;
             d.step(vec![Event::PointerGone]);

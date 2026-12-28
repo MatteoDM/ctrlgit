@@ -36,7 +36,7 @@ Revisione mirata della 0.34, 20/12/2026: [`reviews/REVISIONE_MIRATA_0.34.md`](re
 importanti (I1–I12) e 38 minori: voce *Correzioni della revisione mirata della 0.34* (*Media priorità*).
 
 Revisione mirata della 0.36, 28/12/2026: [`reviews/REVISIONE_MIRATA_0.36.md`](reviews/REVISIONE_MIRATA_0.36.md) (diff
-`v0.35.0..77d21201`). Il bloccante, gli importanti e una parte dei minori corretti prima della release (*Esito delle
+`v0.35.0..77d21201`). Gli importanti e una parte dei minori corretti prima della release (*Esito delle
 correzioni* nel documento); gli altri sono nella voce *I resti della rilettura mirata della 0.36* (*Alta priorità*).
 
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
@@ -580,8 +580,7 @@ Tra parentesi, i client che ce l'hanno.
   - g3. *Continue Rebase* rifiutato cancella il messaggio appena scritto (c'era già). **Fatto quando** resta nella casella. **S**;
   - g4. *Amend Last Commit…* a una fermata *Edit* non mostra niente, e *Amend* resta acceso dopo, con il messaggio di prima (c'era già). **Fatto quando** porta al
     pannello del rebase, e si spegne quando un'operazione comincia o finisce. **S**;
-  - g6. *Pull (Merge)* fermo su un conflitto dice *failed* in rosso; *Continue Rebase* con un resto non in stage parla di conflitti che non ci sono (c'erano
-    già). **Fatto quando** dicono la cosa giusta. **S**;
+  - g6. *Pull (Merge)* fermo su un conflitto dice *failed* in rosso (c'era già). **Fatto quando** dice che si è fermato. **S**;
   - h2. con l'imbuto *Reword* è offerto su un commit di un altro ramo, con una frase falsa, e poi rifiutato (c'era già). **Fatto quando** non è
     offerto. **S**;
   - w1. con git 2.39.5 cadono due prove, uguali sulla 0.35.0: un merge rifiutato riporta all'ultimo commit la modifica di un file *Assume Unchanged*
@@ -589,8 +588,8 @@ Tra parentesi, i client che ce l'hanno.
     limite. **S–M**;
   - un remoto che scarica anche tag o note, irraggiungibile, fa aspettare il doppio (due tentativi); uno che chiede ogni volta una risposta non toglie i rami
     spariti prima del fetch, e *Prune Stale Branches* li toglie. **Fatto quando** il primo passo non aggiunge attesa. **S–M**;
-  - un doppio clic su un'etichetta del grafo entro 50 ms dall'arrivo del puntatore seleziona il commit e basta: l'elenco delle etichette si sta aprendo lì
-    sotto. **Fatto quando** fa il checkout. **S**;
+  - un doppio clic su un'etichetta del grafo entro 50 ms dall'arrivo del puntatore seleziona il commit e basta, dove nella 0.35 faceva il checkout: l'elenco
+    delle etichette si sta aprendo lì sotto. **Fatto quando** fa il checkout. **S**;
   - con un git prima della 2.45 (provate la 2.35.8, la 2.39.5 e dalla 2.42 alla 2.44) *Stash Staged Changes Only* di un file binario in stage salva lo stash e lascia il file dov'è: git non
     sa toglierlo (provato con git da solo; c'era già). Niente è perso, e il messaggio lo dice. **Fatto quando** lo fa CtrlGit, o è rifiutato prima. **S**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):

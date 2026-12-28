@@ -898,6 +898,15 @@ fn operation_continue__staged_files_after_a_command_of_the_plan_are_refused_with
         let why = refused(repo.go_on());
         assert!(why.contains("Commit them, then Continue"), "{stop}: {why}");
         assert!(repo.rebasing());
+        // Not staged: git speaks of conflicts, and there are none.
+        repo.git(&["reset", "-q"]);
+        let why = refused(repo.go_on());
+        assert!(
+            why.contains("Commit or discard them, then Continue"),
+            "{stop}: {why}"
+        );
+        assert!(repo.rebasing());
+        repo.git(&["add", "a.txt"]);
         repo.git(&["commit", "-qm", "formatted"]);
         repo.go_on().unwrap();
         assert_eq!(

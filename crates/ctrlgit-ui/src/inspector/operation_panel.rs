@@ -298,8 +298,14 @@ pub(crate) fn not_resolved(repo: &RepoState) -> Option<String> {
     }
     if after_a_command(repo) && repo.working.staged.is_empty() {
         return Some(
-            "The plan stops here, or a command of it failed. Continue goes on with the rest of it."
-                .to_string(),
+            if repo.working.unstaged.iter().any(|file| file.status != "?") {
+                "The plan stops here, or a command of it failed. Files are changed: commit or discard them, \
+             then Continue goes on with the rest of it."
+                .to_string()
+            } else {
+                "The plan stops here, or a command of it failed. Continue goes on with the rest of it."
+                .to_string()
+            },
         );
     }
     detail.leaves_commit_out.then(|| {

@@ -14,21 +14,23 @@ type Presses = [Option<(egui::Id, f64)>; 2];
 /// press.
 pub(crate) fn on(resp: &egui::Response, what: impl Hash + Debug) -> bool {
     let clicked = resp.clicked_by(egui::PointerButton::Primary);
-    let (now, pressed, releases) = resp.ctx.input(|input| {
-        let released = |event: &&egui::Event| {
-            matches!(
-                event,
-                egui::Event::PointerButton {
-                    button: egui::PointerButton::Primary,
-                    pressed: false,
-                    ..
-                }
-            )
+    let (now, presses_now, releases) = resp.ctx.input(|input| {
+        let count = |down: bool| {
+            let of_the_left = |event: &&egui::Event| {
+                matches!(
+                    event,
+                    egui::Event::PointerButton {
+                        button: egui::PointerButton::Primary,
+                        pressed,
+                        ..
+                    } if *pressed == down
+                )
+            };
+            input.events.iter().filter(of_the_left).count()
         };
-        let releases = input.events.iter().filter(released).count();
-        (input.time, input.pointer.primary_pressed(), releases)
+        (input.time, count(true), count(false))
     });
-    let pressed = pressed && (clicked || resp.is_pointer_button_down_on());
+    let pressed = presses_now > 0 && (clicked || resp.is_pointer_button_down_on());
     if !clicked && !pressed {
         return false;
     }
@@ -42,12 +44,15 @@ pub(crate) fn on(resp: &egui::Response, what: impl Hash + Debug) -> bool {
     resp.ctx.data_mut(|data| {
         let mut presses: Presses = data.get_temp(noted).unwrap_or_default();
         if pressed {
-            presses = [presses[1], Some((what, now))];
+            // Both, when one slow frame has two.
+            for _ in 0..presses_now {
+                presses = [presses[1], Some((what, now))];
+            }
         }
         let on_it = |press: Option<(egui::Id, f64)>| press.filter(|(id, _)| *id == what);
         let twice = clicked
             && match (on_it(presses[0]), on_it(presses[1])) {
-                (Some((_, first)), Some((_, second))) => second - first < within,
+                (Some((_, first)), Some((_, second))) => second - first < within || in_one_frame,
                 _ => in_one_frame,
             };
         // A third click begins again.

@@ -247,7 +247,9 @@ message typed in the panel.
   `merge` or `reset`), or *… Git was stopped before it had applied any commit. Abort ends the rebase and gives the
   uncommitted changes it had set aside back; …*, or *… Git was stopped between two steps of this rebase, and one of them is
   in neither of its lists: …* (told by the count git keeps, but after an `exec` or a `break`); the button is off. With files staged after a command of the plan or at a `break`: *Nothing was
-  continued: changes are staged, and git does not know which commit they are for. Commit them, then Continue.* With files changed
+  continued: changes are staged, and git does not know which commit they are for. Commit them, then Continue.* With files changed and
+  not staged at a stop whose commit is in the branch, in place of git's *You must edit all merge conflicts*: *Nothing was continued:
+  files are changed and not staged, and git does not go on over them. Commit or discard them, then Continue.* With files changed
   where it is to apply a commit again: *Nothing was continued: commit <hash> is to be applied again, and files are
   changed. Discard them first: …*. At a commit of a series of cherry-picks or reverts that was not applied (a changed file kept it from
   starting, its changes were discarded, or it has nothing left to change; not one a hook refused, which waits staged): *Nothing was continued: commit <hash> is not applied (…), and git would leave

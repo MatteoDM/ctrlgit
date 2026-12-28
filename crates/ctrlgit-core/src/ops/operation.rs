@@ -708,6 +708,19 @@ fn continue_operation_with(
                 .to_string(),
         ));
     }
+    // git says *You must edit all merge conflicts*, where there are none.
+    if kind == "rebase"
+        && step_applied(root)
+        && get_unresolved_conflict_paths(root)?.is_empty()
+        && git_exec(root, &["diff", "--quiet", "--ignore-submodules"])
+            .is_err_and(|error| !crate::git::exec::is_cancelled(&error.to_string()))
+    {
+        return Err(AppError::Refused(
+            "Nothing was continued: files are changed and not staged, and git does not go on over \
+             them. Commit or discard them, then Continue."
+                .to_string(),
+        ));
+    }
     if matches!(kind, "cherry-pick" | "revert")
         && let Some(commit) = next_pick_not_made(root)
     {

@@ -17,7 +17,8 @@ What you will notice most:
 
 - With a merge, a rebase or a cherry-pick stopped, what would end it unsaid (*Stash*, *Reset*, *Pull*…) is off and says how to go on.
 - The search finds more, looks through the whole history, and says when a question is wrong.
-- An action that would lose work CtrlGit can see (a file saved meanwhile, a tag only here, a submodule's changes) stops and names it.
+- Work that an action took away without a word (a file saved meanwhile, a tag only here, a submodule's changes) is now kept, or the
+  action is refused and names it. What is left is in *Known issues*.
 
 ### Changed
 - **A merge, a rebase, a cherry-pick, a revert or a patch that is stopped is no longer ended by something else.**
@@ -85,7 +86,8 @@ What you will notice most:
   goes back. *Continue* also said *completed* for a rebase stopped before its first commit, which had moved nothing.
 - **Staging, unstaging and discarding lines and hunks changes only what you picked, byte for byte.** The patch was made from
   the text on screen. Now the change is read again from the file, and if the lines are not there any more nothing is
-  touched and the diff is shown again. What went wrong, without a word:
+  touched and the diff is shown again. With `core.autocrlf=true` a discard still gives a file with `\n` line endings back with
+  `\r\n`, as Git does. What went wrong, without a word:
   - a last line with no line break was joined to the line staged after it (`requestspandas`);
   - in a file with equal blocks, *Unstage Hunk* and *Discard Hunk* could change another one;
   - side by side, with a line added above two changed ones, the line staged could land below the next one;
@@ -93,8 +95,7 @@ What you will notice most:
   - with `apply.whitespace=fix` spaces at the end of the lines went away, *Apply This File from Stash* included;
   - with `x[1].txt` and `x1.txt` both changed, the change of the second could be staged for the first;
   - a file shown through a `textconv` program got the program's text in the commit: there lines and hunks are now off, with
-    the reason. With
-  `core.autocrlf=true` a discard gives a file with `\n` line endings back with `\r\n`, as Git does.
+    the reason.
 - **Apply This File from Stash and Stash Staged Changes Only no longer take the first block that looks right.** In a file of
   equal blocks (YAML, JSON, tests) the change could go in another one, and nothing said so. A stashed change is now merged as
   `git stash apply` merges it, with Git 2.38 or newer, and is no longer staged. A staged one is taken out of the file line by
@@ -151,7 +152,8 @@ What you will notice most:
 - **Unstage All during a merge, a cherry-pick or a revert** takes the files out of the staging area and leaves the
   operation, its message and its conflicts as they were. It ended the operation without a word.
 - **A command of a rebase's plan (*+ exec*) that failed no longer asks for a commit message**, which was then ignored, nor speaks of
-  conflicts: *Continue Rebase* goes on at once, at a `break` too. With files staged there it says to commit them first.
+  conflicts: *Continue Rebase* goes on at once, at a `break` too. With changed files there it says to commit them, or discard them, first: so it does
+  at an *Edit* stop, in place of Git's *You must edit all merge conflicts*.
 - **Abort of a rebase stopped before it had set your changes aside** no longer says that they are in the stash: they are in the files.
 - **Skip at a rebase's *Edit* stop** is off and says why. It kept the commit, threw your uncommitted changes away and said
   *Skipped commit*.
@@ -260,6 +262,8 @@ What you will notice most:
 - **With `fetch.pruneTags` on, the tags of commits on no branch** do not arrive while *Auto-Prune* is on. `git fetch --tags` brings them.
 - **On Linux and macOS, a file only you can read (`0600`) becomes readable by the other users** after a *Stash* and its *Pop*, a
   pull, a merge or a rebase that sets your changes aside, or a *Discard* or a *Restore* of the whole file, as with Git.
+- **With Git 2.39, a merge that Git refuses** can take a file marked *Assume Unchanged* back to the last commit, with its changes.
+  A newer Git does not.
 - **With `core.autocrlf=true`, discarding a hunk or some lines** gives a file with `\n` line endings back with `\r\n`, as Git does.
 - **In a shallow clone, *Pull (Rebase)* onto another branch** can bring back files that branch deleted. Fetch the full history first.
 
