@@ -183,11 +183,18 @@ impl CtrlGitApp {
         if searching {
             // Not found is not gone: a branch clicked in the sidebar, a commit whose branch, found
             // by its name, moved on. Only a stash dropped is, or a commit with a new version.
-            gone.retain(|hash| {
-                was_stash(hash)
-                    || !new_versions(&[(old_state, false)], new_state, std::slice::from_ref(hash))
-                        .is_empty()
-            });
+            let rewritten = |hash: &String| {
+                !new_versions(&[(old_state, false)], new_state, std::slice::from_ref(hash))
+                    .is_empty()
+            };
+            let (followed, dropped): (Vec<String>, Vec<String>) = gone
+                .into_iter()
+                .filter(|hash| was_stash(hash) || old_state.rows.iter().any(|r| r.hash == *hash))
+                .partition(|hash| was_stash(hash) || rewritten(hash));
+            gone = followed;
+            if let [hash] = dropped.as_slice() {
+                self.graph_funnel.dropped = Some(hash.clone());
+            }
         }
         if gone.is_empty() {
             return;

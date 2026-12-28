@@ -4,7 +4,7 @@
 use super::*;
 use ctrlgit_core::commit_search::OUTSIDE_THE_GRAPH;
 use ctrlgit_core::git::mailmap::Mailmap;
-use ctrlgit_core::repo::KnownSearch;
+use ctrlgit_core::repo::{CommitDown, GraphView, KnownSearch};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -37,6 +37,8 @@ pub(crate) struct Funnel {
     find_stays: bool,
     /// The commit to go back to once the graph shows its history again.
     reach: Option<Reach>,
+    /// The commit selected that the search found, and no more since a refresh.
+    pub(super) dropped: Option<String>,
     /// The question typed, read once.
     read: std::cell::RefCell<Option<(String, Arc<CommitSearchQuery>)>>,
 }
@@ -51,8 +53,8 @@ struct Running {
 /// The commit chosen as the search closed.
 struct Reach {
     hash: String,
-    /// Its author's date, name and email, to know its new version if it was rewritten.
-    was: Option<(i64, String, String)>,
+    /// It was among those found: the graph had it.
+    found: bool,
 }
 
 /// The first commit found is selected when a new question is answered, unless the user went on
@@ -318,6 +320,7 @@ impl CtrlGitApp {
     fn leave_the_found(&mut self) {
         self.graph_funnel.pick = None;
         self.graph_funnel.reach = self.commit_to_go_back_to();
+        self.graph_funnel.dropped = None;
     }
 
     fn commit_to_go_back_to(&self) -> Option<Reach> {
@@ -333,12 +336,8 @@ impl CtrlGitApp {
         if row.is_some_and(|row| row.description == OUTSIDE_THE_GRAPH) {
             return None;
         }
-        // Rewritten meanwhile, it may not be among the found any more: its details are still open.
-        let shown = (self.commit_detail.as_ref()).filter(|detail| detail.hash == hash);
-        let was = row
-            .map(|row| (row.date, row.author.to_string(), row.email.to_string()))
-            .or_else(|| shown.map(|d| (d.date, d.author.clone(), d.email.clone())));
-        Some(Reach { hash, was })
+        let found = row.is_some() || self.graph_funnel.dropped.as_ref() == Some(&hash);
+        Some(Reach { hash, found })
     }
 
     fn in_view(&self) -> InView {
@@ -449,9 +448,10 @@ impl CtrlGitApp {
         }
     }
 
-    /// Scrolls the graph to the commit chosen among those found. One not among the rows is looked
-    /// for on a thread: the pages up to it are loaded when it is not too far down, and one no
-    /// branch has any more gives the selection to its new version, or to none.
+    /// Scrolls the graph to the commit chosen while it showed those found. One not among the rows
+    /// is looked for on a thread, in the graph's own order: the pages up to it are loaded when it
+    /// is not too far down. One the search had found and the graph has no more (rewritten, reset
+    /// away) is not selected any longer; one it never had (a lost commit of the reflog) stays.
     fn go_back_to(&mut self, reach: Reach) {
         let Some(repo) = self.repo_state.as_ref() else {
             return;
@@ -465,16 +465,15 @@ impl CtrlGitApp {
             self.scroll_graph_to(reach.hash);
             return;
         }
-        let is_tip = repo.head.as_ref() == Some(&reach.hash)
-            || repo.branches.iter().any(|b| b.hash == reach.hash)
-            || (repo.remote_branches.iter().chain(&repo.tags)).any(|r| r.hash == reach.hash);
-        let hash = reach.hash.clone();
+        let (view, hash) = (GraphView::of(repo), reach.hash.clone());
+        let filter = repo.filter.clone();
         self.read_then(
             "where the commit chosen is",
-            move |root| ctrlgit_core::ops::commit_down(root, &hash, is_tip, REACHED_ROWS).ok(),
+            move |root| view.commit_down(root, &hash, REACHED_ROWS).ok(),
             move |app, down| {
-                use ctrlgit_core::ops::CommitDown;
-                if !app.is_alone_selected(&reach.hash) || app.graph_filter_active() {
+                let same_graph =
+                    (app.repo_state.as_ref()).is_some_and(|repo| repo.filter == filter);
+                if !same_graph || !app.is_alone_selected(&reach.hash) || app.merge_picks_unsaved() {
                     return;
                 }
                 match down {
@@ -484,42 +483,25 @@ impl CtrlGitApp {
                          load: it stays selected, with its details",
                         &reach.hash[..7.min(reach.hash.len())]
                     )),
-                    Some(CommitDown::Nowhere) => app.follow_the_commit_gone(&reach),
-                    None => {}
+                    Some(CommitDown::NotShown) if reach.found => {
+                        app.selected_hashes.clear();
+                        app.commit_detail = None;
+                        app.multi_commit_detail = None;
+                        app.graph_state.last_clicked_hash = None;
+                    }
+                    Some(CommitDown::NotShown) | None => {}
                 }
             },
         );
     }
 
-    fn is_alone_selected(&self, hash: &str) -> bool {
-        self.selected_hashes.len() == 1 && self.selected_hashes.contains(hash)
+    /// A commit selected while the graph goes back to its history: reached once it is there.
+    pub(super) fn reach_once_the_history_is_back(&mut self, hash: String) {
+        self.graph_funnel.reach = Some(Reach { hash, found: false });
     }
 
-    /// The commit chosen was rewritten or reset away while the graph showed those found: its new
-    /// version (the same author, email and author's date, as an amend and a rebase keep them) is
-    /// selected when there is one alone, else nothing.
-    fn follow_the_commit_gone(&mut self, reach: &Reach) {
-        if self.merge_picks_unsaved() {
-            return;
-        }
-        let rows = self.repo_state.as_ref().map_or(&[][..], |repo| &repo.rows);
-        let mut versions = rows.iter().filter(|row| {
-            (reach.was.as_ref()).is_some_and(|(date, author, email)| {
-                (row.date, &*row.author, &*row.email) == (*date, author, email)
-            })
-        });
-        match (versions.next(), versions.next()) {
-            (Some(version), None) => {
-                let version = version.hash.clone();
-                self.select_commit_quietly(version);
-            }
-            _ => {
-                self.selected_hashes.clear();
-                self.commit_detail = None;
-                self.multi_commit_detail = None;
-                self.graph_state.last_clicked_hash = None;
-            }
-        }
+    fn is_alone_selected(&self, hash: &str) -> bool {
+        self.selected_hashes.len() == 1 && self.selected_hashes.contains(hash)
     }
 
     /// The words beside the search box; `None` while nothing is typed.
@@ -933,14 +915,15 @@ impl CtrlGitApp {
 
     /// `path:<p>` and Enter: the graph's filter by a path, instead of a search.
     fn filter_by_the_path_typed(&mut self, path: String) {
-        let before = self.history_filter();
+        let was_filtered = self.graph_filter_active();
+        let before = self.graph_path_filter.clone();
         self.search_query.clear();
         self.graph_search_open = false;
         self.graph_funnel.asked.clear();
         self.graph_funnel.typed_at = None;
         self.set_graph_path_filter(Some(path));
-        // The path already filtered: only the search over it goes.
-        if self.history_filter() != before {
+        // The path already filtered, which asked for nothing: the search over it goes.
+        if was_filtered && self.graph_path_filter == before {
             self.stop_the_search_running();
             self.refresh_state_with_status(false);
         }

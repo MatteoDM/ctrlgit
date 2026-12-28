@@ -534,13 +534,29 @@ pub(crate) fn search_history(
         limit,
         stop,
         bases: HashSet::new(),
+        by_hash: Vec::new(),
         found: Found::default(),
     };
     if query.is_empty() || query.problem().is_some() {
         return Ok(search.found);
     }
-    let walked = search.walk(&searched.args, &searched.stdin_tips, true);
-    let mut walked = walked.and_then(|()| {
+    // A commit asked for by its hash is found also where the graph does not show it: reset away,
+    // of a hidden branch or of another program's refs. Which ones there are is read first, so
+    // that the walk tells whether it goes through them.
+    let asked = query
+        .only_a_hash()
+        .filter(|hash| hash.len() >= LOST_HASH_CHARS);
+    let walked = asked.map_or(Ok(()), |hash| {
+        let out = git_exec(root, &["rev-parse", &format!("--disambiguate={hash}")])?;
+        let hashes: Vec<String> = out.lines().map(|line| line.trim().to_string()).collect();
+        if hashes.is_empty() {
+            return Ok(());
+        }
+        // The files and folders of that name are passed over, a tag gives its commit.
+        search.walk(&["--no-walk".to_string()], &hashes, Walk::ByHash)
+    });
+    let walked = walked.and_then(|()| {
+        search.walk(&searched.args, &searched.stdin_tips, Walk::Graph)?;
         let based: Vec<String> = searched
             .stashes_if_based
             .iter()
@@ -552,23 +568,19 @@ pub(crate) fn search_history(
         if based.is_empty() || search.found.more {
             return Ok(());
         }
-        search.walk(&["--no-walk".to_string()], &based, true)
+        search.walk(&["--no-walk".to_string()], &based, Walk::Graph)
     });
-    if walked.is_ok()
-        && let Some(hash) = query.only_a_hash()
-        && hash.len() >= LOST_HASH_CHARS
-        && !(search.found.commits.iter()).any(|commit| commit.hash.starts_with(hash))
-    {
-        // A commit reset away, of a hidden branch or of another program's refs: it is there.
-        walked =
-            git_exec(root, &["rev-parse", &format!("--disambiguate={hash}")]).and_then(|out| {
-                let hashes: Vec<String> = out.lines().map(|line| line.trim().to_string()).collect();
-                if hashes.is_empty() {
-                    return Ok(());
-                }
-                // The files and folders of that name are passed over.
-                search.walk(&["--no-walk".to_string()], &hashes, false)
-            });
+    if walked.is_ok() && !search.found.more {
+        for (mut commit, seen) in std::mem::take(&mut search.by_hash) {
+            if (search.found.commits.iter()).any(|found| found.hash == commit.hash) {
+                continue;
+            }
+            if !seen {
+                commit.description = OUTSIDE_THE_GRAPH.to_string();
+                search.found.outside += 1;
+            }
+            search.found.commits.push(commit);
+        }
     }
     if stop.load(Ordering::Relaxed) {
         return Err(AppError::GitError(GIT_CANCELLED.to_string()));
@@ -584,6 +596,15 @@ pub(crate) fn search_history(
     Ok(found)
 }
 
+/// What a walk goes through.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Walk {
+    /// Commits the graph shows: those the question matches are found.
+    Graph,
+    /// Those git has for the hash asked for, a tag's commit too.
+    ByHash,
+}
+
 struct Search<'a> {
     root: &'a str,
     query: &'a CommitSearchQuery,
@@ -592,12 +613,14 @@ struct Search<'a> {
     stop: &'a AtomicBool,
     /// The commits walked that a stash was made on.
     bases: HashSet<String>,
+    /// The commits with the hash asked for, and whether the graph shows them.
+    by_hash: Vec<(Commit, bool)>,
     found: Found,
 }
 
 impl Search<'_> {
-    /// Looks at the commits `git log <args>` lists from `tips`, `shown` in the graph.
-    fn walk(&mut self, args: &[String], tips: &[String], shown: bool) -> AppResult<()> {
+    /// Looks at the commits `git log <args>` lists from `tips`.
+    fn walk(&mut self, args: &[String], tips: &[String], walk: Walk) -> AppResult<()> {
         let mut log = vec![
             "log".to_string(),
             "-z".to_string(),
@@ -608,7 +631,7 @@ impl Search<'_> {
         if !tips.is_empty() {
             log.push("--stdin".to_string());
         }
-        if let Some(path) = self.searched.path.as_ref().filter(|_| shown) {
+        if let Some(path) = self.searched.path.as_ref().filter(|_| walk == Walk::Graph) {
             log.extend(["--".to_string(), path.clone()]);
         }
         let input = crate::interactive_rebase::stdin_lines(tips.iter().map(String::as_str));
@@ -626,10 +649,10 @@ impl Search<'_> {
                 let mut written = written;
                 while let Some(end) = written.iter().position(|b| *b == 0) {
                     if rest.is_empty() {
-                        self.look_at(&written[..end], shown);
+                        self.look_at(&written[..end], walk);
                     } else {
                         rest.extend_from_slice(&written[..end]);
-                        self.look_at(&rest, shown);
+                        self.look_at(&rest, walk);
                         rest.clear();
                     }
                     written = &written[end + 1..];
@@ -642,12 +665,12 @@ impl Search<'_> {
             },
         );
         if ended.is_ok() && !self.found.more && !rest.is_empty() && !stop.load(Ordering::Relaxed) {
-            self.look_at(&rest, shown);
+            self.look_at(&rest, walk);
         }
         ended
     }
 
-    fn look_at(&mut self, record: &[u8], shown: bool) {
+    fn look_at(&mut self, record: &[u8], walk: Walk) {
         let record = String::from_utf8_lossy(record);
         let mut fields = record.trim_start_matches('\n').splitn(9, FIELD_SEP);
         let mut field = || fields.next().unwrap_or_default();
@@ -657,14 +680,14 @@ impl Search<'_> {
         if hash.is_empty() || self.searched.internal.contains(hash) {
             return;
         }
-        if shown
-            && self
-                .searched
-                .stashes_if_based
-                .iter()
-                .any(|stash| stash.parent_hash.as_deref() == Some(hash))
-        {
-            self.bases.insert(hash.to_string());
+        if walk == Walk::Graph {
+            let based_here = |stash: &Stash| stash.parent_hash.as_deref() == Some(hash);
+            if self.searched.stashes_if_based.iter().any(based_here) {
+                self.bases.insert(hash.to_string());
+            }
+            for (asked, seen) in &mut self.by_hash {
+                *seen |= asked.hash == hash;
+            }
         }
         let commit = SearchedCommit {
             hash,
@@ -676,33 +699,28 @@ impl Search<'_> {
             body,
             refs: self.searched.names.get(hash).map_or(&[], Vec::as_slice),
         };
-        // Looked for by its hash, git was asked for these alone: a tag's own hash gives the commit
-        // it is on, which the graph shows when it shows the tag.
-        let shown_by_a_tag = !shown && !commit.refs.is_empty();
-        if shown && !self.query.matches(&commit) {
+        if walk == Walk::Graph && !self.query.matches(&commit) {
             return;
         }
-        if self.found.commits.len() == self.limit {
-            self.found.more = true;
-            return;
-        }
-        self.found.outside += usize::from(!shown && !shown_by_a_tag);
-        let description = if shown || shown_by_a_tag {
-            self.query
-                .found_in(&commit)
-                .unwrap_or_else(|| description_preview(body))
-        } else {
-            OUTSIDE_THE_GRAPH.to_string()
-        };
-        self.found.commits.push(Commit {
+        let made = Commit {
             hash: hash.to_string(),
             parents: parents.split_whitespace().map(str::to_string).collect(),
             author: author.to_string(),
             email: email.to_string(),
             date: commit.date,
             subject: subject.to_string(),
-            description,
-        });
+            description: self
+                .query
+                .found_in(&commit)
+                .unwrap_or_else(|| description_preview(body)),
+        };
+        if walk == Walk::ByHash {
+            self.by_hash.push((made, false));
+        } else if self.found.commits.len() == self.limit {
+            self.found.more = true;
+        } else {
+            self.found.commits.push(made);
+        }
     }
 }
 

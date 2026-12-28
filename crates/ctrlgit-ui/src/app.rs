@@ -5873,8 +5873,13 @@ impl CtrlGitApp {
                 }
 
                 // More of the commits a search found would not bring one it did not find.
-                let found_alone = matches!(repo.filter, Some(Filter::Message { .. }));
-                if repo.has_more && !found_alone {
+                if matches!(repo.filter, Some(Filter::Message { .. })) {
+                    if !self.graph_filter_active() {
+                        self.reach_once_the_history_is_back(hash);
+                    }
+                    return;
+                }
+                if repo.has_more {
                     // How many commits come before it is a walk of the history: counted on a
                     // thread, never on the window's (`graph.load-more`, M3), then the pages up
                     // to it are read.

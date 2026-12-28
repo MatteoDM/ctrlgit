@@ -564,6 +564,15 @@ impl ProcessTree {
 #[cfg(windows)]
 struct Job(windows_sys::Win32::Foundation::HANDLE);
 
+// SAFETY: a handle of a job object is the process's, not a thread's: the system calls made with it
+// (assigning, listing, terminating) may come from any thread, also at once, and it is closed once,
+// in `Drop`. A streamed read stops its git from the thread that watches it.
+#[cfg(windows)]
+unsafe impl Send for Job {}
+#[cfg(windows)]
+// SAFETY: as above.
+unsafe impl Sync for Job {}
+
 /// The git commands that stay running on purpose after the command that started them, for the
 /// commands after: the fsmonitor daemon (`core.fsmonitor=true`, set by Scalar) and the
 /// credential cache. Git for Windows starts them in the job of the command that started them,

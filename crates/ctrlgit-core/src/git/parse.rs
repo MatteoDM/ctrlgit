@@ -237,6 +237,7 @@ pub fn parse_status(output: &str) -> WorkingState {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct ParsedRefs {
     pub branches: Vec<Branch>,
     pub remote_branches: Vec<NamedRef>,

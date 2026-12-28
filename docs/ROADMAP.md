@@ -449,8 +449,8 @@ Tra parentesi, i client che ce l'hanno.
      resti qui sotto;
   5. ✅ le perdite che nessuno guarda e nessuna decisione copre: fatta il 27/12/2026 ([studio](reviews/STUDIO_FASE5_0.36.md)); i
      resti qui sotto;
-  6. la ricerca corretta, passo 1 della voce *La storia lunga*, sotto. L'ultimo posto, e quindi la prima a essere rimandata,
-     è una proposta da confermare.
+  6. ✅ la ricerca corretta, passo 1 della voce *La storia lunga*, sotto: fatta il 28/12/2026, per ultima, come Matteo ha
+     confermato il 27/12 ([studio](reviews/STUDIO_RICERCA_0.36.md)).
 
   Non ha una data. I difetti trovati
   dopo, dalla caccia fino alla sua fine, hanno già la loro fase nel piano. **Fatto quando** le fasi 1–5 sono unite, ognuna con il suo guardiano, la 6 è unita
@@ -581,24 +581,17 @@ Tra parentesi, i client che ce l'hanno.
   il 6. I codici D1–D33 sono i difetti dell'[inventario](reviews/ANALISI_F1_F6_dati/inventario.md), parte (e). Le soglie le
   propone questa voce, con un margine sulle misure dell'analisi; il limite di 50 ms per fotogramma è quello dell'analisi.
   Prototipi e benchmark sono in `~/.cache/ctrlgit-review/storia-f1f6/`: restano finché il passo 6 non è fatto.
-  1. **La ricerca corretta** (S–M; non dipende da niente). *Find* e l'imbuto seguono una regola sola: tutte le parole in
-     qualunque ordine, la frase esatta fra virgolette (Matteo, 23/12/2026), autore ed email, il codice del commit solo
-     dall'inizio e da 4 caratteri, `since:` e `until:` sulla data d'autore, quella della colonna. *Find* guarda oggetto,
-     autore ed email delle righe caricate e **lo dice** (non nel corpo, non nei nomi di ref, non oltre le righe caricate), e
-     offre l'imbuto, che cerca anche nel corpo e nei nomi di ref. L'imbuto legge git a flusso: il tetto conta i commit
-     **trovati**, non quelli letti, così `author:rossi login` e `regex:` guardano tutta la storia. Un filtro non capito
-     (`since:20260101`, una regex rotta) è detto, non ignorato; `regex:` tiene le maiuscole (`\S`); `author:` trova il nome
-     grezzo e quello del `.mailmap`. Difetti: D13 e la parte *Find* di D14. **Rischi**: chi usava l'imbuto con due parole
-     vede più risultati (va nella guida e nel `CHANGELOG.md`); 7 punti su 9 possono sbagliare senza dare errore; leggere
-     tutto in un colpo invece che a flusso occupa centinaia di MB (stimato). **Fatto quando** ogni riga della tabella 1.2 di
-     [`opzione2-ricerca.md`](reviews/ANALISI_F1_F6_dati/opzione2-ricerca.md) la cui ultima colonna non dice «nessuno» ha un
-     test che fallisce sul codice di oggi e passa, oppure, se resta così (accento composto, `perche` per `perché`, hash di
-     un file), una frase nella guida; *Find* e imbuto danno gli stessi commit, fra quelli caricati, tolti quelli che
-     l'imbuto trova solo nel corpo o per un nome di ref; le schede `graph.find` e `graph.filter-search`, la guida e il
-     `CHANGELOG.md` dicono la regola; e, con un test ciascuno:
-     - un aggiornamento con l'imbuto acceso tiene il commit scelto (D13), e chiuderlo resta su quel commit;
-     - Invio va al trovato dopo; il contatore dice che sta cercando finché le righe non sono della domanda;
-     - git che fallisce è detto e non dà *0*; Esc durante una ricerca riporta la storia intera.
+  1. ✅ **La ricerca corretta**: fatta il 28/12/2026 ([studio](reviews/STUDIO_RICERCA_0.36.md), con *com'è andata*). La regola è
+     nelle schede `graph.find` e `graph.filter-search` e in un posto solo del nucleo (`commit_search.rs`), che il passo 2 riusa.
+     Dei punti del passo 2 sono già fatti: la ricerca che si ferma a una lettera nuova, alla chiusura e al cambio di scheda; uno
+     stage che non la fa ripartire a storia ferma; l'elenco non più filtrato tornando su una scheda lasciata mentre si chiudeva
+     (punti 2 e 4 di *Che cosa insegna alla 0.36*, per l'imbuto). Restano, e sono del passo 2:
+     - quando la storia si muove (un commit, una fetch) la ricerca riparte da capo, e l'elenco delle modifiche la aspetta: fino a
+       17 s sul kernel con `author:` o `regex:`, che prima ne guardavano solo una parte e finivano in 2. **Fatto quando** si cerca
+       solo fra i commit nuovi, o la ricerca sta fuori dall'aggiornamento;
+     - in fondo ai trovati, altri 500 si cercano da capo in tutta la storia. **Fatto quando** è una pagina (D22);
+     - con un `git log` fermato da un oggetto mancante si perde anche il commit sopra il buco (git legge i genitori prima di
+       scriverlo). **Fatto quando** la ricerca in process lo mostra, o la guida lo dice.
   2. **La ricerca in tutta la storia e il grafo a partire da un commit** (M; dopo il passo 1, di cui usa la regola).
      L'imbuto legge in process camminando la storia, dà i trovati a mano a mano, conta tutto e si ferma a una lettera nuova,
      alla chiusura o al cambio di scheda; git resta per *shallow*, grafts, replace, SHA-256, *reftable* e letture in process

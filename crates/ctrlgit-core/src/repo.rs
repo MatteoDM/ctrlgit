@@ -11,7 +11,7 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Everything a refresh needs to tell whether the repository changed since the last one.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1917,6 +1917,95 @@ fn view_tips(
             add_user_history_refs(&mut args, &[]);
             (args, all_stashes())
         }
+    }
+}
+
+/// The commits a graph shows, to look for one past the rows it has loaded.
+#[derive(Debug, Clone)]
+pub struct GraphView {
+    refs: ParsedRefs,
+    stashes: Vec<Stash>,
+    scope: Option<Scope>,
+    path: Option<String>,
+    first_parent: bool,
+}
+
+/// Where a commit is in the graph ([`GraphView::commit_down`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitDown {
+    /// After this many others.
+    After(usize),
+    /// Not among as many as were looked through.
+    Farther,
+    /// The graph does not show it.
+    NotShown,
+}
+
+impl GraphView {
+    pub fn of(state: &RepoState) -> Self {
+        Self {
+            refs: ParsedRefs {
+                branches: state.branches.clone(),
+                remote_branches: state.remote_branches.clone(),
+                tags: state.tags.clone(),
+            },
+            stashes: state.stashes.clone(),
+            scope: state.scope.clone(),
+            path: match &state.filter {
+                Some(Filter::Path { path, .. }) => clean_path(path),
+                _ => None,
+            },
+            first_parent: state.first_parent,
+        }
+    }
+
+    /// How far down the graph the commit `hash` is, through `most` commits at most: `git
+    /// rev-list` from the graph's own tips, in its order, read until it names it.
+    pub fn commit_down(&self, root: &str, hash: &str, most: usize) -> AppResult<CommitDown> {
+        let scope = scope_on_current_refs(self.scope.as_ref(), &self.refs);
+        let (tips, stdin_tips) = view_tips(scope.as_ref(), &self.refs.tags, &self.stashes);
+        let mut args = vec!["rev-list".to_string()];
+        if self.first_parent {
+            args.push("--first-parent".to_string());
+        }
+        args.extend(tips);
+        if !stdin_tips.is_empty() {
+            args.push("--stdin".to_string());
+        }
+        if let Some(path) = &self.path {
+            args.extend(["--".to_string(), path.clone()]);
+        }
+        let input = crate::interactive_rebase::stdin_lines(stdin_tips.iter().map(String::as_str));
+        let enough = AtomicBool::new(false);
+        let (mut before, mut found) = (0, false);
+        let mut rest = String::new();
+        crate::git::exec::git_exec_stream_until(
+            root,
+            &args,
+            &[],
+            (!stdin_tips.is_empty()).then_some(input.as_bytes()),
+            &|| enough.load(Ordering::Relaxed),
+            &mut |bytes| {
+                rest.push_str(&String::from_utf8_lossy(bytes));
+                let whole = rest.rfind('\n').map_or(0, |end| end + 1);
+                for line in rest[..whole].lines() {
+                    if found || before >= most {
+                        break;
+                    }
+                    found = line == hash;
+                    before += usize::from(!found);
+                }
+                rest.drain(..whole);
+                if found || before >= most {
+                    enough.store(true, Ordering::Relaxed);
+                }
+            },
+        )?;
+        Ok(match (found, before >= most) {
+            (true, _) => CommitDown::After(before),
+            (false, true) => CommitDown::Farther,
+            (false, false) => CommitDown::NotShown,
+        })
     }
 }
 

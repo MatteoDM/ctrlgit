@@ -851,12 +851,13 @@ fn graph_filter_search__the_same_path_typed_again_leaves_the_search() {
     );
 }
 
-/// The commit chosen is rewritten while the search shows it: closing it goes to the new version,
-/// and to none when it was reset away, without loading the history to look for it.
+/// The commit chosen is rewritten or reset away while the search shows it: closed, nothing is
+/// selected rather than another commit, and no history is loaded to look for it. A lost commit
+/// chosen from elsewhere stays, and so does one only a stash holds.
 #[test]
-fn graph_filter_search__closing_on_a_commit_rewritten_follows_it() {
+fn graph_filter_search__closing_on_a_commit_gone_selects_no_other() {
     run_isolated!(
-        "graph_filter_search__closing_on_a_commit_rewritten_follows_it",
+        "graph_filter_search__closing_on_a_commit_gone_selects_no_other",
         |area| {
             let repo = a_hundred_commits(area);
             git(&repo, &["checkout", "-q", "a.txt"]);
@@ -865,23 +866,11 @@ fn graph_filter_search__closing_on_a_commit_rewritten_follows_it() {
             filter_by(&mut d, "again");
             let was = selected(&d.app).expect("the commit found");
             git(&repo, &["commit", "-q", "--amend", "-m", "elephant"]);
-            let now = head_hash(&repo);
             d.app.refresh_state();
             d.run_until("the search without it", |app| {
                 !app.is_refreshing && subjects(app).is_empty()
             });
-            d.key(Key::Escape, Modifiers::NONE);
-            d.run_until("its new version", |app| {
-                whole_history(app) && selected(app).as_deref() == Some(now.as_str())
-            });
-            assert_ne!(was, now);
-
-            filter_by(&mut d, "elephant");
-            git(&repo, &["reset", "-q", "--soft", "HEAD~1"]);
-            d.app.refresh_state();
-            d.run_until("the search without it", |app| {
-                !app.is_refreshing && subjects(app).is_empty()
-            });
+            assert_eq!(selected(&d.app).as_ref(), Some(&was), "while it is on");
             d.key(Key::Escape, Modifiers::NONE);
             d.run_until("nothing selected", |app| {
                 whole_history(app) && app.selected_hashes.is_empty()
@@ -890,6 +879,50 @@ fn graph_filter_search__closing_on_a_commit_rewritten_follows_it() {
                 subjects(&d.app).len() < 119,
                 "the history was loaded for it"
             );
+
+            // Chosen from the reflog with the funnel on: never the graph's, it stays.
+            filter_by(&mut d, "elephant");
+            d.app.select_commit(was.clone());
+            d.settle();
+            d.key(Key::Escape, Modifiers::NONE);
+            d.run_until("the whole history", whole_history);
+            d.settle_until_still();
+            assert_eq!(selected(&d.app).as_ref(), Some(&was));
+            assert!(
+                subjects(&d.app).len() < 119,
+                "the history was loaded for it"
+            );
+        }
+    );
+}
+
+/// `path:` and Enter read the repository once.
+#[test]
+fn graph_path_filter__a_path_typed_reads_the_repository_once() {
+    run_isolated!(
+        "graph_path_filter__a_path_typed_reads_the_repository_once",
+        |area| {
+            let repo = a_hundred_commits(area);
+            let mut d = Driver::open(&repo);
+            for funnel in [false, true] {
+                d.app.set_graph_path_filter(None);
+                d.run_until("the whole history", whole_history);
+                if funnel {
+                    filter_by(&mut d, "giraffe");
+                }
+                search_for(&mut d, "path:a.txt");
+                d.settle_until_still();
+                let epoch = d.app.refresh_epoch;
+                d.key(Key::Enter, Modifiers::NONE);
+                d.run_until("the path's commits", |app| {
+                    !app.is_refreshing
+                        && !app.pending_full_refresh
+                        && app.graph_path_filter.is_some()
+                });
+                d.settle_until_still();
+                assert_eq!(d.app.refresh_epoch, epoch + 1, "funnel {funnel}");
+                d.app.graph_search_filter = false;
+            }
         }
     );
 }
@@ -914,7 +947,9 @@ fn graph_filter_search__a_branch_clicked_loads_nothing_more() {
             assert_eq!((d.app.commit_limit, d.app.refresh_epoch), (limit, epoch));
             assert_eq!(selected(&d.app).as_deref(), Some(deep.as_str()));
 
+            // Clicked while the history is on its way back too.
             d.app.close_graph_search();
+            d.app.select_commit(deep.clone());
             d.run_until("the pages up to it", |app| {
                 whole_history(app) && subjects(app).iter().any(|s| s == "bottom")
             });

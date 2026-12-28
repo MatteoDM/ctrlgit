@@ -633,6 +633,14 @@ fn graph_filter_search__a_hash_outside_the_graph_is_found_and_said() {
     let state = repo.search(&repo.git(&["rev-parse", "shown-1"]));
     assert_eq!(subjects(&state), ["base"]);
     assert_eq!(state.search.expect("a search").outside, 0);
+    // Nor is one inside for the tag on it, when the graph shows another branch alone.
+    repo.git(&["tag", "elsewhere", &lost]);
+    let solo = Scope::Refs {
+        refs: vec!["refs/heads/main".to_string()],
+    };
+    let state = repo.search_in(&lost, 1000, Some(&solo));
+    assert_eq!(state.search.expect("a search").outside, 1);
+    repo.git(&["tag", "-d", "elsewhere"]);
     // Too short to be a hash looked for elsewhere, a file's hash, and one the graph shows.
     assert_eq!(repo.found(&lost[..5]), Vec::<String>::new());
     assert_eq!(repo.found(&file), Vec::<String>::new());
@@ -732,32 +740,71 @@ fn graph_filter_search__a_branch_with_no_commit_yet_does_not_fail_it() {
 
 #[test]
 fn graph_filter_search__where_a_commit_is_down_the_history() {
-    use ctrlgit_core::ops::{CommitDown, commit_down};
+    use ctrlgit_core::repo::{CommitDown, GraphView};
     let commits: Vec<Made> = (0..30).map(|n| made(&format!("work {n}"))).collect();
     let repo = TestRepo::with("down", &commits);
     let hash = |rev: &str| repo.git(&["rev-parse", rev]);
-    let down = |hash: &str, tip: bool, most: usize| {
-        commit_down(repo.root(), hash, tip, most).expect("asked")
+    let read = |scope: Option<&Scope>, first_parent: bool| {
+        let mut config = CtrlGitConfig::default();
+        if first_parent {
+            config.graph_first_parent.insert(repo.root().to_string());
+        }
+        assemble_repo_state(repo.root(), 1000, None, scope, &config).expect("read")
     };
-    assert_eq!(down(&hash("main"), true, 100), CommitDown::After(0));
-    assert_eq!(down(&hash("main~1"), false, 100), CommitDown::After(1));
-    assert_eq!(down(&hash("main~29"), false, 29), CommitDown::After(29));
-    assert_eq!(down(&hash("main~29"), false, 28), CommitDown::Farther);
-    let old = hash("main");
-    repo.git(&["commit", "-q", "--amend", "-m", "another"]);
-    assert_eq!(down(&old, false, 100), CommitDown::Nowhere);
-    // A commit whose child is dated before it.
-    let tree = hash("main^{tree}");
-    let out = common::git()
-        .args(["commit-tree", &tree, "-p", "main", "-m", "behind"])
-        .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
-        .current_dir(&repo.0)
-        .output()
-        .expect("commit-tree");
-    let behind = String::from_utf8_lossy(&out.stdout).trim().to_string();
-    let parent = hash("main");
-    repo.git(&["reset", "-q", "--soft", &behind]);
-    assert_eq!(down(&parent, false, 100), CommitDown::After(1));
+    let down = |state: &RepoState, hash: &str, most: usize| {
+        GraphView::of(state)
+            .commit_down(repo.root(), hash, most)
+            .expect("asked")
+    };
+    let state = read(None, false);
+    assert_eq!(down(&state, &hash("main"), 100), CommitDown::After(0));
+    assert_eq!(down(&state, &hash("main~29"), 30), CommitDown::After(29));
+    assert_eq!(down(&state, &hash("main~29"), 29), CommitDown::Farther);
+    // A recent fix on an old branch is near the top, however many commits it does not have.
+    repo.git(&["checkout", "-q", "-b", "old-release", "main~28"]);
+    repo.git(&["commit", "-q", "--allow-empty", "-m", "hotfix"]);
+    let hotfix = hash("HEAD");
+    std::fs::write(repo.0.join("src/main.txt"), "edited\n").expect("edit");
+    repo.git(&["commit", "-qam", "kept by a stash alone"]);
+    let kept = hash("HEAD");
+    std::fs::write(repo.0.join("src/main.txt"), "edited again\n").expect("edit");
+    repo.git(&["stash", "push", "-q", "-m", "over it"]);
+    repo.git(&["checkout", "-q", "main"]);
+    repo.git(&["merge", "-q", "-s", "ours", "-m", "merged", "old-release"]);
+    repo.git(&["branch", "-D", "old-release"]);
+    let rows_and_down = |state: &RepoState, of: &str| {
+        // The commits git keeps inside a stash are walked and not shown.
+        let row = state.rows.iter().position(|row| row.hash == of);
+        (row, down(state, of, 1000))
+    };
+    for state in [read(None, false), read(None, true)] {
+        for of in [&hotfix, &kept, &hash("main~30")] {
+            match rows_and_down(&state, of) {
+                (Some(row), CommitDown::After(before)) => {
+                    assert!((row..=row + 2).contains(&before), "{row} {before}");
+                }
+                (None, CommitDown::NotShown) => {}
+                other => panic!("{other:?}"),
+            }
+        }
+    }
+    // The merge gone too, only the stash holds them.
+    repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
+    let state = read(None, false);
+    assert!(matches!(down(&state, &kept, 1000), CommitDown::After(_)));
+    let solo = Scope::Refs {
+        refs: vec!["refs/heads/main".to_string()],
+    };
+    let state = read(Some(&solo), false);
+    assert_eq!(down(&state, &kept, 1000), CommitDown::NotShown);
+    // Merged, with no name of its own: the first-parent history passes it by.
+    repo.git(&["merge", "-q", "-s", "ours", "-m", "merged", &kept]);
+    repo.git(&["stash", "drop", "-q"]);
+    assert_eq!(down(&read(None, true), &kept, 1000), CommitDown::NotShown);
+    assert!(matches!(
+        down(&read(None, false), &kept, 1000),
+        CommitDown::After(_)
+    ));
 }
 
 /// Stopping a search ends git and the read, whatever is left to look at.
@@ -975,9 +1022,9 @@ fn graph_filter_search__one_word_finds_what_git_finds() {
         assert!(!expected.is_empty(), "{word}");
         assert_eq!(ours(word), expected, "{word}");
     }
-    for pattern in [r"^usb.*fix$", r"fix\b", r"^\[wip\]", "usb (fix|login)"] {
-        let mut expected = git(&["-P", &format!("--grep={pattern}")]);
-        expected.extend(git(&["-P", &format!("--author={pattern}")]));
+    for pattern in [r"^usb.*fix$", "fix( |$)", r"^\[wip\]", "usb (fix|login)"] {
+        let mut expected = git(&["-E", &format!("--grep={pattern}")]);
+        expected.extend(git(&["-E", &format!("--author={pattern}")]));
         expected.sort();
         expected.dedup();
         assert_eq!(ours(&format!("/{pattern}/")), expected, "{pattern}");

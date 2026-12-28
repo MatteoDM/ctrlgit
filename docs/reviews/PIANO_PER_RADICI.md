@@ -229,7 +229,8 @@ casella del commit: mai in parallelo.
 ## Domande per Matteo
 
 1. **Quando.** ✅ Deciso da Matteo il 24/12/2026: **la 0.36 è il blocco A1 più il passo 1 della storia lunga** (la ricerca corretta).
-   Proposta sull'ordine, da confermare: il passo 1 per ultimo, dopo la fase 5, e il primo a essere rimandato se il tempo non basta. Al suo «Fatto quando» si aggiunge ciò che
+   L'ordine, confermato da Matteo il 27/12/2026: il passo 1 per ultimo, dopo la fase 5. Fatto il 28/12/2026
+   ([`STUDIO_RICERCA_0.36.md`](STUDIO_RICERCA_0.36.md)). Al suo «Fatto quando» si aggiunge ciò che
    dicono i [difetti di altri client](DIFETTI_DI_ALTRI_CLIENT_2026-12.md) (*Che cosa insegna alla 0.36*, punto 1).
    Di conseguenza, da confermare quando la 0.36 è uscita: la 0.37 porta la fase 11 e i passi 2–6 della storia lunga; il blocco A2 e il
    resto del B vengono dopo, prima delle quattro settimane d'uso (criterio 7 di
