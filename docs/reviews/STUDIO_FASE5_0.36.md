@@ -229,7 +229,9 @@ cancellare file che non erano suoi; un file salvato durante uno scarto si perdev
 Il confronto dello sparse checkout è misurato su `9ed58de9`: dopo, lì è cambiato solo il modo di chiedere se il ramo ha un commit, e il giro lungo non è stato rifatto.
 
 **I costi.** Fuori dallo sparse checkout merge, rebase e pull non hanno processi git in più. Nello sparse checkout, su Linux con 300 000 file, un merge, un fast-forward o un cherry-pick ne hanno 2 in più: 15–29 ms su 350–570. Una serie ha un `git merge-tree` per
-commit: 136 ms su 10,9 s per un rebase di 50 commit. Su Windows ogni processo costa circa 48 ms, quindi circa 2,4 s in più per 50 commit: è una stima dal costo del singolo, il rebase intero lì non è misurato. Il controllo dei nomi doppi è una lettura del disco a ogni
+commit: 136 ms su 10,9 s per un rebase di 50 commit. Su Windows ogni processo costa circa 48 ms, quindi circa 2,4 s in più per 50 commit: è una stima dal costo del singolo, il rebase intero lì non è misurato. **Contati dopo** (rilettura mirata del 28/12/2026, e3), sempre e solo nello sparse checkout: *Pull (Merge)* da 4 a 8 processi, anche
+senza novità; *Pull (Rebase)* da 5 a 16 con due commit da riapplicare; *Rebase* da 7 a 12; *Pop* da 7 a 10; *Cherry-Pick* da 14 a 17. Su Windows un *Pull (Rebase)*
+ha quindi circa mezzo secondo in più (stima, 48 ms a processo). Il controllo dei nomi doppi è una lettura del disco a ogni
 aggiornamento della finestra. La pulizia LFS ha tre processi in più e una richiesta al server.
 *Hard Reset* e *Discard* hanno un `git diff` in più quando il Cestino non prende niente: con 50 000 file, da 141 a 161 ms su Linux.
 

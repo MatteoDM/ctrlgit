@@ -35,6 +35,10 @@ Revisione mirata della 0.34, 20/12/2026: [`reviews/REVISIONE_MIRATA_0.34.md`](re
 `v0.33.0..417e4fb1`, fase 9 di [`reviews/PIANO_0_34.md`](reviews/PIANO_0_34.md)). 2 bloccanti (B1, B2, già nella 0.33), 12
 importanti (I1–I12) e 38 minori: voce *Correzioni della revisione mirata della 0.34* (*Media priorità*).
 
+Revisione mirata della 0.36, 28/12/2026: [`reviews/REVISIONE_MIRATA_0.36.md`](reviews/REVISIONE_MIRATA_0.36.md) (diff
+`v0.35.0..77d21201`). Il bloccante, gli importanti e una parte dei minori corretti prima della release (*Esito delle
+correzioni* nel documento); gli altri sono nella voce *I resti della rilettura mirata della 0.36* (*Alta priorità*).
+
 Piani chiusi il 30/11/2026: [`reviews/PIANO_DOPO_REVIEW_2026-11-25.md`](reviews/PIANO_DOPO_REVIEW_2026-11-25.md)
 (fasi 1–10, la release v0.25.0) e [`reviews/PIANO_ROADMAP_PARALLELO.md`](reviews/PIANO_ROADMAP_PARALLELO.md)
 (filoni A–D, in `main` dal 15/11).
@@ -541,7 +545,7 @@ Tra parentesi, i client che ce l'hanno.
     (**perde lavoro**, provato, molto raro). **Fatto quando** resta. **S**;
   - accendere lo sparse checkout toglie il segno *Skip Worktree* ai file delle cartelle tenute, senza dirlo: le modifiche restano,
     ma *Stage all* le prende. **Fatto quando** è detto alla fine. **S**;
-  - con `submodule.recurse`, un file *Skip Worktree* cambiato, o solo cancellato, dentro il sottomodulo che si sposta: il checkout è
+  - con `submodule.recurse`, un file *Skip Worktree* cambiato dentro il sottomodulo che si sposta: il checkout è
     rifiutato anche se git lo lascerebbe com'è. Niente è perso. **Fatto quando** passa. **S**;
   - con `core.protectNTFS` spento *Stash* rifiuta ancora `git~1`, che git allora accetta. **Fatto quando** la guarda. **S**;
   - *Prune LFS Cache* con il server che non risponde non cancella niente, ma dice solo che ha finito. **Fatto quando** dice che
@@ -552,6 +556,43 @@ Tra parentesi, i client che ce l'hanno.
     fa cadere un test su Windows ogni tanto («Permission denied», corretto in `b0d9c8b3`); con l'indice non è provato. **Fatto quando** aspettano
     prima l'app. **S**;
   - CINQUEB-3 e CINQUEB-4: nelle loro voci, più sotto.
+- [ ] **I resti della rilettura mirata della 0.36** ([`reviews/REVISIONE_MIRATA_0.36.md`](reviews/REVISIONE_MIRATA_0.36.md), 28/12/2026; niente si
+  perde, salvo dove è detto):
+  - b3. *Discard All* dice «was saved while the discard ran» di un file che nessuno ha salvato, quando un `.gitattributes` nuovo ne cambia la lettura:
+    il file resta com'è e un secondo *Discard All* lo pulisce. **Fatto quando** la frase dice che cosa è successo. **S–M**;
+  - b4. *Discard* e *Unstage* rifiutati su un ramo senza commit in due forme che git accetta (`HEAD` scritto da un altro programma senza a capo
+    finale; un ramo orfano con un suo registro). **Fatto quando** passano, e un `HEAD` tagliato resta rifiutato. **S**;
+  - b5. *Restore* di più file in uno sparse checkout si ferma su uno fuori dalle cartelle già uguale alla versione scelta (c'era già). **Fatto
+    quando** lo salta. **S**;
+  - c3. con un filtro `clean` che scrive ogni volta byte diversi (una data), *Discard Hunk* è rifiutato a ogni clic con *changed since its
+    changes were read*. **Fatto quando** dice il motivo vero, o riesce. **S**;
+  - d3. con `fetch.pruneTags` acceso i tag che non stanno su nessun ramo non arrivano più con *Auto-Prune*: CtrlGit spegne `pruneTags`, che in git li scarica
+    anche. `tagOpt=--tags` li riporta, ma allora un tag spostato sul server ferma ogni fetch, come nella 0.35. **Fatto quando** arrivano, senza
+    quell'errore. **S–M**;
+  - d4. un checkout con `submodule.recurse` e 20 sottomoduli che si spostano passa da 3 a 84 processi git, uno dopo l'altro. **Fatto quando** sono letture
+    in processo, o in parallelo. **M**;
+  - e1. un commit scelto entro 200 ms dall'ultima lettera, con l'imbuto acceso, lascia il posto al primo trovato. **Fatto quando** conta ciò che era
+    scelto quando si è scritto. **S**;
+  - e2. il confronto di due commit scelti fra i trovati si chiude al primo commit nuovo, a ricerca chiusa (c'era già). **Fatto quando** resta,
+    come per uno. **S–M**;
+  - a6. in una serie di cherry-pick o revert, dopo un commit fatto a mano in un terminale, *Continue* chiede un messaggio e poi fallisce, e *Skip* anche; dalla
+    palette riesce (c'era già). **Fatto quando** *Continue* del pannello riesce. **S**;
+  - g3. *Continue Rebase* rifiutato cancella il messaggio appena scritto (c'era già). **Fatto quando** resta nella casella. **S**;
+  - g4. *Amend Last Commit…* a una fermata *Edit* non mostra niente, e *Amend* resta acceso dopo, con il messaggio di prima (c'era già). **Fatto quando** porta al
+    pannello del rebase, e si spegne quando un'operazione comincia o finisce. **S**;
+  - g6. *Pull (Merge)* fermo su un conflitto dice *failed* in rosso; *Continue Rebase* con un resto non in stage parla di conflitti che non ci sono (c'erano
+    già). **Fatto quando** dicono la cosa giusta. **S**;
+  - h2. con l'imbuto *Reword* è offerto su un commit di un altro ramo, con una frase falsa, e poi rifiutato (c'era già). **Fatto quando** non è
+    offerto. **S**;
+  - w1. con git 2.39.5 cadono due prove, uguali sulla 0.35.0: un merge rifiutato riporta all'ultimo commit la modifica di un file *Assume Unchanged*
+    (`refused_merges.rs`, può **perdere lavoro**) e `reword_encodings.rs`. **Fatto quando** la causa è nota e le prove passano, o QA31 dice il
+    limite. **S–M**;
+  - un remoto che scarica anche tag o note, irraggiungibile, fa aspettare il doppio (due tentativi); uno che chiede ogni volta una risposta non toglie i rami
+    spariti prima del fetch, e *Prune Stale Branches* li toglie. **Fatto quando** il primo passo non aggiunge attesa. **S–M**;
+  - un doppio clic su un'etichetta del grafo entro 50 ms dall'arrivo del puntatore seleziona il commit e basta: l'elenco delle etichette si sta aprendo lì
+    sotto. **Fatto quando** fa il checkout. **S**;
+  - con un git prima della 2.45 (provate la 2.35.8, la 2.39.5 e dalla 2.42 alla 2.44) *Stash Staged Changes Only* di un file binario in stage salva lo stash e lascia il file dov'è: git non
+    sa toglierlo (provato con git da solo; c'era già). Niente è perso, e il messaggio lo dice. **Fatto quando** lo fa CtrlGit, o è rifiutato prima. **S**.
 - [ ] **Gli altri blocchi del piano per radici** ([`reviews/PIANO_PER_RADICI.md`](reviews/PIANO_PER_RADICI.md), fasi 6–16):
   A2, il resto di ciò che si perde (con i file ignorati: Matteo ha riaperto il 24/12/2026 la decisione del 05/12, si chiede
   con i nomi e si mette nel Cestino, fase 9), e B, la finestra dice il vero. Prima delle quattro settimane d'uso; la fase 11
