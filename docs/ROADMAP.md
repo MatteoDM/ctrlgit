@@ -588,11 +588,14 @@ Tra parentesi, i client che ce l'hanno.
     limite. **S–M**;
   - un file messo al posto di una cartella di un sottomodulo il cui file è marcato *Assume Unchanged*: con `submodule.recurse` un checkout che sposta il
     sottomodulo ci scrive sopra senza una parola (c'era già; può **perdere lavoro**, forma rara). **Fatto quando** è rifiutato, come senza il marchio. **S**;
+  - con `submodule.recurse` un file dal nome non UTF-8 solo cancellato in un sottomodulo ferma il checkout, dove git passa (il resto di d5): *Stash* lì dentro
+    lo sblocca. **Fatto quando** passa, guardando il disco con i byte del nome. **S**;
   - *Stash File…* e *Quick Stash File* nelle liste dei file non si spengono con un'operazione ferma: rifiuta il nucleo dopo il clic (letto; c'era
     già). **Fatto quando** sono spenti con il motivo. **S**;
   - *Hard Reset* con il Cestino spento, accanto a un programma che scrive di continuo un file non tracciato lì, può fermarsi a metà con l'errore di git
     (*File exists*, 1 volta su 12 in una prova): il nuovo tentativo c'è solo con il Cestino (letto: c'era già). **Fatto quando** riprova anche lì. **S**;
-  - *Stash Staged Changes Only* salva lo stash e poi fallisce con una cartella al posto di un file che non è in stage, e con un nome non UTF-8 tolto dall'indice
+  - *Stash Staged Changes Only* salva lo stash e poi fallisce con una cartella al posto di un file, o un file al posto di una cartella, che non è in stage, e con un nome
+    non UTF-8 tolto dall'indice
     (c'era già). **Fatto quando** lo fa, o è rifiutato prima. **S**;
   - un remoto che scarica anche tag o note, irraggiungibile, fa aspettare il doppio (due tentativi); uno che chiede ogni volta una risposta non toglie i rami
     spariti prima del fetch, e *Prune Stale Branches* li toglie. **Fatto quando** il primo passo non aggiunge attesa. **S–M**;
