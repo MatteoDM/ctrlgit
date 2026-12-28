@@ -37,8 +37,9 @@ pub(crate) struct Funnel {
     find_stays: bool,
     /// The commit to go back to once the graph shows its history again.
     reach: Option<Reach>,
-    /// The commit selected that the search found, and no more since a refresh.
-    pub(super) dropped: Option<String>,
+    /// The commit selected, seen among the rows of a graph before these: it was the graph's, and
+    /// one it has no more is gone. Not one chosen since, which may never have been (the reflog).
+    pub(super) was_shown: Option<String>,
     /// The question typed, read once.
     read: std::cell::RefCell<Option<(String, Arc<CommitSearchQuery>)>>,
 }
@@ -320,7 +321,6 @@ impl CtrlGitApp {
     fn leave_the_found(&mut self) {
         self.graph_funnel.pick = None;
         self.graph_funnel.reach = self.commit_to_go_back_to();
-        self.graph_funnel.dropped = None;
     }
 
     fn commit_to_go_back_to(&self) -> Option<Reach> {
@@ -336,7 +336,7 @@ impl CtrlGitApp {
         if row.is_some_and(|row| row.description == OUTSIDE_THE_GRAPH) {
             return None;
         }
-        let found = row.is_some() || self.graph_funnel.dropped.as_ref() == Some(&hash);
+        let found = row.is_some() || self.graph_funnel.was_shown.as_ref() == Some(&hash);
         Some(Reach { hash, found })
     }
 
@@ -466,30 +466,45 @@ impl CtrlGitApp {
             return;
         }
         let (view, hash) = (GraphView::of(repo), reach.hash.clone());
-        let filter = repo.filter.clone();
+        let of = |repo: &RepoState| (repo.filter.clone(), repo.scope.clone(), repo.first_parent);
+        let graph = of(repo);
         self.read_then(
             "where the commit chosen is",
-            move |root| view.commit_down(root, &hash, REACHED_ROWS).ok(),
+            move |root| {
+                let down = view.commit_down(root, &hash, REACHED_ROWS).ok()?;
+                if down != CommitDown::NotShown || !graph.2 {
+                    return Some((down, graph));
+                }
+                // Passed by, following first parents only, is not gone: the search looks there.
+                let whole = view.with_every_parent();
+                let there = whole.commit_down(root, &hash, REACHED_ROWS).ok()?;
+                (there == CommitDown::NotShown).then_some((down, graph))
+            },
             move |app, down| {
-                let same_graph =
-                    (app.repo_state.as_ref()).is_some_and(|repo| repo.filter == filter);
+                let Some((down, graph)) = down else {
+                    return;
+                };
+                let same_graph = app
+                    .repo_state
+                    .as_ref()
+                    .is_some_and(|repo| of(repo) == graph);
                 if !same_graph || !app.is_alone_selected(&reach.hash) || app.merge_picks_unsaved() {
                     return;
                 }
                 match down {
-                    Some(CommitDown::After(before)) => app.load_up_to(reach.hash, Some(before)),
-                    Some(CommitDown::Farther) => app.set_status(format!(
+                    CommitDown::After(before) => app.load_up_to(reach.hash, Some(before)),
+                    CommitDown::Farther => app.set_status(format!(
                         "{} is more than {REACHED_ROWS} commits down the graph, too many to \
                          load: it stays selected, with its details",
                         &reach.hash[..7.min(reach.hash.len())]
                     )),
-                    Some(CommitDown::NotShown) if reach.found => {
+                    CommitDown::NotShown if reach.found => {
                         app.selected_hashes.clear();
                         app.commit_detail = None;
                         app.multi_commit_detail = None;
                         app.graph_state.last_clicked_hash = None;
                     }
-                    Some(CommitDown::NotShown) | None => {}
+                    CommitDown::NotShown => {}
                 }
             },
         );

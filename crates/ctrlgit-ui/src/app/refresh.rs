@@ -151,6 +151,12 @@ impl CtrlGitApp {
             }
             return;
         }
+        let seen = (self.selected_hashes.iter())
+            .find(|hash| shown.rows.iter().any(|row| row.hash == **hash))
+            .filter(|_| self.selected_hashes.len() == 1);
+        if let Some(seen) = seen {
+            self.graph_funnel.was_shown = Some(seen.clone());
+        }
         // Another filter shows other commits, and says nothing of those it does not.
         if shown.filter != new_state.filter {
             self.follow_from.place = None;
@@ -187,14 +193,7 @@ impl CtrlGitApp {
                 !new_versions(&[(old_state, false)], new_state, std::slice::from_ref(hash))
                     .is_empty()
             };
-            let (followed, dropped): (Vec<String>, Vec<String>) = gone
-                .into_iter()
-                .filter(|hash| was_stash(hash) || old_state.rows.iter().any(|r| r.hash == *hash))
-                .partition(|hash| was_stash(hash) || rewritten(hash));
-            gone = followed;
-            if let [hash] = dropped.as_slice() {
-                self.graph_funnel.dropped = Some(hash.clone());
-            }
+            gone.retain(|hash| was_stash(hash) || rewritten(hash));
         }
         if gone.is_empty() {
             return;

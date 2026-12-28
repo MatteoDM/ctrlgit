@@ -880,6 +880,19 @@ fn graph_filter_search__closing_on_a_commit_gone_selects_no_other() {
                 "the history was loaded for it"
             );
 
+            // Rewritten while another question does not find it: gone all the same.
+            filter_by(&mut d, "elephant");
+            let was_too = selected(&d.app).expect("the commit found");
+            filter_by(&mut d, "nothing has this");
+            assert_eq!(selected(&d.app).as_ref(), Some(&was_too));
+            git(&repo, &["commit", "-q", "--amend", "-m", "elephant two"]);
+            d.app.refresh_state();
+            d.run_until("the refresh", |app| !app.is_refreshing);
+            d.key(Key::Escape, Modifiers::NONE);
+            d.run_until("nothing selected", |app| {
+                whole_history(app) && app.selected_hashes.is_empty()
+            });
+
             // Chosen from the reflog with the funnel on: never the graph's, it stays.
             filter_by(&mut d, "elephant");
             d.app.select_commit(was.clone());
@@ -892,6 +905,45 @@ fn graph_filter_search__closing_on_a_commit_gone_selects_no_other() {
                 subjects(&d.app).len() < 119,
                 "the history was loaded for it"
             );
+        }
+    );
+}
+
+/// Following first parents, the graph passes by the commits of a merged branch, which the search
+/// finds: closed on one, it stays selected, for it is not gone.
+#[test]
+fn graph_filter_search__closing_on_a_commit_first_parents_pass_by_keeps_it() {
+    run_isolated!(
+        "graph_filter_search__closing_on_a_commit_first_parents_pass_by_keeps_it",
+        |area| {
+            let repo = a_hundred_commits(area);
+            git(&repo, &["checkout", "-q", "a.txt"]);
+            git(&repo, &["checkout", "-q", "-b", "side"]);
+            git(
+                &repo,
+                &["commit", "-q", "--allow-empty", "-m", "okapi there"],
+            );
+            let side = head_hash(&repo);
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+            git(&repo, &["branch", "-D", "side"]);
+            fs::write(repo.join("a.txt"), "changed here\n").expect("a change");
+            for few in [false, true] {
+                let mut d = if few {
+                    few_loaded(&repo)
+                } else {
+                    Driver::open(&repo)
+                };
+                d.app.set_first_parent_history(true);
+                filter_by(&mut d, "okapi there");
+                assert_eq!(selected(&d.app).as_ref(), Some(&side));
+                d.key(Key::Escape, Modifiers::NONE);
+                d.run_until("the whole history", whole_history);
+                d.settle_until_still();
+                assert_eq!(selected(&d.app).as_ref(), Some(&side), "few {few}");
+                d.app.set_first_parent_history(false);
+                d.run_until("every parent", whole_history);
+            }
         }
     );
 }
@@ -947,7 +999,14 @@ fn graph_filter_search__a_branch_clicked_loads_nothing_more() {
             assert_eq!((d.app.commit_limit, d.app.refresh_epoch), (limit, epoch));
             assert_eq!(selected(&d.app).as_deref(), Some(deep.as_str()));
 
-            // Clicked while the history is on its way back too.
+            // Clicked while the history is on its way back too, also one that was found.
+            let found_deep = git_line(&repo, &["rev-parse", "HEAD~1500"]);
+            d.app.close_graph_search();
+            d.app.select_commit(found_deep.clone());
+            d.run_until("the pages up to it", |app| {
+                whole_history(app) && graph_hashes(app).contains(&found_deep)
+            });
+            filter_by(&mut d, "work");
             d.app.close_graph_search();
             d.app.select_commit(deep.clone());
             d.run_until("the pages up to it", |app| {

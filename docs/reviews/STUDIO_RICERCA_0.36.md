@@ -1,6 +1,6 @@
 # Studio della ricerca corretta (0.36, passo 6)
 
-Stato: **in corso**, 28/12/2026. È il passo 1 della voce *La storia lunga* in [`docs/ROADMAP.md`](../ROADMAP.md); le decisioni di Matteo sono lì e qui non si riaprono.
+Stato: **fatta il 28/12/2026**; [com'è andata](#comè-andata) è in fondo. È il passo 1 della voce *La storia lunga* in [`docs/ROADMAP.md`](../ROADMAP.md); le decisioni di Matteo sono lì e qui non si riaprono.
 La tabella di partenza è la 1.2 di [`opzione2-ricerca.md`](ANALISI_F1_F6_dati/opzione2-ricerca.md). Codice letto e provato su `e6c40f7a`, git 2.56.0, Linux.
 
 ## In una pagina
@@ -61,7 +61,7 @@ E i difetti di movimento:
 | D13: ogni aggiornamento con l'imbuto rimette la prima riga, e chiude il diff aperto | si sceglie la prima riga solo per una domanda nuova, e solo se intanto non hai scelto altro | `filter__a_refresh_keeps_the_commit_selected_and_closing_stays_on_it`, `filter__a_stage_and_a_commit_of_the_terminal_leave_the_diff_open` |
 | Con l'imbuto acceso, un commit scelto che **non** è fra i trovati (un clic su un ramo) è dato per sparito, anche tornando sulla scheda o con un rebase fermo | «non trovato» non vuol dire «sparito»: resta scelto | `filter__a_commit_not_among_the_found_stays_selected` |
 | Arrivare in fondo ai trovati rifà la ricerca, e le prime due volte non aggiunge righe | ogni volta ne aggiunge 500; la ricerca intera resta fino al passo 2 | `filter__the_end_of_the_found_brings_more_of_them` |
-| Chiudere l'imbuto può passare a un altro commit, e non ci porta | resta su quel commit e il grafo ci scorre; se non è caricato carica fino a lì | gli stessi, e `filter__closing_on_a_commit_not_loaded_reaches_it` |
+| Chiudere l'imbuto può passare a un altro commit, e non ci porta | resta su quel commit e il grafo ci scorre; se non è caricato carica fino a lì. Se nel frattempo è stato riscritto o tolto, non si sceglie un altro commit | gli stessi, e `filter__closing_on_a_commit_not_loaded_reaches_it` |
 | Il bottone dell'imbuto, spento, sceglie il primo trovato | resta sul commit scelto | `filter__turning_the_funnel_off_keeps_the_commit_selected` |
 | Invio con l'imbuto rifà la ricerca | va al trovato dopo, come in *Find* | `filter__enter_goes_to_the_next_found` |
 | Il contatore è di un'altra domanda | *Searching…* finché le righe non sono di quella scritta | `filter__the_counter_says_searching…` |
@@ -109,7 +109,7 @@ E i difetti di movimento:
 
 ## Misure
 
-Prima, sul codice di `e6c40f7a`, in release, sul nodo Linux. I tempi comprendono la lettura dello stato. Banco: `crates/ctrlgit-core/tests/bench_commit_search.rs`. Il «dopo» si aggiunge a lavoro finito.
+Prima, sul codice di `e6c40f7a`, in release, sul nodo Linux. I tempi comprendono la lettura dello stato. Banco: `crates/ctrlgit-core/tests/bench_commit_search.rs`. Il «dopo» è in [com'è andata](#comè-andata).
 
 | Domanda nell'imbuto | 300 000 commit | Kernel, 1,5 milioni | Che cosa guardava |
 | :--- | ---: | ---: | :--- |
@@ -139,3 +139,26 @@ Un lettore indipendente ha provato a smentirlo, con git 2.56.0 e 2.39.5. Ha trov
 - con `author:` acceso ogni stage sarebbe diventato più lento: da qui la risposta tenuta a storia ferma;
 - il codice di un tag annotato non trovava più il suo commit; `author:"Rossi <ana@"` non trovava; due spazi che git non toglie nel `.mailmap`;
 - il test dell'oggetto mancante chiedeva troppo: git perde anche il commit **sopra** il buco, perché legge i genitori prima di scriverlo.
+
+## Com'è andata
+
+| Domanda nell'imbuto | 300 000 commit: prima → dopo | Kernel: prima → dopo |
+| :--- | ---: | ---: |
+| `usb` (più di 2 000 trovati) | 1,2 → 0,3 s | 14,5 → 2,0 s |
+| `zzzqq` (niente) | 1,95 → 1,6 s | 25,2 → 16,7 s |
+| `usb fix` | 1,9 → 0,7 s | 25,2 → 2,7 s |
+| `author:torvalds usb` | 0,2 → 1,6 s (24 → 758 trovati) | 2,0 → 14,7 s (16 → più di 2 000) |
+| `regex:^usb.*hub` | 0,1 → 1,6 s (2 → 132) | 1,3 → 16,5 s (2 → 523) |
+
+*Find* su 300 000 righe: 74 → 50 ms, 35 → 19 con `author:`. Memoria uguale. Processi git per ricerca: 2 → 1.
+
+**La prima versione passava i test e aveva ancora undici difetti**, trovati da un lettore indipendente: un falso *Failed to refresh repository* tornando su una scheda, la ricerca che falliva con un ramo senza commit e uno
+nascosto, quella che non si fermava cambiando percorso o *solo*, un commit corretto che restava scelto. Correggendoli ne ho portati cinque nuovi, trovati dal secondo lettore: il peggiore seguiva un commit riscritto alla sua «nuova
+versione», e con due commit dello stesso autore nello stesso secondo sceglieva quello sbagliato. Ora non sceglie mai un altro commit, e la distanza si misura nel grafo vero, nel suo ordine.
+Una terza lettura delle sole ultime correzioni ha trovato ancora una regressione (con *First-Parent History* Esc toglieva la scelta) e casi rari, chiusi con i loro test.
+
+**Windows** ha trovato subito una cosa che su Linux non si vede: il codice non compilava.
+
+**Resta fuori**, nel passo 2 della storia lunga in [`docs/ROADMAP.md`](../ROADMAP.md): quando la storia si muove la ricerca riparte da capo e l'elenco delle modifiche la aspetta; altri 500 trovati si cercano da capo; il commit
+sopra un oggetto mancante. Il pezzo di messaggio che dice perché una riga è stata trovata sta dopo il titolo: in una finestra stretta può non vedersi.
+

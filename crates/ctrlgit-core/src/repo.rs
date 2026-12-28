@@ -1920,7 +1920,8 @@ fn view_tips(
     }
 }
 
-/// The commits a graph shows, to look for one past the rows it has loaded.
+/// The commits a graph shows, to look for one past the rows it has loaded. Its paths, scope and
+/// refs are those of the state it was made of.
 #[derive(Debug, Clone)]
 pub struct GraphView {
     refs: ParsedRefs,
@@ -1956,6 +1957,14 @@ impl GraphView {
                 _ => None,
             },
             first_parent: state.first_parent,
+        }
+    }
+
+    /// The same branches with their whole history, where only first parents were followed.
+    pub fn with_every_parent(&self) -> Self {
+        Self {
+            first_parent: false,
+            ..self.clone()
         }
     }
 

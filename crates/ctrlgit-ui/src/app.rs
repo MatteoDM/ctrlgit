@@ -5835,6 +5835,7 @@ impl CtrlGitApp {
     }
 
     fn select_commit_internal(&mut self, hash: String, scroll: bool) {
+        self.graph_funnel.was_shown = None;
         self.selected_hashes.clear();
         self.selected_hashes.insert(hash.clone());
         self.multi_commit_detail = None;
@@ -5855,6 +5856,12 @@ impl CtrlGitApp {
     pub(super) fn scroll_graph_to(&mut self, hash: String) {
         self.graph_state.scroll_to_hash = Some(hash.clone());
 
+        let searched = (self.repo_state.as_ref())
+            .is_some_and(|repo| matches!(repo.filter, Some(Filter::Message { .. })));
+        if searched && !self.graph_filter_active() {
+            // The search was just closed: once the history is back.
+            self.reach_once_the_history_is_back(hash.clone());
+        }
         if let Some(ref repo) = self.repo_state {
             let is_present = repo
                 .rows
@@ -5873,10 +5880,7 @@ impl CtrlGitApp {
                 }
 
                 // More of the commits a search found would not bring one it did not find.
-                if matches!(repo.filter, Some(Filter::Message { .. })) {
-                    if !self.graph_filter_active() {
-                        self.reach_once_the_history_is_back(hash);
-                    }
+                if searched {
                     return;
                 }
                 if repo.has_more {

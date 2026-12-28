@@ -546,7 +546,7 @@ pub(crate) fn search_history(
     let asked = query
         .only_a_hash()
         .filter(|hash| hash.len() >= LOST_HASH_CHARS);
-    let walked = asked.map_or(Ok(()), |hash| {
+    let by_hash = asked.map_or(Ok(()), |hash| {
         let out = git_exec(root, &["rev-parse", &format!("--disambiguate={hash}")])?;
         let hashes: Vec<String> = out.lines().map(|line| line.trim().to_string()).collect();
         if hashes.is_empty() {
@@ -555,7 +555,8 @@ pub(crate) fn search_history(
         // The files and folders of that name are passed over, a tag gives its commit.
         search.walk(&["--no-walk".to_string()], &hashes, Walk::ByHash)
     });
-    let walked = walked.and_then(|()| {
+    // The graph is searched also when that failed, a tag whose commit is missing: others name it.
+    let mut in_the_graph = || {
         search.walk(&searched.args, &searched.stdin_tips, Walk::Graph)?;
         let based: Vec<String> = searched
             .stashes_if_based
@@ -569,7 +570,8 @@ pub(crate) fn search_history(
             return Ok(());
         }
         search.walk(&["--no-walk".to_string()], &based, Walk::Graph)
-    });
+    };
+    let walked = in_the_graph().and(by_hash);
     if walked.is_ok() && !search.found.more {
         for (mut commit, seen) in std::mem::take(&mut search.by_hash) {
             if (search.found.commits.iter()).any(|found| found.hash == commit.hash) {
