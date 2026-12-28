@@ -168,7 +168,8 @@ and stops if the section is missing.
 - **Work in a submodule no longer goes away with an action on the repository around it.** With `submodule.recurse=true` in the
   Git settings, a merge or a pull Git refused, *Abort* and *Skip* took every submodule back to its last commit, with the
   uncommitted changes in it, and said nothing: they now leave the submodules alone. A checkout, *Reset Local to Here*, *Undo* or
-  a bisect that would move a submodule over such changes is refused, and names the files.
+  a bisect that would move a submodule over such changes is refused, and names the files; so is one that brings a submodule back
+  over changes left in its folder.
 - **Files put by hand in the folder of a submodule that is not checked out are kept.** Where the branch has a file there Git deletes
   the folder, and no list ever showed them: a checkout, a merge, a pull, a rebase, a cherry-pick or a *Pop* is now refused, and
   names them. So is a checkout over a repository made with `git init` in a folder of tracked files, over a submodule whose name is

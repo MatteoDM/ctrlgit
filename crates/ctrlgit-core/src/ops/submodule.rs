@@ -354,7 +354,16 @@ impl<'a> Look<'a> {
         depth: usize,
     ) -> AppResult<()> {
         let indexed = index_gitlinks_with_ids(root);
-        if indexed.is_empty() && matches!(self.by, Mover::Checkout) {
+        // Those the commit adds whose folder has a repository, left there by a checkout, a reset or a
+        // merge that moved no submodule: git takes it for the submodule's, and empties it first.
+        let left_there = match moved_to {
+            Some(commit) if matches!(self.by, Mover::Checkout) => {
+                self.may_run_git_in(prefix)?;
+                left_where_added(root, commit, &indexed)
+            }
+            _ => Vec::new(),
+        };
+        if indexed.is_empty() && left_there.is_empty() && matches!(self.by, Mover::Checkout) {
             return Ok(());
         }
         let seen = std::mem::replace(&mut self.seen, Seen::All);
@@ -409,12 +418,23 @@ impl<'a> Look<'a> {
                     )?;
                 }
             }
+            for (path, id) in tree.iter().filter(|(path, _)| left_there.contains(path)) {
+                self.note_changes(
+                    &Path::new(root).join(path).to_string_lossy(),
+                    &format!("{prefix}{path}"),
+                    Some(id),
+                    depth,
+                )?;
+            }
         }
         let links: Vec<(String, Option<String>)> = match (self.by, paths) {
-            // It moves those whose gitlink changes.
+            // It moves those whose gitlink changes, or comes where a repository is.
             (Mover::Checkout, _) => tree
                 .into_iter()
-                .filter(|(path, id)| indexed.iter().any(|(p, old)| p == path && old != id))
+                .filter(|(path, id)| {
+                    left_there.contains(path)
+                        || indexed.iter().any(|(p, old)| p == path && old != id)
+                })
                 .map(|(path, id)| (path, Some(id)))
                 .collect(),
             (Mover::Update(_), Some(paths)) => paths
@@ -444,7 +464,8 @@ impl<'a> Look<'a> {
         let taken = taken_by_git(root, init);
         let mut strategies: Option<Strategies> = None;
         for (path, id) in &links {
-            if !crate::git::parse::is_path_inside(path) || !taken(path) {
+            let is_taken = left_there.contains(path) || taken(path);
+            if !crate::git::parse::is_path_inside(path) || !is_taken {
                 continue;
             }
             let folder = Path::new(root).join(path);
@@ -775,6 +796,33 @@ pub(super) fn taken_by_git(root: &str, init: bool) -> impl Fn(&str) -> bool {
     } else {
         crate::git::parse::declared_names_and_paths(root)
     };
+    taken_of(root, init, declared)
+}
+
+/// The submodules `commit` has and `indexed`, the gitlinks of the index at `root`, does not, whose folder
+/// has a repository and which git takes ([`taken_by_git`], by the names of that commit's `.gitmodules`: one
+/// it does not name is none to git). One read of that file, and a look in each such folder.
+fn left_where_added(root: &str, commit: &str, indexed: &[(String, String)]) -> Vec<String> {
+    let mut declared = crate::git::parse::declared_names_and_paths_at(root, commit);
+    declared.retain(|(_, path)| {
+        crate::git::parse::is_path_inside(path)
+            && !indexed.iter().any(|(here, _)| here == path)
+            && Path::new(root).join(path).join(".git").exists()
+    });
+    if declared.is_empty() {
+        return Vec::new();
+    }
+    let paths: Vec<String> = declared.iter().map(|(_, path)| path.clone()).collect();
+    let taken = taken_of(root, false, declared);
+    paths.into_iter().filter(|path| taken(path)).collect()
+}
+
+/// [`taken_by_git`] for the submodules `declared`, `(name, path)`.
+fn taken_of(
+    root: &str,
+    init: bool,
+    declared: Vec<(String, String)>,
+) -> impl Fn(&str) -> bool + use<> {
     let config = (!init && !declared.is_empty())
         .then(|| {
             let names: Vec<&str> = declared.iter().map(|(name, _)| name.as_str()).collect();

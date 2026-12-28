@@ -49,8 +49,8 @@ Switches the working tree to another local branch from the graph, the sidebar or
   elsewhere first, then try again.*; and when `HEAD` has a folder of files there that is a repository of its own. The same check guards every checkout of a branch or commit,
   `git reset --keep` (a drop, Undo and Redo), the fast-forward of `branch.track-remote`, `git stash branch`
   (`stash.branch`, against the stash's parent), *Check Out Pull Request* (`pr.checkout`) and, inside the submodules,
-  every update of them (`submodule.update`). With `submodule.recurse` on git moves the submodules too, and what is in
-  them goes the same way: the check looks inside those that move (`submodule::refuse_what_a_recursive_move_deletes`;
+  every update of them (`submodule.update`). With `submodule.recurse` on git moves the submodules too, also one the
+  commit brings back over a folder left there with its repository (by a *Hard Reset*, a merge), and what is in them goes the same way: the check looks inside those that move (`submodule::refuse_what_a_recursive_move_deletes`;
   with the setting off, one read of it, in process). git also writes over the changes to tracked files in a submodule it
   moves, and in one inside a submodule it takes away, without a word: refused, with one `git status`, one `git ls-files
   -v` and one `git diff-tree` in each of those (a bisect too, for the commit git would pick): *Nothing was changed: 'lib/k'
@@ -75,7 +75,10 @@ Switches the working tree to another local branch from the graph, the sidebar or
   path git leaves the repository, and the checkout runs.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`, `branch.file-in-use`, `undo.undo`, `app.command-palette`.
-- **Tested by**: `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_refuses_to_write_over_an_untracked_file`,
+- **Tested by**: `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_changes_left_where_the_submodule_was`,
+  `submodules_keep_their_work.rs::branch_checkout__recurse_takes_back_a_clean_folder_and_leaves_a_clone_of_the_users`,
+  `submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_changes_left_in_a_nested_submodule`,
+  `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_refuses_to_write_over_an_untracked_file`,
   `sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_runs_over_a_file_with_the_same_content`,
   `sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_goes_back_to_a_submodule_still_on_disk`,
   `sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_refuses_to_write_into_a_nested_repository`,
@@ -122,6 +125,8 @@ Acceptance:
       progress first".
 - [ ] After the checkout, Undo (`Ctrl+Z`) brings back the branch checked out before.
 - [ ] A double-click on the chip of the branch checked out starts no git command.
+- [ ] With `submodule.recurse` on, a checkout that brings a submodule back over changes left in its folder is refused
+      and names the files.
 
 ### `branch.checkout-with-changes` — Check out or create a branch with uncommitted changes
 
