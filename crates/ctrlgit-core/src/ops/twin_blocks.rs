@@ -8,6 +8,7 @@
 
 use super::picked_lines::{Diff, Kind, own_apply, whole_patch};
 use super::preview::{MERGE_TREE_GIT, merge_tree};
+use super::working_tree_guard::{InPlace, in_place};
 use super::*;
 use crate::git::inproc;
 use std::collections::HashMap;
@@ -447,7 +448,8 @@ fn staged_and_not(root: &str) -> AppResult<StagedAndNot> {
             continue;
         };
         let name = String::from_utf8_lossy(path);
-        let there = || std::fs::symlink_metadata(Path::new(root).join(&*name)).is_ok();
+        // Not one seen through a link staged where its folder was: git takes the link away first.
+        let there = || in_place(Path::new(root), &name) == InPlace::There;
         if staged == b' ' || (not == b' ' && !(staged == b'D' && there())) {
             continue;
         }
@@ -575,8 +577,8 @@ pub(super) fn stash_staged(root: &str, message: Option<&str>) -> AppResult<Optio
     let twins = staged_twins(root, &both.changed)?;
     let stuck = staged_and_stuck(root, &both.all, &twins)?;
     let clash = twins.iter().filter(|file| file.left.is_none());
-    let clash: Vec<&String> = clash.map(|file| &file.path).chain(&stuck).collect();
-    if clash.is_empty() && twins.is_empty() {
+    let clash: Vec<&String> = clash.map(|file| &file.path).collect();
+    if stuck.is_empty() && twins.is_empty() {
         return Ok(None);
     }
     if !clash.is_empty() {
@@ -584,6 +586,13 @@ pub(super) fn stash_staged(root: &str, message: Option<&str>) -> AppResult<Optio
             "{NOTHING_DONE}: in {} the staged changes and the others touch the same lines, and git could \
              take the wrong ones away. Stage the rest of the file too, or stash all the changes.",
             super::working_tree_guard::quoted_names(&clash)
+        )));
+    }
+    if !stuck.is_empty() {
+        return Err(AppError::Refused(format!(
+            "{NOTHING_DONE}: git can't take the staged version of {} back from the files as they are now. \
+             Stage the rest too, unstage it, or stash all the changes.",
+            super::working_tree_guard::quoted_names(&stuck.iter().collect::<Vec<_>>())
         )));
     }
     let tree = git_exec(root, &["write-tree"])?.trim().to_string();

@@ -295,9 +295,6 @@ fn reset_hard__a_file_saved_meanwhile_goes_to_the_bin_too() {
     }
 }
 
-/// So with what is saved before the plan ends: a filter of the repository, which git runs on the file marked
-/// *Assume Unchanged* once everything else is read, saves it. Where the bin takes nothing too, and in a folder
-/// that stands where a file goes.
 /// A program that goes on writing a file (a log): the reset gave up with the other files in the bin, and out
 /// of the folder. The program may miss a look of the reset's, which then ends as any other: tried until it
 /// does not. On Unix alone, where that takes a few seconds: on Windows each try is slow, and most miss.
@@ -362,6 +359,9 @@ fn reset_beside_a_log() -> Option<String> {
     }
 }
 
+/// So with what is saved before the plan ends: a filter of the repository, which git runs on the file marked
+/// *Assume Unchanged* once everything else is read, saves it. Where the bin takes nothing too, and in a folder
+/// that stands where a file goes.
 #[test]
 fn reset_hard__a_file_saved_while_the_plan_reads_is_kept() {
     let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());

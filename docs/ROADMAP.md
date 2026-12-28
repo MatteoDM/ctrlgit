@@ -560,8 +560,8 @@ Tra parentesi, i client che ce l'hanno.
   perde, salvo dove è detto):
   - b3. *Discard All* dice «was saved while the discard ran» di un file che nessuno ha salvato, quando un `.gitattributes` nuovo ne cambia la lettura:
     il file resta com'è e un secondo *Discard All* lo pulisce. **Fatto quando** la frase dice che cosa è successo. **S–M**;
-  - b4. *Discard* e *Unstage* rifiutati su un ramo senza commit in due forme che git accetta (`HEAD` scritto da un altro programma senza a capo
-    finale; un ramo orfano con un suo registro). **Fatto quando** passano, e un `HEAD` tagliato resta rifiutato. **S**;
+  - b4. *Commit*, *Discard* e *Unstage* rifiutati su un ramo senza commit in tre forme che git accetta (`HEAD` scritto da un altro programma senza a capo
+    finale; un ramo orfano con un suo registro; `HEAD` su un nome fuori da `refs/heads/`). Il messaggio dice come uscirne. **Fatto quando** passano, e un `HEAD` tagliato resta rifiutato. **S**;
   - b5. *Restore* di più file in uno sparse checkout si ferma su uno fuori dalle cartelle già uguale alla versione scelta (c'era già). **Fatto
     quando** lo salta. **S**;
   - c3. con un filtro `clean` che scrive ogni volta byte diversi (una data), *Discard Hunk* è rifiutato a ogni clic con *changed since its
@@ -586,6 +586,10 @@ Tra parentesi, i client che ce l'hanno.
   - w1. con git 2.39.5 cadono due prove, uguali sulla 0.35.0: un merge rifiutato riporta all'ultimo commit la modifica di un file *Assume Unchanged*
     (`refused_merges.rs`, può **perdere lavoro**) e `reword_encodings.rs`. **Fatto quando** la causa è nota e le prove passano, o QA31 dice il
     limite. **S–M**;
+  - *Hard Reset* con il Cestino spento, accanto a un programma che scrive di continuo un file non tracciato lì, può fermarsi a metà con l'errore di git
+    (*File exists*, 1 volta su 12 in una prova): il nuovo tentativo c'è solo con il Cestino (letto: c'era già). **Fatto quando** riprova anche lì. **S**;
+  - *Stash Staged Changes Only* salva lo stash e poi fallisce con una cartella al posto di un file, tutta in stage, e con un nome non UTF-8 tolto dall'indice
+    (c'era già). **Fatto quando** lo fa, o è rifiutato prima. **S**;
   - un remoto che scarica anche tag o note, irraggiungibile, fa aspettare il doppio (due tentativi); uno che chiede ogni volta una risposta non toglie i rami
     spariti prima del fetch, e *Prune Stale Branches* li toglie. **Fatto quando** il primo passo non aggiunge attesa. **S–M**;
   - un doppio clic su un'etichetta del grafo entro 50 ms dall'arrivo del puntatore seleziona il commit e basta, dove nella 0.35 faceva il checkout: l'elenco

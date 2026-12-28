@@ -421,13 +421,13 @@ fn restore_unlocked(root: &str) -> AppResult<Restored> {
         let mut disk = Disk::new(top);
         // A file set aside by another run never comes back among the hooks: it is named instead.
         let hooks = match runs_of_this_process().remove(&run) {
-            true => None,
-            false => hooks_folder(root),
+            true => Vec::new(),
+            false => hooks_folders(root),
         };
         for path in paths {
             let aside = files.join(&path);
             let target = top.join(&path);
-            if hooks.as_ref().is_some_and(|hooks| is_below(hooks, &target)) {
+            if hooks.iter().any(|hooks| is_below(hooks, &target)) {
                 kept_all.hooks += 1;
                 kept.push(path);
             } else if std::fs::symlink_metadata(&target).is_ok() {
@@ -536,13 +536,34 @@ fn runs_of_this_process() -> MutexGuard<'static, HashSet<PathBuf>> {
     RUNS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The folder `core.hooksPath` names, from the top of the working tree when it is relative; `None` when
-/// it is not set: the hooks are then in the Git folder, where nothing is put back.
-fn hooks_folder(root: &str) -> Option<PathBuf> {
-    let set = git_exec(root, &["config", "--type=path", "--get", "core.hooksPath"]).ok()?;
-    let set = set.trim();
-    let set = set.strip_prefix(":(optional)").unwrap_or(set);
-    (!set.is_empty()).then(|| Path::new(root).join(set))
+/// The folder `core.hooksPath` names, from the top of the working tree when it is relative, and with husky
+/// 9 (`.husky/_`) the one above it, whose scripts its hooks run: at the top of the working tree, each hook's
+/// alone. None when it is not set: the hooks are then in the Git folder, where nothing is put back.
+fn hooks_folders(root: &str) -> Vec<PathBuf> {
+    let asked = |args: &[&str]| git_exec(root, args).map(|set| set.trim().to_string());
+    let named = asked(&["config", "--type=path", "--get", "core.hooksPath"]);
+    let named = match named {
+        Ok(set) if !set.is_empty() => Ok(set),
+        // Not set, or an optional folder (`:(optional)`) that is not there yet: git gives nothing for it.
+        _ => asked(&["config", "--get", "core.hooksPath"]),
+    };
+    let named = named.unwrap_or_default();
+    let set = named.strip_prefix(":(optional)").unwrap_or(&named);
+    if set.is_empty() {
+        return Vec::new();
+    }
+    let top = Path::new(root);
+    let folder = top.join(crate::ssh::expand_home(set));
+    let mut folders = vec![folder.clone()];
+    if folder.file_name().is_some_and(|name| name == "_")
+        && let Some(above) = folder.parent()
+    {
+        match is_below(above, top) {
+            false => folders.push(above.to_path_buf()),
+            true => folders.extend(crate::trust::HOOK_NAMES.iter().map(|hook| above.join(hook))),
+        }
+    }
+    folders
 }
 
 /// Whether `file` is, or is in, `folder`, neither of them there yet perhaps: the names on disk of what is

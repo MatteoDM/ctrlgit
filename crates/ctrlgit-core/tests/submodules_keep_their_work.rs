@@ -308,6 +308,45 @@ fn branch_checkout__recurse_refuses_nothing_git_leaves_alone() {
     );
 }
 
+/// A file where a tracked folder was, which its commit has no file for: git puts the folder back over it. In
+/// the submodule moved, and in the folder left where one was.
+#[test]
+fn branch_checkout__recurse_refuses_over_a_file_where_a_folder_of_the_submodule_was() {
+    for (ignored, left) in [(false, false), (true, false), (false, true), (true, true)] {
+        let case = format!("ignored: {ignored}, left: {left}");
+        let area = Area::new("in_its_place");
+        let top = with_submodules(&area.0);
+        let root = text(&top);
+        // `lib` with `dir/x` in both its commits.
+        for branch in ["main", "moved"] {
+            git(&top, &["checkout", "-q", branch]);
+            write(&top, "lib/dir/x", "x\n");
+            commit(&top.join("lib"), "dir");
+            commit(&top, "dir");
+        }
+        git(&top, &["checkout", "-q", "main"]);
+        if left {
+            let c0 = git(&top, &["rev-parse", "none"]);
+            ops::hard_reset(root, &c0).expect("reset, which moves no submodule");
+        }
+        std::fs::remove_dir_all(top.join("lib/dir")).expect("the folder, deleted");
+        write(&top, "lib/dir", WORK);
+        if ignored {
+            let exclude = git(
+                &top.join("lib"),
+                &["rev-parse", "--git-path", "info/exclude"],
+            );
+            write(&top.join("lib"), &exclude, "/dir\n");
+        }
+        let refused = ops::checkout(root, "moved").expect_err(&case).to_string();
+        assert!(
+            refused.contains("'lib/dir/x' is changed"),
+            "{case}: {refused}"
+        );
+        assert_eq!(read(&top, "lib/dir").as_deref(), Some(WORK), "{case}");
+    }
+}
+
 /// git moves the submodule over an untracked file its new commit has, without a word; one it ignores, or of
 /// another name, or with the same content, is not refused.
 #[test]

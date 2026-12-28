@@ -271,9 +271,11 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
   this is git version …". Before anything is done, when such a file's staged and other changes touch the same lines, or git
   can't take the staged version of it back:
   *Nothing was stashed: in '<path>' the staged changes and the others touch the same lines, and git could take the wrong
-  ones away. Stage the rest of the file too, or stash all the changes.*
+  ones away. Stage the rest of the file too, or stash all the changes.*, or *Nothing was stashed: git can't take the staged
+  version of '<path>' back from the files as they are now. Stage the rest too, unstage it, or stash all the changes.*
 - **Uses**: `stash.save`.
-- **Tested by**: `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_file_git_cannot_take_back_is_refused_before_anything`,
+- **Tested by**: `crates/ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_folder_moved_behind_a_link_is_gits_own_stash`,
+  `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__a_file_git_cannot_take_back_is_refused_before_anything`,
   `crates/ctrlgit-core/tests/named_like_head.rs::stash_save_staged__compare_show__bisect_view__read_head_as_the_commit`,
   `ctrlgit-core/tests/ops_workflows_e2e.rs::stash_operations_restore_drop_branch_and_clear` (the core
   call only: no test runs the menu entry or the palette command),

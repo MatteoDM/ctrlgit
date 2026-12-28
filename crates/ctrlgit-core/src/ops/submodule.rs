@@ -1,6 +1,6 @@
 //! Submodules.
 
-use super::working_tree_guard::SubmoduleUpdate;
+use super::working_tree_guard::{InPlace, SubmoduleUpdate, in_place};
 use super::*;
 use std::collections::HashMap;
 
@@ -303,11 +303,10 @@ impl<'a> Look<'a> {
         let mut changed: Vec<String> = listed
             .split('\0')
             .filter(|entry| {
-                // Deleted from the disk alone: there is nothing to write over, and git puts it back.
+                // Deleted from the disk alone: there is nothing to write over, and git puts it back. A file
+                // where its folder was is the user's, and nothing else here sees it.
                 let path = entry.strip_prefix(" D ");
-                !path.is_some_and(|path| {
-                    std::fs::symlink_metadata(Path::new(sub).join(path)).is_err()
-                })
+                !path.is_some_and(|path| in_place(Path::new(sub), path) == InPlace::Gone)
             })
             .filter_map(|entry| entry.get(3..))
             .map(str::to_string)

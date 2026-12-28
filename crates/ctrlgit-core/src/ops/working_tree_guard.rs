@@ -3978,6 +3978,33 @@ fn clean_reporting(
     Ok(removed)
 }
 
+/// What is on disk at `path`, a tracked file's, below `top`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum InPlace {
+    There,
+    /// Nothing is there: the file is deleted, or a folder it was in.
+    Gone,
+    /// A file or a link is where one of its folders was, or it can't be looked at.
+    Hidden,
+}
+
+/// [`InPlace`] of `path`, looked at from the top down: `lstat` of the whole path fails for a file where a
+/// folder was as for nothing at all, and goes through a link.
+pub(super) fn in_place(top: &Path, path: &str) -> InPlace {
+    let mut at = top.to_path_buf();
+    let mut parts = path.split('/').peekable();
+    while let Some(part) = parts.next() {
+        at.push(part);
+        match std::fs::symlink_metadata(&at) {
+            Ok(meta) if parts.peek().is_some() && !meta.is_dir() => return InPlace::Hidden,
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return InPlace::Gone,
+            Err(_) => return InPlace::Hidden,
+        }
+    }
+    InPlace::There
+}
+
 /// `'a', 'b'` for up to five names, then the first four "and N more": never "and 1 more", which
 /// takes the room of the name it hides (the 0.34 plan, phase 1c).
 pub(crate) fn quoted_names(list: &[&String]) -> String {

@@ -401,7 +401,13 @@ fn rebase_onto__files_set_aside_do_not_come_back_as_git_s_own_or_as_hooks() {
     assert_eq!(restored.put_back, 0);
     assert!(!me.join("store/extra").exists());
 
-    for folder in [".githooks", "./.githooks/", ".GitHooks"] {
+    // The last is git's of 2.52 and later, for a folder that may not be there.
+    for folder in [
+        ".githooks",
+        "./.githooks/",
+        ".GitHooks",
+        ":(optional).githooks",
+    ] {
         let (_area, me) = repository("aside_hooks");
         let root = me.to_str().unwrap();
         git(&me, &["config", "core.hooksPath", folder]);
@@ -415,6 +421,22 @@ fn rebase_onto__files_set_aside_do_not_come_back_as_git_s_own_or_as_hooks() {
         let said = restored.kept.expect("said");
         assert!(said.contains("'.githooks/pre-commit'"), "{said}");
         assert!(said.contains("Git would run them as hooks"), "{said}");
+    }
+
+    // husky's: the hooks in `_` run the scripts of the folder above.
+    for (folder, hook, other) in [
+        (".husky/_", ".husky/pre-commit", "husky/pre-commit"),
+        ("_", "pre-commit", "b.txt"),
+    ] {
+        let (_area, me) = repository("aside_husky");
+        let root = me.to_str().unwrap();
+        git(&me, &["config", "core.hooksPath", folder]);
+        let run = set_aside(&me, &[other, hook], &[other, hook]);
+        let restored = ctrlgit_core::restore_set_aside(root).unwrap();
+        assert_eq!(restored.put_back, 1, "{folder}");
+        assert!(me.join(other).is_file(), "{folder}");
+        assert!(!me.join(hook).exists(), "{folder}");
+        assert!(run.join("files").join(hook).is_file(), "{folder}");
     }
 }
 
