@@ -164,6 +164,9 @@ Quella domanda sul Kernel, per un commit del 2009, costa 2,8 s con il commit-gra
 
 **Windows** ha trovato subito una cosa che su Linux non si vede: il codice non compilava.
 
+**Suite** sul codice finale (`b155e162`, 28/12/2026): Linux 4 277 passati, 0 caduti, 57 ignorati; Windows 4 103 passati, 0 caduti, 58 ignorati; clippy pulito su tutti e due. **Non verificato**: macOS, dove la
+suite gira sulla CI dopo il push; la finestra vera su Windows. Su Linux la finestra vera è stata guardata prima delle correzioni delle letture, che hanno solo i test.
+
 **Resta fuori**, nel passo 2 della storia lunga in [`docs/ROADMAP.md`](../ROADMAP.md): quando la storia si muove la ricerca riparte da capo e l'elenco delle modifiche la aspetta; altri 500 trovati si cercano da capo; il commit
-sopra un oggetto mancante. Il pezzo di messaggio che dice perché una riga è stata trovata sta dopo il titolo: in una finestra stretta può non vedersi.
+sopra un oggetto mancante; due casi rari con *First-Parent*, trovati dall'ultima lettura, in cui il commit scelto fra i trovati perde la scelta. Il pezzo di messaggio che dice perché una riga è stata trovata sta dopo il titolo: in una finestra stretta può non vedersi.
 

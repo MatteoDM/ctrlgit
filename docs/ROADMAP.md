@@ -592,6 +592,12 @@ Tra parentesi, i client che ce l'hanno.
      - in fondo ai trovati, altri 500 si cercano da capo in tutta la storia. **Fatto quando** è una pagina (D22);
      - con un `git log` fermato da un oggetto mancante si perde anche il commit sopra il buco (git legge i genitori prima di
        scriverlo). **Fatto quando** la ricerca in process lo mostra, o la guida lo dice.
+     - con *First-Parent History* acceso, un commit di un ramo unito, scelto fra i trovati, può perdere la scelta anche se git
+       lo tiene ancora: chiudendo la ricerca e cambiando scheda prima che la storia sia tornata, o chiudendola con due commit
+       scelti e poi premendo F5. Nel primo caso, se il commit è stato tolto nel frattempo e restano righe da caricare, può
+       invece restare scelto finché `HEAD` non si muove. Trovato leggendo il codice, non riprodotto. Causa: l'elenco dei
+       trovati non segna le righe che il grafo non mostra (solo quelle trovate per hash), e il commit da raggiungere non segue
+       la scheda. **Fatto quando** lo segna o lo segue, con un test per ognuna delle due strade.
   2. **La ricerca in tutta la storia e il grafo a partire da un commit** (M; dopo il passo 1, di cui usa la regola).
      L'imbuto legge in process camminando la storia, dà i trovati a mano a mano, conta tutto e si ferma a una lettera nuova,
      alla chiusura o al cambio di scheda; git resta per *shallow*, grafts, replace, SHA-256, *reftable* e letture in process
