@@ -121,7 +121,8 @@ what no commit holds goes to the system's bin first.
   the user's). Failures: **Reset failed: <error>**.
 - **Settings**: `ctrlgit.confirm.hardReset`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard` (the same guard and bin), `undo.undo`, `reflog.show`, `sync.force-push`.
-- **Tested by**: `app/e2e_tests/rewrite.rs::e2e_hard_reset_is_cancelled_and_then_confirmed`,
+- **Tested by**: `crates/ctrlgit-core/tests/named_like_head.rs::reset_hard__goes_to_the_end_with_a_file_named_head`,
+  `app/e2e_tests/rewrite.rs::e2e_hard_reset_is_cancelled_and_then_confirmed`,
   `repository_gone.rs::reset_hard__a_repository_without_its_git_folder_is_refused`,
   `odd_names.rs::reset_hard__a_changed_file_with_a_name_not_utf8_is_refused`,
   `odd_names.rs::reset_hard__beside_a_file_with_a_name_not_utf8_nothing_goes_of_still_works`,

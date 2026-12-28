@@ -295,11 +295,11 @@ pub fn bisect_view(root: &str) -> AppResult<Option<BisectView>> {
     if bad.is_none() && good.is_empty() && skipped.is_empty() {
         return Ok(None);
     }
-    let current = log(root, &["-1", "HEAD"])?.into_iter().next();
+    let current = log(root, &["-1", "HEAD", "--"])?.into_iter().next();
 
     let (phase, rows, more) = match &bad {
         None => {
-            let picks = log(root, &[&format!("--max-count={PICK_LIMIT}"), "HEAD"])?;
+            let picks = log(root, &[&format!("--max-count={PICK_LIMIT}"), "HEAD", "--"])?;
             (
                 BisectPhase::NeedBad,
                 mark_all(picks, BisectMark::Pickable),

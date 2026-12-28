@@ -312,7 +312,7 @@ cherry-pick or revert it also ends that operation.
   changed one does not. To keep them, take the .gitignore back first.* (`WorkingTreePreview::no_longer_ignored`, for the
   other discards of files too; read in process, so not with `ctrlgit.git.inProcessReads` off).
 - **Plan**, the clean last, first or not at all as `changes.discard`:
-  `git -c core.quotePath=false reset --no-quiet HEAD`, `git checkout --no-recurse-submodules -- .`, `git clean -fd`
+  `git -c core.quotePath=false reset --no-quiet HEAD --`, `git checkout --no-recurse-submodules -- .`, `git clean -fd`
   (repositories kept out), then `git submodule update --checkout -- <paths>`; before the first commit
   `git read-tree --empty`. With the bin on, what is thrown away goes there first; what is saved meanwhile is looked for
   between the `reset` and the `checkout`, and left as saved (`changes.discard`).
@@ -345,7 +345,8 @@ cherry-pick or revert it also ends that operation.
   and is discarded as its unstaged change is.
 - **Settings**: `ctrlgit.confirm.discardAll`, `ctrlgit.discard.moveToTrash`.
 - **Uses**: `changes.discard`, `operation.abort`.
-- **Tested by**: `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::changes_discard_all__keeps_the_files_a_gitignore_not_committed_ignores`,
+- **Tested by**: `crates/ctrlgit-core/tests/named_like_head.rs::changes_discard_all__goes_to_the_end_with_a_file_named_head`,
+  `crates/ctrlgit-core/tests/discard_keeps_ignored.rs::changes_discard_all__keeps_the_files_a_gitignore_not_committed_ignores`,
   `discard_keeps_ignored.rs::changes_discard_all__names_what_the_changed_gitignore_no_longer_ignores`,
   `discard_keeps_ignored.rs::changes_discard_all__keeps_what_a_new_folder_ignores_by_itself`,
   `discard_keeps_ignored.rs::changes_discard_all__takes_what_leaves_the_index_with_the_reset`,
@@ -396,6 +397,7 @@ Acceptance:
 - [ ] With `.git/refs/heads/main` empty, *Discard all changes* is refused naming the file and the commit to write in it,
       no file, index entry or bin changed; once written, it works. Before the first commit, on an orphan branch, with
       `HEAD` detached, with refs only in `packed-refs`, with reftable and in a linked worktree it runs.
+- [ ] With a file named `HEAD` at the top of the repository, or a folder `head` on Windows, it goes to the end.
 
 ### `changes.stage-lines` — Stage or unstage selected lines and hunks
 

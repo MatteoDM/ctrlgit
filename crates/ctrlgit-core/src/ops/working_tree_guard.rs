@@ -6320,6 +6320,7 @@ impl Guard<'_> {
                     "--ignore-submodules=all",
                     "--ita-visible-in-index",
                     base,
+                    "--",
                 ],
             )
         };

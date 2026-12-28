@@ -264,7 +264,8 @@ Sets aside only what is staged, leaving the unstaged changes and the untracked f
   *Nothing was stashed: in '<path>' the staged changes and the others touch the same lines, and git could take the wrong
   ones away. Stage the rest of the file too, or stash all the changes.*
 - **Uses**: `stash.save`.
-- **Tested by**: `ctrlgit-core/tests/ops_workflows_e2e.rs::stash_operations_restore_drop_branch_and_clear` (the core
+- **Tested by**: `crates/ctrlgit-core/tests/named_like_head.rs::stash_save_staged__compare_show__bisect_view__read_head_as_the_commit`,
+  `ctrlgit-core/tests/ops_workflows_e2e.rs::stash_operations_restore_drop_branch_and_clear` (the core
   call only: no test runs the menu entry or the palette command),
   `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__the_same_line_elsewhere_stays`,
   `ctrlgit-core/tests/twin_blocks.rs::stash_save_staged__changes_that_clash_are_refused_before_anything`,

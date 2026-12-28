@@ -22,7 +22,7 @@ entry that action left, and refuses anything it cannot put back exactly.
 - **Offered when**: a repository is open. The key acts only when no text field has the keyboard and no dialog, menu
   or palette is open.
 - **Asks**: nothing.
-- **Reads**: `git reflog -n 50 --format=%H%x00%gs HEAD`: the last entry that moved `HEAD`, passing over a `reset:
+- **Reads**: `git reflog -n 50 --format=%H%x00%gs HEAD --`: the last entry that moved `HEAD`, passing over a `reset:
   moving to HEAD` whose older entry is on the same commit (a stash, **Unstage All**, **Discard All**, which change
   only files). Whether an operation or a bisect is in progress (the Git directory). For a commit, whether it is on a
   remote branch (`git branch -r --contains <commit> --format=%(refname:short)`). For a drop, the branch's reflog
@@ -76,7 +76,8 @@ entry that action left, and refuses anything it cannot put back exactly.
   repository is (a gitlink's folder now): *Undo failed: 'a/' is a Git repository where '<commit>' has a file: …*,
   as `branch.checkout` refuses it, before anything moves.
 - **Uses**: `reflog.show`, `sync.force-push`, `rebase.drop-commits`, `reset.to-commit`.
-- **Tested by**: `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::undo_undo__of_a_reset_in_a_sparse_checkout_keeps_what_was_written_since`,
+- **Tested by**: `crates/ctrlgit-core/tests/named_like_head.rs::undo_undo__undo_redo__find_the_last_action_with_a_file_named_head`,
+  `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::undo_undo__of_a_reset_in_a_sparse_checkout_keeps_what_was_written_since`,
   `crates/ctrlgit-core/tests/checkout_refusals.rs::undo_undo__a_checkout_from_a_branch_deleted_since_keeps_the_folder_of_its_name`,
   `checkout_refusals.rs::undo_undo__a_checkout_from_a_commit_and_the_redo_of_a_tag_still_work`,
   `tests/ops_workflows_e2e.rs::undo_of_a_commit_keeps_the_staging_area`,
@@ -159,7 +160,8 @@ moved `HEAD`.
   (…)*; a commit or reset with files in conflict: *Some files are in conflict: resolve them (or discard them) first,
   then Redo.*
 - **Uses**: `undo.undo`.
-- **Tested by**: `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::undo_redo__of_a_checkout_in_a_sparse_checkout_keeps_an_untracked_file`,
+- **Tested by**: `crates/ctrlgit-core/tests/named_like_head.rs::undo_undo__undo_redo__find_the_last_action_with_a_file_named_head`,
+  `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::undo_redo__of_a_checkout_in_a_sparse_checkout_keeps_an_untracked_file`,
   `crates/ctrlgit-core/tests/checkout_refusals.rs::undo_redo__a_checkout_to_a_branch_deleted_since_keeps_the_folder_of_its_name`,
   `tests/ops_workflows_e2e.rs::redo_restores_what_undo_reverted`,
   `tests/drop_commits.rs::undo_puts_the_dropped_commits_back_and_redo_drops_them_again`,

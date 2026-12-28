@@ -216,6 +216,9 @@ and stops if the section is missing.
   neither file was on disk and the next commit deleted it. The stash brings the rename back.
 - **Cancel** of a clone takes away only what Git wrote: a file you put in the folder meanwhile stays, and the message names it.
 - **Add to .gitignore** and **Track with Git LFS** keep the other lines of the file when a sparse checkout left it out of the disk.
+- **A file named `HEAD` at the top of a repository, or on Windows and macOS a folder named `head`,** no longer stops *Discard all
+  changes*, *Hard Reset*, *Undo*, *Redo*, *Drop Commit*, *Stash Staged Changes Only* and a comparison with `HEAD`: Git asked which of
+  the two was meant.
 - **Add to .gitignore** refuses a `.gitignore` that is a link, which Git does not follow: the pattern went into the file it leads
   to, and nothing was ignored.
 - **What CtrlGit reads in a repository's Git directory is checked before it is used**: a value that neither Git nor CtrlGit writes

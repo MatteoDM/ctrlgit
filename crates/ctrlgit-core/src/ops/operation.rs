@@ -1720,7 +1720,7 @@ fn amend_message_at_an_edit_stop(
     // 0.34, minor 8).
     let own = git_exec(
         root,
-        &["log", "-1", "--encoding=UTF-8", "--format=%B", "HEAD"],
+        &["log", "-1", "--encoding=UTF-8", "--format=%B", "HEAD", "--"],
     )?;
     if own.trim() == message.trim() {
         return Ok(());
@@ -1753,9 +1753,12 @@ fn amend_message_at_an_edit_stop(
     // `--committer-date-is-author-date`: the commit's author date as its committer date too.
     let author_date;
     if rebase_dir.join("cdate_is_adate").exists() {
-        author_date = git_exec(root, &["log", "-1", "--format=%ad", "--date=raw", "HEAD"])?
-            .trim()
-            .to_string();
+        author_date = git_exec(
+            root,
+            &["log", "-1", "--format=%ad", "--date=raw", "HEAD", "--"],
+        )?
+        .trim()
+        .to_string();
         env.push(("GIT_COMMITTER_DATE", &author_date));
     }
     // A hook that refuses it is told as a refused continue, which the hook's note knows

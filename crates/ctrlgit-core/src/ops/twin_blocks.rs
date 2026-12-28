@@ -531,7 +531,14 @@ pub(super) fn stash_staged(root: &str, message: Option<&str>) -> AppResult<Optio
 
     let head = git_exec(
         root,
-        &["log", "-1", "--no-show-signature", "--format=%h %s", "HEAD"],
+        &[
+            "log",
+            "-1",
+            "--no-show-signature",
+            "--format=%h %s",
+            "HEAD",
+            "--",
+        ],
     )?;
     let branch = git_exec(root, &["symbolic-ref", "-q", "--short", "HEAD"])
         .map(|branch| branch.trim().to_string())

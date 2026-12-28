@@ -697,6 +697,7 @@ pub(crate) fn failed_reword(root: &str, rebase_dir: &Path) -> Option<(String, Pa
             "--format=%an%x00%ae%x00%ad%x00%B%x1e",
             "HEAD",
             picked,
+            "--",
         ],
     )
     .ok()?;
@@ -863,7 +864,7 @@ pub fn drop_plan(root: &str, hashes: &[String]) -> AppResult<DropPlan> {
     for chunk in selected.chunks(COMMITS_PER_COMMAND) {
         let mut off = vec!["rev-list"];
         off.extend(chunk.iter().map(String::as_str));
-        off.extend(["--not", "HEAD"]);
+        off.extend(["--not", "HEAD", "--"]);
         let off_branch = git_exec(root, &off)?;
         if let Some(hash) = off_branch
             .lines()

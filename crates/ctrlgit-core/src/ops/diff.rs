@@ -609,6 +609,7 @@ pub fn get_compare_diff(root: &str, base: &str, target: &str) -> AppResult<Strin
             "--no-color",
             base,
             target,
+            "--",
         ],
     )?;
     Ok(output)
@@ -702,7 +703,7 @@ fn compare_files(root: &str, base: &str, target: &str) -> AppResult<Vec<FileChan
         return Ok(files);
     }
     let mode = inproc_cache::read_mode();
-    let output = git_exec(root, &["diff", "--name-status", "-z", base, target])?;
+    let output = git_exec(root, &["diff", "--name-status", "-z", base, target, "--"])?;
     let files = parse_diff_stat(&output);
     inproc_cache::put_compare_files(root, mode, base, target, &files);
     Ok(files)

@@ -28,7 +28,7 @@ fn last_head_action(root: &str) -> (String, usize) {
     let count = HEAD_ACTIONS_READ.to_string();
     let log = git_exec(
         root,
-        &["reflog", "-n", &count, "--format=%H%x00%gs", "HEAD"],
+        &["reflog", "-n", &count, "--format=%H%x00%gs", "HEAD", "--"],
     )
     .unwrap_or_default();
     let entries: Vec<(&str, &str)> = log
@@ -541,6 +541,7 @@ impl HeadMove {
                 "--ignore-submodules=none",
                 before,
                 "HEAD",
+                "--",
             ],
         )?);
         let staged = names(git_exec(
@@ -622,6 +623,7 @@ impl HeadMove {
                         "--ignore-submodules=none",
                         &before,
                         "HEAD",
+                        "--",
                     ],
                 )?;
                 if !changed.is_empty() {
@@ -661,6 +663,7 @@ impl HeadMove {
                         "--date=unix",
                         "--format=%H%x00%gs%x00%gd",
                         "HEAD",
+                        "--",
                     ],
                 )?;
                 let when = reflog_entries(&when).last().map_or(0, |entry| entry.2);
