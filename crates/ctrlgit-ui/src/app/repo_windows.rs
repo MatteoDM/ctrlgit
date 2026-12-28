@@ -303,6 +303,7 @@ impl CtrlGitApp {
             graph_search_ahead: _,
             graph_rows_epoch: _,
             graph_search_focus: _,
+            graph_funnel: _,
             muted_branches: _,
             muted_tags: _,
             muted_stashes: _,

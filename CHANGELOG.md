@@ -23,13 +23,36 @@ and stops if the section is missing.
 - **Update a submodule** waits too while a merge or a rebase is stopped inside it: it was forgotten, and *Continue* in the
   submodule then took commits off its branch.
 
+- **The funnel of the graph's search finds more**: every word in any order, as *Find* does. `usb fix` was looked for as that
+  phrase; for the phrase, write it in quotes: `"usb fix"`. A hash counts only from its start and from 4 characters, so
+  `add` or `123` no longer light up commits with those letters inside their hash.
+- **`Enter` with the funnel on goes to the next commit found.** It searched again. The search starts when you pause typing,
+  and a new letter, `Esc` or another tab stops the one running.
+
 ### Added
+- **Search the whole history**, beside a *Find* that found nothing, and *View: Search the Whole History* in the palette.
 - **A note above the graph when a pull or a merge that was stopped left your uncommitted changes aside**, in no list: one of
   a terminal's, or CtrlGit closed during one. **Put Them in the Stash List** brings them where you can apply them.
 - **Commit staged changes, stay here**, in the panel of a rebase stopped at an *Edit*: the way to split a commit without a
   terminal. *Continue Rebase* said it would commit those changes, then Git refused.
 
 ### Fixed
+- **The search of the graph no longer gives a wrong answer without a word.**
+  - *Find* said *No results* for a commit further down. It now says *None in 1000 loaded*, and offers to search the rest.
+  - The funnel with `author:`, `since:` or `regex:` looked only at the newest 2 050 commits. It now goes through the whole
+    history, and in the rest of the message too.
+  - `since:` and `until:` took the commit's date, and missed commits after one with a wrong clock. They take the author's,
+    the one in the column.
+  - `since:20260101`, `since:yesterday`, `regex:[` or `author:` just typed found every commit, or none. What is wrong is now
+    said, and nothing moves.
+  - `regex:\S` meant `\s` in *Find*; `/fix bug/` was cut at the space; a phrase in quotes found nothing in the funnel.
+  - With a `.mailmap`, `author:` lost the commits of the other name. Both names are found.
+  - The funnel found the tips of hidden branches by name, and depended on the system's language for accents.
+  - When Git fails halfway, what it found stays and the failure is said. It showed *0*.
+- **With the funnel on, a stage or a refresh no longer closes the diff you have open**, or goes back to the first commit
+  found. Closing the search stays on the commit you chose and scrolls to it; it could end on another one.
+- **The guide and Settings no longer say that the graph uses Git's commit-graph file.** `git log` and a file's history do;
+  the graph reads the commits themselves.
 - **A branch that can't be read no longer counts as one with no commit.** With the file of the branch (or `packed-refs`)
   left empty or damaged by a power cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage* and *Hard
   Reset* are now refused before anything is touched, and say which file it is and the commit to write in it.

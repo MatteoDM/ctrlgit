@@ -363,6 +363,9 @@ Searches the text of every file as one commit has it (`git grep`) and shows the 
   `crates/ctrlgit-ui/src/modals/code_search.rs::tests::the_window_draws_only_the_lines_in_view_however_many_were_found`,
   `modals/code_search.rs::tests::the_file_of_a_hit_opens_with_the_match_selected`,
   `crates/ctrlgit-ui/src/app/e2e_tests/graph.rs::e2e_search_code_finds_the_lines_of_a_commit_from_the_palette_and_the_commit_menu`.
+- **Differs**: from the palette, with a commit selected that is not among the loaded rows (from the reflog, a file's
+  history), `code_search_target` (`app/code_search.rs`) searches `HEAD` instead; only the window's title names the
+  commit searched.
 
 Acceptance:
 

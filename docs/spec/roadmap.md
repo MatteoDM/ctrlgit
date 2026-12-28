@@ -128,22 +128,23 @@ their counts and a benchmark that fails over their time; RS4 and RS5 are removed
 ### Features
 
 1. [`repo.open`](features/repo.md#repoopen--open-a-repository) — Open a repository.
-2. [`graph.load-more`](features/graph.md#graphload-more--load-more-history) — Load more history.
-3. [`diff.file-view`](features/diff.md#difffile-view--show-a-file) — Show a file.
-4. [`history.blame`](features/history.md#historyblame--blame) — Blame.
-5. [`conflict.save`](features/conflict.md#conflictsave--save-the-output-and-mark-the-file-resolved) — Save the Output and mark the file resolved.
-6. [`conflict.mark-resolved`](features/conflict.md#conflictmark-resolved--mark-files-resolved-as-they-are-on-disk) — Mark files resolved as they are on disk.
-7. [`conflict.open-in-merge-tool`](features/conflict.md#conflictopen-in-merge-tool--open-a-conflict-in-the-external-merge-tool) — Open a conflict in the external merge tool.
-8. [`operation.panel`](features/operation.md#operationpanel--operation-panel) — Operation panel.
-9. [`conflict.rerere-run`](features/conflict.md#conflictrerere-run--apply-the-recorded-resolutions) — Apply the recorded resolutions.
-10. [`rebase.update-refs`](features/rebase.md#rebaseupdate-refs--choose-whether-a-rebase-moves-the-stacked-branches) — Choose whether a rebase moves the stacked branches.
-11. [`submodule.push-first`](features/submodule.md#submodulepush-first--push-the-submodule-commits-a-push-records) — Push the submodule commits a push records.
-12. [`settings.autocrlf`](features/settings.md#settingsautocrlf--gits-line-ending-conversion) — Git's line ending conversion.
-13. [`settings.open`](features/settings.md#settingsopen--the-settings-page) — The Settings page.
-14. [`ai.commit-message`](features/ai.md#aicommit-message--generate-a-commit-message-with-ai) — Generate a commit message with AI.
+2. [`diff.file-view`](features/diff.md#difffile-view--show-a-file) — Show a file.
+3. [`history.blame`](features/history.md#historyblame--blame) — Blame.
+4. [`conflict.save`](features/conflict.md#conflictsave--save-the-output-and-mark-the-file-resolved) — Save the Output and mark the file resolved.
+5. [`conflict.mark-resolved`](features/conflict.md#conflictmark-resolved--mark-files-resolved-as-they-are-on-disk) — Mark files resolved as they are on disk.
+6. [`conflict.open-in-merge-tool`](features/conflict.md#conflictopen-in-merge-tool--open-a-conflict-in-the-external-merge-tool) — Open a conflict in the external merge tool.
+7. [`operation.panel`](features/operation.md#operationpanel--operation-panel) — Operation panel.
+8. [`conflict.rerere-run`](features/conflict.md#conflictrerere-run--apply-the-recorded-resolutions) — Apply the recorded resolutions.
+9. [`rebase.update-refs`](features/rebase.md#rebaseupdate-refs--choose-whether-a-rebase-moves-the-stacked-branches) — Choose whether a rebase moves the stacked branches.
+10. [`submodule.push-first`](features/submodule.md#submodulepush-first--push-the-submodule-commits-a-push-records) — Push the submodule commits a push records.
+11. [`settings.autocrlf`](features/settings.md#settingsautocrlf--gits-line-ending-conversion) — Git's line ending conversion.
+12. [`settings.open`](features/settings.md#settingsopen--the-settings-page) — The Settings page.
+13. [`ai.commit-message`](features/ai.md#aicommit-message--generate-a-commit-message-with-ai) — Generate a commit message with AI.
 
 ### Beyond the cards
 
+- `graph.load-more`, the fourteenth card, was done here too; it differs again, on another point, and is in
+  [M7](#m7--the-graph-reaches-every-commit).
 - **Quality**: QA15–QA19 of [quality.md](quality.md) get a test that fails above their budget.
 - **Risks**: RS4, RS5, RS14 (the budgets).
 - **Numbers**: each change reports before/after numbers, as the `performance` skill asks.
@@ -272,6 +273,22 @@ kept each file's line endings as the guide says. The three patch cards were done
       `diff_edit_file__a_save_keeps_the_file_s_line_endings_whatever_the_setting`,
       `history_line_history__lines_selected_in_a_commit_s_file_view_list_their_commits`,
       `history_files_tab__a_commit_or_checkout_that_adds_or_removes_files_is_listed`).
+
+## M7 — The graph reaches every commit
+
+**Goal**: a commit chosen anywhere is reached in the graph, and an action on it is on that commit, loaded or not.
+**Depends on**: step 2 of *La storia lunga* in [`docs/ROADMAP.md`](../ROADMAP.md) (the graph from one commit down).
+**Status**: planned, for 0.37 with that step. Found by the analysis of the long history (2026-12-23, defects D1 and D12).
+
+### Features
+
+1. [`graph.load-more`](features/graph.md#graphload-more--load-more-history) — Load more history.
+2. [`history.search-code`](features/history.md#historysearch-code--search-code-at-a-commit) — Search code at a commit.
+
+### Exit criteria
+
+- [ ] *Show in Graph* from a file's history and from *Range-Diff* brings the graph to a commit not loaded, each tested.
+- [ ] *Search Code* from the palette searches the commit selected when it is not loaded, tested.
 
 ## Not planned
 

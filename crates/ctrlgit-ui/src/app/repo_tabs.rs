@@ -1029,12 +1029,17 @@ impl CtrlGitApp {
                 .as_ref()
                 .and_then(|repo| self.graph_state.top_row(repo)),
         };
+        // What its rows say of the commit selected is noted before they go, too.
+        self.note_the_commit_shown();
         // Keep the repository being left, unfiltered and at the default depth, for a quick return.
         let initial_limit = self.config.initial_load_commits as usize;
         let previous_state = self.repo_state.take();
         let previous_cursor = self.refresh_cursor.take();
         if let (Some(state), Some(cursor)) = (previous_state, previous_cursor) {
-            let unfiltered = self.history_filter().is_none() && self.solo_ref.is_none();
+            // Nor rows still filtered, when the search was closed just before.
+            let unfiltered = self.history_filter().is_none()
+                && state.filter.is_none()
+                && self.solo_ref.is_none();
             if unfiltered && self.commit_limit == initial_limit && self.repo_root != path {
                 self.repo_cache
                     .retain(|cached| cached.root != self.repo_root);
@@ -1182,6 +1187,7 @@ impl CtrlGitApp {
         self.restore_selection(selection);
 
         // Invalidate previous in-flight refreshes
+        self.stop_the_search_running();
         self.refresh_epoch += 1;
         let epoch = self.refresh_epoch;
         if blank {
@@ -1238,24 +1244,23 @@ impl CtrlGitApp {
             let config = self.config.clone();
             let refresh_tx = self.refresh_tx.clone();
             let filter = self.history_filter();
+            let (stop, _) = self.search_to_run(filter.as_ref(), scope.as_ref(), false);
 
             std::thread::Builder::new()
                 .name("ctrlgit-bg-refresh".into())
                 .spawn(move || {
-                    let res = repo_work::run_caught(|| {
-                        refresh_repo_state(
-                            &root,
-                            limit,
-                            filter.as_ref(),
-                            scope.as_ref(),
-                            &config,
-                            None,
-                        )
-                        .ok()
-                    })
-                    .ok()
-                    .flatten();
-                    let ahead = super::refresh::read_ahead(&res, None, None);
+                    let asked = super::refresh::AskedOfTheRefresh {
+                        limit,
+                        filter,
+                        scope,
+                        config,
+                        cursor: None,
+                        known: None,
+                        stop,
+                        shown: None,
+                        search: None,
+                    };
+                    let (res, ahead) = asked.read(&root);
                     let _ = refresh_tx.send((epoch, root, res, true, ahead));
                 })
                 .ok();

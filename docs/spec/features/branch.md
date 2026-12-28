@@ -689,7 +689,9 @@ Moves a branch forward to a commit or another branch it is behind, without a mer
 - **Commands**: `PaletteCommand::FastForwardToUpstream` (*Git: Fast-forward Branch to Its Upstream…*, second step
   *Fast-forward branch to its upstream (no checkout)*: the local branches behind their upstream, each with *<n> behind
   '<origin/b>'*).
-- **Offered when**: the branch is behind the target (an ancestor of it); hidden otherwise. To its upstream: behind it
+- **Offered when**: the branch is behind the target (an ancestor of it), or the loaded commits do not tell: git then
+  refuses what cannot be fast-forwarded, and hiding it would take a valid action away. Hidden when the loaded commits
+  tell that it is not behind. To its upstream: behind it
   with no commit of its own, as the last refresh counted (no git), the upstream not gone, the branch not checked out
   in another worktree, and during an operation neither the branch checked out nor the branch being rebased; else the
   command is dimmed with *No branch is behind its upstream without commits of its own: Fetch first*; in a repository

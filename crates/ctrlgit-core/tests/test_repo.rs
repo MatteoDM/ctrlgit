@@ -117,6 +117,7 @@ fn test_search_filter_branch_and_message() {
     // Search for the message text "main"
     let filter = ctrlgit_core::types::Filter::Message {
         query: "main".to_string(),
+        path: None,
     };
     let state = assemble_repo_state(root_str, 10, Some(&filter), None, &config)
         .expect("should assemble state with message search");
@@ -130,6 +131,7 @@ fn test_search_filter_branch_and_message() {
     let sha_prefix = &first_sha[..6];
     let filter_sha = ctrlgit_core::types::Filter::Message {
         query: sha_prefix.to_string(),
+        path: None,
     };
     let state_sha = assemble_repo_state(root_str, 10, Some(&filter_sha), None, &config)
         .expect("should assemble state with SHA search");
@@ -145,6 +147,7 @@ fn test_search_filter_branch_and_message() {
     let author = &state.rows[0].author;
     let filter_author = ctrlgit_core::types::Filter::Message {
         query: author.to_string(),
+        path: None,
     };
     let state_author = assemble_repo_state(root_str, 10, Some(&filter_author), None, &config)
         .expect("should assemble state with author search");
@@ -335,6 +338,7 @@ fn searching_commits_matches_the_text_not_a_pattern() {
     let subjects = |query: &str| -> Vec<String> {
         let filter = ctrlgit_core::types::Filter::Message {
             query: query.to_string(),
+            path: None,
         };
         let state =
             assemble_repo_state(root_str, 10, Some(&filter), None, &config).expect("search");
@@ -925,25 +929,21 @@ fn test_commit_search_query_quoted_and_rerere_and_gpgsign_config() {
     let q = ctrlgit_core::CommitSearchQuery::parse(
         r#"author:"John Doe" after:2026-01-01 before:2026-12-31 regex:"^feat\(auth\):" "exact phrase""#,
     );
-    assert_eq!(q.authors, vec!["john doe"]);
-    assert!(q.since_ts.is_some());
-    assert!(q.until_ts.is_some());
-    assert_eq!(q.regexes.len(), 1);
-    assert_eq!(q.plain_terms, vec!["exact phrase"]);
-    assert!(q.matches(
-        "abcdef123456",
-        "feat(auth): support exact phrase login",
-        "John Doe",
-        "john@example.com",
-        1775000000, // 2026-04-01
-    ));
-    assert!(!q.matches(
-        "abcdef123456",
-        "feat(auth): support exact phrase login",
-        "Jane Roe",
-        "jane@example.com",
-        1775000000,
-    ));
+    assert_eq!(q.problem(), None);
+    let commit = ctrlgit_core::commit_search::SearchedCommit {
+        hash: "abcdef123456",
+        subject: "feat(auth): support exact phrase login",
+        author: "John Doe",
+        email: "john@example.com",
+        date: 1775000000, // 2026-04-01
+        ..Default::default()
+    };
+    assert!(q.matches(&commit));
+    assert!(!q.matches(&ctrlgit_core::commit_search::SearchedCommit {
+        author: "Jane Roe",
+        email: "jane@example.com",
+        ..commit
+    }));
 
     let unique = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -902,6 +902,8 @@ pub fn identity_output(root: &str) -> InprocResult<String> {
         "core.commentchar",
         "core.commentstring",
         "core.hookspath",
+        "mailmap.blob",
+        "mailmap.file",
     ] {
         if let Some(value) = config.string(key) {
             out.push_str(&format!("{key} {value}\n"));

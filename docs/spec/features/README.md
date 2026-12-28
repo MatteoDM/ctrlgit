@@ -247,7 +247,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`graph.columns`](graph.md#graphcolumns--columns-and-splitters) | Columns and splitters | View | — | Documented |
 | [`graph.lane-scroll`](graph.md#graphlane-scroll--scroll-the-lanes-sideways) | Scroll the lanes sideways | View | — | Documented |
 | [`graph.avatars`](graph.md#graphavatars--author-avatars-in-the-graph) | Author avatars in the graph | View | — | Documented |
-| [`graph.load-more`](graph.md#graphload-more--load-more-history) | Load more history | Read | M3 | Documented |
+| [`graph.load-more`](graph.md#graphload-more--load-more-history) | Load more history | Read | M7 | Differs |
 | [`graph.find`](graph.md#graphfind--find-commits-in-the-graph) | Find commits in the graph | View | — | Documented |
 | [`graph.filter-search`](graph.md#graphfilter-search--show-only-the-matching-commits) | Show only the matching commits | Read | — | Documented |
 | [`graph.path-filter`](graph.md#graphpath-filter--filter-the-graph-by-a-path) | Filter the graph by a path | View | — | Documented |
@@ -267,7 +267,7 @@ earns it, and run the script again after adding or renaming a card; the statuses
 | [`history.blame-age`](history.md#historyblame-age--blame-age-colours) | Blame age colours | Derivation | — | Documented |
 | [`history.file-as-committed`](history.md#historyfile-as-committed--the-file-as-a-commit-has-it) | The file as a commit has it | View | M4 | Differs |
 | [`history.files-tab`](history.md#historyfiles-tab--the-files-tab) | The Files tab | View | M6 | Documented |
-| [`history.search-code`](history.md#historysearch-code--search-code-at-a-commit) | Search code at a commit | View | — | Documented |
+| [`history.search-code`](history.md#historysearch-code--search-code-at-a-commit) | Search code at a commit | View | M7 | Differs |
 
 ## Git hooks
 

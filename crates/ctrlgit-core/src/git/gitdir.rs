@@ -484,6 +484,16 @@ pub fn common_dir_unread(git_dir: &Path) -> bool {
     probe(|| commondir.exists()) && probe(|| read_small_text(&commondir)).is_none()
 }
 
+/// The sizes and times of the files that change the parents git sees: where a shallow clone ends,
+/// and the old `info/grafts`.
+pub(crate) fn cuts_stamp(root: &Path) -> Option<[Option<(u64, Option<SystemTime>)>; 2]> {
+    let common = resolve_git_dirs(root)?.common_dir;
+    Some(["shallow", "info/grafts"].map(|file| {
+        let meta = std::fs::metadata(common.join(file)).ok()?;
+        Some((meta.len(), meta.modified().ok()))
+    }))
+}
+
 /// Hashes everything that changes when history or refs change: `HEAD`, every loose ref,
 /// `packed-refs`, the stash reflog, the repository config and the cached remote tag list. Loose refs and the other
 /// files contribute their size and modification time, so no file is read except `HEAD`.

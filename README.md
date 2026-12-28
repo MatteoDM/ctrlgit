@@ -106,7 +106,7 @@ CtrlGit delivers an intuitive commit graph, interactive visual diffs with line-l
 
 ### 🗂️ Workbench Layout & Navigation
 - **Graph view and navigation**:
-  - **Find in Graph**: Search (`Ctrl + F`) highlights the loaded commits whose subject, author or hash match and steps through them; its funnel shows only the matching commits of the whole history.
+  - **Find in Graph**: Search (`Ctrl + F`) highlights the loaded commits whose subject, author, email or hash match, says when it looked only in those, and steps through them; its funnel shows only the matching commits of the whole history, messages and branch names included.
   - **Solo Branch View**: shows only the history of one branch and its counterpart (a local branch's upstream, or the local branches that track a remote branch), from *Solo Branch '<name>' in Graph* in its menu.
   - **Range-Diff**: a branch against its previous version or its remote after a rebase or a force push, commit by commit (`git range-diff`), from the branch's menu or the palette.
   - **History of Lines**: the commits that changed the lines selected in a diff, a committed file or the blame (`git log -L`), each with the diff of just those lines.

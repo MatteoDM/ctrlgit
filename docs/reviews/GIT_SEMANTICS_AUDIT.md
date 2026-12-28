@@ -2808,3 +2808,21 @@ commit con un genitore che il clone non ha, e il ramo non si leggeva più.
 **Regola**: «senza genitori» si dice di un commit solo se non è fra quelli di `shallow`, o se il suo oggetto non ne ha.
 
 Test: `tests/shallow_cut.rs`.
+
+### 77. La ricerca dei commit non è `git log --grep` (passo 6 della 0.36, 28/12/2026)
+
+**git**: `--grep=usb fix` cerca la frase, riga per riga; `--grep` e `--author` insieme vogliono tutti e due, e non c'è modo di chiedere
+«uno o l'altro». Con `-i` le maiuscole accentate valgono solo se la lingua di sistema è UTF-8. `--author` guarda il nome del `.mailmap`, non
+quello del commit. `--since` usa la data di commit e si ferma al primo commit vecchio, anche se sotto ce ne sono di nuovi. Con un commit
+mancante esce con 128 dopo i primi trovati, e perde anche il commit **sopra** il buco: legge i genitori prima di scriverlo.
+
+**CtrlGit, prima**: due `git log` (`--grep`, `--author`) senza filtri; con un filtro, i 2 050 commit più recenti confrontati dopo. Un errore di
+git diventava *0*.
+
+**Ora**: git elenca tutti i commit con il messaggio, e la domanda si confronta in un posto solo (`commit_search.rs`), lo stesso di *Find*:
+ogni parola in qualunque ordine, la data d'autore, i due nomi, le lettere piegate da CtrlGit. Le espressioni guardano una riga per volta, come git.
+
+**Regola**: dove la domanda è la stessa (una parola in ASCII, un'espressione) la risposta è quella di git, e un test a casi generati lo
+controlla. Dove git la leggerebbe in un altro modo, lo dice la guida.
+
+Test: `tests/commit_search.rs`.

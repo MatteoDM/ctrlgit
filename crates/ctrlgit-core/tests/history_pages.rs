@@ -375,6 +375,7 @@ fn a_first_parent_history_gives_git_log_first_parent_and_its_pages_the_full_read
         // A message search lists what it finds in the whole history.
         let search = Filter::Message {
             query: "feature/a 2".to_string(),
+            path: None,
         };
         let found = full_read_with(&repo, 1000, Some(&search), Some(&Scope::Current), &config);
         assert!(!found.first_parent);
@@ -613,6 +614,7 @@ fn a_message_search_has_no_cursor_and_the_end_of_the_history_none_either() {
     let repo = branchy_history("search");
     let search = Filter::Message {
         query: "main".to_string(),
+        path: None,
     };
     let state = full_read(&repo, 2, Some(&search), None);
     assert!(state.history.is_none());
@@ -666,6 +668,7 @@ fn a_muted_scope_walks_the_branches_there_are_now_not_the_ones_it_was_chosen_on(
         );
         let search = Filter::Message {
             query: "main".to_string(),
+            path: None,
         };
         let found = full_read(&repo, 200, Some(&search), Some(&muted));
         assert!(!found.rows.is_empty(), "in process {in_process}");
@@ -1383,6 +1386,7 @@ fn a_thousand_refs_in_a_search_or_a_muted_scope_go_on_gits_standard_input() {
         clear_git_command_log();
         let search = Filter::Message {
             query: "release-candidate".to_string(),
+            path: None,
         };
         let found = full_read(&repo, 3000, Some(&search), None);
         assert_eq!(found.rows.len(), 1000, "in process {in_process}");
@@ -1409,6 +1413,7 @@ fn a_thousand_refs_in_a_search_or_a_muted_scope_go_on_gits_standard_input() {
         assert_eq!(graph.rows.len(), 1000, "in process {in_process}");
         let search = Filter::Message {
             query: "commit 00099".to_string(),
+            path: None,
         };
         let found = full_read(&repo, 3000, Some(&search), Some(&muted));
         assert_eq!(found.rows.len(), 1, "in process {in_process}");
@@ -1683,6 +1688,7 @@ fn graph_show__rows_are_utf8_whatever_i18n_log_output_encoding_says() {
             10,
             Some(&Filter::Message {
                 query: "déjà".into(),
+                path: None,
             }),
             None,
         );

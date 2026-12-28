@@ -288,6 +288,7 @@ fn repository_discovery_and_state_queries_use_real_git_data() {
         5,
         Some(&Filter::Message {
             query: "first commit".into(),
+            path: None,
         }),
         Some(&Scope::Current),
         &config,
@@ -342,6 +343,7 @@ fn default_history_ignores_private_refs_but_keeps_user_history() {
         20,
         Some(&Filter::Message {
             query: "Agent host session checkpoint".into(),
+            path: None,
         }),
         None,
         &AppConfig::default(),

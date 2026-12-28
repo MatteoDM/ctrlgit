@@ -942,6 +942,12 @@ impl CtrlGitApp {
             self.compare_edit_error = None;
             self.follow_files_changed_on_disk();
             self.is_refreshing = false;
+            self.search_ended();
+            if ahead.stopped {
+                // What is asked now is read instead.
+                self.pending_full_refresh = true;
+                continue;
+            }
             let quiet = self.refresh_quiet_epoch.take() == Some(epoch);
             let maybe_state = match result {
                 Some((RefreshOutcome::Full(state), _))
@@ -950,6 +956,11 @@ impl CtrlGitApp {
                         != self.solo_ref.as_ref() =>
                 {
                     // Started before solo mode was entered or left: load what is asked now.
+                    self.pending_full_refresh = true;
+                    continue;
+                }
+                Some((RefreshOutcome::Full(state), _)) if state.filter != self.history_filter() => {
+                    // The commits of another question, or of a filter left since.
                     self.pending_full_refresh = true;
                     continue;
                 }
@@ -1085,12 +1096,11 @@ impl CtrlGitApp {
                         self.pending_full_refresh = true;
                     }
                 }
-                let has_filter = self.graph_filter_active();
-                let first_match = if has_filter {
-                    new_state.rows.first().map(|r| r.hash.clone())
-                } else {
-                    None
+                let search_error = |repo: Option<&RepoState>| {
+                    repo.and_then(|repo| repo.search.as_ref()?.error.clone())
                 };
+                let search_error = search_error(Some(&new_state))
+                    .filter(|error| search_error(self.repo_state.as_ref()).as_ref() != Some(error));
                 self.inspector_state.rerere.repository_read();
                 self.follow_vanished_selection(&new_state);
                 self.forget_resolved_stash_apply(&new_state);
@@ -1140,9 +1150,10 @@ impl CtrlGitApp {
                 } else if announce && !quiet {
                     self.set_status_named("Repository refreshed");
                 }
-                if let Some(h) = first_match {
-                    self.select_commit_quietly(h);
+                if let Some(error) = search_error {
+                    self.set_status(format!("The search stopped before the end: {error}"));
                 }
+                self.settle_the_found();
             } else {
                 // Nothing read to check against.
                 self.expectations.clear();
