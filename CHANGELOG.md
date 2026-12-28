@@ -242,6 +242,10 @@ What you will notice most:
 - **Import Settings** refuses a JSON file with no setting of CtrlGit in it, such as a `package.json`, which set every preference
   back to its default.
 
+### Security
+- **On Linux, `zbus` is updated for its RustSec advisory** (RUSTSEC-2026-0724). CtrlGit reaches the system's keyring and the screen
+  readers through it: one unusual message from another program could cut it off from them.
+
 ### Known issues
 - **On macOS, `⌘Q` quits without asking about work that is not saved** (picks in the merge tool, a rebase plan, the edited
   message of a merge). Close the window instead: that asks.
