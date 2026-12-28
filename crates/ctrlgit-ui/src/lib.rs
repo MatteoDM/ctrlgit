@@ -9,6 +9,7 @@ pub mod ci_marks;
 pub mod console;
 pub mod dialog;
 pub mod disclosure;
+mod double_click;
 pub mod external;
 pub mod external_editor;
 pub mod file_icons;

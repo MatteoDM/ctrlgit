@@ -2611,7 +2611,8 @@ pub fn render_sidebar(
                     requested_action = Some(SidebarAction::SelectCommit(b.hash.clone()));
                 }
 
-                if resp.double_clicked() && !is_current && dropped_source.is_none() && !eye_resp.hovered() {
+                let twice = crate::double_click::on(&resp, ("branch", b.name.as_str()));
+                if twice && !is_current && dropped_source.is_none() && !eye_resp.hovered() {
                     requested_action = Some(SidebarAction::CheckoutBranch(branch_name.clone()));
                 }
                 match state.keys.row(ui, egui::Id::unique(("sidebar-local", b.name.as_str())), &resp) {
@@ -3082,7 +3083,7 @@ Push:  {push}"));
 
                                     // In full when a local branch has its name, which git takes first.
                                     let checkout = || SidebarAction::CheckoutBranch(crate::branch_menu::branch_revision(repo, &rb_name, true));
-                                    if resp.double_clicked() && !eye_resp.hovered() {
+                                    if crate::double_click::on(&resp, ("remote branch", rb_name.as_str())) && !eye_resp.hovered() {
                                         requested_action = Some(checkout());
                                     }
                                     match state.keys.row(ui, egui::Id::unique(("sidebar-remote", rb_name.as_str())), &resp) {
@@ -3469,7 +3470,7 @@ Push:  {push}"));
                                 ui.ctx().set_cursor_icon(CursorIcon::PointingHand);
                             }
 
-                            if resp.double_clicked() {
+                            if crate::double_click::on(&resp, ("pull request", pr.number)) {
                                 requested_action = Some(SidebarAction::CheckoutPullRequest(pr.number, pr.head_ref.clone(), pr.head_repo.clone()));
                             } else if resp.clicked() {
                                 requested_action = Some(SidebarAction::ShowPullRequest(pr.number));
@@ -3841,7 +3842,7 @@ Right-click for options",
                         requested_action = Some(SidebarAction::SelectCommit(t.hash.clone()));
                     }
 
-                    if resp.double_clicked() && !eye_resp.hovered() {
+                    if crate::double_click::on(&resp, ("tag", t.name.as_str())) && !eye_resp.hovered() {
                         requested_action = Some(SidebarAction::CheckoutTag(t.name.clone()));
                     }
                     match state.keys.row(ui, egui::Id::unique(("sidebar-tag", t.name.as_str())), &resp) {
@@ -4016,7 +4017,7 @@ Right-click for options",
                     }
 
                     let first_remote = t.remotes.first().cloned().unwrap_or_else(|| "origin".to_string());
-                    if resp.double_clicked() && !eye_resp.hovered() {
+                    if crate::double_click::on(&resp, ("remote tag", t.name.as_str())) && !eye_resp.hovered() {
                         requested_action = Some(SidebarAction::FetchRemoteTag {
                             remote: first_remote.clone(),
                             tag: t.name.clone(),
@@ -4220,7 +4221,7 @@ Right-click for options",
                             requested_action = Some(SidebarAction::SelectCommit(wt.hash.clone()));
                         }
 
-                    if resp.double_clicked() && !wt.current {
+                    if crate::double_click::on(&resp, ("worktree", wt.path.as_str())) && !wt.current {
                         requested_action = Some(SidebarAction::OpenWorktree(wt.path.clone()));
                     }
                     match state.keys.row(ui, egui::Id::unique(("sidebar-worktree", wt.path.as_str())), &resp) {

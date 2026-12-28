@@ -1627,7 +1627,9 @@ pub fn render_working_tree_node(
             }
 
             // A double click on the row is its button on the right, for a hand already on it.
-            if resp.double_clicked() && ui.input(|i| i.modifiers.is_none()) {
+            let twice =
+                crate::double_click::on(&resp, ("changed file", is_staged, file.path.as_str()));
+            if twice && ui.input(|i| i.modifiers.is_none()) {
                 let paths = vec![file.path.clone()];
                 action = Some(if is_staged {
                     InspectorAction::UnstageFiles(paths)

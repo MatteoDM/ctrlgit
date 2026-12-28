@@ -563,6 +563,7 @@ fn ref_label_chip(
             }
         }
         RefLabel::Local { branch, .. } => {
+            let twice = crate::double_click::on(&resp, ("branch", branch.name.as_str()));
             crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
                 let ancestry = |a: &str, d: &str| state.is_ancestor(repo, a, d);
                 if let Some(branch_action) = local_branch_menu(ui, repo, &ancestry, branch) {
@@ -578,7 +579,7 @@ fn ref_label_chip(
                         section: false,
                     },
                 }));
-            } else if resp.double_clicked() {
+            } else if twice {
                 if !branch.current {
                     action = Some(GraphAction::CheckoutBranch(branch.name.clone()));
                 }
@@ -600,7 +601,7 @@ fn ref_label_chip(
             crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
                 action = action.take().or(remote_branch_menu(ui, repo, rb, state))
             });
-            if resp.double_clicked() {
+            if crate::double_click::on(&resp, ("remote branch", rb.name.as_str())) {
                 // In full when a local branch has its name, which git takes first.
                 let revision = crate::branch_menu::branch_revision(repo, &rb.name, true);
                 action = Some(GraphAction::CheckoutBranch(revision));
@@ -612,7 +613,7 @@ fn ref_label_chip(
             crate::popup::window_sized_context_menu(&resp, resp.id, |ui| {
                 action = action.take().or(tag_menu(ui, repo, t, row))
             });
-            if resp.double_clicked() {
+            if crate::double_click::on(&resp, ("tag", t.name.as_str())) {
                 action = Some(GraphAction::CheckoutTag(t.name.clone()));
             } else if resp.clicked() {
                 action = Some(GraphAction::SelectCommit(row.hash.clone()));

@@ -68,6 +68,31 @@ fn many_branches(repo: &Path) {
     }
 }
 
+/// Time for a checkout the clicks may have started, then the branch checked out.
+fn branch_after(d: &mut Driver, repo: &Path) -> String {
+    for _ in 0..30 {
+        d.step(Vec::new());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    d.run_until("the end of any action", |app| {
+        !app.is_refreshing && app.local_jobs_pending == 0 && !app.git_action_running()
+    });
+    checked_out(repo)
+}
+
+/// The row of `name` in the *Repositories* view, opened.
+fn row_of_the_repository(d: &mut Driver, name: &str) -> Pos2 {
+    d.app.sidebar_state.show_repo_manager = true;
+    d.settle();
+    let sidebar = d.app.config.sidebar_width.clamp(140.0, 600.0);
+    (d.texts.iter())
+        .filter(|hit| hit.text == name && hit.center.x < sidebar)
+        .filter(|hit| hit.center.y > TOOLBAR_HEIGHT)
+        .max_by(|a, b| a.center.y.total_cmp(&b.center.y))
+        .map(|hit| hit.center)
+        .expect("the repository's row")
+}
+
 fn checked_out(repo: &Path) -> String {
     git_stdout(repo, &["rev-parse", "--abbrev-ref", "HEAD"])
         .trim()
@@ -234,6 +259,168 @@ fn branch_checkout__a_double_click_right_after_a_change_of_tab_checks_the_branch
                 (app.repo_state.as_ref()).is_some_and(|repo| repo.branch.as_deref() == Some("b03"))
             });
             assert_eq!(checked_out(&repo), "b03");
+        }
+    );
+}
+
+/// The row of the repository already shown only closes the view: the same repository, on its branches.
+#[test]
+fn repo_repositories_view__a_double_click_on_the_repository_shown_checks_out_nothing() {
+    run_isolated!(
+        "repo_repositories_view__a_double_click_on_the_repository_shown_checks_out_nothing",
+        |area| {
+            let mut d = Driver::open(&repository(area, "aaa"));
+            d.settle();
+            for n in 0..12 {
+                let name = format!("r{n:02}");
+                let other = repository(area, &name);
+                many_branches(&other);
+                d.app.open_repository(other.to_string_lossy().to_string());
+                d.run_until("the other repository", |app| shows(app, &name));
+                d.settle();
+            }
+            let repo = area.join("r08");
+            d.app.open_repository(repo.to_string_lossy().to_string());
+            d.run_until("r08", |app| shows(app, "r08"));
+            let row = row_of_the_repository(&mut d, "r08");
+            double_click_across(&mut d, row, "the view to close", |app| {
+                !app.sidebar_state.show_repo_manager
+            });
+            assert!(branch_row_at(&d, row), "{:?}", d.visible_labels());
+            assert_eq!(branch_after(&mut d, &repo), "main");
+        }
+    );
+}
+
+/// A repository whose commands are still looked at is not shown yet: the branches under the pointer are those of
+/// the one before.
+#[test]
+fn repo_repositories_view__a_double_click_checks_out_nothing_in_the_repository_left() {
+    run_isolated!(
+        "repo_repositories_view__a_double_click_checks_out_nothing_in_the_repository_left",
+        |area| {
+            let repo = repository(area, "aaa");
+            many_branches(&repo);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            for n in 0..12 {
+                let other = repository(area, &format!("r{n:02}"));
+                // A command of its own, to be asked about.
+                git(&other, &["config", "core.fsmonitor", "/bin/true"]);
+                d.app.config.list_opened_repo(&other.to_string_lossy());
+            }
+            let row = row_of_the_repository(&mut d, "r03");
+            d.clock += 1.0;
+            d.step(vec![Event::PointerMoved(row)]);
+            d.step(vec![press(row, true)]);
+            d.step(vec![press(row, false)]);
+            // The answer held back, as on a slow disk.
+            let look = d.app.trust_check.take();
+            assert!(look.is_some(), "its commands are looked at");
+            for _ in 0..4 {
+                d.step(Vec::new());
+            }
+            assert!(d.app.repo_root.ends_with("aaa"));
+            assert!(branch_row_at(&d, row), "{:?}", d.visible_labels());
+            d.step(vec![press(row, true)]);
+            d.step(vec![press(row, false)]);
+            d.app.trust_check = look;
+            assert_eq!(branch_after(&mut d, &repo), "main");
+        }
+    );
+}
+
+/// A section closed at the bottom of a sidebar scrolled to its end: the rows above come down.
+#[test]
+fn branch_checkout__a_double_click_that_moves_the_rows_checks_out_nothing() {
+    run_isolated!(
+        "branch_checkout__a_double_click_that_moves_the_rows_checks_out_nothing",
+        |area| {
+            let repo = repository(area, "aaa");
+            many_branches(&repo);
+            for n in 0..10 {
+                git(&repo, &["tag", &format!("v{n:02}"), "main"]);
+            }
+            let mut d = Driver::open(&repo);
+            d.app.sidebar_state.branches_open = true;
+            d.app.sidebar_state.tags_open = true;
+            d.settle();
+            d.step(vec![Event::PointerMoved(pos2(100.0, 400.0))]);
+            for _ in 0..200 {
+                d.step(vec![Event::MouseWheel {
+                    unit: egui::MouseWheelUnit::Point,
+                    delta: vec2(0.0, -50.0),
+                    phase: egui::TouchPhase::Move,
+                    source: egui::MouseWheelSource::Wheel,
+                    modifiers: Modifiers::NONE,
+                }]);
+            }
+            d.settle_until_still();
+            let header = (d.widgets.iter())
+                .find(|widget| widget.label == "TAGS section")
+                .map(|widget| widget.center)
+                .expect("the section's title");
+            double_click_across(&mut d, header, "the rows", |_| true);
+            assert_eq!(branch_after(&mut d, &repo), "main");
+        }
+    );
+}
+
+/// What is a double click still is: both clicks in one slow frame, the pointer back from outside the window, and
+/// on a label whose list opens under the pointer between the two.
+#[test]
+fn branch_checkout__a_double_click_on_one_branch_checks_it_out() {
+    run_isolated!(
+        "branch_checkout__a_double_click_on_one_branch_checks_it_out",
+        |area| {
+            let repo = repository(area, "aaa");
+            many_branches(&repo);
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "second"]);
+            for name in ["topic", "topic2"] {
+                git(&repo, &["branch", name]);
+            }
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "third"]);
+            let mut d = Driver::open(&repo);
+            d.settle();
+            let row_of = |d: &Driver, name: &str| {
+                let sidebar = d.app.config.sidebar_width;
+                (d.texts.iter())
+                    .find(|hit| hit.text == name && hit.center.x < sidebar)
+                    .map(|hit| hit.center)
+                    .expect("the branch's row")
+            };
+            let clicks = |pos| [true, false, true, false].map(|pressed| press(pos, pressed));
+            let row = row_of(&d, "b03");
+            d.clock += 1.0;
+            let mut frame = vec![Event::PointerMoved(row)];
+            frame.extend(clicks(row));
+            d.step(frame);
+            assert_eq!(branch_after(&mut d, &repo), "b03", "in one frame");
+
+            let row = row_of(&d, "b05");
+            d.clock += 1.0;
+            d.step(vec![Event::PointerGone]);
+            for click in clicks(row) {
+                d.step(vec![click]);
+            }
+            assert_eq!(branch_after(&mut d, &repo), "b05", "from outside");
+
+            d.settle();
+            let label = d.target("Branch label topic").expect("the label");
+            d.clock += 1.0;
+            // The list of the labels opens under the pointer first: 50 ms, less than a hand takes.
+            for _ in 0..3 {
+                d.step(vec![Event::PointerMoved(label)]);
+            }
+            d.step(vec![press(label, true)]);
+            for click in clicks(label).into_iter().skip(1) {
+                for _ in 0..3 {
+                    d.step(Vec::new());
+                }
+                d.step(vec![click]);
+            }
+            let on = branch_after(&mut d, &repo);
+            assert!(on.starts_with("topic"), "on a label: {on}");
         }
     );
 }

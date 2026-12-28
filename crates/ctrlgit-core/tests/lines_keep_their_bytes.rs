@@ -550,7 +550,7 @@ fn changes_stage_lines__a_converted_diff_is_off_with_the_reason() {
     let lines: String = (0..20).map(|n| format!("secret {n}\n")).collect();
     repo.commit("old.enc", &lines);
     repo.git(&["mv", "old.enc", "new.txt"]);
-    repo.write("new.txt", &format!("{lines}more\n"));
+    repo.write("new.txt", format!("{lines}more\n"));
     repo.git(&["add", "-A"]);
     let renamed = FileChange {
         old_path: Some("old.enc".into()),

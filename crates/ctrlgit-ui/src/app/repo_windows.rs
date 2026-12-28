@@ -212,7 +212,6 @@ impl CtrlGitApp {
             perf_sidebar_rect: _,
             perf_inspector_rect: _,
             perf_pointer_gone: _,
-            last_press_on: _,
             // The system's mouse settings, the same for every repository.
             system_wheel: _,
             pixel_gesture: _,
