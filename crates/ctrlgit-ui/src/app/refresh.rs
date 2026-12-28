@@ -107,6 +107,7 @@ impl CtrlGitApp {
     /// from those a refresh read in the middle of it; what such a refresh already took out of the
     /// selection keeps its place for the next one ([`Place`]).
     pub(super) fn follow_vanished_selection(&mut self, new_state: &RepoState) {
+        self.note_the_commit_shown();
         let Some(shown) = self.repo_state.as_ref() else {
             return;
         };
@@ -151,12 +152,6 @@ impl CtrlGitApp {
             }
             return;
         }
-        let seen = (self.selected_hashes.iter())
-            .find(|hash| shown.rows.iter().any(|row| row.hash == **hash))
-            .filter(|_| self.selected_hashes.len() == 1);
-        if let Some(seen) = seen {
-            self.graph_funnel.was_shown = Some(seen.clone());
-        }
         // Another filter shows other commits, and says nothing of those it does not.
         if shown.filter != new_state.filter {
             self.follow_from.place = None;
@@ -184,6 +179,7 @@ impl CtrlGitApp {
             .selected_hashes
             .iter()
             .filter(|hash| !listed(hash) && (was_stash(hash) || gone_from_history(hash)))
+            .filter(|hash| !self.is_held_elsewhere(hash))
             .cloned()
             .collect();
         if searching {

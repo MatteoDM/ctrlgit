@@ -1960,11 +1960,32 @@ impl GraphView {
         }
     }
 
-    /// The same branches with their whole history, where only first parents were followed.
-    pub fn with_every_parent(&self) -> Self {
-        Self {
-            first_parent: false,
-            ..self.clone()
+    /// Whether a branch, a tag, `HEAD` or a stash still has the commit `hash` in its history,
+    /// whatever the graph shows of them. One rewritten or reset away is in none.
+    pub fn is_held(&self, root: &str, hash: &str) -> AppResult<bool> {
+        let mut args = vec![
+            "rev-list".to_string(),
+            "--max-count=1".to_string(),
+            hash.to_string(),
+            "--not".to_string(),
+        ];
+        add_user_history_refs(&mut args, &[]);
+        // Whether `--not` reaches the standard input depends on git's version: ended, and said there.
+        args.extend(["--not".to_string(), "--stdin".to_string()]);
+        let stashes: String = (self.stashes.iter())
+            .map(|stash| format!("^{}\n", stash.hash))
+            .collect();
+        match crate::git::exec::git_exec_stdin(root, &args, &stashes) {
+            Ok(out) => Ok(out.trim().is_empty()),
+            Err(error) => {
+                // Pruned too, git does not know the commit itself.
+                let known = ["cat-file", "--batch-check"];
+                let said = crate::git::exec::git_exec_stdin(root, &known, &format!("{hash}\n"))?;
+                match said.trim().ends_with("missing") {
+                    true => Ok(false),
+                    false => Err(error),
+                }
+            }
         }
     }
 

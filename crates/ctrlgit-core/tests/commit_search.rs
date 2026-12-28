@@ -553,6 +553,25 @@ fn graph_filter_search__a_git_that_fails_is_said_not_zero_results() {
     assert!(error.contains(&lost), "{error}");
 }
 
+/// The hash asked for is a tag's whose commit is missing: that is said, and the commits that name
+/// the tag are found all the same.
+#[test]
+fn graph_filter_search__a_tag_with_no_commit_does_not_stop_the_search() {
+    let repo = TestRepo::with("tag_missing", &[made("one")]);
+    let text = format!(
+        "object {}\ntype commit\ntag gone\ntagger T <t@example.invalid> {T0} +0000\n\ngone\n",
+        "1".repeat(40)
+    );
+    std::fs::write(repo.0.join("tag.txt"), text).expect("the tag");
+    let tag = repo.git(&["hash-object", "-t", "tag", "-w", "--literally", "tag.txt"]);
+    let word = &tag[..10];
+    let message = format!("names it\n\nsee {word}");
+    repo.git(&["commit", "-q", "--allow-empty", "-m", &message]);
+    let state = repo.search(word);
+    assert_eq!(subjects(&state), ["names it"]);
+    assert!(state.search.expect("a search").error.is_some());
+}
+
 /// Runs the test named `name` again in a process of its own with `envs`, and says whether it is
 /// that process: the environment belongs to the whole process.
 fn in_a_process_with(name: &str, envs: &[(&str, &str)]) -> bool {
@@ -789,8 +808,11 @@ fn graph_filter_search__where_a_commit_is_down_the_history() {
         }
     }
     // The merge gone too, only the stash holds them.
+    let gone_merge = hash("HEAD");
     repo.git(&["reset", "-q", "--hard", "HEAD~1"]);
     let state = read(None, false);
+    let by_a_stash = GraphView::of(&state).is_held(repo.root(), &kept);
+    assert!(by_a_stash.expect("asked"));
     assert!(matches!(down(&state, &kept, 1000), CommitDown::After(_)));
     let solo = Scope::Refs {
         refs: vec!["refs/heads/main".to_string()],
@@ -798,9 +820,18 @@ fn graph_filter_search__where_a_commit_is_down_the_history() {
     let state = read(Some(&solo), false);
     assert_eq!(down(&state, &kept, 1000), CommitDown::NotShown);
     // Merged, with no name of its own: the first-parent history passes it by.
-    repo.git(&["merge", "-q", "-s", "ours", "-m", "merged", &kept]);
+    repo.git(&["merge", "-q", "-s", "ours", "-m", "merged again", &kept]);
     repo.git(&["stash", "drop", "-q"]);
     assert_eq!(down(&read(None, true), &kept, 1000), CommitDown::NotShown);
+    let held = |state: &RepoState, hash: &str| GraphView::of(state).is_held(repo.root(), hash);
+    for state in [read(None, true), read(Some(&solo), false)] {
+        assert!(
+            held(&state, &kept).expect("asked"),
+            "it is a parent of main's"
+        );
+        assert!(!held(&state, &gone_merge).expect("asked"));
+    }
+    assert!(!held(&state, &"1".repeat(40)).expect("asked"), "pruned");
     assert!(matches!(
         down(&read(None, false), &kept, 1000),
         CommitDown::After(_)

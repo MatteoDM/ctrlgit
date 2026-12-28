@@ -33,6 +33,7 @@ pub(super) struct RepoView {
     /// tabs keep them (review 2026-11-18, B17).
     selection: HashSet<String>,
     last_clicked: Option<String>,
+    chosen: super::graph_search::ChosenCommit,
     commit_message: String,
     commit_description: String,
     amend: bool,
@@ -95,6 +96,7 @@ impl Default for RepoView {
             commit_limit: 0,
             selection: HashSet::new(),
             last_clicked: None,
+            chosen: Default::default(),
             commit_message: String::new(),
             commit_description: String::new(),
             amend: false,
@@ -212,6 +214,9 @@ impl CtrlGitApp {
             HashSet::new()
         };
         let changes = repo.changes > 0 || repo.operation.is_some();
+        let held = (self.selected_hashes.iter())
+            .find(|hash| self.is_held_elsewhere(hash))
+            .cloned();
         self.selected_hashes.retain(|hash| match hash.as_str() {
             "WORKTREE" => changes,
             // Not among the commits a filter shows is not gone.
@@ -220,6 +225,7 @@ impl CtrlGitApp {
                     || rows.contains(hash)
                     || repo.has_more
                     || repo.filter.is_some()
+                    || held.as_deref() == Some(hash)
             }
         });
         if self.selected_hashes.len() != before || self.selected_hashes.len() > 1 {
@@ -231,6 +237,7 @@ impl CtrlGitApp {
     }
 
     fn take_repo_view(&mut self) -> RepoView {
+        let chosen = self.take_the_chosen();
         let inspector = &mut self.inspector_state;
         // The place in the history of its messages does not follow to the next one.
         inspector.history_pos = None;
@@ -249,6 +256,7 @@ impl CtrlGitApp {
             commit_limit: self.commit_limit,
             selection: std::mem::take(&mut self.selected_hashes),
             last_clicked: self.graph_state.last_clicked_hash.take(),
+            chosen,
             commit_message: std::mem::take(&mut inspector.commit_message),
             commit_description: std::mem::take(&mut inspector.commit_description),
             amend: inspector.amend,
@@ -324,7 +332,7 @@ impl CtrlGitApp {
         self.graph_search_ahead = None;
         self.graph_state.search_matches = None;
         self.graph_path_filter = view.graph_path_filter;
-        self.restore_the_search();
+        self.restore_the_search(view.chosen);
         self.solo_ref = view.solo_ref;
         self.graph_state.current_scroll_y = view.graph_scroll_y;
         self.graph_state.pending_scroll_y = Some(view.graph_scroll_y);

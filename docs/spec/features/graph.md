@@ -509,8 +509,10 @@ them, as dots in one column.
   are by the author's date, the newest first; one whose row does not show the match says where it is: the line of the
   message, the branch or tag, *.mailmap: Name <email>*. `Enter`/`↓` and `Shift+Enter`/`↑` step as in `graph.find`.
   Closing the search, or turning the funnel off, keeps the commit selected and scrolls the graph to it, loading the
-  pages up to it (`graph.load-more`; `git rev-list` from the graph's tips says how far it is) when it is at most 50 000
-  commits down; farther, the status says so. One found and then rewritten or reset away leaves nothing selected. A
+  pages up to it (`graph.load-more`; `git rev-list` from the graph's tips says how far it is) when it is among
+  the first 50 000; farther, the status says so. It stays selected, over the next refreshes too, also when the graph
+  does not show it (a hidden branch, solo, first parents). One found and then rewritten or reset away, so that no
+  branch, tag, stash nor `HEAD` has it (`git rev-list <hash> --not <all of them>`), leaves nothing selected. A
   commit found by its hash outside the graph is listed as *Not in the commits the graph shows*, and counted (*1 of 1,
   not in the graph*). First-parent is not applied: the whole history of the branches shown is searched.
 - **Refuses**: nothing found: *No results*, and the graph *No commits to show*. git failing: what it found before stays,
@@ -525,6 +527,11 @@ them, as dots in one column.
   `e2e_tests/commit_search.rs::graph_filter_search__a_stage_and_a_commit_of_the_terminal_leave_the_diff_open`,
   `e2e_tests/commit_search.rs::graph_filter_search__a_commit_not_among_the_found_stays_selected`,
   `e2e_tests/commit_search.rs::graph_filter_search__closing_on_a_commit_not_loaded_reaches_it`,
+  `e2e_tests/commit_search.rs::graph_filter_search__closing_on_a_commit_gone_selects_no_other`,
+  `e2e_tests/commit_search.rs::graph_filter_search__closing_on_a_commit_the_graph_does_not_show_keeps_it`,
+  `e2e_tests/commit_search.rs::graph_filter_search__closing_on_a_commit_first_parents_pass_by_keeps_it`,
+  `e2e_tests/commit_search.rs::graph_filter_search__a_commit_rewritten_behind_another_tab_is_let_go`,
+  `e2e_tests/commit_search.rs::graph_filter_search__a_commit_gone_from_a_long_history_is_not_too_far_down`,
   `e2e_tests/commit_search.rs::graph_filter_search__a_search_nobody_waits_for_is_stopped`,
   `e2e_tests/commit_search.rs::graph_filter_search__the_counter_says_searching_until_the_rows_are_the_querys`,
   `e2e_tests/commit_search.rs::graph_filter_search__esc_during_a_search_brings_the_whole_history_back`,

@@ -118,6 +118,29 @@ fn whole_history(app: &CtrlGitApp) -> bool {
             .is_some_and(|repo| repo.filter.is_none())
 }
 
+/// `Esc`, then the history back and every read of where the commit chosen is answered.
+fn close_the_search(d: &mut Driver) {
+    d.key(Key::Escape, Modifiers::NONE);
+    d.run_until("the whole history", whole_history);
+    d.settle();
+    all_read(d);
+}
+
+/// A refresh of everything, as F5, to its end.
+fn refresh_all(d: &mut Driver) {
+    let epoch = d.app.refresh_epoch;
+    d.app.refresh_state();
+    d.run_until("the refresh", move |app| app.refresh_epoch > epoch);
+    all_read(d);
+}
+
+fn all_read(d: &mut Driver) {
+    d.run_until("every read", |app| {
+        !app.is_refreshing && !app.pending_full_refresh && app.reads_pending == 0
+    });
+    d.settle();
+}
+
 fn selected(app: &CtrlGitApp) -> Option<String> {
     (app.selected_hashes.len() == 1)
         .then(|| app.selected_hashes.iter().next().cloned())
@@ -624,13 +647,19 @@ fn graph_filter_search__with_a_path_filter_it_searches_the_commits_of_the_path()
 /// A git that starts, says it is searching in `area/searching` and waits for `area/go`.
 #[cfg(unix)]
 fn git_that_waits_to_search(area: &Path, app: &mut CtrlGitApp) {
+    git_that_waits_for("*--grep=*|*%aN*", area, app);
+}
+
+/// The same for the commands `case` matches, as the shell's own.
+#[cfg(unix)]
+fn git_that_waits_for(case: &str, area: &Path, app: &mut CtrlGitApp) {
     use std::os::unix::fs::PermissionsExt;
     let real = ctrlgit_core::git::exec::find_system_git().expect("git");
     let script = area.join("git-that-waits");
     fs::write(
         &script,
         format!(
-            "#!/bin/sh\ncase \"$*\" in\n*--grep=*|*%aN*)\n  echo $$ >> '{area}/searching'\n  \
+            "#!/bin/sh\ncase \"$*\" in\n{case})\n  echo $$ >> '{area}/searching'\n  \
              while [ ! -e '{area}/go' ]; do sleep 0.02; done;;\nesac\nexec '{}' \"$@\"\n",
             real.display(),
             area = area.display()
@@ -897,9 +926,7 @@ fn graph_filter_search__closing_on_a_commit_gone_selects_no_other() {
             filter_by(&mut d, "elephant");
             d.app.select_commit(was.clone());
             d.settle();
-            d.key(Key::Escape, Modifiers::NONE);
-            d.run_until("the whole history", whole_history);
-            d.settle_until_still();
+            close_the_search(&mut d);
             assert_eq!(selected(&d.app).as_ref(), Some(&was));
             assert!(
                 subjects(&d.app).len() < 119,
@@ -918,6 +945,7 @@ fn graph_filter_search__closing_on_a_commit_first_parents_pass_by_keeps_it() {
         |area| {
             let repo = a_hundred_commits(area);
             git(&repo, &["checkout", "-q", "a.txt"]);
+            let other = fixture_repo(area);
             git(&repo, &["checkout", "-q", "-b", "side"]);
             git(
                 &repo,
@@ -937,13 +965,255 @@ fn graph_filter_search__closing_on_a_commit_first_parents_pass_by_keeps_it() {
                 d.app.set_first_parent_history(true);
                 filter_by(&mut d, "okapi there");
                 assert_eq!(selected(&d.app).as_ref(), Some(&side));
-                d.key(Key::Escape, Modifiers::NONE);
-                d.run_until("the whole history", whole_history);
-                d.settle_until_still();
+                close_the_search(&mut d);
                 assert_eq!(selected(&d.app).as_ref(), Some(&side), "few {few}");
+                refresh_all(&mut d);
+                assert_eq!(selected(&d.app).as_ref(), Some(&side), "F5, few {few}");
+                // Nor is it over a visit to another tab, or once its merge is written again.
+                d.app.open_repository(other.to_string_lossy().into_owned());
+                d.run_until("the other repository", |app| {
+                    !app.is_refreshing && subjects(app).len() == 2
+                });
+                d.app.open_repository(repo.to_string_lossy().into_owned());
+                d.run_until("back", |app| {
+                    whole_history(app) && app.repo_root.ends_with("history")
+                });
+                all_read(&mut d);
+                refresh_all(&mut d);
+                assert_eq!(selected(&d.app).as_ref(), Some(&side), "tab, few {few}");
+                let merge = head_hash(&repo);
+                git(&repo, &["commit", "-q", "--amend", "-m", "merged again"]);
+                refresh_all(&mut d);
+                assert_eq!(selected(&d.app).as_ref(), Some(&side), "amend, few {few}");
+                // The merge gone, nothing has it.
+                git(&repo, &["reset", "-q", "HEAD~1"]);
+                refresh_all(&mut d);
+                assert_eq!(selected(&d.app), None, "gone, few {few}");
+                git(&repo, &["reset", "-q", &merge]);
+                refresh_all(&mut d);
                 d.app.set_first_parent_history(false);
                 d.run_until("every parent", whole_history);
             }
+        }
+    );
+}
+
+/// The search finds commits the graph does not show once it is closed, and none of them is gone:
+/// a lost one found by its hash, one of a branch left out by solo meanwhile.
+#[test]
+fn graph_filter_search__closing_on_a_commit_the_graph_does_not_show_keeps_it() {
+    run_isolated!(
+        "graph_filter_search__closing_on_a_commit_the_graph_does_not_show_keeps_it",
+        |area| {
+            let repo = a_hundred_commits(area);
+            let on_top = |message: &str| {
+                let args = ["commit-tree", "HEAD^{tree}", "-p", "HEAD", "-m", message];
+                git_line(&repo, &args)
+            };
+            let (lost, side) = (on_top("lost work"), on_top("okapi there"));
+            git(&repo, &["branch", "side", &side]);
+            for few in [false, true] {
+                let mut d = if few {
+                    few_loaded(&repo)
+                } else {
+                    Driver::open(&repo)
+                };
+                filter_by(&mut d, &lost[..10]);
+                assert_eq!(selected(&d.app).as_ref(), Some(&lost));
+                filter_by(&mut d, "nothing has this");
+                filter_by(&mut d, "nor this");
+                close_the_search(&mut d);
+                assert_eq!(selected(&d.app).as_ref(), Some(&lost), "few {few}");
+
+                filter_by(&mut d, "okapi there");
+                assert_eq!(selected(&d.app).as_ref(), Some(&side));
+                d.app.set_solo(Some("refs/heads/main".into()));
+                d.run_until("the search without it", |app| {
+                    !app.is_refreshing && subjects(app).is_empty()
+                });
+                close_the_search(&mut d);
+                assert_eq!(selected(&d.app).as_ref(), Some(&side), "solo, few {few}");
+                d.app.set_solo(None);
+                d.run_until("every branch", whole_history);
+            }
+        }
+    );
+}
+
+/// Another tab, or a refresh, before git said where the commit chosen is: it is not taken for
+/// gone meanwhile. Once the graph shows it again it is a commit like the others, followed to its
+/// new version.
+#[cfg(unix)]
+#[test]
+fn graph_filter_search__a_commit_being_looked_for_is_not_taken_for_gone() {
+    run_isolated!(
+        "graph_filter_search__a_commit_being_looked_for_is_not_taken_for_gone",
+        |area| {
+            let repo = a_hundred_commits(area);
+            git(&repo, &["checkout", "-q", "a.txt"]);
+            git(&repo, &["checkout", "-q", "-b", "side"]);
+            let okapi = ["commit", "-q", "--allow-empty", "-m", "okapi there"];
+            git(&repo, &okapi);
+            fs::write(repo.join("new.txt"), "x\n").expect("a change that stays");
+            let side = head_hash(&repo);
+            let other = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            filter_by(&mut d, "okapi there");
+            d.app.set_solo(Some("refs/heads/main".into()));
+            d.run_until("the search without it", |app| {
+                !app.is_refreshing && subjects(app).is_empty()
+            });
+            git_that_waits_for("*rev-list*--not*", area, &mut d.app);
+            d.key(Key::Escape, Modifiers::NONE);
+            let at = area.to_path_buf();
+            d.run_until("git being asked", move |app| {
+                whole_history(app) && searching(&at).len() == 1
+            });
+            let epoch = d.app.refresh_epoch;
+            d.app.refresh_state();
+            d.run_until("a refresh meanwhile", move |app| {
+                whole_history(app) && app.refresh_epoch > epoch
+            });
+            assert_eq!(selected(&d.app).as_ref(), Some(&side));
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the other repository", |app| {
+                !app.is_refreshing && subjects(app).len() == 2
+            });
+            d.app.open_repository(repo.to_string_lossy().into_owned());
+            d.run_until("back", |app| {
+                whole_history(app) && app.repo_root.ends_with("history")
+            });
+            assert_eq!(selected(&d.app).as_ref(), Some(&side));
+            fs::write(area.join("go"), "").expect("let git go");
+            all_read(&mut d);
+            refresh_all(&mut d);
+            assert_eq!(selected(&d.app).as_ref(), Some(&side));
+            assert_eq!(
+                searching(area).len(),
+                2,
+                "asked at Esc and on the return alone"
+            );
+            // Its branch clicked again changes nothing of what is known of it.
+            d.app.select_commit(side.clone());
+            all_read(&mut d);
+            refresh_all(&mut d);
+            assert_eq!(selected(&d.app).as_ref(), Some(&side));
+
+            filter_by(&mut d, "nothing has this");
+            d.app.set_solo(None);
+            d.run_until("every branch searched", |app| {
+                !app.is_refreshing && !app.pending_full_refresh
+            });
+            close_the_search(&mut d);
+            assert_eq!(selected(&d.app).as_ref(), Some(&side));
+            let amend = [
+                "commit",
+                "-q",
+                "--amend",
+                "--allow-empty",
+                "-m",
+                "okapi two",
+            ];
+            git(&repo, &amend);
+            refresh_all(&mut d);
+            assert_eq!(selected(&d.app), Some(head_hash(&repo)));
+
+            // Shown again among the found, it is followed there too.
+            filter_by(&mut d, "\"okapi t\"");
+            d.app.set_solo(Some("refs/heads/main".into()));
+            d.run_until("the search without it", |app| {
+                !app.is_refreshing && subjects(app).is_empty()
+            });
+            close_the_search(&mut d);
+            filter_by(&mut d, "\"okapi t\"");
+            assert_eq!(selected(&d.app), Some(head_hash(&repo)));
+            d.app.set_solo(None);
+            d.run_until("it is found again", |app| {
+                !app.is_refreshing && subjects(app) == ["okapi two"]
+            });
+            let amend = [
+                "commit",
+                "-q",
+                "--amend",
+                "--allow-empty",
+                "-m",
+                "okapi three",
+            ];
+            git(&repo, &amend);
+            refresh_all(&mut d);
+            assert_eq!(subjects(&d.app), ["okapi three"]);
+            assert_eq!(selected(&d.app), Some(head_hash(&repo)));
+        }
+    );
+}
+
+/// In a history longer than what is looked through, a commit too far down is said and stays,
+/// also when the history moves; one rewritten is not taken for one too far down.
+#[test]
+fn graph_filter_search__a_commit_gone_from_a_long_history_is_not_too_far_down() {
+    run_isolated!(
+        "graph_filter_search__a_commit_gone_from_a_long_history_is_not_too_far_down",
+        |area| {
+            let mut commits = vec![("giraffe".to_string(), ANA)];
+            commits.extend((0..50_100).map(|n| (format!("work {n}"), BRUNO)));
+            commits.push(("okapi".to_string(), ANA));
+            let repo = repo_over(area, &commits);
+            git(&repo, &["checkout", "-q", "a.txt"]);
+            fs::write(repo.join("new.txt"), "x\n").expect("a change that stays");
+            let mut d = few_loaded(&repo);
+            filter_by(&mut d, "giraffe");
+            let oldest = selected(&d.app).expect("the commit found");
+            close_the_search(&mut d);
+            let said = status_text(&d.app);
+            assert!(said.contains("not among the first 50000 commits"), "{said}");
+            git(&repo, &["commit", "-q", "--allow-empty", "-m", "newer"]);
+            refresh_all(&mut d);
+            assert_eq!(selected(&d.app).as_ref(), Some(&oldest));
+            git(&repo, &["reset", "-q", "HEAD~1"]);
+
+            filter_by(&mut d, "okapi");
+            git(&repo, &["commit", "-q", "--amend", "-m", "elephant"]);
+            d.app.refresh_state();
+            d.run_until("the search without it", |app| {
+                !app.is_refreshing && subjects(app).is_empty()
+            });
+            d.app.set_status("");
+            close_the_search(&mut d);
+            assert_eq!(selected(&d.app), None);
+            assert_eq!(status_text(&d.app), "");
+        }
+    );
+}
+
+/// The commit found is rewritten while another tab is on screen: closed on the return, the search
+/// lets it go as it does when the tab was never left.
+#[test]
+fn graph_filter_search__a_commit_rewritten_behind_another_tab_is_let_go() {
+    run_isolated!(
+        "graph_filter_search__a_commit_rewritten_behind_another_tab_is_let_go",
+        |area| {
+            let repo = a_hundred_commits(area);
+            git(&repo, &["checkout", "-q", "a.txt"]);
+            fs::write(repo.join("new.txt"), "x\n").expect("a change that stays");
+            let other = fixture_repo(area);
+            let mut d = few_loaded(&repo);
+            // The second question chooses the commit with the funnel on already.
+            filter_by(&mut d, "work 7");
+            filter_by(&mut d, "again");
+            let was = selected(&d.app).expect("the commit found");
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the other repository", |app| {
+                !app.is_refreshing && subjects(app).len() == 2
+            });
+            git(&repo, &["commit", "-q", "--amend", "-m", "elephant"]);
+            d.app.open_repository(repo.to_string_lossy().into_owned());
+            d.run_until("the search without it", |app| {
+                !app.is_refreshing && app.repo_root.ends_with("history") && subjects(app).is_empty()
+            });
+            all_read(&mut d);
+            assert_eq!(selected(&d.app).as_ref(), Some(&was), "while it is on");
+            close_the_search(&mut d);
+            assert_eq!(selected(&d.app), None);
         }
     );
 }
@@ -999,6 +1269,14 @@ fn graph_filter_search__a_branch_clicked_loads_nothing_more() {
             assert_eq!((d.app.commit_limit, d.app.refresh_epoch), (limit, epoch));
             assert_eq!(selected(&d.app).as_deref(), Some(deep.as_str()));
 
+            // A row of the found, still on screen: the graph does not move for the click.
+            let row_deep = git_line(&repo, &["rev-parse", "HEAD~700"]);
+            d.app.close_graph_search();
+            d.app.select_commit_in_graph(row_deep.clone());
+            d.run_until("the pages up to it", |app| {
+                whole_history(app) && graph_hashes(app).contains(&row_deep)
+            });
+            filter_by(&mut d, "work");
             // Clicked while the history is on its way back too, also one that was found.
             let found_deep = git_line(&repo, &["rev-parse", "HEAD~1500"]);
             d.app.close_graph_search();

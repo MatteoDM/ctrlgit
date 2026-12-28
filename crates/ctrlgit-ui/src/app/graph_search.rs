@@ -37,9 +37,7 @@ pub(crate) struct Funnel {
     find_stays: bool,
     /// The commit to go back to once the graph shows its history again.
     reach: Option<Reach>,
-    /// The commit selected, seen among the rows of a graph before these: it was the graph's, and
-    /// one it has no more is gone. Not one chosen since, which may never have been (the reflog).
-    pub(super) was_shown: Option<String>,
+    chosen: ChosenCommit,
     /// The question typed, read once.
     read: std::cell::RefCell<Option<(String, Arc<CommitSearchQuery>)>>,
 }
@@ -51,11 +49,31 @@ struct Running {
     stop: Arc<AtomicBool>,
 }
 
+/// What is known of the commit selected; of another one selected, nothing yet. Kept with a tab's
+/// view.
+#[derive(Default)]
+pub(super) struct ChosenCommit {
+    /// Seen among the rows of a graph before these: it was the graph's, and one it has no more is
+    /// gone. Not one that may never have been (the reflog).
+    was_shown: Option<String>,
+    /// Not among the rows once the search closed, for they do not show it (a hidden branch, first
+    /// parents) or do not reach it, but held by a branch, tag or stash, or not known yet.
+    held: Option<Held>,
+}
+
+struct Held {
+    hash: String,
+    /// The references that held it ([`refs_stamp`]); `None` until git said so.
+    refs: Option<u64>,
+    /// git is being asked.
+    asking: bool,
+}
+
 /// The commit chosen as the search closed.
 struct Reach {
     hash: String,
-    /// It was among those found: the graph had it.
-    found: bool,
+    /// The graph had it: [`ChosenCommit::was_shown`].
+    was_shown: bool,
 }
 
 /// The first commit found is selected when a new question is answered, unless the user went on
@@ -324,20 +342,129 @@ impl CtrlGitApp {
     }
 
     fn commit_to_go_back_to(&self) -> Option<Reach> {
-        let hash = (self.selected_hashes.len() == 1)
-            .then(|| self.selected_hashes.iter().next().cloned())
-            .flatten()?;
+        let hash = self.commit_alone_selected()?;
         let repo = self.repo_state.as_ref()?;
-        if hash == "WORKTREE" || !matches!(repo.filter, Some(Filter::Message { .. })) {
+        if !matches!(repo.filter, Some(Filter::Message { .. })) {
             return None;
         }
-        let row = repo.rows.iter().find(|row| row.hash == hash);
-        // Not one the graph cannot show: found by its hash outside it.
-        if row.is_some_and(|row| row.description == OUTSIDE_THE_GRAPH) {
-            return None;
+        Some(Reach {
+            hash: hash.clone(),
+            was_shown: self.commit_shown_selected().is_some(),
+        })
+    }
+
+    fn commit_alone_selected(&self) -> Option<&String> {
+        let mut selected = self.selected_hashes.iter();
+        let hash = selected.next().filter(|hash| *hash != "WORKTREE")?;
+        selected.next().is_none().then_some(hash)
+    }
+
+    /// The one commit selected, when it is, or was, among those the graph shows
+    /// ([`ChosenCommit::was_shown`]).
+    fn commit_shown_selected(&self) -> Option<String> {
+        let hash = self.commit_alone_selected()?;
+        let rows = self.repo_state.as_ref().map(|repo| &repo.rows);
+        let shown = match rows.and_then(|rows| rows.iter().find(|row| row.hash == *hash)) {
+            // Not one the search found by its hash, where the graph does not show it.
+            Some(row) => row.description != OUTSIDE_THE_GRAPH,
+            None => self.graph_funnel.chosen.was_shown.as_ref() == Some(hash),
+        };
+        shown.then(|| hash.clone())
+    }
+
+    /// Before other rows take the place of these.
+    pub(super) fn note_the_commit_shown(&mut self) {
+        self.graph_funnel.chosen.was_shown = self.commit_shown_selected();
+        // Among the rows again, a commit held elsewhere is followed as any other.
+        let back = (self.graph_funnel.chosen.held.as_ref())
+            .zip(self.repo_state.as_ref())
+            .is_some_and(|(held, repo)| {
+                (repo.rows.iter())
+                    .any(|row| row.hash == held.hash && row.description != OUTSIDE_THE_GRAPH)
+            });
+        if back {
+            self.graph_funnel.chosen.held = None;
         }
-        let found = row.is_some() || self.graph_funnel.was_shown.as_ref() == Some(&hash);
-        Some(Reach { hash, found })
+    }
+
+    /// Whether `hash`, not among the rows, is not to be taken for gone ([`ChosenCommit::held`]).
+    pub(super) fn is_held_elsewhere(&self, hash: &str) -> bool {
+        (self.graph_funnel.chosen.held.as_ref()).is_some_and(|held| held.hash == hash)
+    }
+
+    pub(super) fn take_the_chosen(&mut self) -> ChosenCommit {
+        let mut chosen = std::mem::take(&mut self.graph_funnel.chosen);
+        if let Some(held) = &mut chosen.held {
+            // An answer that lands in another tab is dropped: asked again on the return.
+            held.asking = false;
+        }
+        chosen
+    }
+
+    /// git answered about the commit `hash`: whether that still matters.
+    fn answered_about(&mut self, hash: &str) -> bool {
+        let held = self.graph_funnel.chosen.held.as_mut();
+        held.filter(|held| held.hash == hash)
+            .map(|held| held.asking = false)
+            .is_some()
+    }
+
+    fn held_by(&mut self, refs: u64) {
+        if let Some(held) = &mut self.graph_funnel.chosen.held {
+            held.refs = Some(refs);
+        }
+        // They can have moved while git answered.
+        self.look_again_at_the_held();
+    }
+
+    /// The references moved since a commit the graph does not show was last seen held: asked
+    /// again on a thread, and let go when none has it any more.
+    fn look_again_at_the_held(&mut self) {
+        let (Some(held), Some(repo)) = (&self.graph_funnel.chosen.held, &self.repo_state) else {
+            return;
+        };
+        let hash = held.hash.clone();
+        if !self.selected_hashes.contains(&hash) || repo.rows.iter().any(|row| row.hash == hash) {
+            self.graph_funnel.chosen.held = None;
+            return;
+        }
+        let refs = refs_stamp(repo);
+        if held.asking || Some(refs) == held.refs {
+            return;
+        }
+        let (view, asked) = (GraphView::of(repo), hash.clone());
+        if let Some(held) = &mut self.graph_funnel.chosen.held {
+            held.asking = true;
+        }
+        self.read_then(
+            "whether the commit chosen is still there",
+            move |root| view.is_held(root, &asked).ok(),
+            move |app, still| {
+                if !app.answered_about(&hash) {
+                    return;
+                }
+                match still {
+                    Some(true) => app.held_by(refs),
+                    Some(false) => app.let_go_of(&hash),
+                    None => {}
+                }
+            },
+        );
+    }
+
+    /// A commit selected is gone: it is not any more, and nothing takes its place.
+    fn let_go_of(&mut self, hash: &str) {
+        if self.merge_picks_unsaved() || !self.selected_hashes.remove(hash) {
+            return;
+        }
+        self.take_the_chosen();
+        if self.selected_hashes.is_empty() {
+            self.commit_detail = None;
+            self.multi_commit_detail = None;
+            self.graph_state.last_clicked_hash = None;
+        } else {
+            self.update_commit_selection_details();
+        }
     }
 
     fn in_view(&self) -> InView {
@@ -427,8 +554,9 @@ impl CtrlGitApp {
             return;
         };
         if !matches!(repo.filter, Some(Filter::Message { .. })) {
-            if let Some(reach) = self.graph_funnel.reach.take() {
-                self.go_back_to(reach);
+            match self.graph_funnel.reach.take() {
+                Some(reach) => self.go_back_to(reach),
+                None => self.look_again_at_the_held(),
             }
             return;
         }
@@ -450,8 +578,10 @@ impl CtrlGitApp {
 
     /// Scrolls the graph to the commit chosen while it showed those found. One not among the rows
     /// is looked for on a thread, in the graph's own order: the pages up to it are loaded when it
-    /// is not too far down. One the search had found and the graph has no more (rewritten, reset
-    /// away) is not selected any longer; one it never had (a lost commit of the reflog) stays.
+    /// is not too far down. One the graph had and no branch, tag or stash has any more (rewritten,
+    /// reset away) is not selected any longer; one the graph only does not show (a hidden branch,
+    /// first parents) stays; so does one it never had (a lost commit of the reflog), until the
+    /// next refresh of everything, as wherever it is chosen.
     fn go_back_to(&mut self, reach: Reach) {
         let Some(repo) = self.repo_state.as_ref() else {
             return;
@@ -462,26 +592,30 @@ impl CtrlGitApp {
         if repo.rows.iter().any(|row| row.hash == reach.hash)
             || repo.stashes.iter().any(|stash| stash.hash == reach.hash)
         {
+            self.graph_funnel.chosen.held = None;
             self.scroll_graph_to(reach.hash);
             return;
         }
-        let (view, hash) = (GraphView::of(repo), reach.hash.clone());
+        let let_go = reach.was_shown || self.is_held_elsewhere(&reach.hash);
+        let (view, hash, refs) = (GraphView::of(repo), reach.hash.clone(), refs_stamp(repo));
         let of = |repo: &RepoState| (repo.filter.clone(), repo.scope.clone(), repo.first_parent);
         let graph = of(repo);
+        self.graph_funnel.chosen.held = Some(Held {
+            hash: hash.clone(),
+            refs: None,
+            asking: true,
+        });
         self.read_then(
             "where the commit chosen is",
             move |root| {
                 let down = view.commit_down(root, &hash, REACHED_ROWS).ok()?;
-                if down != CommitDown::NotShown || !graph.2 {
-                    return Some((down, graph));
-                }
-                // Passed by, following first parents only, is not gone: the search looks there.
-                let whole = view.with_every_parent();
-                let there = whole.commit_down(root, &hash, REACHED_ROWS).ok()?;
-                (there == CommitDown::NotShown).then_some((down, graph))
+                // Not come to, it can be too far down, not shown, or gone.
+                let held = matches!(down, CommitDown::After(_)) || view.is_held(root, &hash).ok()?;
+                Some((down, held, graph))
             },
             move |app, down| {
-                let Some((down, graph)) = down else {
+                let matters = app.answered_about(&reach.hash);
+                let Some((down, held, graph)) = down.filter(|_| matters) else {
                     return;
                 };
                 let same_graph = app
@@ -491,28 +625,48 @@ impl CtrlGitApp {
                 if !same_graph || !app.is_alone_selected(&reach.hash) || app.merge_picks_unsaved() {
                     return;
                 }
+                // Back meanwhile, as by an undo.
+                let rows = app.repo_state.as_ref().map(|repo| &repo.rows);
+                if rows.is_some_and(|rows| rows.iter().any(|row| row.hash == reach.hash)) {
+                    app.graph_funnel.chosen.held = None;
+                    app.scroll_graph_to(reach.hash);
+                    return;
+                }
                 match down {
-                    CommitDown::After(before) => app.load_up_to(reach.hash, Some(before)),
-                    CommitDown::Farther => app.set_status(format!(
-                        "{} is more than {REACHED_ROWS} commits down the graph, too many to \
-                         load: it stays selected, with its details",
-                        &reach.hash[..7.min(reach.hash.len())]
-                    )),
-                    CommitDown::NotShown if reach.found => {
-                        app.selected_hashes.clear();
-                        app.commit_detail = None;
-                        app.multi_commit_detail = None;
-                        app.graph_state.last_clicked_hash = None;
+                    CommitDown::After(before) => {
+                        app.graph_funnel.chosen.held = None;
+                        app.load_up_to(reach.hash, Some(before));
                     }
-                    CommitDown::NotShown => {}
+                    _ if !held && let_go => app.let_go_of(&reach.hash),
+                    _ if !held => app.graph_funnel.chosen.held = None,
+                    CommitDown::Farther | CommitDown::NotShown => {
+                        if down == CommitDown::Farther {
+                            app.set_status(format!(
+                                "{} is not among the first {REACHED_ROWS} commits of the graph, \
+                                 the most it loads to reach one: it stays selected, with its details",
+                                &reach.hash[..7.min(reach.hash.len())]
+                            ));
+                        }
+                        app.held_by(refs);
+                    }
                 }
             },
         );
     }
 
-    /// A commit selected while the graph goes back to its history: reached once it is there.
-    pub(super) fn reach_once_the_history_is_back(&mut self, hash: String) {
-        self.graph_funnel.reach = Some(Reach { hash, found: false });
+    /// A commit was selected: while the graph goes back to its history, it is the one reached
+    /// once it is there.
+    pub(super) fn reach_the_commit_selected(&mut self) {
+        let hash = self.commit_alone_selected().cloned();
+        let chosen = &mut self.graph_funnel.chosen;
+        // What is known of the commit stays when it is selected again.
+        chosen
+            .was_shown
+            .take_if(|known| Some(&*known) != hash.as_ref());
+        (chosen.held).take_if(|held| Some(&held.hash) != hash.as_ref());
+        if !self.graph_filter_active() {
+            self.graph_funnel.reach = self.commit_to_go_back_to();
+        }
     }
 
     fn is_alone_selected(&self, hash: &str) -> bool {
@@ -982,9 +1136,12 @@ impl CtrlGitApp {
     }
 
     /// The question of the search box given back with a repository's view.
-    pub(super) fn restore_the_search(&mut self) {
+    pub(super) fn restore_the_search(&mut self, chosen: ChosenCommit) {
         self.stop_the_search_running();
-        self.graph_funnel = Funnel::default();
+        self.graph_funnel = Funnel {
+            chosen,
+            ..Funnel::default()
+        };
         self.take_the_search_typed();
     }
 }
@@ -994,6 +1151,23 @@ const SEARCH_BOX: &str = "Subject, author, email or start of a hash";
 
 const SEARCH_ALL_HOVER: &str = "In the whole message and in the names of branches, tags and stashes too, every commit the \
      graph can show";
+
+/// What the references of `repo` point to, in a number: another one, and some moved.
+fn refs_stamp(repo: &RepoState) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut stamp = std::hash::DefaultHasher::new();
+    repo.head.hash(&mut stamp);
+    for branch in repo.branches.iter().map(|branch| &branch.hash) {
+        branch.hash(&mut stamp);
+    }
+    for named in repo.remote_branches.iter().chain(&repo.tags) {
+        named.hash.hash(&mut stamp);
+    }
+    for stash in &repo.stashes {
+        stash.hash.hash(&mut stamp);
+    }
+    stamp.finish()
+}
 
 /// The hashes of `rows` `query` finds, in graph order.
 pub(super) fn search_rows(

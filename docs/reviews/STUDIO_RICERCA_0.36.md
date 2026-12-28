@@ -156,6 +156,11 @@ Un lettore indipendente ha provato a smentirlo, con git 2.56.0 e 2.39.5. Ha trov
 nascosto, quella che non si fermava cambiando percorso o *solo*, un commit corretto che restava scelto. Correggendoli ne ho portati cinque nuovi, trovati dal secondo lettore: il peggiore seguiva un commit riscritto alla sua «nuova
 versione», e con due commit dello stesso autore nello stesso secondo sceglieva quello sbagliato. Ora non sceglie mai un altro commit, e la distanza si misura nel grafo vero, nel suo ordine.
 Una terza lettura delle sole ultime correzioni ha trovato ancora una regressione (con *First-Parent History* Esc toglieva la scelta) e casi rari, chiusi con i loro test.
+La quarta, sull'ultimo commit, ne ha trovati sei: oltre i 50 000 commit uno riscritto era creduto «troppo in basso», e quello che *First-Parent* o un ramo nascosto non mostrano si perdeva a F5. Ora la domanda è una sola, posta a
+git: un ramo, un tag, uno stash o `HEAD` ha ancora quel commit? Se nessuno, si lascia; altrimenti resta scelto, e lo si richiede quando i riferimenti si muovono. La mia prima correzione cambiava la regola per ogni commit scelto, e la
+quinta lettura l'ha fermata: lasciava scelti commit spariti davvero. L'eccezione vale solo per il commit con cui si chiude la ricerca.
+
+Quella domanda sul Kernel, per un commit del 2009, costa 2,8 s con il commit-graph e 10 senza; gira su un suo filo, la finestra non aspetta, ma non si interrompe. Per un commit recente 0,04 s.
 
 **Windows** ha trovato subito una cosa che su Linux non si vede: il codice non compilava.
 

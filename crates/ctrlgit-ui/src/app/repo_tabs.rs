@@ -1029,6 +1029,8 @@ impl CtrlGitApp {
                 .as_ref()
                 .and_then(|repo| self.graph_state.top_row(repo)),
         };
+        // What its rows say of the commit selected is noted before they go, too.
+        self.note_the_commit_shown();
         // Keep the repository being left, unfiltered and at the default depth, for a quick return.
         let initial_limit = self.config.initial_load_commits as usize;
         let previous_state = self.repo_state.take();
