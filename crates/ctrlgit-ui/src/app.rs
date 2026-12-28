@@ -5847,12 +5847,12 @@ impl CtrlGitApp {
             return;
         }
 
-        self.scroll_graph_to(hash, usize::MAX);
+        self.scroll_graph_to(hash);
     }
 
     /// Scrolls the graph to the commit `hash`, selected: one not loaded once the pages up to it
-    /// are read, when it is not more than `most` rows down.
-    pub(super) fn scroll_graph_to(&mut self, hash: String, most: usize) {
+    /// are read.
+    pub(super) fn scroll_graph_to(&mut self, hash: String) {
         self.graph_state.scroll_to_hash = Some(hash.clone());
 
         if let Some(ref repo) = self.repo_state {
@@ -5872,7 +5872,9 @@ impl CtrlGitApp {
                     return;
                 }
 
-                if repo.has_more {
+                // More of the commits a search found would not bring one it did not find.
+                let found_alone = matches!(repo.filter, Some(Filter::Message { .. }));
+                if repo.has_more && !found_alone {
                     // How many commits come before it is a walk of the history: counted on a
                     // thread, never on the window's (`graph.load-more`, M3), then the pages up
                     // to it are read.
@@ -5887,7 +5889,7 @@ impl CtrlGitApp {
                             .ok()
                             .and_then(|out| out.trim().parse::<usize>().ok())
                         },
-                        move |app, before| app.load_up_to(hash, before, most),
+                        move |app, before| app.load_up_to(hash, before),
                     );
                 }
             }
@@ -5896,8 +5898,8 @@ impl CtrlGitApp {
 
     /// Reads the pages up to the commit `hash` selected past the loaded rows, `before` commits
     /// after the newest (`None`: not counted, 1 000 rows), and 150 more; only while it is still
-    /// the selection and still not loaded, and not past `most` rows.
-    fn load_up_to(&mut self, hash: String, before: Option<usize>, most: usize) {
+    /// the selection and still not loaded.
+    pub(super) fn load_up_to(&mut self, hash: String, before: Option<usize>) {
         if self.selected_hashes.len() != 1 || !self.selected_hashes.contains(&hash) {
             return;
         }
@@ -5909,15 +5911,6 @@ impl CtrlGitApp {
             .iter()
             .any(|r| r.hash == hash || r.hash.starts_with(&hash) || hash.starts_with(&r.hash));
         if loaded || !repo.has_more {
-            return;
-        }
-        if let Some(before) = before.filter(|before| *before > most) {
-            self.graph_state.scroll_to_hash = None;
-            self.set_status(format!(
-                "{} is {before} commits down the graph, too many to load: it stays selected, with \
-                 its details",
-                &hash[..7.min(hash.len())]
-            ));
             return;
         }
         let needed_count = before.map_or(1000, |before| before + 150);

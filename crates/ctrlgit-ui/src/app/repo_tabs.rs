@@ -1242,27 +1242,23 @@ impl CtrlGitApp {
             let config = self.config.clone();
             let refresh_tx = self.refresh_tx.clone();
             let filter = self.history_filter();
-            let (stop, _) = self.search_to_run(filter.as_ref(), false);
+            let (stop, _) = self.search_to_run(filter.as_ref(), scope.as_ref(), false);
 
             std::thread::Builder::new()
                 .name("ctrlgit-bg-refresh".into())
                 .spawn(move || {
-                    let res = repo_work::run_caught(|| {
-                        refresh_repo_state_until(
-                            &root,
-                            limit,
-                            filter.as_ref(),
-                            scope.as_ref(),
-                            &config,
-                            None,
-                            None,
-                            &stop,
-                        )
-                        .ok()
-                    })
-                    .ok()
-                    .flatten();
-                    let ahead = super::refresh::read_ahead(&res, None, None);
+                    let asked = super::refresh::AskedOfTheRefresh {
+                        limit,
+                        filter,
+                        scope,
+                        config,
+                        cursor: None,
+                        known: None,
+                        stop,
+                        shown: None,
+                        search: None,
+                    };
+                    let (res, ahead) = asked.read(&root);
                     let _ = refresh_tx.send((epoch, root, res, true, ahead));
                 })
                 .ok();

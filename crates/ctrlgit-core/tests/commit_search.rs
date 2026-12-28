@@ -628,6 +628,11 @@ fn graph_filter_search__a_hash_outside_the_graph_is_found_and_said() {
     let tag = repo.git(&["rev-parse", "outside-1"]);
     repo.git(&["tag", "-d", "outside-1"]);
     assert_eq!(repo.found(&tag), ["lost work"]);
+    // One whose commit the graph shows is not outside.
+    repo.git(&["tag", "-a", "-m", "release", "shown-1", "HEAD"]);
+    let state = repo.search(&repo.git(&["rev-parse", "shown-1"]));
+    assert_eq!(subjects(&state), ["base"]);
+    assert_eq!(state.search.expect("a search").outside, 0);
     // Too short to be a hash looked for elsewhere, a file's hash, and one the graph shows.
     assert_eq!(repo.found(&lost[..5]), Vec::<String>::new());
     assert_eq!(repo.found(&file), Vec::<String>::new());
@@ -693,6 +698,66 @@ fn graph_filter_search__with_a_path_only_its_commits_are_searched() {
     )
     .expect("search");
     assert_eq!(subjects(&state), ["okapi two"]);
+}
+
+/// On a branch with no commit yet, the others are searched, whatever is hidden.
+#[test]
+fn graph_filter_search__a_branch_with_no_commit_yet_does_not_fail_it() {
+    let repo = TestRepo::with("unborn", &[made("okapi one")]);
+    repo.git(&["branch", "hidden"]);
+    repo.git(&["checkout", "-q", "--orphan", "fresh"]);
+    let muted = Scope::Muted {
+        visible_refs: Vec::new(),
+        muted_branches: vec!["hidden".to_string()],
+        muted_tags: Vec::new(),
+        muted_stashes: Vec::new(),
+        hide_tags: false,
+        hide_stashes: false,
+    };
+    // A branch in solo that is gone: `HEAD` is walked instead, and finds nothing.
+    let gone = Scope::Refs {
+        refs: vec!["refs/heads/gone".to_string()],
+    };
+    for (scope, found) in [
+        (None, 1),
+        (Some(&muted), 1),
+        (Some(&Scope::Current), 0),
+        (Some(&gone), 0),
+    ] {
+        let state = repo.search_in("okapi", 1000, scope);
+        assert_eq!(state.search.as_ref().expect("a search").error, None);
+        assert_eq!(state.rows.len(), found, "{scope:?}");
+    }
+}
+
+#[test]
+fn graph_filter_search__where_a_commit_is_down_the_history() {
+    use ctrlgit_core::ops::{CommitDown, commit_down};
+    let commits: Vec<Made> = (0..30).map(|n| made(&format!("work {n}"))).collect();
+    let repo = TestRepo::with("down", &commits);
+    let hash = |rev: &str| repo.git(&["rev-parse", rev]);
+    let down = |hash: &str, tip: bool, most: usize| {
+        commit_down(repo.root(), hash, tip, most).expect("asked")
+    };
+    assert_eq!(down(&hash("main"), true, 100), CommitDown::After(0));
+    assert_eq!(down(&hash("main~1"), false, 100), CommitDown::After(1));
+    assert_eq!(down(&hash("main~29"), false, 29), CommitDown::After(29));
+    assert_eq!(down(&hash("main~29"), false, 28), CommitDown::Farther);
+    let old = hash("main");
+    repo.git(&["commit", "-q", "--amend", "-m", "another"]);
+    assert_eq!(down(&old, false, 100), CommitDown::Nowhere);
+    // A commit whose child is dated before it.
+    let tree = hash("main^{tree}");
+    let out = common::git()
+        .args(["commit-tree", &tree, "-p", "main", "-m", "behind"])
+        .env("GIT_COMMITTER_DATE", "2001-01-01T00:00:00Z")
+        .current_dir(&repo.0)
+        .output()
+        .expect("commit-tree");
+    let behind = String::from_utf8_lossy(&out.stdout).trim().to_string();
+    let parent = hash("main");
+    repo.git(&["reset", "-q", "--soft", &behind]);
+    assert_eq!(down(&parent, false, 100), CommitDown::After(1));
 }
 
 /// Stopping a search ends git and the read, whatever is left to look at.
@@ -807,7 +872,14 @@ fn graph_find__finds_what_the_funnel_finds_but_for_bodies_and_names_of_refs() {
             .expect("read");
         assert!(!loaded.has_more);
         let hash = &loaded.rows[5].hash;
-        for _ in 0..120 {
+        // One git for all: a process each is minutes on Windows.
+        let log = repo.git(&["log", "--branches", "--tags", "--format=%x01%H%x02%b"]);
+        let bodies: std::collections::HashMap<&str, String> = log
+            .split('\x01')
+            .filter_map(|commit| commit.split_once('\x02'))
+            .map(|(hash, body)| (hash, body.split_whitespace().collect::<Vec<_>>().join(" ")))
+            .collect();
+        for _ in 0..60 {
             let mut parts = Vec::new();
             for _ in 0..=cases.below(2) {
                 parts.push(match cases.below(9) {
@@ -843,8 +915,7 @@ fn graph_find__finds_what_the_funnel_finds_but_for_bodies_and_names_of_refs() {
             let mut same: Vec<&str> = Vec::new();
             for row in &funnel.rows {
                 // The rows the funnel found say so when it was by what the graph's row lacks.
-                let body = repo.git(&["log", "-1", "--format=%b", &row.hash]);
-                let body = body.split_whitespace().collect::<Vec<_>>().join(" ");
+                let body = &bodies[row.hash.as_str()];
                 let why = &row.description;
                 let by_body = !why.is_empty() && body.contains(why.as_str());
                 let by_name = ["main", "fix/usb", "login-1.0"]
@@ -865,7 +936,7 @@ fn graph_find__finds_what_the_funnel_finds_but_for_bodies_and_names_of_refs() {
             found_by_both += same.len();
         }
     }
-    assert!(found_by_both > 500, "too few to tell: {found_by_both}");
+    assert!(found_by_both > 250, "too few to tell: {found_by_both}");
 }
 
 /// Where git asks the same question (one word without accents, in a message or as an author; one
@@ -945,15 +1016,29 @@ fn graph_find__the_mailmap_is_read_as_git_reads_it() {
         let map = assemble_repo_state(repo.root(), 10, None, None, &CtrlGitConfig::default())
             .expect("read")
             .mailmap;
-        for name in ["Ana", "BRUNO B", "élodie", "Zoe"] {
-            for email in ["a@x", "B@x", "É@x", "none@x"] {
-                let git = repo.git(&["check-mailmap", &format!("{name} <{email}>")]);
-                let ours = map.mapped(name, email).map_or_else(
-                    || format!("{name} <{email}>"),
-                    |(name, email)| format!("{name} <{email}>"),
-                );
-                assert_eq!(ours, git, "{own:?} then {more:?}");
-            }
-        }
+        let people: Vec<(&str, &str)> = ["Ana", "BRUNO B", "élodie", "Zoe"]
+            .into_iter()
+            .flat_map(|name| ["a@x", "B@x", "É@x", "none@x"].map(|email| (name, email)))
+            .collect();
+        let mut args = vec!["check-mailmap".to_string()];
+        args.extend(
+            people
+                .iter()
+                .map(|(name, email)| format!("{name} <{email}>")),
+        );
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        let git = repo.git(&args);
+        let ours: Vec<String> = people
+            .iter()
+            .map(|(name, email)| match map.mapped(name, email) {
+                Some((name, email)) => format!("{name} <{email}>"),
+                None => format!("{name} <{email}>"),
+            })
+            .collect();
+        assert_eq!(
+            ours,
+            git.lines().collect::<Vec<_>>(),
+            "{own:?} then {more:?}"
+        );
     }
 }

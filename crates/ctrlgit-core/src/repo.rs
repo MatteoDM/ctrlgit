@@ -922,7 +922,7 @@ fn assemble_repo_state_with_status(
                 (name, hash).hash(&mut hasher);
             }
             mailmap.stamp().hash(&mut hasher);
-            crate::git::gitdir::shallow_stamp(repo_path).hash(&mut hasher);
+            crate::git::gitdir::cuts_stamp(repo_path).hash(&mut hasher);
             hasher.finish()
         });
         if let Some(known) = known.filter(|known| key.is_some() && known.end.key == key) {
@@ -1874,10 +1874,12 @@ fn view_tips(
     stashes: &[Stash],
 ) -> (Vec<String>, Vec<String>) {
     let all_stashes = || stashes.iter().map(|s| s.hash.clone()).collect();
+    // A branch with no commit yet (`git checkout --orphan`) is no error: the others are shown.
+    let head = || vec!["--ignore-missing".to_string(), "HEAD".to_string()];
     match scope {
-        Some(Scope::Current) => (vec!["HEAD".to_string()], all_stashes()),
+        Some(Scope::Current) => (head(), all_stashes()),
         Some(Scope::Local) => (vec!["--branches".to_string()], all_stashes()),
-        Some(Scope::Refs { refs }) => (Vec::new(), refs.clone()),
+        Some(Scope::Refs { refs }) => (vec!["--ignore-missing".to_string()], refs.clone()),
         Some(Scope::Muted {
             visible_refs,
             hide_tags,
@@ -1897,7 +1899,7 @@ fn view_tips(
                         .map(|tag| format!("refs/tags/{}", tag.name)),
                 );
             }
-            args.push("HEAD".to_string());
+            args.extend(head());
             tips.extend(
                 stashes
                     .iter()

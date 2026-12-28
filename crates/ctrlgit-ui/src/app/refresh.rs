@@ -377,6 +377,9 @@ impl CtrlGitApp {
         if self.is_refreshing {
             // Don't drop an explicit refresh: its filter or commit limit may have changed.
             self.pending_full_refresh |= full;
+            if full {
+                self.stop_a_search_for_something_else();
+            }
             return;
         }
         if full {
@@ -406,7 +409,7 @@ impl CtrlGitApp {
             self.take_the_search_typed_for_a_refresh();
         }
         let filter = self.history_filter();
-        let (stop, known) = self.search_to_run(filter.as_ref(), full);
+        let (stop, known) = self.search_to_run(filter.as_ref(), scope.as_ref(), full);
         // The commit whose details are shown: whether it is on HEAD's branch is found again
         // for the rows this refresh reads, on its thread.
         let shown = self
@@ -419,38 +422,18 @@ impl CtrlGitApp {
         std::thread::Builder::new()
             .name("ctrlgit-bg-refresh".into())
             .spawn(move || {
-                // A panic still answers (as a failed refresh): otherwise `is_refreshing` would
-                // stay set and the app would never refresh again.
-                let mut refused = None;
-                let mut stopped = false;
-                let res = repo_work::run_caught(|| {
-                    refresh_repo_state_until(
-                        &root,
-                        limit,
-                        filter.as_ref(),
-                        scope.as_ref(),
-                        &config,
-                        cursor.as_ref(),
-                        known,
-                        &stop,
-                    )
-                })
-                .ok()
-                .and_then(|read| match read {
-                    Ok(read) => Some(read),
-                    Err(error) => {
-                        match error {
-                            ctrlgit_core::AppError::Refused(why) => refused = Some(why),
-                            error => {
-                                stopped = ctrlgit_core::git::exec::is_cancelled(&error.to_string());
-                            }
-                        }
-                        None
-                    }
-                });
-                let mut ahead = read_ahead(&res, shown.as_deref(), search.as_deref());
-                ahead.refused = refused;
-                ahead.stopped = stopped;
+                let asked = AskedOfTheRefresh {
+                    limit,
+                    filter,
+                    scope,
+                    config,
+                    cursor,
+                    known,
+                    stop,
+                    shown,
+                    search,
+                };
+                let (res, ahead) = asked.read(&root);
                 let _ = tx.send((epoch, root, res, announce, ahead));
             })
             .ok();
@@ -846,6 +829,57 @@ impl CtrlGitApp {
         self.stop_the_search_running();
         self.refresh_epoch = self.refresh_epoch.wrapping_add(1);
         self.is_refreshing = false;
+    }
+}
+
+/// What a refresh reads, on its thread ([`Self::read`]).
+pub(super) struct AskedOfTheRefresh {
+    pub limit: usize,
+    pub filter: Option<Filter>,
+    pub scope: Option<Scope>,
+    pub config: CtrlGitConfig,
+    pub cursor: Option<RefreshCursor>,
+    pub known: Option<ctrlgit_core::repo::KnownSearch>,
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The commit whose details are shown, and what *Find* looks for ([`read_ahead`]).
+    pub shown: Option<String>,
+    pub search: Option<String>,
+}
+
+impl AskedOfTheRefresh {
+    pub fn read(self, root: &str) -> (Option<(RefreshOutcome, RefreshCursor)>, RefreshAhead) {
+        // A panic still answers (as a failed refresh): otherwise `is_refreshing` would stay set
+        // and the app would never refresh again.
+        let mut refused = None;
+        let mut stopped = false;
+        let res = repo_work::run_caught(|| {
+            refresh_repo_state_until(
+                root,
+                self.limit,
+                self.filter.as_ref(),
+                self.scope.as_ref(),
+                &self.config,
+                self.cursor.as_ref(),
+                self.known,
+                &self.stop,
+            )
+        })
+        .ok()
+        .and_then(|read| match read {
+            Ok(read) => Some(read),
+            Err(ctrlgit_core::AppError::Refused(why)) => {
+                refused = Some(why);
+                None
+            }
+            Err(error) => {
+                stopped = ctrlgit_core::git::exec::is_cancelled(&error.to_string());
+                None
+            }
+        });
+        let mut ahead = read_ahead(&res, self.shown.as_deref(), self.search.as_deref());
+        ahead.refused = refused;
+        ahead.stopped = stopped;
+        (res, ahead)
     }
 }
 

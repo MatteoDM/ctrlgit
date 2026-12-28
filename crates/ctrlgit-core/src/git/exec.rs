@@ -3003,6 +3003,39 @@ mod tests {
         );
     }
 
+    /// A read stopped ends what git started too: on Windows `git.exe` can be a launcher, and the
+    /// git it runs went on through the history with the output open.
+    #[test]
+    fn a_stream_stopped_ends_what_git_started() {
+        let repo = scratch_repo("stream_stopped");
+        // The `sleep` has the output open after git and its shell have gone.
+        let args = ["-c", "alias.hold=!sleep 40 & echo $!; wait", "hold"];
+        let stop = AtomicBool::new(false);
+        let mut said = String::new();
+        let start = Instant::now();
+        git_exec_stream(&repo.0, &args, &[], &stop, &mut |bytes| {
+            said.push_str(&String::from_utf8_lossy(bytes));
+            if said.contains('\n') {
+                stop.store(true, Ordering::Relaxed);
+            }
+        })
+        .expect("stopped, not failed");
+        assert!(start.elapsed() < Duration::from_secs(20), "waited for it");
+        #[cfg(unix)]
+        {
+            let pid: i32 = said.trim().parse().expect("the pid of sleep");
+            let runs = || {
+                // SAFETY: signal 0 only asks whether the process is there.
+                unsafe { libc::kill(pid, 0) == 0 }
+            };
+            let until = Instant::now() + Duration::from_secs(5);
+            while runs() && Instant::now() < until {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            assert!(!runs(), "sleep goes on");
+        }
+    }
+
     /// A folder git takes for a repository's, by a `.git` file it is only asked to look at.
     fn scratch_with_a_git_file(name: &str) -> Scratch {
         let dir = std::env::temp_dir().join(format!(

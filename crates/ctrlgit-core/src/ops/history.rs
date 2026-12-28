@@ -7,6 +7,58 @@ pub fn get_blame(root: &str, file_path: &str) -> AppResult<String> {
     Ok(output)
 }
 
+/// Where a commit is under the newest ones, for the graph to reach it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitDown {
+    /// After this many others.
+    After(usize),
+    /// Past the limit given.
+    Farther,
+    /// In the history of no branch, tag or `HEAD`: rewritten, or reset away.
+    Nowhere,
+}
+
+/// How far down the history of the branches, the tags and `HEAD` the commit `hash` is, looking no
+/// farther than `most`: `git rev-list --boundary`, whose last lines name it when a commit listed
+/// is its child. `is_tip`: a branch, a tag or `HEAD` is on it, and nothing need be.
+pub fn commit_down(root: &str, hash: &str, is_tip: bool, most: usize) -> AppResult<CommitDown> {
+    not_an_option(hash, "commit")?;
+    let hidden = format!("^{hash}");
+    let args = [
+        "rev-list",
+        "--boundary",
+        "--branches",
+        "--remotes",
+        "--tags",
+        "--ignore-missing",
+        "HEAD",
+        &hidden,
+    ];
+    let enough = AtomicBool::new(false);
+    let boundary = format!("-{hash}");
+    let (mut before, mut seen) = (0, is_tip);
+    let mut rest = String::new();
+    git_exec_stream(root, &args, &[], &enough, &mut |bytes| {
+        rest.push_str(&String::from_utf8_lossy(bytes));
+        while let Some(end) = rest.find('\n') {
+            let line = &rest[..end];
+            seen |= line == boundary;
+            before += usize::from(!line.starts_with('-'));
+            rest.drain(..=end);
+        }
+        if before > most {
+            enough.store(true, Ordering::Relaxed);
+        }
+    })?;
+    Ok(if before > most {
+        CommitDown::Farther
+    } else if seen {
+        CommitDown::After(before)
+    } else {
+        CommitDown::Nowhere
+    })
+}
+
 /// The last 100 commits whose message (or author, or hash) contains `query` as text.
 pub fn search_commits(root: &str, query: &str, mode: &str) -> AppResult<Vec<String>> {
     let mut args = vec!["log", "--format=%H", "-n", "100", "--fixed-strings"];

@@ -179,7 +179,7 @@ impl CtrlGitApp {
                 ui.add(
                     egui::Label::new(
                         egui::RichText::new(format!(
-                            "It lacks {}. They make git log and the graph faster on large \
+                            "It lacks {}. They make git log and a file's history faster on large \
                              repositories, as Scalar sets them up.",
                             what.join(" and ")
                         ))

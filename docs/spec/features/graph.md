@@ -499,17 +499,19 @@ them, as dots in one column.
   --no-walk` too for the stashes made on what it found there. A question that is only a hash of 7 characters or more,
   not in the graph: `git rev-parse --disambiguate=<hash>` and `git log --no-walk` on what it gives.
 - **Thread**: *background* (the refresh thread). git and the search stop, with what git started, at another question, at
-  `Esc`, at a switch of tab, before the refresh of a Git action, and as the window closes. At most
+  `Esc`, at another path, solo or hidden branch, at a switch of tab, before the refresh of a Git action, and as the window closes. At most
   `max(initial commits, 2 000)` commits found, then git is stopped; near the end of the list 500 more, searched again.
   Held in memory: the commits found, not the history. A refresh whose refs, `HEAD`, stashes, configuration and
-  `.mailmap` did not move keeps the answer without git.
+  `.mailmap` did not move keeps the answer without git, up to 5 000 rows found.
 - **After**: the counter reads *Searching…* until the rows are the question's, then *1 of 37* (*1 of 2000+* when there
   are more). The first row is selected for a new question, unless the user went on to something else meanwhile; a
   refresh leaves the selection and an open diff alone, also when the commit selected is not among those found. The rows
   are by the author's date, the newest first; one whose row does not show the match says where it is: the line of the
   message, the branch or tag, *.mailmap: Name <email>*. `Enter`/`↓` and `Shift+Enter`/`↑` step as in `graph.find`.
   Closing the search, or turning the funnel off, keeps the commit selected and scrolls the graph to it, loading the
-  pages up to it (`graph.load-more`) when it is at most 50 000 commits down; farther, the status says how far. A
+  pages up to it (`graph.load-more`; `git rev-list --boundary` says how far it is) when it is at most 50 000 commits
+  down; farther, the status says so. One rewritten or reset away meanwhile gives the selection to its new version, or to
+  none. A
   commit found by its hash outside the graph is listed as *Not in the commits the graph shows*, and counted (*1 of 1,
   not in the graph*). First-parent is not applied: the whole history of the branches shown is searched.
 - **Refuses**: nothing found: *No results*, and the graph *No commits to show*. git failing: what it found before stays,

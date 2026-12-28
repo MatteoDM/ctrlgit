@@ -761,6 +761,171 @@ fn graph_filter_search__a_search_nobody_waits_for_is_stopped() {
     );
 }
 
+/// Back on a tab left with the funnel on, its first read is a search: one stopped there is no
+/// failure either.
+#[cfg(unix)]
+#[test]
+fn graph_filter_search__a_search_stopped_on_the_way_back_to_a_tab_is_no_failure() {
+    run_isolated!(
+        "graph_filter_search__a_search_stopped_on_the_way_back_to_a_tab_is_no_failure",
+        |area| {
+            let repo = a_hundred_commits(area);
+            let other = fixture_repo(area);
+            let mut d = Driver::open(&repo);
+            filter_by(&mut d, "work");
+            d.app.open_repository(other.to_string_lossy().into_owned());
+            d.run_until("the other repository", |app| {
+                !app.is_refreshing && subjects(app).len() == 2
+            });
+            git_that_waits_to_search(area, &mut d.app);
+            d.app.open_repository(repo.to_string_lossy().into_owned());
+            let at = area.to_path_buf();
+            d.run_until("git searching", move |_| !searching(&at).is_empty());
+            d.app.close_graph_search();
+            let mut said = Vec::new();
+            let until = std::time::Instant::now() + Duration::from_secs(20);
+            while !(whole_history(&d.app) && subjects(&d.app).len() == 120) {
+                assert!(std::time::Instant::now() < until, "the whole history");
+                d.step(Vec::new());
+                said.push(status_text(&d.app));
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(!said.iter().any(|s| s.contains("Failed")), "{said:?}");
+        }
+    );
+}
+
+/// Another path, solo or a branch hidden: the search running is for other commits, and stops.
+#[cfg(unix)]
+#[test]
+fn graph_filter_search__other_commits_asked_for_stop_the_search_running() {
+    run_isolated!(
+        "graph_filter_search__other_commits_asked_for_stop_the_search_running",
+        |area| {
+            let repo = a_hundred_commits(area);
+            git(&repo, &["branch", "side", "HEAD~3"]);
+            let mut d = Driver::open(&repo);
+            a_search_held(area, &mut d, "giraffe");
+            type Change = fn(&mut CtrlGitApp);
+            let changes: [(&str, Change); 3] = [
+                ("a path", |app| {
+                    app.set_graph_path_filter(Some("a.txt".into()))
+                }),
+                ("solo", |app| app.set_solo(Some("refs/heads/side".into()))),
+                ("solo left", |app| app.set_solo(None)),
+            ];
+            for (what, change) in changes {
+                let running = searching(area);
+                let last = *running.last().expect("a git");
+                change(&mut d.app);
+                let at = area.to_path_buf();
+                d.run_until(what, move |_| {
+                    !runs(last) && searching(&at).len() > running.len()
+                });
+            }
+            fs::write(area.join("go"), "").expect("let git go");
+            d.run_until("the commits found", |app| {
+                !app.is_refreshing && subjects(app) == ["giraffe again", "giraffe"]
+            });
+        }
+    );
+}
+
+/// `path:` of the path already filtered: the search over it goes, its rows do not stay.
+#[test]
+fn graph_filter_search__the_same_path_typed_again_leaves_the_search() {
+    run_isolated!(
+        "graph_filter_search__the_same_path_typed_again_leaves_the_search",
+        |area| {
+            let repo = a_hundred_commits(area);
+            let mut d = Driver::open(&repo);
+            d.app.set_graph_path_filter(Some("a.txt".into()));
+            filter_by(&mut d, "giraffe");
+            search_for(&mut d, "Path:a.txt");
+            d.key(Key::Enter, Modifiers::NONE);
+            assert!(!d.app.graph_search_open);
+            d.run_until("the path's commits", |app| {
+                !app.is_refreshing && subjects(app).len() == 120
+            });
+        }
+    );
+}
+
+/// The commit chosen is rewritten while the search shows it: closing it goes to the new version,
+/// and to none when it was reset away, without loading the history to look for it.
+#[test]
+fn graph_filter_search__closing_on_a_commit_rewritten_follows_it() {
+    run_isolated!(
+        "graph_filter_search__closing_on_a_commit_rewritten_follows_it",
+        |area| {
+            let repo = a_hundred_commits(area);
+            git(&repo, &["checkout", "-q", "a.txt"]);
+            fs::write(repo.join("new.txt"), "x\n").expect("a change that stays");
+            let mut d = few_loaded(&repo);
+            filter_by(&mut d, "again");
+            let was = selected(&d.app).expect("the commit found");
+            git(&repo, &["commit", "-q", "--amend", "-m", "elephant"]);
+            let now = head_hash(&repo);
+            d.app.refresh_state();
+            d.run_until("the search without it", |app| {
+                !app.is_refreshing && subjects(app).is_empty()
+            });
+            d.key(Key::Escape, Modifiers::NONE);
+            d.run_until("its new version", |app| {
+                whole_history(app) && selected(app).as_deref() == Some(now.as_str())
+            });
+            assert_ne!(was, now);
+
+            filter_by(&mut d, "elephant");
+            git(&repo, &["reset", "-q", "--soft", "HEAD~1"]);
+            d.app.refresh_state();
+            d.run_until("the search without it", |app| {
+                !app.is_refreshing && subjects(app).is_empty()
+            });
+            d.key(Key::Escape, Modifiers::NONE);
+            d.run_until("nothing selected", |app| {
+                whole_history(app) && app.selected_hashes.is_empty()
+            });
+            assert!(
+                subjects(&d.app).len() < 119,
+                "the history was loaded for it"
+            );
+        }
+    );
+}
+
+/// A branch clicked that the search did not find brings no more of the found, and *Find* taking
+/// over an empty box is on the first match of what is typed next.
+#[test]
+fn graph_filter_search__a_branch_clicked_loads_nothing_more() {
+    run_isolated!(
+        "graph_filter_search__a_branch_clicked_loads_nothing_more",
+        |area| {
+            let mut commits: Vec<(String, &str)> = vec![("bottom".to_string(), ANA)];
+            commits.extend((0..2300).map(|n| (format!("work {n}"), ANA)));
+            let repo = repo_over(area, &commits);
+            git(&repo, &["branch", "deep", "HEAD~2300"]);
+            let deep = git_line(&repo, &["rev-parse", "deep"]);
+            let mut d = few_loaded(&repo);
+            filter_by(&mut d, "work");
+            let (limit, epoch) = (d.app.commit_limit, d.app.refresh_epoch);
+            d.app.select_commit(deep.clone());
+            d.settle_until_still();
+            assert_eq!((d.app.commit_limit, d.app.refresh_epoch), (limit, epoch));
+            assert_eq!(selected(&d.app).as_deref(), Some(deep.as_str()));
+
+            d.app.close_graph_search();
+            d.run_until("the pages up to it", |app| {
+                whole_history(app) && subjects(app).iter().any(|s| s == "bottom")
+            });
+            d.app.set_graph_search_filter(true);
+            d.app.set_graph_search_filter(false);
+            search_for(&mut d, "1");
+            assert_eq!(d.app.graph_search_current, Some(0));
+        }
+    );
+}
+
 /// The letters of a word typed at once ask git once.
 #[test]
 fn graph_filter_search__a_word_typed_asks_git_once() {

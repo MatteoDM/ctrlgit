@@ -560,7 +560,6 @@ pub(crate) fn search_history(
         && !(search.found.commits.iter()).any(|commit| commit.hash.starts_with(hash))
     {
         // A commit reset away, of a hidden branch or of another program's refs: it is there.
-        let before = search.found.commits.len();
         walked =
             git_exec(root, &["rev-parse", &format!("--disambiguate={hash}")]).and_then(|out| {
                 let hashes: Vec<String> = out.lines().map(|line| line.trim().to_string()).collect();
@@ -570,7 +569,6 @@ pub(crate) fn search_history(
                 // The files and folders of that name are passed over.
                 search.walk(&["--no-walk".to_string()], &hashes, false)
             });
-        search.found.outside = search.found.commits.len() - before;
     }
     if stop.load(Ordering::Relaxed) {
         return Err(AppError::GitError(GIT_CANCELLED.to_string()));
@@ -678,7 +676,9 @@ impl Search<'_> {
             body,
             refs: self.searched.names.get(hash).map_or(&[], Vec::as_slice),
         };
-        // Outside, git was asked for these alone: a tag's own hash gives the commit it is on.
+        // Looked for by its hash, git was asked for these alone: a tag's own hash gives the commit
+        // it is on, which the graph shows when it shows the tag.
+        let shown_by_a_tag = !shown && !commit.refs.is_empty();
         if shown && !self.query.matches(&commit) {
             return;
         }
@@ -686,7 +686,8 @@ impl Search<'_> {
             self.found.more = true;
             return;
         }
-        let description = if shown {
+        self.found.outside += usize::from(!shown && !shown_by_a_tag);
+        let description = if shown || shown_by_a_tag {
             self.query
                 .found_in(&commit)
                 .unwrap_or_else(|| description_preview(body))

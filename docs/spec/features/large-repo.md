@@ -218,7 +218,7 @@ turn them on.
   AppResult<String>`.
 - **Implemented in**: `CtrlGitApp::render_speedup_note`, `run_speedup` (`crates/ctrlgit-ui/src/app/large_repo.rs`).
 - **Entry points**: the note above the graph: **This repository is large: Git can be faster here**, *It lacks <…>. They
-  make git log and the graph faster on large repositories, as Scalar sets them up.*; **Speed Up**, **Settings…**
+  make git log and a file's history faster on large repositories, as Scalar sets them up.*; **Speed Up**, **Settings…**
   (`large-repo.settings`), **Dismiss**.
 - **Offered when**: the repository is large and lacks a speed-up nobody configured (a key set to any value is never
   proposed; a commit-graph is not proposed in a shallow clone, maintenance not before Git 2.30 or when registered),

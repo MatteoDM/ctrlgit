@@ -627,7 +627,7 @@ pub struct SearchEnd {
     pub key: Option<u64>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind")]
 pub enum Scope {
     #[serde(rename = "current")]
