@@ -216,6 +216,10 @@ and stops if the section is missing.
   neither file was on disk and the next commit deleted it. The stash brings the rename back.
 - **Cancel** of a clone takes away only what Git wrote: a file you put in the folder meanwhile stays, and the message names it.
 - **Add to .gitignore** and **Track with Git LFS** keep the other lines of the file when a sparse checkout left it out of the disk.
+- **Add to .gitignore** refuses a `.gitignore` that is a link, which Git does not follow: the pattern went into the file it leads
+  to, and nothing was ignored.
+- **What CtrlGit reads in a repository's Git directory is checked before it is used**: a value that neither Git nor CtrlGit writes
+  there counts as missing.
 - **Import Settings** refuses a JSON file with no setting of CtrlGit in it, such as a `package.json`, which set every preference
   back to its default.
 

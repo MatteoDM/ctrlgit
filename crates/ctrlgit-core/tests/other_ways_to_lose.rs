@@ -322,6 +322,11 @@ const DELETIONS: &[(&str, usize, &str)] = &[
         "the lock files of a git CtrlGit stopped, not one that another program holds",
     ),
     (
+        "ctrlgit-core/git/gitdir.rs",
+        1,
+        "a link where a file of CtrlGit's own in the Git directory goes",
+    ),
+    (
         "ctrlgit-core/interactive_rebase.rs",
         4,
         "`ctrlgit-rebase` in the Git directory: the plan of a rebase that ended or never began",

@@ -2540,6 +2540,7 @@ fn read_commit_detail(root: &str, hash: &str) -> AppResult<Option<CommitDetail>>
 /// [`get_commit_detail`] through `git show` and `git diff-tree`; tests compare both paths.
 #[doc(hidden)]
 pub fn get_commit_detail_cli(root: &str, hash: &str) -> AppResult<Option<CommitDetail>> {
+    crate::ops::not_an_option(hash, "revision")?;
     let format_arg = format!("--format={}", DETAIL_FORMAT);
     let detail_out = git_exec(
         root,
@@ -2696,6 +2697,7 @@ pub fn read_file_raw_bytes(
             })
         }
         Some(rev) => {
+            crate::ops::not_an_option(rev, "revision")?;
             if crate::git::inproc::enabled() {
                 match crate::git::inproc::blob_at(root, rev, clean_path) {
                     Ok(bytes) => return Ok(bytes),

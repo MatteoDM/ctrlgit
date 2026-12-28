@@ -31,9 +31,12 @@ struct Cache {
 /// The first line of a cache written by CtrlGit 0.33 or later.
 const HEADER: &str = "# ctrlgit remote-tags 2";
 
+/// The file of the cache in the common Git directory.
+const CACHE_FILE: &str = "ctrlgit/remote-tags";
+
 /// Where the remote tag list of a repository is cached; shared by its linked worktrees.
 pub fn cache_path(root: &Path) -> Option<PathBuf> {
-    resolve_git_dirs(root).map(|dirs| dirs.common_dir.join("ctrlgit").join("remote-tags"))
+    resolve_git_dirs(root).map(|dirs| dirs.common_dir.join(CACHE_FILE))
 }
 
 fn read_cache(root: &Path) -> Cache {
@@ -65,8 +68,9 @@ fn read_cache(root: &Path) -> Cache {
 /// Writes the cache only when it changed: its mtime is part of the history fingerprint, so a
 /// fetch that finds the same tags must not cause a full refresh.
 fn write_cache(root: &Path, mut cache: Cache) -> AppResult<()> {
-    let path =
-        cache_path(root).ok_or_else(|| AppError::General("Not a Git working tree".to_string()))?;
+    let dirs = resolve_git_dirs(root)
+        .ok_or_else(|| AppError::General("Not a Git working tree".to_string()))?;
+    let path = dirs.common_dir.join(CACHE_FILE);
     cache.entries.sort();
     cache.entries.dedup();
     let mut content = format!("{HEADER}\n");
@@ -80,10 +84,8 @@ fn write_cache(root: &Path, mut cache: Cache) -> AppResult<()> {
     if fs::read_to_string(&path).ok().as_deref() == Some(content.as_str()) {
         return Ok(());
     }
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    fs::write(&path, content)?;
+    // Written unasked, after a fetch: never through a link to another file.
+    crate::git::gitdir::write_own_file(&dirs.common_dir, CACHE_FILE, &content)?;
     Ok(())
 }
 
@@ -171,7 +173,8 @@ fn refresh_where(root: &str, read: impl Fn(&str) -> bool) -> AppResult<()> {
     let remotes: Vec<String> = git_exec(root, &["remote"])?
         .lines()
         .map(str::trim)
-        .filter(|remote| !remote.is_empty())
+        // One whose name git would take for an option is never asked.
+        .filter(|remote| !remote.is_empty() && !remote.starts_with('-'))
         .map(str::to_string)
         .collect();
     let to_read: Vec<&String> = remotes.iter().filter(|remote| read(remote)).collect();

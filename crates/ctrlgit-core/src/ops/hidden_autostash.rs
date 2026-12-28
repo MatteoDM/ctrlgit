@@ -44,8 +44,7 @@ pub(crate) fn changes_set_aside_anywhere(root: &str) -> bool {
 /// The commit in `MERGE_AUTOSTASH` of Git directory `git_dir`: one read, no git process. `None` with
 /// the reftable format too, where it is no file.
 fn merge_autostash(git_dir: &Path) -> Option<String> {
-    let id = std::fs::read_to_string(git_dir.join("MERGE_AUTOSTASH")).ok()?;
-    Some(id.trim().to_string()).filter(|id| !id.is_empty())
+    crate::git::gitdir::id_in_file(&git_dir.join("MERGE_AUTOSTASH"))
 }
 
 /// Whether the worktree at `root` has uncommitted changes in `MERGE_AUTOSTASH` with no merge to end:
@@ -226,8 +225,7 @@ fn end_a_rebase_never_begun(root: &str, git_dir: &Path) -> Option<String> {
     }
     let id = ["rebase-merge/autostash", "rebase-apply/autostash"]
         .iter()
-        .find_map(|file| std::fs::read_to_string(git_dir.join(file)).ok())
-        .map(|id| id.trim().to_string());
+        .find_map(|file| crate::git::gitdir::id_in_file(&git_dir.join(file)));
     git_exec(root, &["rebase", "--quit"]).ok()?;
     crate::interactive_rebase::clean_rebase_work_dir(root);
     id.map(|id| put_back(root, &id))

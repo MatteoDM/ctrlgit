@@ -40,6 +40,10 @@ impl RemoteFetch {
 /// Whether the refspec `spec` writes nothing, or under `refs/remotes/`.
 fn writes_remote_branches(spec: &str) -> bool {
     let spec = spec.trim();
+    // Not a refspec: git would take it for an option.
+    if spec.starts_with('-') {
+        return false;
+    }
     if spec.starts_with('^') {
         return true;
     }

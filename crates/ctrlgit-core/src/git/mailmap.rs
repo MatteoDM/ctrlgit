@@ -93,7 +93,9 @@ impl Mailmap {
             .is_ok_and(|meta| meta.is_file())
             .then(|| std::fs::read(&own).ok())
             .flatten();
-        let blob = value("mailmap.blob").and_then(|blob| {
+        // What starts with a dash names no blob: git would take it for an option.
+        let blob = value("mailmap.blob").filter(|blob| !blob.starts_with('-'));
+        let blob = blob.and_then(|blob| {
             crate::git::exec::git_exec_bytes(root, &["cat-file", "blob", blob]).ok()
         });
         let file = value("mailmap.file").and_then(|file| {

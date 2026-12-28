@@ -37,6 +37,7 @@ fn ended(root: &str, git_dir: &Path) -> Option<Ended> {
 
 /// The commit of the annotated tag `id`; `None` for a commit, told with no git process.
 fn is_a_tag(root: &str, id: &str) -> Option<String> {
+    let id = &crate::git::gitdir::object_id(id)?;
     if crate::git::inproc::enabled() && crate::git::inproc_state::parents_of(root, id).is_ok() {
         return None;
     }
@@ -142,9 +143,7 @@ pub(super) fn clean_up(root: &str) -> AppResult<Option<Option<String>>> {
                 git_exec(root, &["symbolic-ref", "-m", &why, "HEAD", branch])?;
             }
             move_the_stacked_branches(root, &merge)?;
-            let aside = std::fs::read_to_string(merge.join("autostash"))
-                .ok()
-                .map(|id| id.trim().to_string());
+            let aside = crate::git::gitdir::id_in_file(&merge.join("autostash"));
             git_exec(root, &["rebase", "--quit"])?;
             crate::interactive_rebase::clean_rebase_work_dir(root);
             aside
@@ -167,7 +166,13 @@ fn move_the_stacked_branches(root: &str, merge: &Path) -> AppResult<()> {
     let lines: Vec<&str> = text.lines().collect();
     for branch in lines.as_chunks::<3>().0 {
         let [name, before, after] = branch.map(str::trim);
-        let to_move = !after.bytes().all(|byte| byte == b'0')
+        let as_git_writes_it = name.starts_with("refs/")
+            && [before, after]
+                .map(crate::git::gitdir::object_id)
+                .iter()
+                .all(Option::is_some);
+        let to_move = as_git_writes_it
+            && !after.bytes().all(|byte| byte == b'0')
             && git_exec(root, &["rev-parse", "--verify", "-q", name])
                 .is_ok_and(|now| now.trim() == before && before != after);
         if to_move {

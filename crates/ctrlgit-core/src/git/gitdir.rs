@@ -79,6 +79,44 @@ pub(crate) fn read_small_text(path: &Path) -> Option<String> {
         .and_then(|bytes| String::from_utf8(bytes).ok())
 }
 
+/// `text`, a line of one of git's state files (`rebase-merge/onto`, `MERGE_AUTOSTASH`), as the full
+/// object id git writes there; `None` for anything else. What these files hold goes on to git as a
+/// revision: nothing but an id is taken from them.
+pub(crate) fn object_id(text: &str) -> Option<String> {
+    let id = text.trim();
+    super::inproc_cache::is_object_id(id).then(|| id.to_string())
+}
+
+/// [`object_id`] of the file at `path`: one that holds something else is as one that is not there.
+pub(crate) fn id_in_file(path: &Path) -> Option<String> {
+    object_id(&read_small_text(path)?)
+}
+
+/// Writes `content` in the file `name` that CtrlGit keeps for itself in the Git directory `git_dir`
+/// (`ctrlgit/remote-tags`). A link in its place, or in the place of a folder of `name`, is replaced,
+/// never written through; `git_dir` itself may be one.
+pub(crate) fn write_own_file(git_dir: &Path, name: &str, content: &str) -> std::io::Result<()> {
+    let mut path = git_dir.to_path_buf();
+    let mut parts = name.split('/').peekable();
+    while let Some(part) = parts.next() {
+        path.push(part);
+        if std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_symlink()) {
+            // On Windows a link to a folder goes as a folder does.
+            std::fs::remove_file(&path).or_else(|_| std::fs::remove_dir(&path))?;
+        }
+        if parts.peek().is_some() {
+            std::fs::create_dir_all(&path)?;
+        }
+    }
+    std::fs::write(path, content)
+}
+
+/// Whether `word` is an object id as a todo list has it, abbreviated or not (git abbreviates to no
+/// fewer than 4 digits).
+pub(crate) fn is_id_of_a_list(word: &str) -> bool {
+    (4..=64).contains(&word.len()) && word.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 /// `text` without the line breaks at its end (`\n`, `\r`), as git drops them from a `.git` file
 /// and from `commondir`: spaces stay, git keeps them in the path.
 fn git_line(text: &str) -> &str {

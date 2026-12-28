@@ -121,14 +121,30 @@ mod tests;
 /// Refuses a revision, reference or remote name that git would read as an option. git accepts
 /// reference names that start with `-` (`refs/tags/--output=<file>`), and a remote hands them out
 /// with any fetch; passed on a command line, `--output=<file>` makes `git diff` or `git log`
-/// write over that file, and a branch named `-f` makes `git checkout` throw changes away.
+/// write over that file, and a branch named `-f` makes `git checkout` throw changes away. Spaces before
+/// the dash do not hide it: some callers take them off after.
 pub(crate) fn not_an_option<'a>(value: &'a str, what: &str) -> AppResult<&'a str> {
-    if value.starts_with('-') {
+    if value.trim_start().starts_with('-') {
         return Err(AppError::General(format!(
             "'{value}' is not a valid {what}: git would read it as an option."
         )));
     }
     Ok(value)
+}
+
+/// Whether `path`, written in a file CtrlGit keeps in the Git directory, is one of the working tree, from
+/// its top with `/`: nothing above it, no place of its own, and nothing in a Git folder.
+pub(crate) fn is_a_path_of_the_working_tree(path: &str) -> bool {
+    // The characters HFS+ leaves out of a name, as git knows them (`core.protectHFS`).
+    let unseen = |c: char| matches!(c, '\u{200c}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{206a}'..='\u{206f}' | '\u{feff}');
+    let plain = |part: &str| {
+        let mut of = Path::new(part).components();
+        matches!(
+            (of.next(), of.next()),
+            (Some(std::path::Component::Normal(name)), None) if name == part
+        ) && !part.replace(unseen, "").eq_ignore_ascii_case(".git")
+    };
+    path.split('/').all(plain) && !git_refuses_the_name(path)
 }
 
 /// `error`, when it is git refusing the option `--<option>` it doesn't know yet, said with the

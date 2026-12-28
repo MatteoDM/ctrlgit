@@ -4950,7 +4950,14 @@ impl ChangesPlan<'_> {
                 // commit; nor is what the guard leaves.
                 let unstaged = git_exec(
                     root,
-                    &["-c", "core.quotePath=false", "reset", "--no-quiet", "HEAD"],
+                    &[
+                        "-c",
+                        "core.quotePath=false",
+                        "reset",
+                        "--no-quiet",
+                        "HEAD",
+                        "--",
+                    ],
                 )?;
                 let mut listed = unstaged
                     .lines()
@@ -5128,6 +5135,7 @@ fn gitlinks_head_lacks(root: &str) -> AppResult<Vec<String>> {
             "--diff-filter=A",
             "--ignore-submodules=none",
             "HEAD",
+            "--",
         ],
     )?;
     // `:<mode> <mode> <hash> <hash> A\0<path>\0`.

@@ -741,7 +741,7 @@ pub(super) fn applying_stash(
         && !conflicted.is_empty()
         && conflicted.iter().all(|(path, _)| paths.contains(path))
         && !renamed_since(root, &id, &paths)
-        && let Some(file) = stash_applied_path(root)
+        && let Some(dirs) = crate::git::gitdir::resolve_git_dirs(Path::new(root))
     {
         // What the files git applied without conflict hold now: one changed or staged after
         // this is the user's work, which the undo keeps. Nothing is remembered when it can't
@@ -767,7 +767,9 @@ pub(super) fn applying_stash(
                     )
                     .collect::<Vec<_>>()
                     .join("\0");
-                if let Err(e) = std::fs::write(&file, record) {
+                if let Err(e) =
+                    crate::git::gitdir::write_own_file(&dirs.git_dir, STASH_APPLIED_FILE, &record)
+                {
                     log::debug!("could not remember the stash applied: {e}");
                 }
             }
@@ -872,6 +874,11 @@ pub fn stash_applied_with(root: &str, conflicted: &[String]) -> Option<StashAppl
         applied,
         created,
     };
+    // Only what an apply writes: the undo deletes and puts back what is named here.
+    let mut named = record.paths.iter().chain(&record.created);
+    if !named.all(|path| super::is_a_path_of_the_working_tree(path)) {
+        return None;
+    }
     conflicted
         .iter()
         .all(|path| record.conflicted.iter().any(|(known, _)| known == path))

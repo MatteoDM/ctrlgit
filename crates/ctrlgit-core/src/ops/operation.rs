@@ -222,7 +222,7 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
                 .unwrap_or_else(|| "HEAD".to_string());
             let onto = read("rebase-merge/onto").or_else(|| read("rebase-apply/onto"));
             let target = onto
-                .map(|hash| hash.trim().to_string())
+                .and_then(|hash| crate::git::gitdir::object_id(&hash))
                 .and_then(|hash| branch_at(root, &hash).or_else(|| short_hash(root, &hash)))
                 .unwrap_or_else(|| "upstream".to_string());
             (source, target)
@@ -326,7 +326,8 @@ fn next_pick_not_made(root: &str) -> Option<String> {
     }
     let todo = read("todo")?;
     let (_, line) = todo_commands(&todo).next()?;
-    let commit = line.split_whitespace().nth(1)?;
+    let commit = (line.split_whitespace().nth(1))
+        .filter(|commit| crate::git::gitdir::is_id_of_a_list(commit))?;
     Some(short_hash(root, commit).unwrap_or_else(|| commit.to_string()))
 }
 
@@ -500,7 +501,7 @@ fn operation_steps(root: &str, git_dir: &Path, kind: &str) -> (Option<usize>, Op
                     .count();
                 let seq_head = read("sequencer/head")
                     .or_else(|| read("sequencer/abort-safety"))
-                    .map(|s| s.trim().to_string())
+                    .and_then(|id| crate::git::gitdir::object_id(&id))
                     .unwrap_or_default();
                 let applied = if !seq_head.is_empty() {
                     let in_process = crate::git::inproc::enabled()
@@ -1037,7 +1038,7 @@ fn own_ref(root: &str, git_dir: &Path, name: &str) -> Option<String> {
             common.join("reftable").is_dir().then_some(())?;
             git_exec(root, &["rev-parse", "--verify", "--quiet", name]).ok()
         })?;
-    Some(id.trim().to_string()).filter(|id| !id.is_empty())
+    crate::git::gitdir::object_id(&id)
 }
 
 /// Whether the rebase whose folder is `merge` has written `commit` again: in the branch, or to be
@@ -1166,8 +1167,7 @@ fn base_never_reached(root: &str) -> Option<String> {
     {
         return Some(commit.to_string());
     }
-    let onto = std::fs::read_to_string(git_dir.join("rebase-merge/onto")).ok()?;
-    Some(onto.trim().to_string())
+    crate::git::gitdir::id_in_file(&git_dir.join("rebase-merge/onto"))
 }
 
 /// Why a rebase cut there neither continues nor skips; `None` where *Continue* applies the commit
@@ -1452,12 +1452,24 @@ fn todo_commands(text: &str) -> impl Iterator<Item = (std::ops::Range<usize>, &s
 }
 
 /// A todo line's command and commit (as git abbreviates it there), if it picks one (`pick`,
-/// `reword`, `edit`).
+/// `reword`, `edit`). git writes an id there, whatever the user named in the list it is given.
 pub(super) fn pick_of(line: &str) -> Option<(&str, &str)> {
     let mut words = line.split_whitespace();
     let command = words.next()?;
     let hash = words.next()?;
-    matches!(command, "pick" | "p" | "reword" | "r" | "edit" | "e").then_some((command, hash))
+    (matches!(command, "pick" | "p" | "reword" | "r" | "edit" | "e")
+        && crate::git::gitdir::is_id_of_a_list(hash))
+    .then_some((command, hash))
+}
+
+/// The signing option of the rebase whose folder is `rebase_dir`, for a commit made in its place, as
+/// git reads it back: `-S`, with a key or without; anything else is no option of its.
+fn signing_option(rebase_dir: &Path) -> String {
+    std::fs::read_to_string(rebase_dir.join("gpg_sign_opt"))
+        .ok()
+        .map(|option| option.trim().to_string())
+        .filter(|option| option.starts_with("-S"))
+        .unwrap_or_else(|| "--no-gpg-sign".to_string())
 }
 
 /// Whether two ids, each of at least 4 digits and either abbreviated, name the same commit.
@@ -1627,11 +1639,7 @@ fn commit_stopped_rebase_step(
     {
         return Ok(());
     }
-    let sign = std::fs::read_to_string(rebase_dir.join("gpg_sign_opt"))
-        .ok()
-        .map(|option| option.trim().to_string())
-        .filter(|option| !option.is_empty())
-        .unwrap_or_else(|| "--no-gpg-sign".to_string());
+    let sign = signing_option(rebase_dir);
     let file = file.to_string_lossy();
     let mut args = hooks.to_vec();
     args.extend(["commit", "-n"]);
@@ -1717,11 +1725,7 @@ fn amend_message_at_an_edit_stop(
     if own.trim() == message.trim() {
         return Ok(());
     }
-    let sign = std::fs::read_to_string(rebase_dir.join("gpg_sign_opt"))
-        .ok()
-        .map(|option| option.trim().to_string())
-        .filter(|option| !option.is_empty())
-        .unwrap_or_else(|| "--no-gpg-sign".to_string());
+    let sign = signing_option(rebase_dir);
     let file = file.to_string_lossy();
     let mut args = hooks.to_vec();
     args.extend([

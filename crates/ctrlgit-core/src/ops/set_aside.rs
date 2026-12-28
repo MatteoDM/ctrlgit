@@ -381,22 +381,20 @@ fn restore_unlocked(root: &str) -> AppResult<Restored> {
     let Some(base) = set_aside_base(root) else {
         return Ok(Restored::default());
     };
-    if !base.is_dir() || crate::git::gitdir::rebase_in_progress(top) {
+    if !is_a_folder(&base) || crate::git::gitdir::rebase_in_progress(top) {
         return Ok(Restored::default());
     }
     let mut put_back = 0;
     let mut kept_all = Kept::default();
     for run in pending_runs(&base) {
         let files = run.join(FILES);
-        let Ok(list) = std::fs::read(run.join(LIST)) else {
+        let Some(listed) = listed_in(&run) else {
             // Nothing says what the folder holds: left as it is, never deleted.
-            let _ = std::fs::write(run.join(KEPT), b"");
+            mark_kept(&run, "");
             continue;
         };
-        let paths: Vec<String> = list
-            .split(|byte| *byte == 0)
-            .filter(|path| !path.is_empty())
-            .map(|path| String::from_utf8_lossy(path).into_owned())
+        let paths: Vec<String> = listed
+            .into_iter()
             .filter(|path| std::fs::symlink_metadata(files.join(path)).is_ok())
             .collect();
         let missing: Vec<String> = paths
@@ -454,7 +452,7 @@ fn restore_unlocked(root: &str) -> AppResult<Restored> {
             let _ = std::fs::remove_dir_all(&run);
         } else {
             remove_empty_folders(&files);
-            let _ = std::fs::write(run.join(KEPT), kept.join("\n"));
+            mark_kept(&run, &kept.join("\n"));
             kept_all.runs.push((files, kept));
         }
     }
@@ -463,6 +461,52 @@ fn restore_unlocked(root: &str) -> AppResult<Restored> {
         put_back,
         kept: kept_all.message(),
     })
+}
+
+/// The files the run in the folder `run` set aside, as its list names them; `None` without a list, or
+/// with one CtrlGit did not write: it lists files of the working tree, and keeps them in a folder of
+/// its own, neither of them reached through a link.
+fn listed_in(run: &Path) -> Option<Vec<String>> {
+    let (list, files) = (run.join(LIST), run.join(FILES));
+    let is_file = std::fs::symlink_metadata(&list).is_ok_and(|meta| meta.is_file());
+    if !is_file {
+        return None;
+    }
+    // CtrlGit stopped after the list, before it moved the first file: nothing is there.
+    if std::fs::symlink_metadata(&files).is_err() {
+        return Some(Vec::new());
+    }
+    if !is_a_folder(&files) {
+        return None;
+    }
+    let mut plain = HashSet::new();
+    std::fs::read(&list)
+        .ok()?
+        .split(|byte| *byte == 0)
+        .filter(|path| !path.is_empty())
+        .map(|path| String::from_utf8_lossy(path).into_owned())
+        .map(|path| {
+            let ours = super::is_a_path_of_the_working_tree(&path)
+                && plain_folders_to(&files, &path, &mut plain);
+            ours.then_some(path)
+        })
+        .collect()
+}
+
+/// Whether `path` is a folder itself, not a link to one.
+fn is_a_folder(path: &Path) -> bool {
+    std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_dir())
+}
+
+/// Says that the files of `run` stay there: [`pending_runs`] passes it over. A file of its own, never
+/// written over what is there.
+fn mark_kept(run: &Path, names: &str) {
+    use std::io::Write;
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(run.join(KEPT))
+        .and_then(|mut file| file.write_all(names.as_bytes()));
 }
 
 /// Whether files wait to be put back: one look at the Git directory, for the refresh that sees
@@ -642,6 +686,10 @@ fn runs_holding_files(base: &Path, clean: bool) -> bool {
             }
         })
     }
+    // A link is no folder CtrlGit made: what it leads to is not looked at, nor cleaned.
+    if std::fs::symlink_metadata(base).is_ok_and(|meta| meta.is_symlink()) {
+        return false;
+    }
     let runs = match std::fs::read_dir(base) {
         Ok(runs) => runs,
         Err(error) => return error.kind() != std::io::ErrorKind::NotFound,
@@ -653,7 +701,7 @@ fn runs_holding_files(base: &Path, clean: bool) -> bool {
             continue;
         };
         let path = run.path();
-        if path.is_dir() {
+        if is_a_folder(&path) {
             if holds_a_file(&path.join(FILES)) {
                 left = true;
             } else if clean {
@@ -740,6 +788,9 @@ fn set_aside_base(root: &str) -> Option<PathBuf> {
 
 /// The runs whose files have not been put back yet, oldest first.
 fn pending_runs(base: &Path) -> Vec<PathBuf> {
+    if !is_a_folder(base) {
+        return Vec::new();
+    }
     let Ok(entries) = std::fs::read_dir(base) else {
         return Vec::new();
     };
@@ -748,7 +799,8 @@ fn pending_runs(base: &Path) -> Vec<PathBuf> {
         .filter_map(|entry| {
             let number = entry.file_name().to_str()?.parse::<u64>().ok()?;
             let path = entry.path();
-            (path.is_dir() && !path.join(KEPT).exists()).then_some((number, path))
+            let waits = std::fs::symlink_metadata(path.join(KEPT)).is_err();
+            (is_a_folder(&path) && waits).then_some((number, path))
         })
         .collect();
     runs.sort();
@@ -759,6 +811,12 @@ fn new_run_dir(root: &str) -> AppResult<PathBuf> {
     let base = set_aside_base(root)
         .ok_or_else(|| AppError::General("No Git directory to set files aside in.".into()))?;
     std::fs::create_dir_all(&base)?;
+    if !is_a_folder(&base) {
+        return Err(AppError::General(format!(
+            "'{}' is a link, not a folder of this repository",
+            base.display()
+        )));
+    }
     let next = std::fs::read_dir(&base)?
         .flatten()
         .filter_map(|entry| entry.file_name().to_str()?.parse::<u64>().ok())

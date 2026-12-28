@@ -363,6 +363,11 @@ const EXCEPTIONS: &[(&str, usize, &str)] = &[
     ),
     ("core/crash_log.rs", 1, "the crash log"),
     (
+        "core/git/gitdir.rs",
+        1,
+        "the files CtrlGit keeps for itself in the Git directory",
+    ),
+    (
         "core/interactive_rebase.rs",
         5,
         "the files of a rebase, in the Git directory",
@@ -374,8 +379,8 @@ const EXCEPTIONS: &[(&str, usize, &str)] = &[
     ),
     (
         "core/ops/leaving.rs",
-        1,
-        "a copy for the read, in a temporary folder",
+        2,
+        "the patches for the read, in a temporary folder",
     ),
     (
         "core/ops/operation.rs",
@@ -391,23 +396,13 @@ const EXCEPTIONS: &[(&str, usize, &str)] = &[
     ),
     (
         "core/ops/set_aside.rs",
-        3,
-        "the list of the files set aside, in the Git directory",
-    ),
-    (
-        "core/ops/stash.rs",
         1,
-        "the record of a stash applied, in the Git directory",
+        "the list of the files set aside, in the Git directory",
     ),
     (
         "core/ops/worktree.rs",
         2,
         "files copied into a worktree just made",
-    ),
-    (
-        "core/remote_tags.rs",
-        1,
-        "what the remotes had, in CtrlGit's folder",
     ),
     ("core/whole_files.rs", 1, "the module itself"),
 ];

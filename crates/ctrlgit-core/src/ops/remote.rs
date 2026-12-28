@@ -2466,6 +2466,7 @@ pub fn rename_remote(root: &str, old_name: &str, new_name: &str) -> AppResult<()
             "Invalid remote name: \x27{new_name}\x27"
         )));
     }
+    not_an_option(old_name, "remote")?;
     git_exec(root, &["remote", "rename", old_name, new_name])?;
     Ok(())
 }
@@ -2569,7 +2570,7 @@ pub fn prune_all_remotes(root: &str) -> AppResult<String> {
     let remotes: Vec<&str> = remotes_out
         .lines()
         .map(str::trim)
-        .filter(|s| !s.is_empty())
+        .filter(|name| !name.is_empty() && not_an_option(name, "remote").is_ok())
         .collect();
     if remotes.is_empty() {
         return Ok("No remote is configured".to_string());

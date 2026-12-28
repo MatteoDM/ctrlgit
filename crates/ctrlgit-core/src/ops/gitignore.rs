@@ -85,6 +85,14 @@ impl GitignoreOptions {
 /// took off the disk is not missing ([`left_out_by_the_sparse_checkout`]): the patterns are added to it.
 pub fn add_patterns_to_gitignore(root: &str, patterns: &[String]) -> AppResult<()> {
     let gitignore_path = std::path::Path::new(root).join(".gitignore");
+    // git reads no `.gitignore` through a link, and what it leads to may be anyone's file.
+    if std::fs::symlink_metadata(&gitignore_path).is_ok_and(|meta| meta.is_symlink()) {
+        return Err(AppError::Refused(
+            "Nothing was added: '.gitignore' is a link here, and git does not follow it. Put a file in \
+             its place first."
+                .to_string(),
+        ));
+    }
     let mut content = if gitignore_path.exists() {
         std::fs::read_to_string(&gitignore_path)?
     } else {

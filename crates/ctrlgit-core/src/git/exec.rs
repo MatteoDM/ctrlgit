@@ -1338,6 +1338,7 @@ fn git_command(
     envs: &[(&str, &str)],
     prompts: bool,
 ) -> AppResult<Command> {
+    refuse_options_never_given(str_args)?;
     let folder = folder_git_runs_in(repo_path, str_args);
     let dot_git = dot_git_of(&folder);
     if dot_git == DotGit::Absent {
@@ -1441,6 +1442,63 @@ fn git_command(
         cmd.env("GIT_OPTIONAL_LOCKS", "0");
     }
     Ok(cmd)
+}
+
+/// Refuses `args` when one of them, before `--`, is an option that makes git write a file of its
+/// choice (`--output`) or start a program (`--upload-pack`, `--receive-pack`, `--exec`): no command of
+/// CtrlGit's gives these, so it is a name or a revision git would take for an option. The callers
+/// look first ([`crate::ops::not_an_option`], [`super::gitdir::object_id`]): this is for one that did
+/// not. *Export Archive* alone names its file to git, and its revision is looked at there.
+fn refuse_options_never_given(args: &[&str]) -> AppResult<()> {
+    let Some(at) = subcommand_at(args) else {
+        return Ok(());
+    };
+    let writes = matches!(
+        args[at],
+        "blame"
+            | "diff"
+            | "diff-files"
+            | "diff-index"
+            | "diff-tree"
+            | "format-patch"
+            | "log"
+            | "range-diff"
+            | "reflog"
+            | "rev-list"
+            | "shortlog"
+            | "show"
+    );
+    let starts = matches!(
+        args[at],
+        "archive" | "clone" | "fetch" | "ls-remote" | "pull" | "push" | "remote" | "submodule"
+    );
+    if !writes && !starts {
+        return Ok(());
+    }
+    let mut before = "";
+    for arg in args[at + 1..].iter().copied() {
+        if matches!(arg, "--" | "--end-of-options") {
+            break;
+        }
+        // The text looked for, whatever it is.
+        let is_a_value = matches!(before, "-S" | "-G");
+        before = arg;
+        let name = arg.split_once('=').map_or(arg, |(name, _)| name);
+        let never_given = (writes && name == "--output")
+            // git takes these shortened too.
+            || (starts
+                && name.len() > 2
+                && ["--upload-pack", "--receive-pack", "--exec"]
+                    .iter()
+                    .any(|option| option.starts_with(name)));
+        if never_given && !is_a_value {
+            return Err(AppError::General(format!(
+                "'{}' is not a valid name or revision: git would read it as an option.",
+                without_url_password(arg)
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The commands that ask nothing of a repository, or make one.
@@ -2853,6 +2911,45 @@ fn is_read_only(cmd: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The last look at what a command names: an option no command of CtrlGit's gives is a name taken for
+    /// one, wherever it stands before `--`. A text looked for, a path, a message are what they are.
+    #[test]
+    fn app_git_console__an_option_never_given_is_a_name_and_is_refused() {
+        let refused = |args: &[&str]| refuse_options_never_given(args).is_err();
+        for args in [
+            &["log", "-1", "--output=x"][..],
+            &["-c", "a.b=c", "diff", "--cached", "--output", "--"],
+            &["rev-list", "--count", "--output=x..HEAD"],
+            &["reflog", "show", "--output=x", "--"],
+            &["fetch", "origin", "--upload-pack=x"],
+            &["ls-remote", "--tags", "--upl=x"],
+            &["ls-remote", "--tags", "--u=x"],
+            &["push", "--receive-pack=x", "main"],
+            &["push", "--exec=x"],
+        ] {
+            assert!(refused(args), "{args:?}");
+        }
+        for args in [
+            &["log", "-S", "--output=x", "--"][..],
+            &["log", "--grep=--output=x", "HEAD", "--", "--output=x"],
+            &["log", "--end-of-options", "--output=x"],
+            &["commit", "-m", "--output=x"],
+            &["stash", "push", "-m", "--output=x"],
+            &["archive", "--format=zip", "--output=x", "HEAD"],
+            &[
+                "fetch",
+                "--update-head-ok",
+                "--recurse-submodules=no",
+                "--unshallow",
+            ],
+            &["push", "--force-with-lease=refs/heads/x:", "origin"],
+            &["rebase", "--exec", "make"],
+            &["--version"],
+        ] {
+            assert!(!refused(args), "{args:?}");
+        }
+    }
 
     /// Commands that finish at the same time on several threads join the log in the order of
     /// their ids, so its last entry has the highest: what the tests take as a mark to count the

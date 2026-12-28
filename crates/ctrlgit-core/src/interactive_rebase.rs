@@ -658,11 +658,14 @@ fn stopped_at_reword(rebase_dir: &Path) -> Option<(String, PathBuf)> {
         .trim();
     let file = reword_file(last)?;
     let path = PathBuf::from(file.trim().trim_matches('\'').replace("'\\''", "'"));
+    // The folder of this repository's own rebase, and a file in it: *Continue* writes the message there.
+    let folder = rebase_dir.parent()?.join("ctrlgit-rebase");
+    let real = |folder: &Path| folder.canonicalize().ok();
     let ours = path
         .parent()
-        .and_then(Path::file_name)
-        .is_some_and(|dir| dir == "ctrlgit-rebase");
-    (ours && path.is_file()).then(|| (last.to_string(), path))
+        .is_some_and(|dir| real(dir).is_some_and(|dir| Some(dir) == real(&folder)));
+    let is_file = std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file());
+    (ours && is_file).then(|| (last.to_string(), path))
 }
 
 /// [`stopped_at_reword`] when its amend did not happen: HEAD is still the commit the `pick`
@@ -683,7 +686,9 @@ pub(crate) fn failed_reword(root: &str, rebase_dir: &Path) -> Option<(String, Pa
     if !matches!(pick.next(), Some("pick" | "p")) {
         return None;
     }
-    let picked = pick.next()?;
+    let picked = pick
+        .next()
+        .filter(|id| crate::git::gitdir::is_id_of_a_list(id))?;
     let shown = git_exec(
         root,
         &[
@@ -1079,7 +1084,7 @@ pub fn cherry_pick_started_at(root: &str) -> Option<(String, Option<String>)> {
         return None;
     }
     let read = |name: &str| std::fs::read_to_string(git_dir.join(name)).ok();
-    let tip = read("rebase-merge/orig-head")?.trim().to_string();
+    let tip = crate::git::gitdir::id_in_file(&git_dir.join("rebase-merge/orig-head"))?;
     let branch = read("rebase-merge/head-name")
         .and_then(|name| name.trim().strip_prefix("refs/heads/").map(str::to_string));
     Some((tip, branch))
