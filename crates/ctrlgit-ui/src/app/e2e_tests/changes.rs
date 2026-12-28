@@ -3703,6 +3703,9 @@ fn e2e_a_nested_repository_is_listed_as_one_and_opened_staged_or_added_as_a_subm
             // Open Repository from the header of its panel (above the panel's own button). The
             // list is read again after the submodule was added: clicked while its rows still
             // move, the click can land between them.
+            d.run_until("the refresh", |app| {
+                !app.is_refreshing && !app.pending_full_refresh
+            });
             d.settle_until_still();
             d.click_label("empty");
             d.run_until("the repository read", |app| app.reads_pending == 0);

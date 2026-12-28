@@ -3102,6 +3102,9 @@ fn e2e_the_palette_rebases_the_current_branch_interactively_onto_a_branch() {
             // A branch holding all of topic's commits: nothing to rebase, said before any editor.
             git(&repo, &["branch", "ahead", "topic"]);
             d.app.refresh_state();
+            d.run_until("the refresh", |app| {
+                !app.is_refreshing && !app.pending_full_refresh
+            });
             d.settle_until_still();
             d.app
                 .execute_palette_command(PaletteCommand::InteractiveRebaseCurrentOnto);

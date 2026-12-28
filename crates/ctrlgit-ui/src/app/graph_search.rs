@@ -1016,6 +1016,12 @@ impl CtrlGitApp {
                             said.on_hover_text(hover);
                         }
                     }
+                    // The words and the link always count as two: rows that come between a press and
+                    // its release change them, and the widgets after them keep their ids. The click
+                    // on the funnel went to *Next Result*, or to *Close search*.
+                    if alone || link.is_none() {
+                        ui.skip_ahead_auto_ids(1);
+                    }
                     let hover = match alone {
                         true => format!("{}. {SEARCH_ALL_HOVER}", label.text),
                         false => SEARCH_ALL_HOVER.to_string(),

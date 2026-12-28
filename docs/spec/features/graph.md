@@ -531,6 +531,7 @@ them, as dots in one column.
   `e2e_tests/commit_search.rs::graph_filter_search__closing_on_a_commit_gone_selects_no_other`,
   `e2e_tests/commit_search.rs::graph_filter_search__closing_on_a_commit_the_graph_does_not_show_keeps_it`,
   `e2e_tests/commit_search.rs::graph_filter_search__closing_on_a_commit_first_parents_pass_by_keeps_it`,
+  `e2e_tests/commit_search.rs::graph_filter_search__rows_that_come_during_the_click_do_not_lose_it`,
   `e2e_tests/commit_search.rs::graph_filter_search__a_commit_rewritten_behind_another_tab_is_let_go`,
   `e2e_tests/commit_search.rs::graph_filter_search__a_commit_gone_from_a_long_history_is_not_too_far_down`,
   `e2e_tests/commit_search.rs::graph_filter_search__a_search_nobody_waits_for_is_stopped`,
@@ -552,6 +553,7 @@ Acceptance:
 - [ ] With the diff of a change open, a stage and a commit of the terminal's leave the diff and the funnel open.
 - [ ] A search runs one `git log`, however fast the word was typed; `Esc` during it ends that git.
 - [ ] A thousand refs in scope go on git's standard input, not the command line.
+- [ ] Rows read between the press on the funnel and its release leave the click to the funnel.
 
 ### `graph.path-filter` — Filter the graph by a path
 

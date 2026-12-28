@@ -92,12 +92,25 @@ fn subjects(app: &CtrlGitApp) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// Clicks the funnel when it is off, once no refresh is under way: the rows it brings change the words
+/// before the funnel, which moves, and the click can miss it (the Windows runner, after
+/// `set_first_parent_history`). Rows that come during the click are
+/// `graph_filter_search__rows_that_come_during_the_click_do_not_lose_it`'s.
+fn turn_the_funnel_on(d: &mut Driver) {
+    if d.app.graph_search_filter {
+        return;
+    }
+    d.run_until("no refresh under way", |app| {
+        !app.is_refreshing && !app.pending_full_refresh
+    });
+    d.settle();
+    d.click_label(FUNNEL);
+}
+
 /// Turns the funnel on and waits for the rows to be `query`'s.
 fn filter_by(d: &mut Driver, query: &str) {
     search_for(d, query);
-    if !d.app.graph_search_filter {
-        d.click_label(FUNNEL);
-    }
+    turn_the_funnel_on(d);
     let query = query.to_string();
     d.run_until("the commits found", move |app| {
         !app.is_refreshing
@@ -637,7 +650,7 @@ fn graph_filter_search__with_a_path_filter_it_searches_the_commits_of_the_path()
             });
             d.app.set_graph_path_filter(Some("a.txt".into()));
             search_for(&mut d, "giraffe");
-            d.click_label(FUNNEL);
+            turn_the_funnel_on(&mut d);
             d.run_until("the commits found", |app| {
                 !app.is_refreshing && subjects(app) == ["giraffe again", "giraffe"]
             });
@@ -702,9 +715,7 @@ fn a_search_held(area: &Path, d: &mut Driver, query: &str) -> i32 {
     git_that_waits_to_search(area, &mut d.app);
     let before = searching(area).len();
     search_for(d, query);
-    if !d.app.graph_search_filter {
-        d.click_label(FUNNEL);
-    }
+    turn_the_funnel_on(d);
     let at = area.to_path_buf();
     d.run_until("git searching", move |_| searching(&at).len() > before);
     *searching(area).last().expect("a git")
@@ -940,6 +951,80 @@ fn graph_filter_search__closing_on_a_commit_gone_selects_no_other() {
                 subjects(&d.app).len() < 119,
                 "the history was loaded for it"
             );
+        }
+    );
+}
+
+/// The words beside the box change with the rows: rows read between the press on the funnel and its
+/// release gave the click to *Next Result*, which did nothing, or to *Close search*.
+#[test]
+fn graph_filter_search__rows_that_come_during_the_click_do_not_lose_it() {
+    run_isolated!(
+        "graph_filter_search__rows_that_come_during_the_click_do_not_lose_it",
+        |area| {
+            let repo = a_hundred_commits(area);
+            git(&repo, &["checkout", "-q", "a.txt"]);
+            git(&repo, &["checkout", "-q", "-b", "side"]);
+            git(
+                &repo,
+                &["commit", "-q", "--allow-empty", "-m", "okapi there"],
+            );
+            git(&repo, &["checkout", "-q", "main"]);
+            git(&repo, &["merge", "-q", "--no-ff", "-m", "merged", "side"]);
+            git(&repo, &["branch", "-D", "side"]);
+            fs::write(repo.join("a.txt"), "changed here\n").expect("a change");
+            // Found, then not among first parents; and the other way round.
+            for (few, first_parent) in [(false, true), (false, false), (true, true), (true, false)]
+            {
+                for during_the_press in [true, false] {
+                    let case = format!("few {few}, first {first_parent}, press {during_the_press}");
+                    let mut d = if few {
+                        few_loaded(&repo)
+                    } else {
+                        Driver::open(&repo)
+                    };
+                    d.only_refreshes_asked_for();
+                    d.app.set_first_parent_history(!first_parent);
+                    d.run_until("the rows before", whole_history);
+                    search_for(&mut d, "okapi there");
+                    let words = |d: &Driver| d.app.graph_search_label().map(|label| label.text);
+                    let before = words(&d);
+                    let funnel = d.target(FUNNEL).expect("the funnel");
+
+                    // The answer of the refresh is held, and given in the middle of the click.
+                    d.app.set_first_parent_history(first_parent);
+                    let (give, held) = crossbeam_channel::unbounded();
+                    let answers = std::mem::replace(&mut d.app.refresh_rx, held);
+                    let answer = answers
+                        .recv_timeout(Duration::from_secs(30))
+                        .expect("the refresh");
+                    d.clock += 1.0;
+                    d.step(vec![Event::PointerMoved(funnel)]);
+                    let mut answer = Some(answer);
+                    for pressed in [true, false] {
+                        if pressed == during_the_press {
+                            give.send(answer.take().expect("once")).expect("give it");
+                        }
+                        d.step(vec![Event::PointerButton {
+                            pos: funnel,
+                            button: PointerButton::Primary,
+                            pressed,
+                            modifiers: Modifiers::NONE,
+                        }]);
+                        if pressed == during_the_press && pressed {
+                            assert_ne!(words(&d), before, "the words changed: {case}");
+                        }
+                    }
+                    d.app.refresh_rx = answers;
+                    assert!(d.app.graph_search_open, "still open: {case}");
+                    assert!(d.app.graph_search_filter, "the funnel is on: {case}");
+                    filter_by(&mut d, "okapi there");
+                    assert_eq!(subjects(&d.app), ["okapi there"], "{case}");
+                    close_the_search(&mut d);
+                    d.app.set_first_parent_history(false);
+                    d.run_until("every parent", whole_history);
+                }
+            }
         }
     );
 }

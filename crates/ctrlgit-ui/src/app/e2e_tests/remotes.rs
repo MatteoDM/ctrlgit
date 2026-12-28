@@ -317,6 +317,9 @@ fn e2e_integrate_stopped_by_a_conflict_says_to_push_again_and_then_replaces() {
                     .as_ref()
                     .is_some_and(|r| r.operation.is_none() && r.working.conflicts.is_empty())
             });
+            d.run_until("the refresh", |app| {
+                !app.is_refreshing && !app.pending_full_refresh
+            });
             d.settle();
             d.click_label("Push ↑2");
             d.run_until("the replace question", |app| {
