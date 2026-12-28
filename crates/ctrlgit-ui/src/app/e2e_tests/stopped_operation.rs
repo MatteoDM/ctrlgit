@@ -466,6 +466,29 @@ fn operation_continue__e2e_a_commit_git_was_stopped_in_is_said_and_applied_again
 
             // Its message is its own: none to write.
             assert_eq!(d.enabled("Continue Rebase"), Some(true), "{labels:?}");
+            // With a part of it staged too: *Continue commits them*, it said, and refused.
+            fs::write(repo.join("part.txt"), "part\n").unwrap();
+            git(&repo, &["add", "part.txt"]);
+            d.app.refresh_incremental();
+            d.run_until("the file staged", |app| {
+                quiet(app) && (app.repo_state.as_ref()).is_some_and(|r| r.working.staged.len() == 1)
+            });
+            d.settle();
+            assert!(
+                d.has_text_starting_with(&format!(
+                    "Git was stopped while it was applying commit {two}"
+                )),
+                "{:?}",
+                d.visible_labels()
+            );
+            assert_eq!(d.enabled("Continue Rebase"), Some(true));
+            git(&repo, &["reset", "-q"]);
+            fs::remove_file(repo.join("part.txt")).unwrap();
+            d.app.refresh_incremental();
+            d.run_until("the file gone", |app| {
+                quiet(app) && (app.repo_state.as_ref()).is_some_and(|r| r.working.staged.is_empty())
+            });
+            d.settle();
             d.click_label("Continue Rebase");
             d.run_until("the end", |app| quiet(app) && operation(app).is_none());
             assert_eq!(subjects(&repo), "three two one elsewhere base");

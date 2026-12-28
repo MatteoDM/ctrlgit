@@ -437,12 +437,14 @@ rest where it is.
   before the diff is read again a second click on the same block of changes, or a discard and then a stage: *Nothing was
   staged: '<path>' changed since its changes were read. They are shown again: choose the lines again.*; one of the two
   lines of a symbolic link: *Nothing was staged: '<path>' is a symbolic link, which leads to one place: choose the whole hunk.*
+  An unstage with a branch that can't be read is refused as `changes.unstage`.
   The buttons and the menu entries of the whole diff are off, with the reason, when it shows what the file's `textconv`
   program makes of it, when the encoding picked for it moves the lines (UTF-16), and for a file that became a link or a
   link that became a file. *"No valid changes selected to stage"* / *"… to unstage"*; git's error as *Stage selected
   failed: …*.
 - **Uses**: `changes.selected-patch`, `diff.show`.
-- **Tested by**: `crates/ctrlgit-core/tests/lines_like_git.rs::changes_stage_lines__generated_choices_give_what_git_gives`
+- **Tested by**: `crates/ctrlgit-core/tests/read_before_discarding.rs::changes_unstage__lines_with_a_broken_branch_ref_are_refused`,
+  `crates/ctrlgit-core/tests/lines_like_git.rs::changes_stage_lines__generated_choices_give_what_git_gives`
   (generated files, choices, names and settings against `git add -p`, `reset -p` and `checkout -p`),
   `crates/ctrlgit-core/tests/lines_keep_their_bytes.rs::changes_stage_lines__a_file_not_utf8_keeps_its_bytes`,
   `lines_keep_their_bytes.rs::changes_stage_lines__a_last_line_without_newline_is_not_joined`,

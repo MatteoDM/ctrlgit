@@ -190,6 +190,13 @@ fn graph_find__what_is_said_fits_a_narrow_window() {
                     Vec::<String>::new(),
                     "{query} at {width}"
                 );
+                // Nothing found: the way on is there at any width.
+                assert_eq!(
+                    d.has(SEARCH_ALL) || d.has("Search all"),
+                    query == "okapi",
+                    "{query} at {width}: {:?}",
+                    d.visible_labels()
+                );
             }
         }
     });

@@ -54,8 +54,9 @@ and stops if the section is missing.
 - **The guide and Settings no longer say that the graph uses Git's commit-graph file.** `git log` and a file's history do;
   the graph reads the commits themselves.
 - **A branch that can't be read no longer counts as one with no commit.** With the file of the branch (or `packed-refs`)
-  left empty or damaged by a power cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage* and *Hard
-  Reset* are now refused before anything is touched, and say which file it is and the commit to write in it.
+  left empty or damaged by a power cut, or held by another program, *Discard all changes* deleted every committed file. *Discard*, *Unstage*, *Hard
+  Reset* and *Amend* are now refused before anything is touched, and say which file it is and the commit to write in it. So is
+  *Commit*, which made a first commit of everything, with no parent.
 - **The tab of a repository whose `.git` is gone no longer acts on the one above it.** After `git submodule deinit` in a
   terminal, the submodule's tab showed the parent repository (and its pull requests), and *Hard Reset* threw the parent's changes away saying
   that nothing would go. The status bar now says that the repository is gone, and every action there is refused.

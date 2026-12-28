@@ -292,6 +292,12 @@ fn branch_checkout__recurse_refuses_nothing_git_leaves_alone() {
             "{what}, {to}, {recurse}"
         );
     }
+    // A file only deleted there: git has nothing to write over, and puts it back.
+    let area = Area::new("deleted");
+    let top = with_submodules(&area.0);
+    std::fs::remove_file(top.join("lib/k")).expect("delete");
+    ops::checkout(text(&top), "moved").expect("nothing is lost");
+    assert_eq!(read(&top, "lib/a").as_deref(), Some("2\n"), "it moved");
     let area = Area::new("clean");
     let top = with_submodules(&area.0);
     ops::checkout(text(&top), "moved").expect("nothing uncommitted in it");

@@ -346,7 +346,10 @@ pub fn read_shown_diff(
         // Such a file is always git's to read: a named driver.
         let converted = by_git
             && !bytes.is_empty()
-            && crate::git::inproc::shown_converted(root, &file.path).unwrap_or(false);
+            // Of a file renamed, each name converts its own side.
+            && std::iter::once(&file.path)
+                .chain(&file.old_path)
+                .any(|path| crate::git::inproc::shown_converted(root, path).unwrap_or(false));
         let two_kinds = by_git && super::picked_lines::sections(&bytes) > 1;
         let (text, read_in) = match encoding {
             Some(encoding) => {

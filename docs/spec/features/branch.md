@@ -52,7 +52,7 @@ Switches the working tree to another local branch from the graph, the sidebar or
   every update of them (`submodule.update`). With `submodule.recurse` on git moves the submodules too, also one the
   commit brings back over a folder left there with its repository (by a *Hard Reset*, a merge), and what is in them goes the same way: the check looks inside those that move (`submodule::refuse_what_a_recursive_move_deletes`;
   with the setting off, one read of it, in process). git also writes over the changes to tracked files in a submodule it
-  moves, and in one inside a submodule it takes away, without a word: refused, with one `git status`, one `git ls-files
+  moves, and in one inside a submodule it takes away, without a word (but one only deleted, which it puts back): refused, with one `git status`, one `git ls-files
   -v` and one `git diff-tree` in each of those (a bisect too, for the commit git would pick): *Nothing was changed: 'lib/k'
   is changed, or not tracked, in a submodule that git moves too (submodule.recurse is on), and git would write over it. Commit, stash or discard it in the
   submodule first, then try again.* No autostash then: a stash does not hold them. An untracked file there refuses only where

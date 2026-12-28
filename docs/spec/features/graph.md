@@ -446,7 +446,8 @@ Highlights the loaded commits that match what the user types, dims the others an
   Down)*), `Shift+Enter`/`↑` the previous, wrapping around; `Esc` closes. `path:<p>` or `-- <p>`: *Enter shows only
   this path*, and `Enter` sets the path filter (`graph.path-filter`).
 - **Refuses**: the palette: *Open a repository first*. No match: *None in 1000 loaded*, or *No results* when every
-  commit is loaded, with *Search the whole history* (the funnel) beside it. A question it cannot ask finds nothing and
+  commit is loaded, with *Search the whole history* (the funnel) beside it, *Search all* alone where
+  there is no room for both. A question it cannot ask finds nothing and
   selects nothing: *author: wants a name or an email*, *since: wants a date, as 2026-01-31*, *regex: <reason>*,
   *path: goes alone, then Enter*; in grey while it is only not finished, else in red.
 - **Uses**: `graph.filter-search`, `graph.select-commit`.

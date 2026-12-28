@@ -3367,7 +3367,10 @@ fn reset_hard__e2e_the_tab_of_a_submodule_gone_never_resets_the_repository_above
             git(&f.parent, &["submodule", "deinit", "-q", "-f", "deps/lib"]);
             d.app.refresh_state();
             d.run_until("the refresh to say it", |app| {
-                !app.is_refreshing && status_text(app).contains("its .git is gone")
+                !app.is_refreshing
+                    // First what it is, for the bar shows the start.
+                    && status_text(app).starts_with("This is no longer a Git repository")
+                    && crate::app::is_warning_status(&status_text(app))
             });
             assert!(d.app.repo_root.ends_with("lib"), "{}", d.app.repo_root);
             assert_eq!(d.app.repo_state.as_ref().unwrap().rows[0].hash, shown);

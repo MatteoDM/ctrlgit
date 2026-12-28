@@ -801,6 +801,10 @@ pub struct OperationDetail {
     /// a crash): its *Continue* then leaves a step out and says nothing.
     #[serde(rename = "cutAt", default)]
     pub cut_at: Option<CutAt>,
+    /// Git had merged the commit of [`CutAt::Commit`] when it was stopped: *Continue* commits what is
+    /// staged of it. Otherwise what is there may be a part, and is to be discarded first.
+    #[serde(rename = "cutMerged", default)]
+    pub cut_merged: bool,
     /// A merge or a rebase git had done, and was stopped in as it cleaned up: *Continue* only ends it.
     #[serde(default)]
     pub done: bool,

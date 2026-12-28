@@ -302,6 +302,13 @@ impl<'a> Look<'a> {
         )?;
         let mut changed: Vec<String> = listed
             .split('\0')
+            .filter(|entry| {
+                // Deleted from the disk alone: there is nothing to write over, and git puts it back.
+                let path = entry.strip_prefix(" D ");
+                !path.is_some_and(|path| {
+                    std::fs::symlink_metadata(Path::new(sub).join(path)).is_err()
+                })
+            })
             .filter_map(|entry| entry.get(3..))
             .map(str::to_string)
             .collect();

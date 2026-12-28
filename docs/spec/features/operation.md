@@ -102,7 +102,9 @@ commit being made, the conflicted, resolved and unstaged files, and the buttons 
   changes, stay here** (`git commit` with the message above; the rebase stays: a commit split in two is made of such
   commits), and once `HEAD` is no longer the commit stopped at, *Commit them first, with "Commit staged changes, stay here" below, then Continue Rebase.* under the
   staged files; where git was stopped as it applied a commit, *Git was stopped while it was applying commit <hash>: it is not
-  in the branch yet. Discard the files it left, if any, then Continue applies it again.*, with no summary to write; at a `break`, or
+  in the branch yet. Discard the files it left, if any, then Continue applies it again.*, with no summary to write (where git had
+  merged it, `OperationDetail::cut_merged`, *Git was stopped before it had committed <hash>, whose changes are staged: Continue
+  commits them.*); at a `break`, or
   after a command of the plan (`exec`) that failed, *The plan stops here, or a command of it failed. Continue goes on with the rest of
   it.*, no summary to write and no word of conflicts (*Commit them first, …* with files staged); for a patch, never *All conflicts resolved*, which git does not tell: *Nothing of this patch is staged: …*,
   or *No conflict is left. Continue Patch commits the staged files as this patch, with its author and message.*; **Skip commit <hash>** / **Skip this commit** / **Skip this

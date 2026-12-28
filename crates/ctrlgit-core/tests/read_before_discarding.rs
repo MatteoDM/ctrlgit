@@ -223,6 +223,9 @@ fn every_action_is_refused(repo: &Repo, commits: &[String; 2]) {
     let said = refused(repo, "an unstage", || ops::unstage_files(root, &paths));
     assert!(said.starts_with("Nothing was unstaged: "), "{said}");
     refused(repo, "Unstage All", || ops::unstage_all(root));
+    // It made a first commit of everything, with no parent, where the branch is lost and not damaged.
+    let said = refused(repo, "Commit", || ops::commit_changes(root, "third", false));
+    assert!(said.starts_with("Nothing was committed: "), "{said}");
     let said = refused(repo, "Hard Reset", || hard_reset(root, &commits[0]));
     assert!(said.starts_with("Nothing was reset: "), "{said}");
     refused(repo, "a cherry-pick of several", || {
@@ -253,6 +256,31 @@ fn broken_ref(content: &[u8]) {
 #[test]
 fn changes_discard_all__a_broken_branch_ref_is_refused_and_nothing_changes() {
     broken_ref(b"");
+}
+
+/// A hunk taken out of the index was the whole file: with no commit to compare with, every line looks new.
+#[test]
+fn changes_unstage__lines_with_a_broken_branch_ref_are_refused() {
+    let area = Area::new();
+    area.each_way(|repo, _| {
+        repo.with_work();
+        repo.git(&["add", "a.txt"]);
+        repo.write("a.txt", "on the disk\n");
+        let file = ctrlgit_core::types::FileChange {
+            status: "M".into(),
+            path: "a.txt".into(),
+            old_path: None,
+        };
+        fs::write(repo.branch_file(), b"").unwrap();
+        let shown = "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n\
+                     @@ -0,0 +1 @@\n+my work\n";
+        let hunk = ops::PickedLines::of_hunk(ops::LineAction::Unstage, &file, shown.as_bytes(), 0)
+            .expect("a hunk");
+        let said = refused(repo, "Unstage Hunk", || {
+            ops::apply_picked_lines(repo.root(), &hunk)
+        });
+        assert!(said.starts_with("Nothing was unstaged: "), "{said}");
+    });
 }
 
 /// What a power cut leaves on some file systems.
@@ -602,6 +630,7 @@ fn changes_discard_all__a_branch_lost_from_the_files_is_not_one_with_no_commit()
                 ("a file", ops::discard_files(root, &["a.txt".to_string()])),
                 ("unstage", ops::unstage_all(root)),
                 ("reset", hard_reset(root, &commits[0]).map(drop)),
+                ("commit", ops::commit_changes(root, "third", false)),
             ] {
                 let said = said.expect_err(&format!("{what}, {action}")).to_string();
                 assert!(said.starts_with("Nothing was "), "{what}, {action}: {said}");

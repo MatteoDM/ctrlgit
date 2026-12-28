@@ -1540,9 +1540,14 @@ fn refuse_without_a_repository(
     refuse_a_repository_gone(folder)
 }
 
+/// How [`refuse_a_repository_gone`] starts.
+pub const REPOSITORY_GONE: &str = "This is no longer a Git repository";
+
 /// Refuses when the working tree at `root` has no `.git` any more: what reads or runs something
 /// there by another way than git ([`refuse_without_a_repository`]). One `lstat`.
 pub fn refuse_a_repository_gone(root: &Path) -> AppResult<()> {
+    let shown = root.display();
+    // The path last: the status bar shows the start of a line.
     let why = match std::fs::symlink_metadata(root.join(".git")) {
         Ok(_) => return Ok(()),
         Err(error)
@@ -1551,13 +1556,16 @@ pub fn refuse_a_repository_gone(root: &Path) -> AppResult<()> {
                 std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
             ) =>
         {
-            "is no longer a Git repository: its .git is gone. CtrlGit does nothing there: git would \
-             act on the repository above it, if there is one."
-                .to_string()
+            format!(
+                "{REPOSITORY_GONE}, its .git is gone: '{shown}'. CtrlGit does nothing there: git would \
+                 act on the repository above it, if there is one."
+            )
         }
-        Err(error) => format!("can't be read as a Git repository: its .git ({error}). Try again."),
+        Err(error) => {
+            format!("'{shown}' can't be read as a Git repository: its .git ({error}). Try again.")
+        }
     };
-    Err(AppError::Refused(format!("'{}' {why}", root.display())))
+    Err(AppError::Refused(why))
 }
 
 /// [`refuse_a_repository_gone`], and also when git skips the `.git` that is there (an empty folder, one

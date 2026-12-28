@@ -185,6 +185,10 @@ impl PickedLines {
 pub fn apply_picked_lines(root: &str, picked: &PickedLines) -> AppResult<()> {
     let (action, path) = (picked.action, picked.file.path.as_str());
     let nothing_done = action.nothing_done();
+    if action == LineAction::Unstage {
+        // With a branch git can't read every file looks new: a hunk would be the whole file, out of the index.
+        commit_checked_out(root, nothing_done)?;
+    }
     let source = match action {
         LineAction::Unstage => DiffSource::Staged,
         LineAction::Stage | LineAction::Discard => DiffSource::Unstaged,

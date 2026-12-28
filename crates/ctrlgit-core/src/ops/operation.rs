@@ -257,6 +257,7 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
     };
     let (current_step, total_steps) = operation_steps(root, &git_dir, kind);
     let cut_at = (kind == "rebase").then(|| cut_at(root, &git_dir)).flatten();
+    let cut_merged = cut_at.is_some() && own_ref(root, &git_dir, "CHERRY_PICK_HEAD").is_some();
     let commit = match &cut_at {
         // `REBASE_HEAD` is an earlier stop's, if any.
         Some(CutAt::Commit(commit)) => Some(commit.clone()),
@@ -288,6 +289,7 @@ pub fn operation_detail(root: &str, kind: &str) -> Option<OperationDetail> {
         half_made: kind == "rebase" && crate::git::gitdir::rebase_half_made(&git_dir),
         done: matches!(kind, "merge" | "rebase") && super::ended::is_done(root, &git_dir),
         cut_at,
+        cut_merged,
     })
 }
 

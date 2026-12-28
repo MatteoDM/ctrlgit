@@ -179,6 +179,9 @@ fn operation_continue__asks_to_discard_the_files_of_the_commit_it_applies_again(
     repo.three_commits();
     repo.cut("true", &[]);
     repo.write("a.txt", "changed\n");
+    repo.git(&["add", "a.txt"]);
+    let detail = operation_detail(repo.root(), "rebase").unwrap();
+    assert!(!detail.cut_merged, "what is staged is not all of it");
 
     let why = refused(repo.go_on());
 
@@ -432,6 +435,7 @@ fn operation_continue__a_commit_cancelled_in_its_hook_is_not_left_out() {
             "{:?}",
             repo.cut_at()
         );
+        assert!(operation_detail(repo.root(), "rebase").unwrap().cut_merged);
 
         if discard {
             repo.git(&["reset", "-q", "--", "."]);

@@ -298,6 +298,68 @@ fn reset_hard__a_file_saved_meanwhile_goes_to_the_bin_too() {
 /// So with what is saved before the plan ends: a filter of the repository, which git runs on the file marked
 /// *Assume Unchanged* once everything else is read, saves it. Where the bin takes nothing too, and in a folder
 /// that stands where a file goes.
+/// A program that goes on writing a file (a log): the reset gave up with the other files in the bin, and out
+/// of the folder. The program may miss a look of the reset's, which then ends as any other: tried until it
+/// does not.
+#[test]
+fn reset_hard__a_file_saved_without_end_is_named_and_the_others_are_reset() {
+    let _bin = BIN.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    ctrlgit_core::trash::set_discard_to_trash(true);
+    let named = (0..30).find_map(|_| reset_beside_a_log());
+    ctrlgit_core::trash::set_discard_to_trash(false);
+    let said = named.expect("saved at every look, once in thirty times");
+    assert!(said.starts_with("Reset (hard) to "), "{said}");
+    assert!(
+        said.contains("'app.log' is saved again and again"),
+        "{said}"
+    );
+    assert!(in_the_bin("changed\n"));
+}
+
+/// What a Hard Reset says of `app.log`, written all along, when it says something; the other files are the
+/// commit's in any case.
+fn reset_beside_a_log() -> Option<String> {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    let repo = Repo::new();
+    // Each look of git's at the log takes longer than the program between two writes: it reads the file, as
+    // long as it was.
+    repo.git(&["config", "filter.slow.clean", "sleep 0.05; cat"]);
+    repo.write(".gitattributes", "*.log filter=slow\n");
+    repo.write("app.log", "one\n");
+    repo.write("src/a.txt", "a\n");
+    let commit = repo.commit("one");
+    repo.write("src/a.txt", "changed\n");
+    let over = Arc::new(AtomicBool::new(false));
+    let program = {
+        let (log, over) = (repo.0.join("app.log"), over.clone());
+        std::thread::spawn(move || {
+            let mut line = 0;
+            while !over.load(Ordering::Relaxed) {
+                line += 1;
+                let _ = std::fs::write(&log, format!("{:03}\n", line % 1000));
+                std::thread::sleep(Duration::from_micros(100));
+            }
+        })
+    };
+    let said = ops::hard_reset(repo.root(), &commit);
+    over.store(true, Ordering::Relaxed);
+    program.join().expect("the program ends");
+    // git itself failed: the log cut under the filter that makes it slow here, or made again as git wrote
+    // it, after a look the program had missed.
+    let by_git = ["external filter", "File exists"];
+    let failed = |error: &AppError| by_git.iter().any(|why| error.to_string().contains(why));
+    if said.as_ref().is_err_and(failed) {
+        return None;
+    }
+    assert_eq!(repo.read("src/a.txt").as_deref(), Some("a\n"), "{said:?}");
+    match said {
+        Ok(_) => None,
+        Err(AppError::PartlyDone(said)) => Some(said),
+        Err(error) => panic!("not reset: {error:?}"),
+    }
+}
+
 #[test]
 fn reset_hard__a_file_saved_while_the_plan_reads_is_kept() {
     let _one = BIN.lock().unwrap_or_else(|e| e.into_inner());

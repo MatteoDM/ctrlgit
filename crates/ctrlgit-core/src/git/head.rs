@@ -81,7 +81,8 @@ const MOST_NAMES: usize = 5;
 
 fn looked_up(root: &str) -> LookedUp {
     if let Err(gone) = refuse_a_repository_gone(Path::new(root)) {
-        return LookedUp::Unread(gone.to_string());
+        // After *Nothing was discarded: *.
+        return LookedUp::Unread(gone.to_string().replacen("This is", "this is", 1));
     }
     let Some(dirs) = resolve_git_dirs(Path::new(root)) else {
         return LookedUp::Unread(format!(

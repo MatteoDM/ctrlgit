@@ -546,6 +546,21 @@ fn changes_stage_lines__a_converted_diff_is_off_with_the_reason() {
         );
         assert_eq!(repo.state("f.enc"), before);
     }
+    // Renamed from a name that is converted to one that is not: the old side is.
+    let lines: String = (0..20).map(|n| format!("secret {n}\n")).collect();
+    repo.commit("old.enc", &lines);
+    repo.git(&["mv", "old.enc", "new.txt"]);
+    repo.write("new.txt", &format!("{lines}more\n"));
+    repo.git(&["add", "-A"]);
+    let renamed = FileChange {
+        old_path: Some("old.enc".into()),
+        ..change("new.txt", "R")
+    };
+    let staged = ctrlgit_core::types::DiffSource::Staged;
+    let shown = ops::read_shown_diff(repo.root(), &staged, &renamed, None).unwrap();
+    assert!(shown.text.contains("-readable 1"), "{}", shown.text);
+    assert_eq!(shown.lines_off, Some(ops::LINES_CONVERTED));
+    repo.git(&["commit", "-qm", "renamed"]);
     // A driver that converts nothing is any other file.
     repo.commit("a.c", "int a;\n");
     repo.write("a.c", "int a;\nint b;\n");

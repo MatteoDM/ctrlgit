@@ -284,7 +284,7 @@ pub(crate) fn not_resolved(repo: &RepoState) -> Option<String> {
         ));
     }
     if let Some(commit) = applied_again(repo) {
-        return Some(if repo.working.staged.is_empty() {
+        return Some(if applied_from_the_start(repo) {
             format!(
                 "Git was stopped while it was applying commit {commit}: it is not in the branch yet. \
                  Discard the files it left, if any, then Continue applies it again."
@@ -338,6 +338,13 @@ pub(crate) fn applied_again(repo: &RepoState) -> Option<&str> {
         ctrlgit_core::types::CutAt::Commit(commit) => Some(commit),
         _ => None,
     }
+}
+
+/// Whether *Continue* applies the commit git was stopped in from the start, with no message to write:
+/// not where git had merged it, and what is staged is committed as it is.
+pub(crate) fn applied_from_the_start(repo: &RepoState) -> bool {
+    let merged = (repo.operation_detail.as_ref()).is_some_and(|detail| detail.cut_merged);
+    applied_again(repo).is_some() && (repo.working.staged.is_empty() || !merged)
 }
 
 /// Whether the step the operation in `repo` stopped at has nothing to resolve and never had: a
@@ -803,7 +810,7 @@ pub fn render_operation_panel(
                 // A commit applied again keeps its message, and a command has none: none to write.
                 let needs_message = !already_done(repo)
                     && !after_a_command(repo)
-                    && (applied_again(repo).is_none() || !repo.working.staged.is_empty());
+                    && !applied_from_the_start(repo);
                 let can_finish = conflicts.is_empty()
                     && !half_made(repo)
                     && (!needs_message || !state.operation_summary.trim().is_empty());

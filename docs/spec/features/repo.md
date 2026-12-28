@@ -700,8 +700,8 @@ Reads the repository again: history, refs, working changes, stashes, submodules.
   full refresh found.
 - **After**: "Repository refreshed" (unless something else waits to be said).
 - **Refuses**: "Open a repository first"; the repository's `.git` is gone (a submodule deinitialized in a terminal, a
-  folder moved): *'<path>' is no longer a Git repository: its .git is gone. CtrlGit does nothing there: git would act on
-  the repository above it, if there is one.*, what was read last staying on screen. No action runs there either, with
+  folder moved): *This is no longer a Git repository, its .git is gone: '<path>'. CtrlGit does nothing there: git would act
+  on the repository above it, if there is one.* (in the colour and with the room of a warning), what was read last staying on screen. No action runs there either, with
   the same sentence: every git CtrlGit starts looks at its folder first (`git::exec::git_command`), as git goes up to the
   repository above; the service's CLI (`gh`, `glab`) does not start there either, nor where the `.git` is empty.
 - **Settings**: `ctrlgit.git.inProcessReads`, `ctrlgit.graph.initialLoadCommits`.
@@ -737,7 +737,7 @@ Acceptance:
 - [ ] A commit made in a terminal shows in the graph after `F5`.
 - [ ] With no repository, *View: Refresh Repository* says "Open a repository first".
 - [ ] With the tab of a submodule shown, `git submodule deinit -f` in a terminal: within a few seconds the status bar says
-      *… is no longer a Git repository: its .git is gone*, and the parent's branch and changes never show in that tab.
+      *This is no longer a Git repository, its .git is gone: …*, and the parent's branch and changes never show in that tab.
 - [ ] In a repository with untracked files at every depth, ignored folders inside tracked ones and a repository
       inside, the built-in reader lists what `git status --porcelain --untracked-files=all` lists, read after read.
 - [ ] A repository cloned where a committed file `f` was lists ` T f` and no `f/`, as `git status --porcelain` does.
