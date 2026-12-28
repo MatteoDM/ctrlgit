@@ -2407,6 +2407,7 @@ mod config_file;
 mod conflicts;
 mod dialogs;
 mod diffs;
+mod double_clicks;
 mod external_tools;
 mod file_views;
 mod graph;

@@ -1146,6 +1146,8 @@ pub struct CtrlGitApp {
     pub(crate) perf_inspector_rect: Option<Rect>,
     /// The report moved the pointer: it leaves the window on the next frame.
     pub(crate) perf_pointer_gone: bool,
+    /// Where the last press of the left button was: the repository shown and the layer under it.
+    last_press_on: Option<(String, Option<egui::LayerId>)>,
     /// The lines a wheel notch scrolls in the system's mouse settings (Windows), read at the
     /// start and each time the window comes back to the front, where they may have changed.
     system_wheel: crate::scroll::SystemWheel,
@@ -1884,6 +1886,7 @@ impl CtrlGitApp {
             perf_sidebar_rect: None,
             perf_inspector_rect: None,
             perf_pointer_gone: false,
+            last_press_on: None,
             system_wheel: crate::scroll::SystemWheel::read(),
             pixel_gesture: crate::scroll::PixelGesture::default(),
             take_file_path: None,
@@ -6034,6 +6037,35 @@ impl CtrlGitApp {
     }
 }
 
+impl CtrlGitApp {
+    /// egui takes two clicks on one spot for a double click whatever is under each: a first one that
+    /// opened a repository, or an entry that closed its menu, made the second check out the branch
+    /// whose row was now there. Such two are two clicks: egui forgets the first when the press of
+    /// the second is in another repository or on another layer (a menu, a dialog).
+    fn part_clicks_on_other_things(&mut self, ctx: &egui::Context, raw_input: &egui::RawInput) {
+        for event in &raw_input.events {
+            let egui::Event::PointerButton {
+                pos,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                ..
+            } = event
+            else {
+                continue;
+            };
+            let here = Some((self.repo_root.clone(), ctx.layer_id_at(*pos)));
+            if self.last_press_on != here {
+                ctx.input_mut(|input| {
+                    if !input.pointer.any_down() {
+                        input.pointer = egui::PointerState::default();
+                    }
+                });
+                self.last_press_on = here;
+            }
+        }
+    }
+}
+
 impl eframe::App for CtrlGitApp {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         self.window_state.track(ctx);
@@ -6087,6 +6119,7 @@ impl eframe::App for CtrlGitApp {
             }
             .apply(&mut raw_input.events);
         }
+        self.part_clicks_on_other_things(ctx, raw_input);
         if let Some(report) = self.perf_report.as_mut() {
             report.give_input(raw_input);
         } else if std::mem::take(&mut self.perf_pointer_gone) {

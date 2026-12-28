@@ -555,7 +555,8 @@ The list of the repositories CtrlGit knows, by category, in place of the sidebar
 - **Settings**: `ctrlgit.repoGroups`, `ctrlgit.recentRepos`.
 - **Uses**: `repo.open-recent`, `repo.open-in-background-tab`, `repo.move-to-category`, `repo.categories`,
   `repo.remove-from-list`, `repo.reveal-in-file-manager`, `repo.open-in-terminal`, `repo.open-in-editor`, `repo.clone`.
-- **Tested by**: `e2e_tests/repos.rs::e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover`,
+- **Tested by**: `app/e2e_tests/double_clicks.rs::repo_repositories_view__a_double_click_checks_out_nothing_in_the_repository`,
+  `e2e_tests/repos.rs::e2e_a_repository_row_has_a_menu_and_its_buttons_on_hover`,
   `e2e_tests/repos.rs::e2e_a_repository_opens_in_a_new_tab_here_or_behind_from_its_row`,
   `e2e_tests/repos.rs::e2e_the_repositories_header_has_back_on_the_left_and_no_plus`,
   `e2e_tests/repos.rs::e2e_a_tall_console_leaves_the_repositories_view_in_order`,

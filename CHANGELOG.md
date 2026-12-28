@@ -222,6 +222,9 @@ and stops if the section is missing.
   neither file was on disk and the next commit deleted it. The stash brings the rename back.
 - **Cancel** of a clone takes away only what Git wrote: a file you put in the folder meanwhile stays, and the message names it.
 - **Add to .gitignore** and **Track with Git LFS** keep the other lines of the file when a sparse checkout left it out of the disk.
+- **A double click that opens a repository or a submodule, or is on a menu entry, no longer checks out the branch whose row is then
+  under the pointer.** The second click counted as a double click on that row. One on a branch right after a click on a tab now
+  counts, and checks it out.
 - **A file named `HEAD` at the top of a repository, or on Windows and macOS a folder named `head`,** no longer stops *Discard all
   changes*, *Hard Reset*, *Undo*, *Redo*, *Drop Commit*, *Stash Staged Changes Only* and a comparison with `HEAD`: Git asked which of
   the two was meant.

@@ -75,7 +75,9 @@ Switches the working tree to another local branch from the graph, the sidebar or
   path git leaves the repository, and the checkout runs.
 - **Settings**: `ctrlgit.checkout.autostash`, `ctrlgit.submodules.updateAfterCheckout`.
 - **Uses**: `branch.checkout-with-changes`, `branch.file-in-use`, `undo.undo`, `app.command-palette`.
-- **Tested by**: `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_changes_left_where_the_submodule_was`,
+- **Tested by**: `app/e2e_tests/double_clicks.rs::branch_checkout__a_double_click_on_a_menu_entry_is_not_one_on_the_row_under_it`,
+  `app/e2e_tests/double_clicks.rs::branch_checkout__a_double_click_right_after_a_change_of_tab_checks_the_branch_out`,
+  `crates/ctrlgit-core/tests/submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_changes_left_where_the_submodule_was`,
   `submodules_keep_their_work.rs::branch_checkout__recurse_takes_back_a_clean_folder_and_leaves_a_clone_of_the_users`,
   `submodules_keep_their_work.rs::branch_checkout__recurse_refuses_over_changes_left_in_a_nested_submodule`,
   `crates/ctrlgit-core/tests/sparse_keeps_untracked.rs::branch_checkout__in_a_sparse_checkout_refuses_to_write_over_an_untracked_file`,
@@ -127,6 +129,8 @@ Acceptance:
 - [ ] A double-click on the chip of the branch checked out starts no git command.
 - [ ] With `submodule.recurse` on, a checkout that brings a submodule back over changes left in its folder is refused
       and names the files.
+- [ ] Two clicks of which the first opens a repository, or closes the menu it was on, check out nothing: they are two
+      clicks (`CtrlGitApp::part_clicks_on_other_things`).
 
 ### `branch.checkout-with-changes` — Check out or create a branch with uncommitted changes
 
