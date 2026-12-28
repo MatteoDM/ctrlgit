@@ -19,7 +19,10 @@ Brings every remote's branches and tags up to date without touching the local br
 - **Commands**: `PaletteCommand::Fetch` (*Git: Fetch All Remotes*).
 - **Plan**: `git fetch --all [--prune]` (`--prune` while `ctrlgit.fetch.autoPrune` is on, and only for what is under
   `refs/remotes/`: a remote whose `remote.<name>.fetch` also writes tags, notes or branches of this repository is left to
-  git's own settings, the others then get `-c remote.<name>.prune=true` in its place; with `fetch.pruneTags`,
+  git's own settings, and asked first which branches are gone, `git remote prune --dry-run <name>` with git's prompts off, of
+  which only those under `refs/remotes/` are deleted, `git update-ref --stdin` (`ops::prune`: one process more, two with something
+  to delete, for such a remote alone; a branch left there also stops the fetch once the remote has `a/b` where `a` was); the
+  others then get `-c remote.<name>.prune=true` in its place; with `fetch.pruneTags`,
   `-c remote.<name>.pruneTags=false`, but where git's own settings prune), then `git ls-remote --tags
   <remote>` for each remote, for `tag.remote-tags`: also when the fetch failed for one remote (*could not fetch
   <remote>*, or *could not fetch '<remote>' (exit code: <n>)* with `fetch.parallel`: the others' lists are read, that one keeps its last list and is not asked again); none when the fetch
@@ -30,7 +33,7 @@ Brings every remote's branches and tags up to date without touching the local br
   fetch.recurseSubmodules=false`, given to every fetch of CtrlGit and not shown in the Git Console), then CtrlGit runs
   `git fetch [--prune]` in each of them, as its own remotes allow, unless `repo.trust` found that it runs commands (`ops::submodule_fetch`). In a repository
   the user trusts, git does it all by itself, with no `--prune` where a submodule's fetch writes more than remote
-  branches.
+  branches: the stale branches of the submodules then stay, those of the repository go first, as above.
 - **Thread**: background, as a git action (*Fetch all remotes*); cancellable (`sync.cancel`).
 - **Danger**: None: only remote branches and tags move; with prune, the remote branches the remote no longer has go, and
   nothing that is only here (`ops::prune`).
@@ -46,7 +49,10 @@ Brings every remote's branches and tags up to date without touching the local br
 - **Settings**: `ctrlgit.fetch.autoPrune`.
 - **Uses**: `branch.tracking-status`, `tag.remote-tags`, `account.credential-prompt`, `ssh.passphrase-prompt`,
   `ssh.known-host-prompt`.
-- **Tested by**: `crates/ctrlgit-core/tests/test_push_ops.rs::auto_prune_removes_the_remote_branches_deleted_on_the_remote_and_only_when_asked`,
+- **Tested by**: `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::sync_fetch__sync_pull__a_branch_in_the_place_of_one_deleted_stops_nothing`,
+  `fetch_keeps_what_is_only_here.rs::sync_fetch__only_a_remote_that_fetches_more_is_asked_first`,
+  `fetch_keeps_what_is_only_here.rs::sync_background_fetch__sync_fetch__sync_pull__forget_a_branch_the_remote_deleted`,
+  `crates/ctrlgit-core/tests/test_push_ops.rs::auto_prune_removes_the_remote_branches_deleted_on_the_remote_and_only_when_asked`,
   `crates/ctrlgit-core/tests/ops_workflows_e2e.rs::branch_tag_remote_and_pull_workflows_use_local_remotes`,
   `crates/ctrlgit-core/tests/refresh_ops.rs::tags_deleted_locally_stay_visible_as_remote_tags_until_restored`,
   `refresh_ops.rs::tag_remote_tags__a_fetch_failing_for_one_remote_still_lists_the_others`,
@@ -68,6 +74,8 @@ Acceptance:
       repository, a tag, a note and a branch never pushed are still there after the fetch.
 - [ ] Without a remote the command is dimmed with "This repository has no remote".
 - [ ] After a fetch that brings a commit recording a new commit of the submodule `lib`, `lib` has that commit.
+- [ ] From a remote that also fetches tags or notes, a branch deleted there goes from the sidebar, and a fetch works
+      when the remote has `a/b` where `a` was.
 
 ### `sync.background-fetch` — Background fetch
 
@@ -115,7 +123,7 @@ current; it never asks anything.
   `crates/ctrlgit-ui/src/app/e2e_tests/switched.rs::sync_background_fetch__a_fetch_of_the_repository_left_keeps_it_busy_and_not_the_one_shown`,
   `crates/ctrlgit-core/tests/refresh_ops.rs::sync_background_fetch__never_fetches_inside_a_submodule`,
   `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::sync_background_fetch__keeps_what_exists_only_here`,
-  `fetch_keeps_what_is_only_here.rs::sync_background_fetch__still_forgets_a_branch_the_remote_deleted`.
+  `fetch_keeps_what_is_only_here.rs::sync_background_fetch__sync_fetch__sync_pull__forget_a_branch_the_remote_deleted`.
 
 Acceptance:
 
@@ -229,7 +237,8 @@ Brings the upstream's commits into the branch checked out, by merge, rebase or f
   `ctrlgit.fetch.autoPrune`.
 - **Uses**: `conflict.resolve`, `operation.continue-operation`, `operation.abort`, `hooks.retry-without-hooks`,
   `stash.autostash-left`.
-- **Tested by**: `crates/ctrlgit-core/tests/hidden_autostash.rs::sync_pull__stopped_midway_puts_the_changes_back`,
+- **Tested by**: `crates/ctrlgit-core/tests/fetch_keeps_what_is_only_here.rs::sync_fetch__sync_pull__a_branch_in_the_place_of_one_deleted_stops_nothing`,
+  `crates/ctrlgit-core/tests/hidden_autostash.rs::sync_pull__stopped_midway_puts_the_changes_back`,
   `hidden_autostash.rs::sync_pull__stopped_midway_with_a_file_in_use_puts_them_in_the_stash_list`,
   `hidden_autostash.rs::sync_pull__a_refusal_of_git_says_nothing_of_the_changes`,
   `hidden_autostash.rs::sync_pull__cancelled_in_the_merge_puts_the_changes_back`,

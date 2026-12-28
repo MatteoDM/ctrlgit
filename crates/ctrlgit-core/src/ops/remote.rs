@@ -11,6 +11,7 @@ pub fn fetch(root: &str, prune: bool) -> AppResult<NotEntered> {
     let pruning = Pruning::of(root, prune, None);
     let args = pruning.given_to(&["fetch", "--all"]);
     let (fetched, left) = with_submodules(root, prune, || {
+        pruning.before_the_fetch(root, &[], true)?;
         let fetched = git_exec(root, &args);
         // What the remotes have: a tag deleted here shows as theirs (until a fetch follows it
         // again).
@@ -137,6 +138,7 @@ pub fn fetch_in_background(root: &str, prune: bool) -> AppResult<()> {
         "--no-write-fetch-head",
         "--quiet",
     ]);
+    pruning.before_the_fetch(root, &[], true)?;
     let fetched = crate::git::exec::git_exec_without_prompts(root, &args);
     // Also when a remote could not be fetched (one that asks for a password, one offline): the
     // others' lists are read, and that one keeps its last (the 0.33 plan, phase 4).
@@ -913,6 +915,7 @@ fn run_pull(
     let mut rebased = false;
     let mut done = false;
     let (pulled, left) = with_submodules(root, auto_prune, || {
+        pruning.before_the_fetch(root, &[], false)?;
         let words = ("Pulled", "pulled");
         let pulled =
             super::hidden_autostash::with_the_changes_back(root, words, "FETCH_HEAD", || {
@@ -1003,7 +1006,7 @@ pub fn pull_from(
             "'{remote} {branch}' is not a remote branch."
         )));
     }
-    let pruning = Pruning::of(root, options.prune, Some(remote));
+    let pruning = Pruning::of(root, options.prune, Some(remote)).of_one_branch();
     let auto_prune = options.prune;
     let options = PullOptions {
         prune: pruning.option.is_some(),
@@ -2556,7 +2559,10 @@ pub fn fetch_remote_named(root: &str, name: &str, prune: bool) -> AppResult<NotE
     }
     let pruning = Pruning::of(root, prune, Some(name));
     let args = pruning.given_to(&["fetch", name]);
-    let (fetched, left) = with_submodules(root, prune, || git_exec(root, &args));
+    let (fetched, left) = with_submodules(root, prune, || {
+        pruning.before_the_fetch(root, &[], false)?;
+        git_exec(root, &args)
+    });
     fetched?;
     // Its tag list too, as a fetch of every remote reads theirs: *Delete Tag* then knows what
     // it has (the targeted review of 0.33, minor 5). An unreachable remote keeps its last list.

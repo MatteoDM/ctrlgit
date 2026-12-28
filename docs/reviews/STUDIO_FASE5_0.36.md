@@ -46,6 +46,7 @@ Resta da scegliere che cosa fa il fetch **automatico** quando sei tu ad aver chi
 
 **Provato** con git 2.35.8, 2.45.4 e 2.56.0, nelle cinque configurazioni che oggi perdono qualcosa: niente si perde più. Con due remoti, uno solo dei quali sicuro, basta un fetch solo.
 Costo: in un remoto che scarica anche tag o note, i rami `origin/...` spariti restano finché non premi *Prune*.
+**Superato il 28/12/2026** (rilettura mirata, I6): quel ramo rimasto fermava anche ogni fetch quando sul server `a` diventava `a/b`. Ora a quei remoti CtrlGit chiede prima quali rami non ci sono più e toglie solo quelli.
 **Processi in più**: nessuno, la configurazione si legge già senza git.
 
 ### 2. I sottomoduli (SOTTOMODULI2-1, CHECKOUT-2, CINQUEB-2, -3, -6, -7, SOTTOMODULI2-4)

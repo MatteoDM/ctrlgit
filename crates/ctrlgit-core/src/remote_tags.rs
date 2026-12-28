@@ -119,7 +119,7 @@ pub fn refresh_remote_tags(root: &str) -> AppResult<()> {
 
 /// The remotes `git fetch --all` leaves out: `remote.<name>.skipFetchAll`, or its older name
 /// `skipDefaultUpdate`, the last of the two that git reads. A value git refuses leaves out none.
-fn skipped_by_fetch_all(root: &str) -> HashSet<String> {
+pub(crate) fn skipped_by_fetch_all(root: &str) -> HashSet<String> {
     const KEYS: [&str; 2] = [".skipfetchall", ".skipdefaultupdate"];
     let set = crate::repo::read_or_git(
         root,

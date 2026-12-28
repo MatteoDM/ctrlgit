@@ -499,6 +499,7 @@ fn fetch_in(task: &Task, prune: bool, depth: usize, left: &mut NotEntered) -> Ap
     }
     let pruning = super::prune::Pruning::in_submodule(&sub, before, prune);
     let fetch = pruning.given_to(&["fetch"]);
+    pruning.before_the_fetch(&sub, before, false)?;
     let run = |more: &[&str]| git_exec(&sub, &[before, &fetch, more].concat()).map(drop);
     match &task.place {
         Place::Folder(_) => {

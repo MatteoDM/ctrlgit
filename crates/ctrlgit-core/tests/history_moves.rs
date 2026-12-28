@@ -108,6 +108,12 @@ const CHECKED: &[(&str, &str)] = &[
 
 /// `(file, function, commands, why)`: written without the check on purpose.
 const EXCEPTIONS: &[(&str, &str, usize, &str)] = &[
+    (
+        "ops/prune.rs",
+        "forget_stale_branches",
+        1,
+        "deletes remote branches the remote no longer has: no operation holds one",
+    ),
     // The way out: *Continue*, *Skip* and *Abort*.
     (
         "ops/operation.rs",

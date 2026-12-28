@@ -194,8 +194,8 @@ Removes the remote branches whose branch the remote no longer has, for one remot
 - **Entry points**: **Prune Stale Branches ('<name>')** in a remote's menu in REMOTE; the palette for all remotes.
 - **Commands**: `PaletteCommand::PruneRemotes` (*Git: Prune All Remotes*).
 - **Plan**: `git remote prune <name>`; all: one `git remote prune <remote> <remote>…`. For a remote that also fetches tags,
-  notes or branches of this repository, which that would delete: `git fetch --prune --no-prune-tags --no-tags
-  --no-recurse-submodules --no-write-fetch-head <name> <its refspecs under refs/remotes/>`.
+  notes or branches of this repository, which that would delete: `git remote prune --dry-run <name>`, then `git update-ref
+  --no-deref --stdin` for those it names under `refs/remotes/`.
 - **Thread**: background, queued (*Pruning remote '<name>'*, *Pruning all remotes*); cancellable.
 - **Danger**: None, so it does not ask, as `git remote prune` does not: only remote branches the remote no longer has
   go; local branches are kept (they show *GONE*).
